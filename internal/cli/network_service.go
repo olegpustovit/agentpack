@@ -317,6 +317,21 @@ func loginShell(ctx context.Context) (string, []string) {
 
 // loginShellPath asks the user's login shell for its PATH. The marker skips anything a profile
 // prints. An empty result means the caller keeps the PATH it has.
+// mergePath joins PATH lists in order, keeping each directory's first occurrence.
+func mergePath(lists ...string) string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, list := range lists {
+		for _, dir := range filepath.SplitList(list) {
+			if dir != "" && !seen[dir] {
+				seen[dir] = true
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
 func loginShellPath(ctx context.Context, shell string) string {
 	if shell == "" || runtime.GOOS == "windows" {
 		return ""

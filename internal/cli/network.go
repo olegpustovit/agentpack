@@ -351,10 +351,12 @@ func (runner Runner) serveGateway(ctx context.Context, home, executable, address
 	// which hides the agents and Node.js its chats launch. The login shell's PATH comes first, then a
 	// POSIX login shell's: fish, say, never reads /etc/profile.d, where Nix adds its profile. Each is
 	// prepended, so the POSIX shell goes first in this list.
+	// The login shell inherits this PATH, so a restarted gateway would double it every time without
+	// mergePath, until spawning a chat fails with "argument list too long".
 	shell, _ := loginShell(ctx)
 	for _, login := range slices.Compact([]string{"/bin/sh", shell}) {
 		if path := loginShellPath(ctx, login); path != "" {
-			os.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
+			os.Setenv("PATH", mergePath(path, os.Getenv("PATH")))
 		}
 	}
 	options := gateway.GatewayOptions{Home: home, Address: address, PublicURL: os.Getenv("AGENTPACK_PUBLIC_URL"), Assets: gateway.WebAssets(), Version: Version}

@@ -134,6 +134,18 @@ func TestServiceLifecycleCommandsAndInvalidPaths(t *testing.T) {
 	}
 }
 
+func TestMergePathKeepsFirstOccurrence(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	inherited := strings.Join([]string{"/a", "/b"}, sep)
+	got := inherited
+	for range 8 { // a gateway restarted eight times
+		got = mergePath(strings.Join([]string{"/login", "/a", "/b"}, sep), got)
+	}
+	if want := strings.Join([]string{"/login", "/a", "/b"}, sep); got != want {
+		t.Fatalf("PATH = %q, want %q", got, want)
+	}
+}
+
 func TestLoginShellPathSkipsProfileOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows services have no login shell")
