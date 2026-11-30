@@ -307,7 +307,7 @@ test("images attach to the first message, and an older machine says Needs update
   await expect(row).toBeVisible()
   await expect(sheet.locator("img[src^='blob:']")).toBeVisible()
   await send.click()
-  await expect(sheet.getByText(/^Needs update · Install a newer Agentpack on .* to attach images, or remove them\.$/)).toBeVisible()
+  await expect(sheet.getByText(/^Needs update · Install a newer Agentpack on .* to attach files, or remove them\.$/)).toBeVisible()
   expect(starts[0]?.first_images).toEqual([{ name: "shot.png", width: 1, height: 1, data: png.toString("base64") }])
   await expect(row).toBeVisible()
   await sheet.getByRole("button", { name: "Remove shot.png" }).click()

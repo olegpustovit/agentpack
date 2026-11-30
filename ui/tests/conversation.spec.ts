@@ -669,6 +669,9 @@ test("attached images survive switching chats and coming back", async ({ page })
 test("a PDF can be attached and sent without a message", async ({ page }) => {
   const sha = "c".repeat(64)
   const pdf = Buffer.from("%PDF-1.7\n")
+  await page.route("**/api/sessions/*/conversation**", (route) =>
+    route.fulfill({ body: "", contentType: "application/x-ndjson" }),
+  )
   await page.route("**/api/sessions/*/conversation/blobs", (route) => {
     expect(route.request().postDataBuffer()).toEqual(pdf)
     return route.fulfill({ json: { sha, mime: "application/pdf" } })
