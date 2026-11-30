@@ -96,6 +96,7 @@ type Gateway struct {
 	found             folderDiscovery
 	credentialsMu     sync.Mutex // one agent credential sync at a time
 	refreshFailed     sync.Map   // signInRevision → time.Time of the first failed renewal
+	signInRetries     sync.Map   // session ID → digest of the sign-in its last automatic restart used
 
 	syncSince   atomic.Int64     // wall time (Unix ns) of the start or last wake; renewals wait for a pull after it
 	lastLook    atomic.Int64     // wall time of the last wake check

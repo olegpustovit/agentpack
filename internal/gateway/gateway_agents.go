@@ -184,8 +184,7 @@ func (g *Gateway) registerAgents(mux routeRegistrar) {
 			done.End()
 			g.agents.forget()
 			if step.State == "done" {
-				g.syncAgentCredentials(context.Background(), name) // share the new sign-in now, not at the next tick
-				g.reloadSignedOutChats(context.Background(), name)
+				g.syncAgentCredentials(context.Background(), name) // share the new sign-in now, and continue the chats that waited for it
 			}
 		})
 		step, err := attempt.waitLink(r.Context())
@@ -337,57 +336,55 @@ func (g *Gateway) isOwner(ctx context.Context) (bool, error) {
 	return allowed, err
 }
 
-// reloadSignedOutChats restarts this node's chats of harness that stopped for a sign-in, now that
-// the agent is signed in, so they continue without anyone at the browser: a running chat restarts
-// its agent, and one that could not start in the last day starts. Other chats keep running; their
+// reloadSignedOutChats restarts this node's chats of harness whose last word was a sign-in request,
+// once for each sign-in this machine holds, so they continue without anyone at the browser: a
+// running chat restarts its agent, and one that stopped in the last day starts. It runs every
+// credential round, not only when a sign-in arrives, since an agent can fail on a token another
+// machine rotated just before this one installed the new file. Other chats keep running; their
 // agents refresh their own tokens.
-func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string) {
+func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string, signIn [32]byte) {
+	target, err := network.HarnessTarget(harness)
+	if err != nil {
+		return
+	}
+	// The card retires once the agent answers, so only a notice after the last answer counts.
+	// Older adapters only said so in the description, which the chat's sign-in card also accepts.
+	// Older stopped chats wait for a message, so a sign-in does not start every chat it ever refused.
+	waiting, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+" FROM sessions s WHERE node_id="+state.LocalNodeSQL+
+		` AND transport='acp' AND closed_at=0 AND archived_at=0 AND (ended_at=0 OR ended_at>?) AND IFNULL((SELECT kind='notice' AND (json_extract(body,'$.payload.code')='auth_required'
+		OR json_extract(body,'$.payload.title')='The agent could not run this prompt' AND json_extract(body,'$.payload.description') LIKE '%Authentication required%')
+		FROM conversation_events WHERE session_id=s.id AND kind IN ('notice','agent_message_chunk','tool_call') ORDER BY seq DESC LIMIT 1), 0)`,
+		session.SessionTimestamp(time.Now().Add(-24*time.Hour)))
+	waiting = slices.DeleteFunc(waiting, func(info session.SessionInfo) bool {
+		chat, err := network.HarnessTarget(info.Harness)
+		if err != nil || chat != target {
+			return true
+		}
+		// The swap claims the chat for this sign-in: a chat that fails again on it waits for the next.
+		tried, _ := g.signInRetries.Swap(info.ID, signIn)
+		return tried == signIn
+	})
+	if err == nil && len(waiting) == 0 {
+		return
+	}
 	ctx, event := obs.Start(ctx, "gateway", "reload_signed_out_chats")
 	event.Set("harness", harness)
 	defer event.End()
-	target, err := network.HarnessTarget(harness)
 	if err != nil {
 		event.Fail(err)
 		return
 	}
-	sessions, err := network.SessionsIn(ctx, g.store.Reader, g.options.Home)
-	if err != nil {
-		event.Fail(err)
-		return
-	}
-	// Older stopped chats wait for a message, so a sign-in does not start every chat it ever refused.
-	stopped, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+" FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND ended_at>? AND closed_at=0 AND archived_at=0",
-		session.SessionTimestamp(time.Now().Add(-24*time.Hour)))
-	if err != nil {
-		event.Fail(err)
-		return
-	}
+	states := network.WorkerStates(ctx, g.options.Home, waiting)
 	var failures []error
-	for _, info := range append(sessions, stopped...) {
-		stopped := !info.EndedAt.IsZero()
-		if chat, err := network.HarnessTarget(info.Harness); info.Transport != "acp" || !stopped && !info.State.Running || err != nil || chat != target {
-			continue
-		}
-		// The card retires once the agent answers, so only a notice after the last answer counts.
-		// Older adapters only said so in the description, which the chat's sign-in card also accepts.
-		var signIn bool
-		err := g.store.Reader.QueryRowContext(ctx, `SELECT IFNULL(kind='notice' AND (json_extract(body,'$.payload.code')='auth_required'
-			OR json_extract(body,'$.payload.title')='The agent could not run this prompt' AND json_extract(body,'$.payload.description') LIKE '%Authentication required%'), 0)
-			FROM conversation_events WHERE session_id=? AND kind IN ('notice','agent_message_chunk','tool_call') ORDER BY seq DESC LIMIT 1`, info.ID).Scan(&signIn)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !signIn {
-			continue
-		}
-		if err == nil && stopped {
+	for _, info := range waiting {
+		if !info.EndedAt.IsZero() {
 			g.chatLifecycle.Lock()
 			_, err = g.claimResume(ctx, info.ID, "", "", true)
 			g.chatLifecycle.Unlock()
 			if errors.Is(err, errResumeConflict) || errors.Is(err, errNotResumable) {
 				err = nil // started by hand meanwhile, or not a chat this machine can resume
 			}
-		} else if err == nil {
-			if sessionFilesDeferred(info) {
-				continue
-			}
+		} else if info.State = states[info.ID]; info.State.Running && !sessionFilesDeferred(info) {
 			_, err = network.RestartWorkerWhenIdle(ctx, g.options.Home, info.ID, rand.Text())
 		}
 		if err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"golang.org/x/sync/singleflight"
 )
 
 func (g *Gateway) registerProjects(mux routeRegistrar) {
@@ -237,6 +238,10 @@ func withoutWorktrees(home string, folders []network.RecentFolder) []network.Rec
 
 const projectReadConcurrency = 4
 
+const projectGitWait = time.Second
+
+var projectGitReads singleflight.Group
+
 func sessionFilesDeferred(info session.SessionInfo) bool {
 	return paths.RequiresUserAccess(info.WorktreeOf) || environment.ProjectRequiresUserAccess(info.Directory, info.DefinitionRoot) || backgroundGitDeferred(info.Directory)
 }
@@ -272,9 +277,21 @@ func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, 
 		wg.Add(1)
 		go func(row *ProjectRow) {
 			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			row.Git = projectGit(ctx, row.Directory, true)
+			// One big checkout on a busy machine must not hold the page: past projectGitWait the row keeps
+			// its last known state, and the read finishes in the background for the next request.
+			read := projectGitReads.DoChan(row.Directory, func() (any, error) {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				return projectGit(context.WithoutCancel(ctx), row.Directory, true), nil
+			})
+			select {
+			case result := <-read:
+				row.Git = result.Val.(*ProjectGit)
+			case <-time.After(projectGitWait):
+				projectGitMu.Lock()
+				row.Git = projectGitCache[row.Directory].git
+				projectGitMu.Unlock()
+			}
 		}(&rows[i])
 	}
 	wg.Wait()

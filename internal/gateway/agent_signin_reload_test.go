@@ -66,10 +66,19 @@ func TestSignInRestartsTheChatsThatWaitedForIt(t *testing.T) {
 	chat("session-unrelated", "claude", map[string]any{"title": "Interrupted to steer"})
 	chat("session-older-adapter", "claude", map[string]any{"title": "The agent could not run this prompt", "description": `{"code":-32000,"message":"Authentication required"}`})
 	queue := obs.NewQueue()
-	g.reloadSignedOutChats(obs.WithSink(t.Context(), queue, obs.Metadata{}), "claude")
+	g.reloadSignedOutChats(obs.WithSink(t.Context(), queue, obs.Metadata{}), "claude", [32]byte{1})
 	slices.Sort(restarted)
 	if !slices.Equal(restarted, []string{"session-older-adapter", "session-waiting"}) {
 		t.Fatalf("restarted %v", restarted)
+	}
+	// Every round asks again; a chat restarts once per sign-in, so a dead one cannot loop.
+	g.reloadSignedOutChats(t.Context(), "claude", [32]byte{1})
+	if len(restarted) != 2 {
+		t.Fatalf("restarted again on the same sign-in: %v", restarted)
+	}
+	g.reloadSignedOutChats(t.Context(), "claude", [32]byte{2})
+	if len(restarted) != 4 {
+		t.Fatalf("a new sign-in did not restart the waiting chats: %v", restarted)
 	}
 	for len(queue.Events) > 0 {
 		if event := <-queue.Events; event.Level == "error" {
@@ -94,7 +103,7 @@ func TestSignInStartsAChatThatCouldNotStartWithoutIt(t *testing.T) {
 	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=? WHERE id='session-refused'", session.SessionTimestamp(time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	g.reloadSignedOutChats(t.Context(), "claude")
+	g.reloadSignedOutChats(t.Context(), "claude", [32]byte{1})
 	g.starting.Wait()
 	if got := <-launched; got.ID != "session-refused" {
 		t.Fatalf("started %s", got.ID)

@@ -93,8 +93,12 @@ func (g *Gateway) syncAgentCredentials(ctx context.Context, signedIn string) {
 		}
 		if installed {
 			g.agents.forget()
-			// A sign-in made on another machine arrived: the chats here that waited for it continue.
-			obs.Go("gateway.reload_signed_out_chats", func() { g.reloadSignedOutChats(context.WithoutCancel(ctx), string(agent.Target)) })
+		}
+		// The chats here that waited for a sign-in continue on the one this machine now holds.
+		if local, _, _ := readAgentCredential(path); local != nil && (agent.Login.ValidCredential == nil || agent.Login.ValidCredential(local)) {
+			obs.Go("gateway.reload_signed_out_chats", func() {
+				g.reloadSignedOutChats(context.WithoutCancel(ctx), string(agent.Target), sha256.Sum256(local))
+			})
 		}
 	}
 }
