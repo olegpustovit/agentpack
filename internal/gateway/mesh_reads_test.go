@@ -194,6 +194,10 @@ func TestMeshRecentSessionListKeepsOlderBookmarks(t *testing.T) {
 			info.Directory, info.DefinitionRoot = project+"/subproject", project
 		case 4:
 			info.Directory = project
+		case 5:
+			info.Directory, info.ParentID = project, "session-old-000"
+		case 6:
+			info.Directory, info.WorktreeOf, info.ParentID = "/agentpack/worktrees/0123456789abcdef/helper", project, "session-missing-parent"
 		}
 		if err := session.UpsertSession(t.Context(), store, info); err != nil {
 			t.Fatal(err)
@@ -241,7 +245,7 @@ func TestMeshRecentSessionListKeepsOlderBookmarks(t *testing.T) {
 	if err := json.Unmarshal(old.Body.Bytes(), &row); old.Code != http.StatusOK || err != nil || row.ID != "session-old-000" {
 		t.Fatalf("old bookmark status=%d id=%q err=%v", old.Code, row.ID, err)
 	}
-	if _, err := store.Exec("UPDATE sessions SET hidden=1 WHERE id='session-old-004'; UPDATE sessions SET archived_at=last_used WHERE id='session-old-001'"); err != nil {
+	if _, err := store.Exec("UPDATE sessions SET hidden=1 WHERE id='session-old-004'; UPDATE sessions SET archived_at=last_used WHERE id='session-old-001'; UPDATE sessions SET ended_at=0 WHERE id='session-old-005'"); err != nil {
 		t.Fatal(err)
 	}
 	history := request("/api/sessions?directory=" + url.QueryEscape(project))

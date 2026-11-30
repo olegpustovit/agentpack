@@ -70,7 +70,7 @@ func (g *Gateway) listSessions(ctx context.Context, node, directory string, rece
 		query += " WHERE " + where + " AND (ended_at=0 OR transport='acp')"
 	}
 	if directory != "" {
-		query += " AND (directory=? OR worktree_of=? OR (worktree_of='' AND definition_root=?))"
+		query += " AND parent_id='' AND (directory=? OR worktree_of=? OR (worktree_of='' AND definition_root=?))"
 		args = append(args, directory, directory, directory)
 	}
 	entries, err := session.QuerySessions(ctx, g.store.Reader, query+" ORDER BY last_used DESC,id DESC", args...)
