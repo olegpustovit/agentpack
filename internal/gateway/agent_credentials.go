@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // Sign-in files are small; anything larger is not one.
@@ -162,12 +164,17 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 		return false, g.publishAgentCredential(ctx, key, shared)
 	case localUsable && same && (!known || localChanged || sharedNewer):
 		return false, g.recordAgentCredential(ctx, key, shared)
-	// One renewer: Main when there is one (none while it is away or released), else the publisher.
-	// No failover on timeout: both sides of a partition would spend the token.
-	case agent.Login.Refresh != nil && shared.Node == node && (roles.MainNode == "" || roles.ActsAsMain(node)) && localUsable && same && g.caughtUp():
+	// The renewer (Main when there is one, else the publisher) renews when due; every other holder
+	// takes over in turn once the renewer is that late, so a machine that is off or failing never
+	// leaves the token to the agent's own refresh, which every machine would spend at once.
+	case agent.Login.Refresh != nil && localUsable && same && g.caughtUp():
+		late, err := g.renewalTurn(ctx, roles, shared.Node, node)
+		if err != nil {
+			return false, err
+		}
 		// Once sent, the server may rotate the token whatever happens here: a shutdown must not drop the answer.
 		ctx := context.WithoutCancel(ctx)
-		renewed, err := agent.Login.Refresh(ctx, local)
+		renewed, err := agent.Login.Refresh(ctx, local, late)
 		// shortcut: only the renewing gateway reports it; elsewhere expires_at shows the expiry
 		// Only the provider's refusal marks the sign-in expired: after a network error or an outage
 		// the token may still work.
@@ -190,9 +197,40 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 			// The spent file stays recorded as unchanged, so the next round installs the renewal instead of publishing it.
 			return false, errors.Join(publishErr, installErr, g.recordAgentCredential(ctx, key, sharedAgentCredential{Data: local, Rev: credential.Rev}))
 		}
+		_, event := obs.Start(ctx, "gateway", "agent_renewal")
+		event.Set("harness", string(agent.Target))
+		event.Set("late", late.String())
+		event.End()
 		return installed, publishErr
 	}
 	return false, nil
+}
+
+// Each machine after the renewer waits one more step past the due time. Six machines take 25
+// minutes, inside Claude Code's 55 between agentpack's renewal and its own.
+const renewalStep = 5 * time.Minute
+
+// renewalTurn is how long past due this machine waits before renewing: nothing for the renewer,
+// then a step per machine before it in node order. A renewal publishes its machine as the renewer.
+func (g *Gateway) renewalTurn(ctx context.Context, roles state.MainState, publisher, node string) (time.Duration, error) {
+	renewer := cmp.Or(roles.MainNode, publisher)
+	if renewer == node && (roles.MainNode == "" || roles.ActsAsMain(node)) {
+		return 0, nil
+	}
+	nodes, err := g.store.Mesh().Nodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	turn := 1
+	for _, other := range nodes {
+		if other.ID == node {
+			break
+		}
+		if other.ID != renewer {
+			turn++
+		}
+	}
+	return time.Duration(turn) * renewalStep, nil
 }
 
 func (g *Gateway) installedAgentCredential(ctx context.Context, key string) (installedCredential, bool, error) {

@@ -20,10 +20,10 @@ func TestRefreshCredentialRenewsAnHourAhead(t *testing.T) {
 		data, _ := json.Marshal(map[string]any{"mcpOAuth": map[string]any{"x": "kept"}, "claudeAiOauth": map[string]any{"accessToken": "old", "refreshToken": "old-refresh", "expiresAt": expires.UnixMilli(), "scopes": []string{"user:inference"}, "subscriptionType": "max"}})
 		return data
 	}
-	if renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(2*time.Hour))); renewed != nil || err != nil || grant != nil {
+	if renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(2*time.Hour)), 0); renewed != nil || err != nil || grant != nil {
 		t.Fatalf("renewed early: %s %v", renewed, err)
 	}
-	renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(30*time.Minute)))
+	renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(30*time.Minute)), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

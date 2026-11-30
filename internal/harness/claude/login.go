@@ -109,9 +109,9 @@ const oauthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 // all of them, so no two machines ever spend the same rotating refresh token.
 const refreshAhead = time.Hour
 
-// RefreshCredential renews the sign-in in CredentialFile's contents when it is due, and returns
-// nil when it is not (or the file holds no Claude account sign-in).
-func RefreshCredential(ctx context.Context, data []byte) ([]byte, error) {
+// RefreshCredential renews the sign-in in CredentialFile's contents once it has been due for late,
+// and returns nil before (or when the file holds no Claude account sign-in).
+func RefreshCredential(ctx context.Context, data []byte, late time.Duration) ([]byte, error) {
 	var file map[string]any
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, err
@@ -119,7 +119,7 @@ func RefreshCredential(ctx context.Context, data []byte) ([]byte, error) {
 	oauth, _ := file["claudeAiOauth"].(map[string]any)
 	refresh, _ := oauth["refreshToken"].(string)
 	expires, _ := oauth["expiresAt"].(float64)
-	if refresh == "" || time.Until(time.UnixMilli(int64(expires))) > refreshAhead {
+	if refresh == "" || time.Until(time.UnixMilli(int64(expires))) > refreshAhead-late {
 		return nil, nil
 	}
 	var scopes []string

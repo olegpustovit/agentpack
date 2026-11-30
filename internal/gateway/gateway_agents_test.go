@@ -100,9 +100,9 @@ func TestSharedAgentsReportsMetadataOnly(t *testing.T) {
 	}
 	network.Agents = []registry.Entry{
 		{Harness: harness.Harness{Target: harness.Claude}, Login: &harness.LoginSpec{Credential: file("claude"), FreshnessExpires: true, Freshness: func([]byte) time.Time { return expiry },
-			Refresh: func(context.Context, []byte) ([]byte, error) { return nil, failing }}},
+			Refresh: func(context.Context, []byte, time.Duration) ([]byte, error) { return nil, failing }}},
 		{Harness: harness.Harness{Target: harness.Codex}, Login: &harness.LoginSpec{Credential: file("codex"), Freshness: func([]byte) time.Time { return time.Unix(1, 0) },
-			Refresh: func(context.Context, []byte) ([]byte, error) { return nil, nil }}},
+			Refresh: func(context.Context, []byte, time.Duration) ([]byte, error) { return nil, nil }}},
 		{Harness: harness.Harness{Target: harness.Cursor}, Login: &harness.LoginSpec{Credential: file("cursor"), FreshnessExpires: true, Freshness: func([]byte) time.Time { return time.Unix(1, 0) }}},
 		{Harness: harness.Harness{Target: harness.Grok}, Login: &harness.LoginSpec{Credential: file("grok")}},
 		{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Credential: file("agy")}},

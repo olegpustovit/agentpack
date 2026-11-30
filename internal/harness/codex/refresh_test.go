@@ -21,10 +21,13 @@ func TestRefreshCredentialRenewsADayBeforeCodex(t *testing.T) {
 		data, _ := json.Marshal(map[string]any{"auth_mode": "chatgpt", "last_refresh": last.Format(time.RFC3339Nano), "tokens": map[string]any{"id_token": "old.id.token", "access_token": "old", "refresh_token": "old-refresh", "account_id": "account"}})
 		return data
 	}
-	if renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(-6*24*time.Hour))); renewed != nil || err != nil || grant != nil {
+	if renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(-6*24*time.Hour)), 0); renewed != nil || err != nil || grant != nil {
 		t.Fatalf("renewed early: %s %v", renewed, err)
 	}
-	renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(-7*24*time.Hour-time.Minute)))
+	if renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(-7*24*time.Hour-time.Minute)), 5*time.Minute); renewed != nil || err != nil || grant != nil {
+		t.Fatalf("a later turn renewed before it came: %s %v", renewed, err)
+	}
+	renewed, err := RefreshCredential(t.Context(), file(time.Now().Add(-7*24*time.Hour-time.Minute)), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

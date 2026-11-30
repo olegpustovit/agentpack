@@ -127,7 +127,7 @@ type LoginSpec struct {
 	Freshness func([]byte) time.Time
 	// FreshnessExpires says Freshness is when the token expires, not when it was issued.
 	FreshnessExpires bool
-	// Refresh renews a rotating sign-in ahead of the agent, returning nil when it is not due; only
-	// Main calls it, or without a Main the machine that published the shared sign-in.
-	Refresh func(context.Context, []byte) ([]byte, error)
+	// Refresh renews a rotating sign-in ahead of the agent once it has been due for at least late,
+	// returning nil before. The renewer passes 0; every other holder passes its turn to take over.
+	Refresh func(ctx context.Context, data []byte, late time.Duration) ([]byte, error)
 }

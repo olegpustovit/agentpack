@@ -88,7 +88,7 @@ func TestOpenReopenAndDurability(t *testing.T) {
 		}
 	})
 	for _, db := range []*sql.DB{store.DB, store.Reader} {
-		for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "busy_timeout": "5000"} {
+		for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "busy_timeout": "30000"} {
 			var got string
 			if err := db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil {
 				t.Fatal(err)

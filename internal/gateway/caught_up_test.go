@@ -45,8 +45,10 @@ func pass(g *Gateway, now *time.Time, elapsed time.Duration) {
 func countedRenewal(t *testing.T, g *Gateway, node string) func() int {
 	t.Helper()
 	asked := 0
-	agent := registry.Entry{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Refresh: func(context.Context, []byte) ([]byte, error) {
-		asked++
+	agent := registry.Entry{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Refresh: func(_ context.Context, _ []byte, late time.Duration) ([]byte, error) {
+		if late == 0 { // due now: only the renewer's turn has come
+			asked++
+		}
 		return nil, nil
 	}}}
 	path := filepath.Join(t.TempDir(), "token")

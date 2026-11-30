@@ -24,8 +24,8 @@ func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {
 	t.Cleanup(func() { network.Agents = saved })
 	renewals := 0
 	agentRewrite := "" // the agent writes this file while a renewal is in flight
-	network.Agents = []registry.Entry{{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Credential: func() string { return path }, Refresh: func(_ context.Context, data []byte) ([]byte, error) {
-		if !strings.HasPrefix(string(data), `{"renew"`) {
+	network.Agents = []registry.Entry{{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Credential: func() string { return path }, Refresh: func(_ context.Context, data []byte, late time.Duration) ([]byte, error) {
+		if late > 0 || !strings.HasPrefix(string(data), `{"renew"`) {
 			return nil, nil // not due
 		}
 		renewals++
@@ -365,8 +365,8 @@ func TestAgentCredentialRenewalSurvivesShutdownAndAFailedWrite(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)
 	path := filepath.Join(t.TempDir(), "token")
 	var renew func() []byte
-	agent := registry.Entry{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Refresh: func(ctx context.Context, _ []byte) ([]byte, error) {
-		if renew == nil {
+	agent := registry.Entry{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Refresh: func(ctx context.Context, _ []byte, late time.Duration) ([]byte, error) {
+		if renew == nil || late > 0 {
 			return nil, nil
 		}
 		renewed := renew()
@@ -421,6 +421,42 @@ func TestAgentCredentialRenewalSurvivesShutdownAndAFailedWrite(t *testing.T) {
 }
 
 // With a Main it alone renews, once it has claimed the row; without one the publisher does.
+func TestAgentCredentialAnotherHolderRenewsWhenTheRenewerIsLate(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	self, err := g.store.NodeID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	overdue := time.Duration(-1) // how long the token has been due
+	agent := registry.Entry{Harness: harness.Harness{Target: harness.Agy}, Login: &harness.LoginSpec{Refresh: func(_ context.Context, _ []byte, late time.Duration) ([]byte, error) {
+		if overdue < late {
+			return nil, nil
+		}
+		return []byte(`{"n":2}`), nil
+	}}}
+	path := filepath.Join(t.TempDir(), "token")
+	writeCredential(t, path, []byte(`{"n":1}`))
+	round := func() {
+		t.Helper()
+		if _, err := g.syncAgentCredential(t.Context(), agent, path, self, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round() // publishes
+	shared, peerPublish := credentialRow(t, g, "agy/token")
+	row := shared()
+	row.Node = "birch" // the renewer is another machine
+	peerPublish(row)
+	overdue = 0
+	if round(); shared().Rev != row.Rev {
+		t.Fatal("a holder renewed on the renewer's turn")
+	}
+	overdue = renewalStep
+	if round(); shared().Rev != row.Rev+1 || shared().Node != self || string(shared().Data) != `{"n":2}` {
+		t.Fatalf("a holder did not take over from a late renewer: %+v", shared())
+	}
+}
+
 func TestAgentCredentialOnlyMainRenewsWhileThereIsOne(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)
 	self, err := g.store.NodeID(t.Context())

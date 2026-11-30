@@ -458,9 +458,9 @@ const oauthClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 // machine renew for all of them, so no two machines ever spend the same rotating refresh token.
 const refreshAfter = 7 * 24 * time.Hour
 
-// RefreshCredential renews the ChatGPT sign-in in an auth.json when it is due, and returns nil when
-// it is not (or the file holds an API key).
-func RefreshCredential(ctx context.Context, data []byte) ([]byte, error) {
+// RefreshCredential renews the ChatGPT sign-in in an auth.json once it has been due for late, and
+// returns nil before (or when the file holds an API key).
+func RefreshCredential(ctx context.Context, data []byte, late time.Duration) ([]byte, error) {
 	var auth struct {
 		LastRefresh time.Time `json:"last_refresh"`
 		Tokens      struct {
@@ -470,7 +470,7 @@ func RefreshCredential(ctx context.Context, data []byte) ([]byte, error) {
 	if err := json.Unmarshal(data, &auth); err != nil {
 		return nil, err
 	}
-	if auth.Tokens.RefreshToken == "" || time.Since(auth.LastRefresh) < refreshAfter {
+	if auth.Tokens.RefreshToken == "" || time.Since(auth.LastRefresh) < refreshAfter+late {
 		return nil, nil
 	}
 	return RefreshAuth(ctx, data)

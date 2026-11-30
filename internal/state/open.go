@@ -36,7 +36,7 @@ func Open(home string) (*Store, error) {
 	if err := prepareStateFile(path); err != nil {
 		return nil, err
 	}
-	params := url.Values{"_journal_mode": {"WAL"}, "_synchronous": {"FULL"}, "_busy_timeout": {"5000"}, "_txlock": {"immediate"}}
+	params := url.Values{"_journal_mode": {"WAL"}, "_synchronous": {"FULL"}, "_busy_timeout": {"30000"}, "_txlock": {"immediate"}}
 	dsn := "file:" + url.PathEscape(filepath.ToSlash(path)) + "?"
 	writer, err := sql.Open(driverName, dsn+params.Encode())
 	if err != nil {
