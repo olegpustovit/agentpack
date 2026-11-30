@@ -108,19 +108,19 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
       {items.map((item, index) => {
         const src = userImageSrc(machine, sessionId, item.blob)
         const label = item.name || `image ${index + 1}`
-        if (src) {
+        if (src && item.kind !== "file") {
           return (
             <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} className="rounded-(--r-pop) border-[0.5px] border-(--sep) p-0" onClick={() => setQuickLook(index)}>
               <img src={src} alt={item.name ?? ""} width={item.width} height={item.height} className="max-h-48 max-w-full rounded-(--r-pop) object-contain" />
             </button>
           )
         }
-        const href = safeLink(item.uri)
+        const href = item.kind === "file" ? src : safeLink(item.uri)
         const name = item.name || item.uri
         if (!name) return null
         const chip = "inline-flex max-w-full items-center gap-(--s2) rounded-(--r-ctl) border-[0.5px] border-(--sep) px-(--s3) py-(--s1) text-(length:--fs-sm) text-(--fg)"
         return href ? (
-          <a key={`${item.uri}-${index}`} data-slot="attachment-link" href={href} target="_blank" rel="noopener noreferrer" className={cn(chip, "hover:bg-(--hover)")}>
+          <a key={`${item.blob ?? item.uri}-${index}`} data-slot="attachment-link" href={href} download={item.kind === "file" ? label : undefined} target={item.kind === "file" ? undefined : "_blank"} rel="noopener noreferrer" className={cn(chip, "hover:bg-(--hover)")}>
             <ExternalLink aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
             <span className="truncate">{name}</span>
           </a>

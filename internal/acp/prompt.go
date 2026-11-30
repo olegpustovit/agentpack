@@ -16,7 +16,7 @@ func Accepted(ctx context.Context) {
 	}
 }
 
-// PromptImage references an image blob stored under the worker session directory.
+// PromptImage references an attachment blob stored under the worker session directory.
 type PromptImage struct {
 	Sha           string
 	Name          string

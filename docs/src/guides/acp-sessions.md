@@ -80,12 +80,12 @@ Worker routes (gateway proxies as `/api/sessions/{id}/conversation/...` with the
 - `POST /conversation/prompt`, `/cancel`, `/permission`, `/elicitation`, `/config`
 - `POST /conversation/revert` — body `{turn}` (1-based; a turn starts at each user prompt). Restores the turn's edited files from the worker's own log: every file must still match the turn's final text, all are checked before any is written, created files are deleted, paths must stay inside the session directory. Refused with 409 while a turn runs.
 - `GET /conversation/config-options`
-- `GET /blobs/{sha}` — session-scoped PNG/JPEG/GIF/WebP images, 20 MiB each and 100 MiB total or 128 images per session (whichever limit is reached first)
+- `GET /blobs/{sha}` — session-scoped attachments, 20 MiB each and 100 MiB total or 128 files per session (whichever limit is reached first)
 
-All writes to an existing ACP session—including prompts, cancellation, config changes, image uploads, permission/elicitation answers, rename, stop, and restart—require the session's recorded owner. Browser writes match the authenticated account email. Peers match by immutable Tailscale stable node ID and user; local transports match by user and host. Other actors can read the conversation and images but cannot modify the session; a missing owner identity is read-only.
+All writes to an existing ACP session—including prompts, cancellation, config changes, attachment uploads, permission/elicitation answers, rename, stop, and restart—require the session's recorded owner. Browser writes match the authenticated account email. Peers match by immutable Tailscale stable node ID and user; local transports match by user and host. Other actors can read the conversation and attachments but cannot modify the session; a missing owner identity is read-only.
 
-Uploaded image MIME is detected from the stored blob bytes before the ACP agent receives it; client-supplied MIME is ignored.
-A new chat's first message can carry up to 32 images, 20 MiB in total, sent inside the start request (`first_images`).
+Use **Attach files** in an existing or new chat. Claude receives PDFs as document blocks and UTF-8 text files as context. Other formats are sent as local file links for the agent to open with its available tools. The gateway determines the attachment type from its bytes. PNG, JPEG, GIF and WebP preview in chat, and other files download from the message.
+A new chat's first message can carry up to 32 files, 20 MiB in total, sent inside the start request (`first_images`).
 Images an agent sends in its reply, or a tool returns (an MCP screenshot, say), are moved from the event into the same blob store, so the log keeps only `sha256:` references and the chat loads them from `/blobs/{sha}`; embedded text resources show as text and links as chips (opened only for `http(s)` URLs). An image that cannot be stored (over the caps, not PNG/JPEG/GIF/WebP, invalid) is shown as a short note instead and never fails the turn. Subagent updates the worker logs raw keep their content as sent. Terminal content blocks are not rendered; shell output comes from the tool's `output`/`rawOutput`.
 ACP terminal output is capped at 4 MiB; nested terminal process groups are terminated on release or worker shutdown. Complete stdout frames over 4 MiB are dropped; an unterminated oversized frame closes the stream after 10 seconds.
 Session stop/restart are distinct from turn cancel: stop terminates the ACP adapter process; restart replaces it and reloads the native session. Both retain the existing session owner checks.
@@ -113,7 +113,7 @@ Agentpack uses native bypass modes where available, including Claude's Bypass Pe
 
 ## Opening the web UI
 
-On a TTY, bare `agentpack` and the `ap` symlink (installed beside the binary) print the running gateway's URL and open it in the default browser; inside an agent session they only print it. Chats, permission answers, queued prompts, goals and image attachments all live in the gateway web UI. When no gateway is running, the command says to start one with `ap gateway start`.
+On a TTY, bare `agentpack` and the `ap` symlink (installed beside the binary) print the running gateway's URL and open it in the default browser; inside an agent session they only print it. Chats, permission answers, queued prompts, goals and file attachments all live in the gateway web UI. When no gateway is running, the command says to start one with `ap gateway start`.
 
 ## Signing agents in
 

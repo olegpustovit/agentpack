@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -51,6 +50,9 @@ func promptLogFields(input acp.PromptInput) map[string]any {
 				"name": image.Name,
 				"kind": image.Kind,
 			}
+			if image.Kind == "file" {
+				item["mime"] = image.Mime
+			}
 			if image.Width > 0 {
 				item["width"] = image.Width
 			}
@@ -76,12 +78,12 @@ func promptLogFields(input acp.PromptInput) map[string]any {
 func SanitizePromptImageName(name string) string {
 	name = strings.TrimSpace(acp.StripControls(path.Base(strings.ReplaceAll(name, "\\", "/"))))
 	if name == "" || name == "." || name == ".." || name == "/" {
-		return "image"
+		return "attachment"
 	}
 	return name
 }
 
-func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable bool) ([]sdkacp.ContentBlock, acp.PromptInput, error) {
+func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable, embedDocuments bool) ([]sdkacp.ContentBlock, acp.PromptInput, error) {
 	var blocks []sdkacp.ContentBlock
 	if input.Image != nil && input.ResourceLink != nil ||
 		len(input.Images) > 0 && (input.Image != nil || input.ResourceLink != nil) {
@@ -92,7 +94,7 @@ func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable 
 	}
 	if len(input.Images) > 0 {
 		if len(input.Images) > MaxPromptImages {
-			return nil, input, errors.New("too many prompt images")
+			return nil, input, errors.New("too many prompt attachments")
 		}
 		if sessionDir == "" {
 			return nil, input, errors.New("blob store unavailable")
@@ -104,20 +106,17 @@ func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable 
 			if err != nil {
 				return nil, input, err
 			}
-			data, err := os.ReadFile(BlobPath(sessionDir, sha))
+			data, err := ReadSessionBlob(sessionDir, sha)
 			if err != nil {
 				return nil, input, err
 			}
 			totalBytes += int64(len(data))
 			if totalBytes > MaxSessionBlobBytes {
-				return nil, input, errors.New("prompt image data exceeds session storage limit")
+				return nil, input, errors.New("prompt attachment data exceeds session storage limit")
 			}
-			mime := SniffBlobMIME(data)
-			if mime == "" {
-				return nil, input, errors.New("unsupported blob type")
-			}
+			mime := AttachmentMIME(data)
 			image.Sha, image.Mime, image.Name = sha, mime, SanitizePromptImageName(image.Name)
-			if imageCapable {
+			if imageCapable && strings.HasPrefix(mime, "image/") {
 				image.Kind = "image"
 				normalized = append(normalized, image)
 				blocks = append(blocks, sdkacp.ContentBlock{
@@ -134,6 +133,19 @@ func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable 
 				return nil, input, err
 			}
 			image.Kind = "resource_link"
+			if !strings.HasPrefix(mime, "image/") {
+				image.Kind = "file"
+				image.Width, image.Height = 0, 0
+				if embedDocuments && (mime == "application/pdf" || mime == "text/plain") {
+					block = sdkacp.ResourceBlock(sdkacp.EmbeddedResourceResource{
+						BlobResourceContents: &sdkacp.BlobResourceContents{
+							Uri: block.ResourceLink.Uri, MimeType: &mime, Blob: base64.StdEncoding.EncodeToString(data),
+						},
+					})
+				} else {
+					blocks = append(blocks, sdkacp.TextBlock("Attached file: "+strconv.Quote(image.Name)))
+				}
+			}
 			normalized = append(normalized, image)
 			blocks = append(blocks, block)
 		}
@@ -149,7 +161,7 @@ func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable 
 			return nil, input, err
 		}
 		path := BlobPath(sessionDir, sha)
-		data, err := os.ReadFile(path)
+		data, err := ReadSessionBlob(sessionDir, sha)
 		if err != nil {
 			return nil, input, err
 		}
@@ -184,7 +196,7 @@ func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable 
 	if err != nil {
 		return nil, input, err
 	}
-	data, err := os.ReadFile(BlobPath(sessionDir, sha))
+	data, err := ReadSessionBlob(sessionDir, sha)
 	if err != nil {
 		return nil, input, err
 	}

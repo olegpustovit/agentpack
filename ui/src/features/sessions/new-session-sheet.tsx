@@ -19,7 +19,7 @@ import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
 import { configRole, parseConfigOptions, type ConfigOption } from "@/features/conversation/config-options"
 import { agentSnapshotQuery } from "@/features/conversation/queries"
 import { AttachmentRow } from "@/features/conversation/attachment-row"
-import { imageFilesFromClipboard, imageFilesFromList } from "@/features/conversation/composer-attach"
+import { filesFromClipboard, isPreviewImage } from "@/features/conversation/composer-attach"
 import { loadImageSize, revokePreview } from "@/features/conversation/upload-blob"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
@@ -57,10 +57,11 @@ function readBase64(file: File): Promise<string> {
   })
 }
 
-async function readImage(file: File): Promise<SheetImage> {
-  const [{ width, height }, data] = await Promise.all([loadImageSize(file), readBase64(file)])
+async function readAttachment(file: File): Promise<SheetImage> {
+  const image = isPreviewImage(file.type)
+  const [{ width, height }, data] = await Promise.all([image ? loadImageSize(file) : { width: 0, height: 0 }, readBase64(file)])
   // A blob: preview, because the gateway's CSP refuses data: images.
-  return { name: file.name, width, height, data, size: file.size, previewUrl: URL.createObjectURL(file) }
+  return { name: file.name, width, height, data, size: file.size, previewUrl: image ? URL.createObjectURL(file) : "" }
 }
 
 function launchChoices(option: Extract<ConfigOption, { type: "select" }>, label: string) {
@@ -399,19 +400,18 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     })
   }
 
-  async function attachImages(files: File[]) {
+  async function attachFiles(files: File[]) {
     if (history || view !== "chat" || showProjectPicker || !row || !mutable || reading || files.length === 0) return
-    const allowed = imageFilesFromList(files)
     start.reset()
-    setImageError(allowed.length < files.length ? "Only PNG, JPEG, GIF and WebP images can be attached." : undefined)
-    const bytes = [...images, ...allowed].reduce((sum, item) => sum + item.size, 0)
-    if (images.length + allowed.length > maxImages || bytes > maxImageBytes) {
-      setImageError("Attach up to 32 images, 20 MiB in total.")
+    setImageError(undefined)
+    const bytes = [...images, ...files].reduce((sum, item) => sum + item.size, 0)
+    if (images.length + files.length > maxImages || bytes > maxImageBytes) {
+      setImageError("Attach up to 32 files, 20 MiB in total.")
       return
     }
     setReading(true)
-    for (const file of allowed) {
-      await readImage(file).then(
+    for (const file of files) {
+      await readAttachment(file).then(
         (image) => setImages((current) => [...current, image]),
         () => setImageError(`Couldn't read ${file.name}.`),
       )
@@ -533,7 +533,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       onDrop={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return
         event.preventDefault()
-        void attachImages(Array.from(event.dataTransfer.files))
+        void attachFiles(Array.from(event.dataTransfer.files))
       }}
       className="contents"
     >
@@ -700,10 +700,10 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                         onSelect={(event) => setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })}
                         onBlur={() => setHintsClosed(true)}
                         onPaste={(event) => {
-                          const files = imageFilesFromClipboard(event.clipboardData)
+                          const files = filesFromClipboard(event.clipboardData)
                           if (files.length > 0) {
                             event.preventDefault()
-                            void attachImages(files)
+                            void attachFiles(files)
                           }
                         }}
                         onChange={(event) => {
@@ -743,8 +743,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                   )}
                   {view === "chat" && images.length > 0 && (
                     <div className="flex max-h-[30dvh] min-w-0 flex-col gap-(--s2) overflow-y-auto px-(--s3) pt-(--s2)">
-                      {images.map((image) => (
-                        <AttachmentRow key={image.previewUrl} name={image.name} previewUrl={image.previewUrl} disabled={!mutable} onRemove={() => removeImage(image)} />
+                      {images.map((image, index) => (
+                        <AttachmentRow key={index} name={image.name} previewUrl={image.previewUrl} disabled={!mutable} onRemove={() => removeImage(image)} />
                       ))}
                     </div>
                   )}
@@ -803,16 +803,15 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                         <input
                           ref={fileRef}
                           type="file"
-                          accept="image/png,image/jpeg,image/gif,image/webp"
                           multiple
                           className="hidden"
                           onChange={(event) => {
                             const files = Array.from(event.currentTarget.files ?? [])
                             event.currentTarget.value = ""
-                            void attachImages(files)
+                            void attachFiles(files)
                           }}
                         />
-                        <Button type="button" size="icon" variant="ghost" aria-label="Attach image" title="Attach images" disabled={reading} onClick={() => fileRef.current?.click()}>
+                        <Button type="button" size="icon" variant="ghost" aria-label="Attach files" title="Attach files" disabled={reading} onClick={() => fileRef.current?.click()}>
                           <Plus aria-hidden />
                         </Button>
                       </>
@@ -946,13 +945,13 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
             {start.error && !worktreeError && <FieldError>{start.needsTerminalUpdate
               ? `Needs update · Install a newer Agentpack on ${machineName} to launch a terminal.`
               : start.needsImagesUpdate
-                ? `Needs update · Install a newer Agentpack on ${machineName} to attach images, or remove them.`
+                ? `Needs update · Install a newer Agentpack on ${machineName} to attach files, or remove them.`
                 : start.error.message}</FieldError>}
             <SheetActions pinned={false}>
               {!showProjectPicker && (
                 <>
                   {resuming && hasMessage && (
-                    <Button type="button" disabled={blocked || images.length > 0} title={images.length > 0 ? "Remove images to resume without sending" : undefined}
+                    <Button type="button" disabled={blocked || images.length > 0} title={images.length > 0 ? "Remove attachments to resume without sending" : undefined}
                       className="disabled:pointer-events-auto" onClick={() => launch()}>Resume only</Button>
                   )}
                   <Button type="submit" variant="primary" disabled={blocked}>

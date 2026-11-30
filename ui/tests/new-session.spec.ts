@@ -302,7 +302,7 @@ test("images attach to the first message, and an older machine says Needs update
   const attach = () => sheet.locator('input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: png })
   const row = sheet.getByText("Image attached · shot.png")
   const send = sheet.getByRole("button", { name: "Start and send" })
-  await expect(sheet.getByRole("button", { name: "Attach image" })).toBeEnabled()
+  await expect(sheet.getByRole("button", { name: "Attach files" })).toBeEnabled()
   await attach()
   await expect(row).toBeVisible()
   await expect(sheet.locator("img[src^='blob:']")).toBeVisible()

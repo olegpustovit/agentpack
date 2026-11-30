@@ -1055,7 +1055,7 @@ func (p *acpPrompter) prompt(ctx context.Context, input acp.PromptInput) (result
 	if c == nil {
 		return errors.New("acp session not ready")
 	}
-	blocks, loggedInput, err := promptContentBlocks(p.sessionDir, input, images)
+	blocks, loggedInput, err := promptContentBlocks(p.sessionDir, input, images, p.harness == "claude")
 	if err != nil {
 		return err
 	}
@@ -1194,7 +1194,7 @@ func (p *acpPrompter) steerPrompt(ctx context.Context, conv *ConversationSession
 	if !active {
 		return false, nil
 	}
-	blocks, loggedInput, err := promptContentBlocks(p.sessionDir, input, images)
+	blocks, loggedInput, err := promptContentBlocks(p.sessionDir, input, images, p.harness == "claude")
 	if err != nil {
 		return false, err
 	}
@@ -1238,7 +1238,7 @@ func (p *acpPrompter) steer(ctx context.Context, input acp.PromptInput) (bool, e
 	if c == nil {
 		return false, errors.New("acp session not ready")
 	}
-	blocks, loggedInput, err := promptContentBlocks(p.sessionDir, input, images)
+	blocks, loggedInput, err := promptContentBlocks(p.sessionDir, input, images, p.harness == "claude")
 	if err != nil {
 		return false, err
 	}

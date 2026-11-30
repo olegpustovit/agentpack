@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { imageFilesFromList, promptRequest, retryPromptInput } from "./composer-attach"
+import { promptRequest, retryPromptInput } from "./composer-attach"
 
 describe("composer attach", () => {
-  it("keeps every allowed image while dropping unsupported types", () => {
-    const files = [
-      new File(["x"], "a.png", { type: "image/png" }),
-      new File(["x"], "unsafe.svg", { type: "image/svg+xml" }),
-      new File(["x"], "b.webp", { type: "image/webp" }),
-    ]
-    expect(imageFilesFromList(files).map((file) => file.name)).toEqual(["a.png", "b.webp"])
+  it("sends an attachment-only PDF through the named attachment route", () => {
+    const file = { sha: "report", name: "report.pdf", mime: "application/pdf", width: 0, height: 0 }
+    expect(promptRequest("", [file], true)).toEqual({
+      path: "prompt/images",
+      body: { text: "", images: [{ sha: "report", name: "report.pdf", width: 0, height: 0 }] },
+    })
   })
   it("keeps names and dimensions in the multi-image ACP request", () => {
     expect(promptRequest("Review these", [

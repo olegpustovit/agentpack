@@ -66,7 +66,7 @@ export type UserAttachmentPayload = {
   width?: number
   height?: number
   name?: string
-  kind?: "image" | "resource_link"
+  kind?: "image" | "resource_link" | "file"
   /** A link an agent sent: shown as a chip, opened only when it is http(s). */
   uri?: string
 }

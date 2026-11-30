@@ -638,11 +638,12 @@ func TestSessionStartFirstImages(t *testing.T) {
 		t.Fatal("images are not in the session's blob store")
 	}
 
+	two[1] = firstImage{Name: "report.pdf", Data: []byte("%PDF-1.7\n")}
 	const imagesOnly = "session-22222222222222222222222222222222"
 	if w := start(imagesOnly, "acp", "", two[1:]); w.Code != http.StatusOK {
 		t.Fatalf("images only = %d %s", w.Code, w.Body.String())
 	}
-	if prompts := queued(imagesOnly); len(prompts) != 1 || prompts[0].Text != "" || len(prompts[0].Images) != 1 {
+	if prompts := queued(imagesOnly); len(prompts) != 1 || prompts[0].Text != "" || len(prompts[0].Images) != 1 || prompts[0].Images[0].Name != "report.pdf" {
 		t.Fatalf("images-only prompt = %+v", prompts)
 	}
 
@@ -657,11 +658,11 @@ func TestSessionStartFirstImages(t *testing.T) {
 		transport string
 		images    []firstImage
 	}{
-		"terminal":     {"terminal", two[1:]},
-		"not an image": {"acp", []firstImage{{Data: []byte("plain text")}}},
-		"negative":     {"acp", []firstImage{{Width: -1, Data: small}}},
-		"33 images":    {"acp", slices.Repeat(two[1:], network.MaxPromptImages+1)},
-		"over 20 MiB":  {"acp", []firstImage{{Data: png(4, network.MaxBlobBytes)}}},
+		"terminal":    {"terminal", two[1:]},
+		"empty file":  {"acp", []firstImage{{}}},
+		"negative":    {"acp", []firstImage{{Width: -1, Data: small}}},
+		"33 images":   {"acp", slices.Repeat(two[1:], network.MaxPromptImages+1)},
+		"over 20 MiB": {"acp", []firstImage{{Data: png(4, network.MaxBlobBytes)}}},
 	} {
 		// "invalid request" would read as an older gateway in the web UI.
 		if w := start(refused, tc.transport, "look", tc.images); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "invalid request") {

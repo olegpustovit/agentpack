@@ -1,4 +1,5 @@
 import { request } from "@/lib/api"
+import { isPreviewImage } from "./composer-attach"
 
 export type PendingAttachment = {
   sha: string
@@ -15,22 +16,24 @@ export async function uploadConversationBlob(
 ): Promise<PendingAttachment> {
   // request() turns a proxy's error page (Cloudflare during a restart) into a sentence.
   const { text } = await request(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/blobs`, { machine, upload: file })
-  let data: { sha?: string }
+  let data: { sha?: string; mime?: string }
   try {
-    data = JSON.parse(text) as { sha?: string }
+    data = JSON.parse(text) as typeof data
   } catch {
     throw new Error("invalid upload response")
   }
   if (!data.sha) throw new Error("invalid upload response")
-  const bitmap = await loadImageSize(file)
+  const mime = data.mime || file.type || "image/png"
+  const image = isPreviewImage(mime)
+  const bitmap = image ? await loadImageSize(file) : { width: 0, height: 0 }
   return {
     sha: data.sha,
-    mime: file.type || "image/png",
+    mime,
     width: bitmap.width,
     height: bitmap.height,
     // The browser already has the bytes; a peer gateway may not know the blob's location yet.
     // Revoked by the composer on remove or send; a restored draft previews from the server instead.
-    previewUrl: URL.createObjectURL(file),
+    previewUrl: image ? URL.createObjectURL(file) : "",
   }
 }
 
@@ -69,7 +72,7 @@ export function loadAttachments(key: string, preview: (sha: string) => string): 
     if (!Array.isArray(saved)) return []
     return saved
       .filter((item) => typeof item?.sha === "string" && /^[0-9a-f]{64}$/i.test(item.sha))
-      .map((item) => ({ sha: item.sha, mime: item.mime ?? "image/png", width: item.width ?? 0, height: item.height ?? 0, name: item.name ?? "image", previewUrl: preview(item.sha) }))
+      .map((item) => ({ sha: item.sha, mime: item.mime ?? "image/png", width: item.width ?? 0, height: item.height ?? 0, name: item.name ?? "image", previewUrl: isPreviewImage(item.mime ?? "image/png") ? preview(item.sha) : "" }))
   } catch {
     return []
   }

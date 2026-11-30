@@ -26,7 +26,7 @@ import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashH
 import { ComposerHintsMenu } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
 import { loadAttachments, revokePreview, saveAttachments, uploadConversationBlob, type PendingAttachment } from "./upload-blob"
-import { imageFilesFromClipboard, imageFilesFromList, promptRequest } from "./composer-attach"
+import { filesFromClipboard, promptRequest } from "./composer-attach"
 
 type UploadedAttachment = PendingAttachment & { name: string }
 export type SendInput = {
@@ -173,7 +173,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
     },
     failed: (error, input, retry) => {
       hud.error(
-        conversationErrorMessage(machine, input.steer ? "steer the agent" : input.attachments.length > 1 ? "send multiple images" : "send a message", error),
+        conversationErrorMessage(machine, input.steer ? "steer the agent" : input.attachments.length > 1 ? "send attachments" : "send a message", error),
         conversationNeedsUpdate(error) ? undefined : retry,
       )
     },
@@ -324,8 +324,8 @@ export function Composer({
     onSuccess: (value, file) => setAttachments((current) => [...current, { ...value, name: file.name }]),
     onError: (error, file) =>
       hud.error(
-        conversationErrorMessage(machine, "attach images", error),
-        conversationNeedsUpdate(error) ? undefined : () => void attachImages([file]),
+        conversationErrorMessage(machine, "attach files", error),
+        conversationNeedsUpdate(error) ? undefined : () => void attachFiles([file]),
       ),
   })
 
@@ -409,7 +409,7 @@ export function Composer({
     setCaret({ draft: next, at: head.length })
     requestAnimationFrame(() => inputRef.current?.setSelectionRange(head.length, head.length))
   }
-  async function attachImages(files: File[]) {
+  async function attachFiles(files: File[]) {
     if (files.length === 0 || needsUpdate) return
     if (uploadingFiles.length > 0) return
     setUploadingFiles(files)
@@ -432,7 +432,7 @@ export function Composer({
       }}
       onDrop={(event) => {
         event.preventDefault()
-        void attachImages(imageFilesFromList(event.dataTransfer.files))
+        void attachFiles(Array.from(event.dataTransfer.files))
       }}
     >
       <div ref={dockRef} className="pointer-events-auto mx-auto flex w-full max-w-180 flex-col gap-(--s3)">
@@ -493,10 +493,10 @@ export function Composer({
                   setHintsClosed(false)
                 }}
                 onPaste={(event) => {
-                  const files = imageFilesFromClipboard(event.clipboardData)
+                  const files = filesFromClipboard(event.clipboardData)
                   if (files.length > 0) {
                     event.preventDefault()
-                    void attachImages(files)
+                    void attachFiles(files)
                   }
                 }}
                 onKeyDown={(event) => {
@@ -544,20 +544,19 @@ export function Composer({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp"
               multiple
               className="sr-only"
               onChange={(event) => {
-                const files = imageFilesFromList(event.currentTarget.files)
+                const files = Array.from(event.currentTarget.files ?? [])
                 event.currentTarget.value = ""
-                void attachImages(files)
+                void attachFiles(files)
               }}
             />
             <Button
               type="button"
               size="icon"
               variant="ghost"
-              aria-label="Attach image"
+              aria-label="Attach files"
               disabled={uploadingFiles.length > 0 || needsUpdate}
               onClick={() => fileInputRef.current?.click()}
             >

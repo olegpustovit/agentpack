@@ -199,7 +199,7 @@ test("AskUserQuestion form answers every question and leaves the composer usable
   await page.goto("/sessions/local/chat-one")
   const card = page.locator('[data-slot="elicitation-card"]')
   await expect(card).toContainText("Commit the work?")
-  await expect(page.getByRole("button", { name: "Attach image" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Attach files" })).toBeEnabled()
   await card.getByRole("button", { name: "Commit everything" }).click()
   const other = card.getByRole("textbox", { name: "Other" })
   await other.fill("and push")
@@ -664,6 +664,25 @@ test("attached images survive switching chats and coming back", async ({ page })
   await expect(page.getByText("Image attached · diagram.png")).toBeVisible()
   // The restored preview comes from the server, not a dead blob: URL.
   await expect(page.locator(`img[src*="/blobs/${"b".repeat(64)}"]`)).toBeVisible()
+})
+
+test("a PDF can be attached and sent without a message", async ({ page }) => {
+  const sha = "c".repeat(64)
+  const pdf = Buffer.from("%PDF-1.7\n")
+  await page.route("**/api/sessions/*/conversation/blobs", (route) => {
+    expect(route.request().postDataBuffer()).toEqual(pdf)
+    return route.fulfill({ json: { sha, mime: "application/pdf" } })
+  })
+  let posted: unknown
+  await page.route("**/api/sessions/*/conversation/prompt/images", (route) => {
+    posted = route.request().postDataJSON()
+    return route.fulfill({ json: { accepted: true } })
+  })
+  await page.goto("/sessions/local/chat-one")
+  await page.locator('input[type="file"]').setInputFiles({ name: "report.pdf", mimeType: "application/pdf", buffer: pdf })
+  await expect(page.getByText("File attached · report.pdf")).toBeVisible()
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect.poll(() => posted).toMatchObject({ text: "", images: [{ sha, name: "report.pdf", width: 0, height: 0 }] })
 })
 
 test("history replay does not animate", async ({ page }) => {

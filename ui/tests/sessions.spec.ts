@@ -477,7 +477,7 @@ test("an image can be attached before a chat claim and sent while its agent is s
   })
   await page.goto("/sessions")
   await page.getByRole("button", { name: "New Codex chat in oracle on host-a" }).click()
-  await expect(page.getByRole("button", { name: "Attach image" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Attach files" })).toBeEnabled()
   await page.locator('input[type="file"]').setInputFiles({
     name: "screen.png", mimeType: "image/png", buffer: conversationImage,
   })

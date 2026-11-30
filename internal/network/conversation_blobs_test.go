@@ -54,12 +54,23 @@ func TestServeSessionBlobRejectsBadSHA(t *testing.T) {
 	}
 }
 
-func TestStoreSessionBlobRejectsSVG(t *testing.T) {
-	_, err := StoreSessionBlob(filepath.Join(t.TempDir()), []byte("<svg></svg>"))
-	if err == nil {
-		t.Fatal("expected rejection")
+func TestSessionBlobDownloadsActiveContent(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("<svg onload='alert(1)'></svg>")
+	sha, err := StoreSessionBlob(dir, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	serveSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), dir, sha)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(data) ||
+		rec.Header().Get("Content-Type") != "application/octet-stream" ||
+		rec.Header().Get("Content-Disposition") != "attachment" ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unsafe download response: %d %v", rec.Code, rec.Header())
 	}
 }
+
 func TestBlobQuotaLimitsBytesAndFileCount(t *testing.T) {
 	if blobQuotaExceeded(MaxSessionBlobBytes-1, 1, 1) {
 		t.Fatal("last byte within quota was rejected")

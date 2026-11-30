@@ -1,6 +1,7 @@
 package network
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofrs/flock"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -24,7 +26,7 @@ const (
 	maxSessionBlobFiles = 128
 )
 
-var ErrSessionBlobQuota = errors.New("session image storage limit reached")
+var ErrSessionBlobQuota = errors.New("session attachment storage limit reached")
 var ErrBlobIntegrity = errors.New("blob integrity mismatch")
 
 func ValidateBlobSHA(sha string) (string, error) {
@@ -58,6 +60,20 @@ func SniffBlobMIME(data []byte) string {
 	return ""
 }
 
+// AttachmentMIME classifies bytes for the agent. Browser downloads use a separate policy.
+func AttachmentMIME(data []byte) string {
+	if mime := SniffBlobMIME(data); mime != "" {
+		return mime
+	}
+	if string(data[:min(len(data), 5)]) == "%PDF-" {
+		return "application/pdf"
+	}
+	if utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
+		return "text/plain"
+	}
+	return "application/octet-stream"
+}
+
 func serveSessionBlob(w http.ResponseWriter, _ *http.Request, sessionDir, shaParam string) {
 	sha, err := ValidateBlobSHA(shaParam)
 	if err != nil || sessionDir == "" {
@@ -73,14 +89,13 @@ func serveSessionBlob(w http.ResponseWriter, _ *http.Request, sessionDir, shaPar
 }
 
 func WriteSessionBlob(w http.ResponseWriter, data []byte) {
-	ctype := SniffBlobMIME(data)
+	ctype, disposition := SniffBlobMIME(data), "inline"
 	if ctype == "" {
-		http.Error(w, "blob not found", http.StatusNotFound)
-		return
+		ctype, disposition = "application/octet-stream", "attachment"
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -148,9 +163,6 @@ func sessionBlobUsage(dir string) (int, int64, error) {
 func StoreSessionBlob(sessionDir string, data []byte) (string, error) {
 	if len(data) == 0 || len(data) > MaxBlobBytes {
 		return "", errors.New("invalid blob size")
-	}
-	if SniffBlobMIME(data) == "" {
-		return "", errors.New("unsupported blob type")
 	}
 	if sessionDir == "" {
 		return "", errors.New("blob store unavailable")
@@ -251,5 +263,5 @@ func UploadSessionBlob(w http.ResponseWriter, r *http.Request, sessionDir string
 		http.Error(w, "could not record blob location", http.StatusInternalServerError)
 		return
 	}
-	WriteJSON(w, map[string]string{"sha": sha})
+	WriteJSON(w, map[string]string{"sha": sha, "mime": AttachmentMIME(data)})
 }

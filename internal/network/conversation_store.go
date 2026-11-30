@@ -545,12 +545,13 @@ func (cs *ConversationSession) storeImage(data []byte) (string, error) {
 	if store.db == nil {
 		return "", errors.New("image storage unavailable")
 	}
+	if SniffBlobMIME(data) == "" {
+		return "", errors.New("unsupported image type")
+	}
 	sha, err := StoreSessionBlob(store.directory, data)
 	switch {
 	case errors.Is(err, ErrSessionBlobQuota):
 		return "", err
-	case err != nil && SniffBlobMIME(data) == "":
-		return "", errors.New("unsupported image type")
 	case err != nil:
 		return "", errors.New("could not store it")
 	}

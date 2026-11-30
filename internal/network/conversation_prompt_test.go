@@ -29,7 +29,7 @@ func TestPromptImageMIMEUsesStoredBytes(t *testing.T) {
 	}
 	blocks, normalized, err := promptContentBlocks(sessionDir, acp.PromptInput{
 		Image: &acp.PromptImage{Sha: sha, Mime: "image/svg+xml"},
-	}, true)
+	}, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestPromptResourceLinkUsesStoredBlobURIWithoutLoggingLocalPath(t *testing.T
 		t.Fatal(err)
 	}
 	input := acp.PromptInput{ResourceLink: &acp.PromptResourceLink{Sha: sha, Name: "../\x1b[31mphoto.png"}}
-	blocks, normalized, err := promptContentBlocks(sessionDir, input, false)
+	blocks, normalized, err := promptContentBlocks(sessionDir, input, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestPromptRejectsBothImageBlockKinds(t *testing.T) {
 	_, _, err := promptContentBlocks(t.TempDir(), acp.PromptInput{
 		Image:        &acp.PromptImage{Sha: strings.Repeat("a", 64)},
 		ResourceLink: &acp.PromptResourceLink{Sha: strings.Repeat("b", 64), Name: "x.png"},
-	}, true)
+	}, true, false)
 	if err == nil {
 		t.Fatal("expected mixed image/resource-link rejection")
 	}
@@ -101,7 +101,7 @@ func TestPromptMultipleImagesFollowAgentCapability(t *testing.T) {
 			{Sha: jpegSHA, Name: `C:\private\second.jpg`},
 		},
 	}
-	blocks, normalized, err := promptContentBlocks(sessionDir, input, true)
+	blocks, normalized, err := promptContentBlocks(sessionDir, input, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestPromptMultipleImagesFollowAgentCapability(t *testing.T) {
 		t.Fatalf("image prompt log = %q", imageLog)
 	}
 
-	blocks, normalized, err = promptContentBlocks(sessionDir, input, false)
+	blocks, normalized, err = promptContentBlocks(sessionDir, input, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestPromptMultipleImagesFollowAgentCapability(t *testing.T) {
 
 func TestPromptMultipleImagesAreBounded(t *testing.T) {
 	images := make([]acp.PromptImage, MaxPromptImages+1)
-	_, _, err := promptContentBlocks(t.TempDir(), acp.PromptInput{Images: images}, false)
+	_, _, err := promptContentBlocks(t.TempDir(), acp.PromptInput{Images: images}, false, false)
 	if err == nil {
 		t.Fatal("expected excessive image count rejection")
 	}
@@ -221,5 +221,45 @@ func TestLongHandoffPointsAtTheStoredHistory(t *testing.T) {
 	}
 	if got := handoffContext(entries, ""); !strings.Contains(got, "oldest question") || strings.Contains(got, "read_conversation") {
 		t.Fatalf("without tools the whole transcript fits:\n%.300s", got)
+	}
+}
+
+func TestPromptDocumentsUseEmbeddedContentOrFileLinks(t *testing.T) {
+	dir := t.TempDir()
+	for _, attachment := range []struct {
+		name, data, mime string
+	}{
+		{"report.pdf", "%PDF-1.7\n", "application/pdf"},
+		{"notes.csv", "item,count\nbook,5", "text/plain"},
+		{"data.bin", "\x00\xff", "application/octet-stream"},
+	} {
+		t.Run(attachment.name, func(t *testing.T) {
+			sha, err := StoreSessionBlob(dir, []byte(attachment.data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := acp.PromptInput{Images: []acp.PromptImage{{Sha: sha, Name: attachment.name}}}
+			for _, embed := range []bool{true, false} {
+				blocks, normalized, err := promptContentBlocks(dir, input, true, embed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if embed && attachment.mime != "application/octet-stream" {
+					if len(blocks) != 1 || blocks[0].Resource == nil {
+						t.Fatalf("expected embedded document, got %+v", blocks)
+					}
+					doc := blocks[0].Resource.Resource.BlobResourceContents
+					if doc == nil || *doc.MimeType != attachment.mime || doc.Blob != base64.StdEncoding.EncodeToString([]byte(attachment.data)) {
+						t.Fatalf("wrong document resource: %+v", doc)
+					}
+				} else if len(blocks) != 2 || blocks[1].ResourceLink == nil || blocks[1].ResourceLink.Name != attachment.name {
+					t.Fatalf("expected named file link, got %+v", blocks)
+				}
+				logged := string(PromptLogPayload(normalized))
+				if !strings.Contains(logged, `"kind":"file"`) || !strings.Contains(logged, attachment.mime) || strings.Contains(logged, "file://") {
+					t.Fatalf("wrong attachment metadata: %s", logged)
+				}
+			}
+		})
 	}
 }

@@ -380,19 +380,19 @@ func checkFirstImages(input chatStartRequest) error {
 		return nil
 	}
 	if input.Transport != "acp" || input.ID == "" {
-		return errors.New("images need a chat with a request ID")
+		return errors.New("attachments need a chat with a request ID")
 	}
 	if len(input.FirstImages) > network.MaxPromptImages {
-		return errors.New("too many images")
+		return errors.New("too many attachments")
 	}
 	total := 0
 	for _, image := range input.FirstImages {
 		total += len(image.Data)
 		if total > network.MaxBlobBytes {
-			return errors.New("images are over 20 MiB")
+			return errors.New("attachments are over 20 MiB")
 		}
-		if image.Width < 0 || image.Height < 0 || network.SniffBlobMIME(image.Data) == "" {
-			return errors.New("images must be PNG, JPEG, GIF or WebP")
+		if image.Width < 0 || image.Height < 0 || len(image.Data) == 0 {
+			return errors.New("invalid attachment")
 		}
 	}
 	return nil
@@ -533,7 +533,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		event.Set("session_id", info.ID)
 		event.Fail(err)
 		event.End()
-		g.failStart(context.WithoutCancel(ctx), info, errors.New("The attached images could not be saved. Start the chat again."))
+		g.failStart(context.WithoutCancel(ctx), info, errors.New("The attached files could not be saved. Start the chat again."))
 		return session.StoredSession(context.WithoutCancel(ctx), g.store.Reader, info.ID)
 	}
 	g.startInBackground(ctx, info, input.forkSessionID, &input)

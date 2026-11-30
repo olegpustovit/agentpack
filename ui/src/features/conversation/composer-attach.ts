@@ -14,7 +14,7 @@ export function promptRequest(
   resourceLink?: { sha: string; name: string },
 ) {
   if (resourceLink) return { path: "prompt", body: { text, resource_link: resourceLink } }
-  if (attachments.length > 1 || (attachments.length === 1 && imageSupported === undefined)) {
+  if (attachments.length > 1 || (attachments.length === 1 && (imageSupported === undefined || !isPreviewImage(attachments[0]!.mime)))) {
     return {
       path: "prompt/images",
       body: { text, images: attachments.map(({ sha, name, width, height }) => ({ sha, name: name ?? "", width, height })) },
@@ -28,31 +28,23 @@ export function promptRequest(
 }
 
 
-const allowedImageTypes: Record<string, true> = {
-  "image/png": true,
-  "image/jpeg": true,
-  "image/gif": true,
-  "image/webp": true,
+const previewImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+
+export function isPreviewImage(mime: string): boolean {
+  return previewImageTypes.has(mime)
 }
 
-function allowedImage(file: File) {
-  return file.type in allowedImageTypes
-}
-
-export function imageFilesFromList(files: FileList | File[] | null | undefined): File[] {
-  return files ? Array.from(files).filter(allowedImage) : []
-}
-
-export function imageFilesFromClipboard(data: DataTransfer | null): File[] {
+export function filesFromClipboard(data: DataTransfer | null): File[] {
   if (!data) return []
   const files: File[] = []
   for (const item of data.items) {
     if (item.kind !== "file") continue
     const file = item.getAsFile()
-    if (file && allowedImage(file)) files.push(file)
+    if (file) files.push(file)
   }
-  return files.length > 0 ? files : imageFilesFromList(data.files)
+  return files.length > 0 ? files : Array.from(data.files)
 }
+
 export function retryPromptInput(prompt: UserMessagePayload, imageSupported: boolean): RetryPromptInput | undefined {
   const text = prompt.text?.text ?? ""
   if (prompt.images?.length) {
