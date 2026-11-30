@@ -565,15 +565,16 @@ test("removing a shared secret asks first", async ({ page }) => {
   await expect.poll(() => calls.map((call) => call.request)).toEqual(["DELETE /api/mcp/credentials/e1"])
 })
 
-test("the System sidebar has six links and shows the Vault sign-in badge", async ({ page }) => {
+test("the System rail has six links and exposes the Vault sign-in badge", async ({ page }) => {
   await mockGateway(page)
   await page.route("**/api/mcp/credentials", (route) => answer(route, { credentials: [
     { id: "c1", match: "https://mcp.example/mcp", kind: "oauth", label: "Work", status: "needs_login" },
   ] }))
   await page.goto("/settings/general")
-  const sidebar = page.getByRole("navigation", { name: "System" })
-  await expect(sidebar.getByRole("link")).toHaveText(["Usage", "Limits", "Topology", "General", "Vault1 to sign in", "Notifications"])
-  await expect(sidebar.getByRole("group", { name: "Settings" }).getByRole("link")).toHaveCount(3)
+  const rail = page.getByRole("navigation", { name: "System" })
+  await expect(rail.getByRole("link")).toHaveText(["Usage", "Limits", "Topology", "General", "Vault", "Notifications"])
+  await expect(rail.getByRole("link", { name: "Vault, 1 to sign in", exact: true })).toBeVisible()
+  await expect(rail.getByRole("group", { name: "Settings" }).getByRole("link")).toHaveCount(3)
 })
 
 test("turning agentpack tools off writes only that default and disables replacement", async ({ page }) => {

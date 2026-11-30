@@ -9,7 +9,7 @@ export const views = [
 ] as const
 
 // Views with a source list beside a detail pane, and so get the sidebar toggle.
-export const listDetailViews = ["sessions", "library", "system"]
+export const listDetailViews = ["sessions", "library"] // System has a fixed rail on desktop: nothing to collapse
 
 export type LastSession = { machine: string; sessionId: string; search: { q?: string; group?: string } }
 

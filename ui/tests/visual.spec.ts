@@ -179,7 +179,7 @@ test.describe("kit styling", () => {
     await expect(chevron).toHaveCSS("width", await style(sharing, "--fs"))
     await sharing.hover()
     await expect(sharing).toHaveCSS("background-color", await backgroundToken(sharing, "--hover"))
-    const vault = page.getByRole("link", { name: "Vault 1 to sign in" })
+    const vault = page.getByRole("link", { name: "Vault, 1 to sign in", exact: true })
     const dot = vault.locator('span[aria-hidden="true"]')
     await expect(dot).toHaveCSS("background-color", await backgroundToken(vault, "--warn"))
   })
@@ -581,6 +581,19 @@ test.describe("session list behaviour", () => {
       expect.objectContaining({ method: "POST", directory: session.directory, spec: `${pin.module}@${pin.commit}` }),
     ])
   })
+})
+
+test("the System rail is 80 px wide with caption labels and a raised selected row", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Chromium")
+  await desktop(page)
+  await page.goto("/usage")
+
+  const rail = page.getByRole("navigation", { name: "System" })
+  const selected = rail.getByRole("link", { name: "Usage", exact: true })
+  const label = selected.getByText("Usage", { exact: true })
+  await expect(rail).toHaveCSS("width", "80px")
+  await expect(selected).toHaveCSS("background-color", await backgroundToken(selected, "--page"))
+  await expect(label).toHaveCSS("font-size", (await style(label, "--t-caption")).trim())
 })
 
 test("a machine list HTTP error leaves the gateway connection item hidden", async ({ page, isMobile }) => {

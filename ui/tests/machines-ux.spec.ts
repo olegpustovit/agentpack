@@ -113,7 +113,7 @@ test("MAC-05 update job keeps its progress across navigation and verifies the re
 
   await page.goto("/machines/n2")
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
-  await expect(page.getByTestId("content").getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
+  await expect(page.locator('[data-slot="page"]').getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
 
   // Navigate to Topology in the same tab while the update is running.
   await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "Topology" }).click()
@@ -135,9 +135,9 @@ test("MAC-05 update timeout shows Retry and View logs", async ({ page }) => {
   await mockMachines(page)
   await page.goto("/machines/n2")
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
-  await expect(page.getByTestId("content").getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
+  await expect(page.locator('[data-slot="page"]').getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
   await page.clock.fastForward("05:00")
-  await expect(page.getByTestId("content").getByText(/Timed out/)).toBeVisible()
+  await expect(page.locator('[data-slot="page"]').getByText(/Timed out/)).toBeVisible()
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible()
   await expect(page.getByRole("link", { name: "View logs" })).toBeVisible()
 })
@@ -155,5 +155,5 @@ test("MAC-06 distinguishes an undiscovered machine from an unknown one", async (
   await expect(page.getByText("Looking for ghost-box…")).toBeVisible()
   releaseNodes()
   await expect(page.getByText("Not on this mesh")).toBeVisible()
-  await expect(page.getByTestId("content").getByRole("link", { name: "Machines", exact: true })).toBeVisible()
+  await expect(page.locator('[data-slot="page"]').getByRole("link", { name: "Machines", exact: true })).toBeVisible()
 })

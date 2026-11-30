@@ -38,7 +38,7 @@ test("sidebar toggle is on every list-detail view and survives view switch and r
   const toggle = page.getByRole("button", { name: "Toggle sidebar" })
   const sidebar = page.getByRole("region", { name: "Sidebar" })
 
-  for (const path of ["/sessions", "/library", "/usage", "/settings/general"]) {
+  for (const path of ["/sessions", "/library"]) {
     await page.goto(path)
     await expect(toggle).toBeVisible()
     await expect(toggle).toHaveAttribute("aria-expanded", "true")
@@ -56,6 +56,12 @@ test("sidebar toggle is on every list-detail view and survives view switch and r
   await page.reload()
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
   await expect(sidebar).toBeHidden()
+
+  for (const path of ["/usage", "/settings/general"]) {
+    await page.goto(path)
+    await expect(page.getByRole("navigation", { name: "System" })).toBeVisible()
+    await expect(toggle).toHaveCount(0)
+  }
 })
 
 test("the tab title counts the sessions that need you", async ({ page }) => {
