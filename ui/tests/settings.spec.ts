@@ -470,6 +470,8 @@ test("Vault shows signed-in and expired agents and opens the sign-in sheet", asy
 
   await signIn.click()
   await expect(page.getByRole("dialog").getByRole("button", { name: "Sign in with Cursor account" })).toBeVisible()
+  // The sign-in is shared with every machine, so the sheet never asks where to run it.
+  await expect(page.getByRole("dialog").getByRole("combobox")).toHaveCount(0)
 })
 
 test("Vault asks for an update when the gateway lacks shared agent sign-ins", async ({ page }) => {

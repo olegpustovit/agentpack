@@ -3,7 +3,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { AgentTile } from "@/components/kit/agent-tile"
 import { Section } from "@/components/kit/data"
 import { RowSkeleton, Spinner } from "@/components/kit/feedback"
-import { FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
+import { FormGroup, FormRow } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { StatusDot } from "@/components/kit/status-dot"
 import { Button } from "@/components/ui/button"
@@ -104,42 +104,30 @@ function HealthyMenu({ harness, machines, publisher, onSignIn }: { harness: stri
   )
 }
 
-// The sheet opens at once; the machine starts as the first online one with the CLI, this machine first.
+// The sign-in is shared with every machine, so where its login command runs is not a choice: this
+// machine first, else the first online one with the CLI.
 function SignInSheet({ harness }: { harness: string }) {
   const name = harnessName(harness)
   const machines = useMachines().filter((item) => item.online)
   const answers = useQueries({ queries: machines.map((machine) => agentsQuery(machine.id)) })
-  const [chosen, setChosen] = useState<string>()
+  const [pinned, setPinned] = useState<string>()
   const accountOn = (index: number) => answers[index]?.data?.find((item) => item.harness === harness)
   // Wait for every machine ahead in line before picking one.
   const first = answers.findIndex((answer, index) => answer.isPending || accountOn(index)?.installed)
   const auto = first >= 0 && !answers[first]!.isPending ? machines[first] : undefined
-  // Pin the first pick: a machine coming online later must not restart a sign-in in progress.
-  if (!chosen && auto) setChosen(auto.id)
-  const index = machines.findIndex((item) => item.id === (chosen ?? auto?.id))
+  const index = machines.findIndex((item) => item.id === pinned)
+  // Pin the pick, so a machine coming online later does not restart a sign-in in progress; move on
+  // only when the pinned machine goes offline.
+  if (index < 0 && auto) setPinned(auto.id)
   const machine = machines[index]
   const account = machine ? accountOn(index) : undefined
   return (
     <SheetContent>
       <SheetTitle>Sign in to {name}</SheetTitle>
-      <div className="flex items-center gap-(--s4)">
-        <span className="text-(--fg2)">Machine</span>
-        <PopupSelect
-          label="Machine"
-          value={machine?.id ?? ""}
-          onValueChange={setChosen}
-          items={machines.map((item, at) => {
-            const answer = answers[at]!
-            const note = routeMissing(answer.error) ? "Needs update" : answer.error ? "Unavailable" : answer.data && !accountOn(at)?.installed ? "Not installed" : undefined
-            return { value: item.id, label: item.name, detail: note, disabled: Boolean(note) }
-          })}
-        />
-      </div>
       <SheetDescription>{`${name} sign-ins are shared with every enrolled machine. Sign-in links expire if not completed in time.`}</SheetDescription>
       {machine && answers[index]!.isPending ? <Spinner />
         : machine && account?.methods.length ? <SignIn key={machine.id} machine={machine.id} machineName={machine.name} harness={harness} methods={account.methods} />
         : machine ? <p className="text-(length:--fs-sm) text-(--fg2)">{`Run ${name} in a terminal on ${machine.name} to sign in.`}</p>
-          : chosen ? <p className="text-(length:--fs-sm) text-(--fg2)">That machine is offline. Choose another one.</p>
           : first < 0 ? <p className="text-(length:--fs-sm) text-(--fg2)">{`No online machine has ${name} installed.`}</p>
             : <Spinner />}
     </SheetContent>
