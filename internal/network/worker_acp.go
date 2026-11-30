@@ -1328,7 +1328,8 @@ func MustRawJSON(v any) json.RawMessage {
 // authRequired reports an agent refusing work until it is signed in again.
 func authRequired(err error) bool {
 	var request *sdkacp.RequestError
-	return errors.As(err, &request) && request.Code == sdkacp.NewAuthRequired(nil).Code
+	// shortcut: Codex answers a revoked or expired sign-in with a generic -32603 and this sentence; match its code once codex-acp sends auth_required.
+	return errors.As(err, &request) && (request.Code == sdkacp.NewAuthRequired(nil).Code || strings.Contains(err.Error(), "access token could not be refreshed"))
 }
 
 // logFailedTurn explains a prompt the agent refused, such as one that needs a sign-in, and ends

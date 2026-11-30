@@ -337,9 +337,10 @@ func (g *Gateway) isOwner(ctx context.Context) (bool, error) {
 	return allowed, err
 }
 
-// reloadSignedOutChats restarts this node's running chats of harness that stopped for a sign-in, now
-// that the agent is signed in, so they continue without anyone at the browser. Other chats keep
-// running; their agents refresh their own tokens.
+// reloadSignedOutChats restarts this node's chats of harness that stopped for a sign-in, now that
+// the agent is signed in, so they continue without anyone at the browser: a running chat restarts
+// its agent, and one that could not start in the last day starts. Other chats keep running; their
+// agents refresh their own tokens.
 func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string) {
 	ctx, event := obs.Start(ctx, "gateway", "reload_signed_out_chats")
 	event.Set("harness", harness)
@@ -354,9 +355,17 @@ func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string) {
 		event.Fail(err)
 		return
 	}
+	// Older stopped chats wait for a message, so a sign-in does not start every chat it ever refused.
+	stopped, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+" FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND ended_at>? AND closed_at=0 AND archived_at=0",
+		session.SessionTimestamp(time.Now().Add(-24*time.Hour)))
+	if err != nil {
+		event.Fail(err)
+		return
+	}
 	var failures []error
-	for _, info := range sessions {
-		if chat, err := network.HarnessTarget(info.Harness); info.Transport != "acp" || !info.State.Running || err != nil || chat != target {
+	for _, info := range append(sessions, stopped...) {
+		stopped := !info.EndedAt.IsZero()
+		if chat, err := network.HarnessTarget(info.Harness); info.Transport != "acp" || !stopped && !info.State.Running || err != nil || chat != target {
 			continue
 		}
 		// The card retires once the agent answers, so only a notice after the last answer counts.
@@ -368,7 +377,14 @@ func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string) {
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !signIn {
 			continue
 		}
-		if err == nil {
+		if err == nil && stopped {
+			g.chatLifecycle.Lock()
+			_, err = g.claimResume(ctx, info.ID, "", "", true)
+			g.chatLifecycle.Unlock()
+			if errors.Is(err, errResumeConflict) || errors.Is(err, errNotResumable) {
+				err = nil // started by hand meanwhile, or not a chat this machine can resume
+			}
+		} else if err == nil {
 			if sessionFilesDeferred(info) {
 				continue
 			}

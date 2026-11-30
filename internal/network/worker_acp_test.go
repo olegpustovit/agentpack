@@ -851,6 +851,11 @@ func TestACPAuthRequiredNamesAgentAndMachine(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), "Antigravity"+NotSignedIn) || strings.Contains(err.Error(), "acp") {
 		t.Fatalf("auth-required error not explained: %v", err)
 	}
+	// Codex answers a revoked sign-in with a generic internal error.
+	revoked := fmt.Errorf("acp session/new: %w", &sdkacp.RequestError{Code: -32603, Message: "Internal error", Data: "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."})
+	if err := explainACPAuthRequired(revoked, base.Codex); !strings.HasPrefix(err.Error(), "Codex"+NotSignedIn) {
+		t.Fatalf("revoked Codex sign-in not explained: %v", err)
+	}
 	other := errors.New("acp session/new: boom")
 	if explainACPAuthRequired(other, base.Agy) != other {
 		t.Fatal("unrelated error rewritten")

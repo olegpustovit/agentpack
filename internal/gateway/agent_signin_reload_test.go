@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -73,5 +75,33 @@ func TestSignInRestartsTheChatsThatWaitedForIt(t *testing.T) {
 		if event := <-queue.Events; event.Level == "error" {
 			t.Fatalf("recorded failure: %v", event.Attrs)
 		}
+	}
+}
+
+// A chat that could not start without the sign-in starts once it arrives; one refused long ago waits for a message.
+func TestSignInStartsAChatThatCouldNotStartWithoutIt(t *testing.T) {
+	home := t.TempDir()
+	launched := make(chan session.SessionInfo, 2)
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		launched <- info
+		return info.ID, nil
+	})
+	folder := seedFolder(t, home)
+	for _, id := range []string{"session-refused", "session-refused-long-ago"} {
+		stuckChat(t, g, folder, id) // ended in 1970
+		appendStoredEvent(t, g, id, "notice", network.MustRawJSON(map[string]any{"sessionUpdate": "notice", "code": "auth_required", "harness": "claude"}))
+	}
+	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=? WHERE id='session-refused'", session.SessionTimestamp(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	g.reloadSignedOutChats(t.Context(), "claude")
+	g.starting.Wait()
+	if got := <-launched; got.ID != "session-refused" {
+		t.Fatalf("started %s", got.ID)
+	}
+	select {
+	case got := <-launched:
+		t.Fatalf("started a chat refused long ago: %s", got.ID)
+	default:
 	}
 }

@@ -79,6 +79,7 @@ type Gateway struct {
 	archiveMu         sync.Mutex // serializes archive copies with edits to archive.db
 	heldBlobs         sync.Map   // blobHeldKey -> true once the file's bytes matched its SHA
 	archiveWake       chan struct{}
+	signInWake        chan struct{} // a peer's sign-in replicated in; install it now, not on the next tick
 	syncTransferMu    sync.Mutex
 	syncTransfers     map[string]*stateTransferFile
 	identityMu        sync.Mutex
@@ -174,7 +175,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 	}()
 	restoreDiagnostics := obs.SetDefault(logs, obs.BuildMetadata(options.Version, nodeID, "gateway"))
 	defer restoreDiagnostics()
-	gateway := &Gateway{options: options, store: store, logs: logs, auth: auth, local: network.NodeRecord{Address: listener.Addr().String(), Secret: network.RandomToken()}, origin: origin, stop: cancel, done: ctx.Done(), archiveWake: make(chan struct{}, 1)}
+	gateway := &Gateway{options: options, store: store, logs: logs, auth: auth, local: network.NodeRecord{Address: listener.Addr().String(), Secret: network.RandomToken()}, origin: origin, stop: cancel, done: ctx.Done(), archiveWake: make(chan struct{}, 1), signInWake: make(chan struct{}, 1)}
 	gateway.nodeIDCache.Store(nodeID)
 	gateway.syncSince.Store(gateway.wallNow().UnixNano())
 	defer func() { result = errors.Join(result, gateway.cleanStateTransfers(time.Time{})) }()

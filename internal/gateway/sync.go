@@ -353,6 +353,12 @@ func (g *Gateway) replicationApplied(ctx context.Context, tables map[string]bool
 		}
 	}
 	g.credentialsChanged()
+	if tables["agent_credentials"] {
+		select {
+		case g.signInWake <- struct{}{}:
+		default:
+		}
+	}
 	g.wakeArchive()
 }
 

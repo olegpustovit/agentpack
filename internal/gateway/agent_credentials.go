@@ -59,6 +59,7 @@ func (g *Gateway) runAgentCredentials(ctx context.Context, interval time.Duratio
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-g.signInWake:
 		}
 	}
 }
