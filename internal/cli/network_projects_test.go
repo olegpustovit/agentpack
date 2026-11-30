@@ -374,3 +374,33 @@ func TestSaveNetworkProjectLetsTheWorkerRestage(t *testing.T) {
 		t.Fatal("the running chat did not reload")
 	}
 }
+
+func TestProjectMCPCommandSettings(t *testing.T) {
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	root := t.TempDir()
+	if err := os.WriteFile(paths.ManifestPath(root), []byte("[dependencies]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command, cwd, disabled := "/opt/my tools/server", "/tmp/tools", true
+	original := mcp.Server{Command: &command, Args: []string{"with spaces", ""}, Cwd: &cwd, Disabled: &disabled, Env: map[string]string{"TOKEN": "private"}}
+	if err := manifest.AddMCPServer(root, "tools", original); err != nil {
+		t.Fatal(err)
+	}
+	read, err := readProjectMCP(root, "tools")
+	if err != nil || read.Command != command || !slices.Equal(read.Args, original.Args) || read.Cwd == nil || *read.Cwd != cwd {
+		t.Fatalf("read command settings: %+v, %v", read, err)
+	}
+	empty := ""
+	input := gateway.ProjectSettingsInput{Directory: root, Servers: []registry.MCPServerInput{{Name: "tools", Command: command, Args: []string{"new path", ""}, Cwd: &empty}}}
+	if err := NewRunner().saveNetworkProject(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	project, err := manifest.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := project.MCP.Servers["tools"]
+	if !slices.Equal(got.Args, input.Servers[0].Args) || got.Cwd != nil || got.Env["TOKEN"] != "private" || got.Disabled == nil || !*got.Disabled {
+		t.Fatalf("edited server: %+v", got)
+	}
+}

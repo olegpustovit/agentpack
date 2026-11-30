@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ func (g *Gateway) registerProjects(mux routeRegistrar) {
 	mux.HandleFunc("DELETE /api/recent", g.serveForgetRecent)
 	mux.HandleFunc("GET /api/packages", g.servePackages)
 	mux.HandleFunc("PUT /api/projects/settings", g.saveProjectSettings)
+	mux.HandleFunc("GET /api/projects/mcp-command", g.serveProjectMCPCommand)
 	mux.HandleFunc("GET /api/projects", g.serveProjects)
 	mux.HandleFunc("GET /api/projects/files", g.serveProjectFiles)
 	mux.HandleFunc("GET /api/folders", g.serveFolders)
@@ -392,6 +394,29 @@ func (err ProjectMCPRenameError) Error() string { return string(err) }
 var ErrProjectPluginServerChanged = errors.New("the MCP server changed. Reopen Project Settings and choose it again")
 var ErrPackageNotDirect = errors.New("package is not a direct dependency of this project")
 var ErrProjectReload = errors.New("project settings saved, but a session could not reload")
+
+func (g *Gateway) serveProjectMCPCommand(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	directory, name := query.Get("directory"), query.Get("name")
+	if name == "" || !g.knownDirectory(r.Context(), directory) {
+		badRequest(w, "choose an available project folder and MCP server")
+		return
+	}
+	if g.options.ReadProjectMCP == nil {
+		http.Error(w, "project MCP settings are unavailable on this machine", http.StatusServiceUnavailable)
+		return
+	}
+	server, err := g.options.ReadProjectMCP(directory, name)
+	if errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "project MCP command not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	network.WriteJSON(w, server)
+}
 
 func (g *Gateway) saveProjectSettings(w http.ResponseWriter, r *http.Request) {
 	var input ProjectSettingsInput

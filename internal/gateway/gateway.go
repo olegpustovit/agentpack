@@ -38,6 +38,7 @@ type GatewayOptions struct {
 	Packages                 func(context.Context, string) (network.ProjectContents, error)
 	Install                  func(context.Context, string, string, bool, string) error
 	SaveProject              func(context.Context, ProjectSettingsInput) error
+	ReadProjectMCP           func(directory, name string) (registry.MCPServerInput, error)
 	InstallMCP               func(context.Context, string, registry.MCPServerInput, bool) error
 	Update                   func(ctx context.Context, version string, progress func(UpdatePhase)) error
 	Library                  LibraryOptions

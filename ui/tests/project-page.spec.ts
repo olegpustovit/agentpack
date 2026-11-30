@@ -133,13 +133,15 @@ test("a pasted MCP URL can be named before install and renamed in Edit", async (
   const nextURL = "https://docs.example.com/v2/mcp"
   await edit.getByRole("textbox", { name: "Name", exact: true }).fill("handbook")
   await edit.getByRole("textbox", { name: "URL" }).fill(nextURL)
+  await edit.getByRole("combobox", { name: "Transport" }).click()
+  await page.getByRole("option", { name: "Server-Sent Events" }).click()
   await edit.getByRole("button", { name: "Save" }).click()
   await expect(edit.getByText("Update agentpack on Build server to rename servers")).toBeVisible()
   outdated = false
   await edit.getByRole("button", { name: "Save" }).click()
   await expect(page.getByRole("button", { name: "Edit handbook" })).toBeAttached()
   expect(edits.at(-1)).toMatchObject({
-    directory, rename_mcp: { "team-docs": "handbook" }, servers: [{ name: "handbook", url: nextURL, type: "http" }],
+    directory, rename_mcp: { "team-docs": "handbook" }, servers: [{ name: "handbook", url: nextURL, type: "sse" }],
   })
 })
 
@@ -184,4 +186,34 @@ test("an older peer shows an update message when package removal is unavailable"
     await response
     await expect(page.getByText("Update agentpack on Build server to remove packages")).toBeVisible()
   }
+})
+
+test("project MCP Edit loads command settings and saves exact arguments", async ({ page }) => {
+  const requests = await mockAPI(page, { fleet: true })
+  await page.route((url) => url.pathname === "/api/projects", (route) => route.fulfill({
+    json: [projectRow(directory, [], { mcp: [{ name: "tools", launcher: "command", source: "manifest" }] })],
+  }))
+  const reads: string[] = []
+  await page.route((url) => url.pathname === "/api/projects/mcp-command", (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get("node") ?? "")
+    return route.fulfill({ json: { name: "tools", command: "/opt/my tools/server", args: ["--stdio", "with spaces", ""], cwd: "/tmp/tools" } })
+  })
+
+  await page.goto(projectURL.replace("/local/", "/peer-1/"))
+  await page.getByRole("button", { name: "Edit tools" }).click()
+  const edit = page.getByRole("form", { name: "Edit tools" })
+  await expect(edit.getByLabel("Command", { exact: true })).toHaveValue("/opt/my tools/server")
+  const args = edit.getByRole("textbox", { name: /^Arguments/ })
+  await expect(args).toHaveValue('["--stdio","with spaces",""]')
+  await expect(edit.getByLabel("Working directory")).toHaveValue("/tmp/tools")
+  await args.fill("[123]")
+  await edit.getByRole("button", { name: "Save" }).click()
+  await expect(edit.getByText("Enter arguments as a JSON array of strings.")).toBeVisible()
+  expect(requests.some(({ method }) => method === "PUT")).toBe(false)
+  await args.fill('["--stdio", "new path", ""]')
+  await edit.getByLabel("Working directory").fill("")
+  await edit.getByRole("button", { name: "Save" }).click()
+  await expect.poll(() => requests.find(({ method, path }) => method === "PUT" && path === "/api/projects/settings")?.body)
+    .toMatchObject({ directory, servers: [{ name: "tools", command: "/opt/my tools/server", args: ["--stdio", "new path", ""], cwd: "" }] })
+  expect(reads).toEqual(["peer-1"])
 })

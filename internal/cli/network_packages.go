@@ -174,6 +174,24 @@ func projectMode(name string, definition mode.Definition, contents network.Proje
 	return view
 }
 
+// readProjectMCP returns the command fields the owner can edit.
+func readProjectMCP(directory, name string) (registry.MCPServerInput, error) {
+	packContext, err := resolveInvocationContext(Invocation{Global: Global{WorkspaceRoot: directory}}, true)
+	if err != nil {
+		return registry.MCPServerInput{}, err
+	}
+	project, err := manifest.Load(packContext.DefinitionRoot)
+	if err != nil {
+		return registry.MCPServerInput{}, err
+	}
+	if project != nil {
+		if server, ok := project.MCP.Servers[name]; ok && server.Command != nil && server.URL == nil {
+			return registry.MCPServerInput{Name: name, Command: *server.Command, Args: server.Args, Cwd: server.Cwd}, nil
+		}
+	}
+	return registry.MCPServerInput{}, os.ErrNotExist
+}
+
 func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.ProjectSettingsInput) error {
 	return runner.changeNetworkProject(ctx, input.Directory, true, func(ctx context.Context, root string) (err error) {
 		loginPath, err := paths.ProjectMCPLoginsPath(root)
@@ -240,6 +258,9 @@ func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.Proje
 			}
 			if project != nil {
 				if current, ok := project.MCP.Servers[entry.Name]; ok {
+					if server.IsRemote() && entry.URL == mcp.LoginURL(current) {
+						entry.URL, server.URL = *current.URL, current.URL
+					}
 					if current.IsRemote() != server.IsRemote() ||
 						current.IsRemote() && *current.URL != entry.URL ||
 						current.Command != nil && *current.Command != entry.Command {
@@ -255,7 +276,10 @@ func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.Proje
 						continue
 					}
 					server.Headers, server.OAuth, server.Credential = current.Headers, current.OAuth, current.Credential
-					server.Env, server.Cwd, server.Disabled = current.Env, current.Cwd, current.Disabled
+					server.Env, server.Disabled = current.Env, current.Disabled
+					if entry.Cwd == nil {
+						server.Cwd = current.Cwd
+					}
 				}
 			}
 			if err := manifest.AddMCPServer(root, entry.Name, server); err != nil {

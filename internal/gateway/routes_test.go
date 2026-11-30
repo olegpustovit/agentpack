@@ -79,7 +79,7 @@ func TestRouteTableCoversMux(t *testing.T) {
 func TestRoutePoliciesArePinned(t *testing.T) {
 	publicRoutes := []string{"/", "GET /healthz", "GET /mcp-oauth/callback", "GET /api/config", "GET /api/status", "POST /api/claim", "POST /api/login"}
 	ownerRoutes := []string{
-		"POST /api/node/update", "POST /api/node/stop", "POST /api/mcp/servers", "PUT /api/projects/settings", "POST /api/settings/sharing",
+		"POST /api/node/update", "POST /api/node/stop", "POST /api/mcp/servers", "GET /api/projects/mcp-command", "PUT /api/projects/settings", "POST /api/settings/sharing",
 		"POST " + replicationPrefix + "peers", "DELETE " + replicationPrefix + "peers/{peer}", "POST " + replicationPrefix + "sync",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",
 		"DELETE /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/logout", "GET /api/agents/shared",
@@ -88,7 +88,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
 	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release"}
-	noETag := []string{"GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env"}
+	noETag := []string{"GET /api/projects/mcp-command", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env"}
 	for _, row := range routeTable {
 		want := account
 		switch {
@@ -104,7 +104,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		}
 		if row.peer != peerNone {
 			wantPeer := peerWrite
-			if strings.HasPrefix(row.pattern, "GET ") && row.pattern != "GET /api/sessions/{id}/terminal" || slices.Contains(identityOnly, row.pattern) {
+			if strings.HasPrefix(row.pattern, "GET ") && row.pattern != "GET /api/sessions/{id}/terminal" && row.pattern != "GET /api/projects/mcp-command" || slices.Contains(identityOnly, row.pattern) {
 				wantPeer = peerRead
 			}
 			if row.peer != wantPeer {
@@ -157,7 +157,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"POST /api/sessions/{id}/conversation/goal", "PATCH /api/sessions/{id}/conversation/goal", "DELETE /api/sessions/{id}/conversation/goal",
 		"PATCH /api/sessions/{id}/conversation/queue/{queueId}", "DELETE /api/sessions/{id}/conversation/queue/{queueId}",
 		"POST /api/sessions/{id}/conversation/queue/{queueId}/steer", "GET /api/sessions/{id}/blobs/{sha}/held",
-		"PUT /api/projects/mcp-login", "PUT /api/projects/settings",
+		"GET /api/projects/mcp-command", "PUT /api/projects/mcp-login", "PUT /api/projects/settings",
 	}
 	got := peerPatterns()
 	slices.Sort(old)

@@ -349,6 +349,7 @@ type MCPServerInput struct {
 	Name    string   `json:"name"`
 	Command string   `json:"command,omitempty"`
 	Args    []string `json:"args,omitempty"`
+	Cwd     *string  `json:"cwd,omitempty"`
 	URL     string   `json:"url,omitempty"`
 	Type    string   `json:"type,omitempty"`
 }

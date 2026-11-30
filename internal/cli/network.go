@@ -427,6 +427,7 @@ func (runner Runner) serveGateway(ctx context.Context, home, executable, address
 		return mcp.SaveProjectLogin(path, url, credential)
 	}
 	options.SaveProject = runner.saveNetworkProject
+	options.ReadProjectMCP = readProjectMCP
 	options.Install = runner.installNetworkPackage
 	options.InstallMCP = runner.installNetworkMCP
 	var err error

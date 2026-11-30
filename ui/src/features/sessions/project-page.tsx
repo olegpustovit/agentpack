@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { Check, ChevronDown, ChevronLeft } from "lucide-react"
@@ -9,6 +9,7 @@ import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTri
 import { Button } from "@/components/ui/button"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { installMCP, installPackage } from "@/features/library/mutations"
 import type { LibraryProject, PackageItem } from "@/features/library/model"
@@ -347,11 +348,11 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
       const { url } = server
       const manifest = server.source === "manifest"
       if (manifest && editing === server.name) {
-        return <ServerForm key={key} server={server} busy={busy[key]} error={errors[key]} onCancel={() => setEditing(undefined)} onRemove={() => removeServer(server)}
+        return <ServerForm key={key} server={server} machine={machine} directory={directory} machineName={machineName} busy={busy[key]} error={errors[key]} onCancel={() => setEditing(undefined)} onRemove={() => removeServer(server)}
           onSave={(name, next) => {
             const rename_mcp = name !== server.name ? { [server.name]: name } : undefined
             if (!rename_mcp && !next) return setEditing(undefined)
-            apply(key, { rename_mcp, servers: next ? [{ ...next, type: server.transport }] : [] }, undefined, false, () => setEditing(undefined))
+            apply(key, { rename_mcp, servers: next ? [next] : [] }, undefined, false, () => setEditing(undefined))
           }} />
       }
       const action = manifest && <Button type="button" variant="ghost" size="sm" aria-label={`Edit ${server.name}`} onClick={() => setEditing(server.name)}>Edit…</Button>
@@ -561,8 +562,11 @@ function PastedServerRow({ name, taken, onInstall, ...row }: {
 }
 
 // Edits a project server in place of its row.
-function ServerForm({ server, busy, error, onCancel, onSave, onRemove }: {
+function ServerForm({ server, machine, directory, machineName, busy, error, onCancel, onSave, onRemove }: {
   server: ProjectMCP
+  machine: string
+  directory: string
+  machineName: string
   busy?: boolean
   error?: string
   onCancel: () => void
@@ -571,17 +575,68 @@ function ServerForm({ server, busy, error, onCancel, onSave, onRemove }: {
 }) {
   const [name, setName] = useState(server.name)
   const [source, setSource] = useState(server.url ?? "")
+  const initialTransport = server.transport || "http"
+  const [transport, setTransport] = useState(initialTransport)
+  const [commandDraft, setCommandDraft] = useState<{ command: string; args: string; cwd: string }>()
+  const [original, setOriginal] = useState<typeof commandDraft>()
+  const [readError, setReadError] = useState("")
   const [problem, setProblem] = useState("")
+  const remote = server.launcher === "remote" || Boolean(server.url)
+  const serverName = server.name
+
+  useEffect(() => {
+    if (remote) return
+    const controller = new AbortController()
+    void api<MCPServerInput>("/api/projects/mcp-command", {
+      machine, query: { directory, name: serverName }, signal: controller.signal,
+    }).then((definition) => {
+      if (controller.signal.aborted) return
+      if (!definition?.command) {
+        setReadError("Couldn't load the command. Reopen Edit to try again.")
+        return
+      }
+      const fields = { command: definition.command, args: JSON.stringify(definition.args ?? []), cwd: definition.cwd ?? "" }
+      setOriginal(fields)
+      setCommandDraft(fields)
+    }, (error: unknown) => {
+      if (!controller.signal.aborted) setReadError(routeMissing(error)
+        ? `Update agentpack on ${machineName} to edit command settings.`
+        : errorText(error))
+    })
+    return () => controller.abort()
+  }, [machine, directory, machineName, remote, serverName])
 
   function submit(event: FormEvent) {
     event.preventDefault()
     const trimmed = name.trim()
-    const changedURL = server.url && source.trim() !== server.url
-    const next = changedURL ? serverFrom(source, trimmed, []) : undefined
-    const message = trimmed !== server.name && !mcpNamePattern.test(trimmed) ? "Use only letters, numbers, hyphens, or underscores."
-      : changedURL && !next?.url ? "Enter an http or https URL." : ""
-    setProblem(message)
-    if (!message) onSave(trimmed, next)
+    setProblem("")
+    if (trimmed !== server.name && !mcpNamePattern.test(trimmed)) {
+      return setProblem("Use only letters, numbers, hyphens, or underscores.")
+    }
+    let next: MCPServerInput | undefined
+    if (server.url && (source.trim() !== server.url || transport !== initialTransport)) {
+      const url = source.trim()
+      if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return setProblem("Enter an http or https URL.")
+      next = { name: trimmed, url, type: transport }
+    }
+    if (commandDraft && original && commandDraft !== original) {
+      const { command, cwd } = commandDraft
+      if (!command.trim()) return setProblem("Enter a command.")
+      const rawArgs = commandDraft.args.trim() || "[]"
+      let args: unknown
+      try {
+        args = JSON.parse(rawArgs)
+      } catch {
+        return setProblem("Enter arguments as a JSON array of strings.")
+      }
+      if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
+        return setProblem("Enter arguments as a JSON array of strings.")
+      }
+      if (command !== original.command || JSON.stringify(args) !== original.args || cwd !== original.cwd) {
+        next = { name: trimmed, command, args, ...(cwd !== original.cwd ? { cwd } : {}) }
+      }
+    }
+    onSave(trimmed, next)
   }
 
   return (
@@ -593,7 +648,34 @@ function ServerForm({ server, busy, error, onCancel, onSave, onRemove }: {
       {server.url && <label className="flex flex-col gap-(--s1)">URL
         <Input disabled={busy} value={source} onChange={(event) => setSource(event.target.value)} placeholder="https://…" />
       </label>}
-      {(problem || error) && <FieldError>{problem || error}</FieldError>}
+      {server.url && <div className="flex flex-col gap-(--s1)">
+        <span>Transport</span>
+        <Select value={transport} onValueChange={(value) => { if (value) setTransport(value) }} disabled={busy}>
+          <SelectTrigger aria-label="Transport"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="http">Streamable HTTP</SelectItem>
+            <SelectItem value="sse">Server-Sent Events</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>}
+      {!remote && !commandDraft && !readError && <p role="status" className="text-(--fg2)">Loading command settings…</p>}
+      {commandDraft && <>
+        <label className="flex flex-col gap-(--s1)">Command
+          <Input disabled={busy} spellCheck={false} value={commandDraft.command}
+            onChange={(event) => setCommandDraft({ ...commandDraft, command: event.target.value })} />
+        </label>
+        <label className="flex flex-col gap-(--s1)">Arguments
+          <textarea disabled={busy} rows={2} spellCheck={false} value={commandDraft.args}
+            onChange={(event) => setCommandDraft({ ...commandDraft, args: event.target.value })}
+            className="w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) outline-none focus:ring-2 focus:ring-(--accent-soft)" />
+          <span className="text-(length:--fs-sm) text-(--fg2)">JSON array, for example <code>["--port", "3000"]</code></span>
+        </label>
+        <label className="flex flex-col gap-(--s1)">Working directory
+          <Input disabled={busy} spellCheck={false} value={commandDraft.cwd} placeholder="Default"
+            onChange={(event) => setCommandDraft({ ...commandDraft, cwd: event.target.value })} />
+        </label>
+      </>}
+      {(problem || error || readError) && <FieldError>{problem || error || readError}</FieldError>}
       <div className="flex items-center gap-(--s3)">
         <Button type="button" size="sm" variant="ghost" className="text-(--danger-word)" disabled={busy} onClick={onRemove}>Remove server</Button>
         <Button type="button" size="sm" className="ms-auto" onClick={onCancel}>Cancel</Button>

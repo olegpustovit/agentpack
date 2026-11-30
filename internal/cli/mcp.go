@@ -99,15 +99,19 @@ func mcpServerFrom(input registry.MCPServerInput) (mcp.Server, error) {
 	case (input.Command == "") == (input.URL == ""):
 		return mcp.Server{}, fmt.Errorf("an MCP server needs exactly one of a command or a URL")
 	case input.URL != "":
-		if len(input.Args) != 0 {
-			return mcp.Server{}, fmt.Errorf("arguments apply to command servers only")
+		if len(input.Args) != 0 || input.Cwd != nil {
+			return mcp.Server{}, fmt.Errorf("arguments and working directory apply to command servers only")
 		}
 		serverType := cmp.Or(input.Type, "http")
 		return mcp.Server{Type: &serverType, URL: &input.URL}, nil
 	case input.Type != "":
 		return mcp.Server{}, fmt.Errorf("a type applies to URL servers only")
 	}
-	return mcp.Server{Command: &input.Command, Args: input.Args}, nil
+	server := mcp.Server{Command: &input.Command, Args: input.Args}
+	if input.Cwd != nil && *input.Cwd != "" {
+		server.Cwd = input.Cwd
+	}
+	return server, nil
 }
 
 // parseMCPAdd reads `mcp add NAME`: a local server (--command, --env, and

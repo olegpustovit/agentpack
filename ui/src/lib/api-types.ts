@@ -264,7 +264,7 @@ export type CatalogItem = {
   url?: string
 }
 // What POST /api/mcp/servers installs: a command with args, or a URL with a type.
-export type MCPServerInput = { name: string; command?: string; args?: string[]; url?: string; type?: string }
+export type MCPServerInput = { name: string; command?: string; args?: string[]; cwd?: string; url?: string; type?: string }
 export type CatalogSource = { name: string; count: number; error?: string }
 export type Catalog = { items: CatalogItem[]; sources: CatalogSource[] }
 
