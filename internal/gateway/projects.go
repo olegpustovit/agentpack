@@ -277,20 +277,25 @@ func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, 
 		wg.Add(1)
 		go func(row *ProjectRow) {
 			defer wg.Done()
-			// One big checkout on a busy machine must not hold the page: past projectGitWait the row keeps
-			// its last known state, and the read finishes in the background for the next request.
+			// One big checkout on a busy machine must not hold the page: a folder read before answers with
+			// its last state while the read refreshes it in the background, and a new one waits at most
+			// projectGitWait.
 			read := projectGitReads.DoChan(row.Directory, func() (any, error) {
 				slots <- struct{}{}
 				defer func() { <-slots }()
 				return projectGit(context.WithoutCancel(ctx), row.Directory, true), nil
 			})
+			projectGitMu.Lock()
+			last, known := projectGitCache[row.Directory]
+			projectGitMu.Unlock()
+			if known {
+				row.Git = last.git
+				return
+			}
 			select {
 			case result := <-read:
 				row.Git = result.Val.(*ProjectGit)
 			case <-time.After(projectGitWait):
-				projectGitMu.Lock()
-				row.Git = projectGitCache[row.Directory].git
-				projectGitMu.Unlock()
 			}
 		}(&rows[i])
 	}
