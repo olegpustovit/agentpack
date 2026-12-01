@@ -193,6 +193,12 @@ var routeTable = []route{
 	{pattern: "POST /api/local/sessions/{id}/presence", policy: cli},
 	{pattern: "DELETE /api/local/sessions/{id}/presence", policy: cli},
 
+	// Machine protocol of a move, not under /api/sessions/{id}: that prefix would route to the owner.
+	{pattern: "POST /api/mesh/moves", peer: peerWrite, timeout: timeoutLong},
+	{pattern: "GET /api/mesh/moves/{id}/bundle", peer: peerRead, timeout: timeoutLong, noETag: true},
+	{pattern: "POST /api/mesh/moves/{id}/ready", peer: peerWrite, timeout: timeoutLong},
+	{pattern: "POST /api/mesh/moves/{id}/failed", peer: peerWrite},
+
 	{pattern: "GET /api/sessions", peer: peerRead},
 	{pattern: "POST /api/sessions", peer: peerWrite, timeout: timeoutLong},
 	{pattern: "GET /api/sessions/{id}", peer: peerRead}, // the replicated row; read on any node
@@ -203,6 +209,7 @@ var routeTable = []route{
 	{pattern: "POST /api/sessions/{id}/detach-shell", peer: peerWrite, session: true},
 	{pattern: "POST /api/sessions/{id}/fork", peer: peerWrite, session: true},
 	{pattern: "POST /api/sessions/{id}/harness", peer: peerWrite, session: true},
+	{pattern: "POST /api/sessions/{id}/move", peer: peerWrite, session: true, timeout: timeoutLong},
 	{pattern: "POST /api/sessions/{id}/tools", peer: peerWrite, session: true},
 	{pattern: "POST /api/sessions/{id}/stop", peer: peerWrite, session: true, timeout: timeoutLong},
 	{pattern: "POST /api/sessions/{id}/restart", peer: peerWrite, session: true, timeout: timeoutLong},

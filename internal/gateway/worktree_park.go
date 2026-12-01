@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,9 +30,9 @@ const (
 )
 
 var (
-	errParkRunning   = errors.New("a turn is running in this worktree")
-	errParkTerminal  = errors.New("a terminal is open in this worktree")
-	errParkMoving    = errors.New("a move is under way for this worktree")
+	errParkRunning  = errors.New("a turn is running in this worktree")
+	errParkTerminal = errors.New("a terminal is open in this worktree")
+	errParkMoving   = errors.New("a move is under way for this worktree")
 	errParkTooLarge = errors.New("untracked files to keep exceed 100 MB; remove some by hand")
 )
 
@@ -530,6 +532,7 @@ func (g *Gateway) cleanWorktrees(ctx context.Context, force bool) (cleanResult, 
 	for _, folder := range g.trustedWorkspaces(ctx) {
 		g.cleanWorkspaceFolder(ctx, folder, sessions, idleFor, force, now, &result)
 	}
+	g.cleanMoveRefs(ctx, sessions, now)
 	event.Set("parked", result.Parked)
 	event.Set("removed", result.Removed)
 	return result, nil
@@ -725,6 +728,45 @@ func (g *Gateway) cleanMoveLeftovers(ctx context.Context, folder string, now tim
 		if err := os.RemoveAll(path); err == nil {
 			result.Removed++
 			result.Freed += size
+		}
+	}
+}
+
+// cleanMoveRefs deletes the snapshot refs of moves a day old: an abandoned move would otherwise keep its
+// worktree from being parked. They live in the repositories of the chats here and of the projects cloned here.
+func (g *Gateway) cleanMoveRefs(ctx context.Context, sessions []session.SessionInfo, now time.Time) {
+	seen := map[string]bool{}
+	var repos []string
+	add := func(dir string) {
+		if dir == "" || backgroundGitDeferred(dir) {
+			return
+		}
+		if common, err := gitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && !seen[common] {
+			seen[common] = true
+			repos = append(repos, dir)
+		}
+	}
+	for _, folder := range g.trustedWorkspaces(ctx) {
+		entries, _ := os.ReadDir(projectsRoot(folder))
+		for _, entry := range entries {
+			if entry.IsDir() {
+				add(filepath.Join(projectsRoot(folder), entry.Name()))
+			}
+		}
+	}
+	for _, info := range sessions {
+		add(cmp.Or(info.WorktreeOf, info.Directory))
+	}
+	for _, repo := range repos {
+		out, err := runGit(ctx, gitTimeout, repo, "for-each-ref", "--format=%(refname) %(committerdate:unix)", moveRefPrefix, incomingRefPrefix)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			ref, stamp, _ := strings.Cut(line, " ")
+			if seconds, err := strconv.ParseInt(stamp, 10, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= 24*time.Hour {
+				_, _ = runGit(ctx, gitTimeout, repo, "update-ref", "-d", ref)
+			}
 		}
 	}
 }

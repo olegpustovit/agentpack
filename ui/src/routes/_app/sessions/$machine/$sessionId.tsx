@@ -85,6 +85,13 @@ function SessionRoute() {
   const { data } = sessions
   const listedInfo = data?.find((session) =>
     session.id === sessionId && (session.node_id && session.node_id !== identity?.node.id ? session.node_id : LOCAL) === machine)
+  // A moved chat keeps its id; follow it to the machine that runs it now.
+  const navigate = Route.useNavigate()
+  const moved = listedInfo ? undefined : data?.find((session) => session.id === sessionId)
+  const movedTo = moved && (moved.node_id && moved.node_id !== identity?.node.id ? moved.node_id : LOCAL)
+  useEffect(() => {
+    if (movedTo && movedTo !== machine) void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: movedTo, sessionId }, search: true, replace: true })
+  }, [movedTo, machine, sessionId, navigate])
   const detail = useQuery({
     ...sessionRowQuery(machine, sessionId),
     enabled: !sessions.isPending && !listedInfo,
