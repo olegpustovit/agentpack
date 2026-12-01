@@ -45,6 +45,7 @@ GET /api/machine
 GET /api/mcp/credentials
 GET /api/mcp/credentials/{id}/secret
 GET /api/mcp/logins/{login}
+GET /api/mesh/moves/{id}/bundle
 GET /api/node/update
 GET /api/nodes
 GET /api/omp/models
@@ -110,6 +111,9 @@ POST /api/mcp/credentials/{id}/approvals
 POST /api/mcp/credentials/{id}/refresh
 POST /api/mcp/logins
 POST /api/mcp/servers
+POST /api/mesh/moves
+POST /api/mesh/moves/{id}/failed
+POST /api/mesh/moves/{id}/ready
 POST /api/node/stop
 POST /api/node/stop-agents
 POST /api/node/update
@@ -136,6 +140,7 @@ POST /api/sessions/{id}/git/merge
 POST /api/sessions/{id}/git/pr
 POST /api/sessions/{id}/harness
 POST /api/sessions/{id}/input
+POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
 POST /api/sessions/{id}/resume
 POST /api/sessions/{id}/stop

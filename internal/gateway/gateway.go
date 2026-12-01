@@ -108,6 +108,10 @@ type Gateway struct {
 
 	worktreeHistoryMu sync.Mutex
 	worktreeHistory   map[string]worktreeDivergence
+
+	moveOut    sync.Map                                        // chat ID → *moveOut: moves this machine is handing over
+	moveIn     sync.Map                                        // chat ID → moves this machine is receiving
+	moveTarget func(context.Context, string) (*url.URL, error) // nil: the tailnet; tests stand a peer's listener in
 }
 
 func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
@@ -389,6 +393,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerDiagnostics(mux)
 	g.registerMCPCredentials(mux)
 	g.registerWorktrees(mux)
+	g.registerMoves(mux)
 	g.registerAgentDefaults(mux)
 	g.registerOMP(mux)
 	g.registerTelemetry(mux)

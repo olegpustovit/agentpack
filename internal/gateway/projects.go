@@ -183,6 +183,9 @@ type ProjectGit struct {
 	Branch string `json:"branch,omitempty"`
 	Head   string `json:"head"`
 	Dirty  int    `json:"dirty"`
+	// Origin is the remote's address without credentials, scheme or ".git", so one project matches
+	// across machines whichever way each cloned it. Only read for a project row, not while browsing.
+	Origin string `json:"origin,omitempty"`
 }
 
 // projectGit caches a folder’s checkout metadata for 30 seconds.
@@ -197,6 +200,9 @@ func projectGit(ctx context.Context, directory string, full bool) *ProjectGit {
 	if full {
 		if status, err := readStatus(ctx, directory); err == nil && status.Head != "" {
 			git = &ProjectGit{Branch: status.Branch, Head: status.Head, Dirty: status.Dirty}
+			if remote, err := gitLine(ctx, directory, "remote", "get-url", "origin"); err == nil {
+				git.Origin = normalizeOrigin(remote)
+			}
 		}
 	} else {
 		// Status can execute commands configured by a checkout. Browsing a folder

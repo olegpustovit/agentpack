@@ -1,0 +1,978 @@
+package gateway
+
+import (
+	"archive/tar"
+	"bytes"
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+// A move hands a chat to another machine. A is the source, B the target. A stops the chat, snapshots
+// its folder into refs/agentpack/moves/<id> and bundles it; B finds or clones the project, fetches
+// the bundle, checks out a worktree and answers ready; A alone then writes the handover (the
+// session row is written only by its owner) and parks its own copy. Moves live in memory: a restart
+// of either gateway abandons them, and the clean-up deletes what they left a day later.
+
+const (
+	incomingRefPrefix  = "refs/agentpack/incoming/"
+	moveTimeout        = 30 * time.Minute // A gives up on a target that never answers
+	moveReceiveTimeout = 30 * time.Minute // B gives up on a move it cannot finish
+	maxMoveBundle      = 4 << 30
+	maxMoveIncludes    = 256 << 20
+)
+
+var (
+	errMoveNotMovable  = errors.New("only an open chat of yours in a git repository can move")
+	errMoveOffline     = errors.New("that machine is offline or not approved")
+	errMoveBusy        = errors.New("this chat is already moving")
+	errMoveNeedsUpdate = errors.New("that machine needs an update before it can receive chats")
+	errMoveChanged     = errors.New("the chat changed while it moved")
+	errMoveTimeout     = errors.New("the other machine did not finish in time")
+)
+
+// moveOut is the source's side of one move.
+type moveOut struct {
+	id, to, toName, account string
+	top, folder, head       string // the repository, the chat's folder inside it (slash path), its commit
+	branch, origin          string // branch is "" on a detached HEAD; origin is a clone address without credentials, or ""
+	bundle, directory, name string
+	commits, files          int
+	seq                     int64 // last_seq once the moving notice is written: the handover needs it unchanged
+	timer                   *time.Timer
+	fullMu                  sync.Mutex
+}
+
+type moveOffer struct {
+	ID     string `json:"id"`
+	Origin string `json:"origin,omitempty"`
+	Name   string `json:"name"`
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head"`
+	Folder string `json:"folder"`
+}
+
+type moveReady struct {
+	Directory      string `json:"directory"`
+	WorktreeOf     string `json:"worktree_of"`
+	DefinitionRoot string `json:"definition_root"`
+	FolderID       string `json:"folder_id"`
+	Branch         string `json:"branch"`
+}
+
+var gitObject = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+
+func (offer moveOffer) valid() error {
+	folder := filepath.FromSlash(offer.Folder)
+	switch {
+	case !network.ValidSessionID(offer.ID), !gitObject.MatchString(offer.Head), len(offer.Branch) > 255, len(offer.Name) > 255:
+		return errors.New("invalid move")
+	case folder != "." && !filepath.IsLocal(folder):
+		return errors.New("invalid move folder")
+	case strings.HasPrefix(offer.Origin, "-") || strings.Contains(offer.Origin, "::"):
+		return errors.New("invalid move origin")
+	}
+	return nil
+}
+
+func (g *Gateway) registerMoves(mux routeRegistrar) {
+	mux.HandleFunc("POST /api/sessions/{id}/move", g.serveMoveSession)
+	mux.HandleFunc("POST /api/mesh/moves", g.peerOnly(g.serveMoveOffer))
+	mux.HandleFunc("GET /api/mesh/moves/{id}/bundle", g.peerOnly(g.serveMoveBundle))
+	mux.HandleFunc("POST /api/mesh/moves/{id}/ready", g.peerOnly(g.serveMoveReady))
+	mux.HandleFunc("POST /api/mesh/moves/{id}/failed", g.peerOnly(g.serveMoveFailed))
+}
+
+func (g *Gateway) serveMoveSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !g.authorizeACPWriteByID(w, r, id) {
+		return
+	}
+	var input struct {
+		To string `json:"to"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	actor, ok := session.ActorFrom(r.Context())
+	if !ok {
+		actor = session.BrowserActor(g.auth.email(r))
+	}
+	account := ""
+	if actor.HasAccount() {
+		account = actor.User
+	}
+	err := g.startMove(r.Context(), id, input.To, account)
+	switch {
+	case err == nil:
+		network.WriteJSON(w, map[string]bool{"moving": true})
+	case errors.Is(err, session.ErrSessionNotFound):
+		http.Error(w, "session not found", http.StatusNotFound)
+	case errors.Is(err, errMoveNotMovable):
+		badRequest(w, fmt.Sprint(obs.Redact(err.Error())))
+	case errors.Is(err, errMoveBusy):
+		http.Error(w, errMoveBusy.Error(), http.StatusConflict)
+	case errors.Is(err, errMoveOffline):
+		http.Error(w, errMoveOffline.Error(), http.StatusConflict)
+	default:
+		obs.From(r.Context()).Fail(err)
+		http.Error(w, fmt.Sprint(obs.Redact(err.Error())), http.StatusBadGateway)
+	}
+}
+
+// startMove runs A's side up to the offer. Anything that fails once the chat is stopped is logged
+// in it as move_failed and leaves the chat on A, stopped, with nothing deleted.
+func (g *Gateway) startMove(ctx context.Context, id, to, account string) error {
+	st, err := g.stopForMove(ctx, id, to, account)
+	if err == nil {
+		err = g.bundleMove(ctx, st)
+	}
+	if err == nil {
+		err = g.offerMove(ctx, st)
+	}
+	if err != nil && st != nil {
+		g.dropMove(st)
+		g.failMove(ctx, st, err)
+	}
+	return err
+}
+
+// stopForMove checks the chat can move, stops it and its helpers, and logs the moving notice. It holds
+// chatLifecycle so a resume cannot slip in between; the row's last_seq afterwards is the handover's guard.
+func (g *Gateway) stopForMove(ctx context.Context, id, to, account string) (*moveOut, error) {
+	g.chatLifecycle.Lock()
+	defer g.chatLifecycle.Unlock()
+	info, err := session.StoredSession(ctx, g.store.Reader, id)
+	if err != nil {
+		return nil, err
+	}
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if info.NodeID != local || info.Transport != "acp" || info.ParentID != "" || !info.ArchivedAt.IsZero() || !info.ClosedAt.IsZero() || info.Directory == "" || account == "" || !gitAvailable() {
+		return nil, errMoveNotMovable
+	}
+	if to == local || !g.peer(to).Mesh {
+		return nil, errMoveOffline
+	}
+	if _, err := g.moveEndpoint(ctx, to); err != nil {
+		return nil, errMoveOffline
+	}
+	top, rel, head, err := worktreeSource(ctx, info.Directory)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%v)", errMoveNotMovable, err)
+	}
+	st := &moveOut{id: id, to: to, toName: g.nodeLabel(ctx, to), account: account, top: top, directory: info.Directory, folder: filepath.ToSlash(rel), head: head}
+	if _, busy := g.moveOut.LoadOrStore(id, st); busy {
+		return nil, errMoveBusy
+	}
+	stopped := false
+	defer func() {
+		if !stopped {
+			g.moveOut.Delete(id)
+		}
+	}()
+	helpers, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+` FROM sessions
+		WHERE node_id=`+state.LocalNodeSQL+` AND ended_at=0 AND (parent_id=?1 OR parent_id IN (SELECT id FROM sessions WHERE parent_id=?1))`, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range append([]session.SessionInfo{info}, helpers...) {
+		if row, err = g.stopAndWait(ctx, row); err != nil {
+			return nil, err
+		}
+		if row.EndedAt.IsZero() {
+			return nil, errors.New("the agent did not stop in time")
+		}
+	}
+	err = state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
+		notice := map[string]any{"code": "moving", "severity": "info", "title": "Moving to " + st.toName + "…"}
+		if err := recordStopTx(ctx, tx, id, notice); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, "SELECT last_seq FROM sessions WHERE id=?", id).Scan(&st.seq)
+	})
+	if err != nil {
+		return nil, err
+	}
+	stopped = true
+	background := context.WithoutCancel(ctx)
+	st.timer = time.AfterFunc(moveTimeout, func() {
+		if g.dropMove(st) {
+			g.failMove(background, st, errMoveTimeout)
+		}
+	})
+	return st, nil
+}
+
+// bundleMove snapshots the chat's folder, points refs/agentpack/moves/<id> at it and bundles the
+// branch, the snapshot and the commits B cannot get from origin. A main-folder chat keeps its changes.
+func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
+	ctx, event := obs.Start(ctx, "gateway", "session_move_bundle")
+	defer event.End()
+	event.Set("session_id", st.id)
+	err := func() error {
+		st.branch, _ = gitLine(ctx, st.top, "symbolic-ref", "--short", "-q", "HEAD")
+		// A worktree is named for its slug; the project is named for the repository's own folder.
+		st.name = filepath.Base(st.top)
+		if common, err := gitLine(ctx, st.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && filepath.Base(common) == ".git" {
+			st.name = filepath.Base(filepath.Dir(common))
+		}
+		snap, err := snapshot(ctx, st.top)
+		if err != nil {
+			return err
+		}
+		if snap == "" {
+			// A clean checkout gets a snapshot too: the ref the move is known by, and its age for the sweep.
+			if snap, err = gitLine(ctx, st.top, "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "agentpack "+st.branch); err != nil {
+				return err
+			}
+		}
+		ref := moveRefPrefix + st.id
+		if _, err := runGit(ctx, gitTimeout, st.top, "update-ref", ref, snap); err != nil {
+			return err
+		}
+		remote, _ := gitLine(ctx, st.top, "remote", "get-url", "origin")
+		st.origin = cloneURL(remote)
+		base := ""
+		if st.origin != "" {
+			base = originBase(ctx, st.top, st.head)
+		}
+		st.commits, st.files = moveCounts(ctx, st.top, base, st.head, snap)
+		dir := filepath.Join(g.options.Home, "moves")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		st.bundle = filepath.Join(dir, st.id+".bundle")
+		_ = os.Remove(st.bundle)
+		args := []string{"bundle", "create", st.bundle}
+		if st.branch != "" {
+			args = append(args, "refs/heads/"+st.branch)
+		}
+		args = append(args, ref)
+		if base != "" { // thin: B has what origin has
+			args = append(args, "^"+base)
+		}
+		_, err = runGit(ctx, gitSlowTimeout, st.top, args...)
+		return err
+	}()
+	event.Fail(err)
+	return err
+}
+
+// originBase is where the chat's history leaves origin's default branch, or "" for the whole history.
+func originBase(ctx context.Context, top, head string) string {
+	for _, ref := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"} {
+		if oid, err := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref); err == nil && oid != "" {
+			base, _ := gitLine(ctx, top, "merge-base", head, oid)
+			return base
+		}
+	}
+	return ""
+}
+
+// moveCounts is what the notice reports: commits past base (all without one) and files that differ from it.
+func moveCounts(ctx context.Context, top, base, head, snap string) (commits, files int) {
+	rev := head
+	list := []string{"ls-tree", "-r", "--name-only", snap}
+	if base != "" {
+		rev = base + ".." + head
+		list = []string{"diff", "--name-only", base, snap}
+	}
+	if n, err := gitLine(ctx, top, "rev-list", "--count", rev); err == nil {
+		commits, _ = strconv.Atoi(n)
+	}
+	if out, err := gitLine(ctx, top, list...); err == nil && out != "" {
+		files = strings.Count(out, "\n") + 1
+	}
+	return commits, files
+}
+
+func (g *Gateway) offerMove(ctx context.Context, st *moveOut) error {
+	body, err := json.Marshal(moveOffer{ID: st.id, Origin: st.origin, Name: st.name, Branch: st.branch, Head: st.head, Folder: st.folder})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	response, err := g.moveCall(ctx, st.to, st.account, http.MethodPost, "/api/mesh/moves", bytes.NewReader(body))
+	if err == nil {
+		response.Body.Close()
+	}
+	return err
+}
+
+// dropMove ends the move's wait; false means another path already settled it.
+func (g *Gateway) dropMove(st *moveOut) bool {
+	if !g.moveOut.CompareAndDelete(st.id, st) {
+		return false
+	}
+	st.timer.Stop()
+	return true
+}
+
+// failMove logs why the move stopped and deletes what it made; the chat stays on A. The caller dropped
+// the move. A chat that was started again meanwhile is left to its worker, which owns its log.
+func (g *Gateway) failMove(ctx context.Context, st *moveOut, cause error) {
+	ctx, event := obs.Start(ctx, "gateway", "session_move_failed")
+	defer event.End()
+	event.Set("session_id", st.id)
+	event.Fail(cause)
+	g.chatLifecycle.Lock()
+	defer g.chatLifecycle.Unlock()
+	err := state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
+		var ended int64
+		if err := tx.QueryRowContext(ctx, "SELECT ended_at FROM sessions WHERE id=? AND archived_at=0 AND node_id="+state.LocalNodeSQL, st.id).Scan(&ended); err != nil || ended == 0 {
+			return err
+		}
+		return recordStopTx(ctx, tx, st.id, map[string]any{"code": "move_failed", "severity": "error", "title": "Couldn't move to " + st.toName,
+			"description": fmt.Sprint(obs.Redact(cause.Error()))})
+	})
+	event.Fail(err)
+	g.dropMoveFiles(ctx, st)
+}
+
+func (g *Gateway) dropMoveFiles(ctx context.Context, st *moveOut) {
+	_, _ = runGit(context.WithoutCancel(ctx), gitTimeout, st.top, "update-ref", "-d", moveRefPrefix+st.id)
+	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".bundle"))
+	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".full.bundle"))
+}
+
+// handoverMove is the one transaction that gives the chat to B, only if nothing was added to it since
+// the move began. Then A parks its own copy and deletes the bundle.
+func (g *Gateway) handoverMove(ctx context.Context, st *moveOut, ready moveReady) error {
+	ctx, event := obs.Start(ctx, "gateway", "session_move_handover")
+	defer event.End()
+	event.Set("session_id", st.id)
+	if !filepath.IsAbs(ready.Directory) || !filepath.IsAbs(ready.WorktreeOf) || ready.FolderID == "" || ready.Branch == "" {
+		return errors.New("the other machine's answer was incomplete")
+	}
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		return err
+	}
+	notice := map[string]any{"code": "moved", "severity": "info", "title": "Moved from " + g.nodeLabel(ctx, local) + " to " + st.toName,
+		"description": fmt.Sprintf("%s · %s · %s", ready.Branch, plural(st.commits, "commit"), plural(st.files, "changed file"))}
+	g.chatLifecycle.Lock()
+	err = state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
+		var seq, ended int64
+		if err := tx.QueryRowContext(ctx, "SELECT last_seq,ended_at FROM sessions WHERE id=? AND archived_at=0 AND node_id="+state.LocalNodeSQL, st.id).Scan(&seq, &ended); err != nil {
+			return err
+		}
+		if seq != st.seq || ended == 0 {
+			return errMoveChanged
+		}
+		if err := recordStopTx(ctx, tx, st.id, notice); err != nil {
+			return err
+		}
+		// shortcut: the new agent gets the transcript (handoffContext, plus read_conversation with agentpack
+		// tools), not Claude's or Codex's native session file, which would need per-agent path rewriting;
+		// revisit if moved chats lose too much. An active goal stays on the row and starts again with it.
+		_, err := tx.ExecContext(ctx, `UPDATE sessions SET node_id=?,directory=?,worktree_of=?,definition_root=?,folder_id=?,agent_session_id='',agent_capabilities=''
+			WHERE id=? AND node_id=`+state.LocalNodeSQL, st.to, ready.Directory, ready.WorktreeOf, ready.DefinitionRoot, ready.FolderID, st.id)
+		return err
+	})
+	g.chatLifecycle.Unlock()
+	if err != nil {
+		if !errors.Is(err, errMoveChanged) {
+			event.Fail(err)
+		}
+		return err
+	}
+	g.dropMoveFiles(ctx, st)
+	// A worktree is parked, a main folder stays as it is; a busy one is left to the clean-up.
+	root := st.directory
+	for rel := filepath.FromSlash(st.folder); rel != "."; rel = filepath.Dir(rel) {
+		root = filepath.Dir(root)
+	}
+	if err := g.park(ctx, root); err != nil && !errors.Is(err, errNotWorktree) && !errors.Is(err, errParkRunning) && !errors.Is(err, errParkTerminal) {
+		event.Fail(err)
+	}
+	return nil
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func (g *Gateway) nodeLabel(ctx context.Context, id string) string {
+	name, _ := g.store.Mesh().NodeName(ctx, id)
+	return cmp.Or(name, id)
+}
+
+// movePeer is the enrolled mesh peer and the forwarded account behind a mesh move request.
+func (g *Gateway) movePeer(w http.ResponseWriter, r *http.Request) (peer, account string, ok bool) {
+	peer, _ = r.Context().Value(replicaPeerKey{}).(string)
+	actor, _ := session.ActorFrom(r.Context())
+	if !g.peer(peer).Mesh || !actor.Account || actor.User == "" {
+		http.Error(w, "moves need mesh enrollment on both machines and a forwarded account", http.StatusForbidden)
+		return "", "", false
+	}
+	return peer, actor.User, true
+}
+
+// ownMove is A's move for a request, which only the machine it goes to may make, for the account that began it.
+func (g *Gateway) ownMove(w http.ResponseWriter, r *http.Request) (*moveOut, bool) {
+	peer, account, ok := g.movePeer(w, r)
+	if !ok {
+		return nil, false
+	}
+	value, _ := g.moveOut.Load(r.PathValue("id"))
+	if st, found := value.(*moveOut); found && st.to == peer && st.account == account {
+		return st, true
+	}
+	http.Error(w, "no such move", http.StatusNotFound)
+	return nil, false
+}
+
+func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
+	st, ok := g.ownMove(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	if query.Get("includes") == "1" {
+		w.Header().Set("Content-Type", "application/x-tar")
+		if err := writeMoveIncludes(r.Context(), st.top, w); err != nil {
+			obs.From(r.Context()).Fail(err)
+		}
+		return
+	}
+	path := st.bundle
+	if query.Get("full") == "1" {
+		var err error
+		if path, err = g.fullBundle(r.Context(), st); err != nil {
+			obs.From(r.Context()).Fail(err)
+			http.Error(w, "couldn't bundle the chat's history", http.StatusInternalServerError)
+			return
+		}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		obs.From(r.Context()).Fail(err)
+		http.Error(w, "bundle unavailable", http.StatusNotFound)
+		return
+	}
+	defer file.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, "", time.Time{}, file)
+}
+
+// fullBundle is the whole history, for a target that has neither the thin bundle's base nor a way to fetch it.
+func (g *Gateway) fullBundle(ctx context.Context, st *moveOut) (string, error) {
+	st.fullMu.Lock()
+	defer st.fullMu.Unlock()
+	path := filepath.Join(g.options.Home, "moves", st.id+".full.bundle")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	args := []string{"bundle", "create", path}
+	if st.branch != "" {
+		args = append(args, "refs/heads/"+st.branch)
+	}
+	_, err := runGit(ctx, gitSlowTimeout, st.top, append(args, moveRefPrefix+st.id)...)
+	return path, err
+}
+
+func (g *Gateway) serveMoveReady(w http.ResponseWriter, r *http.Request) {
+	st, ok := g.ownMove(w, r)
+	if !ok {
+		return
+	}
+	var ready moveReady
+	if !network.ReadJSON(w, r, &ready) {
+		return
+	}
+	if !g.dropMove(st) {
+		http.Error(w, "no such move", http.StatusNotFound)
+		return
+	}
+	if err := g.handoverMove(r.Context(), st, ready); err != nil {
+		g.failMove(r.Context(), st, err)
+		if errors.Is(err, errMoveChanged) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, "couldn't hand the chat over", http.StatusInternalServerError)
+		return
+	}
+	network.WriteJSON(w, map[string]bool{"moved": true})
+}
+
+func (g *Gateway) serveMoveFailed(w http.ResponseWriter, r *http.Request) {
+	st, ok := g.ownMove(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	if !g.dropMove(st) {
+		http.Error(w, "no such move", http.StatusNotFound)
+		return
+	}
+	g.failMove(r.Context(), st, errors.New(cmp.Or(strings.TrimSpace(input.Reason), "the other machine could not receive the chat")))
+	network.WriteJSON(w, map[string]bool{"failed": true})
+}
+
+// moveEndpoint is where a peer's gateway listens; it fails while the peer is offline or not allowed.
+func (g *Gateway) moveEndpoint(ctx context.Context, node string) (*url.URL, error) {
+	if g.moveTarget != nil {
+		return g.moveTarget(ctx, node)
+	}
+	return g.tailnetTarget(ctx, node)
+}
+
+// moveCall asks a peer's gateway for a move route as account. An answer other than 2xx is an error;
+// a JSON 404 is the catch-all of an older gateway without the route.
+func (g *Gateway) moveCall(ctx context.Context, node, account, method, path string, body io.Reader) (*http.Response, error) {
+	target, err := g.moveEndpoint(ctx, node)
+	if err != nil {
+		return nil, errMoveOffline
+	}
+	path, query, _ := strings.Cut(path, "?")
+	endpoint := target.JoinPath(path)
+	endpoint.RawQuery = query
+	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Agentpack-User", account)
+	request.Header.Set("traceparent", obs.TraceParent(ctx))
+	client := &http.Client{Transport: mesh.MutationTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("%w: %v", errMoveOffline, err)
+	}
+	if response.StatusCode < 300 {
+		return response, nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+		return nil, errMoveNeedsUpdate
+	}
+	message, _ := io.ReadAll(io.LimitReader(response.Body, 300))
+	return nil, fmt.Errorf("the other machine answered %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+}
+
+func (g *Gateway) serveMoveOffer(w http.ResponseWriter, r *http.Request) {
+	from, account, ok := g.movePeer(w, r)
+	if !ok {
+		return
+	}
+	var offer moveOffer
+	if !network.ReadJSON(w, r, &offer) {
+		return
+	}
+	if err := offer.valid(); err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	if !gitAvailable() {
+		http.Error(w, "git is not installed on this machine", http.StatusServiceUnavailable)
+		return
+	}
+	if _, busy := g.moveIn.LoadOrStore(offer.ID, struct{}{}); busy {
+		http.Error(w, "this chat is already moving here", http.StatusConflict)
+		return
+	}
+	if !g.beginBackground(&g.starting) {
+		g.moveIn.Delete(offer.ID)
+		http.Error(w, "the gateway is stopping", http.StatusServiceUnavailable)
+		return
+	}
+	background := context.WithoutCancel(r.Context())
+	obs.Go("gateway.move_in", func() {
+		defer g.starting.Done()
+		defer g.moveIn.Delete(offer.ID)
+		g.receiveMove(background, from, account, offer)
+	})
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// receiveMove is B's side. It answers A with ready, or with failed and the reason; either way A decides.
+func (g *Gateway) receiveMove(ctx context.Context, from, account string, offer moveOffer) {
+	ctx, event := obs.Start(ctx, "gateway", "session_move_receive")
+	defer event.End()
+	event.Set("session_id", offer.ID)
+	work, cancel := context.WithTimeout(ctx, moveReceiveTimeout)
+	ready, err := g.fetchMove(work, from, account, offer)
+	cancel()
+	path, answer := "ready", any(ready)
+	if err != nil {
+		event.Fail(err)
+		path, answer = "failed", map[string]string{"reason": fmt.Sprint(obs.Redact(err.Error()))}
+	}
+	body, err := json.Marshal(answer)
+	if err == nil {
+		var response *http.Response
+		reply, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if response, err = g.moveCall(reply, from, account, http.MethodPost, "/api/mesh/moves/"+offer.ID+"/"+path, bytes.NewReader(body)); err == nil {
+			response.Body.Close()
+		}
+	}
+	event.Fail(err)
+}
+
+// fetchMove brings the chat's work onto this machine: the project, the commits, a worktree, the files.
+func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer moveOffer) (moveReady, error) {
+	top, err := g.moveProject(ctx, offer)
+	if err != nil {
+		return moveReady{}, err
+	}
+	file := filepath.Join(g.options.Home, "moves", offer.ID+".bundle")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return moveReady{}, err
+	}
+	incoming, snapshotRef := incomingRefPrefix+offer.ID, moveRefPrefix+offer.ID
+	defer func() { // the snapshot is in the worktree or the move failed: neither ref is needed again
+		background := context.WithoutCancel(ctx)
+		_ = os.Remove(file)
+		_, _ = runGit(background, gitTimeout, top, "update-ref", "-d", incoming)
+		_, _ = runGit(background, gitTimeout, top, "update-ref", "-d", snapshotRef)
+	}()
+	download := func(query string) error {
+		response, err := g.moveCall(ctx, from, account, http.MethodGet, "/api/mesh/moves/"+offer.ID+"/bundle"+query, nil)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		out, err := os.OpenFile(file, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, io.LimitReader(response.Body, maxMoveBundle))
+		return errors.Join(err, out.Close())
+	}
+	verify := func() error {
+		_, err := runGit(ctx, gitSlowTimeout, top, "bundle", "verify", file)
+		return err
+	}
+	if err := download(""); err != nil {
+		return moveReady{}, err
+	}
+	if verify() != nil {
+		// Commits the thin bundle leaves out: ask origin with this machine's credentials, then A.
+		if offer.Origin != "" {
+			_, _ = runGit(ctx, gitSlowTimeout, top, "fetch", "--quiet", "origin")
+		}
+		if verify() != nil {
+			if err := download("?full=1"); err != nil {
+				return moveReady{}, err
+			}
+			if err := verify(); err != nil {
+				return moveReady{}, err
+			}
+		}
+	}
+	if _, err := runGit(ctx, gitSlowTimeout, top, "fetch", "--quiet", file, "+"+snapshotRef+":"+incoming); err != nil {
+		return moveReady{}, err
+	}
+	snap, err := gitLine(ctx, top, "rev-parse", "--verify", incoming)
+	if err != nil {
+		return moveReady{}, err
+	}
+	if _, err := runGit(ctx, gitTimeout, top, "cat-file", "-e", offer.Head+"^{commit}"); err != nil {
+		return moveReady{}, err
+	}
+	if _, err := runGit(ctx, gitTimeout, top, "update-ref", snapshotRef, snap); err != nil {
+		return moveReady{}, err
+	}
+	if offer.Origin == "" {
+		// A project made from a bundle starts at the chat's commit, so it has a branch to make worktrees from.
+		if _, err := runGit(ctx, gitSlowTimeout, top, "reset", "--quiet", "--hard", offer.Head); err != nil {
+			return moveReady{}, err
+		}
+	}
+	root, branch, err := addMoveWorktree(ctx, g.workspaceFolder(ctx), top, worktreeSlug(strings.TrimPrefix(offer.Branch, "ap/")), offer.Head)
+	if err != nil {
+		return moveReady{}, err
+	}
+	if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
+		return moveReady{}, err
+	}
+	// shortcut: submodules are not initialised here, as createWorktree does; upgrade when a moved chat needs them.
+	if err := copyWorktreeIncludes(ctx, top, root); err != nil {
+		return moveReady{}, err
+	}
+	if have, err := worktreeIncludeEntries(ctx, root); err == nil && len(have) == 0 {
+		if err := g.fetchMoveIncludes(ctx, from, account, offer.ID, root); err != nil {
+			return moveReady{}, err
+		}
+	}
+	main := filepath.Join(top, filepath.FromSlash(offer.Folder))
+	directory := filepath.Join(root, filepath.FromSlash(offer.Folder))
+	folderID, err := network.FolderIdentity(directory)
+	if err != nil {
+		return moveReady{}, errors.New("the chat's folder is not in the checkout")
+	}
+	return moveReady{Directory: directory, WorktreeOf: main, DefinitionRoot: g.definitionRootFor(ctx, main), FolderID: folderID, Branch: branch}, nil
+}
+
+// moveProject is the repository the chat continues in: one here with the same origin (recent folders,
+// found folders, the workspace's projects), else a clone with this machine's own credentials; a
+// repository with no origin is rebuilt from the full bundle.
+// shortcut: a repository with no origin makes a new copy for every chat moved, as nothing identifies it.
+func (g *Gateway) moveProject(ctx context.Context, offer moveOffer) (string, error) {
+	folder := g.workspaceFolder(ctx)
+	root := projectsRoot(folder)
+	if offer.Origin != "" {
+		if top, ok := g.projectWithOrigin(ctx, normalizeOrigin(offer.Origin), root); ok {
+			return top, nil
+		}
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	name := worktreeSlug(offer.Name)
+	dir := filepath.Join(root, name)
+	for n := 2; n < 50; n++ {
+		if _, err := os.Lstat(dir); err != nil {
+			break
+		}
+		dir = filepath.Join(root, fmt.Sprintf("%s-%d", name, n))
+	}
+	args := []string{"init", "--quiet", dir}
+	if offer.Origin != "" {
+		args = []string{"clone", "--quiet", "--", offer.Origin, dir}
+	}
+	if _, err := runGit(ctx, gitSlowTimeout, root, args...); err != nil {
+		return "", err
+	}
+	return gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+}
+
+func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) (string, bool) {
+	seen := map[string]bool{}
+	match := func(dir string) (string, bool) {
+		dir = filepath.Clean(dir)
+		if seen[dir] || g.insideTrustedWorktrees(ctx, dir) || backgroundGitDeferred(dir) {
+			return "", false
+		}
+		seen[dir] = true
+		remote, err := gitLine(ctx, dir, "remote", "get-url", "origin")
+		if err != nil || normalizeOrigin(remote) != want {
+			return "", false
+		}
+		top, err := gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+		return top, err == nil
+	}
+	if recent, err := network.RecentIn(ctx, g.store.Reader); err == nil {
+		for _, entry := range recent {
+			if top, ok := match(entry.Directory); ok {
+				return top, true
+			}
+		}
+	}
+	if found, err := g.foundFolders(ctx); err == nil {
+		for _, row := range found {
+			if top, ok := match(row.Directory); ok {
+				return top, true
+			}
+		}
+	}
+	entries, _ := os.ReadDir(projects)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if top, ok := match(filepath.Join(projects, entry.Name())); ok {
+			return top, true
+		}
+	}
+	return "", false
+}
+
+// addMoveWorktree checks head out in <folder>/worktrees/<hash>/<name> on ap/<name>: the branch is
+// fast-forwarded when it exists here, behind head and free, else the next free ap/<slug>-N is cut at head.
+func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root, branch string, err error) {
+	parent := filepath.Join(worktreesRoot(folder), projectHash(top))
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", "", err
+	}
+	inUse := map[string]bool{}
+	if entries, err := listWorktrees(ctx, top); err == nil {
+		for _, entry := range entries {
+			inUse[entry.branch] = true
+		}
+	}
+	for n := 1; n <= 50; n++ {
+		name := slug
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d", slug, n)
+		}
+		root, branch = filepath.Join(parent, name), "ap/"+name
+		if _, err := os.Lstat(root); err == nil {
+			continue
+		}
+		args := []string{"worktree", "add", "-b", branch, root, head}
+		if _, err := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+			if _, behind := runGit(ctx, gitTimeout, top, "merge-base", "--is-ancestor", branch, head); inUse[branch] || behind != nil {
+				continue
+			}
+			args = []string{"worktree", "add", root, branch}
+		}
+		if _, err := runGit(ctx, gitSlowTimeout, top, args...); err != nil {
+			return "", "", err
+		}
+		if _, err := runGit(ctx, gitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
+			return "", "", err
+		}
+		return root, branch, nil
+	}
+	return "", "", errors.New("no free branch name for this worktree")
+}
+
+// fetchMoveIncludes asks A for its include files (.env and the like) when this machine's copy of the
+// project has none. Their names and contents are never logged.
+func (g *Gateway) fetchMoveIncludes(ctx context.Context, from, account, id, root string) error {
+	response, err := g.moveCall(ctx, from, account, http.MethodGet, "/api/mesh/moves/"+id+"/bundle?includes=1", nil)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	reader := tar.NewReader(io.LimitReader(response.Body, maxMoveIncludes))
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return errors.New("the include files did not arrive intact")
+		}
+		name := filepath.FromSlash(header.Name)
+		if header.Typeflag != tar.TypeReg || !filepath.IsLocal(name) {
+			continue
+		}
+		target := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode).Perm()|0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, reader)
+		if err = errors.Join(err, out.Close()); err != nil {
+			return err
+		}
+	}
+}
+
+// writeMoveIncludes streams the include files of top as a tar archive: regular files only.
+func writeMoveIncludes(ctx context.Context, top string, w io.Writer) error {
+	entries, err := worktreeIncludeEntries(ctx, top)
+	if err != nil {
+		return err
+	}
+	archive := tar.NewWriter(w)
+	for _, entry := range entries {
+		err := filepath.WalkDir(filepath.Join(top, filepath.FromSlash(entry)), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(top, path)
+			if err != nil {
+				return err
+			}
+			if err := archive.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: int64(info.Mode().Perm()), Size: info.Size(), Typeflag: tar.TypeReg}); err != nil {
+				return err
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(archive, file)
+			return errors.Join(err, file.Close())
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return archive.Close()
+}
+
+var scpLike = regexp.MustCompile(`^(?:[^@/:]+@)?([^/:]+):(.+)$`)
+
+// normalizeOrigin is a remote's address as one key: no credentials, scheme, port or ".git", lower case,
+// so https, ssh and scp-style spellings of a remote match. A file:// URL or an absolute path keeps its
+// path; a relative path names nothing another machine could clone, and gives "".
+func normalizeOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	local := func(path string) string {
+		return "file://" + filepath.ToSlash(strings.TrimSuffix(filepath.Clean(path), ".git"))
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case raw == "":
+		return ""
+	case err == nil && u.Scheme == "file":
+		return local(u.Path)
+	case err == nil && u.Host != "":
+		return strings.ToLower(u.Hostname() + "/" + strings.Trim(strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git"), "/"))
+	case filepath.IsAbs(raw):
+		return local(raw)
+	}
+	match := scpLike.FindStringSubmatch(raw)
+	if match == nil || len(match[1]) == 1 { // a relative path, or a Windows drive
+		return ""
+	}
+	return strings.ToLower(match[1] + "/" + strings.Trim(strings.TrimSuffix(strings.TrimRight(match[2], "/"), ".git"), "/"))
+}
+
+// cloneURL is raw without the credentials in it (an ssh user name stays), or "" when normalizeOrigin names nothing.
+func cloneURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if normalizeOrigin(raw) == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.Host != "" && u.User != nil {
+		if u.Scheme == "ssh" {
+			u.User = url.User(u.User.Username())
+		} else {
+			u.User = nil
+		}
+		return u.String()
+	}
+	return raw
+}

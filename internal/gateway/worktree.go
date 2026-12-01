@@ -289,9 +289,9 @@ func createWorktree(ctx context.Context, home, main, slug string, carry bool) (c
 	return created, nil
 }
 
-// copyWorktreeIncludes copies ignored files that a checkout needs to run (.env, local settings,
-// whatever .worktreeinclude names) from top into the new worktree.
-func copyWorktreeIncludes(ctx context.Context, top, worktree string) error {
+// worktreeIncludeEntries lists the ignored files and folders of top that a checkout needs to run
+// (.env, local settings, whatever .worktreeinclude names), as slash paths relative to top.
+func worktreeIncludeEntries(ctx context.Context, top string) ([]string, error) {
 	lines := append([]string{}, worktreeIncludes...)
 	if data, err := os.ReadFile(filepath.Join(top, ".worktreeinclude")); err == nil {
 		lines = append(lines, strings.Split(string(data), "\n")...)
@@ -310,17 +310,29 @@ func copyWorktreeIncludes(ctx context.Context, top, worktree string) error {
 	// when a repository needs a file deep inside an otherwise ignored folder.
 	out, err := runGit(ctx, gitTimeout, top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var entries []string
 	for _, entry := range strings.Split(out, "\x00") {
 		if entry == "" {
 			continue
 		}
 		dir := strings.HasSuffix(entry, "/")
 		entry = strings.TrimSuffix(entry, "/")
-		if !matcher.Match(strings.Split(entry, "/"), dir) {
-			continue
+		if matcher.Match(strings.Split(entry, "/"), dir) {
+			entries = append(entries, entry)
 		}
+	}
+	return entries, nil
+}
+
+// copyWorktreeIncludes copies the include files from top into the new worktree.
+func copyWorktreeIncludes(ctx context.Context, top, worktree string) error {
+	entries, err := worktreeIncludeEntries(ctx, top)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
 		if err := copyIncluded(filepath.Join(top, filepath.FromSlash(entry)), filepath.Join(worktree, filepath.FromSlash(entry))); err != nil {
 			return err
 		}

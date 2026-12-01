@@ -851,21 +851,8 @@ func (g *Gateway) switchHarness(ctx context.Context, id, harness string) (sessio
 	if info.Transport != "acp" || !info.ArchivedAt.IsZero() {
 		return session.SessionInfo{}, errNotResumable
 	}
-	if info.EndedAt.IsZero() {
-		if err := network.StopWorker(ctx, g.options.Home, id); err != nil {
-			return session.SessionInfo{}, err
-		}
-		// The worker ends the row as it exits, just after it answers the stop.
-		for deadline := time.Now().Add(15 * time.Second); info.EndedAt.IsZero() && time.Now().Before(deadline); {
-			select {
-			case <-ctx.Done():
-				return session.SessionInfo{}, ctx.Err()
-			case <-time.After(100 * time.Millisecond):
-			}
-			if info, err = session.StoredSession(ctx, g.store.Reader, id); err != nil {
-				return session.SessionInfo{}, err
-			}
-		}
+	if info, err = g.stopAndWait(ctx, info); err != nil {
+		return session.SessionInfo{}, err
 	}
 	result, err := g.store.DB.ExecContext(ctx, "UPDATE sessions SET harness=?,agent_session_id='',agent_capabilities='' WHERE id=? AND ended_at>0 AND archived_at=0 AND node_id="+state.LocalNodeSQL, harness, id)
 	if err != nil {
@@ -875,6 +862,29 @@ func (g *Gateway) switchHarness(ctx context.Context, id, harness string) (sessio
 		return session.SessionInfo{}, errors.Join(errResumeConflict, err)
 	}
 	return g.claimResume(ctx, id, "", "", false)
+}
+
+// stopAndWait stops a running chat's worker and waits for it to end the row, which it does just
+// after it answers the stop. It returns the row as last read; a worker that is slow leaves it running.
+func (g *Gateway) stopAndWait(ctx context.Context, info session.SessionInfo) (session.SessionInfo, error) {
+	if !info.EndedAt.IsZero() {
+		return info, nil
+	}
+	if err := network.StopWorker(ctx, g.options.Home, info.ID); err != nil {
+		return info, err
+	}
+	for deadline := time.Now().Add(15 * time.Second); info.EndedAt.IsZero() && time.Now().Before(deadline); {
+		select {
+		case <-ctx.Done():
+			return info, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		var err error
+		if info, err = session.StoredSession(ctx, g.store.Reader, info.ID); err != nil {
+			return info, err
+		}
+	}
+	return info, nil
 }
 
 // failStart leaves the error in the chat's transcript and ends the row. The notice also keeps the
@@ -906,23 +916,29 @@ func (g *Gateway) failStart(ctx context.Context, info session.SessionInfo, cause
 // recordStop ends a chat's transcript with why it stopped. Only call it while no worker writes the log.
 // It appends the two rows directly instead of restoring the replay tail into a log.
 func recordStop(ctx context.Context, store *state.Store, id string, notice map[string]any) error {
+	return state.Transaction(ctx, store.DB, func(tx *sql.Tx) error { return recordStopTx(ctx, tx, id, notice) })
+}
+
+// recordStopTx is recordStop inside a caller's transaction. A notice that names its own severity keeps it.
+func recordStopTx(ctx context.Context, tx *sql.Tx, id string, notice map[string]any) error {
 	now := time.Now()
-	notice["sessionUpdate"], notice["severity"] = "notice", "error"
-	return state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
-		for _, entry := range []acp.LogEntry{
-			{TS: now.UnixMilli(), Kind: "notice", Payload: network.MustRawJSON(notice)},
-			{TS: now.UnixMilli(), Kind: "agent_exit", Payload: json.RawMessage(`{}`)},
-		} {
-			if err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?
-				WHERE id=? AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`, now.UnixNano(), id).Scan(&entry.Seq); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", id, entry.Seq, string(network.MustRawJSON(entry))); err != nil {
-				return err
-			}
+	notice["sessionUpdate"] = "notice"
+	if _, set := notice["severity"]; !set {
+		notice["severity"] = "error"
+	}
+	for _, entry := range []acp.LogEntry{
+		{TS: now.UnixMilli(), Kind: "notice", Payload: network.MustRawJSON(notice)},
+		{TS: now.UnixMilli(), Kind: "agent_exit", Payload: json.RawMessage(`{}`)},
+	} {
+		if err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?
+			WHERE id=? AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`, now.UnixNano(), id).Scan(&entry.Seq); err != nil {
+			return err
 		}
-		return nil
-	})
+		if _, err := tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", id, entry.Seq, string(network.MustRawJSON(entry))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reapStoppedChats ends rows whose worker died without ending them, then settles ended chats that
