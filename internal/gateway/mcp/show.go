@@ -26,8 +26,8 @@ type mcpShowInput struct {
 	} `json:"image,omitempty" jsonschema:"Inline image, when there is no file."`
 }
 
-func (m *Server) showTool(server *mcp.Server) {
-	addTool(server, "show", "Show a card in this chat for the person: a title with Markdown, a table and/or an image (a screenshot, a chart). Use it for results worth seeing at a glance; it does not reach the agent or other chats.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpShowInput) (*mcp.CallToolResult, struct {
+func (m *Server) showTool(server *mcp.Server, cat *catalog) {
+	addTool(m, server, cat, "show", "Show a card in this chat for the person: a title with Markdown, a table and/or an image (a screenshot, a chart). Use it for results worth seeing at a glance; it does not reach the agent or other chats.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpShowInput) (*mcp.CallToolResult, struct {
 		Shown bool `json:"shown"`
 	}, error) {
 		var out struct {
