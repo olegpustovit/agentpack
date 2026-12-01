@@ -12,6 +12,8 @@ export type SessionGit = {
   available: boolean
   deferred?: boolean
   removed: boolean
+  // Parked by the clean-up: the folder is gone, the branch and uncommitted files are refs. Sending restores it.
+  parked: boolean
   branch: string
   head: string
   base?: string
@@ -38,6 +40,7 @@ export function parseSessionGit(raw: unknown): SessionGit {
     available: boolean(body.available, "available"),
     deferred: optional(body.deferred, "deferred", boolean),
     removed: optional(body.removed, "removed", boolean) ?? false,
+    parked: optional(body.parked, "parked", boolean) ?? false,
     branch: optional(body.branch, "branch", string) ?? "",
     head: optional(body.head, "head", string) ?? "",
     base: optional(body.base, "base", string),
@@ -89,10 +92,26 @@ export type WorktreeRow = {
   sessions: string[]
   running: number
   size: number
+  // Unused longer than the machine's clean-up setting: the next sweep parks or removes it.
+  idle: boolean
+  parked: boolean
+  last_used?: string
   error?: string
 }
 
 export type Worktrees = { git: boolean; worktrees: WorktreeRow[] }
+
+export type WorktreeSettings = { folder: string; clean_after: string }
+
+export const worktreeSettingsQuery = (machine: string) =>
+  queryOptions({
+    queryKey: ["m", machine, "worktree-settings"],
+    queryFn: async () => {
+      const body = object(await api<unknown>("/api/worktrees/settings", { machine }), "settings")
+      return { folder: string(body.folder, "folder"), clean_after: string(body.clean_after, "clean_after") } satisfies WorktreeSettings
+    },
+    retry: noRetryOn404,
+  })
 
 export function parseWorktrees(raw: unknown): Worktrees {
   const body = object(raw, "worktrees")
@@ -117,6 +136,9 @@ export function parseWorktrees(raw: unknown): Worktrees {
         sessions: array(row.sessions ?? [], at("sessions")).map((id, i) => string(id, `${at("sessions")}[${i}]`)),
         running: count("running"),
         size: count("size"),
+        idle: optional(row.idle, at("idle"), boolean) ?? false,
+        parked: optional(row.parked, at("parked"), boolean) ?? false,
+        last_used: optional(row.last_used, at("last_used"), string),
         error: optional(row.error, at("error"), string),
       }
     }),
@@ -157,11 +179,11 @@ export function worktreeFolderInProject(worktree: WorktreeRow, directory: string
 export function worktreeState(row: WorktreeRow): string {
   if (row.orphaned) return "Main folder is gone"
   if (row.error) return row.error
-  const parts: string[] = []
+  const parts: string[] = row.parked ? ["Parked"] : []
   const changed = row.dirty + row.untracked
   if (changed > 0) parts.push(`${plural(changed, "uncommitted file")}`)
   if (row.unpushed > 0 && !row.merged) parts.push(`${plural(row.unpushed, "commit")} not pushed`)
-  if (parts.length === 0) parts.push(row.merged ? "Merged" : "Clean")
+  if (parts.length === (row.parked ? 1 : 0)) parts.push(row.merged ? "Merged" : "Clean")
   return parts.join(" · ")
 }
 

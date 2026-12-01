@@ -94,6 +94,12 @@ function MachineControls({ machine, version, stopped, canManage }: { machine: st
   return (
     <FormGroup title={machine}>
       <FormRow label="agentpack">{version}</FormRow>
+      {/* Folder and clean-up live with the list on the Machine page, where every machine has them. */}
+      <Link to="/machines/$machine" params={{ machine: LOCAL }} className={linkRow} data-ui="settings.worktrees">
+        <FormRow label="Worktrees">
+          <ChevronRight aria-hidden className="size-(--fs) text-(--fg3)" />
+        </FormRow>
+      </Link>
       {canManage && <>
         <FormRow label="Agents" description={agents}>
           <Button variant="destructive" disabled={stopped} onClick={() => setConfirm("agents")}>Stop all…</Button>

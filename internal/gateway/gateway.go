@@ -195,7 +195,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 	for _, task := range []struct {
 		name string
 		run  func(context.Context)
-	}{{"gateway.tailnet_sharing", func(ctx context.Context) { gateway.tailnet.Serve(ctx, gateway.store, gateway) }}, {"gateway.log_spool", gateway.runLogSpool}, {"gateway.state_sync", gateway.runStateSync}, {"gateway.replication_effects", gateway.runReplicationEffects}, {"gateway.log_forwarding", gateway.runLogForwarding}, {"gateway.archive", func(ctx context.Context) { gateway.runArchive(ctx, time.Hour, time.Now) }}, {"gateway.content_locations", func(ctx context.Context) { gateway.runContentLocations(ctx, 5*time.Minute) }}, {"gateway.mcp_credentials", func(ctx context.Context) { gateway.runMCPCredentials(ctx, 30*time.Second) }}, {"gateway.limits_after_turn", func(ctx context.Context) { gateway.runLimitsAfterTurns(ctx, time.Minute) }}, {"gateway.reaper", func(ctx context.Context) { gateway.runReaper(ctx, 15*time.Second) }}, {"gateway.push", func(ctx context.Context) { gateway.runPush(ctx, pushInterval) }}, {"gateway.agent_tasks", func(ctx context.Context) {
+	}{{"gateway.tailnet_sharing", func(ctx context.Context) { gateway.tailnet.Serve(ctx, gateway.store, gateway) }}, {"gateway.log_spool", gateway.runLogSpool}, {"gateway.state_sync", gateway.runStateSync}, {"gateway.replication_effects", gateway.runReplicationEffects}, {"gateway.log_forwarding", gateway.runLogForwarding}, {"gateway.archive", func(ctx context.Context) { gateway.runArchive(ctx, time.Hour, time.Now) }}, {"gateway.content_locations", func(ctx context.Context) { gateway.runContentLocations(ctx, 5*time.Minute) }}, {"gateway.mcp_credentials", func(ctx context.Context) { gateway.runMCPCredentials(ctx, 30*time.Second) }}, {"gateway.limits_after_turn", func(ctx context.Context) { gateway.runLimitsAfterTurns(ctx, time.Minute) }}, {"gateway.reaper", func(ctx context.Context) { gateway.runReaper(ctx, 15*time.Second) }}, {"gateway.push", func(ctx context.Context) { gateway.runPush(ctx, pushInterval) }}, {"gateway.worktrees", func(ctx context.Context) { gateway.runWorktreeCleanup(ctx, time.Hour) }}, {"gateway.agent_tasks", func(ctx context.Context) {
 		gateway.mcp.RunTasks(obs.WithSink(ctx, logs, obs.BuildMetadata(options.Version, nodeID, "gateway")), mcp.TasksInterval)
 	}}, {"gateway.omp_settings", func(ctx context.Context) { gateway.runOMPSettings(ctx, 30*time.Second) }}, {"gateway.agent_credentials", func(ctx context.Context) { gateway.runAgentCredentials(ctx, 30*time.Second) }}} {
 		background.Add(1)
@@ -576,10 +576,14 @@ func (g *Gateway) startSession(ctx context.Context, actor session.Actor, info se
 	}
 	// A new worktree is accepted only when git lists it for an authorized main folder, which the row records.
 	info.WorktreeOf = ""
-	if main, _, err := worktreeMain(ctx, g.options.Home, info.Directory); err == nil && g.startableDirectory(ctx, actor, main) {
-		info.WorktreeOf = main
-		if info.DefinitionRoot == "" {
-			info.DefinitionRoot = g.definitionRootFor(ctx, main)
+	if folder, ok := g.workspaceFor(ctx, info.Directory); ok {
+		if main, _, err := worktreeMain(ctx, folder, info.Directory); err == nil && g.startableDirectory(ctx, actor, main) {
+			info.WorktreeOf = main
+			if info.DefinitionRoot == "" {
+				info.DefinitionRoot = g.definitionRootFor(ctx, main)
+			}
+		} else if !g.startableDirectory(ctx, actor, info.Directory) {
+			return session.SessionInfo{}, errUnknownFolder
 		}
 	} else if !g.startableDirectory(ctx, actor, info.Directory) {
 		return session.SessionInfo{}, errUnknownFolder

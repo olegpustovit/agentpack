@@ -24,6 +24,7 @@ export function useSessionGit(machine: string, sessionId: string, info?: Session
 // "ap/replay-offset · 2 ahead of main", for the toolbar subtitle.
 export function branchLine(git?: SessionGit): string | undefined {
   if (git?.removed) return "Worktree removed"
+  if (git?.parked) return `⑂ ${git.branch} · parked`
   if (!git?.available || !git.branch) return undefined
   const ahead = git.base && git.ahead > 0 ? ` · ${git.ahead} ahead of ${git.base}` : ""
   return `⑂ ${git.branch}${ahead}`
@@ -225,7 +226,7 @@ export function GitInspectorSections({
   const pr = usePullRequest(machine, sessionId, git?.branch)
   const [merging, setMerging] = useState(false)
   const [pathCopied, copyPath] = useCopied()
-  if (!git || (!git.available && !git.removed)) return null
+  if (!git || (!git.available && !git.removed && !git.parked)) return null
   const conflict = actions.merge.error instanceof ApiError && actions.merge.error.status === 409 && /conflict/i.test(actions.merge.error.message)
   return (
     <>
@@ -233,6 +234,14 @@ export function GitInspectorSections({
         <Section title="Worktree">
           {git.removed ? (
             <p className="text-(--fg2)">Worktree removed. The chat stays readable.</p>
+          ) : git.parked ? (
+            <>
+              <dl className="flex flex-col gap-(--s2)">
+                <Row label="Branch">{git.branch || "detached"}</Row>
+                <Row label="State">{["Parked", git.ahead > 0 && `${git.ahead} ahead`, git.dirty + git.untracked > 0 && plural(git.dirty + git.untracked, "changed file")].filter(Boolean).join(" · ")}</Row>
+              </dl>
+              <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg3)">Restored when you send.</p>
+            </>
           ) : (
             <>
               <dl className="flex flex-col gap-(--s2)">

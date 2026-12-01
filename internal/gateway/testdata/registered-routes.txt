@@ -73,6 +73,7 @@ GET /api/topology
 GET /api/usage
 GET /api/version/latest
 GET /api/worktrees
+GET /api/worktrees/settings
 GET /healthz
 GET /mcp-oauth/callback
 PATCH /api/library/agentpacks/{id}
@@ -143,9 +144,11 @@ POST /api/settings/public
 POST /api/settings/sharing
 POST /api/sync/main/release
 POST /api/telemetry
+POST /api/worktrees/clean
 POST /api/worktrees/push
 POST /api/worktrees/remove
 PUT /api/agents/defaults
 PUT /api/omp/settings/{key}
 PUT /api/projects/mcp-login
 PUT /api/projects/settings
+PUT /api/worktrees/settings

@@ -59,6 +59,11 @@ var worktreeGitSlots = make(chan struct{}, 8)
 // runGit runs git in dir with the machine's own credentials and never prompts. The error carries
 // git's first stderr lines, which never include credentials: git redacts them from URLs.
 func runGit(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
+	return runGitEnv(ctx, timeout, dir, nil, args...)
+}
+
+// runGitEnv is runGit with extra environment variables (for a temporary GIT_INDEX_FILE).
+func runGitEnv(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
@@ -72,7 +77,7 @@ func runGit(ctx context.Context, timeout time.Duration, dir string, args ...stri
 		return "", err
 	}
 	command := exec.CommandContext(ctx, exe, append([]string{"-C", dir}, args...)...)
-	command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	out, err := command.Output()
@@ -88,6 +93,11 @@ func runGit(ctx context.Context, timeout time.Duration, dir string, args ...stri
 
 func gitLine(ctx context.Context, dir string, args ...string) (string, error) {
 	out, err := runGit(ctx, gitTimeout, dir, args...)
+	return strings.TrimSpace(out), err
+}
+
+func gitLineEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	out, err := runGitEnv(ctx, gitTimeout, dir, env, args...)
 	return strings.TrimSpace(out), err
 }
 
