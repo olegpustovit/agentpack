@@ -1102,3 +1102,71 @@ test("reconnecting an MCP login leaves the New session draft in place", async ({
   await expect(draft).toHaveValue("Check the login loop")
   await expect(sheet.locator("header p").filter({ hasText: directory })).toBeVisible()
 })
+
+test("project headings fold, survive reload, and ⌥-click keeps one open", async ({ page }) => {
+  await page.goto("/sessions")
+  const nav = page.getByRole("navigation", { name: "Sessions" })
+  const rows = nav.locator("[data-source-row]")
+  await expect(rows).toHaveCount(2)
+  const agentpack = nav.locator('[data-ui="heading.fold"]').filter({ hasText: "agentpack" })
+  const oracle = nav.locator('[data-ui="heading.fold"]').filter({ hasText: "oracle" })
+  await expect(agentpack).toHaveAttribute("aria-expanded", "true")
+  await agentpack.click()
+  await expect(agentpack).toHaveAttribute("aria-expanded", "false")
+  // Count hides on heading hover; move off so the folded tally is readable.
+  await page.mouse.move(0, 0)
+  await expect(nav.getByText("1", { exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(1)
+  await expect(page.locator('[data-row-key="local:s1"]')).toHaveCount(0)
+  await page.reload({ waitUntil: "commit" })
+  await expect(agentpack).toHaveAttribute("aria-expanded", "false")
+  await expect(rows).toHaveCount(1)
+  await oracle.click({ modifiers: ["Alt"] })
+  await expect(oracle).toHaveAttribute("aria-expanded", "true")
+  await expect(agentpack).toHaveAttribute("aria-expanded", "false")
+  await expect(rows).toHaveCount(1)
+  await expect(page.locator('[data-row-key="local:s2"]')).toBeVisible()
+})
+
+test("arrow keys skip folded project rows", async ({ page }) => {
+  await page.goto("/sessions")
+  const nav = page.getByRole("navigation", { name: "Sessions" })
+  await nav.locator('[data-ui="heading.fold"]').filter({ hasText: "agentpack" }).click()
+  const visible = page.locator('[data-row-key="local:s2"]')
+  await visible.focus()
+  await page.keyboard.press("ArrowDown")
+  await expect(visible).toBeFocused()
+  await expect(page).toHaveURL(/\/sessions\/local\/s2$/)
+  await page.keyboard.press("ArrowUp")
+  await expect(visible).toBeFocused()
+})
+
+test("older chats fold and expand for this visit", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-01T12:00:00Z") })
+  await page.addInitScript(() => localStorage.setItem("agentpack.sessions.seen", JSON.stringify({ "": Date.parse("2026-12-01T12:00:00Z") })))
+  const old = "2026-11-28T12:00:00Z"
+  const recent = "2026-12-01T10:00:00Z"
+  const chat = (id: string, at: string) => ({
+    id,
+    name: id,
+    directory: "/home/oleg/agentpack",
+    harness: "claude",
+    mode: "default",
+    transport: "acp",
+    conversation_state: "idle",
+    state: terminal(true),
+    started_at: at,
+    last_used: at,
+    last_event_at: at,
+  })
+  reply = [chat("fresh", recent), chat("stale-a", old), chat("stale-b", old)]
+  await page.goto("/sessions")
+  const nav = page.getByRole("navigation", { name: "Sessions" })
+  await expect(page.locator('[data-row-key="local:fresh"]')).toBeVisible()
+  await expect(page.locator('[data-row-key="local:stale-a"]')).toHaveCount(0)
+  await expect(nav.getByRole("button", { name: "2 older chats" })).toBeVisible()
+  await nav.getByRole("button", { name: "2 older chats" }).click()
+  await expect(page.locator('[data-row-key="local:stale-a"]')).toBeVisible()
+  await expect(page.locator('[data-row-key="local:stale-b"]')).toBeVisible()
+  await expect(nav.getByRole("button", { name: /older chat/ })).toHaveCount(0)
+})

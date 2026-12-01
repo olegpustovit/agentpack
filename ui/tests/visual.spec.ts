@@ -503,6 +503,23 @@ test.describe("conversation pane", () => {
 test.describe("session list behaviour", () => {
   test.skip(({ isMobile }) => isMobile, "desktop keyboard")
 
+  test("folded project headings rotate the chevron and show the session count", async ({ page }) => {
+    await desktop(page)
+    await page.goto("/sessions")
+    const nav = page.getByRole("navigation", { name: "Sessions" })
+    const fold = nav.locator('[data-ui="heading.fold"]').filter({ hasText: "my-project" })
+    const chevron = fold.locator("svg").first()
+    await expect(fold).toHaveAttribute("aria-expanded", "true")
+    await expect(chevron).toHaveClass(/rotate-90/)
+    await fold.click()
+    await expect(fold).toHaveAttribute("aria-expanded", "false")
+    await expect(chevron).not.toHaveClass(/rotate-90/)
+    // Count hides while the pointer stays on the heading.
+    await page.mouse.move(0, 0)
+    await expect(nav.getByText("1", { exact: true })).toBeVisible()
+    await expect(page.locator('[data-row-key="local:local-one"]')).toHaveCount(0)
+  })
+
   test("?q filters rows and survives reload", async ({ page }) => {
     await desktop(page)
     await page.goto("/sessions")
