@@ -168,8 +168,8 @@ export function SessionRow({
   // A working row's spinner already says "now"; only resting rows show their age.
   const age = state === "starting" || state === "running" ? undefined : since ? shortAge(new Date(since), minute) : undefined
   const goal = liveGoal(session.goal) ? session.goal : undefined
-  const now = useNow(goal?.state === "active")
-  const goalClock = goal && clock(goalElapsedMs(goal, now))
+  // Use the minute tick so an active goal does not re-render the row every second.
+  const goalClock = goal && clock(goalElapsedMs(goal, minute))
   const mode = session.mode && session.mode !== "default" ? session.mode : undefined
   // A live terminal whose agent reports no turns: its process runs, with no working dot.
   const stateWord = !chat && !session.conversation_state && state === "idle" ? "Running" : stateWords[state]

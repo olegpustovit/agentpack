@@ -20,13 +20,13 @@ import { basename, harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { projectPage, useSessionCommands } from "./actions"
 import { clearedFilter, filterSearch, filterTokens, matchesFilter, readFilter, type FilterKey, type SessionFilter } from "./filter"
-import { foldOlder, groupSessions, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
+import { groupSessions, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
 import { NotifyOffer } from "@/features/shell/attention"
 import { loadStartChoices } from "./choices"
 import { agentIds, defaultAgent, sessionRules } from "./rules"
 import { useListedSessions } from "./queries"
 import { useStartSession } from "./start"
-import { isUnread, sessionGlyphState, useSeen } from "./session-status"
+import { foldOlder, isUnread, sessionGlyphState, useSeen } from "./session-status"
 import { SessionRow, shownEntries, SubagentRow, type GroupActions, type RowActions } from "./session-row"
 import { projectDirectory } from "./git"
 import { RowSheet, type SheetState } from "./session-sheets"
@@ -506,7 +506,7 @@ export function SessionList() {
               {!closed && !only && group.subheads.map((head) => (
                 <div key={head.key}>
                   <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className="ps-(--s6) font-normal">
-                    {byMachine ? null : <Server aria-hidden />}
+                    {!byMachine && <Server aria-hidden />}
                     <span className="min-w-0 truncate">{head.label}</span>
                     {head.parent && <span className="ms-(--s2) shrink-0 text-(--fg3)">{head.parent}</span>}
                     <span className="flex-1" />

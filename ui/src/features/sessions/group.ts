@@ -1,7 +1,7 @@
 import type { SessionInfo } from "@/lib/api-types"
 import { basename, harnessName, relativeTime } from "@/lib/format"
 import { projectDirectory } from "./git"
-import { isStarting, isUnread, openWaits, sessionGlyphState } from "./session-status"
+import { isStarting, openWaits } from "./session-status"
 
 export type GroupMode = "machine" | "project"
 
@@ -180,31 +180,4 @@ export function nestHelpers(sessions: ListedSession[]): { session: ListedSession
   const shown = new Set(out.map((entry) => entry.session))
   for (const session of sessions) if (!shown.has(session)) out.push({ session, nested: false })
   return out
-}
-
-const DAY_MS = 24 * 60 * 60 * 1000
-
-// Idle or stopped, already read, older than a day: fold under "N older chats". Helpers, the open
-// row, and keys in `keep` (expanded for this visit) stay in the list.
-export function foldOlder(
-  entries: { session: ListedSession; nested: boolean }[],
-  now: number,
-  seen: { times: Record<string, number>; openKey?: string; keep?: ReadonlySet<string> },
-): { entries: { session: ListedSession; nested: boolean }[]; older: ListedSession[] } {
-  const cutoff = now - DAY_MS
-  const older: ListedSession[] = []
-  const kept = entries.filter((entry) => {
-    if (entry.nested) return true
-    const session = entry.session
-    const key = rowKey(session)
-    if (key === seen.openKey || seen.keep?.has(key)) return true
-    const state = sessionGlyphState(session)
-    if (state !== "idle" && state !== "stopped") return true
-    if (isUnread(session, seen.times[key] ?? seen.times[""])) return true
-    const when = Date.parse(lastActivity(session) ?? "")
-    if (!(when < cutoff)) return true
-    older.push(session)
-    return false
-  })
-  return { entries: kept, older }
 }
