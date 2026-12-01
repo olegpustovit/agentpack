@@ -145,3 +145,21 @@ func TestTerminalPoolRunKillsTheProcessGroupWhenCancelled(t *testing.T) {
 		t.Fatal("the process group is still running")
 	}
 }
+
+// The rows sh logs are ordinary execute tool calls: the reducer keeps one row, the update merged in.
+func TestReducerShowsAShellCallAsOneExecuteRow(t *testing.T) {
+	client := NewHarnessClient("", nil, nil)
+	client.LogCellUpdate(sdkacp.StartToolCall("sh-1", "ls", sdkacp.WithStartKind(sdkacp.ToolKindExecute), sdkacp.WithStartRawInput(map[string]string{"command": "ls"})), "cell-7")
+	client.LogCellUpdate(sdkacp.UpdateToolCall("sh-1", sdkacp.WithUpdateStatus(sdkacp.ToolCallStatusCompleted), sdkacp.WithUpdateRawOutput("a\n")), "cell-7")
+	entries, _, _ := client.Log.ReadSince(0)
+	reducer := ThreadReducer{keepItems: true}
+	var state ThreadState
+	for _, entry := range entries {
+		state = reducer.Apply(entry)
+	}
+	var row map[string]any
+	if len(state.Items) != 1 || state.Items[0].Kind != "tool" || json.Unmarshal(state.Items[0].Data, &row) != nil ||
+		row["kind"] != "execute" || row["title"] != "ls" || row["status"] != "completed" || row["rawOutput"] != "a\n" || row["_cell"] != "cell-7" {
+		t.Fatalf("items = %+v", state.Items)
+	}
+}

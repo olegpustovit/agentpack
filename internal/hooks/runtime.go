@@ -236,6 +236,8 @@ type DispatchArgs struct {
 type DispatchOutcome struct {
 	JSON     any
 	ExitCode int
+	// Result is what the hooks decided, before the renderer put it in the agent's format.
+	Result Result
 }
 
 func Dispatch(ctx context.Context, arguments DispatchArgs) (DispatchOutcome, error) {
@@ -265,16 +267,16 @@ func Dispatch(ctx context.Context, arguments DispatchArgs) (DispatchOutcome, err
 	if fired == 0 && merged.Decision != Deny {
 		if arguments.Renderer.Target() == harness.Agy {
 			// Antigravity denies a tool call whose hook answers without a decision
-			return DispatchOutcome{JSON: arguments.Renderer.Output(arguments.Event, Result{})}, nil
+			return DispatchOutcome{JSON: arguments.Renderer.Output(arguments.Event, Result{}), Result: merged}, nil
 		}
-		return DispatchOutcome{JSON: map[string]any{}}, nil
+		return DispatchOutcome{JSON: map[string]any{}, Result: merged}, nil
 	}
 	exitCode := 0
 	// Antigravity reads the decision from the JSON it is given.
 	if merged.Decision == Deny && arguments.Renderer.Target() != harness.Agy {
 		exitCode = 2
 	}
-	return DispatchOutcome{JSON: arguments.Renderer.Output(arguments.Event, merged), ExitCode: exitCode}, nil
+	return DispatchOutcome{JSON: arguments.Renderer.Output(arguments.Event, merged), ExitCode: exitCode, Result: merged}, nil
 }
 
 func ExtractToolName(value any) string {

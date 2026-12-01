@@ -55,7 +55,8 @@ type ConversationSession struct {
 	stderr            *diagnosticStderr
 	agentExitCode     *atomic.Int32
 	sessionID         string
-	workspace         string // session working directory; set by the worker, bounds revert
+	workspace         string     // session working directory; set by the worker, bounds revert
+	shell             *chatShell // what sh runs against; set when the agent starts
 
 	turnRunner
 	store conversationStore

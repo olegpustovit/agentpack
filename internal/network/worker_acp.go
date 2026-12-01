@@ -222,6 +222,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		closeACPEventLog(log)
 		return nil, nil, err
 	}
+	conv.setShell(newChatShell(client, cmd.Env, launch, launchCtx, target))
 	stdinWriter, rewriter, clientConn := process.stdin, process.rewriter, process.conn
 	agentOutR, agentOutW, clientInR, adaptDone := process.agentOutR, process.agentOutW, process.clientInR, process.adapted
 	prompter.mu.Lock()
@@ -251,6 +252,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	exitCode.Store(-1)
 	cleanup := func() {
 		stopping.Store(true)
+		conv.setShell(nil)
 		cancel()
 		if client.Terminals != nil {
 			_ = client.Terminals.Close()

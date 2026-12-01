@@ -1,0 +1,314 @@
+package network
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/claude"
+	"github.com/olegpustovit/agentpack/internal/hooks"
+)
+
+type shellFixture struct {
+	url    string
+	dir    string
+	log    *acp.EventLog
+	broker *acp.Broker
+	client *acp.HarnessClient
+	shell  *chatShell
+}
+
+func newShellFixture(t *testing.T) *shellFixture {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("sh runs through PTY terminals, which are unix-only in this build")
+	}
+	dir := t.TempDir()
+	log := acp.NewEventLog(0)
+	broker := acp.NewBroker(nil, nil, nil, nil)
+	client := acp.NewHarnessClient(dir, log, broker)
+	shell := &chatShell{client: client, env: append(os.Environ(), "AGENT_ONLY=agent-env"), dir: dir, session: "chat-1"}
+	conv := NewConversationSession(log, broker)
+	conv.setShell(shell)
+	worker, err := WorkerHandler(t.Context(), nil, conv, strings.Repeat("s", 64), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(worker)
+	t.Cleanup(func() { server.Close(); _ = client.Terminals.Close() })
+	return &shellFixture{url: server.URL, dir: dir, log: log, broker: broker, client: client, shell: shell}
+}
+
+func (f *shellFixture) post(ctx context.Context, path string, body any) (*http.Response, error) {
+	data, _ := json.Marshal(body)
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, f.url+path, bytes.NewReader(data))
+	request.Header.Set("Authorization", "Bearer "+strings.Repeat("s", 64))
+	return http.DefaultClient.Do(request)
+}
+
+// exec runs one command and returns its status, result and error text.
+func (f *shellFixture) exec(t *testing.T, req ExecRequest) (int, ExecResult, string) {
+	response, err := f.post(t.Context(), "/exec", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	var result ExecResult
+	if response.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(body, &result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return response.StatusCode, result, strings.TrimSpace(string(body))
+}
+
+// answer answers every permission the chat is asked with option.
+func (f *shellFixture) answer(t *testing.T, option string) {
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() {
+		var seen int64
+		for {
+			changed := f.log.Changed()
+			entries, _, _ := f.log.ReadSince(seen)
+			for _, entry := range entries {
+				seen = entry.Seq
+				var request struct {
+					RequestID string `json:"requestId"`
+				}
+				if entry.Kind == "permission_request" && json.Unmarshal(entry.Payload, &request) == nil {
+					f.broker.Answer(request.RequestID, option)
+				}
+			}
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+// entries are the log's entries of kind, as maps.
+func (f *shellFixture) entries(kind string) []map[string]any {
+	var found []map[string]any
+	all, _, _ := f.log.ReadSince(0)
+	for _, entry := range all {
+		var payload map[string]any
+		if entry.Kind == kind && json.Unmarshal(entry.Payload, &payload) == nil {
+			found = append(found, payload)
+		}
+	}
+	return found
+}
+
+// waitFor returns once the log holds an entry of kind that match accepts.
+func (f *shellFixture) waitFor(t *testing.T, kind string, match func(map[string]any) bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		changed := f.log.Changed()
+		for _, payload := range f.entries(kind) {
+			if match(payload) {
+				return
+			}
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("no %s entry matched", kind)
+		}
+	}
+}
+
+func TestExecLogsOneRowAsksOnceAndRunsWithTheAgentEnvironment(t *testing.T) {
+	f := newShellFixture(t)
+	f.answer(t, "allow")
+	if err := os.Mkdir(filepath.Join(f.dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	status, result, body := f.exec(t, ExecRequest{Cmd: "printf '%s' \"$AGENT_ONLY\"; pwd; exit 4", Cwd: "sub", Cell: "cell-9"})
+	want, _ := filepath.EvalSymlinks(filepath.Join(f.dir, "sub"))
+	if status != http.StatusOK || result.ExitCode != 4 || !strings.HasPrefix(result.Output, "agent-env") || !strings.Contains(result.Output, want) {
+		t.Fatalf("status=%d result=%+v body=%q want dir %s", status, result, body, want)
+	}
+	rows, asks := f.entries("tool_call"), f.entries("permission_request")
+	last := rows[len(rows)-1]
+	if len(rows) != 1 || len(asks) != 1 || last["_cell"] != "cell-9" || last["kind"] != "execute" || last["title"] != "printf '%s' \"$AGENT_ONLY\"; pwd; exit 4" || asks[0]["toolCallId"] != last["toolCallId"] {
+		t.Fatalf("rows=%v asks=%v", rows, asks)
+	}
+	updates := f.entries("tool_call_update")
+	if update := updates[len(updates)-1]; update["status"] != "failed" || update["_cell"] != "cell-9" || !strings.HasPrefix(update["rawOutput"].(string), "agent-env") {
+		t.Fatalf("updates = %v", updates)
+	}
+}
+
+func TestExecAbsoluteCwdAndTimeout(t *testing.T) {
+	f := newShellFixture(t)
+	f.answer(t, "allow")
+	other, _ := filepath.EvalSymlinks(t.TempDir())
+	if _, result, _ := f.exec(t, ExecRequest{Cmd: "pwd", Cwd: other}); strings.TrimSpace(result.Output) != other {
+		t.Fatalf("absolute cwd ran in %q, want %q", result.Output, other)
+	}
+	if status, _, body := f.exec(t, ExecRequest{Cmd: "sleep 30", TimeoutMS: 50}); status != http.StatusConflict || !strings.Contains(body, "timed out") {
+		t.Fatalf("timeout = %d %q", status, body)
+	}
+}
+
+func TestExecBypassAutoApprovesLocally(t *testing.T) {
+	f := newShellFixture(t)
+	f.client.AutoApprove = func() bool { return true }
+	if status, result, _ := f.exec(t, ExecRequest{Cmd: "echo hi"}); status != http.StatusOK || result.Output != "hi\n" {
+		t.Fatalf("status=%d result=%+v", status, result)
+	}
+	if asks := f.entries("permission_request"); len(asks) != 0 {
+		t.Fatalf("bypass still asked: %v", asks)
+	}
+}
+
+func TestExecRejectedPermissionIsAnErrorAndFailsTheRow(t *testing.T) {
+	f := newShellFixture(t)
+	f.answer(t, "reject")
+	marker := filepath.Join(f.dir, "ran")
+	status, _, body := f.exec(t, ExecRequest{Cmd: "touch " + marker})
+	if status != http.StatusConflict || body != "permission denied" {
+		t.Fatalf("status=%d body=%q", status, body)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a rejected command ran")
+	}
+	updates := f.entries("tool_call_update")
+	if len(updates) != 1 || updates[0]["status"] != "failed" || updates[0]["rawOutput"] != "permission denied" {
+		t.Fatalf("updates = %v", updates)
+	}
+}
+
+func TestExecRunsPreAndPostToolUseHooksAndADenyBlocks(t *testing.T) {
+	f := newShellFixture(t)
+	f.client.AutoApprove = func() bool { return true }
+	specs := t.TempDir()
+	write := func(name string, spec hooks.ExecutionSpec) {
+		data, _ := json.Marshal(spec)
+		if err := os.WriteFile(filepath.Join(specs, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := filepath.Join(f.dir, "post-input")
+	write("pre.json", hooks.ExecutionSpec{Target: harness.Claude, Event: hooks.PreToolUse, Matcher: "Bash", WorkingDir: specs, Handler: hooks.Handler{Kind: hooks.CommandHandler,
+		Command: `if grep -q 'rm -rf' ; then printf '{"decision":"deny","message":"no rm"}'; exit 2; fi`}})
+	write("post.json", hooks.ExecutionSpec{Target: harness.Claude, Event: hooks.PostToolUse, Matcher: "Bash", WorkingDir: specs, Handler: hooks.Handler{Kind: hooks.CommandHandler, Command: "cat > " + seen}})
+	f.shell.hooks, f.shell.specs = claude.HookRenderer{}, specs
+
+	if status, result, body := f.exec(t, ExecRequest{Cmd: "echo fine"}); status != http.StatusOK || result.Output != "fine\n" {
+		t.Fatalf("allowed command: %d %+v %q", status, result, body)
+	}
+	input, err := os.ReadFile(seen)
+	if err != nil || !strings.Contains(string(input), `"tool_name":"Bash"`) || !strings.Contains(string(input), `"output":"fine\n"`) || !strings.Contains(string(input), `"command":"echo fine"`) {
+		t.Fatalf("PostToolUse input = %s, %v", input, err)
+	}
+	victim := filepath.Join(f.dir, "victim")
+	if err := os.WriteFile(victim, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, _, body := f.exec(t, ExecRequest{Cmd: "rm -rf " + victim})
+	if status != http.StatusConflict || body != "no rm" {
+		t.Fatalf("denied command: %d %q", status, body)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatal("a hook deny did not block the command")
+	}
+}
+
+func TestExecCancelledRequestKillsTheCommandAndFailsTheRow(t *testing.T) {
+	f := newShellFixture(t)
+	f.client.AutoApprove = func() bool { return true }
+	started := filepath.Join(f.dir, "started")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		response, err := f.post(ctx, "/exec", ExecRequest{Cmd: "sleep 60 & touch " + started + "; wait", Cell: "cell-1"})
+		if err == nil {
+			response.Body.Close()
+		}
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		select {
+		case <-time.After(time.Millisecond):
+		case <-ctx.Done():
+			t.Fatal("command did not start")
+		}
+	}
+	cancel()
+	<-done
+	f.waitFor(t, "tool_call_update", func(update map[string]any) bool { return update["status"] == "failed" })
+}
+
+func TestExecWithoutARunningAgentIsRefused(t *testing.T) {
+	f := newShellFixture(t)
+	conv := NewConversationSession(nil, nil)
+	worker, err := WorkerHandler(t.Context(), nil, conv, strings.Repeat("s", 64), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(worker)
+	defer server.Close()
+	f.url = server.URL
+	if status, _, body := f.exec(t, ExecRequest{Cmd: "true"}); status != http.StatusConflict || !strings.Contains(body, "not running") {
+		t.Fatalf("status=%d body=%q", status, body)
+	}
+}
+
+// A command for another machine asks even where the chat bypasses permissions, and its one row
+// is finished by the gateway once the machine answered.
+func TestExecAskForAnotherMachineAlwaysAsksAndDoneFinishesTheRow(t *testing.T) {
+	f := newShellFixture(t)
+	f.client.AutoApprove = func() bool { return true }
+	f.answer(t, "allow")
+	response, err := f.post(t.Context(), "/exec/ask", ExecRequest{Cmd: "make test", Machine: "kyiv-grid", Node: "n1", Cell: "cell-2"})
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("ask = %v %v", response, err)
+	}
+	var asked struct{ Call string }
+	if err := json.NewDecoder(response.Body).Decode(&asked); err != nil || asked.Call == "" {
+		t.Fatalf("ask answer = %+v %v", asked, err)
+	}
+	rows, asks := f.entries("tool_call"), f.entries("permission_request")
+	if len(rows) != 1 || rows[0]["title"] != "kyiv-grid: make test" || rows[0]["_cell"] != "cell-2" || len(asks) != 1 || asks[0]["summary"] != "kyiv-grid: make test" {
+		t.Fatalf("rows=%v asks=%v", rows, asks)
+	}
+	done, err := f.post(t.Context(), "/exec/done", ExecFinish{Call: asked.Call, Cell: "cell-2", Result: ExecResult{Output: "ok\n"}})
+	if err != nil || done.StatusCode != http.StatusOK {
+		t.Fatalf("done = %v %v", done, err)
+	}
+	updates := f.entries("tool_call_update")
+	if len(updates) != 1 || updates[0]["status"] != "completed" || updates[0]["rawOutput"] != "ok\n" || updates[0]["toolCallId"] != asked.Call {
+		t.Fatalf("updates = %v", updates)
+	}
+}
+
+func TestExecAskRejectedEndsTheRowAndRunsNothing(t *testing.T) {
+	f := newShellFixture(t)
+	f.answer(t, "reject")
+	denied, err := f.post(t.Context(), "/exec/ask", ExecRequest{Cmd: "make deploy", Machine: "kyiv-grid"})
+	if err != nil || denied.StatusCode != http.StatusConflict {
+		t.Fatalf("denied ask = %v %v", denied, err)
+	}
+	if updates := f.entries("tool_call_update"); len(updates) != 1 || updates[0]["status"] != "failed" || updates[0]["rawOutput"] != "permission denied" {
+		t.Fatalf("updates = %v", updates)
+	}
+}
