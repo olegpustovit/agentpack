@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -274,14 +275,14 @@ func TestOnlyTheUnreleasedMainRefreshesAndPushes(t *testing.T) {
 		if err != nil || roles.MainNode != node {
 			t.Fatalf("%s: %+v %v", node, roles, err)
 		}
-		_, refreshes, err := g.mcpRefresher(t.Context(), mcpCredential{CreatedNode: "c"})
+		may, err := g.mcpMayRefresh(t.Context(), mcpCredential{CreatedNode: "c"}, time.Duration(1<<62))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if refreshes != roles.ActsAsMain(node) {
-			t.Fatalf("%s: refresh %v, acts as Main %v", node, refreshes, roles.ActsAsMain(node))
+		if may != roles.ActsAsMain(node) {
+			t.Fatalf("%s: refresh %v, acts as Main %v", node, may, roles.ActsAsMain(node))
 		}
-		if refreshes {
+		if may {
 			acting++
 		}
 	}
