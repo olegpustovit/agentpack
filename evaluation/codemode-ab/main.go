@@ -21,6 +21,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/gofrs/flock"
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -59,10 +60,21 @@ func gatewayAPI(home string) api {
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("%s %s: %w", method, path, httpStatus(response.StatusCode))
 		}
-		if output != nil {
-			return json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(output)
+		if output == nil {
+			return nil
 		}
-		return nil
+		decoder := json.NewDecoder(io.LimitReader(response.Body, 32<<20))
+		if entries, ok := output.(*[]acp.LogEntry); ok {
+			for decoder.More() {
+				var entry acp.LogEntry
+				if err := decoder.Decode(&entry); err != nil {
+					return err
+				}
+				*entries = append(*entries, entry)
+			}
+			return nil
+		}
+		return decoder.Decode(output)
 	}
 }
 
@@ -302,6 +314,9 @@ func run(ctx context.Context, home string, dry bool, task string, out *json.Enco
 				}
 				if err := out.Encode(result); err != nil {
 					return err
+				}
+				if result.Outcome == "agent_error" {
+					return errors.New("agent turn failed without usage; see the benchmark session for the provider error")
 				}
 			}
 		}

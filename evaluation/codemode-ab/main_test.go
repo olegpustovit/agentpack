@@ -211,3 +211,19 @@ func TestAwaitSyncWaitsForANewPull(t *testing.T) {
 		t.Fatalf("awaitSync returned %v after %d reads", err, reads)
 	}
 }
+
+func TestFinishDetectsAgentErrorWithoutUsage(t *testing.T) {
+	call := func(_ context.Context, _, path string, _, output any) error {
+		switch path {
+		case "/api/sessions/parent":
+			*output.(*session.SessionInfo) = session.SessionInfo{ConversationState: "idle", LastEventAt: time.Now()}
+		case "/api/sessions/parent/conversation":
+			*output.(*[]acp.LogEntry) = []acp.LogEntry{{Kind: "turn_end", Payload: []byte(`{"stopReason":"error"}`)}}
+		}
+		return nil
+	}
+	outcome, metrics, err := finish(t.Context(), call, "parent", time.Now(), 0)
+	if err != nil || outcome != "agent_error" || metrics != nil {
+		t.Fatalf("got %q, %v, %v", outcome, metrics, err)
+	}
+}

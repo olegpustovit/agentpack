@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
@@ -201,6 +203,26 @@ func finish(ctx context.Context, call api, id string, started time.Time, delay t
 			// A startup idle row can precede delivery of the queued first prompt.
 			if outcome != "idle" {
 				return outcome, nil, nil
+			}
+			// The usage API omits turns that ended in an agent error, including quota exhaustion.
+			if !row.LastEventAt.IsZero() {
+				var entries []acp.LogEntry
+				if err := call(ctx, "GET", "/api/sessions/"+id+"/conversation", nil, &entries); err != nil {
+					return "", nil, err
+				}
+				for _, entry := range slices.Backward(entries) {
+					if entry.Kind != "turn_end" {
+						continue
+					}
+					var end struct{ StopReason string }
+					if err := json.Unmarshal(entry.Payload, &end); err != nil {
+						return "", nil, err
+					}
+					if end.StopReason == "error" {
+						return "agent_error", nil, nil
+					}
+					break
+				}
 			}
 		}
 		if err := wait(ctx, delay); err != nil {

@@ -29,7 +29,8 @@ The harness patches only `code_mode` and `replace_shell` on the owner defaults
 and restores both as soon as the start request returns. It uses the owner's
 existing bypass and helper settings. The harness stops each trial and its
 helpers, including after Ctrl-C. It records a pending approval as a failed trial
-and never answers one. A machine or gateway outage can prevent cleanup or
+and never answers one. If a provider error ends the turn before usage data is
+available, the harness writes the failure and stops the benchmark. A machine or gateway outage can prevent cleanup or
 restoration. The harness reports those failures.
 
 Standard output is JSONL with one row per trial. Cost, turns and token counts
