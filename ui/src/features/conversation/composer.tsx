@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
-import { ArrowUp, AtSign, Check, ChevronDown, CornerDownLeft, Plus, Square, SquareSlash } from "lucide-react"
-import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
+import { ArrowUp, CornerDownLeft, Plus, Square } from "lucide-react"
+import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Spinner } from "@/components/kit/feedback"
 import { Button } from "@/components/ui/button"
 import { agentsQuery } from "@/features/agents/queries"
@@ -21,7 +21,9 @@ import { userImageSrc } from "./thread-view"
 import { parseGoalCommand } from "./goal-sheet"
 import { QueueChips, sendNowDismisses } from "./queue-chips"
 import type { useHistoryPaging } from "./conversation-log"
-import { ChatConfigControls, type useChatConfig } from "./chat-config"
+import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
+import { ContextMeter } from "./context-meter"
+import { contextParts } from "./context-parts"
 import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
@@ -207,26 +209,9 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
   return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, pendingSends, send, resume }
 }
 
-// Context used, as a ring. At 75 % it turns to the warning colour: compact before the agent does it mid-task.
-function ContextRing({ percent }: { percent: number }) {
-  const radius = 8
-  const length = 2 * Math.PI * radius
-  return (
-    <svg viewBox="0 0 20 20" className="size-4 -rotate-90" aria-hidden>
-      <circle cx="10" cy="10" r={radius} fill="none" stroke="var(--track)" strokeWidth="2.5" />
-      <circle
-        cx="10" cy="10" r={radius} fill="none" strokeWidth="2.5" strokeLinecap="round"
-        stroke={percent >= 75 ? "var(--warn)" : "var(--accent)"}
-        strokeDasharray={length} strokeDashoffset={length * (1 - percent / 100)}
-        style={{ transition: "stroke-dashoffset .6s ease-out" }}
-      />
-    </svg>
-  )
-}
-
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
 export function Composer({
-  composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, contextPercent, compact,
+  composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact,
   starting, resumable, awaitingSignIn, needsUpdate, stopping, onStop, onFork, onSwitchTerminal, onGoalCommand,
   threadScrollRef, stickToBottomRef, children,
 }: {
@@ -239,7 +224,6 @@ export function Composer({
   history: ReturnType<typeof useHistoryPaging>
   chatConfig: ReturnType<typeof useChatConfig>
   commands: AgentCommand[]
-  contextPercent?: number
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
   starting: boolean
@@ -476,6 +460,7 @@ export function Composer({
               <textarea
                 ref={inputRef}
                 id="conversation-message"
+                data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
                 placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held ? "Queue for after your answer (⌘↵ dismisses it and sends)" : nextQueued ? (matchMedia("(pointer: coarse)").matches ? "Queue another message" : "Queue a message, or ↵ to send the queued one") : working ? `Queue a message for ${agentName} (⌘↵ ${steering ? "steers" : "interrupts to steer"})` : `Message ${agentName}`}
@@ -540,7 +525,7 @@ export function Composer({
               />
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-(--s1)">
+          <div data-slot="composer-controls" className="flex min-w-0 items-center gap-(--s1)">
             <input
               ref={fileInputRef}
               type="file"
@@ -557,62 +542,16 @@ export function Composer({
               size="icon"
               variant="ghost"
               aria-label="Attach files"
+              data-ui="composer.attach"
+              title="Attach files"
               disabled={uploadingFiles.length > 0 || needsUpdate}
               onClick={() => fileInputRef.current?.click()}
+              className="text-(--fg2)"
             >
               <Plus aria-hidden />
             </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Mention a file"
-              disabled={needsUpdate}
-              onClick={() => setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}@`)}
-            >
-              <AtSign aria-hidden />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Commands"
-              disabled={needsUpdate}
-              onClick={() => setDraft("/")}
-            >
-              <SquareSlash aria-hidden />
-            </Button>
+            <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />
             <span className="min-w-0 flex-1" />
-            {info?.transport === "acp" && (
-              <Menu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
-                <MenuTrigger
-                  render={
-                    <Button type="button" size="sm" variant="ghost" title="Continue this chat with another agent" disabled={switchAgent.isPending || starting || needsUpdate} className="gap-(--s2)">
-                      {switchAgent.isPending && switchAgent.input ? `Switching to ${harnessName(switchAgent.input)}…` : agentName}
-                      <ChevronDown aria-hidden />
-                    </Button>
-                  }
-                />
-                <MenuContent align="end">
-                  <p className="px-[11px] pt-(--s2) pb-(--s1) text-(length:--fs-xs) font-semibold text-(--fg3)">Continue with</p>
-                  {agentIds.map((id) => {
-                    const installed = agents?.find((agent) => agent.harness === id)?.installed
-                    return (
-                      <MenuItem
-                        key={id}
-                        role="menuitemradio"
-                        aria-checked={id === info.harness}
-                        icon={id === info.harness ? <Check aria-hidden /> : <span aria-hidden className="size-[15px]" />}
-                        disabled={id === info.harness || installed === false}
-                        onClick={() => setConfirmAgent(id)}
-                      >
-                        {harnessName(id)}{installed === false && <span className="text-(--fg2)"> · Not installed</span>}
-                      </MenuItem>
-                    )
-                  })}
-                </MenuContent>
-              </Menu>
-            )}
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
               {confirmAgent && (
                 <ConfirmAlertContent
@@ -627,24 +566,39 @@ export function Composer({
                 />
               )}
             </ConfirmAlert>
-            <ChatConfigControls config={chatConfig} harness={info?.harness} starting={starting} needsYou={parent.needs_you} needsUpdate={needsUpdate} />
-            {contextPercent !== undefined && (
-              <button
-                type="button"
-                data-slot="context-ring"
-                aria-label={`Context ${contextPercent}% used${compact ? ". Compact" : ""}`}
-                title={compact ? `Context ${contextPercent}% used. Click to compact; ⌥-click to choose what to keep.` : `Context ${contextPercent}% used. ${agentName} doesn't offer compaction.`}
-                disabled={!compact || needsUpdate}
-                onClick={(event) => {
-                  if (event.altKey) {
-                    setDraft("/compact ")
-                    inputRef.current?.focus()
-                  } else compact?.()
+            {switchAgent.isPending && switchAgent.input ? (
+              <span role="status" className="truncate px-(--s2) text-(length:--fs-sm) text-(--fg2)">Switching to {harnessName(switchAgent.input)}…</span>
+            ) : (
+              <ModelEffortControl
+                config={chatConfig}
+                harness={info?.harness}
+                starting={starting}
+                needsYou={parent.needs_you}
+                needsUpdate={needsUpdate}
+                continueWith={info?.transport === "acp" && !starting && !needsUpdate ? {
+                  current: info.harness,
+                  agents: agentIds.map((id) => {
+                    const installed = agents?.find((agent) => agent.harness === id)?.installed
+                    return { id, label: harnessName(id), disabled: installed === false, note: installed === false ? "Not installed" : undefined }
+                  }),
+                  onOpenChange: setAgentMenuOpen,
+                  onPick: setConfirmAgent,
+                } : undefined}
+              />
+            )}
+            {parent.context_limit !== undefined && parent.context_tokens !== undefined && (
+              <ContextMeter
+                used={parent.context_tokens}
+                limit={parent.context_limit}
+                parts={contextParts(parent.items, parent.context_tokens)}
+                compact={compact}
+                compactReason={`${agentName} doesn't offer compaction.`}
+                onCompactDraft={() => {
+                  setDraft("/compact ")
+                  inputRef.current?.focus()
                 }}
-                className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-(--hover) disabled:hover:bg-transparent"
-              >
-                <ContextRing percent={contextPercent} />
-              </button>
+                disabled={needsUpdate}
+              />
             )}
             {working && (
               <Button
@@ -653,6 +607,7 @@ export function Composer({
                 variant="ghost"
                 disabled={stopping}
                 aria-label={stopping ? "Stopping turn…" : "Stop turn"}
+                data-ui="composer.stop"
                 title={stopping ? "Stopping turn…" : "Stop turn (⌘. / Ctrl+.)"}
                 onClick={onStop}
               >
@@ -660,14 +615,15 @@ export function Composer({
               </Button>
             )}
             {(working || held) && canSend && (
-              <Button type="button" size="sm" variant="ghost" title={held ? sendNowDismisses : steering ? "Send this into the agent's current turn now (⌘↵)" : "Interrupt the agent and send this now (⌘↵)"} onClick={() => submit(true)}>
-                <CornerDownLeft aria-hidden /> Steer
+              <Button type="button" size="sm" variant="ghost" data-ui="composer.steer" title={held ? sendNowDismisses : steering ? "Send this into the agent's current turn now (⌘↵)" : "Interrupt the agent and send this now (⌘↵)"} onClick={() => submit(true)}>
+                <CornerDownLeft aria-hidden /><span className="max-[760px]:sr-only">Steer</span>
               </Button>
             )}
             {(!working || canSend) && (
               <button
                 type="button"
                 disabled={!canSend}
+                data-ui="composer.send"
                 aria-label={starting || working || held ? "Queue" : resumable ? "Send and resume" : "Send"}
                 title={starting ? "Send when the agent connects (↵)" : held ? "Queue for after your answer (↵)" : working ? "Queue for after this turn (↵)" : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
                 className="ml-(--s2) grid size-6 shrink-0 place-items-center rounded-full bg-(--accent-fill) text-(--accent-fg) disabled:bg-(--track) disabled:text-(--fg3) [&_svg]:size-(--s4)"
