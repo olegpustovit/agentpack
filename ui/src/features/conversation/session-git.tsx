@@ -222,9 +222,8 @@ export function GitInspectorSections({
   const pr = usePullRequest(machine, sessionId, git?.branch)
   const [merging, setMerging] = useState(false)
   const [pathCopied, copyPath] = useCopied()
-  if (!git || (!git.available && !git.removed)) return null
+  if (!git || (!git.available && (!git.removed || !git.worktree))) return null
   const conflict = actions.merge.error instanceof ApiError && actions.merge.error.status === 409 && /conflict/i.test(actions.merge.error.message)
-  if (!git.available && !git.worktree) return null
   const changed = git.dirty + git.untracked
   const prState = git.pr ? (
     <a href={git.pr.url} target="_blank" rel="noreferrer" className="text-(--accent) hover:underline">#{git.pr.number} {git.pr.state.toLowerCase()} · {checksWords(git)}</a>

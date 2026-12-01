@@ -26,7 +26,7 @@ function subagentTitle(subagent: Subagent, fallback?: string): string {
 }
 
 // Summary line: "✓ 41s · 18 tools · 22k tokens" once done, live counters while running.
-export function subagentStats(subagent: Subagent, now: number): string {
+function subagentStats(subagent: Subagent, now: number): string {
   const end = subagent.endTs ?? now
   const parts = [
     subagent.startedTs !== undefined ? clock(Math.max(0, end - subagent.startedTs)) : undefined,
