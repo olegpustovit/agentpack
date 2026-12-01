@@ -242,6 +242,8 @@ type Host interface {
 	BrowserLogin(r *http.Request) (string, bool)
 	// Exec runs a code-mode shell command for chat, on in.Node or the chat's own machine.
 	Exec(ctx context.Context, chat string, in network.ExecRequest) (network.ExecResult, error)
+	// BeginCellTool returns a best-effort logger for the end of a tool call, or nil if no row started.
+	BeginCellTool(ctx context.Context, chat string, in network.CellToolStart) func(json.RawMessage, error)
 }
 
 // Server is the agentpack MCP server: its tools, the OAuth server that grants them, and the

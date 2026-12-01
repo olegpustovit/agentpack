@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -31,14 +32,24 @@ type ExecResult struct {
 	Truncated bool   `json:"truncated"`
 }
 
-// ExecFinish ends the chat row of a command that ran on another machine: its result, or the
-// error that stopped it.
+// CellToolStart opens a row for a catalog tool dispatched by a script.
+type CellToolStart struct {
+	Cell  string          `json:"cell"`
+	Title string          `json:"title"`
+	Input json.RawMessage `json:"input"`
+}
+
+// ExecFinish ends a script's row with its result or the error that stopped it.
 type ExecFinish struct {
 	Call   string     `json:"call"`
 	Cell   string     `json:"cell,omitempty"`
 	Result ExecResult `json:"result"`
 	Error  string     `json:"error,omitempty"`
 }
+
+// ExecLoggedOutputLimit bounds a row independently of the tool result.
+// shortcut: the row keeps the last 64 KiB; raise it when a row needs more.
+const ExecLoggedOutputLimit = 64 << 10
 
 const (
 	shellOutputLimit    = 1 << 20

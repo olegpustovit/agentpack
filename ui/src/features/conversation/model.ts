@@ -17,6 +17,7 @@ export type ThreadItem = {
   ts?: number
   /** ts of the latest update to a tool call. */
   endTs?: number
+  script?: { rows: ThreadItem[]; results: CellResult[] }
 }
 
 export type ThreadState = {
@@ -105,7 +106,19 @@ export function promptSender(from: PromptFrom): string {
   return from.state === "input_required" ? `Question from ${who}` : `Reply from ${who} · ${from.state ?? "completed"}`
 }
 
+export type CellResult = {
+  cell_id: string
+  running?: boolean
+  output?: string
+  result?: unknown
+  error?: string
+  line?: number
+  cut?: string
+}
+
 export type ToolPayload = {
+  _cell?: string
+  _meta?: { claudeCode?: { toolName?: unknown }; jetbrains?: { air?: { mcp?: { server?: unknown; tool?: unknown } } } }
   toolCallId?: string
   title?: string
   kind?: string

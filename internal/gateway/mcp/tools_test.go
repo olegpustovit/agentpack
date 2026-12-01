@@ -40,6 +40,10 @@ func (fakeHost) ClientKey(r *http.Request) (string, bool) {
 	return host, false
 }
 func (fakeHost) BrowserLogin(*http.Request) (string, bool) { return "", false }
+func (fakeHost) BeginCellTool(context.Context, string, network.CellToolStart) func(json.RawMessage, error) {
+	return nil
+}
+
 func (fakeHost) Exec(context.Context, string, network.ExecRequest) (network.ExecResult, error) {
 	return network.ExecResult{}, errors.New("no exec in tests")
 }

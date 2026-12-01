@@ -56,6 +56,9 @@ func execCtx(t *testing.T) context.Context {
 }
 
 func okWorker(path string) (int, string) {
+	if path == "/exec/start" {
+		return http.StatusOK, `{"call":"cell-1"}`
+	}
 	if path == "/exec/ask" {
 		return http.StatusOK, `{"call":"sh-1"}`
 	}
@@ -138,6 +141,26 @@ func TestExecOnAnotherMachineAsksThenRunsThereThenFinishesTheRow(t *testing.T) {
 	}
 }
 
+func TestExecOnAnotherMachineKeepsTheRowOutputBounded(t *testing.T) {
+	one, _, idTwo, calls := remoteExec(t)
+	output := "cut" + strings.Repeat("x", network.ExecLoggedOutputLimit)
+	one.gateway.mcpNodes = func(string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			network.WriteJSON(w, network.ExecResult{Output: output})
+		})
+	}
+	got, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "true", Cwd: "/tmp", Node: idTwo, Cell: "c1"})
+	if err != nil || got.Output != output {
+		t.Fatalf("script received %d bytes: %v", len(got.Output), err)
+	}
+	sent := calls.list()
+	var finish network.ExecFinish
+	if len(sent) != 2 || !strings.HasPrefix(sent[1], "/exec/done ") ||
+		json.Unmarshal([]byte(strings.TrimPrefix(sent[1], "/exec/done ")), &finish) != nil || finish.Result.Output != output[3:] {
+		t.Fatalf("worker received %d calls and %d output bytes", len(sent), len(finish.Result.Output))
+	}
+}
+
 func TestExecOnAnotherMachineWithoutAProjectAsksForCwd(t *testing.T) {
 	one, _, idTwo, calls := remoteExec(t)
 	_, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "ls", Node: idTwo})
@@ -171,11 +194,12 @@ func TestExecOnAnotherMachineSwitchIsReadOnEveryCall(t *testing.T) {
 	if _, err := one.gateway.store.DB.Exec("INSERT INTO agent_defaults(key,value) VALUES ('remote_commands',0)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "ls", Cwd: os.TempDir(), Node: idTwo}); err == nil || err.Error() != "Commands on other machines are off" {
+	if _, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "ls", Cwd: os.TempDir(), Node: idTwo, Cell: "c1"}); err == nil || err.Error() != "Commands on other machines are off" {
 		t.Fatalf("error = %v", err)
 	}
-	if got := calls.list(); len(got) != 0 {
-		t.Fatalf("the chat was asked while the switch is off: %q", got)
+	if got := calls.list(); len(got) != 2 || !strings.HasPrefix(got[0], `/exec/start {"cell":"c1","title":"sh"`) ||
+		!strings.HasPrefix(got[1], `/exec/done {"call":"cell-1","cell":"c1"`) || !strings.Contains(got[1], `"error":"Commands on other machines are off"`) {
+		t.Fatalf("expected one failed row and no permission prompt while the switch is off: %q", got)
 	}
 	if _, err := one.gateway.store.DB.Exec("UPDATE agent_defaults SET value=1 WHERE key='remote_commands'"); err != nil {
 		t.Fatal(err)

@@ -19,6 +19,99 @@ function loadFixture(): LogEntry[] {
   return entries
 }
 
+describe("script cells", () => {
+  const start = (seq: number, toolCallId: string, title: string, cell?: string): LogEntry => ({
+    seq, ts: seq, kind: "tool_call", payload: {
+      toolCallId, title, status: "in_progress", ...(cell ? { _cell: cell } : { rawInput: { code: "return 42" } }),
+    },
+  })
+  const finish = (seq: number, toolCallId: string, payload: object): LogEntry => ({
+    seq, ts: seq, kind: "tool_call_update", payload: { toolCallId, status: "completed", ...payload },
+  })
+  const ids = (item?: ThreadItem) => item?.script?.rows.map((row) => (row.data as { toolCallId: string }).toolCallId)
+
+  it("uses the latest running execute, then reassigns rows for interleaved cells once the IDs arrive", () => {
+    const prefix = [
+      start(1, "a", "mcp__agentpack__execute"),
+      start(2, "b", "execute"),
+      start(3, "a1", "list_nodes", "cell-a"),
+      start(4, "b1", "get_limits", "cell-b"),
+    ]
+    const pending = reduceThread("script-interleaving", prefix)
+    expect(ids(pending.items[0])).toEqual([])
+    expect(ids(pending.items[1])).toEqual(["a1", "b1"])
+    const known = reduceThread("script-interleaving", [...prefix,
+      finish(5, "b", { content: [{ type: "content", content: { type: "text", text: '{"cell_id":"cell-b","result":42}' } }] }),
+    ])
+    expect(ids(known.items[0])).toEqual(["a1"])
+    expect(ids(known.items[1])).toEqual(["b1"])
+    const final = reduceLog([...prefix,
+      finish(5, "a", { rawOutput: { structuredContent: { cell_id: "cell-a", running: true } } }),
+      finish(6, "a1", { _cell: "cell-a", rawOutput: "nodes" }),
+      finish(7, "b", { content: [{ type: "content", content: { type: "text", text: '{"cell_id":"cell-b","result":42}' } }] }),
+    ])
+    expect(ids(known.items[0])).toEqual(["a1"])
+    expect(ids(known.items[1])).toEqual(["b1"])
+    expect(final.items[0]?.script?.rows[0]?.data).toMatchObject({ title: "list_nodes", status: "completed", rawOutput: "nodes" })
+    expect(final.items[1]?.script?.results[0]?.result).toBe(42)
+    expect(ids(pending.items[1])).toEqual(["a1", "b1"])
+  })
+
+  it("keeps rows and output from wait_cell under the original execute", () => {
+    const state = reduceLog([
+      start(1, "execute", "mcp__agentpack__execute"),
+      finish(2, "execute", { rawOutput: '{"cell_id":"cell-a","running":true,"output":"before"}' }),
+      start(3, "wait", "mcp__agentpack__wait_cell"),
+      start(4, "nested", "list_nodes", "cell-a"),
+      finish(5, "nested", { _cell: "cell-a", rawOutput: "nodes" }),
+      finish(6, "wait", { rawOutput: { result: { content: [{ text: '{"cell_id":"cell-a","output":"after","result":42}' }] } } }),
+    ])
+    expect(state.items).toHaveLength(1)
+    expect(ids(state.items[0])).toEqual(["nested"])
+    expect(state.items[0]?.script?.results).toMatchObject([{ running: true, output: "before" }, { running: false, output: "after", result: 42 }])
+  })
+
+  it("keeps the final result when overlapping waits respond out of order", () => {
+    const state = reduceLog([
+      start(1, "execute", "execute"),
+      finish(2, "execute", { rawOutput: [{ type: "text", text: '{"cell_id":"cell-a","running":true}' }] }),
+      start(3, "early", "wait_cell"),
+      start(4, "late", "wait_cell"),
+      finish(5, "late", { rawOutput: { cell_id: "cell-a", result: 42, error: { ignored: true } } }),
+      finish(6, "early", { rawOutput: { cell_id: "cell-a", running: true, output: "before" } }),
+    ])
+    expect(state.items[0]?.script?.results.at(-2)?.output).toBe("before")
+    expect(state.items[0]?.script?.results.at(-1)).toMatchObject({ result: 42, error: undefined })
+  })
+
+  it("still updates nested rows after a transient notice is removed", () => {
+    const state = reduceLog([
+      { seq: 1, ts: 1, kind: "notice", payload: { code: "moving" } },
+      start(2, "execute", "execute"),
+      start(3, "nested", "list_nodes", "cell-a"),
+      { seq: 4, ts: 4, kind: "notice", payload: { code: "moved" } },
+      finish(5, "execute", { rawOutput: { cell_id: "cell-a", result: 42 } }),
+      finish(6, "nested", { _cell: "cell-a", rawOutput: "nodes" }),
+    ])
+    expect(state.items.map((item) => item.kind)).toEqual(["tool", "divider"])
+    expect(state.items[0]?.script?.rows[0]?.data).toMatchObject({ status: "completed", rawOutput: "nodes" })
+  })
+
+  it("preserves standalone rows in old history and when the owning execute is outside the window", () => {
+    const history = [
+      start(1, "execute", "execute"),
+      start(2, "native", "other"),
+      finish(3, "execute", { rawOutput: '{"result":42}' }),
+      start(4, "orphan", "list_nodes", "missing"),
+      start(5, "wait", "wait_cell"),
+      finish(6, "wait", { rawOutput: { cell_id: "missing", result: 42 } }),
+    ]
+    const state = reduceLog(history)
+    expect(state.items.map((item) => (item.data as { toolCallId: string }).toolCallId)).toEqual(["execute", "native", "orphan", "wait"])
+    expect(state.items.every((item) => item.script === undefined)).toBe(true)
+  })
+})
+
 describe("reduceLog", () => {
   // Shared with TestReduceRichFixture in internal/acp/content_blobs_test.go.
   it("folds agent images, tool images and shown cards like the Go reducer", () => {
@@ -457,6 +550,11 @@ describe("helperSubagents", () => {
     const cards = helperSubagents([tool(1, "start", { session: { id: "session-H1" } }), tool(2, "wait", { sessions: [{ id: "session-H1" }] })], [helper])
     expect(Object.keys(cards)).toEqual(["helper:session-H1"])
     expect(cards["helper:session-H1"]).toMatchObject({ toolCallId: "start", title: "Find the bug", state: "working", cancellable: true })
+  })
+
+  it("keeps a script card when its result mentions a helper ID", () => {
+    const script = { ...tool(1, "script", { result: "session-H1" }), script: { rows: [], results: [] } }
+    expect(helperSubagents([script], [helper])).toEqual({})
   })
 
   it("links by start time when the agent sends no tool result", () => {

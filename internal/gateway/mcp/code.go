@@ -72,7 +72,7 @@ type codeExecuteOut struct {
 	Error     string `json:"error,omitempty"`
 	Line      int    `json:"line,omitempty"`
 	Running   bool   `json:"running,omitempty"`
-	CellID    string `json:"cell_id,omitempty"`
+	CellID    string `json:"cell_id"`
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
@@ -376,9 +376,9 @@ func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bo
 		c.e.forgetCell(c.id)
 	} else {
 		out.Running = true
-		out.CellID = c.id
 		out.Message = fmt.Sprintf("Script running with cell ID %s. Call wait_cell with this cell_id.", c.id)
 	}
+	out.CellID = c.id
 	tokens := limits.MaxOutputTokens
 	if tokens <= 0 {
 		tokens = c.maxOutputTokens
@@ -612,18 +612,30 @@ func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat 
 	for _, entry := range cat.entries {
 		if !codeExcluded[entry.name] {
 			_ = tools.Set(entry.name, func(call goja.FunctionCall) goja.Value {
-				return async(call.Argument(0), entry.call)
+				return async(call.Argument(0), func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+					finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: entry.name, Input: input})
+					out, err := entry.call(ctx, input)
+					if finish != nil {
+						finish(out, err)
+					}
+					return out, err
+				})
 			})
 		}
 	}
 	_ = tools.Set("sh", func(call goja.FunctionCall) goja.Value {
 		return async(call.Argument(0), func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
 			var req network.ExecRequest
+			var err error
 			if data[0] == '"' {
-				if err := json.Unmarshal(data, &req.Cmd); err != nil {
-					return nil, err
+				err = json.Unmarshal(data, &req.Cmd)
+			} else {
+				err = json.Unmarshal(data, &req)
+			}
+			if err != nil {
+				if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: "sh", Input: data}); finish != nil {
+					finish(nil, err)
 				}
-			} else if err := json.Unmarshal(data, &req); err != nil {
 				return nil, err
 			}
 			req.Cell = c.id

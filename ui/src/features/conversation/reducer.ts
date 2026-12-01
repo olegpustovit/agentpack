@@ -2,6 +2,7 @@ import type { GoalState, SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
 import type { CompactionPayload, LogEntry, QueuedPrompt, Subagent, ThreadItem, ThreadState, ToolPayload, UserAttachmentPayload, UserMessagePayload } from "./model"
 import { onSignOut } from "@/lib/persist"
+import { groupScriptCells, scriptResult, scriptSource, scriptTool, type ScriptEvent } from "./script-cells"
 
 // Entries from a subagent carry its session id (or "tool:<id>" for agents that only tag the parent tool call).
 function subagentOf(payload: unknown): string | undefined {
@@ -25,11 +26,6 @@ function linkedSession(payload: unknown): string | undefined {
 
 function chunkText(data: unknown): string {
   return (data as UserMessagePayload).text?.text ?? ""
-}
-
-function toolID(payload: unknown): string {
-  const body = payload as { toolCallId?: string }
-  return body.toolCallId ?? ""
 }
 
 function expandToolDiffs(tool: ToolPayload): ToolPayload {
@@ -144,7 +140,10 @@ const EMPTY_THREAD: ThreadState = { items: [], needs_you: false, working: false 
 
 class ThreadReducer {
   private state: ThreadState = { items: [], needs_you: false, working: false }
-  private tools: Record<string, number> = {}
+  private tools = new Map<string, number>()
+  private scriptEvents = new Map<number, ScriptEvent>()
+  private runningScripts = new Set<number>()
+  private cellGuesses = new Map<number, number[]>()
   private children = new Map<string, ThreadReducer>()
   private meta = new Map<string, Omit<Subagent, "thread" | "tools">>()
   private queue = new Map<string, QueuedPrompt>()
@@ -198,27 +197,28 @@ class ThreadReducer {
         appendChunk(state, entry)
         if (entry.kind !== "user_message_chunk" && !state.needs_you) state.working = true
         break
-      case "tool_call": {
-        const id = toolID(entry.payload)
-        state.items.push({ kind: "tool", data: expandToolDiffs(entry.payload as ToolPayload) })
-        if (id) tools[id] = state.items.length - 1
-        if (!state.needs_you) state.working = true
-        break
-      }
+      case "tool_call":
       case "tool_call_update": {
-        const id = toolID(entry.payload)
-        const idx = tools[id]
-        if (idx !== undefined) {
-          const prev = state.items[idx]!
+        const tool = entry.payload as ToolPayload
+        const id = tool.toolCallId
+        const index = entry.kind === "tool_call_update" && id ? tools.get(id) : undefined
+        let item: ThreadItem
+        if (index !== undefined) {
+          const prev = state.items[index]!
           // ACP updates are partial: a status or output update keeps the title and kind from earlier.
-          const update = entry.payload as ToolPayload
-          const merged = { ...(prev.data as ToolPayload), ...update }
-          state.items[idx] = { ...prev, data: update.content ? expandToolDiffs(merged) : merged, endTs: entry.ts }
+          const merged = { ...(prev.data as ToolPayload), ...tool }
+          item = { ...prev, data: tool.content ? expandToolDiffs(merged) : merged, endTs: entry.ts }
+          state.items[index] = item
         } else {
-          // The call lies before the loaded window: later updates merge into this row instead of adding bare ones.
-          state.items.push({ kind: "tool", data: expandToolDiffs(entry.payload as ToolPayload) })
-          if (id) tools[id] = state.items.length - 1
+          // A call before the loaded window starts with its first visible update.
+          item = { kind: "tool", data: expandToolDiffs(tool), seq: entry.seq, ts: entry.ts }
+          if (id) tools.set(id, state.items.length)
+          state.items.push(item)
         }
+        if (entry.kind === "tool_call" && !state.needs_you) state.working = true
+        this.trackScript(item, entry.seq)
+        const linked = linkedSession(tool)
+        if (linked && id) this.child(linked, entry).toolCallId = id
         break
       }
       case "plan": {
@@ -251,7 +251,7 @@ class ThreadReducer {
         // A move's "Moving to …" line gives way to how the move ended (moved, move_failed).
         if (String((entry.payload as { code?: unknown })?.code ?? "").startsWith("move")) {
           const moving = state.items.findLastIndex((item) => item.kind === "divider" && (item.data as { code?: unknown })?.code === "moving")
-          if (moving >= 0) state.items.splice(moving, 1)
+          if (moving >= 0) this.removeItem(moving)
         }
         state.items.push({ kind: "divider", data: entry.payload })
         break
@@ -372,7 +372,7 @@ class ThreadReducer {
         // "met" and picks the same goal up again when it wakes: that pair is one pursuit, so the "met" line goes.
         const resumedQuietly = next.state === "active" && this.goal?.state === "met" && this.goal.last_reason === "the agent finished" && next.objective === this.goal.objective
         const line = resumedQuietly ? state.items.findLastIndex((item) => item.kind === "goal") : -1
-        if (line >= 0) state.items.splice(line, 1)
+        if (line >= 0) this.removeItem(line)
         else if (next.state !== this.goal?.state) state.items.push({ kind: "goal", data: next })
         this.goal = next.state === "cleared" ? undefined : next
         break
@@ -387,6 +387,7 @@ class ThreadReducer {
       }
       case "turn_end": {
         state.working = false
+        this.runningScripts.clear()
         // A flattened subagent (Claude's tool:<id>) gets no end update of its own; the parent's turn
         // waits for it, so the turn's end is its end.
         if (!nested) for (const child of meta.values()) if (child.id.startsWith("tool:") && child.state === "running") Object.assign(child, { state: "idle", endTs: entry.ts })
@@ -404,6 +405,7 @@ class ThreadReducer {
       }
       case "agent_exit":
         state.working = false
+        this.runningScripts.clear()
         this.turn = undefined
         this.turnTask = undefined
         this.deactivate((item, data) => item.kind === "permission" ? !!data?.requestId : item.kind === "elicitation" && !!data?.elicitationId)
@@ -439,11 +441,30 @@ class ThreadReducer {
     for (let i = state.items.length - 1; i >= 0 && state.items[i]!.seq === undefined; i--) {
       state.items[i] = { ...state.items[i]!, seq: entry.seq, ts: entry.ts }
     }
-    if (entry.kind === "tool_call" || entry.kind === "tool_call_update") {
-      const linked = linkedSession(entry.payload)
-      const id = (entry.payload as { toolCallId?: string }).toolCallId
-      if (linked && id) this.child(linked, entry).toolCallId = id
+  }
+
+  // Removing a transient line shifts the following tool rows and their update indexes.
+  private removeItem(index: number) {
+    this.state.items.splice(index, 1)
+    for (const [id, position] of this.tools) {
+      if (position > index) this.tools.set(id, position - 1)
     }
+  }
+
+  private trackScript(item: ThreadItem, updateSeq: number) {
+    if (item.seq === undefined) return
+    const { seq } = item
+    const tool = item.data as ToolPayload
+    if (tool._cell && !this.cellGuesses.has(seq)) {
+      this.cellGuesses.set(seq, [...this.runningScripts])
+    }
+    const name = scriptTool(tool)
+    if (!name) return
+    const result = scriptResult(tool)
+    const active = name === "execute" && !result && (!tool.status || tool.status === "in_progress" || tool.status === "pending")
+    if (active) this.runningScripts.add(seq)
+    else this.runningScripts.delete(seq)
+    this.scriptEvents.set(seq, { name, result, pending: active && scriptSource(tool) !== undefined, updateSeq })
   }
 
   // The parent's turn ending also ends its subagents' open requests: nothing can answer them any more.
@@ -461,7 +482,11 @@ class ThreadReducer {
   // A new state object each call; the reducer's own list keeps changing afterwards.
   snapshot(): ThreadState {
     if (this.last) return this.last
-    const state: ThreadState = { ...this.state, items: this.state.items.slice() }
+    const items = this.state.items
+    const state: ThreadState = {
+      ...this.state,
+      items: this.scriptEvents.size ? groupScriptCells(items, this.scriptEvents, this.cellGuesses) : items.slice(),
+    }
     if (this.queue.size > 0) state.queue = [...this.queue.values()]
     if (this.goal) state.goal = this.goal
     if (state.working) state.turn_started = this.turn?.ts
@@ -471,7 +496,7 @@ class ThreadReducer {
         const source = this.children.get(id)?.snapshot() ?? EMPTY_THREAD
         // The brief a child works from: Claude (AIR) sends it only as the announcement's description, a
         // flattened child only in its parent tool call's input. An RFD session message already shows it.
-        const call = info.toolCallId === undefined ? undefined : this.tools[info.toolCallId]
+        const call = info.toolCallId === undefined ? undefined : this.tools.get(info.toolCallId)
         const input = (call === undefined ? undefined : (this.state.items[call]?.data as ToolPayload | undefined)?.rawInput) as { prompt?: unknown } | undefined
         const brief = info.description || (typeof input?.prompt === "string" ? input.prompt : undefined)
         let summary = this.summaries.get(id)
@@ -543,7 +568,7 @@ export function helperSubagents(items: ThreadItem[], helpers: SessionInfo[]): Re
   const started = (session: SessionInfo) => (session.started_at ? Date.parse(session.started_at) : 0)
   const byStart = [...helpers].sort((a, b) => started(a) - started(b))
   for (const item of items) {
-    const tool = item.kind === "tool" ? (item.data as ToolPayload) : undefined
+    const tool = item.kind === "tool" && !item.script ? (item.data as ToolPayload) : undefined
     if (!tool?.toolCallId) continue
     const free = byStart.filter((session) => !out[`helper:${session.id}`])
     let result = toolText.get(tool)

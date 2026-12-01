@@ -312,3 +312,60 @@ func TestExecAskRejectedEndsTheRowAndRunsNothing(t *testing.T) {
 		t.Fatalf("updates = %v", updates)
 	}
 }
+
+func TestCatalogToolWorkerRows(t *testing.T) {
+	log := acp.NewEventLog(0)
+	broker := acp.NewBroker(nil, nil, nil, nil)
+	client := acp.NewHarnessClient(t.TempDir(), log, broker)
+	t.Cleanup(func() { _ = client.Terminals.Close() })
+	conv := NewConversationSession(log, broker)
+	conv.setShell(&chatShell{client: client})
+	secret := strings.Repeat("s", 64)
+	worker, err := WorkerHandler(t.Context(), nil, conv, secret, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(data))
+		request.Header.Set("Authorization", "Bearer "+secret)
+		response := httptest.NewRecorder()
+		worker.ServeHTTP(response, request)
+		return response
+	}
+	start := post("/exec/start", CellToolStart{Cell: "c1", Title: "list_nodes", Input: json.RawMessage(`{"node":"local"}`)})
+	var id struct{ Call string }
+	if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &id) != nil || id.Call == "" {
+		t.Fatalf("start: %d %s", start.Code, start.Body)
+	}
+	result := ExecResult{Output: "cut" + strings.Repeat("x", ExecLoggedOutputLimit)}
+	if response := post("/exec/done", ExecFinish{Call: id.Call, Cell: "c1", Result: result}); response.Code != http.StatusOK {
+		t.Fatalf("finish: %d %s", response.Code, response.Body)
+	}
+	if response := post("/exec/done", ExecFinish{Call: id.Call, Cell: "c1", Error: "tool failed"}); response.Code != http.StatusOK {
+		t.Fatalf("failure: %d %s", response.Code, response.Body)
+	}
+	if response := post("/exec/start", map[string]string{"unexpected": "field"}); response.Code != http.StatusBadRequest {
+		t.Fatalf("bad start: %d %s", response.Code, response.Body)
+	}
+	f := &shellFixture{log: log}
+	calls, updates := f.entries("tool_call"), f.entries("tool_call_update")
+	if len(calls) != 1 || calls[0]["title"] != "list_nodes" || calls[0]["status"] != "in_progress" ||
+		calls[0]["toolCallId"] != id.Call || calls[0]["_cell"] != "c1" ||
+		calls[0]["rawInput"].(map[string]any)["node"] != "local" {
+		t.Fatalf("calls: %v", calls)
+	}
+	if len(updates) != 2 || updates[0]["status"] != "completed" || updates[1]["status"] != "failed" ||
+		updates[0]["rawOutput"] != result.Output[3:] || updates[1]["rawOutput"] != "tool failed" {
+		t.Fatalf("unexpected tool updates (%d)", len(updates))
+	}
+	for _, update := range updates {
+		if update["toolCallId"] != id.Call || update["_cell"] != "c1" {
+			t.Fatalf("update lost row identity: %v", update)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -29,18 +30,31 @@ func (g *Gateway) registerExec(mux routeRegistrar) {
 
 // Exec is code mode's sh for chat: on the chat's own machine through its worker, or on in.Node,
 // where the chat is asked first and its one row is finished with what the machine answered.
-func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest) (network.ExecResult, error) {
+func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest) (result network.ExecResult, err error) {
 	record, err := g.workerRecord(ctx, chat)
 	if err != nil {
 		return network.ExecResult{}, errors.New("the chat is not running on this machine")
 	}
+	// The worker normally opens the shell row, including permission and hook failures.
+	// Log a refusal here only if the shell request never reached that stage.
+	handedOff := false
+	defer func() {
+		if err == nil || handedOff || in.Cell == "" {
+			return
+		}
+		input, _ := json.Marshal(in)
+		if finish := g.BeginCellTool(context.WithoutCancel(ctx), chat, network.CellToolStart{Cell: in.Cell, Title: "sh", Input: input}); finish != nil {
+			finish(nil, err)
+		}
+	}()
 	local, err := g.nodeID(ctx)
 	if err != nil {
 		return network.ExecResult{}, err
 	}
-	var result network.ExecResult
 	if in.Node == "" || in.Node == local {
-		return result, workerExec(ctx, record, "/exec", in, &result)
+		handedOff = true
+		err = workerExec(ctx, record, "/exec", in, &result)
+		return result, err
 	}
 	defaults, err := state.ReadAgentDefaults(ctx, g.store.Reader)
 	if err != nil {
@@ -53,19 +67,57 @@ func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest)
 	var asked struct {
 		Call string `json:"call"`
 	}
+	handedOff = true
 	if err := workerExec(ctx, record, "/exec/ask", in, &asked); err != nil {
 		return result, err
 	}
 	result, err = g.execOn(ctx, in)
-	finish := network.ExecFinish{Call: asked.Call, Cell: in.Cell, Result: result}
+	finishCellTool(ctx, record, network.ExecFinish{Call: asked.Call, Cell: in.Cell, Result: result}, err)
+	return result, err
+}
+
+// BeginCellTool logs the start of a catalog tool and returns its best-effort finish function.
+func (g *Gateway) BeginCellTool(ctx context.Context, chat string, in network.CellToolStart) func(json.RawMessage, error) {
+	ctx, event := obs.Start(ctx, "gateway.code_cell", "start_row")
+	defer event.End()
+	event.Set("session_id", chat)
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	record, err := g.workerRecord(ctx, chat)
+	var started struct {
+		Call string `json:"call"`
+	}
+	if err == nil {
+		err = workerExec(ctx, record, "/exec/start", in, &started)
+	}
+	if err != nil || started.Call == "" {
+		event.Fail(errors.New("could not start nested tool row"))
+		return nil
+	}
+	return func(out json.RawMessage, err error) {
+		finishCellTool(ctx, record, network.ExecFinish{
+			Call: started.Call, Cell: in.Cell, Result: network.ExecResult{Output: string(out)},
+		}, err)
+	}
+}
+
+func finishCellTool(ctx context.Context, record network.WorkerRecord, finish network.ExecFinish, err error) {
+	// Cap the transport body as well as the final row, leaving room for JSON escaping.
+	output := finish.Result.Output
+	finish.Result.Output = output[max(0, len(output)-network.ExecLoggedOutputLimit):]
 	if err != nil {
-		finish.Error = err.Error()
+		reason := err.Error()
+		finish.Error = reason[max(0, len(reason)-network.ExecLoggedOutputLimit):]
 	}
 	// The row ends even when the script's cell was cancelled.
 	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = workerExec(end, record, "/exec/done", finish, new(any))
-	return result, err
+	end, event := obs.Start(end, "gateway.code_cell", "finish_row")
+	defer event.End()
+	event.Set("session_id", record.Session.ID)
+	if err := workerExec(end, record, "/exec/done", finish, new(any)); err != nil {
+		event.Fail(errors.New("could not finish nested tool row"))
+	}
 }
 
 // execOn forwards the command to in.Node as POST /api/exec, through the peer routing of other live
@@ -161,6 +213,7 @@ func workerExec(ctx context.Context, record network.WorkerRecord, path string, b
 	}
 	request.Header.Set("Authorization", "Bearer "+record.Secret)
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("traceparent", obs.TraceParent(ctx))
 	// A command may run for minutes: only ctx ends it.
 	client := http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()

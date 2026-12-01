@@ -28,9 +28,6 @@ type chatShell struct {
 	specs   string
 }
 
-// shortcut: the logged row keeps the last 64 KiB of output, the script gets all 1 MiB; raise it when a row needs more.
-const loggedOutputLimit = 64 << 10
-
 // newChatShell is the shell of a chat whose agent runs launchCtx's staging with env.
 func newChatShell(client *acp.HarnessClient, env []string, launch WorkerLaunch, launchCtx base.LaunchContext, target base.Target) *chatShell {
 	shell := &chatShell{client: client, env: env, dir: launchCtx.WorkspaceRoot, session: launch.Session.ID}
@@ -48,21 +45,27 @@ func (cs *ConversationSession) setShell(shell *chatShell) {
 	cs.mu.Unlock()
 }
 
-// RegisterExec serves code mode's sh for the chat: /exec runs a command here, and /exec/ask with
-// /exec/done bracket one the gateway runs on another machine, so it is one row and one prompt.
+// RegisterExec runs local sh and lets the gateway bracket its own calls with
+// /exec/ask (remote sh) or /exec/start (catalog tools), then /exec/done.
 func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 	// serve reads the body into a fresh value, then answers with what call returns for it.
 	serve := func(path string, call func(context.Context, *chatShell, *http.Request, http.ResponseWriter) (any, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			event := worker.observe(r.Context(), path)
+			defer event.End()
 			conv := worker.conversationSession()
 			conv.mu.Lock()
 			shell := conv.shell
 			conv.mu.Unlock()
 			if shell == nil {
+				event.Fail(errors.New("chat agent is not running"))
 				http.Error(w, "the chat's agent is not running", http.StatusConflict)
 				return
 			}
 			result, err := call(r.Context(), shell, r, w)
+			if err != nil {
+				event.Fail(errors.New("worker exec request failed"))
+			}
 			switch {
 			case errors.Is(err, errBadExec):
 			case err != nil:
@@ -87,6 +90,14 @@ func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 		call, err := shell.ask(ctx, req)
 		return map[string]string{"call": call}, err
 	})
+	serve("/exec/start", func(_ context.Context, shell *chatShell, r *http.Request, w http.ResponseWriter) (any, error) {
+		var req CellToolStart
+		if !ReadJSON(w, r, &req) {
+			return nil, errBadExec
+		}
+		call := shell.begin(req.Title, req.Cell, "cell-", sdkacp.ToolKindOther, req.Input)
+		return map[string]string{"call": call}, nil
+	})
 	serve("/exec/done", func(_ context.Context, shell *chatShell, r *http.Request, w http.ResponseWriter) (any, error) {
 		var req ExecFinish
 		if !ReadJSON(w, r, &req) {
@@ -104,12 +115,12 @@ func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 // errBadExec marks a request ReadJSON already answered.
 var errBadExec = errors.New("invalid exec request")
 
-// begin logs the command as an execute tool call of cell, as the agent's own commands are.
-func (s *chatShell) begin(title, command, cell string) string {
-	call := "sh-" + rand.Text()
+// begin logs a tool call of cell, as the agent's own calls are.
+func (s *chatShell) begin(title, cell, prefix string, kind sdkacp.ToolKind, input any) string {
+	call := prefix + rand.Text()
 	s.client.LogCellUpdate(sdkacp.StartToolCall(sdkacp.ToolCallId(call), title,
-		sdkacp.WithStartKind(sdkacp.ToolKindExecute), sdkacp.WithStartStatus(sdkacp.ToolCallStatusInProgress),
-		sdkacp.WithStartRawInput(map[string]string{"command": command})), cell)
+		sdkacp.WithStartKind(kind), sdkacp.WithStartStatus(sdkacp.ToolCallStatusInProgress),
+		sdkacp.WithStartRawInput(input)), cell)
 	return call
 }
 
@@ -121,7 +132,7 @@ func (s *chatShell) finish(call, cell string, result ExecResult, err error) {
 	} else if result.ExitCode != 0 {
 		status = sdkacp.ToolCallStatusFailed
 	}
-	output = output[max(0, len(output)-loggedOutputLimit):]
+	output = output[max(0, len(output)-ExecLoggedOutputLimit):]
 	s.client.LogCellUpdate(sdkacp.UpdateToolCall(sdkacp.ToolCallId(call),
 		sdkacp.WithUpdateStatus(status), sdkacp.WithUpdateRawOutput(output)), cell)
 }
@@ -130,7 +141,7 @@ func (s *chatShell) finish(call, cell string, result ExecResult, err error) {
 // answer for a command that runs on a machine other than this chat's.
 // shortcut: remote commands always ask (the plan's open question); flip always to false to follow bypass.
 func (s *chatShell) ask(ctx context.Context, req ExecRequest) (string, error) {
-	call := s.begin(req.Machine+": "+req.Cmd, req.Cmd, req.Cell)
+	call := s.begin(req.Machine+": "+req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
 	const always = true
 	if err := s.permit(ctx, call, req.Machine+": "+req.Cmd, always); err != nil {
 		s.finish(call, req.Cell, ExecResult{}, err)
@@ -150,6 +161,8 @@ func (s *chatShell) permit(ctx context.Context, call, title string, always bool)
 // run is sh on the chat's machine: the row, PreToolUse hooks, the prompt, the command in the
 // chat folder with the agent's environment, PostToolUse hooks, the result on the row.
 func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult, err error) {
+	call := s.begin(req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
+	defer func() { s.finish(call, req.Cell, result, err) }()
 	if runtime.GOOS == "windows" {
 		return ExecResult{}, ErrShellWindows
 	}
@@ -157,8 +170,6 @@ func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult
 	if dir == "" || !filepath.IsAbs(dir) {
 		dir = filepath.Join(s.dir, dir)
 	}
-	call := s.begin(req.Cmd, req.Cmd, req.Cell)
-	defer func() { s.finish(call, req.Cell, result, err) }()
 	// PreToolUse hooks come before the prompt, as in Claude Code, so a guard blocks without asking.
 	if outcome, err := s.dispatch(ctx, hooks.PreToolUse, dir, req.Cmd, nil); err != nil || outcome.Result.Decision == hooks.Deny {
 		if err == nil {

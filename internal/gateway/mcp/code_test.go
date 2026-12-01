@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,11 +20,57 @@ import (
 type recordingHost struct {
 	fakeHost
 	execs []network.ExecRequest
+	start func(string, network.CellToolStart) func(json.RawMessage, error)
 }
 
 func (h *recordingHost) Exec(_ context.Context, _ string, in network.ExecRequest) (network.ExecResult, error) {
 	h.execs = append(h.execs, in)
 	return network.ExecResult{ExitCode: 0, Output: "ok"}, nil
+}
+
+func (h *recordingHost) ServeAPI(w http.ResponseWriter, r *http.Request, node string) {
+	if r.URL.Path == "/api/nodes" {
+		_, _ = w.Write([]byte(`[{"id":"local"}]`))
+		return
+	}
+	h.fakeHost.ServeAPI(w, r, node)
+}
+
+func (h *recordingHost) BeginCellTool(_ context.Context, chat string, in network.CellToolStart) func(json.RawMessage, error) {
+	if h.start != nil {
+		return h.start(chat, in)
+	}
+	return nil
+}
+
+func TestCatalogToolRowsAreBestEffort(t *testing.T) {
+	m, h := testCodeServer(t)
+	ctx := withChatActor(t, "chat-rows")
+	for _, unavailable := range []bool{false, true} {
+		var chat string
+		var start network.CellToolStart
+		var output json.RawMessage
+		var toolErr error
+		h.start = func(id string, in network.CellToolStart) func(json.RawMessage, error) {
+			chat, start = id, in
+			if unavailable {
+				return nil
+			}
+			return func(out json.RawMessage, err error) { output, toolErr = out, err }
+		}
+		_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+			Code: `return (await tools.list_nodes({})).nodes[0].id;`,
+		})
+		if err != nil || out.Error != "" || out.Result != "local" {
+			t.Fatalf("unavailable=%v: %+v, %v", unavailable, out, err)
+		}
+		if chat != "chat-rows" || out.CellID == "" || start.Cell != out.CellID || start.Title != "list_nodes" || string(start.Input) != "{}" {
+			t.Fatalf("chat=%q start=%+v execute=%+v", chat, start, out)
+		}
+		if !unavailable && (!strings.Contains(string(output), `"id":"local"`) || toolErr != nil) {
+			t.Fatalf("finish: %s %v", output, toolErr)
+		}
+	}
 }
 
 func TestExecPragmaParsing(t *testing.T) {
@@ -426,6 +473,22 @@ func TestToolsShPassesCellID(t *testing.T) {
 	}
 }
 
+func TestToolsShInvalidInputLogsFailureBeforeDispatch(t *testing.T) {
+	m, h := testCodeServer(t)
+	ctx := withChatActor(t, "chat-sh-invalid")
+	var start network.CellToolStart
+	var failure error
+	h.start = func(_ string, in network.CellToolStart) func(json.RawMessage, error) {
+		start = in
+		return func(_ json.RawMessage, err error) { failure = err }
+	}
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.sh(42);`})
+	if err != nil || len(h.execs) != 0 || !strings.Contains(out.Error, "cannot unmarshal") ||
+		out.CellID == "" || start.Cell != out.CellID || start.Title != "sh" || string(start.Input) != "42" || failure == nil {
+		t.Fatalf("out=%+v err=%v start=%+v failure=%v execs=%v", out, err, start, failure, h.execs)
+	}
+}
+
 func TestToolsShSharesPendingLimit(t *testing.T) {
 	m, _ := testCodeServer(t)
 	m.codeCat.add(toolCatalogEntry{
@@ -489,7 +552,7 @@ func TestWaitCellOverMCP(t *testing.T) {
 		t.Fatalf("execute: %+v", first)
 	}
 	last := call("wait_cell", map[string]any{"cell_id": first.CellID, "max_output_tokens": 1})
-	if last.Running || last.Result != "ok" || last.Output != "" || last.Cut != "[… 16 bytes cut]" {
+	if last.Running || last.CellID != first.CellID || last.Result != "ok" || last.Output != "" || last.Cut != "[… 16 bytes cut]" {
 		t.Fatalf("wait_cell: %+v", last)
 	}
 }

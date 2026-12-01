@@ -16,11 +16,13 @@ import { promptSender, promptText, type CompactionPayload, type NoticePayload, t
 import { compactCount, SubagentCard, subagentRunning } from "./subagent-card"
 import { AgentMessageBody } from "./agent-message"
 import { ToolOutput } from "./tool-output"
+import { scriptSource } from "./script-cells"
 import { chunkAttachments, isOpenRequest } from "./reducer"
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { QuickLook } from "./quick-look"
 import { listDiffChanges } from "./diff-summary"
-import { failureReason, mcpCall, mcpIcon, McpTitle, rawOutputText } from "./tool-title"
+import { failureReason, mcpIcon, McpTitle, rawOutputText } from "./tool-title"
+import { mcpCall } from "./mcp-call"
 
 // The diff library loads with the first opened diff, not with the chat.
 const ToolDiffBody = lazy(() => import("./tool-diff").then((module) => ({ default: module.ToolDiffBody })))
@@ -256,7 +258,7 @@ function toolAttachments(tool: ToolPayload): UserAttachmentPayload[] {
 // An update whose call lies before the loaded window has no title or kind: name it from what it carries.
 function toolTitle(tool: ToolPayload, none = "Tool"): string {
   const input = tool.rawInput as { command?: unknown; description?: unknown } | undefined
-  const meta = (tool as { _meta?: { claudeCode?: { toolName?: unknown } } })._meta?.claudeCode?.toolName
+  const meta = tool._meta?.claudeCode?.toolName
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value : undefined)
   return text(tool.title) ?? text(meta) ?? text(input?.command) ?? text(input?.description) ?? tool.kind ?? none
 }
@@ -272,36 +274,52 @@ export function unwrapShell(command: string): string {
 // Inside a group, the group shows the images instead, so they stay visible while it is closed.
 function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?: boolean; machine?: string; sessionId?: string }) {
   const tool = item.data as ToolPayload
-  const mcp = mcpCall(tool)
-  const shell = !mcp && (tool.kind === "execute" || tool.kind === "terminal")
+  const script = item.script
+  const lastResult = script?.results.at(-1)
+  const mcp = script ? undefined : mcpCall(tool)
+  const shell = !script && !mcp && (tool.kind === "execute" || tool.kind === "terminal")
   const command = shell ? (tool.command ?? (tool.rawInput as { command?: string } | undefined)?.command) : undefined
-  const title = command ? unwrapShell(command) : toolTitle(tool)
-  const status = tool.status ?? "pending"
+  const title = script ? "Run script" : command ? unwrapShell(command) : toolTitle(tool)
+  const status = lastResult ? lastResult.error ? "failed" : lastResult.running ? "in_progress" : "completed" : tool.status ?? "pending"
   const Icon = mcp ? mcpIcon(mcp) : toolIcon(tool.kind)
   const hasDiff = (tool.content ?? []).some((block) => block.type === "diff" && (block.oldText || block.newText))
   const output = toolOutput(tool)
   const reason = mcp && status === "failed" ? failureReason(output, tool.rawOutput) : ""
   const terminalBody = shell ? output || (tool.kind === "terminal" ? command ?? "" : "") : ""
-  const took = item.ts !== undefined && item.endTs !== undefined && item.endTs - item.ts >= 1000 ? formatDuration(item.endTs - item.ts) : ""
-  const { open, onToggle } = useOpen(Boolean(fresh && (hasDiff || terminalBody)))
-  const input = open && !hasDiff && !terminalBody ? shortInput(mcp ? mcp.args : tool.rawInput) : ""
+  const took = !script && item.ts !== undefined && item.endTs !== undefined && item.endTs - item.ts >= 1000 ? formatDuration(item.endTs - item.ts) : ""
+  const { open, onToggle } = useOpen(Boolean(!script && fresh && (hasDiff || terminalBody)))
+  const input = open && !script && !hasDiff && !terminalBody ? shortInput(mcp ? mcp.args : tool.rawInput) : ""
+  const source = open && script ? scriptSource(tool) : undefined
+  const scriptOutput = open && script?.results.map(({ output, cut }) => (output ?? "") + (cut ?? "")).join("")
+  const scriptResult = open && lastResult && (lastResult.error
+    ? (lastResult.line ? `Line ${lastResult.line}: ${lastResult.error}` : lastResult.error)
+    : JSON.stringify(lastResult.result, null, 2))
   const row = (
     <details
       open={open}
       onToggle={onToggle}
-      data-slot={hasDiff ? "tool-diff-block" : terminalBody ? "tool-terminal-block" : "tool-row"}
+      data-slot={script ? "script-card" : hasDiff ? "tool-diff-block" : terminalBody ? "tool-terminal-block" : "tool-row"}
       data-tool-row=""
       className="text-(length:--fs-sm)"
     >
       <summary className="-mx-(--s2) flex min-h-(--row-h) cursor-default list-none items-center gap-(--s3) rounded-(--r-row) px-(--s2) marker:content-none hover:bg-(--hover) [&::-webkit-details-marker]:hidden">
         <Icon aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
         {mcp ? <McpTitle call={mcp} /> : <span className={`min-w-0 flex-1 truncate text-(--fg) ${shell ? "font-(family-name:--mono) text-(length:--fs-xs)" : ""}`}>{title}</span>}
+        {script && script.rows.length > 0 && <span className="shrink-0 text-(--fg3)">{plural(script.rows.length, "call")}</span>}
         {reason && <span className="max-w-[40%] shrink-0 truncate text-(--danger-word)">{reason}</span>}
         {took && <span className="shrink-0 tabular-nums text-(length:--fs-xs) text-(--fg3)">{took}</span>}
         {statusGlyph(status)}
         <ChevronRight aria-hidden className="size-3.5 shrink-0 text-(--fg3) in-open:rotate-90" />
       </summary>
-      {!open ? null : hasDiff ? (
+      {!open ? null : script ? (
+        <div className="min-w-0 pb-(--s2) pl-(--s5)">
+          {source !== undefined && <ToolOutput slot="script-source" text={source} path="script.js" />}
+          {script.rows.map((nested) => <ToolRow key={nested.seq} item={nested} machine={machine} sessionId={sessionId} />)}
+          {scriptOutput && <ToolOutput slot="script-output" text={scriptOutput} />}
+          {scriptResult && <ToolOutput slot="script-result" text={scriptResult} />}
+          {!lastResult && output && <ToolOutput slot="script-output" text={output} />}
+        </div>
+      ) : hasDiff ? (
         <Suspense><ToolDiffBody content={tool.content} toolId={tool.toolCallId} /></Suspense>
       ) : terminalBody ? (
         <ToolOutput slot="tool-terminal" text={terminalBody} command={command} />
@@ -764,7 +782,10 @@ function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): E
     else if (item.kind === "tool") {
       const spawned = byTool.get((item.data as ToolPayload).toolCallId ?? "")
       if (spawned) card(spawned, item)
-      else batch.push(item)
+      else if (item.script) {
+        flush()
+        out.push(item)
+      } else batch.push(item)
     } else if (item.kind === "subagent") {
       const subagent = subagents[(item.data as { id: string }).id]
       // A linked tool call shows this subagent's card in its place.

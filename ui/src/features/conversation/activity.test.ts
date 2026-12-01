@@ -4,8 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { describe, expect, test } from "vitest"
 import type { SessionInfo } from "@/lib/api-types"
 import type { ThreadItem, ToolPayload } from "./model"
+import { mcpCall } from "./mcp-call"
 import { activityCounts, explores, ThreadView, thoughtGist, thoughtSteps, toolOutput, unwrapShell } from "./thread-view"
-import { failureReason, machineNameMap, mcpCall, mcpLabel, McpTitle, rawOutputText, sessionNameMap } from "./tool-title"
+import { failureReason, machineNameMap, mcpLabel, McpTitle, rawOutputText, sessionNameMap } from "./tool-title"
 
 function render(node: ReturnType<typeof createElement>, fn: (container: HTMLDivElement) => void) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })

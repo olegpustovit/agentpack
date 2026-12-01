@@ -404,6 +404,39 @@ test("history keeps diff and terminal output collapsed until opened", async ({ p
   await expect(page.locator('[data-slot="tool-terminal"]')).toContainText("ok")
 })
 
+test("the script card expands by keyboard without shifting focus or overflowing", async ({ page }) => {
+  const code = `const nodes = await tools.list_nodes(); // ${"long".repeat(90)}`
+  const entries = [
+    { kind: "tool_call", payload: { toolCallId: "script", title: "mcp__agentpack__execute", rawInput: { code }, status: "in_progress" } },
+    { kind: "tool_call", payload: { toolCallId: "nested", title: "list_nodes", _cell: "cell-1", status: "in_progress" } },
+    { kind: "tool_call_update", payload: { toolCallId: "nested", _cell: "cell-1", rawOutput: '{"nodes":[]}', status: "completed" } },
+    { kind: "tool_call_update", payload: { toolCallId: "script", rawOutput: '{"cell_id":"cell-1","result":42}', status: "completed" } },
+    { kind: "turn_end", payload: { stopReason: "end_turn" } },
+  ]
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({
+    body: entries.map((entry, index) => JSON.stringify({ ...entry, seq: index + 1, ts: index + 1 })).join("\n") + "\n",
+    contentType: "application/x-ndjson",
+  }))
+  await page.goto("/sessions/local/chat-one")
+  const card = page.locator('[data-slot="script-card"]')
+  const summary = card.locator(":scope > summary")
+  const script = card.locator('[data-slot="script-source"]')
+  await expect(script).toBeHidden()
+  await summary.press("Enter")
+  await expect(summary).toBeFocused()
+  await expect(script).toBeVisible()
+  await expect(card.locator("[data-tool-row] > summary").getByText("list_nodes", { exact: true })).toBeVisible()
+  await expect(card.locator('[data-slot="script-result"]')).toHaveText("42")
+  expect(await script.evaluate((element) => {
+    const frame = element.getBoundingClientRect()
+    const card = element.closest('[data-slot="script-card"]')!.getBoundingClientRect()
+    return frame.right <= card.right && element.scrollWidth > element.clientWidth
+  })).toBe(true)
+  await summary.press("Space")
+  await expect(script).toBeHidden()
+  await expect(summary).toBeFocused()
+})
+
 test("/terminal reopens a stopped chat as a terminal session", async ({ page }) => {
   let posted: unknown
   let release!: () => void
