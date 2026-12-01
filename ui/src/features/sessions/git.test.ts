@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { branchSlug, isWorktreePath, parseSessionGit, projectDirectory, worktreeFolderInProject, worktreeState, type WorktreeRow } from "./git"
 
-const row = (patch: Partial<WorktreeRow>): WorktreeRow => ({ path: "/h/worktrees/0123456789abcdef/x", main: "/work/app", branch: "ap/x", head: "abc", dirty: 0, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 0, ...patch })
+const row = (patch: Partial<WorktreeRow>): WorktreeRow => ({ path: "/h/worktrees/0123456789abcdef/x", main: "/work/app", branch: "ap/x", head: "abc", dirty: 0, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 0, idle: false, parked: false, ...patch })
 
 describe("worktrees", () => {
   it("names what is left in a worktree", () => {
     expect(worktreeState(row({ dirty: 2, untracked: 1, unpushed: 2 }))).toBe("3 uncommitted files · 2 commits not pushed")
     expect(worktreeState(row({ merged: true }))).toBe("Merged")
     expect(worktreeState(row({ orphaned: true }))).toBe("Main folder is gone")
+    expect(worktreeState(row({ parked: true, dirty: 3, unpushed: 2 }))).toBe("Parked · 3 uncommitted files · 2 commits not pushed")
+    expect(worktreeState(row({ parked: true, merged: true }))).toBe("Parked · Merged")
   })
 
   it("matches the gateway's branch slug", () => {

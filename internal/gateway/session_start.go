@@ -468,10 +468,14 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		if err := g.preflightSessionWorktree(ctx, actor, input); err != nil {
 			return session.SessionInfo{}, err
 		}
-	} else if main, _, err := worktreeMain(ctx, g.options.Home, info.Directory); err == nil && g.startableDirectory(ctx, actor, main) {
-		info.WorktreeOf = main
-		if info.DefinitionRoot == "" {
-			info.DefinitionRoot = g.definitionRootFor(ctx, main)
+	} else if folder, ok := g.workspaceFor(ctx, info.Directory); ok {
+		if main, _, err := worktreeMain(ctx, folder, info.Directory); err == nil && g.startableDirectory(ctx, actor, main) {
+			info.WorktreeOf = main
+			if info.DefinitionRoot == "" {
+				info.DefinitionRoot = g.definitionRootFor(ctx, main)
+			}
+		} else if !g.startableDirectory(ctx, actor, info.Directory) {
+			return session.SessionInfo{}, errUnknownFolder
 		}
 	} else if !g.startableDirectory(ctx, actor, info.Directory) {
 		return session.SessionInfo{}, errUnknownFolder
@@ -708,13 +712,19 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 				info.FolderID, err = network.FolderIdentity(info.Directory)
 			}
 			if err == nil {
-				info.WorktreeOf, _, err = worktreeMain(startCtx, g.options.Home, info.Directory)
+				if folder, ok := g.workspaceFor(startCtx, info.Directory); ok {
+					info.WorktreeOf, _, err = worktreeMain(startCtx, folder, info.Directory)
+				} else {
+					err = errNotWorktree
+				}
 			}
 			if err == nil {
 				info.DefinitionRoot = g.definitionRootFor(startCtx, main)
 				_, err = g.store.DB.ExecContext(startCtx, "UPDATE sessions SET directory=?,folder_id=?,worktree_of=?,definition_root=? WHERE id=? AND node_id="+state.LocalNodeSQL,
 					info.Directory, info.FolderID, info.WorktreeOf, info.DefinitionRoot, info.ID)
 			}
+		} else if err == nil {
+			err = g.restoreSessionWorktree(startCtx, info)
 		}
 		if err == nil {
 			_, err = g.options.Start(startCtx, info, forkSessionID)
@@ -792,6 +802,9 @@ func (g *Gateway) claimResume(ctx context.Context, id, prompt, queueID string, a
 	}
 	if info.EndedAt.IsZero() {
 		return session.SessionInfo{}, errResumeConflict
+	}
+	if err := g.restoreSessionWorktree(ctx, info); err != nil {
+		return session.SessionInfo{}, err
 	}
 	if !g.knownDirectory(ctx, info.Directory) && !g.knownWorktree(ctx, info.Directory) {
 		return session.SessionInfo{}, errUnknownFolder

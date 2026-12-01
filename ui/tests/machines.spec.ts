@@ -50,8 +50,9 @@ test("machine detail shows its agents and system", async ({ page }) => {
 })
 
 test("the machine lists its worktrees and removes one after naming what it discards", async ({ page }) => {
-  const worktree = (branch: string, patch: object) => ({ path: `/h/worktrees/0123456789abcdef/${branch}`, main: "/srv/oracle", branch: `ap/${branch}`, head: "abc", dirty: 0, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 5 * 1024 ** 2, ...patch })
+  const worktree = (branch: string, patch: object) => ({ path: `/h/worktrees/0123456789abcdef/${branch}`, main: "/srv/oracle", branch: `ap/${branch}`, head: "abc", dirty: 0, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 5 * 1024 ** 2, idle: false, parked: false, ...patch })
   const removed: unknown[] = []
+  await page.route(/\/api\/worktrees\/settings(\?.*)?$/, (route) => route.fulfill({ json: { folder: "/h", clean_after: "7d" } }))
   await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({ json: { git: true, worktrees: [worktree("cache", { dirty: 2, untracked: 1, unpushed: 2 }), worktree("done", { merged: true })] } }))
   await page.route(/\/api\/worktrees\/remove(\?.*)?$/, (route) => {
     removed.push({ url: route.request().url(), body: route.request().postDataJSON() })
@@ -67,6 +68,24 @@ test("the machine lists its worktrees and removes one after naming what it disca
   await expect(confirm).toContainText("Discard 3 uncommitted files?")
   await confirm.getByRole("button", { name: "Discard and remove" }).click()
   await expect.poll(() => removed).toEqual([{ url: expect.stringContaining("node=n2"), body: { path: "/h/worktrees/0123456789abcdef/cache", discard: true } }])
+})
+
+test("Clean up now parks idle worktrees on this machine", async ({ page }) => {
+  const worktree = (branch: string, patch: object) => ({ path: `/h/worktrees/0123456789abcdef/${branch}`, main: "/srv/oracle", branch: `ap/${branch}`, head: "abc", dirty: 1, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 5 * 1024 ** 2, idle: true, parked: false, last_used: "2020-01-01T00:00:00Z", ...patch })
+  let cleaned = false
+  await page.route(/\/api\/worktrees\/settings(\?.*)?$/, (route) => {
+    if (route.request().method() === "PUT") return route.fulfill({ json: { folder: "/h", clean_after: "1d" } })
+    return route.fulfill({ json: { folder: "/h", clean_after: "7d" } })
+  })
+  await page.route(/\/api\/worktrees\/clean(\?.*)?$/, (route) => {
+    cleaned = true
+    return route.fulfill({ json: { parked: 1, removed: 0, freed: 5 * 1024 ** 2 } })
+  })
+  await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({ json: { git: true, worktrees: [worktree("idle", {})] } }))
+  await page.goto("/machines/n2")
+  await page.getByRole("button", { name: "Clean up now" }).click()
+  await expect.poll(() => cleaned).toBe(true)
+  await expect(page.getByText("Freed 5 MB")).toBeVisible()
 })
 
 test("an offline machine says so in a banner", async ({ page }) => {

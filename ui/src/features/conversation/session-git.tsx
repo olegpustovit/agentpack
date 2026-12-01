@@ -222,7 +222,7 @@ export function GitInspectorSections({
   const pr = usePullRequest(machine, sessionId, git?.branch)
   const [merging, setMerging] = useState(false)
   const [pathCopied, copyPath] = useCopied()
-  if (!git || (!git.available && (!git.removed || !git.worktree))) return null
+  if (!git || (!git.available && !git.parked && (!git.removed || !git.worktree))) return null
   const conflict = actions.merge.error instanceof ApiError && actions.merge.error.status === 409 && /conflict/i.test(actions.merge.error.message)
   const changed = git.dirty + git.untracked
   const prState = git.pr ? (
@@ -232,11 +232,19 @@ export function GitInspectorSections({
   ) : "No pull request"
   // One section: where the work lives and the one write the toolbar lacks (merge). Commit and pull request stay in the toolbar.
   return (
-    <Section title="Branch" action={git.worktree && git.path && !git.removed ? (
+    <Section title="Branch" action={git.worktree && git.path && !git.removed && !git.parked ? (
       <Button type="button" size="sm" variant="ghost" data-ui="panel.copy-path" title={git.path} onClick={() => copyPath(git.path ?? "")}>{pathCopied ? "Copied" : "Copy path"}</Button>
     ) : undefined}>
       {git.removed ? (
         <p className="text-(--fg2)">Worktree removed. The chat stays readable.</p>
+      ) : git.parked ? (
+        <>
+          <dl className="flex flex-col gap-(--s2)">
+            <Row label="Worktree">{git.branch || "detached"}{git.base ? ` → ${git.base}` : ""}</Row>
+            <Row label="State">{["Parked", git.ahead > 0 && `${git.ahead} ahead`, git.dirty + git.untracked > 0 && plural(git.dirty + git.untracked, "changed file")].filter(Boolean).join(" · ")}</Row>
+          </dl>
+          <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg3)">Restored when you send.</p>
+        </>
       ) : (
         <>
           <dl className="flex flex-col gap-(--s2)">

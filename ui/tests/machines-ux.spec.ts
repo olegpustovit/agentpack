@@ -47,6 +47,7 @@ async function mockMachines(page: Page) {
       { harness: "codex", installed: true, signed_in: false, methods: [{ id: "oauth", label: "Browser" }] },
     ] },
   }))
+  await page.route(/\/api\/worktrees\/settings(\?.*)?$/, (route) => route.fulfill({ json: { folder: "/h", clean_after: "7d" } }))
   await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({ json: { git: true, worktrees: [] } }))
   await page.route("**/api/events", (route) => route.abort())
 }
@@ -57,7 +58,7 @@ test("phone detail keeps agent names and the worktree disabled reason visible", 
     json: {
       git: true,
       worktrees: [
-        { path: "/h/wt/busy", main: "/srv/team-a/web", branch: "ap/busy", head: "abc", dirty: 2, untracked: 1, unpushed: 0, merged: false, orphaned: false, sessions: ["s1"], running: 1, size: 5 * 1024 ** 2 },
+        { path: "/h/worktrees/0123456789abcdef/busy", main: "/srv/team-a/web", branch: "ap/busy", head: "abc", dirty: 2, untracked: 1, unpushed: 0, merged: false, orphaned: false, sessions: ["s1"], running: 1, size: 5 * 1024 ** 2, idle: false, parked: false },
       ],
     },
   }))

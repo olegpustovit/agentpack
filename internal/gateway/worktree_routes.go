@@ -28,6 +28,9 @@ func (g *Gateway) registerWorktrees(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/worktrees", g.serveWorktrees)
 	mux.HandleFunc("POST /api/worktrees/remove", g.serveWorktreeRemove)
 	mux.HandleFunc("POST /api/worktrees/push", g.serveWorktreePush)
+	mux.HandleFunc("GET /api/worktrees/settings", g.serveWorktreeSettings)
+	mux.HandleFunc("PUT /api/worktrees/settings", g.serveWorktreeSettingsPut)
+	mux.HandleFunc("POST /api/worktrees/clean", g.serveWorktreeClean)
 	mux.HandleFunc("GET /api/sessions/{id}/git", g.serveSessionGit)
 	mux.HandleFunc("POST /api/sessions/{id}/git/commit", g.serveSessionCommit)
 	mux.HandleFunc("POST /api/sessions/{id}/git/pr", g.serveSessionPR)
@@ -59,7 +62,11 @@ func (g *Gateway) sessionWorktreeFolder(ctx context.Context, actor session.Actor
 		return "", nil
 	}
 	// An existing worktree: git must list it for the same repository as main.
-	worktreeTop, root, err := worktreeMain(ctx, g.options.Home, filepath.Clean(worktree))
+	folder, ok := g.workspaceFor(ctx, filepath.Clean(worktree))
+	if !ok {
+		return "", errNotWorktree
+	}
+	worktreeTop, root, err := worktreeMain(ctx, folder, filepath.Clean(worktree))
 	if err != nil {
 		return "", err
 	}
@@ -118,7 +125,7 @@ func (g *Gateway) newSessionWorktree(ctx context.Context, actor session.Actor, m
 	}
 	ctx, event := obs.Start(ctx, "gateway", "worktree_create")
 	defer event.End()
-	created, err := createWorktree(ctx, g.options.Home, main, worktreeSlug(name), carry)
+	created, err := createWorktree(ctx, g.workspaceFolder(ctx), main, worktreeSlug(name), carry)
 	if err != nil {
 		event.Fail(err)
 		return "", err
@@ -145,22 +152,29 @@ func (g *Gateway) definitionRootFor(ctx context.Context, main string) string {
 
 // knownWorktree accepts a session directory inside a worktree whose main folder is known here.
 func (g *Gateway) knownWorktree(ctx context.Context, dir string) bool {
-	main, _, err := worktreeMain(ctx, g.options.Home, dir)
+	folder, ok := g.workspaceFor(ctx, dir)
+	if !ok {
+		return false
+	}
+	main, _, err := worktreeMain(ctx, folder, dir)
 	return err == nil && g.knownDirectory(ctx, main)
 }
 
 type worktreeRow struct {
 	worktreeStatus
-	Path     string   `json:"path"`
-	Main     string   `json:"main,omitempty"`
-	Base     string   `json:"base,omitempty"`
-	Unpushed int      `json:"unpushed"`
-	Merged   bool     `json:"merged"`
-	Orphaned bool     `json:"orphaned"`
-	Sessions []string `json:"sessions"`
-	Running  int      `json:"running"`
-	Size     int64    `json:"size"`
-	Error    string   `json:"error,omitempty"`
+	Path     string     `json:"path"`
+	Main     string     `json:"main,omitempty"`
+	Base     string     `json:"base,omitempty"`
+	Unpushed int        `json:"unpushed"`
+	Merged   bool       `json:"merged"`
+	Orphaned bool       `json:"orphaned"`
+	Sessions []string   `json:"sessions"`
+	Running  int        `json:"running"`
+	Size     int64      `json:"size"`
+	Idle     bool       `json:"idle"`
+	Parked   bool       `json:"parked"`
+	LastUsed *time.Time `json:"last_used,omitempty"`
+	Error    string     `json:"error,omitempty"`
 }
 
 func (g *Gateway) worktreeSessions(ctx context.Context) ([]session.SessionInfo, error) {
@@ -184,7 +198,14 @@ func (g *Gateway) serveWorktrees(w http.ResponseWriter, r *http.Request) {
 		gitFailure(w, r, http.StatusInternalServerError, err, nil)
 		return
 	}
+	allSessions, err := g.allLocalSessions(r.Context())
+	if err != nil {
+		gitFailure(w, r, http.StatusInternalServerError, err, nil)
+		return
+	}
+	idleFor, _ := g.cleanAfter(r.Context())
 	var directories []string
+	seen := map[string]bool{}
 	if directory := r.URL.Query().Get("directory"); directory != "" {
 		if !filepath.IsAbs(directory) {
 			badRequest(w, errFolderPath.Error())
@@ -197,22 +218,30 @@ func (g *Gateway) serveWorktrees(w http.ResponseWriter, r *http.Request) {
 		}
 		entries, _ := listWorktrees(r.Context(), directory)
 		for _, entry := range entries {
-			if insideWorktrees(g.options.Home, entry.path) {
+			if g.insideTrustedWorktrees(r.Context(), entry.path) {
 				directories = append(directories, entry.path)
+				seen[entry.path] = true
 			}
 		}
-	} else if root := worktreesRoot(g.options.Home); !paths.RequiresUserAccess(root) {
-		projects, _ := os.ReadDir(root)
-		for _, project := range projects {
-			parent := filepath.Join(root, project.Name())
-			if !project.IsDir() || paths.RequiresUserAccess(parent) {
+	} else {
+		for _, folder := range g.trustedWorkspaces(r.Context()) {
+			root := worktreesRoot(folder)
+			if paths.RequiresUserAccess(root) {
 				continue
 			}
-			entries, _ := os.ReadDir(parent)
-			for _, entry := range entries {
-				path := filepath.Join(parent, entry.Name())
-				if entry.IsDir() && !backgroundGitDeferred(path) {
-					directories = append(directories, path)
+			projects, _ := os.ReadDir(root)
+			for _, project := range projects {
+				parent := filepath.Join(root, project.Name())
+				if !project.IsDir() || paths.RequiresUserAccess(parent) {
+					continue
+				}
+				entries, _ := os.ReadDir(parent)
+				for _, entry := range entries {
+					path := filepath.Join(parent, entry.Name())
+					if entry.IsDir() && !backgroundGitDeferred(path) && !seen[path] {
+						directories = append(directories, path)
+						seen[path] = true
+					}
 				}
 			}
 		}
@@ -222,15 +251,18 @@ func (g *Gateway) serveWorktrees(w http.ResponseWriter, r *http.Request) {
 	group.SetLimit(8)
 	for i, path := range directories {
 		group.Go(func() error {
-			rows[i] = g.worktreeRow(r.Context(), path, sessions)
+			rows[i] = g.worktreeRow(r.Context(), path, sessions, allSessions, idleFor)
 			return nil
 		})
 	}
 	_ = group.Wait()
+	if r.URL.Query().Get("directory") == "" {
+		rows = append(rows, g.parkedWorktreeRows(r.Context(), allSessions, seen)...)
+	}
 	network.WriteJSON(w, map[string]any{"git": true, "worktrees": rows})
 }
 
-func (g *Gateway) worktreeRow(ctx context.Context, path string, sessions []session.SessionInfo) worktreeRow {
+func (g *Gateway) worktreeRow(ctx context.Context, path string, sessions, allSessions []session.SessionInfo, idleFor time.Duration) worktreeRow {
 	row := worktreeRow{Path: path, Sessions: []string{}, Size: dirSize(path)}
 	for _, session := range sessions {
 		if within(path, session.Directory) {
@@ -240,7 +272,16 @@ func (g *Gateway) worktreeRow(ctx context.Context, path string, sessions []sessi
 			}
 		}
 	}
-	main, _, err := worktreeMain(ctx, g.options.Home, path)
+	if used := g.worktreeLastUsed(path, allSessions); !used.IsZero() {
+		row.LastUsed = &used
+		row.Idle = idleFor > 0 && row.Running == 0 && time.Since(used) >= idleFor
+	}
+	folder, ok := g.workspaceFor(ctx, path)
+	if !ok {
+		row.Orphaned = true
+		return row
+	}
+	main, _, err := worktreeMain(ctx, folder, path)
 	if err != nil {
 		row.Orphaned = true
 		return row
@@ -256,6 +297,109 @@ func (g *Gateway) worktreeRow(ctx context.Context, path string, sessions []sessi
 		row.Merged = row.Merged || pullRequestMerged(ctx, path, row.worktreeStatus)
 	}
 	return row
+}
+
+func (g *Gateway) parkedWorktreeRows(ctx context.Context, sessions []session.SessionInfo, skip map[string]bool) []worktreeRow {
+	mains := map[string]bool{}
+	for _, info := range sessions {
+		if info.WorktreeOf != "" {
+			mains[info.WorktreeOf] = true
+		}
+	}
+	var rows []worktreeRow
+	for main := range mains {
+		top, err := gitLine(ctx, main, "rev-parse", "--show-toplevel")
+		if err != nil {
+			continue
+		}
+		out, err := runGit(ctx, gitTimeout, top, "for-each-ref", "--format=%(refname)", parkRefPrefix)
+		if err != nil {
+			continue
+		}
+		hash := projectHash(top)
+		for _, ref := range strings.Split(strings.TrimSpace(out), "\n") {
+			if ref == "" {
+				continue
+			}
+			slug := strings.TrimPrefix(ref, parkRefPrefix)
+			for _, folder := range g.trustedWorkspaces(ctx) {
+				path := filepath.Join(worktreesRoot(folder), hash, slug)
+				if skip[path] {
+					continue
+				}
+				skip[path] = true
+				row := readParkedWorktree(ctx, main, ref, path)
+				if used := g.worktreeLastUsed(path, sessions); !used.IsZero() {
+					row.LastUsed = &used
+				}
+				for _, info := range sessions {
+					if within(path, info.Directory) {
+						row.Sessions = append(row.Sessions, info.ID)
+					}
+				}
+				rows = append(rows, row)
+				break
+			}
+		}
+	}
+	return rows
+}
+
+func (g *Gateway) serveWorktreeSettings(w http.ResponseWriter, r *http.Request) {
+	_, clean := g.cleanAfter(r.Context())
+	network.WriteJSON(w, map[string]string{"folder": g.workspaceFolder(r.Context()), "clean_after": clean})
+}
+
+func (g *Gateway) serveWorktreeSettingsPut(w http.ResponseWriter, r *http.Request) {
+	if !g.requireOwner(w, r) {
+		return
+	}
+	var input struct {
+		Folder     *string `json:"folder"`
+		CleanAfter *string `json:"clean_after"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	if input.Folder != nil {
+		folder := filepath.Clean(strings.TrimSpace(*input.Folder))
+		if !filepath.IsAbs(folder) {
+			badRequest(w, "folder must be absolute")
+			return
+		}
+		if err := os.MkdirAll(worktreesRoot(folder), 0o700); err != nil {
+			gitFailure(w, r, http.StatusBadRequest, err, nil)
+			return
+		}
+		if err := g.rememberWorkspace(r.Context(), folder); err != nil {
+			gitFailure(w, r, http.StatusInternalServerError, err, nil)
+			return
+		}
+	}
+	if input.CleanAfter != nil {
+		if _, ok := parseCleanAfter(*input.CleanAfter); !ok {
+			badRequest(w, "clean_after must be 1d, 3d, 7d, 30d or never")
+			return
+		}
+		if err := g.setNodeSetting(r.Context(), settingCleanAfter, *input.CleanAfter); err != nil {
+			gitFailure(w, r, http.StatusInternalServerError, err, nil)
+			return
+		}
+	}
+	_, clean := g.cleanAfter(r.Context())
+	network.WriteJSON(w, map[string]string{"folder": g.workspaceFolder(r.Context()), "clean_after": clean})
+}
+
+func (g *Gateway) serveWorktreeClean(w http.ResponseWriter, r *http.Request) {
+	if !g.requireOwner(w, r) {
+		return
+	}
+	result, err := g.cleanWorktrees(r.Context(), true)
+	if err != nil {
+		gitFailure(w, r, http.StatusInternalServerError, err, nil)
+		return
+	}
+	network.WriteJSON(w, result)
 }
 
 // worktreeDivergence caches commit history for a pair of immutable tips; the
@@ -289,10 +433,14 @@ func (g *Gateway) worktreeAncestry(ctx context.Context, path, base string, statu
 	return ahead == 0, ahead
 }
 
-// worktreeRoot validates a client-named worktree: a folder directly under home/worktrees/<hash>.
-func (g *Gateway) worktreeRoot(path string) (string, bool) {
+// worktreeRoot validates a client-named worktree: a folder directly under <workspace>/worktrees/<hash>.
+func (g *Gateway) worktreeRoot(ctx context.Context, path string) (string, bool) {
 	path = filepath.Clean(path)
-	return path, filepath.IsAbs(path) && filepath.Dir(filepath.Dir(path)) == worktreesRoot(g.options.Home)
+	if !filepath.IsAbs(path) {
+		return path, false
+	}
+	folder, ok := g.workspaceFor(ctx, path)
+	return path, ok && filepath.Dir(filepath.Dir(path)) == worktreesRoot(folder)
 }
 
 func (g *Gateway) serveWorktreeRemove(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +451,7 @@ func (g *Gateway) serveWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	if !network.ReadJSON(w, r, &input) {
 		return
 	}
-	path, ok := g.worktreeRoot(input.Path)
+	path, ok := g.worktreeRoot(r.Context(), input.Path)
 	if !ok {
 		http.Error(w, "choose a worktree from this machine", http.StatusBadRequest)
 		return
@@ -319,7 +467,8 @@ func (g *Gateway) serveWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := removeWorktree(r.Context(), g.options.Home, path, input.Discard); err != nil {
+	folder, _ := g.workspaceFor(r.Context(), path)
+	if err := removeWorktree(r.Context(), folder, path, input.Discard); err != nil {
 		gitFailure(w, r, http.StatusConflict, err, nil)
 		return
 	}
@@ -333,12 +482,13 @@ func (g *Gateway) serveWorktreePush(w http.ResponseWriter, r *http.Request) {
 	if !network.ReadJSON(w, r, &input) {
 		return
 	}
-	path, ok := g.worktreeRoot(input.Path)
+	path, ok := g.worktreeRoot(r.Context(), input.Path)
 	if !ok {
 		http.Error(w, "choose a worktree from this machine", http.StatusBadRequest)
 		return
 	}
-	if _, _, err := worktreeMain(r.Context(), g.options.Home, path); err != nil {
+	folder, _ := g.workspaceFor(r.Context(), path)
+	if _, _, err := worktreeMain(r.Context(), folder, path); err != nil {
 		gitFailure(w, r, http.StatusBadRequest, err, nil)
 		return
 	}
@@ -374,6 +524,8 @@ type sessionGit struct {
 	Deferred  bool `json:"deferred,omitempty"`
 	// Removed is a worktree session whose worktree no longer exists.
 	Removed bool `json:"removed,omitempty"`
+	// Parked is a worktree whose folder was removed by clean-up; sending restores it.
+	Parked bool `json:"parked,omitempty"`
 	worktreeStatus
 	Base     string       `json:"base,omitempty"`
 	Worktree bool         `json:"worktree"`
@@ -409,11 +561,20 @@ func (g *Gateway) readSessionGit(ctx context.Context, info session.SessionInfo) 
 	var main, root string
 	var worktreeErr error
 	var checks sync.WaitGroup
-	checks.Go(func() { main, root, worktreeErr = worktreeMain(ctx, g.options.Home, info.Directory) })
+	checks.Go(func() {
+		if folder, ok := g.workspaceFor(ctx, info.Directory); ok {
+			main, root, worktreeErr = worktreeMain(ctx, folder, info.Directory)
+		} else {
+			worktreeErr = errNotWorktree
+		}
+	})
 	status, err := readStatus(ctx, info.Directory)
 	checks.Wait()
 	if err != nil {
-		result.Removed = insideWorktrees(g.options.Home, info.Directory)
+		if parked := g.readParkedSessionGit(ctx, info); parked.Parked {
+			return parked
+		}
+		result.Removed = g.insideTrustedWorktrees(ctx, info.Directory)
 		result.Worktree = result.Removed
 		return result
 	}
@@ -445,6 +606,47 @@ func (g *Gateway) readSessionGit(ctx context.Context, info session.SessionInfo) 
 			result.PR = g.backgroundPullRequest(ctx, info.Directory, status.Branch)
 		}
 	}
+	return result
+}
+
+func (g *Gateway) readParkedSessionGit(ctx context.Context, info session.SessionInfo) sessionGit {
+	result := sessionGit{}
+	folder := ""
+	for _, candidate := range g.trustedWorkspaces(ctx) {
+		if _, _, ok := worktreeSlugOf(candidate, info.Directory); ok {
+			folder = candidate
+			break
+		}
+	}
+	if folder == "" || info.WorktreeOf == "" {
+		return result
+	}
+	slug, root, ok := worktreeSlugOf(folder, info.Directory)
+	if !ok {
+		return result
+	}
+	top, err := gitLine(ctx, info.WorktreeOf, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return result
+	}
+	ref := parkRef(slug)
+	snap, err := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref)
+	if err != nil || snap == "" {
+		return result
+	}
+	row := readParkedWorktree(ctx, info.WorktreeOf, ref, root)
+	result.Parked = true
+	result.Worktree = true
+	result.Available = true
+	result.Path = root
+	result.Main = info.WorktreeOf
+	result.Branch = row.Branch
+	result.Head = row.Head
+	result.Base = row.Base
+	result.Dirty = row.Dirty
+	result.Untracked = row.Untracked
+	result.Ahead = row.Unpushed
+	result.Merged = row.Merged
 	return result
 }
 
@@ -706,7 +908,12 @@ func (g *Gateway) worktreeSession(w http.ResponseWriter, r *http.Request) (info 
 	if !ok || !session.AuthorizeWrite(w, r, info) {
 		return info, "", "", false
 	}
-	main, root, err := worktreeMain(r.Context(), g.options.Home, info.Directory)
+	folder, ok := g.workspaceFor(r.Context(), info.Directory)
+	if !ok {
+		gitFailure(w, r, http.StatusConflict, errors.New("Only sessions in their own worktree can commit, open pull requests or merge."), nil)
+		return info, "", "", false
+	}
+	main, root, err := worktreeMain(r.Context(), folder, info.Directory)
 	if err != nil {
 		gitFailure(w, r, http.StatusConflict, errors.New("Only sessions in their own worktree can commit, open pull requests or merge."), nil)
 		return info, "", "", false
@@ -837,13 +1044,14 @@ func (g *Gateway) serveSessionMerge(w http.ResponseWriter, r *http.Request) {
 // session uses it, it has no changes and its commits are on the main folder's branch or in a
 // merged pull request.
 func (g *Gateway) removeClosedWorktree(ctx context.Context, info session.SessionInfo) {
-	if !insideWorktrees(g.options.Home, info.Directory) || paths.RequiresUserAccess(info.WorktreeOf) || backgroundGitDeferred(info.Directory) {
+	folder, ok := g.workspaceFor(ctx, info.Directory)
+	if !ok || paths.RequiresUserAccess(info.WorktreeOf) || backgroundGitDeferred(info.Directory) {
 		return
 	}
 	ctx, event := obs.Start(ctx, "gateway", "worktree_auto_remove")
 	defer event.End()
 	event.Set("session_id", info.ID)
-	main, root, err := worktreeMain(ctx, g.options.Home, info.Directory)
+	main, root, err := worktreeMain(ctx, folder, info.Directory)
 	if err != nil {
 		return
 	}

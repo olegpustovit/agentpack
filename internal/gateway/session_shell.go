@@ -38,6 +38,10 @@ func (g *Gateway) startShell(w http.ResponseWriter, r *http.Request, actor sessi
 		}
 		switch input.Place {
 		case "", "chat":
+			if err := g.restoreSessionWorktree(ctx, parent); err != nil {
+				writeSessionStart(w, r, session.SessionInfo{}, err)
+				return
+			}
 			info.Directory, info.WorktreeOf = parent.Directory, parent.WorktreeOf
 			if identity, err := network.FolderIdentity(info.Directory); err != nil || !network.SameFolder(parent.FolderID, identity) {
 				badRequest(w, "the chat folder has changed")
