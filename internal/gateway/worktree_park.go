@@ -642,7 +642,7 @@ func projectCloneRemovable(ctx context.Context, path string) bool {
 		if len(fields) < 2 || fields[1] == "" {
 			return false // no upstream
 		}
-		if strings.Contains(line, "ahead") {
+		if strings.Contains(line, "ahead") || strings.Contains(line, "[gone]") {
 			return false
 		}
 	}
