@@ -1,0 +1,495 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+type recordingHost struct {
+	fakeHost
+	execs []network.ExecRequest
+}
+
+func (h *recordingHost) Exec(_ context.Context, _ string, in network.ExecRequest) (network.ExecResult, error) {
+	h.execs = append(h.execs, in)
+	return network.ExecResult{ExitCode: 0, Output: "ok"}, nil
+}
+
+func TestExecPragmaParsing(t *testing.T) {
+	limits, code := parseExecPragma("// @exec: {\"yield_time_ms\":500,\"max_output_tokens\":99}\nreturn 1")
+	if limits.YieldMS != 500 || limits.MaxOutputTokens != 99 || strings.Contains(code, "@exec") {
+		t.Fatal(limits, code)
+	}
+}
+
+func TestToolCatalogMatchesList(t *testing.T) {
+	m := testServer(t)
+	for _, pair := range []struct {
+		name string
+		srv  *mcp.Server
+		cat  *catalog
+	}{
+		{"std", m.stdMCP, m.stdCat},
+		{"code", m.codeMCP, m.codeCat},
+	} {
+		t.Run(pair.name, func(t *testing.T) {
+			ct, st := mcp.NewInMemoryTransports()
+			_, err := pair.srv.Connect(t.Context(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil)
+			sess, err := client.Connect(t.Context(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close()
+			listed, err := sess.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := map[string]bool{}
+			for _, tool := range listed.Tools {
+				names[tool.Name] = true
+			}
+			if len(names) != len(pair.cat.entries) {
+				t.Fatalf("catalog: %d names, tools/list: %d", len(pair.cat.entries), len(names))
+			}
+			for _, entry := range pair.cat.entries {
+				if !names[entry.name] {
+					t.Fatalf("catalog lists %q but tools/list does not", entry.name)
+				}
+			}
+		})
+	}
+}
+
+func TestSchemaToTSRenderer(t *testing.T) {
+	for _, row := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]}`, "x: string"},
+		{`{"type":"string","enum":["a","b"]}`, `"a" | "b"`},
+		{`{"type":"array","items":{"type":"integer"}}`, "number[]"},
+	} {
+		var schema jsonschema.Schema
+		_ = json.Unmarshal([]byte(row.raw), &schema)
+		body, _ := renderTSType(&schema, 0)
+		if !strings.Contains(body, row.want) {
+			t.Fatalf("%q got %q", row.raw, body)
+		}
+	}
+}
+
+func testCodeServer(t *testing.T) (*Server, *recordingHost) {
+	t.Helper()
+	h := &recordingHost{}
+	store, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(store, t.TempDir(), testOrigin, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		m.codeMode.mu.Lock()
+		cells := make([]*codeCell, 0, len(m.codeMode.cells))
+		for _, cell := range m.codeMode.cells {
+			cells = append(cells, cell)
+			cell.cancel()
+		}
+		m.codeMode.mu.Unlock()
+		for _, cell := range cells {
+			<-cell.done
+			cell.mu.Lock()
+			if cell.expiry != nil {
+				cell.expiry.Stop()
+			}
+			cell.mu.Unlock()
+		}
+		store.Close()
+	})
+	return m, h
+}
+
+func withChatActor(t *testing.T, chat string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	t.Cleanup(cancel)
+	return session.WithActor(ctx, session.Actor{Chat: chat, Agent: "claude", User: "owner@example.com"})
+}
+
+func TestNestedToolCallSurvivesYield(t *testing.T) {
+	m, _ := testCodeServer(t)
+	release := make(chan struct{})
+	m.codeCat.add(toolCatalogEntry{
+		name: "echo", description: "echo", call: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+			actor, ok := session.ActorFrom(ctx)
+			if !ok || actor.Chat != "chat-1" || actor.User != "owner@example.com" {
+				return nil, fmt.Errorf("wrong actor: %+v", actor)
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return input, nil
+			}
+		},
+	})
+	ctx := withChatActor(t, "chat-1")
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_, first, err := m.codeMode.handleExecute(callCtx, m.codeCat, codeExecuteIn{
+		Code: `const response = tools.echo({x:1}); text('before'); yield_control(); const result = await response; text('after'); return result.x;`,
+	})
+	if err != nil || !first.Running || first.CellID == "" || first.Output != "before" || !strings.Contains(first.Message, "wait_cell") {
+		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	cancel()
+	close(release)
+	_, last, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID})
+	if err != nil || last.Running || last.Error != "" || last.Result != float64(1) || last.Output != "after" {
+		t.Fatalf("execute: %+v; wait: %+v, %v", first, last, err)
+	}
+	if _, _, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID}); err == nil || err.Error() != "unknown cell" {
+		t.Fatalf("wait after consuming final result: %v", err)
+	}
+}
+
+func TestNestedToolCallsOverlap(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-parallel")
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+	m.codeCat.add(toolCatalogEntry{
+		name: "echo", call: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+			entered <- string(input)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return input, nil
+			}
+		},
+	})
+	_, first, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: `const both = Promise.all([tools.echo(1), tools.echo(2)]); yield_control(); const [a, b] = await both; return a + b;`,
+	})
+	if err != nil || !first.Running {
+		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case input := <-entered:
+			seen[input] = true
+		case <-ctx.Done():
+			t.Fatal("calls did not overlap")
+		}
+	}
+	close(release)
+	_, last, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID})
+	if err != nil || last.Result != float64(3) || !seen["1"] || !seen["2"] {
+		t.Fatalf("inputs=%v, wait=%+v, err=%v", seen, last, err)
+	}
+}
+
+func TestTerminateStopsCell(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-term")
+	_, first, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: "// @exec: {\"yield_time_ms\":5}\nwhile(true){}",
+	})
+	if err != nil || !first.Running {
+		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	_, out, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID, Terminate: true})
+	if err != nil || out.Running || out.Error != context.Canceled.Error() {
+		t.Fatalf("terminate: %+v, %v", out, err)
+	}
+}
+
+func TestWaitCellRejectsOtherChats(t *testing.T) {
+	m, _ := testCodeServer(t)
+	owner := withChatActor(t, "owner")
+	_, first, err := m.codeMode.handleExecute(owner, m.codeCat, codeExecuteIn{
+		Code: `yield_control(); await new Promise(() => {});`,
+	})
+	if err != nil || !first.Running {
+		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	other := withChatActor(t, "other")
+	for _, terminate := range []bool{false, true} {
+		if _, _, err := m.codeMode.handleWait(other, codeWaitIn{CellID: first.CellID, Terminate: terminate}); err == nil || err.Error() != "unknown cell" {
+			t.Fatalf("foreign wait (terminate=%t): %v", terminate, err)
+		}
+	}
+	_, last, err := m.codeMode.handleWait(owner, codeWaitIn{CellID: first.CellID, Terminate: true})
+	if err != nil || last.Error != context.Canceled.Error() {
+		t.Fatalf("owner wait: %+v, %v", last, err)
+	}
+}
+
+func TestYieldedCellsStillCountAgainstChatLimit(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-limit")
+	type response struct {
+		out codeExecuteOut
+		err error
+	}
+	results := make(chan response, codeMaxCellsPerChat+1)
+	for range cap(results) {
+		go func() {
+			_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+				Code: `yield_control(); await new Promise(() => {});`,
+			})
+			results <- response{out, err}
+		}()
+	}
+	var running []string
+	for range cap(results) {
+		result := <-results
+		if result.err != nil {
+			if result.err.Error() != "at most 4 running cells per chat" {
+				t.Fatal(result.err)
+			}
+			continue
+		}
+		if !result.out.Running {
+			t.Fatal(result.out)
+		}
+		running = append(running, result.out.CellID)
+	}
+	if len(running) != codeMaxCellsPerChat {
+		t.Fatalf("running: %v", running)
+	}
+	if _, _, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: running[0], Terminate: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return "available";`})
+	if err != nil || out.Result != "available" {
+		t.Fatalf("after freeing a slot: %+v, %v", out, err)
+	}
+}
+
+func TestUnclaimedCodeCellExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := newCodeEngine(nil)
+		ctx, cancel := context.WithTimeout(t.Context(), codeMaxCellLife)
+		defer cancel()
+		cell := &codeCell{e: engine, id: "expires", chat: "chat", ctx: ctx, cancel: cancel, done: make(chan struct{})}
+		if err := engine.reserveCell(cell); err != nil {
+			t.Fatal(err)
+		}
+		retained := func() bool {
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			return engine.cells[cell.id] == cell
+		}
+		go cell.start(newCatalog(), `return "unclaimed";`)
+		<-cell.done
+		<-time.After(codeCellRetention - time.Second)
+		synctest.Wait()
+		if !retained() {
+			t.Fatal("cell expired early")
+		}
+		<-time.After(time.Second)
+		synctest.Wait()
+		if retained() {
+			t.Fatal("cell retained past expiration")
+		}
+	})
+}
+
+func TestCodeCellTimersAndExit(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-timers")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: `clearTimeout(setTimeout(() => text("cancelled"), 0));
+			clearTimeout({});
+			await new Promise(resolve => setTimeout(resolve, 0));
+			console.log("before");
+			try { exit(); } catch (_) { text("caught"); }
+			text("after");`,
+	})
+	if err != nil || out.Error != "" || out.Running || out.Output != "before" || out.Result != nil {
+		t.Fatalf("exit: %+v, %v", out, err)
+	}
+}
+
+func TestCodeErrorLine(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-error")
+	for _, tc := range []struct {
+		code, message string
+		line          int
+	}{
+		{"// @exec: {}\nawait Promise.resolve();\nthrow new Error('test');", "test", 3},
+		{"text('a');\nconst = ;", "SyntaxError", 2},
+		{"await new Promise(() => setTimeout(() => {\nthrow new Error('timer');\n}, 0));", "timer", 2},
+	} {
+		_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: tc.code})
+		if err != nil || !strings.Contains(out.Error, tc.message) || out.Line != tc.line {
+			t.Fatalf("got %+v, %v, want %q at line %d", out, err, tc.message, tc.line)
+		}
+	}
+}
+
+func TestCodeOutputBudgetRefreshesAfterYield(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-output")
+	_, first, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: "// @exec: {\"max_output_tokens\":8}\ntext('é'.repeat(30)); yield_control(); text('second'); return 42;",
+	})
+	if err != nil || !first.Running || first.Output != "ééééééé[… 46 bytes cut]" || !first.Truncated {
+		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	_, last, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID})
+	if err != nil || last.Output != "second" || last.Truncated || last.Result != float64(42) {
+		t.Fatalf("wait: %+v, %v", last, err)
+	}
+}
+
+func TestOutputTruncationMarked(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-trunc")
+	blob := strings.Repeat("x", codeOutputBudget+10)
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `text(` + jsonString(blob) + `); return 1;`})
+	if err != nil || !out.Truncated || len(out.Output) > codeOutputBudget || !strings.HasSuffix(out.Output, " bytes cut]") {
+		t.Fatalf("truncated=%v len=%d err=%v", out.Truncated, len(out.Output), err)
+	}
+}
+
+func jsonString(s string) string {
+	data, _ := json.Marshal(s)
+	return string(data)
+}
+
+func TestExecuteCannotCallItself(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-self")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return tools.execute({code:"return 1"})`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Error == "" {
+		t.Fatal("expected missing tool error", out)
+	}
+}
+
+func TestUnknownToolThrows(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-unknown")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `try { return await tools.no_such_tool({}); } catch (e) { return e.message; }`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Error != "" || !strings.Contains(fmt.Sprint(out.Result), "no_such_tool") {
+		t.Fatal(out)
+	}
+}
+
+func TestRemovedGlobalsAbsent(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-globals")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return [typeof fetch, typeof ALL_TOOLS, typeof require, typeof setInterval, typeof tools.wait, typeof tools.wait_cell].join(",");`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Result != "undefined,undefined,undefined,undefined,function,undefined" {
+		t.Fatalf("result=%v err=%s", out.Result, out.Error)
+	}
+}
+
+func TestToolsShPassesCellID(t *testing.T) {
+	m, h := testCodeServer(t)
+	ctx := withChatActor(t, "chat-sh")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.sh("echo hi");`})
+	if err != nil || out.Error != "" {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if len(h.execs) != 1 || h.execs[0].Cell == "" {
+		t.Fatalf("execs=%v", h.execs)
+	}
+}
+
+func TestToolsShSharesPendingLimit(t *testing.T) {
+	m, _ := testCodeServer(t)
+	m.codeCat.add(toolCatalogEntry{
+		name: "echo", call: func(_ context.Context, data json.RawMessage) (json.RawMessage, error) {
+			return data, nil
+		},
+	})
+	ctx := withChatActor(t, "chat-pending")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: fmt.Sprintf(`
+			const shell = tools.sh("echo hi");
+			for (let i = 1; i < %d; i++) tools.echo(i);
+			let limited = 0;
+			for (const call of [() => tools.echo(0), () => tools.sh("echo more")]) {
+				try { call(); } catch (e) { if (e.message === "too many pending tool calls") limited++; }
+			}
+			return (await shell).exit_code === 0 && limited === 2;
+		`, codeMaxPendingCalls),
+	})
+	if err != nil || out.Error != "" || out.Result != true {
+		t.Fatalf("pending limit: %+v, %v", out, err)
+	}
+}
+
+func TestWaitCellOverMCP(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, "chat-mcp")
+	if _, err := m.store.DB.ExecContext(ctx, "INSERT INTO sessions(id, tools) VALUES ('chat-mcp', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	ct, st := mcp.NewInMemoryTransports()
+	if _, err := m.codeMCP.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	sess, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	call := func(name string, args map[string]any) codeExecuteOut {
+		t.Helper()
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %+v, %v", name, res, err)
+		}
+		raw, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out codeExecuteOut
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := call("execute", map[string]any{
+		"code": `text("first"); yield_control(); text("abcdefghijklmnop"); return "ok";`,
+	})
+	if !first.Running || first.Output != "first" {
+		t.Fatalf("execute: %+v", first)
+	}
+	last := call("wait_cell", map[string]any{"cell_id": first.CellID, "max_output_tokens": 1})
+	if last.Running || last.Result != "ok" || last.Output != "" || last.Cut != "[… 16 bytes cut]" {
+		t.Fatalf("wait_cell: %+v", last)
+	}
+}

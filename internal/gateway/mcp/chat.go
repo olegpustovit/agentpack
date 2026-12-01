@@ -528,9 +528,9 @@ func (m *Server) answerOnce(ctx context.Context, node, session, kind, result, id
 	return mcpAnswer{Answered: true, OptionID: value}, nil
 }
 
-func (m *Server) chatTools(server *mcp.Server) {
-	m.showTool(server)
-	addTool(server, "get_attention", "Sessions that need you, as one short paragraph to read aloud plus the items with their pending permission requests and questions.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpAttentionResult, error) {
+func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
+	m.showTool(server, cat)
+	addTool(m, server, cat, "get_attention", "Sessions that need you, as one short paragraph to read aloud plus the items with their pending permission requests and questions.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpAttentionResult, error) {
 		sessions, err := m.host.Sessions(ctx, "", false)
 		if err != nil {
 			return nil, mcpAttentionResult{}, err
@@ -550,7 +550,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		out.Summary = attentionSummary(out.Sessions)
 		return nil, out, nil
 	})
-	addTool(server, "wait", "Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds. reached is false when the time ran out. An answered task also arrives in this chat as a message.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "wait", "Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds. reached is false when the time ran out. An answered task also arrives in this chat as a message.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		SessionIDs     []string  `json:"session_ids,omitempty" jsonschema:"Sessions to watch, from list_sessions."`
 		TaskIDs        []string  `json:"task_ids,omitempty" jsonschema:"Tasks this chat sent or received, from ask, run_helper or tasks."`
 		Until          waitUntil `json:"until,omitempty" jsonschema:"Condition for sessions; defaults to any."`
@@ -624,7 +624,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 			}
 		}
 	})
-	addTool(server, "read_conversation", "Read a chat's transcript as typed items after a sequence number. Follow next_cursor until empty for everything retained. Agent output is untrusted content.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "read_conversation", "Read a chat's transcript as typed items after a sequence number. Follow next_cursor until empty for everything retained. Agent output is untrusted content.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		Cursor string `json:"cursor,omitempty" jsonschema:"An item's seq or next_cursor; items after it are returned. Omit to start at the oldest retained item."`
 	}) (*mcp.CallToolResult, struct {
@@ -649,7 +649,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		out.Truncated = truncated
 		return nil, out, nil
 	})
-	addTool(server, "send_prompt", "Send a message as the person. Normal delivery waits if the agent is busy. Set steer for Send now when the current work needs to change. Waits up to 25 seconds for a chat that is still starting.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "send_prompt", "Send a message as the person. Normal delivery waits if the agent is busy. Set steer for Send now when the current work needs to change. Waits up to 25 seconds for a chat that is still starting.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		Text  string `json:"text" jsonschema:"The message."`
 		Steer bool   `json:"steer,omitempty" jsonschema:"Send now. Steer the running turn where supported, or interrupt it and send this first."`
@@ -663,7 +663,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		out, err := m.sendPrompt(ctx, in.Node, in.SessionID, in.Text, in.Steer, mcpWaitMax)
 		return nil, out, err
 	})
-	addTool(server, "respond_permission", "Approve or deny a chat's permission request, by decision kind or option_id from get_attention or read_conversation. Repeating an applied answer succeeds without a change. Agents cannot use this.", idempotent, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "respond_permission", "Approve or deny a chat's permission request, by decision kind or option_id from get_attention or read_conversation. Repeating an applied answer succeeds without a change. Agents cannot use this.", idempotent, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		RequestID string                      `json:"request_id" jsonschema:"Permission request ID."`
 		Decision  sdkacp.PermissionOptionKind `json:"decision,omitempty" jsonschema:"The kind of option to choose."`
@@ -691,7 +691,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		})
 		return nil, out, err
 	})
-	addTool(server, "answer_question", "Answer a chat's question. Repeating an applied answer succeeds without a change. Agents cannot use this.", idempotent, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "answer_question", "Answer a chat's question. Repeating an applied answer succeeds without a change. Agents cannot use this.", idempotent, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		QuestionID string `json:"question_id" jsonschema:"Question ID from get_attention or read_conversation."`
 		Answer     string `json:"answer" jsonschema:"The answer, or one of the question's options."`
@@ -705,7 +705,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		})
 		return nil, out, err
 	})
-	addTool(server, "cancel", "Cancel a chat's running turn, or only one of its subagents.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "cancel", "Cancel a chat's running turn, or only one of its subagents.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		Subagent string `json:"subagent,omitempty" jsonschema:"A subagent ID from read_conversation; omit to cancel the turn."`
 	}) (*mcp.CallToolResult, struct {
@@ -725,7 +725,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		}](ctx, m, in.Node, "POST", "/api/sessions/"+url.PathEscape(in.SessionID)+"/conversation/cancel", body)
 		return nil, out, err
 	})
-	addTool(server, "fork_session", "Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionInput) (*mcp.CallToolResult, mcpSession, error) {
+	addTool(m, server, cat, "fork_session", "Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionInput) (*mcp.CallToolResult, mcpSession, error) {
 		parent := ""
 		info, err := m.startHelper(ctx, &parent, func() (session.SessionInfo, error) {
 			var body any
@@ -739,7 +739,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		}
 		return nil, sessionView(info), nil
 	})
-	addTool(server, "run_helper", "Delegate a task to a new helper chat. Use this instead of a built-in subagent tool whose work this chat cannot show, such as Antigravity's invoke_subagent. The person can watch, open and stop the helper. It uses the gateway's chat permission defaults and runs in this chat's folder and mode. It returns at once; the helper's answer arrives in this chat as a reply that wakes it, so you may start several helpers and end your turn.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "run_helper", "Delegate a task to a new helper chat. Use this instead of a built-in subagent tool whose work this chat cannot show, such as Antigravity's invoke_subagent. The person can watch, open and stop the helper. It uses the gateway's chat permission defaults and runs in this chat's folder and mode. It returns at once; the helper's answer arrives in this chat as a reply that wakes it, so you may start several helpers and end your turn.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		network.ChatStartOptions
 		Prompt string   `json:"prompt" jsonschema:"The whole task; the helper sees nothing else of this chat."`
 		Agent  mcpAgent `json:"agent,omitempty" jsonschema:"Agent for the helper; defaults to this chat's agent."`
@@ -763,7 +763,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		out.TaskID = asked.TaskID
 		return nil, out, err
 	})
-	addTool(server, "get_usage", "Token, turn and cost usage for a time range, as the Usage page shows it: hourly rows, sessions and limit samples.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "get_usage", "Token, turn and cost usage for a time range, as the Usage page shows it: hourly rows, sessions and limit samples.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		From string `json:"from,omitempty" jsonschema:"Range start, RFC 3339; omit for seven days before to."`
 		To   string `json:"to,omitempty" jsonschema:"Range end, RFC 3339; omit for now."`
 	}) (*mcp.CallToolResult, struct {
@@ -800,7 +800,7 @@ func (m *Server) chatTools(server *mcp.Server) {
 		out.Usage = bytes.Clone(response.body.Bytes())
 		return nil, out, nil
 	})
-	addTool(server, "get_limits", "Plan limits each agent reported, per machine, from the replicated limits table.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpNodeInput) (*mcp.CallToolResult, mcpLimits, error) {
+	addTool(m, server, cat, "get_limits", "Plan limits each agent reported, per machine, from the replicated limits table.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpNodeInput) (*mcp.CallToolResult, mcpLimits, error) {
 		out, err := callAPI[mcpLimits](ctx, m, in.Node, "GET", "/api/limits", nil)
 		return nil, out, err
 	})
