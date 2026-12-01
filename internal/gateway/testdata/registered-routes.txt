@@ -87,6 +87,7 @@ POST /api/agents/{harness}/login/{id}
 POST /api/agents/{harness}/logout
 POST /api/claim
 POST /api/debug/timings
+POST /api/exec
 POST /api/folders
 POST /api/library/agentpacks
 POST /api/library/agentpacks/{id}/resolve

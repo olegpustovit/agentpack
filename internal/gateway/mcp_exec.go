@@ -1,0 +1,183 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+// remoteShellLimit is how long a command for another machine may run: a peer answers when the
+// command ends, and the tailnet transport waits five minutes for an answer.
+// shortcut: stream the answer's header first to lift this to the 30 minutes of a local command.
+const remoteShellLimit = 4 * time.Minute
+
+func (g *Gateway) registerExec(mux routeRegistrar) {
+	mux.HandleFunc("POST /api/exec", g.serveExec)
+}
+
+// Exec is code mode's sh for chat: on the chat's own machine through its worker, or on in.Node,
+// where the chat is asked first and its one row is finished with what the machine answered.
+func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest) (network.ExecResult, error) {
+	record, err := g.workerRecord(ctx, chat)
+	if err != nil {
+		return network.ExecResult{}, errors.New("the chat is not running on this machine")
+	}
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		return network.ExecResult{}, err
+	}
+	var result network.ExecResult
+	if in.Node == "" || in.Node == local {
+		return result, workerExec(ctx, record, "/exec", in, &result)
+	}
+	defaults, err := state.ReadAgentDefaults(ctx, g.store.Reader)
+	if err != nil {
+		return result, err
+	}
+	if !defaults.RemoteCommands {
+		return result, errors.New("Commands on other machines are off")
+	}
+	in.Machine, in.Project = g.nodeLabel(ctx, in.Node), filepath.Base(record.Session.Directory)
+	var asked struct {
+		Call string `json:"call"`
+	}
+	if err := workerExec(ctx, record, "/exec/ask", in, &asked); err != nil {
+		return result, err
+	}
+	result, err = g.execOn(ctx, in)
+	finish := network.ExecFinish{Call: asked.Call, Cell: in.Cell, Result: result}
+	if err != nil {
+		finish.Error = err.Error()
+	}
+	// The row ends even when the script's cell was cancelled.
+	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = workerExec(end, record, "/exec/done", finish, new(any))
+	return result, err
+}
+
+// execOn forwards the command to in.Node as POST /api/exec, through the peer routing of other live
+// actions; cancelling ctx ends the remote request, which kills the command there.
+func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest) (network.ExecResult, error) {
+	var result network.ExecResult
+	body, err := json.Marshal(network.ExecRequest{Cmd: in.Cmd, Cwd: in.Cwd, TimeoutMS: in.TimeoutMS, Project: in.Project})
+	if err != nil {
+		return result, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/exec", bytes.NewReader(body))
+	if err != nil {
+		return result, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	g.ServeAPI(response, request, in.Node)
+	switch {
+	case ctx.Err() != nil:
+		return result, ctx.Err()
+	case response.Code == http.StatusNotFound:
+		return result, errors.New(in.Machine + " needs update")
+	case response.Code == http.StatusBadGateway || response.Code == http.StatusServiceUnavailable:
+		return result, errors.New(in.Machine + " is offline")
+	case response.Code != http.StatusOK:
+		return result, errors.New(strings.TrimSpace(response.Body.String()))
+	}
+	return result, json.Unmarshal(response.Body.Bytes(), &result)
+}
+
+// serveExec runs a command for a chat on another machine. Only a peer's enrolled account reaches
+// it: the chat's own machine has the person's answer already, and its worker runs local commands.
+// It runs with this gateway's own environment, never the agent's, and without hooks.
+// shortcut: no hooks on the machine that runs it, since no staged agent is there; run its project's hooks when asked.
+func (g *Gateway) serveExec(w http.ResponseWriter, r *http.Request) {
+	if actor, _ := session.ActorFrom(r.Context()); actor.Kind != "peer" || !actor.Account {
+		http.Error(w, "commands run here only for a chat on another machine", http.StatusForbidden)
+		return
+	}
+	var in network.ExecRequest
+	if !network.ReadJSON(w, r, &in) {
+		return
+	}
+	dir, err := g.execDir(r.Context(), in)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if limit := int(remoteShellLimit / time.Millisecond); in.TimeoutMS <= 0 || in.TimeoutMS > limit {
+		in.TimeoutMS = limit
+	}
+	pool := acp.NewTerminalPool()
+	defer pool.Close()
+	result, err := network.RunCommand(r.Context(), pool, dir, nil, in)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	network.WriteJSON(w, result)
+}
+
+// execDir is where a command for another machine runs: its cwd, else this machine's recent folder
+// named like the chat's own.
+func (g *Gateway) execDir(ctx context.Context, in network.ExecRequest) (string, error) {
+	if in.Cwd != "" {
+		if !filepath.IsAbs(in.Cwd) {
+			return "", errors.New("cwd must be an absolute path on this machine")
+		}
+		return in.Cwd, nil
+	}
+	recent, err := network.RecentIn(ctx, g.store.Reader)
+	if err != nil {
+		return "", err
+	}
+	for _, folder := range recent {
+		if in.Project != "" && filepath.Base(folder.Directory) == in.Project {
+			return folder.Directory, nil
+		}
+	}
+	return "", errors.New("pass cwd")
+}
+
+// workerExec posts body to path of the chat's worker and decodes its answer into out. A worker's
+// refusal is the error; one that has no such route is too old for sh.
+func workerExec(ctx context.Context, record network.WorkerRecord, path string, body, out any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+record.Address+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+record.Secret)
+	request.Header.Set("Content-Type", "application/json")
+	// A command may run for minutes: only ctx ends it.
+	client := http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	response, err := client.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("the chat is not running on this machine")
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+		return json.NewDecoder(response.Body).Decode(out)
+	case http.StatusNotFound:
+		return errors.New("the chat needs a restart to run sh")
+	}
+	message, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+	return errors.New(strings.TrimSpace(string(message)))
+}
