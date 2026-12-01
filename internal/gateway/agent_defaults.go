@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -88,5 +89,7 @@ func (g *Gateway) applyAgentDefaults(ctx context.Context, info *session.SessionI
 		info.Tools = *tools
 	}
 	info.KeepNativeSubagents = !defaults.ReplaceSubagents
+	info.CodeMode = info.Tools && defaults.CodeMode && info.Harness != string(harness.Codex)
+	info.ReplaceShell = info.CodeMode && defaults.ReplaceShell && info.Harness == string(harness.Claude)
 	return nil
 }

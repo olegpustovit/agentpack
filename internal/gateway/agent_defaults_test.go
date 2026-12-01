@@ -8,10 +8,48 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
+
+func TestApplyAgentDefaultsSnapshots(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	if _, err := g.store.DB.Exec(`INSERT INTO agent_defaults(key,value) VALUES ('code_mode',1),('replace_shell',1)`); err != nil {
+		t.Fatal(err)
+	}
+	trueValue := true
+	for _, tc := range []struct {
+		harness   string
+		tools     *bool
+		wantCode  bool
+		wantShell bool
+	}{
+		{"claude", nil, true, true},
+		{"claude", &trueValue, true, true},
+		{"codex", nil, false, false},
+		{"opencode", nil, true, false},
+	} {
+		info := session.SessionInfo{Harness: tc.harness, Transport: "acp"}
+		if err := g.applyAgentDefaults(t.Context(), &info, tc.tools); err != nil {
+			t.Fatalf("%s: %v", tc.harness, err)
+		}
+		if info.CodeMode != tc.wantCode || info.ReplaceShell != tc.wantShell {
+			t.Fatalf("%s tools=%v: code=%v shell=%v, want code=%v shell=%v", tc.harness, tc.tools, info.CodeMode, info.ReplaceShell, tc.wantCode, tc.wantShell)
+		}
+	}
+	if _, err := g.store.DB.Exec(`UPDATE agent_defaults SET value=0 WHERE key='code_mode'`); err != nil {
+		t.Fatal(err)
+	}
+	info := session.SessionInfo{Harness: string(harness.Claude), Transport: "acp"}
+	if err := g.applyAgentDefaults(t.Context(), &info, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info.CodeMode || info.ReplaceShell {
+		t.Fatalf("code_mode off: %+v", info)
+	}
+}
 
 func TestAgentDefaultsRoutes(t *testing.T) {
 	g, origin := identityGateway(t, t.TempDir(), nil)

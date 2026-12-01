@@ -59,7 +59,7 @@ omp_settings replicates network-wide Oh My Pi settings, one sparse JSON row per 
 Each gateway renders the rows into its own `omp/settings.yml` overlay.
 
 agent_defaults replicates the defaults for new ACP chats. An absent key is enabled.
-The session's keep_native_subagents column stores the policy for the life of the chat.
+The session's keep_native_subagents, code_mode and replace_shell columns store the policy for the life of the chat.
 Its default of zero preserves replacement when agentpack tools are available.
 
 agent_credentials replicates agent sign-in files, secrets included, so signing an
