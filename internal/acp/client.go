@@ -92,12 +92,20 @@ func (c *HarnessClient) DrainSessionUpdates(ctx context.Context) error {
 }
 
 func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestPermissionRequest) (sdkacp.RequestPermissionResponse, error) {
+	return c.askPermission(ctx, p, false)
+}
+
+// askPermission is the one permission prompt, for the agent's own requests and for code mode's
+// sh: auto-approve (bypass and helpers), the broker, the permission_request entry and the wait.
+// always asks even where the chat auto-approves, and a later switch to bypass leaves it pending.
+func (c *HarnessClient) askPermission(ctx context.Context, p sdkacp.RequestPermissionRequest, always bool) (sdkacp.RequestPermissionResponse, error) {
 	id, err := c.permissionRequestID(p.ToolCall.ToolCallId)
 	if err != nil {
 		return sdkacp.RequestPermissionResponse{}, err
 	}
 	allow, canAllow := allowOnce(p.Options)
-	if canAllow && c.AutoApprove != nil && c.AutoApprove() {
+	autoApprove := canAllow && !always && c.AutoApprove != nil
+	if autoApprove && c.AutoApprove() {
 		return sdkacp.RequestPermissionResponse{
 			Outcome: sdkacp.RequestPermissionOutcome{Selected: &sdkacp.RequestPermissionOutcomeSelected{OptionId: allow}},
 		}, nil
@@ -108,10 +116,10 @@ func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestP
 	defer c.Broker.End(id)
 	subagent := subagentID(c.Log.subagentSession(string(p.SessionId)), p.ToolCall.Meta)
 	c.Log.Append("permission_request", time.Now().UnixMilli(), stampSubagent(permissionRequestPayload(id, p), subagent))
-	if canAllow {
+	if autoApprove {
 		c.Broker.markPermissionReady(id, string(allow))
 		// The mode may have changed while the request was being published.
-		if c.AutoApprove != nil && c.AutoApprove() {
+		if c.AutoApprove() {
 			_ = c.Broker.ResolvePermission(ctx, c.Log, id, string(allow))
 		}
 	}
@@ -133,6 +141,28 @@ func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestP
 			Cancelled: &sdkacp.RequestPermissionOutcomeCancelled{},
 		},
 	}, nil
+}
+
+// AskCommand asks the chat whether the command named title may run, as the execute tool call
+// toolCallID, which the caller has logged. It reports whether the answer allowed it.
+func (c *HarnessClient) AskCommand(ctx context.Context, toolCallID, title string, always bool) (bool, error) {
+	kind := sdkacp.ToolKindExecute
+	response, err := c.askPermission(ctx, sdkacp.RequestPermissionRequest{
+		ToolCall: sdkacp.ToolCallUpdate{ToolCallId: sdkacp.ToolCallId(toolCallID), Title: &title, Kind: &kind},
+		Options: []sdkacp.PermissionOption{
+			{OptionId: "allow", Name: "Allow", Kind: sdkacp.PermissionOptionKindAllowOnce},
+			{OptionId: "reject", Name: "Reject", Kind: sdkacp.PermissionOptionKindRejectOnce},
+		},
+	}, always)
+	return err == nil && response.Outcome.Selected != nil && response.Outcome.Selected.OptionId == "allow", err
+}
+
+// LogCellUpdate records a tool call update the agent did not send, as the agent's own rows are,
+// stamped with the code-mode cell that made it.
+func (c *HarnessClient) LogCellUpdate(u sdkacp.SessionUpdate, cell string) {
+	if kind, payload := sessionUpdateLogEntry(u, c.StoreImage); kind != "" {
+		c.Log.Append(kind, time.Now().UnixMilli(), stampField(payload, CellKey, cell))
+	}
 }
 
 func (c *HarnessClient) SessionUpdate(ctx context.Context, n sdkacp.SessionNotification) error {

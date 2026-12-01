@@ -89,12 +89,20 @@ func subagentID(child string, meta map[string]any) string {
 
 // stampSubagent adds the top-level SubagentKey to an object payload.
 func stampSubagent(payload json.RawMessage, id string) json.RawMessage {
-	if id == "" || len(payload) < 2 || payload[0] != '{' {
+	return stampField(payload, SubagentKey, id)
+}
+
+// CellKey names the code-mode cell a nested call belongs to, on its entry's payload.
+const CellKey = "_cell"
+
+// stampField adds a top-level string field to an object payload, ahead of the others.
+func stampField(payload json.RawMessage, field, value string) json.RawMessage {
+	if value == "" || len(payload) < 2 || payload[0] != '{' {
 		return payload
 	}
-	key, _ := json.Marshal(id)
-	out := make(json.RawMessage, 0, len(payload)+len(key)+16)
-	out = append(out, `{"`+SubagentKey+`":`...)
+	key, _ := json.Marshal(value)
+	out := make(json.RawMessage, 0, len(payload)+len(key)+len(field)+8)
+	out = append(out, `{"`+field+`":`...)
 	out = append(out, key...)
 	if rest := strings.TrimSpace(string(payload[1:])); rest != "}" {
 		out = append(out, ',')
