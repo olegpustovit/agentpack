@@ -177,6 +177,38 @@ func (runner Runner) logsCommand() *cobra.Command {
 		}
 		root.AddCommand(command)
 	}
+	var usageDays int
+	var usageAllNodes bool
+	usage := &cobra.Command{
+		Use:   "ui-usage",
+		Short: "Show interface-use counts for browsers signed in to this gateway",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			if proxy, _ := command.Flags().GetBool("proxy"); proxy {
+				return errors.New("--proxy is only supported with agentpack claude")
+			}
+			home, err := paths.UserAgentpackHome()
+			if err != nil {
+				return err
+			}
+			report, err := gateway.ReadUIUsage(command.Context(), home, usageDays, usageAllNodes)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return write(report)
+			}
+			for _, row := range report.Rows {
+				if _, err := fmt.Fprintf(runner.Stdout, "%s\t%d\t%d/%d days\n", row.ID, row.Uses, row.Days, report.Days); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	usage.Flags().IntVar(&usageDays, "days", 30, "number of days to include (1 to 180)")
+	usage.Flags().BoolVar(&usageAllNodes, "all-nodes", false, "also read every reachable mesh peer")
+	root.AddCommand(usage)
 	return root
 }
 

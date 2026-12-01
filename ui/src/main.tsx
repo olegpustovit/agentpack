@@ -7,7 +7,8 @@ import { safeReturnTo } from "./features/auth/return-to"
 import { setUnauthorizedHandler } from "./lib/api"
 import { terminalPool } from "./features/terminal/pool"
 import { queryClient, router } from "./router"
-import { breadcrumb, installTelemetry, reportError } from "./lib/telemetry"
+import { breadcrumb, installTelemetry, reportError, setUseHandler } from "./lib/telemetry"
+import { bindUsage, trackView, use as recordUse } from "./lib/ui-usage"
 import { checkServedBuildAndRecover, recoverStaleChunk, staleChunk } from "./lib/stale-chunk"
 import { configQuery } from "./lib/config"
 import { cacheBuildID, forgetQueries, persistQueries, restoreQueries } from "./lib/persist"
@@ -16,12 +17,18 @@ installTelemetry(() => ({
   route: router.state.matches.at(-1)?.fullPath ?? "", search: router.state.location.search,
   ui_build_id: cacheBuildID || queryClient.getQueryData(configQuery.queryKey)?.ui_build_id || "dev",
 }))
+setUseHandler(recordUse)
+bindUsage(() => router.state.matches.at(-1)?.fullPath ?? "")
 router.subscribe("onBeforeNavigate", ({ fromLocation, toLocation }) => {
   if (fromLocation?.pathname === toLocation.pathname) return
   performance.clearMarks("agentpack:chat-switch")
   if (/^\/sessions\/[^/]+\/[^/]+$/.test(toLocation.pathname)) performance.mark("agentpack:chat-switch")
 })
-router.subscribe("onResolved", () => breadcrumb({ kind: "navigate", name: router.state.matches.at(-1)?.fullPath ?? "" }))
+router.subscribe("onResolved", () => {
+  const route = router.state.matches.at(-1)?.fullPath ?? ""
+  breadcrumb({ kind: "navigate", name: route })
+  trackView(route)
+})
 
 // A deploy removes the previous build's chunks, so an open tab fails its next lazy import:
 // reload once to pick up the new build. The stamp stops a loop if the chunk is really broken.

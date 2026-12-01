@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils"
 import { api } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
 import { hud } from "@/lib/hud"
+import { use as trackUse } from "@/lib/telemetry"
 import { queueLastChatTerminal, requestTerminal, terminalShortcut } from "@/features/terminal/shortcuts"
 import { sections } from "@/features/settings/sections"
 import { useAttention } from "./attention"
@@ -22,6 +23,12 @@ import { useIsPhone } from "./use-is-phone"
 import { useSidebar } from "./sidebar"
 import { listDetailViews, routePosition, useRoutePosition, views } from "./views"
 import { ToolbarProvider, ToolbarTarget, ToolbarTitleTarget } from "./toolbar-slot"
+
+const viewDataUi = {
+  sessions: "toolbar.view-sessions",
+  library: "toolbar.view-library",
+  system: "toolbar.view-system",
+} as const
 
 export function AppShell({ children }: { children: ReactNode }) {
   useShellShortcuts()
@@ -103,6 +110,7 @@ function useShellShortcuts() {
         goAt = event.code === "KeyG" && !event.shiftKey ? event.timeStamp : -Infinity
         if (!view) return
         event.preventDefault()
+        trackUse(`key.go-${view.id}`)
         void navigate({ to: view.to })
         return
       }
@@ -117,8 +125,10 @@ function useShellShortcuts() {
       if (!sidebar && !view) return
       event.preventDefault()
       event.stopPropagation()
-      if (view) void navigate({ to: view.to })
-      else toggle()
+      if (view) {
+        trackUse(`key.view-${view.id}`)
+        void navigate({ to: view.to })
+      } else toggle()
     }
     window.addEventListener("keydown", onKeyDown, true)
     return () => window.removeEventListener("keydown", onKeyDown, true)
@@ -145,6 +155,7 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
       const key = event.key.toLowerCase()
       if (key === "k" && !event.altKey && (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey && (event.shiftKey || !inTerminal))) {
         event.preventDefault()
+        trackUse("key.palette")
         setPalette((current) => (current === null ? "" : null))
         return
       }
@@ -152,11 +163,13 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
       if (command) {
         if (command === "next") {
           if (!event.repeat) {
+            trackUse("key.next-needs-you")
             const next = nextNeedsYou(sessions, openKey)
             if (next) void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: next.machine, sessionId: next.id } })
           }
         } else if (!requestTerminal(command, event.repeat)) {
           if (event.repeat) return
+          trackUse(command === "new" ? "key.terminal-new" : "key.terminal")
           if (machine) {
             void api<SessionInfo>("/api/sessions", { machine, body: { transport: "shell", place: "home" } }).then(
               (shell) => navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: shell.id } }),
@@ -211,6 +224,7 @@ function AppToolbar({ onCommands }: { onCommands: () => void }) {
           aria-label="Toggle sidebar"
           aria-expanded={!collapsed}
           title="Toggle sidebar (⌘\)"
+          data-ui="toolbar.toggle-sidebar"
           onClick={toggle}
           className="aria-expanded:text-(--accent)"
         >
@@ -223,6 +237,7 @@ function AppToolbar({ onCommands }: { onCommands: () => void }) {
           params={parent ? { pane: parent } : undefined}
           href={parent ? undefined : origin}
           aria-label={`Back to ${parent ? "General" : title}`}
+          data-ui="toolbar.back"
           className={buttonVariants({ variant: "ghost", size: "icon", className: "shrink-0" })}
         >
           <ChevronLeft />
@@ -235,6 +250,7 @@ function AppToolbar({ onCommands }: { onCommands: () => void }) {
             to={item.to}
             aria-current={item.id === view ? "page" : undefined}
             title={isMac ? `⌥⌘${index + 1}` : `Ctrl+${index + 1}`}
+            data-ui={viewDataUi[item.id]}
             className={cn(
               "flex h-full cursor-default items-center rounded-full px-(--s5) text-(length:--fs-sm) font-medium text-(--fg2) transition-colors duration-(--dur-2) ease-(--ease)",
               item.id === view && "text-(--fg)",
@@ -250,7 +266,7 @@ function AppToolbar({ onCommands }: { onCommands: () => void }) {
       <ConnectionItem />
       <ActivityViewer />
       <ToolbarTarget />
-      <ToolbarButton aria-label="Command palette" aria-haspopup="dialog" title={isMac ? "Command palette (⌘K)" : "Command palette (Ctrl+K)"} onClick={onCommands} className="max-[760px]:ms-auto max-[760px]:size-11">
+      <ToolbarButton aria-label="Command palette" aria-haspopup="dialog" title={isMac ? "Command palette (⌘K)" : "Command palette (Ctrl+K)"} data-ui="toolbar.commands" onClick={onCommands} className="max-[760px]:ms-auto max-[760px]:size-11">
         <Command aria-hidden />
       </ToolbarButton>
     </Toolbar>
@@ -275,6 +291,7 @@ function TabBar() {
           to={tab.id === "system" && view === "system" ? "/system" : tab.to}
           aria-current={tab.id === view ? "page" : undefined}
           aria-label={tab.id === "sessions" && needsYou ? `${tab.label}, ${needsYou} need you` : undefined}
+          data-ui={viewDataUi[tab.id]}
           className="relative flex min-w-0 flex-col items-center justify-center gap-1 pt-1 text-(--fg2) aria-[current=page]:text-(--accent)"
         >
           <tab.icon aria-hidden className="size-6" />

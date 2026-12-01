@@ -17,6 +17,7 @@ import { terminalPool } from "@/features/terminal/pool"
 import { rememberSession } from "@/features/shell/views"
 import { LOCAL } from "@/lib/api"
 import { basename, harnessName, plural } from "@/lib/format"
+import { use as trackUse } from "@/lib/telemetry"
 import { cn } from "@/lib/utils"
 import { projectPage, useSessionCommands } from "./actions"
 import { clearedFilter, filterSearch, filterTokens, matchesFilter, readFilter, type FilterKey, type SessionFilter } from "./filter"
@@ -135,6 +136,7 @@ export function SessionList() {
     function onFind(event: globalThis.KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
         event.preventDefault()
+        trackUse("key.find")
         openView(true)
       }
     }
@@ -383,7 +385,7 @@ export function SessionList() {
   const viewLabel = filtered ? `View options, ${plural(tokens.length, "filter")} on` : "View options"
   const viewTrigger = (
     <FilterButton ref={viewButton} active={filtered} aria-label={viewLabel} title={`${viewLabel} (${isMac ? "⌘F" : "Ctrl+F"})`}
-      aria-expanded={viewOpen} onClick={() => openView(!viewOpen)} />
+      data-ui="sidebar.view-options" aria-expanded={viewOpen} onClick={() => openView(!viewOpen)} />
   )
 
   return (
@@ -395,6 +397,7 @@ export function SessionList() {
         <div className="shrink-0 px-(--s2) pt-(--s3) pb-(--s2)">
           <div className="relative">
             <Link to="/sessions" search={{ q: search.q, group: search.group, agent: search.agent, status: search.status, host: search.host, tab: "work" }} activeOptions={{ exact: true, includeSearch: false }}
+              data-ui="sidebar.work"
               className="flex min-h-(--row-h) items-center rounded-(--r-row) ps-(--s3) pe-[calc(2*var(--ctl-h)+var(--s2))] font-medium hover:bg-(--hover) aria-[current=page]:bg-(--page) aria-[current=page]:shadow-(--e-ctl)">
               Work
             </Link>
@@ -547,6 +550,7 @@ export function NewSessionLink() {
       replace
       aria-label="New session"
       title="New session"
+      data-ui="sidebar.new-session"
       className={buttonVariants({ variant: "ghost", size: "icon" })}
     >
       <Plus aria-hidden />

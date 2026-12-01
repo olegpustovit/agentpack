@@ -14,6 +14,7 @@ import { harnessName } from "@/lib/format"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { api, ApiError, LOCAL } from "@/lib/api"
+import { use as trackUse } from "@/lib/telemetry"
 import { conversationEventsQuery, conversationErrorMessage, conversationNeedsUpdate } from "./queries"
 import type { LogEntry, ThreadItem, ThreadState, UserMessagePayload } from "./model"
 import { reduceThread } from "./reducer"
@@ -488,7 +489,10 @@ export function Composer({
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return
                   if (event.key === "Enter" && !event.shiftKey && (event.metaKey || event.ctrlKey)) {
                     event.preventDefault()
-                    if (!event.repeat) submit(true)
+                    if (!event.repeat) {
+                      trackUse("key.send-mod")
+                      submit(true)
+                    }
                     return
                   }
                   if (composerHints.length > 0) {
@@ -505,6 +509,7 @@ export function Composer({
                     }
                     if (event.key === "Escape") {
                       event.preventDefault()
+                      trackUse("key.escape")
                       setHintsClosed(true)
                       return
                     }
@@ -513,12 +518,16 @@ export function Composer({
                     ((event.key === "ArrowUp" && !draft) ||
                       ((event.key === "ArrowUp" || event.key === "ArrowDown") && recalledPromptRef.current?.text === draft))) {
                     event.preventDefault()
+                    trackUse("key.recall")
                     void recallPrompt(event.key === "ArrowUp" ? -1 : 1, event.currentTarget)
                     return
                   }
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault()
-                    if (!event.repeat) submit()
+                    if (!event.repeat) {
+                      trackUse("key.send")
+                      submit()
+                    }
                   }
                 }}
                 className="relative block min-h-(--ctl-h) max-h-45 w-full resize-none border-0 bg-transparent px-(--s3) py-(--s2) text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3)"

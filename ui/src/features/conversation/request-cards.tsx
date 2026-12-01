@@ -58,7 +58,7 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer }
   const link = ask.agentElicitationId ? ask.url ?? ask.prompt : undefined
   const stacked = (ask.choices ?? []).some(long)
   return (
-    <div data-slot="elicitation-card" className="rounded-(--r-sheet) border-[0.5px] border-(--warn) bg-(--window) px-(--s5) pt-(--s5) pb-(--s4) shadow-(--shadow-card)">
+    <div data-slot="elicitation-card" data-ui="request.ask" className="rounded-(--r-sheet) border-[0.5px] border-(--warn) bg-(--window) px-(--s5) pt-(--s5) pb-(--s4) shadow-(--shadow-card)">
       <p className="text-(length:--fs) font-semibold text-(--fg)">{ask.prompt ?? "Input needed"}</p>
       {ask.resolved ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Answered: {answerSummary(ask, result?.value)}</p> : ask.inactive ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">No longer active</p> : submitted !== undefined ? (
         <p role="status" className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">
@@ -323,7 +323,7 @@ export function PermissionCard({
       : `Answered: ${answerLabel ?? "—"}`
     const remembered = chosen && (perm.resolved || answer.isSuccess) && remembersPermission(optionKind(chosen))
     return (
-      <div data-slot="permission-card">
+      <div data-slot="permission-card" data-ui="request.permission">
         <p className="flex min-h-(--row-h) items-center gap-(--s3) text-(length:--fs-sm) text-(--fg3)">
           <Lock aria-hidden className="size-3.5 shrink-0" />
           <span role="status" className="min-w-0 [overflow-wrap:anywhere]">{status}{perm.summary ? ` · ${perm.summary}` : ""}</span>
@@ -335,6 +335,7 @@ export function PermissionCard({
   return (
     <div
       data-slot="permission-card"
+      data-ui="request.permission"
       role="group"
       aria-label={`Permission request: ${perm.tool ?? "Permission"}`}
       tabIndex={-1}

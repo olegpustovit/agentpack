@@ -5,6 +5,12 @@ import { sections, useBadges } from "@/features/settings/sections"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { cn } from "@/lib/utils"
 
+const settingsDataUi = {
+  general: "settings.nav-general",
+  connections: "settings.nav-vault",
+  notifications: "settings.nav-notifications",
+} as const
+
 // Six rows: what the mesh used, what is left, the machines, then the three settings people open.
 // On a desktop they are a rail of icons with the label under each; phones keep the full-width list.
 export function SystemSidebar() {
@@ -42,13 +48,13 @@ export function SystemSidebar() {
   return (
     <SourceList aria-label="System" className={rail ? "h-full w-20 shrink-0 gap-(--s1) pt-(--s3)" : "h-full pt-(--s3) max-[760px]:w-full"}>
       {/* Only the Usage page's own search carries over. */}
-      <SourceRow className={row} render={<Link to="/usage" search={underUsage ? true : {}} />} selected={underUsage}>
+      <SourceRow className={row} data-ui="settings.usage" render={<Link to="/usage" search={underUsage ? true : {}} />} selected={underUsage}>
         {label(ChartColumn, "Usage")}
       </SourceRow>
-      <SourceRow className={row} render={<Link to="/usage/limits" />} selected={Boolean(matchRoute({ to: "/usage/limits" }))}>
+      <SourceRow className={row} data-ui="settings.limits" render={<Link to="/usage/limits" />} selected={Boolean(matchRoute({ to: "/usage/limits" }))}>
         {label(Gauge, "Limits")}
       </SourceRow>
-      <SourceRow className={row} render={<Link to="/machines/topology" />} selected={Boolean(matchRoute({ to: "/machines", fuzzy: true }))}>
+      <SourceRow className={row} data-ui="settings.topology" render={<Link to="/machines/topology" />} selected={Boolean(matchRoute({ to: "/machines", fuzzy: true }))}>
         {label(Network, "Topology")}
       </SourceRow>
       <div role="group" aria-label="Settings" className={cn("flex shrink-0 flex-col", rail ? "gap-(--s1)" : "mt-(--s3)")}>
@@ -57,6 +63,7 @@ export function SystemSidebar() {
           <SourceRow
             key={item.id}
             className={row}
+            data-ui={settingsDataUi[item.id as keyof typeof settingsDataUi]}
             render={<Link to="/settings/$pane" params={{ pane: item.id }} />}
             selected={(current?.parent ?? current?.id) === item.id}
             aria-label={rail && badges[item.id] ? `${item.label}, ${badges[item.id]}` : undefined}

@@ -4,12 +4,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "lint": "oxlint src && bun scripts/check-compiler.ts && ! grep -rnE \"test\\.(setTimeout|slow)\\(\" tests",
+    "lint": "oxlint src && bun scripts/check-compiler.ts && bun scripts/ui-catalog.ts --check && ! grep -rnE \"test\\.(setTimeout|slow)\\(\" tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
     "capture": "CAPTURE=1 playwright test --project=chromium review-captures",
-    "build": "vite build && tsc --noEmit && bun run size",
+    "build": "bun scripts/ui-catalog.ts && vite build && tsc --noEmit && bun run size",
     "size": "bun scripts/check-size.ts",
     "check:pwa": "bun scripts/check-pwa-installability.mjs"
   },
