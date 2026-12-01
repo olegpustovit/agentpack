@@ -38,6 +38,7 @@ import { useConversationStream, useHistoryPaging, type DerivedState } from "./co
 import { useChatConfig } from "./chat-config"
 import { GitInspectorSections, GitToolbarActions, branchLine, useSessionGit } from "./session-git"
 import { advertises, agentCommands } from "./composer-hints"
+import { listDiffChanges } from "./diff-summary"
 import { retryPromptInput } from "./composer-attach"
 import { chatTiming, Composer, useComposer, withSending } from "./composer"
 
@@ -136,7 +137,8 @@ export default function ConversationPane({
   const navigate = useNavigate()
   const machines = useMachines()
   const stickToBottomRef = useRef(true)
-  const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 1240)
+  // Opens by itself only when it has work to show; a toggle sticks for this chat.
+  const [inspectorChoice, setInspectorChoice] = useState<boolean>()
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const threadContentRef = useRef<HTMLDivElement>(null)
   const lastScrollRef = useRef({ top: 0, height: 0 })
@@ -308,6 +310,8 @@ export default function ConversationPane({
   }
   const { git, canLoad: canLoadGit, details: gitDetails } = useSessionGit(machine, sessionId, info)
   const branch = branchLine(git)
+  const changedFiles = new Set(listDiffChanges(parent.items).map((change) => change.path)).size
+  const inspectorOpen = inspectorChoice ?? (window.innerWidth > 1240 && (changedFiles > 0 || Boolean(git?.worktree)))
   function compact() {
     if (!canCompact || readOnly) return
     submitPrompt({ text: "/compact", attachments: [], clearComposer: false })
@@ -420,13 +424,17 @@ export default function ConversationPane({
           type="button"
           variant="ghost"
           size="icon"
-          aria-label={inspectorOpen ? "Hide session details" : "Show session details"}
+          data-ui="panel.toggle"
+          aria-label={inspectorOpen ? "Hide changes" : changedFiles ? `Show changes, ${changedFiles} files` : "Show changes"}
           aria-controls="conversation-inspector-content"
           aria-expanded={inspectorOpen}
-          title={inspectorOpen ? "Hide session details" : "Show session details"}
-          onClick={() => setInspectorOpen((open) => !open)}
+          title={inspectorOpen ? "Hide changes" : "Show changes"}
+          onClick={() => setInspectorChoice(!inspectorOpen)}
+          className="w-auto gap-(--s1) px-(--s2)"
         >
           <PanelRight aria-hidden />
+          {/* Closed: how much is waiting for review, as Xcode's issue count. */}
+          {!inspectorOpen && changedFiles > 0 && <span className="text-(length:--fs-xs) tabular-nums text-(--fg2)">{changedFiles}</span>}
         </Button>
       </ToolbarSlot>
       {readOnly && (
@@ -584,36 +592,23 @@ export default function ConversationPane({
           thread={parent}
           info={info}
           machine={machine}
-          machineName={machineName}
           open={inspectorOpen}
           sessionId={sessionId}
           readOnly={readOnly || needsUpdate}
-          goal={goal}
-          signInOpen={signInOpen}
-          onGoalEdit={() => setGoalSheet({ objective: goal?.objective ?? "" })}
-          onGoalAction={(action) => goalActions.act.mutate(action)}
-          compact={canCompact ? compact : undefined}
-          compactReason={canCompact ? undefined : `${agentName} doesn't offer compaction.`}
-          onOpenSubagent={openSubagent}
           onSendComments={(text, sent) => submitPrompt({ text, attachments: [], clearComposer: false }, undefined, { onSuccess: sent })}
           sendingComments={send.isPending}
-          branch={git?.branch}
-          chatConfig={chatConfig}
-          git={
-            <>
-              {canLoadGit && !readOnly && (
-                <Section title="Git">
-                  <div className="flex flex-col items-start gap-(--s2)">
-                    <Button type="button" size="sm" disabled={gitDetails.isFetching} onClick={() => void gitDetails.refetch()}>
-                      {gitDetails.isFetching ? "Loading Git details…" : git ? "Refresh Git details" : "Load Git details"}
-                    </Button>
-                    {gitDetails.error && <FieldError>{gitDetails.error.message}</FieldError>}
-                  </div>
-                </Section>
-              )}
-              <GitInspectorSections machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate} onAskRebase={askAgent} />
-            </>
-          }
+          git={git ? (
+            <GitInspectorSections machine={machine} sessionId={sessionId} git={git} readOnly={readOnly || needsUpdate} onAskRebase={askAgent} />
+          ) : canLoadGit && !readOnly ? (
+            <Section title="Branch">
+              <div className="flex flex-col items-start gap-(--s2)">
+                <Button type="button" size="sm" data-ui="panel.load-git" disabled={gitDetails.isFetching} onClick={() => void gitDetails.refetch()}>
+                  {gitDetails.isFetching ? "Loading Git details…" : "Load Git details"}
+                </Button>
+                {gitDetails.error && <FieldError>{gitDetails.error.message}</FieldError>}
+              </div>
+            </Section>
+          ) : undefined}
         />
         {goalEditorLoaded && (
           <Suspense>

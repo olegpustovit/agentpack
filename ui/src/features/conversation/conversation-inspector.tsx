@@ -1,102 +1,44 @@
 import { lazy, Suspense, useState, type CSSProperties, type ReactNode } from "react"
-import { ArrowUpRight, FileCode2 } from "lucide-react"
+import { FileCode2 } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
-import { useSessionCommands } from "@/features/sessions/actions"
 import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetContent, SheetTitle } from "@/components/kit/overlays"
 import { api, errorText } from "@/lib/api"
-import type { GoalState, SessionInfo } from "@/lib/api-types"
-import { clock, goalElapsedMs, goalStateWords } from "@/lib/goal"
-import { useNow } from "@/lib/use-now"
+import type { SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { cn } from "@/lib/utils"
 import type { ThreadState } from "./model"
-import { resumeGate, type GoalAction } from "./goal-sheet"
-import { subagentRunning, subagentStats } from "./subagent-card"
 import { groupByPath, listDiffChanges, reviewPrompt, type ReviewComment } from "./diff-summary"
-import { projectDirectory } from "@/features/sessions/git"
-import { ChatConfigControls, type useChatConfig } from "./chat-config"
 
 const ToolDiffBody = lazy(() => import("./tool-diff").then((module) => ({ default: module.ToolDiffBody })))
 
 type Draft = ReviewComment & { key: string }
 
-// Inspector rows are label left, value right: the pane is too narrow for the settings two-column form.
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 items-baseline justify-between gap-(--s4)">
-      <dt className="shrink-0 text-(--fg2)">{label}</dt>
-      <dd className="min-w-0 truncate text-right" title={typeof children === "string" ? children : undefined}>{children}</dd>
-    </div>
-  )
-}
-
-function tokens(n: number): string {
-  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
-}
-
+// The right side is the work's diff and branch. Model, context, goal and subagents live in the composer and the thread.
 export function ConversationInspector({
   thread,
   info,
   machine,
-  machineName,
   open,
   sessionId,
   readOnly,
-  goal,
-  signInOpen,
-  onGoalEdit,
-  onGoalAction,
-  compact,
-  compactReason,
-  onOpenSubagent,
   onSendComments,
   sendingComments,
-  branch,
-  chatConfig,
   git,
 }: {
   thread: ThreadState
   info?: SessionInfo
   machine: string
-  machineName?: string
   open: boolean
   sessionId?: string
   readOnly?: boolean
-  goal?: GoalState
-  /** The agent waits for a sign-in, so a blocked goal cannot resume yet. */
-  signInOpen?: boolean
-  onGoalEdit?: () => void
-  onGoalAction?: (action: GoalAction) => void
-  /** Sends the agent's /compact; absent when the agent doesn't offer it. */
-  compact?: () => void
-  compactReason?: string
-  onOpenSubagent?: (id: string) => void
   onSendComments?: (text: string, sent: () => void) => void
   sendingComments?: boolean
-  branch?: string
-  chatConfig?: ReturnType<typeof useChatConfig>
-  /** Worktree and Pull request sections, shown above Session. */
+  /** The Branch section. */
   git?: ReactNode
 }) {
-  const subagents = Object.values(thread.subagents ?? {}).sort((a, b) => (b.startedTs ?? 0) - (a.startedTs ?? 0))
-  const now = useNow(goal?.state === "active" || subagents.some(subagentRunning))
-  const actor = info?.started_by
-  const startedBy = actor?.agent ? harnessName(actor.agent) : actor ? [actor.user ?? actor.node, actor.kind].filter(Boolean).join(" · ") : undefined
-  const commands = useSessionCommands()
-  // Shown at once; the list refetch then confirms it.
-  const [tools, setTools] = useState<boolean>()
-  const capabilities = info?.agent_capabilities
-  const imageSupport = capabilities?.promptCapabilities?.image
-  const sessionCapabilities = capabilities?.sessionCapabilities
-  const resumeSupport =
-    capabilities?.loadSession === true ||
-    (sessionCapabilities?.resume !== undefined && sessionCapabilities.resume !== null)
-  const forkSupport =
-    sessionCapabilities?.fork !== undefined && sessionCapabilities.fork !== null
   const all = listDiffChanges(thread.items)
   const [scope, setScope] = useState<"turn" | "all">("turn")
   const [confirming, setConfirming] = useState<{ turn: number; paths: string[] }>()
@@ -168,7 +110,7 @@ export function ConversationInspector({
   return (
     <aside
       data-slot="conversation-inspector"
-      aria-label="Chat details"
+      aria-label="Changes"
       hidden={!open}
       className={cn(
         "shrink-0 flex-col overflow-auto border-l-[0.5px] border-(--sep) bg-(--page) w-(--inspector-w) p-0",
@@ -180,89 +122,20 @@ export function ConversationInspector({
       {/* Xcode-style inspector: dividers run the full width between sections, never above the first one,
           and every section carries the same inset, so the column reads as one ruled list. */}
       <div id="conversation-inspector-content" className="flex min-w-0 flex-col text-(length:--fs-sm) [&>*]:px-(--s5) [&>section]:py-(--s5) [&>section:first-of-type]:border-t-0 [&>section:first-of-type]:pt-(--s6)">
-        {(chatConfig?.modelOption || chatConfig?.effortOption) && (
-          <Section title="Model and effort">
-            <ChatConfigControls config={chatConfig} harness={info?.harness} starting={info?.conversation_state === "starting"}
-              needsYou={thread.needs_you} needsUpdate={Boolean(readOnly)} controls="model" />
-          </Section>
-        )}
-        {thread.context_limit !== undefined && thread.context_tokens !== undefined && (
-          <Section title="Context">
-            <div role="meter" aria-label="Context used" aria-valuemin={0} aria-valuemax={thread.context_limit} aria-valuenow={thread.context_tokens} className="mb-(--s4) h-1.5 overflow-hidden rounded-full bg-(--track)">
-              <div className="h-full rounded-full bg-(--accent)" style={{ width: `${Math.min(100, (thread.context_tokens / Math.max(thread.context_limit, 1)) * 100)}%` }} />
-            </div>
-            <dl className="flex flex-col gap-(--s2)">
-              <Row label="Used">{`${tokens(thread.context_tokens)} of ${tokens(thread.context_limit)}`}</Row>
-              {thread.cost_usd !== undefined && thread.cost_usd > 0 && <Row label="Cost so far">{`$${thread.cost_usd.toFixed(2)}`}</Row>}
-            </dl>
-            <Button type="button" size="sm" className="mt-(--s3)" disabled={readOnly || !compact} title={compact ? "Summarise the conversation to free context" : compactReason} onClick={() => compact?.()}>
-              Compact
-            </Button>
-          </Section>
-        )}
-        {goal && (
-          <Section title="Goal">
-            <p className="mb-(--s3) whitespace-pre-wrap text-(--fg) [overflow-wrap:anywhere]">{goal.objective}</p>
-            <dl className="flex flex-col gap-(--s2)">
-              <Row label="State">{goalStateWords[goal.state]}</Row>
-              <Row label="Time">{clock(goalElapsedMs(goal, now))}</Row>
-              {goal.turns !== undefined && <Row label="Turns">{String(goal.turns)}</Row>}
-              {goal.checks && <Row label="Done when">{goal.checks}</Row>}
-              {goal.last_reason && <Row label="Last check">{goal.last_reason}</Row>}
-              {goal.limits && Object.entries(goal.limits).filter(([, value]) => value).map(([key, value]) => (
-                <Row key={key} label={`Limit: ${key === "cost_usd" ? "cost" : key}`}>{key === "cost_usd" ? `$${value}` : String(value)}</Row>
-              ))}
-            </dl>
-            {!readOnly && (
-              <div className="mt-(--s3) flex flex-wrap gap-(--s2)">
-                {goal.state === "active" ? (
-                  <Button type="button" size="sm" onClick={() => onGoalAction?.("pause")}>Pause</Button>
-                ) : goal.state !== "met" && (
-                  <Button type="button" size="sm" {...resumeGate(goal, signInOpen)} onClick={() => onGoalAction?.("resume")}>Resume</Button>
-                )}
-                <Button type="button" size="sm" onClick={onGoalEdit}>Edit</Button>
-                <Button type="button" size="sm" onClick={() => onGoalAction?.("clear")}>Clear</Button>
-              </div>
-            )}
-          </Section>
-        )}
-        {subagents.length > 0 && (
-          <Section title="Subagents">
-            <ul className="flex flex-col gap-(--s1)">
-              {subagents.map((subagent) => (
-                <li key={subagent.id}>
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-(--s2) rounded-(--r-row) px-(--s2) py-(--s1) text-left hover:bg-(--hover)"
-                    onClick={() => onOpenSubagent?.(subagent.id)}
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{subagent.title || "Subagent"}</span>
-                      <span className="block truncate text-(length:--fs-xs) tabular-nums text-(--fg3)">
-                        {subagentRunning(subagent) ? (subagent.state === "requires_action" ? "Needs you · " : "Running · ") : ""}{subagentStats(subagent, now)}
-                      </span>
-                    </span>
-                    <ArrowUpRight aria-hidden className="size-3.5 shrink-0 text-(--fg3)" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </Section>
-        )}
         {all.length > 0 && (
-          <Section title="Changes">
+          <Section title={`Changes · ${changes.length}`} action={(
+            <SegmentedControl data-ui="panel.scope" aria-label="Changes scope" value={[scope]} onValueChange={(v) => v[0] && setScope(v[0] as "turn" | "all")}>
+              <SegmentedControlItem value="turn">{lastTurn > 0 ? `Turn ${lastTurn}` : "Latest"}</SegmentedControlItem>
+              <SegmentedControlItem value="all">All</SegmentedControlItem>
+            </SegmentedControl>
+          )}>
             <div className="flex flex-col gap-(--s3)">
-              {branch && <p className="text-(--fg2) [overflow-wrap:anywhere]">Branch {branch}</p>}
-              <h3 className="text-(length:--fs-xs) font-semibold text-(--fg2)">Review</h3>
-              <SegmentedControl aria-label="Changes scope" value={[scope]} onValueChange={(v) => v[0] && setScope(v[0] as "turn" | "all")}>
-                <SegmentedControlItem value="turn">{lastTurn > 0 ? `Turn ${lastTurn}` : "Latest"}</SegmentedControlItem>
-                <SegmentedControlItem value="all">All</SegmentedControlItem>
-              </SegmentedControl>
               <ul className="-mx-(--s2) flex flex-col">
                 {changes.map((change) => (
                     <li key={change.path}>
                       <button
                         type="button"
+                        data-ui="panel.file"
                         title={change.path}
                         aria-pressed={reviewing && selected === change.path}
                         className="flex w-full min-w-0 items-center gap-(--s2) rounded-(--r-row) px-(--s2) py-(--s1) text-left hover:bg-(--hover) aria-pressed:bg-(--sel-inactive)"
@@ -278,7 +151,11 @@ export function ConversationInspector({
                         }}
                       >
                         <FileCode2 aria-hidden className="size-(--s4) shrink-0 text-(--fg3)" />
-                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{change.path}</span>
+                        {/* Name first; the folder is context, cut from the start when it is long. */}
+                        <span className="flex min-w-0 flex-1 items-baseline gap-(--s2)">
+                          <span className="shrink-0">{change.path.split("/").pop()}</span>
+                          <span className="min-w-0 truncate text-(length:--fs-xs) text-(--fg3) [direction:rtl]">{change.path.split("/").slice(0, -1).join("/")}</span>
+                        </span>
                         <span className="shrink-0 text-(length:--fs-xs) tabular-nums">
                           <span className="text-(--ok-word)">+{change.add}</span> <span className="text-(--danger-word)">−{change.del}</span>
                         </span>
@@ -290,7 +167,7 @@ export function ConversationInspector({
                 // shortcut: line numbers count from the start of each edit, because ACP diffs carry no file offset;
                 // switch to file lines once the gateway records where each edit starts.
                 <div data-slot="inspector-diff">
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setQuickLook(true)}>Quick Look</Button>
+                  <Button type="button" size="sm" variant="ghost" data-ui="panel.quick-look" onClick={() => setQuickLook(true)}>Quick Look</Button>
                   <Suspense>
                     <ToolDiffBody
                       content={selectedBlocks}
@@ -321,6 +198,7 @@ export function ConversationInspector({
                     type="button"
                     size="sm"
                     variant="primary"
+                    data-ui="panel.send-comments"
                     disabled={!canSendComments}
                     onClick={() => onSendComments?.(reviewPrompt(comments), () => setComments([]))}
                   >
@@ -330,8 +208,7 @@ export function ConversationInspector({
               )}
               {scope === "turn" && lastTurn > 0 && sessionId && (
                 <>
-                  <h3 className="text-(length:--fs-xs) font-semibold text-(--fg2)">Write</h3>
-                  <Button type="button" size="sm" className="self-start" disabled={readOnly} onClick={() => setConfirming({ turn: lastTurn, paths: changes.map((change) => change.path) })}>
+                  <Button type="button" size="sm" variant="ghost" className="self-start" data-ui="panel.revert" disabled={readOnly} onClick={() => setConfirming({ turn: lastTurn, paths: changes.map((change) => change.path) })}>
                     Revert turn {lastTurn}…
                   </Button>
                   {revertError?.turn === lastTurn && <p role="alert" className="text-(length:--fs-sm) text-(--danger-word)">{revertError.message} Open the file diff to review the changes.</p>}
@@ -366,46 +243,7 @@ export function ConversationInspector({
           </Section>
         )}
         {git}
-        {info && (
-          <Section title="Session">
-            <dl className="flex flex-col gap-(--s2)">
-              <Row label="Agent">{harnessName(info.harness)}</Row>
-              {startedBy && <Row label="Started by">{startedBy}</Row>}
-              <Row label="Machine">{machineName ?? machine}</Row>
-              <Row label="Project">{projectDirectory(info).split("/").pop() || info.directory}</Row>
-              <Row label="Mode">{info.mode || "default"}</Row>
-            </dl>
-            {info.transport === "acp" && (
-              <>
-                <div className="mt-(--s3) flex items-center justify-between gap-(--s4)">
-                  <label htmlFor="agentpack-tools" className="text-(--fg2)">agentpack tools</label>
-                  <Switch
-                    id="agentpack-tools"
-                    aria-describedby="agentpack-tools-help"
-                    checked={tools ?? Boolean(info.tools)}
-                    disabled={readOnly || Boolean(info.archived_at) || tools !== undefined}
-                    onCheckedChange={(next) => {
-                      setTools(next)
-                      void commands.setTools({ ...info, machine, machineName: machineName ?? machine, offline: false }, next).finally(() => setTools(undefined))
-                    }}
-                  />
-                </div>
-                <p id="agentpack-tools-help" className="mt-(--s1) text-(--fg3)">
-                  Lets this agent see your other sessions and start helper sessions. It can never approve permissions.
-                </p>
-              </>
-            )}
-          </Section>
-        )}
-        {capabilities && (
-          <Section title="This agent supports">
-            <dl className="flex flex-col gap-(--s2)">
-              <Row label="Images">{imageSupport === true ? "Yes" : "No"}</Row>
-              <Row label="Resume">{resumeSupport ? "Yes" : "No"}</Row>
-              <Row label="Fork">{forkSupport ? "Yes" : "No"}</Row>
-            </dl>
-          </Section>
-        )}
+        {all.length === 0 && !git && <p className="py-(--s6) text-center text-(--fg3)">Files {agentName} edits appear here.</p>}
       </div>
     </aside>
   )
