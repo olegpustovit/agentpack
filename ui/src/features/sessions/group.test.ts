@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { groupSessions, matchesSession, nestHelpers, sessionDetail, sessionLabel, treeSessions, type ListedSession } from "./group"
+import { foldOlder, groupSessions, matchesSession, nestHelpers, sessionDetail, sessionLabel, treeSessions, type ListedSession } from "./group"
 
 function session(id: string, machine: string, machineName: string, directory: string, offline = false): ListedSession {
   return {
@@ -178,5 +178,37 @@ describe("treeSessions", () => {
   it("keeps running subagents and drops finished ones", () => {
     const chat = { ...lead, subagents: [{ id: "a", state: "running" }, { id: "b", state: "idle" }, { id: "c", state: "requires_action" }] }
     expect(treeSessions([chat])[0]?.subagents?.map((sub) => sub.id)).toEqual(["a", "c"])
+  })
+})
+
+describe("foldOlder", () => {
+  const now = Date.parse("2026-12-01T12:00:00Z")
+  const old = "2026-11-28T12:00:00Z"
+  const recent = "2026-12-01T10:00:00Z"
+  const chat = (id: string, extra: Partial<ListedSession> = {}): ListedSession => ({
+    ...session(id, laptop, "laptop", "/work/a"),
+    transport: "acp",
+    conversation_state: "idle",
+    state: { interactive: true, running: true, restarting: false, rows: 30, columns: 100, exit_code: 0 },
+    last_event_at: old,
+    ...extra,
+  })
+
+  it("folds idle or stopped, read, day-old chats; keeps helpers, the open row, unread and fresh ones", () => {
+    const idle = chat("idle")
+    const stopped = chat("stopped", { state: { ...idle.state, running: false }, ended_at: old })
+    const working = chat("working", { conversation_state: "working" })
+    const open = chat("open")
+    const fresh = chat("fresh", { last_event_at: recent })
+    const helper = { ...chat("helper"), parent_id: "working" }
+    // Read: last opened after each chat's activity.
+    const read = { times: { "": now }, openKey: "laptop:open" }
+    const folded = foldOlder(nestHelpers([idle, stopped, working, open, fresh, helper]), now, read)
+    expect(folded.older.map((row) => row.id).sort()).toEqual(["idle", "stopped"])
+    expect(folded.entries.map((entry) => `${entry.session.id}${entry.nested ? "+" : ""}`)).toEqual([
+      "working", "helper+", "open", "fresh",
+    ])
+    // Never read (baseline 0): an idle old chat stays visible.
+    expect(foldOlder(nestHelpers([idle]), now, { times: { "": 0 } }).older).toEqual([])
   })
 })

@@ -165,8 +165,8 @@ export function SessionRow({
     : state === "running" || state === "idle" ? undefined : sessionStatusWord(session, stopping)
   const entries = group ? groupEntries(group) : menuEntries(session, selected, actions)
   const since = lastActivity(session)
-  // A working chat is active now whatever its last refetch said.
-  const age = state === "starting" ? undefined : state === "running" && chat ? "now" : since ? shortAge(new Date(since), minute) : undefined
+  // A working row's spinner already says "now"; only resting rows show their age.
+  const age = state === "starting" || state === "running" ? undefined : since ? shortAge(new Date(since), minute) : undefined
   const goal = liveGoal(session.goal) ? session.goal : undefined
   const now = useNow(goal?.state === "active")
   const goalClock = goal && clock(goalElapsedMs(goal, now))
@@ -196,6 +196,7 @@ export function SessionRow({
             data-marked={marked || undefined}
             tabIndex={tabStop ? 0 : -1}
             data-row-key={rowKey(session)}
+            data-ui="row.open"
             className={cn("pe-(--head-h)", nested && "ps-(--s7)", session.offline && "text-(--fg3)")}
           >
             <AgentTile className="ms-(--s6)" harness={session.harness} state={state} unread={unread} label={unread ? "Finished, unread" : stateWord} title={`${harnessName(session.harness)}, ${unread ? "Finished, unread" : stateWord}`} />
@@ -205,8 +206,12 @@ export function SessionRow({
             {/* One trailing item. The age is decoration: the tooltip has it. */}
             {word ? (
               <span className={cn(dimWord, state === "needsYou" && "font-medium text-(--warn-word)")}>{word}</span>
-            ) : goal ? (
-              <span className={dimWord} aria-label={goalStateWords[goal.state]}>◎ {goalClock}</span>
+            ) : goal && goal.state !== "active" && goal.state !== "met" ? (
+              // A parked goal waits for you: say so where the row's state goes.
+              <span className={cn(dimWord, goal.state !== "paused" && "text-(--warn-word)")}>{goalStateWords[goal.state]}</span>
+            ) : goal?.state === "active" ? (
+              // The goal's clock ticks in the chat's goal pill; a ticking row only pulls the eye.
+              <span className={dimWord} aria-label={`Goal ${goalStateWords[goal.state]}`} title={`Goal ${goalStateWords[goal.state]} · ${goalClock}`}>◎</span>
             ) : (
               <span aria-hidden className={dimWord}>{age}</span>
             )}

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
-import { Ellipsis, Folder, History, Laptop, Package, Plus, Server, Settings, X, type LucideIcon } from "lucide-react"
+import { ChevronRight, Ellipsis, History, Laptop, Package, Plus, Server, Settings, X, type LucideIcon } from "lucide-react"
 import { Banner, Empty, RowSkeleton } from "@/components/kit/feedback"
 import { FilterButton, FilterToken } from "@/components/kit/filters"
 import { GroupHeader } from "@/components/kit/list"
@@ -20,7 +20,7 @@ import { basename, harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { projectPage, useSessionCommands } from "./actions"
 import { clearedFilter, filterSearch, filterTokens, matchesFilter, readFilter, type FilterKey, type SessionFilter } from "./filter"
-import { groupSessions, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
+import { foldOlder, groupSessions, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
 import { NotifyOffer } from "@/features/shell/attention"
 import { loadStartChoices } from "./choices"
 import { agentIds, defaultAgent, sessionRules } from "./rules"
@@ -80,6 +80,20 @@ export function SessionList() {
   const anchor = useRef<string | undefined>(undefined)
 
   const groupMode: GroupMode = search.group === "machine" ? "machine" : "project"
+  // Collapsed groups survive reloads; a group with a chat that needs you is pinned above anyway.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set(readCollapsed()))
+  // Older idle chats fold under "N older" until their group is expanded once.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set())
+  function toggleGroup(key: string, others: boolean) {
+    // ⌥-click keeps only this group open, as in Finder and Xcode.
+    const next = others ? new Set(groups.map((group) => group.key).filter((each) => each !== key)) : new Set(collapsed)
+    if (!others) {
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+    }
+    setCollapsed(next)
+    writeCollapsed([...next])
+  }
   const routeKey = params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
   const selectedKey = cursor?.from === routeKey ? cursor?.key : routeKey
 
@@ -98,7 +112,10 @@ export function SessionList() {
   const groups = groupSessions(shown.filter((session) => !pinned.has(session)), groupMode)
   const isPhone = useIsPhone()
   // Flat order matches the DOM order, so keyboard index and element index agree.
-  const rows = needsYou.concat(groups.flatMap((group) => group.subheads.flatMap((head) => nestHelpers(head.sessions).map((entry) => entry.session))))
+  function shownIn(head: SessionSubhead) {
+    return foldOlder(nestHelpers(head.sessions), Date.now(), { times: seen, openKey: routeKey, keep: unfolded })
+  }
+  const rows = needsYou.concat(groups.flatMap((group) => collapsed.has(group.key) ? [] : group.subheads.flatMap((head) => shownIn(head).entries.map((entry) => entry.session))))
   const first = rows[0]
   const tabStop = selectedKey ?? (first ? rowKey(first) : undefined)
   const outdated = machines.filter((machine) => machine.needsUpdate || queries.byMachine[machine.id]?.needsUpdate)
@@ -447,27 +464,55 @@ export function SessionList() {
           const machineOf = (head: SessionSubhead) => byMachine ? group.label : head.label
           const folderOf = (head: SessionSubhead) => byMachine ? head.label : group.label
           const groupEntries = only ? folderEntries(only, folderOf(only), machineOf(only), false) : byMachine ? machineEntries(group) : projectEntries(group)
+          const closed = collapsed.has(group.key)
+          const all = group.subheads.flatMap((head) => head.sessions)
+          const busy = all.filter((session) => sessionGlyphState(session) === "running").length
+          const list = (head: SessionSubhead) => {
+            const { entries, older } = shownIn(head)
+            return (
+              <>
+                {entries.map(({ session, nested }) => renderRow(session, nested))}
+                {older.length > 0 && (
+                  <button type="button" data-ui="sidebar.older" onClick={() => setUnfolded(new Set([...unfolded, ...older.map(rowKey)]))}
+                    className="flex min-h-(--row-h) w-full items-center rounded-(--r-row) ps-(--s7) text-start text-(length:--fs-sm) text-(--fg3) hover:bg-(--hover)">
+                    {`${plural(older.length, "older chat")}`}
+                  </button>
+                )}
+              </>
+            )
+          }
           return (
             <div key={group.key}>
-              <HeaderMenu entries={groupEntries} headKey={only?.key}>
-                {byMachine ? group.key === LOCAL ? <Laptop aria-hidden /> : <Server aria-hidden /> : <Folder aria-hidden />}
+              <HeaderMenu entries={groupEntries} headKey={only?.key} open={!closed} onToggle={(others) => toggleGroup(group.key, others)}
+                trailing={(
+                  <>
+                    {/* Folded: what is inside, without opening it. */}
+                    {closed && (
+                      <span className="flex shrink-0 items-center gap-(--s2) font-normal text-(--fg3) tabular-nums group-hover/head:hidden">
+                        {busy > 0 && <span role="img" aria-label={`${busy} working`} title={`${busy} working`} className="size-1.5 rounded-full bg-(--accent)" />}
+                        {all.length}
+                      </span>
+                    )}
+                    {only && <NewInFolder head={only} />}
+                  </>
+                )}>
+                {byMachine && (group.key === LOCAL ? <Laptop aria-hidden /> : <Server aria-hidden />)}
                 <span className="min-w-0 truncate">{group.label}</span>
                 {only && <span className="min-w-0 truncate font-normal text-(--fg3)">{`· ${only.label}`}</span>}
                 <span className="flex-1" />
                 {byMachine && <span className="shrink-0 font-normal text-(--fg3)">{group.offline ? "Offline" : "Online"}</span>}
-                {only && <NewInFolder head={only} />}
               </HeaderMenu>
-              {only && nestHelpers(only.sessions).map(({ session, nested }) => renderRow(session, nested))}
-              {!only && group.subheads.map((head) => (
+              {!closed && only && list(only)}
+              {!closed && !only && group.subheads.map((head) => (
                 <div key={head.key}>
-                  <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className="ps-(--s5) font-normal">
-                    {byMachine ? <Folder aria-hidden /> : <Server aria-hidden />}
+                  <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className="ps-(--s6) font-normal">
+                    {byMachine ? null : <Server aria-hidden />}
                     <span className="min-w-0 truncate">{head.label}</span>
                     {head.parent && <span className="ms-(--s2) shrink-0 text-(--fg3)">{head.parent}</span>}
                     <span className="flex-1" />
                     <NewInFolder head={head} />
                   </HeaderMenu>
-                  {nestHelpers(head.sessions).map(({ session, nested }) => renderRow(session, nested))}
+                  {list(head)}
                 </div>
               ))}
             </div>
@@ -547,7 +592,7 @@ function NewInFolder({ head }: { head: SessionSubhead }) {
   return (
     <RowContextMenu onOpenChange={(open) => { if (!open) setWorktree(false) }}>
       {/* Its own menu: keep the right-click from also opening the header's. */}
-      <RowContextMenuTrigger render={<button type="button" aria-label={label} title={label} className={className} onClick={onClick} onContextMenu={(event) => event.stopPropagation()} />}>
+      <RowContextMenuTrigger render={<button type="button" data-ui="heading.new" aria-label={label} title={label} className={className} onClick={onClick} onContextMenu={(event) => event.stopPropagation()} />}>
         <Plus aria-hidden />
       </RowContextMenuTrigger>
       <RowContextMenuContent>
@@ -566,13 +611,22 @@ function NewInFolder({ head }: { head: SessionSubhead }) {
 
 // A group header with the folder or machine commands: right-click, Shift+F10, or ⋯ on hover (HIG: every
 // context-menu command also has a visible way in).
-function HeaderMenu({ entries, headKey, className, children }: { entries: HeaderEntry[]; headKey?: string; className?: string; children: ReactNode }) {
+function HeaderMenu({ entries, headKey, className, open, onToggle, trailing, children }: { entries: HeaderEntry[]; headKey?: string; className?: string; open?: boolean; onToggle?: (others: boolean) => void; trailing?: ReactNode; children: ReactNode }) {
   return (
     <RowContextMenu>
       <RowContextMenuTrigger render={<GroupHeader data-head-key={headKey?.replace("\0", "|")} className={cn("group/head", className)} onKeyDown={openMenuFromKeyboard} />}>
-        {children}
+        {onToggle ? (
+          // The whole label toggles the group; ⌥-click keeps only this one open.
+          <button type="button" data-ui="heading.fold" aria-expanded={open} title={open ? "Collapse (⌥-click: collapse all others)" : "Expand (⌥-click: collapse all others)"}
+            onClick={(event) => onToggle(event.altKey)}
+            className="-ms-(--s1) flex min-w-0 flex-1 items-center gap-(--s2) self-stretch rounded-(--r-xs) ps-(--s1) text-start outline-none focus-visible:ring-2 focus-visible:ring-(--accent)">
+            <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-(--fg3) transition-transform duration-(--dur-1)", open && "rotate-90")} />
+            {children}
+          </button>
+        ) : children}
+        {trailing}
         <Menu>
-          <MenuTrigger render={<Button variant="ghost" size="icon" aria-label="More actions" className="size-(--head-h) shrink-0 opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100" />}>
+          <MenuTrigger render={<Button variant="ghost" size="icon" data-ui="heading.menu" aria-label="More actions" className="size-(--head-h) shrink-0 opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100" />}>
             <Ellipsis className="size-(--fs)" />
           </MenuTrigger>
           <MenuContent align="end">{headerItems(entries, false)}</MenuContent>
@@ -609,4 +663,21 @@ function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
   event.preventDefault()
   const box = event.currentTarget.getBoundingClientRect()
   event.currentTarget.dispatchEvent(new globalThis.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 24, clientY: box.bottom }))
+}
+
+const collapsedKey = "agentpack:sessions:collapsed"
+function readCollapsed(): string[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(collapsedKey) ?? "[]")
+    return Array.isArray(stored) ? stored.filter((key): key is string => typeof key === "string") : []
+  } catch {
+    return []
+  }
+}
+function writeCollapsed(keys: string[]) {
+  try {
+    localStorage.setItem(collapsedKey, JSON.stringify(keys))
+  } catch {
+    // Storage can be blocked; the groups then reset on reload.
+  }
 }
