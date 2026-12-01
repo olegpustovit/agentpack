@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { api, LOCAL, routeMissing } from "@/lib/api"
+import { array, number, object, optional, string } from "@/lib/validate"
 import { plural, relativeTime } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import catalog from "@/generated/ui-catalog.json"
@@ -167,7 +168,18 @@ const catalogIds = catalog as string[]
 
 const usageQuery = queryOptions({
   queryKey: ["diagnostics", "ui-usage"],
-  queryFn: () => api<{ days: number; rows: { id: string; uses: number; days: number }[]; viewed: string[] }>("/api/ui-usage", { query: { days: "30" } }),
+  // Go sends null for an empty list; a peer with another shape fails this section only.
+  queryFn: async () => {
+    const data = object(await api<unknown>("/api/ui-usage", { query: { days: "30" } }), "ui usage")
+    return {
+      days: number(data.days, "days"),
+      rows: (optional(data.rows, "rows", array) ?? []).map((value, index) => {
+        const row = object(value, `rows[${index}]`)
+        return { id: string(row.id, "id"), uses: number(row.uses, "uses"), days: number(row.days, "days") }
+      }),
+      viewed: (optional(data.viewed, "viewed", array) ?? []).map((value) => string(value, "viewed")),
+    }
+  },
   staleTime: 5 * 60_000,
 })
 
