@@ -105,31 +105,7 @@ test("conversation thread renders the latest reply, expandable plan, image, and 
   await expect(page.locator('[data-slot="permission-card"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible()
   await expect(page.locator('[data-slot="conversation-inspector"]')).toBeVisible()
-  await expect(page.getByRole("button", { name: "Hide session details" })).toBeVisible()
-})
-test("inspector shows only capabilities advertised by the agent", async ({ page }) => {
-  await page.route("**/api/sessions", (route) => {
-    if (route.request().method() !== "GET") return route.fallback()
-    return route.fulfill({
-      json: [{
-        ...session,
-        id: "chat-one",
-        transport: "acp",
-        agent_capabilities: {
-          loadSession: true,
-          promptCapabilities: { image: false },
-          sessionCapabilities: { resume: {}, fork: {} },
-        },
-      }],
-    })
-  })
-  await page.goto("/sessions/local/chat-one")
-  const inspector = page.locator('[data-slot="conversation-inspector"]')
-  await expect(inspector.getByText("This agent supports")).toBeVisible()
-  await expect(inspector).toContainText("Images")
-  await expect(inspector).toContainText("No")
-  await expect(inspector).toContainText("Resume")
-  await expect(inspector).toContainText("Fork")
+  await expect(page.getByRole("button", { name: "Hide changes" })).toBeVisible()
 })
 
 test("uploads use resource_link unless the agent advertises image blocks", async ({ page }) => {
@@ -267,7 +243,7 @@ test("only a named choice can answer a permission request", async ({ page }) => 
   })
   await page.goto("/sessions/local/chat-one")
   const card = page.locator('[data-slot="permission-card"]').first()
-  await page.getByRole("button", { name: "Hide session details" }).focus()
+  await page.getByRole("button", { name: "Hide changes" }).focus()
   await page.keyboard.press("1")
   expect(answers).toHaveLength(0)
   await card.focus()
@@ -580,10 +556,10 @@ test("phone chat detail uses Back and opens the session inspector on demand", as
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveCount(0)
   const inspector = page.locator('[data-slot="conversation-inspector"]')
   await expect(inspector).toBeHidden()
-  await page.getByRole("button", { name: "Show session details" }).click()
+  await page.getByRole("button", { name: "Show changes" }).click()
   await expect(inspector).toBeVisible()
   expect((await inspector.boundingBox())?.width).toBe(272)
-  await page.getByRole("button", { name: "Hide session details" }).click()
+  await page.getByRole("button", { name: "Hide changes" }).click()
   await expect(inspector).toBeHidden()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
 })
@@ -714,12 +690,6 @@ test("subagents show as cards, open in the main view, and Back returns", async (
   await expect(page.getByText("Searching the worker routes.")).toBeVisible()
   await expect(page.locator('[data-slot="subagent-task"]')).toContainText("Find where POST /conversation/cancel is handled.")
   await page.getByRole("button", { name: "Back to the conversation" }).click()
-  await expect(page).not.toHaveURL(/sub=/)
-
-  // From the inspector, then the browser's back button.
-  await page.locator('[data-slot="conversation-inspector"]').getByRole("button", { name: /Review/ }).click()
-  await expect(page).toHaveURL(/sub=sub-review/)
-  await page.goBack()
   await expect(page).not.toHaveURL(/sub=/)
 
   // From the sidebar child row, then Esc.

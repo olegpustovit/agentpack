@@ -115,7 +115,7 @@ function useGitActions(machine: string, sessionId: string) {
 }
 
 // Commit… and Create pull request, for sessions in their own worktree.
-export function GitToolbarActions({ machine, sessionId, info, git, readOnly, inDetails = false }: { machine: string; sessionId: string; info?: SessionInfo; git?: SessionGit; readOnly?: boolean; inDetails?: boolean }) {
+export function GitToolbarActions({ machine, sessionId, info, git, readOnly }: { machine: string; sessionId: string; info?: SessionInfo; git?: SessionGit; readOnly?: boolean }) {
   const [committing, setCommitting] = useState(false)
   const [confirmPR, setConfirmPR] = useState(false)
   const actions = useGitActions(machine, sessionId)
@@ -126,18 +126,17 @@ export function GitToolbarActions({ machine, sessionId, info, git, readOnly, inD
   const link = openPR?.url ?? pr.link?.url
   return (
     <>
-      <Button type="button" size="sm" disabled={readOnly || changed === 0} aria-label={inDetails ? "Commit from chat details" : undefined} title={changed === 0 ? "Nothing to commit" : `Commit ${plural(changed, "changed file")}`} onClick={() => setCommitting(true)}>
+      <Button type="button" size="sm" data-ui="toolbar.commit" disabled={readOnly || changed === 0} title={changed === 0 ? "Nothing to commit" : `Commit ${plural(changed, "changed file")}`} onClick={() => setCommitting(true)}>
         Commit…
       </Button>
       {link ? (
-        <a href={link} target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm" })} aria-label={inDetails ? "Open branch review from chat details" : undefined}>
+        <a href={link} target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm" })} data-ui="toolbar.pull-request">
           <GitPullRequest aria-hidden />
           {openPR ? `Pull request #${openPR.number}` : pr.link?.created ? "Open pull request" : "Open GitHub compare"}
         </a>
       ) : (
-        <Button type="button" size="sm" variant="primary"
+        <Button type="button" size="sm" variant="primary" data-ui="toolbar.pull-request"
           disabled={readOnly || pr.isPending || !git.branch || git.ahead === 0}
-          aria-label={inDetails ? "Create pull request from chat details" : undefined}
           title={git.ahead === 0 ? "Commit something first" : "Review push before creating a pull request"}
           onClick={() => setConfirmPR(true)}
         >
@@ -205,18 +204,16 @@ function checksWords(git: SessionGit): string {
   return `All ${checks.total} passed`
 }
 
-// Worktree and Pull request sections of the inspector.
+// The inspector's Branch section.
 export function GitInspectorSections({
   machine,
   sessionId,
-  info,
   git,
   readOnly,
   onAskRebase,
 }: {
   machine: string
   sessionId: string
-  info?: SessionInfo
   git?: SessionGit
   readOnly?: boolean
   onAskRebase: (text: string) => void
@@ -225,89 +222,59 @@ export function GitInspectorSections({
   const pr = usePullRequest(machine, sessionId, git?.branch)
   const [merging, setMerging] = useState(false)
   const [pathCopied, copyPath] = useCopied()
-  if (!git || (!git.available && !git.removed)) return null
+  if (!git || (!git.available && (!git.removed || !git.worktree))) return null
   const conflict = actions.merge.error instanceof ApiError && actions.merge.error.status === 409 && /conflict/i.test(actions.merge.error.message)
+  const changed = git.dirty + git.untracked
+  const prState = git.pr ? (
+    <a href={git.pr.url} target="_blank" rel="noreferrer" className="text-(--accent) hover:underline">#{git.pr.number} {git.pr.state.toLowerCase()} · {checksWords(git)}</a>
+  ) : pr.link ? (
+    <a href={pr.link.url} target="_blank" rel="noreferrer" className="text-(--accent) hover:underline" aria-label="Open saved branch review link">{pr.link.created ? "Open pull request" : "Open GitHub compare"}</a>
+  ) : "No pull request"
+  // One section: where the work lives and the one write the toolbar lacks (merge). Commit and pull request stay in the toolbar.
   return (
-    <>
-      {git.worktree && (
-        <Section title="Worktree">
-          {git.removed ? (
-            <p className="text-(--fg2)">Worktree removed. The chat stays readable.</p>
-          ) : (
-            <>
-              <dl className="flex flex-col gap-(--s2)">
-                <Row label="Branch">{git.branch || "detached"}</Row>
-                <Row label="Changes">{git.dirty + git.untracked === 0 ? "None" : plural(git.dirty + git.untracked, "file")}</Row>
-                {git.base && <Row label="Base">{git.merged && git.ahead === 0 ? `${git.base}, merged` : `${git.base}${git.behind > 0 ? `, ${git.behind} behind` : ""}`}</Row>}
-              </dl>
-              <p className="mt-(--s2) text-(length:--fs-xs) text-(--fg3)" title="Packages and modes come from the main folder; this worktree's agentpack.toml applies after it is merged.">
-                Packages load from the main folder.
-              </p>
-              <div className="mt-(--s3) flex flex-wrap gap-(--s2)">
-                {git.path && (
-                  <Button type="button" size="sm" onClick={() => copyPath(git.path ?? "")}>
-                    {pathCopied ? "Copied" : "Copy path"}
-                  </Button>
-                )}
-              </div>
-              <h3 className="mt-(--s4) text-(length:--fs-xs) font-semibold text-(--fg2)">Write</h3>
-              <div className="mt-(--s2) flex flex-wrap gap-(--s2)">
-                <GitToolbarActions machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly} inDetails />
-                <Button type="button" size="sm" disabled={readOnly || git.ahead === 0 || actions.merge.isPending} title="Merge with --no-ff into the main folder's branch" onClick={() => setMerging(true)}>
-                  Merge into {git.base || "main"}…
-                </Button>
-              </div>
-              {actions.merge.error && (
-                <div className="mt-(--s2) flex flex-col gap-(--s2)">
-                  <FieldError>{errorText(actions.merge.error, "Couldn't merge.")}</FieldError>
-                  {conflict && !readOnly && (
-                    <Button type="button" size="sm" className="self-start" onClick={() => onAskRebase(`Rebase this branch (${git.branch}) onto ${git.base || "the main folder's branch"} and resolve the conflicts, then commit.`)}>
-                      Ask the agent to rebase
-                    </Button>
-                  )}
-                </div>
-              )}
-              <ConfirmAlert open={merging} onOpenChange={setMerging}>
-                {merging && (
-                  <ConfirmAlertContent
-                    title={`Merge ${git.branch} into ${git.base || "main"}?`}
-                    description={`Creates a merge commit in the main folder with ${plural(git.ahead, "commit")}. Refused if the main folder has uncommitted changes.`}
-                    destructiveLabel="Merge"
-                    destructive={false}
-                    onConfirm={() => {
-                      setMerging(false)
-                      actions.merge.mutate()
-                    }}
-                  />
-                )}
-              </ConfirmAlert>
-            </>
-          )}
-        </Section>
-      )}
-      {git.available && git.branch && (
-        <Section title="Pull request">
+    <Section title="Branch" action={git.worktree && git.path && !git.removed ? (
+      <Button type="button" size="sm" variant="ghost" data-ui="panel.copy-path" title={git.path} onClick={() => copyPath(git.path ?? "")}>{pathCopied ? "Copied" : "Copy path"}</Button>
+    ) : undefined}>
+      {git.removed ? (
+        <p className="text-(--fg2)">Worktree removed. The chat stays readable.</p>
+      ) : (
+        <>
           <dl className="flex flex-col gap-(--s2)">
-            <Row label="Branch">{git.branch}</Row>
-            <Row label="State">
-              {git.pr ? (
-                <a href={git.pr.url} target="_blank" rel="noreferrer" className="text-(--accent) hover:underline">
-                  #{git.pr.number} {git.pr.state.toLowerCase()}
-                </a>
-              ) : pr.link ? (
-                <a href={pr.link.url} target="_blank" rel="noreferrer" className="text-(--accent) hover:underline" aria-label="Open saved branch review link">
-                  {pr.link.created ? "Open pull request" : "Open GitHub compare"}
-                </a>
-              ) : git.ahead > 0 ? (
-                `Not opened · ${plural(git.ahead, "commit")} ahead`
-              ) : (
-                "Not opened"
-              )}
-            </Row>
-            <Row label="Checks">{checksWords(git)}</Row>
+            <Row label={git.worktree ? "Worktree" : "Branch"}>{git.branch || "detached"}{git.base ? ` → ${git.base}` : ""}</Row>
+            <Row label="State">{[git.ahead > 0 && `${git.ahead} ahead`, git.behind > 0 && `${git.behind} behind`, changed > 0 ? plural(changed, "changed file") : "clean", git.merged && git.ahead === 0 && "merged"].filter(Boolean).join(" · ")}</Row>
+            {git.branch && <Row label="Review">{prState}</Row>}
           </dl>
-        </Section>
+          {git.worktree && (
+            <Button type="button" size="sm" className="mt-(--s3)" data-ui="panel.merge" disabled={readOnly || git.ahead === 0 || actions.merge.isPending} title="Merge with --no-ff into the main folder's branch. Packages load from the main folder until then." onClick={() => setMerging(true)}>
+              Merge into {git.base || "main"}…
+            </Button>
+          )}
+          {actions.merge.error && (
+            <div className="mt-(--s2) flex flex-col gap-(--s2)">
+              <FieldError>{errorText(actions.merge.error, "Couldn't merge.")}</FieldError>
+              {conflict && !readOnly && (
+                <Button type="button" size="sm" className="self-start" data-ui="panel.rebase" onClick={() => onAskRebase(`Rebase this branch (${git.branch}) onto ${git.base || "the main folder's branch"} and resolve the conflicts, then commit.`)}>
+                  Ask the agent to rebase
+                </Button>
+              )}
+            </div>
+          )}
+          <ConfirmAlert open={merging} onOpenChange={setMerging}>
+            {merging && (
+              <ConfirmAlertContent
+                title={`Merge ${git.branch} into ${git.base || "main"}?`}
+                description={`Creates a merge commit in the main folder with ${plural(git.ahead, "commit")}. Refused if the main folder has uncommitted changes.`}
+                destructiveLabel="Merge"
+                destructive={false}
+                onConfirm={() => {
+                  setMerging(false)
+                  actions.merge.mutate()
+                }}
+              />
+            )}
+          </ConfirmAlert>
+        </>
       )}
-    </>
+    </Section>
   )
 }
