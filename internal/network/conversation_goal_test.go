@@ -559,7 +559,7 @@ func TestRepeatingNativeGoalCheckStops(t *testing.T) {
 		t.Fatalf("stopped early: %+v", goal)
 	}
 	check(5, "Not satisfied: the user is doing it; tests are still unverified.") // the third idle cycle
-	if goal := agent.goalUntil(t, goalIn("blocked")); !strings.Contains(goal.LastReason, "user is doing it") {
+	if goal := agent.goalUntil(t, goalIn("blocked")); goal.LastReason != "the goal check kept repeating itself" {
 		t.Fatalf("goal = %+v", goal)
 	}
 	check(6, "Not satisfied: the user is doing it; tests still unverified.") // the agent catching up
@@ -569,7 +569,7 @@ func TestRepeatingNativeGoalCheckStops(t *testing.T) {
 	}
 	agent.log.Append("session_info_update", 1, claudeGoalCheck(nil))
 	agent.turns <- fakeTurn{}
-	if goal := goalNow(conv); goal.State != "blocked" {
+	if goal := goalNow(conv); goal.State != "blocked" || goal.LastReason != "the goal check kept repeating itself" {
 		t.Fatalf("goal = %+v", goal)
 	}
 	if titles := goalNotices(agent.log); len(titles) != 0 {

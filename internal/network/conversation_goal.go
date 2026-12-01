@@ -141,52 +141,33 @@ func (cs *ConversationSession) parkGoalChatStopped() {
 }
 
 // ParkActiveGoalStopped parks an active goal after the worker is gone (Close), writing a goal_update
-// so the log and the session row agree.
+// so the log and the session row agree. Like recordStop, it appends without touching the checkpoint.
 func ParkActiveGoalStopped(ctx context.Context, db *sql.DB, id string) error {
+	var raw sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT goal FROM sessions WHERE id=? AND archived_at=0 AND node_id="+state.LocalNodeSQL, id).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if !raw.Valid || raw.String == "" || raw.String == "null" {
+		return nil
+	}
+	var goal session.Goal
+	if json.Unmarshal([]byte(raw.String), &goal) != nil || goal.State != "active" {
+		return nil
+	}
+	now := time.Now()
+	setGoalState(&goal, "paused", "chat stopped", now.UnixMilli())
+	payload := MustRawJSON(goal)
 	return state.Transaction(ctx, db, func(tx *sql.Tx) error {
-		var raw sql.NullString
-		var lastSeq int64
-		if err := tx.QueryRowContext(ctx, "SELECT goal,last_seq FROM sessions WHERE id=? AND archived_at=0 AND node_id="+state.LocalNodeSQL, id).
-			Scan(&raw, &lastSeq); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
+		entry := acp.LogEntry{TS: now.UnixMilli(), Kind: "goal_update", Payload: payload}
+		if err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,goal=?
+			WHERE id=? AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`,
+			now.UnixNano(), string(payload), id).Scan(&entry.Seq); err != nil {
 			return err
 		}
-		if !raw.Valid || raw.String == "" || raw.String == "null" {
-			return nil
-		}
-		var goal session.Goal
-		if json.Unmarshal([]byte(raw.String), &goal) != nil || goal.State != "active" {
-			return nil
-		}
-		now := time.Now().UnixMilli()
-		setGoalState(&goal, "paused", "chat stopped", now)
-		payload := MustRawJSON(goal)
-		seq := lastSeq + 1
-		entry := acp.LogEntry{Seq: seq, TS: now, Kind: "goal_update", Payload: payload}
-		body, err := json.Marshal(entry)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)`, id, seq, string(body)); err != nil {
-			return err
-		}
-		fold := &conversationFold{}
-		var checkpoint string
-		switch err := tx.QueryRowContext(ctx, "SELECT body FROM conversation_checkpoints WHERE session_id=?", id).Scan(&checkpoint); {
-		case err == nil:
-			_ = json.Unmarshal([]byte(checkpoint), fold)
-		case !errors.Is(err, sql.ErrNoRows):
-			return err
-		}
-		fold.Apply(entry)
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET last_seq=?,last_event_at=?,goal=? WHERE id=? AND node_id=`+state.LocalNodeSQL,
-			seq, time.Now().UnixNano(), string(payload), id); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_checkpoints(session_id,seq,body) VALUES (?,?,?)
-			ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq,body=excluded.body`, id, fold.Seq, string(MustRawJSON(fold)))
+		_, err := tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", id, entry.Seq, string(MustRawJSON(entry)))
 		return err
 	})
 }
@@ -377,6 +358,7 @@ func (cs *ConversationSession) applyNativeGoal(raw json.RawMessage, now int64) {
 	// Each new iteration is the goal check blocking the agent's stop. The same reason again after
 	// a cycle with no tool calls is a check the agent cannot satisfy (one that ignores the person
 	// taking over): stop it rather than loop.
+	reason := ""
 	if !reports && goal.State == "active" && state == "active" && snapshot.Iterations > cs.goalIter && snapshot.LastReason != "" {
 		switch {
 		case cs.turnTools > 0:
@@ -388,7 +370,7 @@ func (cs *ConversationSession) applyNativeGoal(raw json.RawMessage, now int64) {
 		}
 		cs.turnTools = 0
 		if cs.goalIdle >= goalStopRuns {
-			state = "blocked"
+			state, reason = "blocked", "the goal check kept repeating itself"
 			cs.goalPauseDue = true
 		}
 	}
@@ -397,10 +379,10 @@ func (cs *ConversationSession) applyNativeGoal(raw json.RawMessage, now int64) {
 		goal.Turns = snapshot.Iterations
 	}
 	if goal.State != state {
-		setGoalState(goal, state, "", now)
+		setGoalState(goal, state, reason, now)
 		cs.goalHeld = false // the agent's own state now
 	}
-	if reports || snapshot.LastReason != "" {
+	if reason == "" && (reports || snapshot.LastReason != "") {
 		goal.LastReason = snapshot.LastReason
 	}
 	goal.UpdatedAt = now
