@@ -248,6 +248,11 @@ class ThreadReducer {
       case "notice":
         // Before persistence entries, a save failure was a permanent notice that never cleared.
         if ((entry.payload as { title?: unknown })?.title === "Chat history is not being saved") break
+        // A move's "Moving to …" line gives way to how the move ended (moved, move_failed).
+        if (String((entry.payload as { code?: unknown })?.code ?? "").startsWith("move")) {
+          const moving = state.items.findLastIndex((item) => item.kind === "divider" && (item.data as { code?: unknown })?.code === "moving")
+          if (moving >= 0) state.items.splice(moving, 1)
+        }
         state.items.push({ kind: "divider", data: entry.payload })
         break
       case "persistence":

@@ -335,6 +335,7 @@ export function SessionList() {
         if (!selected) openRow(row)
       },
       stop: () => setConfirm({ kind: "stop", rows: [row] }),
+      move: () => setSheet({ kind: "move", row }),
       close: () => requestClose([row]),
       installPackage: () => void navigate(projectPage(row.machine, projectDirectory(row), true)),
       // A pooled session on the open row must dial again; navigating to the row it already shows does nothing.

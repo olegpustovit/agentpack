@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from "react"
 import { Link } from "@tanstack/react-router"
-import { Check, createLucideIcon, Copy, GitBranch, Package, Pencil, Plug, RotateCw, Settings, Square, SquareTerminal, X, type LucideIcon } from "lucide-react"
+import { Check, createLucideIcon, Copy, GitBranch, MoveRight, Package, Pencil, Plug, RotateCw, Settings, Square, SquareTerminal, X, type LucideIcon } from "lucide-react"
 import { AgentTile } from "@/components/kit/agent-tile"
 import { SourceRow } from "@/components/kit/list"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -23,6 +23,7 @@ export type RowActions = {
   restart: () => void
   resume: () => void
   stop: () => void
+  move: () => void
   close: () => void
   installPackage: () => void
   reconnect: () => void
@@ -35,7 +36,7 @@ export type RowActions = {
 export type GroupActions = { stopCount: number; closeCount: number; stop: () => void; close: () => void; ids: string[] }
 
 // `checked` makes the entry a checkbox item: a check when on, an empty icon slot when off.
-type Entry = { label: string; icon: LucideIcon; shortcut?: string; disabled: boolean; checked?: boolean; run: () => void } | "separator"
+type Entry = { label: string; icon: LucideIcon; shortcut?: string; disabled: boolean; checked?: boolean; ui?: string; run: () => void } | "separator"
 
 const Unchecked = createLucideIcon("unchecked", [])
 const closeShortcut = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘⌫" : "Ctrl+Del"
@@ -57,6 +58,7 @@ function menuEntries(session: ListedSession, selected: boolean, actions: RowActi
       ? { label: "Resume", icon: RotateCw, disabled: false, run: actions.resume }
       : { label: "Restart…", icon: RotateCw, disabled: !rules.restart, run: actions.restart },
     { label: "Stop agent…", icon: Square, disabled: !rules.stop, run: actions.stop },
+    { label: "Move to…", icon: MoveRight, disabled: !rules.move, run: actions.move, ui: "row.move" },
     // A chat has no terminal to reconnect or close.
     ...(session.transport === "acp" ? [
       { label: "agentpack Tools", icon: session.tools ? Check : Unchecked, checked: Boolean(session.tools), disabled: session.offline || Boolean(session.archived_at), run: actions.tools },
@@ -94,12 +96,13 @@ function renderEntries(entries: Entry[], context: boolean) {
     }
     const Icon = entry.icon
     const check = entry.checked === undefined ? {} : { role: "menuitemcheckbox", "aria-checked": entry.checked }
+    const ui = entry.ui ? { "data-ui": entry.ui } : {}
     return context ? (
-      <RowContextMenuItem key={entry.label} icon={<Icon aria-hidden />} shortcut={entry.shortcut} disabled={entry.disabled} onClick={entry.run} {...check}>
+      <RowContextMenuItem key={entry.label} icon={<Icon aria-hidden />} shortcut={entry.shortcut} disabled={entry.disabled} onClick={entry.run} {...check} {...ui}>
         {entry.label}
       </RowContextMenuItem>
     ) : (
-      <MenuItem key={entry.label} icon={<Icon aria-hidden />} shortcut={entry.shortcut} disabled={entry.disabled} onClick={entry.run} {...check}>
+      <MenuItem key={entry.label} icon={<Icon aria-hidden />} shortcut={entry.shortcut} disabled={entry.disabled} onClick={entry.run} {...check} {...ui}>
         {entry.label}
       </MenuItem>
     )

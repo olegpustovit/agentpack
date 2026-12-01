@@ -31,6 +31,8 @@ export function sessionRules(session: ListedSession) {
     busy: !offline && !session.ended_at && session.state.running && (session.transport !== "acp" || session.conversation_state !== "idle" || Boolean(session.waiting?.length)),
     reconnect: !offline && !nonInteractive,
     projectSettings: !session.offline && !pending,
+    // A chat moves with its worktree (or a copy of its folder's changes); its helpers stop and stay behind.
+    move: !offline && session.transport === "acp" && !session.parent_id && !session.closed_at && Boolean(session.directory),
     // Close writes the replicated row, so an offline machine's sessions can go too.
     // A starting chat's agent is on its way up; Stop it once it runs.
     close: !session.closed_at && !session.archived_at && !pending && !(session.conversation_state === "starting" && !session.ended_at),
