@@ -127,14 +127,10 @@ const archiveStateQuery = `SELECT last_seq,archived_at FROM sessions WHERE id=?
  AND NOT (ended_at=0 AND conversation_state IN ('working','needs_you'))
  AND ` + state.LocalArchiveSQL
 
-// The pinned clock tables have indexed event keys. Joining through crsql_changes scans it for each event.
-const archiveProgressQuery = `SELECT count(*),coalesce(max(seq),0),coalesce((
- SELECT max(c.db_version)
- FROM conversation_events__crsql_pks p
- CROSS JOIN conversation_events e ON e.session_id=p.session_id AND e.seq=p.seq
- CROSS JOIN conversation_events__crsql_clock c ON c.key=p.__crsql_key AND c.col_name='body'
- WHERE p.session_id=?1),0)
- FROM conversation_events WHERE session_id=?1`
+const archiveProgressQuery = `SELECT count(*),coalesce(max(e.seq),0),coalesce(max(max(f.version,f.visibility)),0)
+ FROM conversation_events e LEFT JOIN event_clock f
+ ON f.pk=CAST(json_array(e.session_id,e.seq) AS BLOB) AND NOT f.deleted
+ WHERE e.session_id=?1`
 
 func (g *Gateway) archiveSession(ctx context.Context, archive *sql.DB, id string, now time.Time) (bool, error) {
 	g.archiveMu.Lock()
@@ -210,7 +206,7 @@ func (g *Gateway) archiveSession(ctx context.Context, archive *sql.DB, id string
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET archived_seq=? WHERE id=? AND archived_seq<>?", lastSeq, id, lastSeq); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM conversation_events WHERE session_id=?", id); err != nil {
+		if err := state.PruneArchivedEvents(ctx, tx, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM conversation_checkpoints WHERE session_id=?", id); err != nil {

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/state"
 	"github.com/spf13/cobra"
@@ -20,19 +22,39 @@ func runStateSelfcheck(command *cobra.Command, _ []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	if _, err := store.DB.ExecContext(command.Context(), `
- CREATE TABLE selfcheck (id INTEGER NOT NULL PRIMARY KEY, body TEXT NOT NULL DEFAULT '');
- SELECT crsql_as_crr('selfcheck');
- INSERT INTO selfcheck VALUES (1, 'ok');`); err != nil {
+	ctx := command.Context()
+	if err := store.Mesh().SetSetting(ctx, "selfcheck", "ok"); err != nil {
 		return err
 	}
-	var value string
-	if err := store.DB.QueryRowContext(command.Context(), `SELECT val FROM crsql_changes WHERE "table" = 'selfcheck' AND cid = 'body'`).Scan(&value); err != nil {
+	site, err := store.SiteID(ctx)
+	if err != nil {
 		return err
 	}
-	if value != "ok" {
-		return fmt.Errorf("state self-check: replicated value %q, want ok", value)
+	page, seq, err := store.Replicator().LogPage(ctx, site, 0, 4096)
+	if err != nil {
+		return err
 	}
+	var changes []state.Change
+	if err := json.Unmarshal(page, &changes); err != nil {
+		return err
+	}
+	peer, err := state.Open(filepath.Join(dir, "peer"))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, peer.Close()) }()
+	rejected, err := peer.Replicator().ApplyLog(ctx, changes, site, seq)
+	if err != nil {
+		return err
+	}
+	value, err := peer.Mesh().Setting(ctx, "selfcheck")
+	if err != nil {
+		return err
+	}
+	if len(rejected) != 0 || value != "ok" {
+		return errors.New("state self-check failed to replicate a field")
+	}
+
 	_, err = fmt.Fprintln(command.OutOrStdout(), "ok")
 	return err
 }

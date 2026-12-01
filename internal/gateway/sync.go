@@ -30,13 +30,15 @@ const replicationVersion = state.ReplicationVersion
 
 type stateChangePage struct {
 	reachable bool
-	Schema    int            `json:"schema"`
-	SiteID    []byte         `json:"site_id"`
-	Next      int64          `json:"next"`
-	Changes   []state.Change `json:"changes"`
-	Transfer  *stateTransfer `json:"transfer,omitempty"`
-	Data      []byte         `json:"data,omitempty"`
-	Offset    int64          `json:"offset,omitempty"`
+	Schema    int                    `json:"schema"`
+	SiteID    []byte                 `json:"site_id"`
+	Origin    []byte                 `json:"origin,omitempty"`
+	Positions []state.OriginPosition `json:"positions,omitempty"`
+	Next      int64                  `json:"next"`
+	Changes   []state.Change         `json:"changes,omitempty"`
+	Transfer  *stateTransfer         `json:"transfer,omitempty"`
+	Data      []byte                 `json:"data,omitempty"`
+	Offset    int64                  `json:"offset,omitempty"`
 	// Reset asks the puller to restart from 0: its cursor is past this (restored) database.
 	Reset bool `json:"reset,omitempty"`
 }
@@ -96,89 +98,98 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 		}
 		network.WriteJSON(w, map[string]bool{"released": released})
 	}))
-	mux.HandleFunc("GET /api/sync/changes", g.peerOnly(func(w http.ResponseWriter, r *http.Request) {
-		peer, _ := r.Context().Value(replicaPeerKey{}).(string)
-		if !g.peer(peer).Mesh {
-			http.Error(w, "mesh replication requires explicit enrollment on both machines", http.StatusForbidden)
+	mux.HandleFunc("GET /api/sync/log", g.peerOnly(g.serveOriginLog))
+}
+
+func (g *Gateway) serveOriginLog(w http.ResponseWriter, r *http.Request) {
+	peer, _ := r.Context().Value(replicaPeerKey{}).(string)
+	if !g.peer(peer).Mesh {
+		http.Error(w, "mesh replication requires explicit enrollment on both machines", http.StatusForbidden)
+		return
+	}
+	query := r.URL.Query()
+	schema, err := strconv.Atoi(query.Get("schema"))
+	if err != nil {
+		http.Error(w, "invalid schema version", http.StatusBadRequest)
+		return
+	}
+	if schema != replicationVersion {
+		w.WriteHeader(http.StatusConflict)
+		network.WriteJSON(w, stateChangePage{Schema: replicationVersion})
+		return
+	}
+	if query.Has("transfer") {
+		g.serveStateTransfer(w, r, peer)
+		return
+	}
+	ctx := r.Context()
+	replicator := g.store.Replicator()
+	site, err := g.store.SiteID(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	page := stateChangePage{Schema: replicationVersion, SiteID: site}
+	if !query.Has("origin") {
+		if query.Has("after") || query.Has("max_bytes") {
+			badRequest(w, "origin required")
 			return
 		}
-		schema, err := strconv.Atoi(r.URL.Query().Get("schema"))
+		page.Positions, err = replicator.Positions(ctx)
 		if err != nil {
-			http.Error(w, "invalid schema version", http.StatusBadRequest)
+			fail(w, r, err)
 			return
 		}
-		if schema != replicationVersion {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			network.WriteJSON(w, struct {
-				Schema     int `json:"schema"`
-				PeerSchema int `json:"peer_schema"`
-			}{replicationVersion, schema})
+		network.WriteJSON(w, page)
+		return
+	}
+	origin, err := hex.DecodeString(query.Get("origin"))
+	after, afterErr := strconv.ParseInt(query.Get("after"), 10, 64)
+	budget := syncPageLimit - 1024
+	if query.Has("max_bytes") {
+		var limitErr error
+		budget, limitErr = strconv.Atoi(query.Get("max_bytes"))
+		if limitErr != nil || budget < 2 || budget > syncPageLimit-1024 {
+			badRequest(w, "invalid sync page limit")
 			return
 		}
-		if r.URL.Query().Has("transfer") {
-			g.serveStateTransfer(w, r, peer)
+	}
+	if err != nil || len(origin) != 16 || afterErr != nil || after < 0 {
+		badRequest(w, "invalid sync origin or cursor")
+		return
+	}
+	page.Origin = origin
+	var rows json.RawMessage
+	rows, page.Next, err = replicator.LogPage(ctx, origin, after, budget)
+	var oversized *state.ChangeVersionTooLargeError
+	if errors.As(err, &oversized) {
+		page.Next = oversized.Version
+		page.Transfer, err = g.newStateTransfer(ctx, peer, page.Next, origin)
+	}
+	switch {
+	case errors.Is(err, state.ErrCursorAhead):
+		w.WriteHeader(http.StatusConflict)
+		page.Reset = true
+		network.WriteJSON(w, page)
+		return
+	case err != nil:
+		fail(w, r, err)
+		return
+	}
+	if bytes.Equal(origin, site) {
+		if err := replicator.NoteServed(page.Next); err != nil {
+			fail(w, r, err)
 			return
 		}
-		sinceText := r.URL.Query().Get("since")
-		since := int64(0)
-		if sinceText != "" {
-			since, err = strconv.ParseInt(sinceText, 10, 64)
-		}
-		if err != nil || since < 0 {
-			http.Error(w, "invalid sync cursor", http.StatusBadRequest)
-			return
-		}
-		var exclude []byte
-		if raw := r.URL.Query().Get("exclude"); raw != "" {
-			exclude, err = hex.DecodeString(raw)
-			if err != nil || len(exclude) != 16 {
-				http.Error(w, "invalid excluded site", http.StatusBadRequest)
-				return
-			}
-		}
-		site, err := g.store.SiteID(r.Context())
-		rows := json.RawMessage("[]")
-		var next int64
-		// Reserve space for the envelope in the 4 MiB response limit.
-		if err == nil && sinceText != "" {
-			rows, next, err = g.store.Replicator().ChangePage(r.Context(), since, exclude, syncPageLimit-1024)
-		}
-		var oversized *state.ChangeVersionTooLargeError
-		if errors.As(err, &oversized) {
-			var transfer *stateTransfer
-			transfer, err = g.newStateTransfer(r.Context(), peer, oversized.Version, exclude)
-			if err == nil {
-				network.WriteJSON(w, stateChangePage{Schema: replicationVersion, SiteID: site, Next: oversized.Version, Transfer: transfer})
-				return
-			}
-		}
-		if errors.Is(err, state.ErrCursorAhead) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			network.WriteJSON(w, stateChangePage{Schema: replicationVersion, SiteID: site, Reset: true})
-			return
-		}
-		if err == nil {
-			err = g.store.Replicator().NoteServed(next)
-		}
-		if err != nil {
-			if event := obs.From(r.Context()); event != nil {
-				event.Fail(err)
-			}
-			status := http.StatusInternalServerError
-			if errors.Is(err, state.ErrChangeVersionTooLarge) {
-				status = http.StatusRequestEntityTooLarge
-			}
-			http.Error(w, "state changes unavailable", status)
-			return
-		}
-		// The page is already encoded; the outer Changes field shadows the decoded one.
-		network.WriteJSON(w, struct {
-			stateChangePage
-			Changes json.RawMessage `json:"changes"`
-		}{stateChangePage{Schema: replicationVersion, SiteID: site, Next: next}, rows})
-	}))
+	}
+	if err := replicator.Acknowledge(ctx, peer, origin, after); err != nil {
+		fail(w, r, err)
+		return
+	}
+	network.WriteJSON(w, struct {
+		stateChangePage
+		Changes json.RawMessage `json:"changes,omitempty"`
+	}{page, rows})
 }
 
 // ReleaseMain asks the current Main, through the local gateway, to hand over epoch before
@@ -195,12 +206,13 @@ var (
 	errSyncReset       = errors.New("peer database was restored")
 )
 
-func fetchStatePage(ctx context.Context, client *http.Client, target *url.URL, since int64, exclude []byte) (stateChangePage, error) {
+func fetchStatePage(ctx context.Context, client *http.Client, target *url.URL, after int64, origin []byte) (stateChangePage, error) {
 	var page stateChangePage
-	endpoint := target.JoinPath("/api/sync/changes")
-	query := url.Values{"schema": {strconv.Itoa(replicationVersion)}, "since": {strconv.FormatInt(since, 10)}, "exclude": {hex.EncodeToString(exclude)}}
-	if since < 0 {
-		query.Del("since")
+	endpoint := target.JoinPath("/api/sync/log")
+	query := url.Values{"schema": {strconv.Itoa(replicationVersion)}}
+	if origin != nil {
+		query.Set("origin", hex.EncodeToString(origin))
+		query.Set("after", strconv.FormatInt(after, 10))
 	}
 	endpoint.RawQuery = query.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
@@ -214,20 +226,19 @@ func fetchStatePage(ctx context.Context, client *http.Client, target *url.URL, s
 	}
 	defer response.Body.Close()
 	page.reachable = true
-	if response.StatusCode == http.StatusConflict {
+	switch response.StatusCode {
+	case http.StatusConflict:
 		_ = json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&page)
 		if page.Reset && page.Schema == replicationVersion {
 			return page, errSyncReset
 		}
 		return page, errSyncNeedsUpdate
-	}
-	if response.StatusCode == http.StatusForbidden {
+	case http.StatusForbidden:
 		return page, errSyncNeedsTrust
-	}
-	if response.StatusCode == http.StatusNotFound {
+	case http.StatusNotFound:
 		return page, errSyncNeedsUpdate
-	}
-	if response.StatusCode != http.StatusOK {
+	case http.StatusOK:
+	default:
 		return page, fmt.Errorf("state peer returned HTTP %d", response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, syncPageLimit+1))
@@ -240,14 +251,27 @@ func fetchStatePage(ctx context.Context, client *http.Client, target *url.URL, s
 	if page.Schema != replicationVersion {
 		return page, errSyncNeedsUpdate
 	}
-	if len(page.SiteID) != 16 || page.Next < since {
+	if len(page.SiteID) != 16 || page.Next < after || !bytes.Equal(page.Origin, origin) || len(page.Data) != 0 || page.Offset != 0 {
 		return page, errors.New("invalid state page identity or cursor")
 	}
-	if len(page.Data) != 0 || page.Offset != 0 {
-		return page, errors.New("unexpected state transfer data")
+	if origin == nil {
+		if len(page.Changes) != 0 || page.Transfer != nil {
+			return page, errors.New("unexpected changes in log index")
+		}
+		seen := map[string]bool{}
+		for _, p := range page.Positions {
+			if len(p.Origin) != 16 || p.Seq < 0 || seen[string(p.Origin)] {
+				return page, errors.New("invalid log index position")
+			}
+			seen[string(p.Origin)] = true
+		}
+		return page, nil
+	}
+	if len(page.Positions) != 0 {
+		return page, errors.New("unexpected log index in page")
 	}
 	if page.Transfer != nil {
-		if since < 0 || page.Next <= since || len(page.Changes) != 0 || len(page.Data) != 0 {
+		if page.Next <= after || len(page.Changes) != 0 {
 			return page, errors.New("invalid state transfer envelope")
 		}
 		page.Changes, err = fetchStateTransfer(ctx, client, target, page)
@@ -255,73 +279,84 @@ func fetchStatePage(ctx context.Context, client *http.Client, target *url.URL, s
 			return page, err
 		}
 	}
+	for _, c := range page.Changes {
+		if c.OriginSeq <= after || c.OriginSeq > page.Next || c.DBVersion != c.OriginSeq || !bytes.Equal(c.SiteID, origin) {
+			return page, errors.New("unexpected batch in log page")
+		}
+	}
 	return page, nil
 }
 
-// pullState resumes each source by its immutable site ID, including after gateway restarts.
-// site is the source's ID from the previous pull, or nil to ask for it first.
-func pullState(ctx context.Context, store *state.Store, client *http.Client, target *url.URL, site []byte) (stateChangePage, bool, error) {
+// Pull positions belong to origins, never to the machine serving their copies.
+func pullState(ctx context.Context, store *state.Store, client *http.Client, target *url.URL) (stateChangePage, bool, error) {
 	local, err := store.SiteID(ctx)
 	if err != nil {
 		return stateChangePage{}, false, err
 	}
-	cached := site != nil
-	if !cached {
-		page, err := fetchStatePage(ctx, client, target, -1, local)
-		if err != nil {
-			return page, false, err
-		}
-		site = page.SiteID
-	}
-	if bytes.Equal(site, local) {
-		return stateChangePage{SiteID: site, reachable: true}, false, errors.New("cannot replicate a copy of the local database")
-	}
-	since, err := store.Replicator().Cursor(ctx, site)
+	index, err := fetchStatePage(ctx, client, target, 0, nil)
 	if err != nil {
-		return stateChangePage{}, false, err
+		return index, false, err
 	}
+	if bytes.Equal(index.SiteID, local) {
+		return index, false, errors.New("cannot replicate a copy of the local database")
+	}
+	replicator := store.Replicator()
 	changed := false
-	page, err := fetchStatePage(ctx, client, target, since, local)
-	if errors.Is(err, errSyncReset) && bytes.Equal(site, page.SiteID) {
-		if err := store.Replicator().ResetCursor(ctx, site); err != nil {
-			return page, false, err
+	for _, p := range index.Positions {
+		if bytes.Equal(p.Origin, local) {
+			continue
 		}
-		since = 0
-		page, err = fetchStatePage(ctx, client, target, since, local)
-	}
-	if err != nil {
-		return page, changed, err
-	}
-	if cached && !bytes.Equal(site, page.SiteID) {
-		// The cached ID is stale: the peer replaced its database.
-		return pullState(ctx, store, client, target, nil)
-	}
-	for {
-		if !bytes.Equal(site, page.SiteID) {
-			return page, changed, errors.New("peer database identity changed during transfer")
-		}
-		rejected, err := store.Replicator().ApplyPage(ctx, page.Changes, site, page.Next)
+		after, err := replicator.Position(ctx, p.Origin)
 		if err != nil {
-			return page, changed, err
+			return index, changed, err
 		}
-		if len(rejected) > 0 {
-			_, event := obs.Start(ctx, "state.sync", "quarantine")
-			event.Set("count", len(rejected))
-			event.Set("peer_site", hex.EncodeToString(site))
-			event.Set("version", rejected[0].Version)
-			event.Fail(errors.New(rejected[0].Reason))
-			event.End()
+		// A relay can be older than the local copy. Its log is still useful
+		// to other machines that have not pulled the origin as far.
+		if after > p.Seq {
+			if !bytes.Equal(p.Origin, index.SiteID) {
+				continue
+			}
+			if err := replicator.RecoverPosition(ctx, p.Origin); err != nil {
+				return index, changed, err
+			}
+			after, err = replicator.Position(ctx, p.Origin)
+			if err != nil {
+				return index, changed, err
+			}
+			if after > p.Seq {
+				continue
+			}
 		}
-		changed = changed || len(page.Changes) > len(rejected)
-		if page.Next == since || len(page.Changes) == 0 {
-			return page, changed, nil
+		if bytes.Equal(p.Origin, index.SiteID) {
+			index.Next = p.Seq
 		}
-		since = page.Next
-		page, err = fetchStatePage(ctx, client, target, since, local)
-		if err != nil {
-			return page, changed, err
+		for {
+			page, err := fetchStatePage(ctx, client, target, after, p.Origin)
+			if err != nil {
+				return index, changed, err
+			}
+			if !bytes.Equal(index.SiteID, page.SiteID) {
+				return index, changed, errors.New("peer database changed during pull")
+			}
+			rejected, err := replicator.ApplyLog(ctx, page.Changes, p.Origin, page.Next)
+			if err != nil {
+				return index, changed, err
+			}
+			if len(rejected) > 0 {
+				_, event := obs.Start(ctx, "state.sync", "quarantine")
+				event.Set("count", len(rejected))
+				event.Set("version", rejected[0].Version)
+				event.Fail(errors.New("replicated change quarantined"))
+				event.End()
+			}
+			changed = changed || len(page.Changes) > len(rejected)
+			if page.Next >= p.Seq || page.Next == after || len(page.Changes) == 0 {
+				break
+			}
+			after = page.Next
 		}
 	}
+	return index, changed, nil
 }
 
 // runReplicationEffects is the one consumer of the tables peer pages changed.
@@ -578,7 +613,6 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 	client := &http.Client{Transport: mesh.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	// A peer failing the same way on every retry is recorded once; each record is a replicated write.
 	lastFailure := ""
-	var site []byte
 	for {
 		if !g.peer(peer).Mesh {
 			return
@@ -589,11 +623,7 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 		var page stateChangePage
 		var changed bool
 		if err == nil {
-			page, changed, err = pullState(pullCtx, g.store, client, target, site)
-		}
-		site = nil
-		if err == nil {
-			site = page.SiteID
+			page, changed, err = pullState(pullCtx, g.store, client, target)
 		}
 		cancel()
 		if ctx.Err() != nil {

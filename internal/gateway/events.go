@@ -262,7 +262,8 @@ func (g *Gateway) changedTables(ctx context.Context, previous, current string) [
 	if err1 != nil || err2 != nil || to <= from {
 		return nil
 	}
-	rows, err := g.store.Reader.QueryContext(ctx, `SELECT DISTINCT "table",cid FROM crsql_changes WHERE db_version>? AND db_version<=?`, from, to)
+	rows, err := g.store.Reader.QueryContext(ctx, `SELECT DISTINCT "table","column" FROM sync_log WHERE batch>?1 AND batch<=?2
+	 UNION SELECT "table","column" FROM sync_replayed WHERE batch>?1 AND batch<=?2`, from, to)
 	if err != nil {
 		return nil
 	}

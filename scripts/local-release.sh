@@ -11,6 +11,12 @@ cd "$(dirname "$0")/.."
 ssh() { command ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$@"; }
 scp() { command scp -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$@"; }
 
+# Run once before any host starts installing. The previous gateway and its
+# legacy cursors are still available at this point.
+if [ "${1:-}" != --install-host ] && [ "${FORCE:-0}" != 1 ]; then
+    python3 scripts/check-state-cutover.py
+fi
+
 if [ "${1:-}" = --install-host ]; then
     out=$2
     host=$3

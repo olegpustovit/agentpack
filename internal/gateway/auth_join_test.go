@@ -91,7 +91,7 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 		t.Fatalf("joining peer could not receive sync events: %d %s", response.StatusCode, body)
 	}
 	response.Body.Close()
-	if w := request("/api/sync/changes?schema=0", true); w.Code != 409 {
+	if w := request("/api/sync/log?schema=0", true); w.Code != 409 {
 		t.Fatalf("verified sync did not reach schema check: %d %s", w.Code, w.Body.String())
 	}
 	source, _, _ := syncGateway(t, "source")
@@ -108,7 +108,7 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
-	if _, _, err := pullState(t.Context(), auth.store, server.Client(), endpoint, nil); err != nil {
+	if _, _, err := pullState(t.Context(), auth.store, server.Client(), endpoint); err != nil {
 		t.Fatal(err)
 	}
 	checkStatus("ready", false)

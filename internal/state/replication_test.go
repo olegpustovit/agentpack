@@ -38,19 +38,19 @@ func TestReplicatedTablesTrackChangesAndLocalTablesStayLocal(t *testing.T) {
 			t.Fatalf("%s: %v", table, err)
 		}
 		var count int
-		if err := store.Reader.QueryRow(`SELECT count(*) FROM crsql_changes WHERE "table"=?`, table).Scan(&count); err != nil || count == 0 {
+		if err := store.Reader.QueryRow(`SELECT count(*) FROM sync_log WHERE "table"=?`, table).Scan(&count); err != nil || count == 0 {
 			t.Fatalf("%s has no tracked changes: %d %v", table, count, err)
 		}
 	}
 	var local int
-	if err := store.Reader.QueryRow(`SELECT count(*) FROM crsql_changes WHERE "table" IN ('schema_meta','auth_sessions','oauth_clients','oauth_tokens','local_node','local_node_aliases','issue_log_cursors')`).Scan(&local); err != nil || local != 0 {
+	if err := store.Reader.QueryRow(`SELECT count(*) FROM sync_log WHERE "table" IN ('schema_meta','auth_sessions','oauth_clients','oauth_tokens','local_node','local_node_aliases','issue_log_cursors')`).Scan(&local); err != nil || local != 0 {
 		t.Fatalf("private state became replicated: %d %v", local, err)
 	}
 	if _, err := store.DB.Exec("UPDATE sessions SET archived_at=123 WHERE id='session'"); err != nil {
 		t.Fatal(err)
 	}
 	var archived int
-	if err := store.Reader.QueryRow(`SELECT val FROM crsql_changes WHERE "table"='sessions' AND cid='archived_at'`).Scan(&archived); err != nil || archived != 123 {
+	if err := store.Reader.QueryRow(`SELECT value FROM sync_log WHERE "table"='sessions' AND "column"='archived_at' ORDER BY id DESC LIMIT 1`).Scan(&archived); err != nil || archived != 123 {
 		t.Fatalf("altered column was not tracked: %d %v", archived, err)
 	}
 }
@@ -79,7 +79,7 @@ func TestReplicationVersionIsPinned(t *testing.T) {
 	if current() != base {
 		t.Fatal("a local-only table changed the replication version")
 	}
-	if _, err := store.DB.Exec("SELECT crsql_begin_alter('users'); ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''; SELECT crsql_commit_alter('users')"); err != nil {
+	if _, err := store.DB.Exec("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''"); err != nil {
 		t.Fatal(err)
 	}
 	if current() == base {
@@ -90,20 +90,22 @@ func TestReplicationVersionIsPinned(t *testing.T) {
 func replicationVersion(ctx context.Context, db *sql.DB) (int, error) {
 	rows, err := db.QueryContext(ctx, `SELECT t.name,c.name,c.type,c."notnull",coalesce(c.dflt_value,''),c.pk
  FROM sqlite_schema t JOIN pragma_table_info(t.name) c
- WHERE t.type='table' AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=t.name||'__crsql_clock')
+ WHERE t.type='table' AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='sync_capture_'||t.name||'_insert')
  ORDER BY t.name,c.name`)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	digest := sha256.New()
+	fmt.Fprintln(digest, "origin log v1")
 	for rows.Next() {
 		var table, column, kind, defaultValue string
 		var notNull, pk int
 		if err := rows.Scan(&table, &column, &kind, &notNull, &defaultValue, &pk); err != nil {
 			return 0, err
 		}
-		fmt.Fprintf(digest, "%s\x00%s\x00%s\x00%d\x00%s\x00%d\n", table, column, kind, notNull, defaultValue, pk)
+		policy := fieldPolicies[table]
+		fmt.Fprintf(digest, "%s\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s\x00%s\n", table, column, kind, notNull, defaultValue, pk, policy.kind(column), policy.owner, policy.renew[column])
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err

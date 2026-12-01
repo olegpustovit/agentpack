@@ -10,21 +10,28 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-// BusyTimeout is the SQLite busy_timeout for state.db. Keep crsqlite's C init in sync.
+// BusyTimeout is the SQLite busy_timeout for state.db.
 const BusyTimeout = 30 * time.Second
 
+// Creating WAL on an empty database can return SQLITE_BUSY without invoking
+// SQLite's busy handler. Serialize the initial connection in this process.
+var openWriter sync.Mutex
+
 type Store struct {
-	DB     *sql.DB
-	Reader *sql.DB
-	home   string
-	site   atomic.Pointer[[]byte]
-	served atomic.Int64
+	DB       *sql.DB
+	Reader   *sql.DB
+	home     string
+	fields   map[string]tableFields
+	site     atomic.Pointer[[]byte]
+	served   int64
+	servedMu sync.Mutex
 
 	replicator       *Replicator
 	replicationReads *sql.DB
@@ -49,7 +56,10 @@ func Open(home string) (*Store, error) {
 	}
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
-	if err := writer.Ping(); err != nil {
+	openWriter.Lock()
+	err = writer.Ping()
+	openWriter.Unlock()
+	if err != nil {
 		return nil, errors.Join(fmt.Errorf("connect state writer: %w", err), writer.Close())
 	}
 	if err := migrate(context.Background(), writer, migrationFiles); err != nil {
@@ -72,7 +82,11 @@ func Open(home string) (*Store, error) {
 		return nil, errors.Join(fmt.Errorf("open replication reader: %w", err), reader.Close(), writer.Close())
 	}
 	replicationReads.SetMaxOpenConns(2)
-	store := &Store{DB: writer, Reader: reader, home: home, replicationReads: replicationReads}
+	fields, err := loadFields(context.Background(), reader)
+	if err != nil {
+		return nil, errors.Join(err, replicationReads.Close(), reader.Close(), writer.Close())
+	}
+	store := &Store{DB: writer, Reader: reader, home: home, fields: fields, replicationReads: replicationReads}
 	store.replicator = newReplicator(store)
 	if err := store.catchUpServed(context.Background()); err != nil {
 		return nil, errors.Join(fmt.Errorf("check restored state database: %w", err), store.Close())

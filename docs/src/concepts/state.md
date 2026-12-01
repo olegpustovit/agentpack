@@ -2,7 +2,7 @@
 
 Every gateway keeps its own `$AGENTPACK_HOME/state.db`. Accounts, node settings,
 sessions, conversation events, usage limits, machine metadata, mesh settings and diagnostic
-issues are replicated with cr-sqlite. Archive event clocks, attachment references and pending late edits also replicate.
+issues replicate through per-machine logs. Archive event clocks, attachment references and pending late edits also replicate.
 Main acknowledges late edits only after its archive commits them, including when
 they arrive through an intermediate machine during a handover.
 Reads use this local copy, so a sleeping
@@ -11,8 +11,8 @@ browser reload. The last successful sync time describes freshness.
 
 Browser login tokens, OAuth clients and tokens, synchronization cursors and local
 node identity stay local. Password hashes are shared; login cookies are not.
-Harness credentials, package trees, terminal output and machine process secrets
-are not replicated by state sync. Public Library objects, name history, heads, deletion records and pending drafts
+Agent sign-in records and MCP connections replicate so one login serves the mesh.
+Package trees, terminal output and machine process secrets stay outside state sync. Public Library objects, name history, heads, deletion records and pending drafts
 replicate through the same state pages. Raw Library credential bindings and peer
 approvals stay local. Cache and blob bytes use separate verified transfers.
 
@@ -94,15 +94,23 @@ a machine is reachable.
 
 ## Protocol and version skew
 
-Peers pull bounded change pages with atomic cursor updates. A state notification
-wakes the pull worker; a 30-second timer covers missed events. Each peer retries
-independently, so one unavailable machine cannot block the others. Changes retain
-their original author and can pass through intermediate machines.
+Peers pull bounded batches from `GET /api/sync/log` and record their positions
+per origin. Any enrolled peer can serve the origin batches it has pulled. A
+state notification wakes the pull worker, and a 30-second timer covers missed
+events. Each peer retries independently. Conversation appends, edits and prunes
+are log operations.
 
-Peers must use the same state schema. An older endpoint or a schema mismatch
-shows `Needs update to sync` in Topology. Sync retries after the machines are updated. Migrations are
-additive, and alterations to replicated tables use the cr-sqlite alteration
-transaction. Foreground harness launch setup never opens state.db.
+Two machines can change different shared fields on the same row. The later
+hybrid logical clock wins for each field, with node ID breaking ties. A node
+writes its own session state and machine settings, and a Move transfers session
+ownership. Agent sign-in and MCP token revisions take priority over clocks.
+Peers quarantine refused changes. Once all enrolled peers have passed a
+tombstone, the store can collect its conflict clock and retain a compact delete
+record for new peers.
+
+Peers need the same replication version. An older endpoint or a schema mismatch
+shows **Needs update** in Topology. The mesh retries after machines update. Use
+ordinary SQLite migrations. Foreground harness launch setup never opens state.db.
 
 ## Main gateway and archive
 
@@ -149,7 +157,7 @@ Forwarding requires explicit mesh approval, keeps original machine identities,
 retries safely, and retains the same five-day diagnostic window. `ap logs trace`
 and the MCP `get_trace` tool merge Main's retained copy; `--all-nodes` (or
 `all_nodes` for MCP) also queries reachable approved peers. Raw diagnostic day
-files are not replicated by cr-sqlite.
+files stay outside state replication.
 
 Missing packages can be restored from approved peers, with the locked content
 hash checked before installation; any failure falls through to GitHub. A cached

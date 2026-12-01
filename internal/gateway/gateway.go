@@ -344,7 +344,7 @@ func (g *Gateway) buildHandler() http.Handler {
 				authFailure(w, r, "account state unavailable", err)
 				return
 			}
-			if !hasAccounts && (!g.peer(peer).Mesh || !(r.Method == http.MethodGet && (r.URL.Path == "/api/sync/changes" || r.URL.Path == "/api/sync/events" || r.URL.Path == "/api/events"))) {
+			if !hasAccounts && (!g.peer(peer).Mesh || !(r.Method == http.MethodGet && (r.URL.Path == "/api/sync/log" || r.URL.Path == "/api/sync/events" || r.URL.Path == "/api/events"))) {
 				http.Error(w, "waiting for mesh accounts", http.StatusForbidden)
 				return
 			}

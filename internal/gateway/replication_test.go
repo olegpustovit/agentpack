@@ -62,7 +62,7 @@ func registryGateway(t *testing.T, node, caller string) (*Gateway, *httptest.Ser
 func pullRegistry(t *testing.T, to *Gateway, server *httptest.Server) error {
 	t.Helper()
 	target, _ := url.Parse(server.URL)
-	_, _, err := pullState(t.Context(), to.auth.store, server.Client(), target, nil)
+	_, _, err := pullState(t.Context(), to.auth.store, server.Client(), target)
 	// The gateway's replication consumer merges heads; run it inline so the test sees its result.
 	to.replicationApplied(t.Context(), to.store.Replicator().TakeChanged())
 	return err
@@ -154,7 +154,7 @@ func TestLibraryStatePageQuarantinesChangedDigestAndAdvancesCursor(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor, err := b.auth.store.Replicator().Cursor(t.Context(), site)
+	cursor, err := b.auth.store.Replicator().Position(t.Context(), site)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestLibraryStatePageQuarantinesChangedDigestAndAdvancesCursor(t *testing.T)
 	if err := pullRegistry(t, b, server); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := b.auth.store.Replicator().Cursor(t.Context(), site); err != nil || after <= cursor {
+	if after, err := b.auth.store.Replicator().Position(t.Context(), site); err != nil || after <= cursor {
 		t.Fatalf("quarantine did not advance cursor: %d %d %v", cursor, after, err)
 	}
 	var rejected int
@@ -184,7 +184,7 @@ func TestReplicationIdentityCannotBeSuppliedInHeaders(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
-	request := httptest.NewRequest("GET", "/api/sync/changes?schema=1", nil)
+	request := httptest.NewRequest("GET", "/api/sync/log?schema=1", nil)
 	request.Header.Set("X-Agentpack-Peer", "claimed")
 	request.Header.Set("Authorization", "Bearer local-secret")
 	response := httptest.NewRecorder()
@@ -233,7 +233,7 @@ func TestPullerRestartsWhenSourceCursorIsAhead(t *testing.T) {
 	}
 	site, _ := src.auth.store.SiteID(t.Context())
 	// The destination saw versions a restored source no longer has.
-	if err := dst.auth.store.Replicator().SetCursor(t.Context(), site, 1<<40); err != nil {
+	if _, err := dst.auth.store.DB.ExecContext(t.Context(), "INSERT INTO peer_positions(origin,seq) VALUES (?,?)", site, 1<<40); err != nil {
 		t.Fatal(err)
 	}
 	if err := pullRegistry(t, dst, srcServer); err != nil {
@@ -243,7 +243,7 @@ func TestPullerRestartsWhenSourceCursorIsAhead(t *testing.T) {
 	if err := dst.auth.store.Reader.QueryRow("SELECT name FROM sessions WHERE id='kept'").Scan(&name); err != nil {
 		t.Fatalf("puller did not restart from the beginning: %v", err)
 	}
-	if cursor, _ := dst.auth.store.Replicator().Cursor(t.Context(), site); cursor >= 1<<40 {
+	if cursor, _ := dst.auth.store.Replicator().Position(t.Context(), site); cursor >= 1<<40 {
 		t.Fatalf("cursor stayed ahead: %d", cursor)
 	}
 }

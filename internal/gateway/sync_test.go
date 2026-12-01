@@ -35,20 +35,25 @@ func TestStateSyncRequiresEnrollmentAndMatchingSchema(t *testing.T) {
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
 	schema := strconv.Itoa(replicationVersion)
+	site, _ := auth.store.SiteID(t.Context())
+	origin := fmt.Sprintf("%x", site)
 	for _, test := range []struct {
 		peer, query string
 		status      int
 	}{
-		{"", "schema=" + schema + "&since=0", 403},
-		{"unknown", "schema=" + schema + "&since=0", 403},
-		{"trusted", "schema=0&since=0", 409},
-		{"trusted", "schema=44&since=0", 409}, // a peer still sending its migration count
-		{"trusted", "schema=oops&since=0", 400},
-		{"trusted", "schema=" + schema + "&since=-1", 400},
-		{"trusted", "schema=" + schema + "&since=0&exclude=aa", 400},
-		{"trusted", "schema=" + schema + "&since=0", 200},
+		{"", "schema=" + schema + "&after=0", 403},
+		{"unknown", "schema=" + schema + "&after=0", 403},
+		{"trusted", "schema=0&after=0", 409},
+		{"trusted", "schema=44&after=0", 409}, // a peer still sending its migration count
+		{"trusted", "schema=oops&after=0", 400},
+		{"trusted", "schema=" + schema + "&after=-1&origin=" + origin + "", 400},
+		{"trusted", "schema=" + schema + "&after=0&origin=aa", 400},
+		{"trusted", "schema=" + schema + "&after=0&origin=" + origin + "&max_bytes=1", 400},
+		{"trusted", "schema=" + schema + "&after=0&origin=" + origin + "&max_bytes=2048", 200},
+		{"trusted", "schema=" + schema, 200},
+		{"trusted", "schema=" + schema + "&after=0&origin=" + origin, 200},
 	} {
-		r := httptest.NewRequest("GET", "/api/sync/changes?"+test.query, nil)
+		r := httptest.NewRequest("GET", "/api/sync/log?"+test.query, nil)
 		r.Header.Set("X-Agentpack-Peer", "trusted")
 		if test.peer != "" {
 			r = r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, test.peer))
@@ -59,7 +64,7 @@ func TestStateSyncRequiresEnrollmentAndMatchingSchema(t *testing.T) {
 			t.Fatalf("%+v: %d %s", test, w.Code, w.Body.String())
 		}
 	}
-	if !peerRoute("GET", "/api/sync/changes") || peerRoute("POST", "/api/sync/changes") {
+	if !peerRoute("GET", "/api/sync/log") || peerRoute("POST", "/api/sync/log") {
 		t.Fatal("incorrect sync peer route policy")
 	}
 	if !peerRoute("GET", "/api/sync/events") || peerRoute("POST", "/api/sync/events") {
@@ -79,9 +84,12 @@ func TestStateSyncPagesCommitCompleteVersions(t *testing.T) {
 	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
+	if _, err := auth.store.DB.Exec("INSERT INTO sessions(id,node_id) VALUES ('large'," + state.LocalNodeSQL + ")"); err != nil {
+		t.Fatal(err)
+	}
 	const count = 6
 	for i := 0; i < count; i++ {
-		if _, err := auth.store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES ('large',?,?)", i, strings.Repeat("x", 1<<20)); err != nil {
+		if _, err := auth.store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES ('large',?,?)", i+1, strings.Repeat("x", 1<<20)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -90,9 +98,10 @@ func TestStateSyncPagesCommitCompleteVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer target.Close()
+	site, _ := auth.store.SiteID(t.Context())
 	since, pages := int64(0), 0
 	for {
-		r := httptest.NewRequest("GET", fmt.Sprintf("/api/sync/changes?schema=%d&since=%d", replicationVersion, since), nil)
+		r := httptest.NewRequest("GET", fmt.Sprintf("/api/sync/log?schema=%d&after=%d&origin=%x", replicationVersion, since, site), nil)
 		r = r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "trusted"))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
@@ -106,7 +115,7 @@ func TestStateSyncPagesCommitCompleteVersions(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := target.Replicator().ApplyPage(t.Context(), page.Changes, page.SiteID, page.Next); err != nil {
+		if _, err := target.Replicator().ApplyLog(t.Context(), page.Changes, page.Origin, page.Next); err != nil {
 			t.Fatal(err)
 		}
 		if page.Next == since {
@@ -140,7 +149,7 @@ func TestLegacyLibraryPeersCannotReadMeshState(t *testing.T) {
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
 	request := func() int {
-		r := httptest.NewRequest("GET", fmt.Sprintf("/api/sync/changes?schema=%d&since=0", replicationVersion), nil)
+		r := httptest.NewRequest("GET", fmt.Sprintf("/api/sync/log?schema=%d", replicationVersion), nil)
 		r = r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "legacy"))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
@@ -238,7 +247,7 @@ func TestStatePullConvergesThroughPeerAndHealsPartition(t *testing.T) {
 	}
 	pull := func(dst *Gateway, src *httptest.Server) error {
 		target, _ := url.Parse(src.URL)
-		_, _, err := pullState(t.Context(), dst.auth.store, src.Client(), target, nil)
+		_, _, err := pullState(t.Context(), dst.auth.store, src.Client(), target)
 		return err
 	}
 	if err := pull(b, as); err != nil {

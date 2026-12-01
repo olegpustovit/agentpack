@@ -31,9 +31,9 @@ func TestChangesConvergeThroughIntermediateNode(t *testing.T) {
 		id := rng.Intn(30)
 		var err error
 		if rng.Intn(4) == 0 {
-			_, err = s.DB.Exec("DELETE FROM sessions WHERE id=?", id)
+			_, err = s.DB.Exec("DELETE FROM mesh_settings WHERE key=?", id)
 		} else {
-			_, err = s.DB.Exec("INSERT INTO sessions(id,name) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name", id, i)
+			_, err = s.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", id, i)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -86,7 +86,7 @@ func TestChangesConvergeThroughIntermediateNode(t *testing.T) {
 	}
 	var expected map[string]string
 	for _, s := range stores {
-		rows, err := s.Reader.Query("SELECT id,name FROM sessions")
+		rows, err := s.Reader.Query("SELECT key,value FROM mesh_settings")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +105,7 @@ func TestChangesConvergeThroughIntermediateNode(t *testing.T) {
 		if expected == nil {
 			expected = got
 		} else if !reflect.DeepEqual(expected, got) {
-			t.Fatalf("divergent sessions: %v != %v", expected, got)
+			t.Fatalf("divergent settings: %v != %v", expected, got)
 		}
 	}
 }
@@ -150,7 +150,7 @@ func TestPeerCursorSeesLowVersionRelaysAndFollowingLocalWrites(t *testing.T) {
 		}
 	}
 	for i := range 20 {
-		if _, err := b.DB.Exec("INSERT INTO sessions(id,name) VALUES ('old',?) ON CONFLICT(id) DO UPDATE SET name=excluded.name", i); err != nil {
+		if _, err := b.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('old',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", i); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,33 +159,33 @@ func TestPeerCursorSeesLowVersionRelaysAndFollowingLocalWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worker.Close()
-	if _, err := worker.DB.Exec("UPDATE sessions SET name='worker warmed' WHERE id='old'"); err != nil {
+	if _, err := worker.DB.Exec("UPDATE mesh_settings SET value='worker warmed' WHERE key='old'"); err != nil {
 		t.Fatal(err)
 	}
 	transfer(b, c)
-	if _, err := a.DB.Exec("INSERT INTO sessions(id,name) VALUES ('relayed','from A')"); err != nil {
+	if _, err := a.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('relayed','from A')"); err != nil {
 		t.Fatal(err)
 	}
 	transfer(a, b)
 	transfer(b, c)
 	var name string
-	if err := c.Reader.QueryRow("SELECT name FROM sessions WHERE id='relayed'").Scan(&name); err != nil || name != "from A" {
+	if err := c.Reader.QueryRow("SELECT value FROM mesh_settings WHERE key='relayed'").Scan(&name); err != nil || name != "from A" {
 		t.Fatalf("low-version relay skipped: %q %v", name, err)
 	}
 	// Reuse the same writer pool that applied the page; its next native write must advance the transport clock.
-	if _, err := b.DB.Exec("UPDATE sessions SET name='edited on B' WHERE id='relayed'"); err != nil {
+	if _, err := b.DB.Exec("UPDATE mesh_settings SET value='edited on B' WHERE key='relayed'"); err != nil {
 		t.Fatal(err)
 	}
 	transfer(b, c)
-	if err := c.Reader.QueryRow("SELECT name FROM sessions WHERE id='relayed'").Scan(&name); err != nil || name != "edited on B" {
+	if err := c.Reader.QueryRow("SELECT value FROM mesh_settings WHERE key='relayed'").Scan(&name); err != nil || name != "edited on B" {
 		t.Fatalf("native edit skipped: %q %v", name, err)
 	}
-	if _, err := worker.DB.Exec("DELETE FROM sessions WHERE id='relayed'"); err != nil {
+	if _, err := worker.DB.Exec("DELETE FROM mesh_settings WHERE key='relayed'"); err != nil {
 		t.Fatal(err)
 	}
 	transfer(b, c)
 	var count int
-	if err := c.Reader.QueryRow("SELECT count(*) FROM sessions WHERE id='relayed'").Scan(&count); err != nil || count != 0 {
+	if err := c.Reader.QueryRow("SELECT count(*) FROM mesh_settings WHERE key='relayed'").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("delete skipped: %d %v", count, err)
 	}
 }
@@ -226,13 +226,8 @@ func TestChangesPreserveSQLiteStorageTypesAndQuarantineInvalidRows(t *testing.T)
 		t.Fatal(err)
 	}
 	defer b.Close()
-	for _, s := range []*Store{a, b} {
-		if _, err := s.DB.Exec("CREATE TABLE typed_values(id INTEGER NOT NULL PRIMARY KEY, value DEFAULT NULL); SELECT crsql_as_crr('typed_values')"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, value := range []any{nil, int64(9223372036854775807), float64(1.25), "hello", []byte{}, []byte{0, 255}} {
-		if _, err := a.DB.Exec("INSERT INTO typed_values(id,value) VALUES (?,?)", i, value); err != nil {
+	for i, value := range []any{int64(9223372036854775807), float64(1.25), "hello", []byte{}, []byte{0, 255}} {
+		if _, err := a.DB.Exec("INSERT INTO agent_defaults(key,value) VALUES (?,?)", i, value); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -264,9 +259,13 @@ func TestChangesPreserveSQLiteStorageTypesAndQuarantineInvalidRows(t *testing.T)
 	if err := b.Reader.QueryRow("SELECT count(*) FROM sync_quarantine WHERE peer=? AND version=?", site, next).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("quarantined rows: %d %v", count, err)
 	}
-	for i, value := range []any{nil, int64(9223372036854775807), float64(1.25), "hello", []byte{}, []byte{0, 255}} {
-		var got any
-		if err := b.Reader.QueryRow("SELECT value FROM typed_values WHERE id=?", i).Scan(&got); err != nil {
+	for i, value := range []any{int64(9223372036854775807), float64(1.25), "hello", []byte{}, []byte{0, 255}} {
+		var stored, got any
+		if err := a.Reader.QueryRow("SELECT value FROM agent_defaults WHERE key=?", i).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		value = stored
+		if err := b.Reader.QueryRow("SELECT value FROM agent_defaults WHERE key=?", i).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(value, got) {
@@ -300,32 +299,6 @@ func TestChangesDoNotSplitTransactionAndAdvanceExcludedVersions(t *testing.T) {
 	}
 	if len(changes) != 0 || next == 0 {
 		t.Fatalf("excluded version did not advance: %d %+v", next, changes)
-	}
-}
-
-func TestPreserveArchiveEditsWithoutClocksLeavesWriterFree(t *testing.T) {
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	pk := []byte{1}
-	if err := store.Reader.QueryRow("SELECT crsql_pack_columns('session',1)").Scan(&pk); err != nil {
-		t.Fatal(err)
-	}
-	changes := make([]Change, 500)
-	for i := range changes {
-		changes[i] = Change{Table: "conversation_events", Column: "body", PK: pk}
-	}
-	held, err := store.DB.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	if err := store.preserveArchiveEdits(ctx, store.DB, changes, make([]any, len(changes))); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -442,7 +415,7 @@ func TestUnpreservableArchiveEditIsQuarantinedWithoutHoldingTheCursor(t *testing
 	}
 	defer store.Close()
 	var pk []byte
-	if err := store.Reader.QueryRow("SELECT crsql_pack_columns('session',1)").Scan(&pk); err != nil {
+	if err := store.Reader.QueryRow("SELECT CAST(json_array('session',1) AS BLOB)").Scan(&pk); err != nil {
 		t.Fatal(err)
 	}
 	site := bytes.Repeat([]byte{7}, 16)
@@ -455,7 +428,7 @@ func TestUnpreservableArchiveEditIsQuarantinedWithoutHoldingTheCursor(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := Change{Table: "conversation_events", Column: "body", PK: pk, Value: value, ColVersion: 2, DBVersion: 1, SiteID: site, CL: 1}
+	bad := Change{Table: "conversation_events", Column: "body", PK: pk, Value: value, ColVersion: 2, DBVersion: 1, SiteID: site, OriginSeq: 1, Node: "origin", Op: "insert"}
 	rejected, err := store.Replicator().ApplyPage(t.Context(), []Change{bad}, site, 1)
 	if err != nil || len(rejected) != 1 || rejected[0].Version != 1 {
 		t.Fatalf("rejected %v: %v", rejected, err)

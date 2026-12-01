@@ -34,11 +34,12 @@ type stateTransferFile struct {
 	path    string
 	info    os.FileInfo
 	site    []byte
+	origin  []byte
 	expires time.Time
 }
 
 // One immutable snapshot per approved peer; retrying a pull replaces an unfinished transfer.
-func (g *Gateway) newStateTransfer(ctx context.Context, peer string, version int64, exclude []byte) (_ *stateTransfer, result error) {
+func (g *Gateway) newStateTransfer(ctx context.Context, peer string, version int64, origin []byte) (_ *stateTransfer, result error) {
 	g.syncTransferMu.Lock()
 	defer g.syncTransferMu.Unlock()
 	if prior := g.syncTransfers[peer]; prior != nil {
@@ -60,7 +61,7 @@ func (g *Gateway) newStateTransfer(ctx context.Context, peer string, version int
 		}
 	}()
 	hash := sha256.New()
-	if err := g.store.Replicator().WriteVersion(ctx, version, exclude, io.MultiWriter(file, hash)); err != nil {
+	if err := g.store.Replicator().WriteLogBatch(ctx, origin, version, io.MultiWriter(file, hash)); err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
@@ -74,7 +75,7 @@ func (g *Gateway) newStateTransfer(ctx context.Context, peer string, version int
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	transfer := &stateTransferFile{stateTransfer: stateTransfer{ID: network.RandomToken(), Size: info.Size(), Hash: hex.EncodeToString(hash.Sum(nil)), Version: version}, path: file.Name(), info: info, site: site, expires: time.Now().Add(2 * time.Minute)}
+	transfer := &stateTransferFile{stateTransfer: stateTransfer{ID: network.RandomToken(), Size: info.Size(), Hash: hex.EncodeToString(hash.Sum(nil)), Version: version}, path: file.Name(), info: info, site: site, origin: origin, expires: time.Now().Add(2 * time.Minute)}
 	if g.syncTransfers == nil {
 		g.syncTransfers = make(map[string]*stateTransferFile)
 	}
@@ -144,7 +145,7 @@ func (g *Gateway) readStateTransfer(r *http.Request, peer string) (stateChangePa
 	if err != nil {
 		return page, http.StatusInternalServerError, err
 	}
-	page = stateChangePage{Schema: replicationVersion, SiteID: transfer.site, Next: transfer.Version, Transfer: &transfer.stateTransfer, Data: data, Offset: offset + int64(len(data))}
+	page = stateChangePage{Schema: replicationVersion, SiteID: transfer.site, Origin: transfer.origin, Next: transfer.Version, Transfer: &transfer.stateTransfer, Data: data, Offset: offset + int64(len(data))}
 	return page, http.StatusOK, nil
 }
 
@@ -163,7 +164,7 @@ func fetchStateTransfer(ctx context.Context, client *http.Client, target *url.UR
 	hash := sha256.New()
 	out := io.MultiWriter(file, hash)
 	for offset := int64(0); offset < transfer.Size; {
-		endpoint := target.JoinPath("/api/sync/changes")
+		endpoint := target.JoinPath("/api/sync/log")
 		endpoint.RawQuery = url.Values{"schema": {strconv.Itoa(replicationVersion)}, "transfer": {transfer.ID}, "offset": {strconv.FormatInt(offset, 10)}}.Encode()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 		if err != nil {
@@ -186,7 +187,7 @@ func fetchStateTransfer(ctx context.Context, client *http.Client, target *url.UR
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, errors.New("invalid state transfer chunk")
 		}
-		if page.Schema != initial.Schema || !bytes.Equal(page.SiteID, initial.SiteID) || page.Next != initial.Next || page.Transfer == nil || *page.Transfer != *transfer || len(page.Changes) != 0 || len(page.Data) == 0 || len(page.Data) > syncChunkSize || page.Offset != offset+int64(len(page.Data)) || page.Offset > transfer.Size {
+		if page.Schema != initial.Schema || !bytes.Equal(page.SiteID, initial.SiteID) || !bytes.Equal(page.Origin, initial.Origin) || page.Next != initial.Next || page.Transfer == nil || *page.Transfer != *transfer || len(page.Changes) != 0 || len(page.Data) == 0 || len(page.Data) > syncChunkSize || page.Offset != offset+int64(len(page.Data)) || page.Offset > transfer.Size {
 			return nil, errors.New("inconsistent state transfer chunk")
 		}
 		if _, err := out.Write(page.Data); err != nil {

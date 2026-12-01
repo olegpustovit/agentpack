@@ -81,7 +81,7 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 		}
 		if r.URL.Query().Has("transfer") && recorder.Code == http.StatusOK {
 			chunks.Add(1)
-			cursor, err := target.Replicator().Cursor(r.Context(), sourceSite)
+			cursor, err := target.Replicator().Position(r.Context(), sourceSite)
 			if err != nil || cursor != expectedCursor.Load() {
 				t.Errorf("partial transfer advanced cursor: %d %v", cursor, err)
 			}
@@ -109,10 +109,10 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
-	if _, _, err := pullState(t.Context(), target, server.Client(), endpoint, nil); err != nil {
+	if _, _, err := pullState(t.Context(), target, server.Client(), endpoint); err != nil {
 		t.Fatal(err)
 	}
-	cursor, err := target.Replicator().Cursor(t.Context(), sourceSite)
+	cursor, err := target.Replicator().Position(t.Context(), sourceSite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 		t.Fatal("invalid event fixture")
 	}
 	if err := state.Transaction(t.Context(), auth.store.DB, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO sessions(id,node_id,last_seq) VALUES ('oversized','source',1)"); err != nil {
+		if _, err := tx.Exec("INSERT INTO sessions(id,node_id,last_seq) VALUES ('oversized'," + state.LocalNodeSQL + ",1)"); err != nil {
 			return err
 		}
 		_, err := tx.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES ('oversized',1,?)", body)
@@ -132,15 +132,15 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	corrupt.Store(true)
-	if _, _, err := pullState(t.Context(), target, server.Client(), endpoint, nil); err == nil || !strings.Contains(err.Error(), "checksum") {
+	if _, _, err := pullState(t.Context(), target, server.Client(), endpoint); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("corrupt transfer admitted: %v", err)
 	}
-	if got, _ := target.Replicator().Cursor(t.Context(), sourceSite); got != cursor {
+	if got, _ := target.Replicator().Position(t.Context(), sourceSite); got != cursor {
 		t.Fatal("failed transfer changed cursor")
 	}
 	corrupt.Store(false)
 	chunks.Store(0)
-	if _, changed, err := pullState(t.Context(), target, server.Client(), endpoint, nil); err != nil || !changed {
+	if _, changed, err := pullState(t.Context(), target, server.Client(), endpoint); err != nil || !changed {
 		t.Fatalf("retry: changed=%v err=%v", changed, err)
 	}
 	if chunks.Load() < 2 {
@@ -154,12 +154,12 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 	if err := target.Reader.QueryRow("SELECT last_seq FROM sessions WHERE id='oversized'").Scan(&seq); err != nil || seq != 1 {
 		t.Fatalf("metadata lost: %d %v", seq, err)
 	}
-	if got, _ := target.Replicator().Cursor(t.Context(), sourceSite); got <= cursor {
+	if got, _ := target.Replicator().Position(t.Context(), sourceSite); got <= cursor {
 		t.Fatal("complete transfer did not advance cursor")
 	}
 
-	version, _ := auth.store.DBVersion(t.Context())
-	transfer, err := g.newStateTransfer(t.Context(), "trusted", version, nil)
+	version, _ := auth.store.Replicator().Position(t.Context(), sourceSite)
+	transfer, err := g.newStateTransfer(t.Context(), "trusted", version, sourceSite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +167,9 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 	if _, err := auth.store.DB.Exec("UPDATE conversation_events SET body='newer' WHERE session_id='oversized'"); err != nil {
 		t.Fatal(err)
 	}
-	initial := stateChangePage{Schema: replicationVersion, SiteID: sourceSite, Next: version, Transfer: transfer}
+	initial := stateChangePage{Schema: replicationVersion, SiteID: sourceSite, Origin: sourceSite, Next: version, Transfer: transfer}
 	// A private transfer ID cannot be replayed by another approved peer.
-	request := httptest.NewRequest("GET", "/api/sync/changes?schema="+strconv.Itoa(replicationVersion)+"&transfer="+transfer.ID+"&offset=0", nil)
+	request := httptest.NewRequest("GET", "/api/sync/log?schema="+strconv.Itoa(replicationVersion)+"&transfer="+transfer.ID+"&offset=0", nil)
 	other := httptest.NewRecorder()
 	mux.ServeHTTP(other, request.WithContext(context.WithValue(request.Context(), replicaPeerKey{}, "other")))
 	if other.Code != http.StatusNotFound {
@@ -251,7 +251,7 @@ func TestOversizedArchivedEditReachesMainThroughPeer(t *testing.T) {
 			mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "reader")))
 		}))
 		endpoint, _ := url.Parse(server.URL)
-		_, _, err := pullState(t.Context(), link.target.auth.store, server.Client(), endpoint, nil)
+		_, _, err := pullState(t.Context(), link.target.auth.store, server.Client(), endpoint)
 		server.Close()
 		if err != nil {
 			t.Fatal(err)

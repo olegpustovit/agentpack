@@ -146,9 +146,7 @@ func TestOpenPlainNeverLoadsCRSQLite(t *testing.T) {
 	if mode != "wal" || sync != "2" {
 		t.Fatalf("journal_mode=%s synchronous=%s", mode, sync)
 	}
-	if _, err := db.Exec("SELECT crsql_site_id()"); err == nil {
-		t.Fatal("plain database loaded cr-sqlite")
-	}
+
 	ro, err := OpenPlain(path, PlainOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)

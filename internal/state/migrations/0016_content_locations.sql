@@ -13,5 +13,3 @@ CREATE TABLE blob_locations (
     size INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(sha,node_id)
 );
-SELECT crsql_as_crr('cache_locations');
-SELECT crsql_as_crr('blob_locations');

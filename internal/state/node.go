@@ -33,10 +33,12 @@ func (s *Store) BindNode(ctx context.Context, id string) error {
 		if !strings.HasPrefix(old, "site:") {
 			return errors.New("state belongs to a different stable node identity")
 		}
+		if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET binding=? WHERE id=1", id); err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT printf('"%w"',s.name),printf('"%w"',c.name)
  FROM sqlite_schema s JOIN pragma_table_info(s.name) c
- WHERE s.type='table' AND s.name<>'local_node_aliases'
- AND s.name NOT GLOB '*__crsql_*'
+ WHERE s.type='table' AND s.name NOT IN ('local_node','local_node_aliases')
  AND (c.name='node_id' OR c.name GLOB '*_node')`)
 		if err != nil {
 			return err
@@ -70,7 +72,13 @@ func (s *Store) BindNode(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE mesh_settings SET value=? WHERE key IN ('main_node','archive_node') AND value=?", id, old); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO local_node_aliases(node_id) VALUES (?)", old)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO local_node_aliases(node_id) VALUES (?)", old); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE local_node SET node_id=? WHERE id=1", id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET binding='' WHERE id=1")
 		return err
 	})
 }

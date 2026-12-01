@@ -359,15 +359,15 @@ func TestGatewayPersistsPanicObservation(t *testing.T) {
 func TestHTTPObservationSkipsHealthySyncPulls(t *testing.T) {
 	status := http.StatusOK
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/sync/changes", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
+	mux.HandleFunc("GET /api/sync/log", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
 	queue := obs.NewQueue()
 	handler := observeHTTP(mux, mux, queue, obs.Metadata{})
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/api/sync/changes", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/api/sync/log", nil))
 	if n := len(queue.Events); n != 0 {
 		t.Fatalf("healthy pull recorded %d events", n)
 	}
 	status = http.StatusInternalServerError
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/api/sync/changes", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/api/sync/log", nil))
 	if event := observedEvent(t, queue); event.Status != http.StatusInternalServerError {
 		t.Fatalf("failed pull not recorded: %+v", event)
 	}

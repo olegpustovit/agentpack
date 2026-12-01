@@ -1,0 +1,752 @@
+package state
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/mattn/go-sqlite3"
+)
+
+type RejectedChange struct {
+	Version int64
+	Reason  string
+}
+
+type receivedChange struct {
+	Change
+	value       any
+	keys        []any
+	order       int
+	pruneProven bool
+}
+
+func (r *Replicator) prepare(change Change) (receivedChange, string, error) {
+	f, known := r.s.fields[change.Table]
+	if !known || change.Column != "-1" && change.Column != "-row" && !slices.Contains(f.columns, change.Column) {
+		return receivedChange{}, "unknown replicated table or column", nil
+	}
+	keys, err := f.keyValues(change.PK)
+	if err != nil || change.ColVersion < 1 || change.ColVersion > math.MaxInt64-65536 || len(change.SiteID) != 16 || change.OriginSeq < 1 || change.Node == "" || len(change.Node) > 256 || change.OwnerHLC < 0 || change.OwnerHLC > change.ColVersion {
+		return receivedChange{}, "invalid replicated change", nil
+	}
+	switch change.Op {
+	case "seed":
+		if change.ColVersion != 1 {
+			return receivedChange{}, "invalid starting stamp", nil
+		}
+	case "seed_delete":
+		if change.ColVersion != 2 || change.Column != "-1" {
+			return receivedChange{}, "invalid legacy deletion stamp", nil
+		}
+	case "insert", "update":
+		if change.Column == "-1" || change.Column == "-row" && change.Op != "insert" {
+			return receivedChange{}, "invalid row marker", nil
+		}
+	case "delete", "prune":
+		if change.Column != "-1" || change.Op == "prune" && change.Table != "conversation_events" {
+			return receivedChange{}, "invalid replicated delete", nil
+		}
+	default:
+		return receivedChange{}, "unknown replicated operation", nil
+	}
+	value, err := change.Value.value()
+	if err != nil || (change.Column == "-1" || change.Column == "-row") && value != nil {
+		return receivedChange{}, "invalid replicated value", nil
+	}
+	if strings.HasPrefix(change.Node, "site:") && change.Node != "site:"+hex.EncodeToString(change.SiteID) {
+		return receivedChange{}, "offline author does not match origin", nil
+	}
+	if f.kind(change.Column) == owned && change.Op != "seed" && change.Op != "seed_delete" && change.Op != "prune" && change.Owner != change.Node {
+		return receivedChange{}, "owned field was written by a non-owner", nil
+	}
+	reason, err := r.validate(change)
+	return receivedChange{Change: change, value: value, keys: keys}, reason, err
+}
+
+func (r *Replicator) ApplyLog(ctx context.Context, changes []Change, origin []byte, next int64) ([]RejectedChange, error) {
+	return r.applyPage(ctx, changes, origin, next, true)
+}
+
+func (r *Replicator) ApplyPage(ctx context.Context, changes []Change, site []byte, next int64) ([]RejectedChange, error) {
+	return r.applyPage(ctx, changes, site, next, false)
+}
+
+func (r *Replicator) Apply(ctx context.Context, changes []Change) error {
+	_, err := r.applyPage(ctx, changes, nil, 0, false)
+	return err
+}
+
+func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []byte, next int64, originPage bool) ([]RejectedChange, error) {
+	if (source != nil && len(source) != 16) || next < 0 {
+		return nil, errors.New("invalid peer cursor")
+	}
+	var rejected []RejectedChange
+	var valid []receivedChange
+	for i, change := range changes {
+		if i > 0 && change.DBVersion < changes[i-1].DBVersion {
+			return nil, errors.New("unordered log batches")
+		}
+		if originPage && (!bytes.Equal(change.SiteID, source) || change.OriginSeq != change.DBVersion) {
+			return nil, errors.New("unexpected origin in log batch")
+		}
+		c, reason, err := r.prepare(change)
+		if err != nil {
+			return nil, err
+		}
+		if source != nil && change.DBVersion > next {
+			reason = "change version exceeds page cursor"
+		}
+		if reason != "" {
+			rejected = append(rejected, RejectedChange{change.DBVersion, reason})
+			continue
+		}
+		c.order = i
+		valid = append(valid, c)
+	}
+
+	s := r.s
+	if len(changes) == 0 && originPage {
+		var missing bool
+		err := s.Reader.QueryRowContext(ctx, `SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)<?
+		 OR EXISTS(SELECT 1 FROM sync_deferred)`, source, next).Scan(&missing)
+		if err != nil || !missing {
+			return nil, err
+		}
+	}
+	local, err := s.SiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var applied []Change
+	err = Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET applying=1 WHERE id=1"); err != nil {
+			return err
+		}
+		blocked, err := r.replayDeferred(ctx, tx, &applied)
+		if err != nil {
+			return err
+		}
+		for len(valid) > 0 {
+			first := valid[0]
+			end := 1
+			for end < len(valid) && valid[end].DBVersion == first.DBVersion {
+				end++
+			}
+			batch := valid[:end]
+			valid = valid[end:]
+			if bytes.Equal(first.SiteID, local) {
+				continue
+			}
+			for _, c := range batch {
+				if !bytes.Equal(c.SiteID, first.SiteID) || c.OriginSeq != first.OriginSeq {
+					return errors.New("mixed origins in a log batch")
+				}
+			}
+			var id int64
+			err := tx.QueryRowContext(ctx, `INSERT INTO sync_batches(origin,seq) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM sync_batches WHERE origin=?1 AND seq=?2) RETURNING id`, first.SiteID, first.OriginSeq).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			sessions := batchSessions(batch)
+			hold := slices.ContainsFunc(sessions, func(id string) bool { return blocked[string(first.SiteID)+"\x00"+id] })
+			var visible, relay []receivedChange
+			if !hold {
+				visible, relay, err = r.applyBatch(ctx, tx, id, batch, &rejected)
+				hold = errors.Is(err, ErrArchivePending) || errors.Is(err, errOwnerPending)
+				if err != nil && !hold {
+					return err
+				}
+			}
+			if hold {
+				if source == nil {
+					return ErrArchivePending
+				}
+				for _, session := range sessions {
+					blocked[string(first.SiteID)+"\x00"+session] = true
+				}
+				if err := saveDeferred(ctx, tx, batch, sessions); err != nil {
+					return err
+				}
+				relay = batch
+			}
+			if err := appendLog(ctx, tx, id, relay); err != nil {
+				return err
+			}
+			for _, c := range visible {
+				applied = append(applied, c.Change)
+			}
+			if err := setPosition(ctx, tx, first.SiteID, first.OriginSeq); err != nil {
+				return err
+			}
+		}
+
+		// A move received from another origin can unblock a batch immediately.
+		if len(blocked) > 0 {
+			if _, err := r.replayDeferred(ctx, tx, &applied); err != nil {
+				return err
+			}
+		}
+		for _, c := range rejected {
+			if err := quarantine(ctx, tx, source, c); err != nil {
+				return err
+			}
+		}
+		if originPage && !bytes.Equal(source, local) {
+			if err := setPosition(ctx, tx, source, next); err != nil {
+				return err
+			}
+		} else if source != nil {
+			if err := setCursor(ctx, tx, source, next); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET applying=0 WHERE id=1")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.signal(applied)
+	return rejected, nil
+}
+
+func quarantine(ctx context.Context, tx *sql.Tx, source []byte, c RejectedChange) error {
+	if source == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO sync_quarantine(peer,version,reason) VALUES (?,?,?)", source, c.Version, c.Reason)
+	return err
+}
+
+func appendLog(ctx context.Context, tx *sql.Tx, id int64, changes []receivedChange) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
+	VALUES (?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, c := range changes {
+		if _, err := insert.ExecContext(ctx, id, c.Table, c.PK, c.Column, c.value, c.ColVersion, c.Node, c.Owner, c.OwnerHLC, c.Op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func batchSessions(batch []receivedChange) []string {
+	var ids []string
+	for _, c := range batch {
+		var id string
+		switch c.Table {
+		case "sessions", "conversation_events", "archive_blobs":
+			id, _ = c.keys[0].(string)
+		case "archive_event_clocks":
+			if key, ok := c.keys[0].([]byte); ok {
+				id, _, _ = eventKey(key)
+			}
+		}
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func saveDeferred(ctx context.Context, tx *sql.Tx, batch []receivedChange, sessions []string) error {
+	if len(sessions) == 0 {
+		return errors.New("cannot defer log batch without a session")
+	}
+	changes := make([]Change, len(batch))
+	for i, c := range batch {
+		changes[i] = c.Change
+	}
+	body, err := json.Marshal(changes)
+	if err != nil {
+		return err
+	}
+	keys, err := json.Marshal(sessions)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", batch[0].SiteID, batch[0].OriginSeq, string(keys), string(body))
+	return err
+}
+
+func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]Change) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
+	FROM sync_deferred d JOIN sync_batches b ON b.origin=d.peer AND b.seq=d.version ORDER BY d.id`)
+	if err != nil {
+		return nil, err
+	}
+	type pending struct {
+		id, seq, batch    int64
+		origin            []byte
+		sessions, changes string
+	}
+	var queue []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.origin, &p.seq, &p.sessions, &p.changes, &p.batch); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		queue = append(queue, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	// A deferred owner change may be followed by the handoff dependency from
+	// another origin. Freeze only earlier entries from the same origin.
+	byOrigin := map[string]map[string]bool{}
+	blocked := map[string]bool{}
+	for _, p := range queue {
+		var ids []string
+		if err := json.Unmarshal([]byte(p.sessions), &ids); err != nil {
+			return nil, err
+		}
+		origin := string(p.origin)
+		holds := byOrigin[origin]
+		if holds == nil {
+			holds = map[string]bool{}
+			byOrigin[origin] = holds
+		}
+		hold := slices.ContainsFunc(ids, func(id string) bool { return holds[id] })
+		if !hold {
+			var changes []Change
+			if err := json.Unmarshal([]byte(p.changes), &changes); err != nil {
+				return nil, err
+			}
+			var batch []receivedChange
+			var rejected []RejectedChange
+			for _, c := range changes {
+				value, err := c.Value.value()
+				if err != nil {
+					return nil, err
+				}
+				keys, err := r.s.fields[c.Table].keyValues(c.PK)
+				if err != nil {
+					return nil, err
+				}
+				batch = append(batch, receivedChange{Change: c, value: value, keys: keys, order: len(batch)})
+			}
+			visible, relay, err := r.applyBatch(ctx, tx, p.batch, batch, &rejected)
+			hold = errors.Is(err, ErrArchivePending) || errors.Is(err, errOwnerPending)
+			if err != nil && !hold {
+				return nil, err
+			}
+			if !hold {
+				if len(rejected) > 0 {
+					if _, err := tx.ExecContext(ctx, "DELETE FROM sync_log WHERE batch=?", p.batch); err != nil {
+						return nil, err
+					}
+					if err := appendLog(ctx, tx, p.batch, relay); err != nil {
+						return nil, err
+					}
+				}
+				for _, c := range rejected {
+					c.Version = p.seq
+					if err := quarantine(ctx, tx, p.origin, c); err != nil {
+						return nil, err
+					}
+				}
+				if _, err := tx.ExecContext(ctx, "DELETE FROM sync_deferred WHERE id=?", p.id); err != nil {
+					return nil, err
+				}
+				if err := noteReplay(ctx, tx, visible); err != nil {
+					return nil, err
+				}
+				for _, c := range visible {
+					*applied = append(*applied, c.Change)
+				}
+			}
+		}
+		if hold {
+			for _, id := range ids {
+				holds[id] = true
+				blocked[origin+"\x00"+id] = true
+			}
+		}
+	}
+	return blocked, nil
+}
+
+// A savepoint lets a guarded batch remain in the durable relay log without
+// exposing a partially applied transaction.
+func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch []receivedChange, rejected *[]RejectedChange) (visible, relay []receivedChange, result error) {
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT apply_batch"); err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if result != nil {
+			_, err := tx.ExecContext(ctx, "ROLLBACK TO apply_batch")
+			result = errors.Join(result, err)
+		}
+		_, err := tx.ExecContext(ctx, "RELEASE apply_batch")
+		result = errors.Join(result, err)
+	}()
+	var rejects []RejectedChange
+	// An older Main can relay its verified prune after another Main rewrote
+	// the same proof. Keep the proof from this batch for authorization.
+	proofs := map[string]bool{}
+	for _, c := range batch {
+		if c.Table == "archive_event_clocks" && c.Column == "clock" {
+			var clock archiveClock
+			value, _ := c.value.(string)
+			if json.Unmarshal([]byte(value), &clock) == nil && bytes.Equal(c.SiteID, clock.PrunedBy) {
+				if pk, ok := c.keys[0].([]byte); ok {
+					proofs[string(pk)] = true
+				}
+			}
+		}
+	}
+	// Archive clocks are recorded before the prune or marker can consume data.
+	ordered := make([]receivedChange, 0, len(batch))
+	for _, c := range batch {
+		if c.Table == "archive_event_clocks" || c.Table == "sessions" && c.Column == "archived_seq" {
+			ordered = append(ordered, c)
+		}
+	}
+	for _, c := range batch {
+		if c.Table != "archive_event_clocks" && !(c.Table == "sessions" && c.Column == "archived_seq") {
+			ordered = append(ordered, c)
+		}
+	}
+	var high int64
+	for _, c := range ordered {
+		c.pruneProven = proofs[string(c.PK)]
+		if c.Table == "sessions" && c.Column == "archived_at" {
+			if n, ok := c.value.(int64); ok && n > 0 {
+				var active bool
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND node_id=`+LocalNodeSQL+` AND ended_at=0 AND conversation_state IN ('working','needs_you'))`, c.keys[0]).Scan(&active)
+				if err != nil {
+					return nil, nil, err
+				}
+				if active {
+					return nil, nil, ErrArchivePending
+				}
+			}
+		}
+		changed, reason, err := r.applyField(ctx, tx, id, c)
+		if err != nil {
+			var sqlErr sqlite3.Error
+			if errors.As(err, &sqlErr) && sqlErr.Code == sqlite3.ErrConstraint {
+				reason = "replicated value violates a table constraint"
+			} else {
+				return nil, nil, err
+			}
+		}
+		if reason != "" {
+			rejects = append(rejects, RejectedChange{c.DBVersion, reason})
+			continue
+		}
+		high = max(high, c.ColVersion)
+		if changed {
+			visible = append(visible, c)
+		}
+		relay = append(relay, c)
+	}
+	// Relay in the source order; archive prioritization is only a local apply detail.
+	slices.SortFunc(relay, func(a, b receivedChange) int { return a.order - b.order })
+
+	if high > 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET hlc=max(hlc,?) WHERE id=1", high); err != nil {
+			return nil, nil, err
+		}
+	}
+	*rejected = append(*rejected, rejects...)
+	return visible, relay, nil
+}
+
+var errOwnerPending = errors.New("session handoff has not arrived")
+
+func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c receivedChange) (bool, string, error) {
+	if (c.Op == "seed" || c.Op == "seed_delete") || f.kind(c.Column) != owned {
+		return true, "", nil
+	}
+	if c.Op == "prune" {
+		if c.pruneProven {
+			return true, "", nil
+		}
+		var proof string
+		err := tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", c.PK).Scan(&proof)
+		var clock archiveClock
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, "archive prune is missing its proof", nil
+		}
+		if err != nil {
+			return false, "", err
+		}
+		if json.Unmarshal([]byte(proof), &clock) != nil || !bytes.Equal(c.SiteID, clock.PrunedBy) {
+			return false, "archive prune has a different author from its proof", nil
+		}
+		return true, "", nil
+	}
+	if c.Table != "sessions" && c.Table != "conversation_events" {
+		i := slices.Index(f.keys, f.owner)
+		if i < 0 || c.keys[i] != c.Node {
+			return false, "owned field primary key names another node", nil
+		}
+		return true, "", nil
+	}
+	if c.Table == "sessions" && c.Op == "insert" && c.Column == "node_id" && c.value != c.Owner {
+		return false, "session creator is not its owner", nil
+	}
+	var owner string
+	var hlc int64
+	err := tx.QueryRowContext(ctx, `SELECT s.node_id,coalesce(f.hlc,0) FROM sessions s LEFT JOIN field_clock f
+	ON f."table"='sessions' AND f.pk=CAST(json_array(s.id) AS BLOB) AND f."column"='node_id' WHERE s.id=?`, c.keys[0]).Scan(&owner, &hlc)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, "", err
+	}
+	if owner == c.Owner || owner == "" && c.Table == "sessions" && c.Op == "insert" {
+		return true, "", nil
+	}
+	if c.OwnerHLC > hlc {
+		return false, "", errOwnerPending
+	}
+	// A historical owner can still fill missing history after a handoff. Its
+	// own log proves which generation it observed before writing.
+	if c.OwnerHLC > 0 && c.OwnerHLC < hlc && c.ColVersion <= hlc {
+		var wasOwner bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_log WHERE "table"='sessions'
+		 AND pk=CAST(json_array(?) AS BLOB) AND "column"='node_id' AND hlc=? AND value=?)`,
+			c.keys[0], c.OwnerHLC, c.Owner).Scan(&wasOwner)
+		if err != nil || wasOwner {
+			return wasOwner, "", err
+		}
+	}
+	return false, "owned field conflicts with the session owner", nil
+}
+
+type fieldStamp struct {
+	hlc, revision, version int64
+	node                   string
+	deleted                bool
+}
+
+func (s fieldStamp) accepts(hlc int64, node string, version int64) bool {
+	order := compareStamp(s.hlc, s.node, hlc, node)
+	return order < 0 || order == 0 && s.version == version
+}
+
+func clockFor(ctx context.Context, tx *sql.Tx, table string, pk []byte, column string) (fieldStamp, error) {
+	var stamp fieldStamp
+	err := tx.QueryRowContext(ctx, `SELECT hlc,revision,version,node,deleted FROM field_clock WHERE "table"=? AND pk=? AND "column"=?`, table, pk, column).Scan(&stamp.hlc, &stamp.revision, &stamp.version, &stamp.node, &stamp.deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return stamp, err
+}
+
+func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, c receivedChange) (bool, string, error) {
+	f := r.s.fields[c.Table]
+	ok, reason, err := r.authorize(ctx, tx, f, c)
+	if !ok || err != nil {
+		return false, reason, err
+	}
+
+	if c.Table == "conversation_events" {
+		return r.applyEvent(ctx, tx, version, c)
+	}
+
+	current, err := clockFor(ctx, tx, c.Table, c.PK, c.Column)
+	if err != nil {
+		return false, "", err
+	}
+	row := current
+	if c.Column != "-1" {
+		row, err = clockFor(ctx, tx, c.Table, c.PK, "-1")
+		if err != nil {
+			return false, "", err
+		}
+	}
+	if row.hlc == 0 {
+		// Collected clocks still have their immutable delete in the log so a
+		// previously disconnected replica cannot resurrect older rows.
+		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log WHERE "table"=? AND pk=? AND op IN ('delete','seed_delete')
+		ORDER BY hlc DESC,node DESC LIMIT 1`, c.Table, c.PK).Scan(&row.hlc, &row.node)
+		if err == nil {
+			row.deleted = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return false, "", err
+		}
+	}
+	var revision int64
+	if key := f.renew[c.Column]; key != "" {
+		if text, ok := c.value.(string); ok {
+			var data map[string]json.RawMessage
+			if json.Unmarshal([]byte(text), &data) == nil && len(data[key]) > 0 {
+				if json.Unmarshal(data[key], &revision) != nil || revision < 0 {
+					return false, "invalid credential revision", nil
+				}
+			}
+		}
+	}
+	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
+
+	if row.deleted && !row.accepts(c.ColVersion, c.Node, version) {
+		return false, "", nil
+	}
+	if revision < current.revision || revision == current.revision && !current.accepts(c.ColVersion, c.Node, version) {
+		return false, "", nil
+	}
+	if deleted {
+		if err := applyDelete(ctx, tx, f, c); err != nil {
+			return false, "", err
+		}
+	} else {
+		columns := slices.Clone(f.keys)
+		values := slices.Clone(c.keys)
+		onConflict := "DO NOTHING"
+		if c.Column != "-row" {
+			columns = append(columns, c.Column)
+			values = append(values, c.value)
+			onConflict = "DO UPDATE SET " + ident(c.Column) + "=excluded." + ident(c.Column)
+		}
+		for i, col := range columns {
+			columns[i] = ident(col)
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+ident(c.Table)+"("+strings.Join(columns, ",")+") VALUES ("+marks+") ON CONFLICT "+onConflict, values...); err != nil {
+			return false, "", err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
+	VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT("table",pk,"column") DO UPDATE SET
+	hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted`,
+		c.Table, c.PK, c.Column, c.ColVersion, c.Node, c.SiteID, version, revision, deleted); err != nil {
+		return false, "", err
+	}
+	if strings.HasPrefix(c.Table, "registry_") {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_table_versions("table",version) VALUES (?,?)
+		ON CONFLICT("table") DO UPDATE SET version=version+1`, c.Table, version); err != nil {
+			return false, "", err
+		}
+	}
+
+	return true, "", nil
+}
+
+// A delete resets prior fields. Edits ordered after it survive regardless of
+// the order two origins are applied in.
+func applyDelete(ctx context.Context, tx *sql.Tx, f tableFields, c receivedChange) error {
+	var newer bool
+	if c.Op != "prune" {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM field_clock WHERE "table"=? AND pk=?
+			AND "column"<>'-1' AND (hlc,node)>(?,?))`, c.Table, c.PK, c.ColVersion, c.Node).Scan(&newer); err != nil {
+			return err
+		}
+	}
+	condition := ` WHERE "table"=? AND pk=? AND "column"<>'-1'`
+	args := []any{c.Table, c.PK}
+	if newer {
+		condition += ` AND (hlc,node)<=(?,?)`
+		args = append(args, c.ColVersion, c.Node)
+		rows, err := tx.QueryContext(ctx, `SELECT "column" FROM field_clock`+condition, args...)
+		if err != nil {
+			return err
+		}
+		var resets []string
+		for rows.Next() {
+			var col string
+			if err := rows.Scan(&col); err != nil {
+				rows.Close()
+				return err
+			}
+			if def := f.defaults[col]; def != "" {
+				resets = append(resets, ident(col)+"="+def)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if len(resets) > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+ident(c.Table)+" SET "+strings.Join(resets, ",")+" WHERE "+f.where(), c.keys...); err != nil {
+				return err
+			}
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+ident(c.Table)+" WHERE "+f.where(), c.keys...); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM field_clock"+condition, args...)
+	return err
+}
+
+func compareStamp(aHLC int64, aNode string, bHLC int64, bNode string) int {
+	return cmp.Or(cmp.Compare(aHLC, bHLC), cmp.Compare(aNode, bNode))
+}
+
+func (r *Replicator) applyEvent(ctx context.Context, tx *sql.Tx, version int64, c receivedChange) (bool, string, error) {
+	if c.Op != "seed_delete" {
+		handled, journaled, reason, err := r.preserveArchiveEdit(ctx, tx, c)
+		if handled || reason != "" || err != nil {
+			return journaled, reason, err
+		}
+	}
+	var clock fieldStamp
+	err := tx.QueryRowContext(ctx, "SELECT hlc,node,version,deleted FROM event_clock WHERE pk=?", c.PK).Scan(&clock.hlc, &clock.node, &clock.version, &clock.deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log
+		WHERE "table"='conversation_events' AND pk=? AND op IN ('delete','seed_delete') ORDER BY hlc DESC,node DESC LIMIT 1`, c.PK).Scan(&clock.hlc, &clock.node)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, "", err
+	}
+	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
+	if c.Op != "prune" && !clock.accepts(c.ColVersion, c.Node, version) {
+		return false, "", nil
+	}
+	if deleted {
+		_, err = tx.ExecContext(ctx, "DELETE FROM conversation_events WHERE session_id=? AND seq=?", c.keys...)
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)
+		ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body`, c.keys[0], c.keys[1], c.value)
+	}
+	if err != nil {
+		return false, "", err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted) VALUES (?,?,?,?,?,?)
+	ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
+	version=excluded.version,visibility=0,deleted=excluded.deleted`, c.PK, c.ColVersion, c.Node, c.SiteID, version, deleted)
+	return true, "", err
+}
+
+// A deferred batch has already passed the change watcher. Publish another
+// local notification when its fields become visible.
+func noteReplay(ctx context.Context, tx *sql.Tx, visible []receivedChange) error {
+	if len(visible) == 0 {
+		return nil
+	}
+	var version int64
+	if err := tx.QueryRowContext(ctx, `UPDATE sqlite_sequence SET seq=seq+1 WHERE name='sync_batches' RETURNING seq`).Scan(&version); err != nil {
+		return err
+	}
+	for _, c := range visible {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sync_replayed(batch,"table","column") VALUES (?,?,?)`,
+			version, c.Table, c.Column); err != nil {
+			return err
+		}
+		if c.Table == "conversation_events" {
+			if _, err := tx.ExecContext(ctx, "UPDATE event_clock SET visibility=? WHERE pk=?", version, c.PK); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

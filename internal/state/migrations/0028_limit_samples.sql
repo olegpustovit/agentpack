@@ -8,4 +8,3 @@ CREATE TABLE limit_samples (
     reset_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, node_id, harness, window_id)
 );
-SELECT crsql_as_crr('limit_samples');

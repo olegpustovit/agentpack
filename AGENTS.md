@@ -23,7 +23,7 @@ A state migration or a wire-format change can break mesh compatibility. Publish 
 
 Product GitHub releases (tags `v*`), when published, must begin with copyable, version-pinned install commands for every supported operating-system family: the shell installer for macOS/Linux and the PowerShell installer for Windows. Keep these commands in GoReleaser's `release.header`; do not publish a changelog-only release. The URLs must use `{{ .Tag }}` so each release installs itself rather than whatever `latest` points to. Both installer scripts and `checksums.txt` must be attached to the same release, and release validation must fail if any command or asset declaration is removed.
 
-Static build-input releases tagged `crsqlite-<commit>` are the sole exception: these are prereleases, never latest, contain the five static library archives and `checksums.txt`, and have no product installers. `third_party/crsqlite.lock` pins the source/toolchain/SQLite versions and archive checksums. Builds use cgo and `make crsqlite` downloads and verifies the host library; only `make crsqlite-build` needs Rust and Zig. macOS release linking uses a native Apple SDK. Normal library fetches never fall back to a source build.
+Static build-input releases tagged `crsqlite-<commit>` are the sole exception: these are prereleases, never latest, contain the five static library archives and `checksums.txt`, and have no product installers. `third_party/crsqlite.lock` pins the source/toolchain/SQLite versions and archive checksums. The legacy build targets still fetch and verify the host library. The state runtime uses plain SQLite through the cgo driver. Only `make crsqlite-build` needs Rust and Zig. macOS release linking uses a native Apple SDK. Normal library fetches never fall back to a source build.
 
 Installer scripts must default to the user-owned `$HOME/.local/bin` directory on every platform. They may create that directory and replace the `agentpack` executable inside it, but must never edit shell startup files, change the current process environment, or persistently modify the user's `PATH`. `AGENTPACK_INSTALL_DIR` is the only supported destination override.
 
@@ -75,7 +75,13 @@ gateway on the tailnet sharing allow list pairs automatically once discovery
 reaches it, so starting `ap` is enough to be visible; a peer the owner removed
 stays removed. Session and limits UI reads use local replicated rows; live actions
 route to their owning node. Keep offline history readable and all live controls
-disabled. Altering a replicated table uses the migration `crsql-alter` marker.
+disabled. Replicated tables use plain SQLite migrations and the field policies
+in `internal/state/fields.go`. The same SQLite transaction records writes in the
+author's log. Any enrolled peer can relay an origin's log, and each receiver
+keeps one cursor per origin. Owned fields require the recorded owner. A Move
+writes the handoff on the old owner before the new owner starts writing. Shared
+fields resolve independently by hybrid logical clock and stable node ID.
+Credential revisions take priority over clocks.
 
 MCP connections (`mcp_credentials`, `mcp_credential_approvals`) deliberately
 replicate their secrets so one login serves every node; Library bindings stay
@@ -109,7 +115,7 @@ route. Back up `archive.db` and archived `network/sessions/<id>/blobs/` director
 Archive event clocks and blob references replicate as metadata. A replicated
 immutable edit journal preserves late changes through intermediate peers until
 Main durably commits and acknowledges them. Keep late body edits and coalescing
-deletions safe before applying CRR pruning tombstones, including across a Main
+deletions safe before applying replicated prune entries, including across a Main
 handover; stale gossip must never overwrite a newer archived body.
 
 Non-main gateways forward retained failed traces to Main through mesh-only

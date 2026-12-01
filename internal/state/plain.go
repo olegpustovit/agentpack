@@ -16,13 +16,13 @@ type PlainOptions struct {
 }
 
 // OpenPlain opens a plain SQLite database (archive, cache index, diagnostics) on one
-// connection. agentpack_plain keeps cr-sqlite out of it; callers validate the file first.
+// connection. Callers validate the file first.
 func OpenPlain(path string, opts PlainOptions) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{"agentpack_plain": {"1"}, "_busy_timeout": {"5000"}}
+	params := url.Values{"_busy_timeout": {"5000"}}
 	if opts.ReadOnly {
 		params.Set("mode", "ro")
 		params.Set("_query_only", "1")
