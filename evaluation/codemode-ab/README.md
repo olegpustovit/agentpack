@@ -12,11 +12,13 @@ go build -o .build/codemode-ab ./evaluation/codemode-ab
 .build/codemode-ab > .build/codemode-ab-results.jsonl
 ```
 
+Use `-task two-machines` to repeat just the two-machine trials.
 The dry run measures one shell-replacement coding trial. The full run makes
 three trials per task and arm, rotating the order of the arms across repeats.
 Each trial starts an Opus 5.5 chat in a fresh temporary Git repository registered
 with `ap claude --version`. The two-machines control uses a Sonnet helper in a
-recent folder on kyiv-grid and runs its read-only check in `/tmp`.
+recent folder on kyiv-grid and runs its read-only check in `/tmp`. The output
+checker expects `gigacomp` and `MEGACOMP` from the two hosts’ `hostname -s`.
 
 - A turns code mode off.
 - B turns code mode on and replaces the built-in shell for the coding task.

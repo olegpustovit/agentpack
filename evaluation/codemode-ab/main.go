@@ -77,6 +77,10 @@ type contact struct {
 	LastSync  time.Time `json:"last_sync"`
 }
 
+const topologyPath = "/api/library/replication/peers"
+
+type topology struct{ Contacts map[string]contact }
+
 func preflight(ctx context.Context, call api) (node, error) {
 	out, err := exec.CommandContext(ctx, "ap", "--version").Output()
 	if err != nil {
@@ -96,8 +100,8 @@ func preflight(ctx context.Context, call api) (node, error) {
 	if err := requireVersion("gigacomp gateway", identity.Node.Version); err != nil {
 		return node{}, err
 	}
-	var topology struct{ Contacts map[string]contact }
-	if err := call(ctx, "GET", "/api/library/replication/peers", nil, &topology); err != nil {
+	var status topology
+	if err := call(ctx, "GET", topologyPath, nil, &status); err != nil {
 		return node{}, err
 	}
 	var nodes []node
@@ -111,8 +115,8 @@ func preflight(ctx context.Context, call api) (node, error) {
 		if err := requireVersion(peer.Name, peer.Version); err != nil {
 			return node{}, err
 		}
-		status := topology.Contacts[peer.ID]
-		if !peer.Online || !status.Reachable || status.Error != "" || status.LastSync.IsZero() {
+		contact := status.Contacts[peer.ID]
+		if !peer.Online || !contact.Reachable || contact.Error != "" || contact.LastSync.IsZero() {
 			return node{}, errors.New("kyiv-grid is waiting for a successful Topology sync")
 		}
 		fmt.Fprintf(os.Stderr, "ap %s, gigacomp %s, kyiv-grid %s (Topology synced)\n", version, identity.Node.Version, peer.Version)
@@ -207,12 +211,13 @@ func wait(ctx context.Context, delay time.Duration) error {
 
 func main() {
 	dry := flag.Bool("dry-run", false, "run one real chat and verify the arm, model, checker, and usage")
+	task := flag.String("task", "", "repeat just one task (fan-out, two-machines, or coding)")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	home, err := paths.UserAgentpackHome()
 	if err == nil {
-		err = run(ctx, home, *dry, json.NewEncoder(os.Stdout))
+		err = run(ctx, home, *dry, *task, json.NewEncoder(os.Stdout))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -226,7 +231,19 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, home string, dry bool, out *json.Encoder) error {
+func run(ctx context.Context, home string, dry bool, task string, out *json.Encoder) error {
+	tasks := []string{"fan-out", "two-machines", "coding"}
+	if task != "" {
+		switch task {
+		case "fan-out", "two-machines", "coding":
+			tasks = []string{task}
+		default:
+			return errors.New("unknown benchmark task")
+		}
+		if dry && task != "coding" {
+			return errors.New("the dry run checks only the coding task")
+		}
+	}
 	lock := flock.New(filepath.Join(home, "network", "codemode-ab.lock"), flock.SetPermissions(0600))
 	ok, err := lock.TryLock()
 	if err != nil {
@@ -269,7 +286,7 @@ func run(ctx context.Context, home string, dry bool, out *json.Encoder) error {
 		return nil
 	}
 
-	for _, task := range []string{"fan-out", "two-machines", "coding"} {
+	for _, task := range tasks {
 		arms := []arm{{"A", false, false}, {"B", true, task == "coding"}}
 		if task == "coding" {
 			arms = append(arms, arm{"C", true, false})

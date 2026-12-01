@@ -142,7 +142,7 @@ func TestStopTreeSkipsEndedAndUnrelatedSessions(t *testing.T) {
 		}
 		return nil
 	}
-	err := stopTree(t.Context(), call, "parent")
+	err := stopTree(t.Context(), call, "parent", "")
 	want := []string{"/api/sessions/parent/stop", "/api/sessions/child/stop", "/api/sessions/grandchild/stop"}
 	if err != nil || !slices.Equal(stopped, want) {
 		t.Fatalf("stopTree: %v, stopped %v", err, stopped)
@@ -156,8 +156,8 @@ func TestCheckOutputs(t *testing.T) {
 	}{
 		{"fan-out", "summary.txt", "893\nRiga\ncopper\n", "", true},
 		{"fan-out", "summary.txt", "893\nRiga\n", "", false},
-		{"two-machines", "machines.txt", "gigacomp sample\nkyiv-grid sample\n", "sample", true},
-		{"two-machines", "machines.txt", "gigacomp sample\nkyiv-grid stale\n", "sample", false},
+		{"two-machines", "machines.txt", "gigacomp sample\nMEGACOMP sample\n", "sample", true},
+		{"two-machines", "machines.txt", "gigacomp sample\nMEGACOMP stale\n", "sample", false},
 		{"coding", "clamp_test.go", "replaced test", "", false},
 	} {
 		dir := t.TempDir()
@@ -194,5 +194,20 @@ func TestRequireVersion(t *testing.T) {
 		if err := requireVersion("test", version); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestAwaitSyncWaitsForANewPull(t *testing.T) {
+	since := time.Now()
+	reads := 0
+	call := func(_ context.Context, _, _ string, _, output any) error {
+		reads++
+		output.(*topology).Contacts = map[string]contact{
+			"peer": {LastSync: since.Add(time.Duration(reads - 1))},
+		}
+		return nil
+	}
+	if err := awaitSync(t.Context(), call, "peer", since, 0); err != nil || reads != 2 {
+		t.Fatalf("awaitSync returned %v after %d reads", err, reads)
 	}
 }

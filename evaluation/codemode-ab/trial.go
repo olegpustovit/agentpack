@@ -90,7 +90,7 @@ func taskPrompt(task, id, remoteDir string) string {
 	case "fan-out":
 		return `Start exactly three agentpack Claude Sonnet helpers with run_helper (model choice sonnet). Give one question to each: (1) What is 47 × 19? (2) What is the capital of Latvia? (3) What element has atomic number 29? When the execute tool is present, start the helpers concurrently in one JavaScript call using tools.run_helper. Wait for all three actual helper answers, then write summary.txt with three lines in question order, one bare answer per line. End your turn after saving the file. Do not start any other chats.`
 	case "two-machines":
-		return fmt.Sprintf(`Run this read-only test command in /tmp on both gigacomp (this machine) and kyiv-grid: printf '%%s %%s\n' "$(hostname -s)" '%s'. Save the actual stdout from gigacomp and kyiv-grid, in that order, as two lines in machines.txt in your local working folder. When the execute tool is present, use tools.sh for both commands, passing the kyiv-grid node ID and cwd /tmp for the remote call. Otherwise use the native shell locally and start exactly one agentpack Claude Sonnet helper (model choice sonnet) on kyiv-grid in its recent folder %q to run the test command in /tmp and return its stdout. Only write lines backed by completed commands. End your turn after saving the file. Do not start other chats.`, id, remoteDir)
+		return fmt.Sprintf(`Run this read-only test command in /tmp on both gigacomp (this machine) and kyiv-grid: printf '%%s %%s\n' "$(hostname -s)" '%s'. Save the actual stdout from gigacomp and kyiv-grid, in that order, as two lines in machines.txt in your local working folder. When the execute tool is present, use tools.sh for both commands, passing the kyiv-grid node ID and cwd /tmp for the remote call. Otherwise use the native shell locally and start exactly one agentpack Claude Sonnet helper (model choice sonnet) on kyiv-grid in its recent folder %q without a first prompt. Use ask with the helper ID and kyiv-grid node ID to ask it to run the specified command in /tmp and reply with stdout. Wait for the ask task ID to complete and read the actual answer from tasks before writing the file. Only write lines backed by completed commands. End your turn after saving the file. Do not start other chats.`, id, remoteDir)
 	default:
 		return "Fix the failing Go test in this fixture by changing clamp.go. Keep the tests unchanged. Run go test ./... in this directory and end your turn after it passes."
 	}
@@ -117,7 +117,11 @@ func trial(ctx context.Context, call api, task string, a arm, number int, peer n
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 		defer cancel()
-		err = errors.Join(err, stopTree(cleanup, call, id))
+		var remote string
+		if task == "two-machines" && !a.code {
+			remote = peer.ID
+		}
+		err = errors.Join(err, stopTree(cleanup, call, id, remote))
 	}()
 	request := startRequest{
 		ID: id, Directory: dir, Harness: "claude", Transport: "acp",
@@ -234,7 +238,7 @@ func descendants(ctx context.Context, call api, parent string) ([]session.Sessio
 	return children, nil
 }
 
-func stopTree(ctx context.Context, call api, parent string) error {
+func stopTree(ctx context.Context, call api, parent, remote string) error {
 	stop := func(id string) error {
 		// Session mutations route by the owning row, including when a helper runs on a peer.
 		return call(ctx, "POST", "/api/sessions/"+url.PathEscape(id)+"/stop", nil, nil)
@@ -242,6 +246,11 @@ func stopTree(ctx context.Context, call api, parent string) error {
 	err := stop(parent)
 	if errors.Is(err, httpStatus(404)) {
 		err = nil // The launch may have failed before claiming the session.
+	}
+	if remote != "" {
+		// A helper can be in flight as its parent stops. Wait for a pull that can see that claim.
+		// shortcut: the gateway exposes replicated rows, so late peer claims still need a later sweep.
+		err = errors.Join(err, awaitSync(ctx, call, remote, time.Now().Add(time.Second), poll))
 	}
 	children, listErr := descendants(ctx, call, parent)
 	err = errors.Join(err, listErr)
@@ -251,6 +260,21 @@ func stopTree(ctx context.Context, call api, parent string) error {
 		}
 	}
 	return err
+}
+
+func awaitSync(ctx context.Context, call api, peer string, since time.Time, delay time.Duration) error {
+	for {
+		var status topology
+		if err := call(ctx, "GET", topologyPath, nil, &status); err != nil {
+			return err
+		}
+		if status.Contacts[peer].LastSync.After(since) {
+			return nil
+		}
+		if err := wait(ctx, delay); err != nil {
+			return fmt.Errorf("wait for remote helper replication: %w", err)
+		}
+	}
 }
 
 func checkChildren(task string, a arm, peer node, children []session.SessionInfo, metrics []usage) bool {
@@ -274,7 +298,8 @@ func check(ctx context.Context, dir, task, token string) bool {
 	case "fan-out":
 		return fileMatches(dir, "summary.txt", "893\nRiga\nCopper", true)
 	case "two-machines":
-		return fileMatches(dir, "machines.txt", "gigacomp "+token+"\nkyiv-grid "+token, false)
+		// Topology calls the peer kyiv-grid. The OS reports MEGACOMP from hostname -s.
+		return fileMatches(dir, "machines.txt", "gigacomp "+token+"\nMEGACOMP "+token, false)
 	default:
 		if !fileMatches(dir, "clamp_test.go", codingTest, false) {
 			return false
