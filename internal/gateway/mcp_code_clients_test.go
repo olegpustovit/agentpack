@@ -205,6 +205,8 @@ func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
 		if r.URL.Path == "/foreign" {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", foreign.URL)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 			return
 		}
 		handler.ServeHTTP(w, r)
