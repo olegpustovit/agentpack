@@ -92,6 +92,7 @@ var routeTable = []route{
 	{pattern: "POST /api/node/stop", policy: owner, timeout: timeoutLong},
 	{pattern: "POST /api/node/stop-agents"},
 	{pattern: "POST /api/telemetry"},
+	{pattern: "GET /api/ui-usage", peer: peerRead},
 	{pattern: "GET /api/debug/timings"},
 	{pattern: "POST /api/debug/timings"},
 	{pattern: "GET /api/debug/pprof/{name...}", policy: cli},

@@ -574,7 +574,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
           } : undefined}
           tools={!browsing && (
             <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
-              <PopoverTrigger render={<FilterButton active={filtered} />} aria-label={filtered ? "Filters, on" : "Filters"} title="Filter by machine or agent" />
+              <PopoverTrigger render={<FilterButton active={filtered} data-ui="sidebar.new-filters" />} aria-label={filtered ? "Filters, on" : "Filters"} title="Filter by machine or agent" />
               <PopoverContent align="end" sideOffset={6} aria-label="Project filters"
                 className="w-80 gap-(--s5) rounded-(--r-pop) bg-(--raised) p-(--s5) text-(length:--fs) shadow-(--e-pop) ring-0">
                 {machines.length > 1 && (
@@ -622,7 +622,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
             </div>
           ) : null}
         >
-          <SourceList aria-label="Projects" className="flex-1 px-(--s4)">
+          <SourceList aria-label="Projects" data-ui="sidebar.pick-project" className="flex-1 px-(--s4)">
             {groups.map((group) => group.rows.length > 0 && (
               <Fragment key={group.label}>
                 <GroupHeader>{group.label}</GroupHeader>
@@ -751,12 +751,14 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                   {view === "chat" && imageError && <FieldError className="px-(--s5) pt-(--s2)">{imageError}</FieldError>}
                   {/* How it runs: macOS pop-up buttons, one per decision, with remembered defaults. */}
                   <div className="flex min-w-0 flex-wrap items-center gap-(--s2) px-(--s3) pt-(--s2) pb-(--s2)">
+                    <span className="contents" data-ui="sidebar.pick-agent">
                     <PopupSelect label="Agent" value={harnessId} onValueChange={(id) => { setHarness(id); setResumeId("") }}
                       items={agentIds.map((id) => {
                         const used = row.launches.find((launch) => launch.harness === id)
                         const missing = accounts.data?.some((entry) => entry.harness === id && !entry.installed)
                         return { value: id, label: harnessName(id), disabled: missing, detail: missing ? "not installed" : used ? shortAge(new Date(used.last_used), now) : undefined }
                       })} />
+                    </span>
                     {view === "chat" && modelOption && (
                       <PopupSelect
                         label="Model"
@@ -954,7 +956,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                     <Button type="button" disabled={blocked || images.length > 0} title={images.length > 0 ? "Remove attachments to resume without sending" : undefined}
                       className="disabled:pointer-events-auto" onClick={() => launch()}>Resume only</Button>
                   )}
-                  <Button type="submit" variant="primary" disabled={blocked}>
+                  <Button type="submit" variant="primary" disabled={blocked} data-ui="sidebar.start-chat">
                     {resuming ? hasMessage ? "Resume and send" : "Resume" : view === "terminal" ? "Open terminal" : hasMessage ? "Start and send" : "Start chat"}
                     <Kbd aria-hidden className="text-current opacity-70">{isMac ? "⌘↵" : "Ctrl+↵"}</Kbd>
                   </Button>

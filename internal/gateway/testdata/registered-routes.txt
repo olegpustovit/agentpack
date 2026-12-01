@@ -70,6 +70,7 @@ GET /api/status
 GET /api/sync/changes
 GET /api/sync/events
 GET /api/topology
+GET /api/ui-usage
 GET /api/usage
 GET /api/version/latest
 GET /api/worktrees

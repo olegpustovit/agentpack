@@ -1,19 +1,29 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetModules()
   vi.useFakeTimers()
   vi.setSystemTime(60_000)
   vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })))
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })))
+  const { setUseHandler } = await import("./telemetry")
+  const { use, bindUsage } = await import("./ui-usage")
+  setUseHandler(use)
+  bindUsage(() => "/sessions/$machine/$sessionId")
 })
 afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  document.body.innerHTML = ""
 })
 
 function batches() {
-  return vi.mocked(fetch).mock.calls.flatMap(([, options]) => JSON.parse(String(options?.body)).events)
+  return vi.mocked(fetch).mock.calls.flatMap(([, options]) => JSON.parse(String(options?.body)).events ?? [])
+}
+
+function useBatches() {
+  return vi.mocked(fetch).mock.calls.flatMap(([, options]) => JSON.parse(String(options?.body)).uses ?? [])
 }
 
 it("keeps only the last 30 breadcrumbs and correlates the last API trace", async () => {
@@ -77,9 +87,14 @@ it("skips nullish noise and never stringifies rejection bodies into diagnostics"
   reportError(null)
   reportError(undefined)
   reportError("private prompt text")
+  reportError({ constructor: { name: "CustomReject" } })
   reportError(new TypeError("Importing a module script failed."))
   flushTelemetry()
-  expect(batches().map((event) => event.message)).toEqual(["Unhandled rejection", "Importing a module script failed."])
+  expect(batches().map((event) => ({ name: event.name, message: event.message }))).toEqual([
+    { name: "string", message: "Unhandled rejection" },
+    { name: "CustomReject", message: "Unhandled rejection (CustomReject)" },
+    { name: "TypeError", message: "Importing a module script failed." },
+  ])
   expect(JSON.stringify(batches())).not.toContain("private prompt")
 })
 
@@ -98,20 +113,40 @@ it("uses beacon on page hide and does not recurse when uploads fail", async () =
   expect(fetch).toHaveBeenCalledOnce()
 })
 
-it("records named controls and safe route context without form or chat contents", async () => {
+it("records data-ui ids and never reads textContent for breadcrumbs", async () => {
   const { installTelemetry, reportError, flushTelemetry } = await import("./telemetry")
+  const { flushUses } = await import("./ui-usage")
   installTelemetry(() => ({ route: "/sessions/$machine/$sessionId", ui_build_id: "EntryHash", search: { view: "active", prompt: "private prompt", token: "private token", q: "private query" } }))
-  document.body.innerHTML = '<button aria-label="Refresh">icon</button><span id="label">Retry</span><button aria-labelledby="label">icon</button><input value="private input"><div data-slot="agent-message"><a aria-label="private reply" href="#">private chat</a></div>'
-  for (const control of document.querySelectorAll<HTMLElement>("button,input,a")) control.click()
+  const textContent = vi.spyOn(Element.prototype, "textContent", "get")
+  document.body.innerHTML = '<button data-ui="toolbar.commands" aria-label="Command palette">private label</button><button aria-label="Refresh">icon</button><div data-slot="agent-message"><a data-ui="panel.ask" href="#">private chat</a></div>'
+  for (const control of document.querySelectorAll<HTMLElement>("button,a")) control.click()
   reportError(new Error("render failed"))
   flushTelemetry()
+  flushUses()
   const [event] = batches()
   expect(event.route).toBe("/sessions/$machine/$sessionId")
   expect(event.ui_build_id).toBe("EntryHash")
   expect(event.search).toEqual({ view: "active" })
-  expect(event.breadcrumbs.map((crumb: { name: string }) => crumb.name)).toEqual(["Refresh", "Retry"])
+  expect(event.breadcrumbs.map((crumb: { name: string }) => crumb.name)).toEqual(["toolbar.commands", "untagged.button"])
+  expect(useBatches()).toEqual([
+    { id: "toolbar.commands", route: "/sessions/$machine/$sessionId", device: "desktop", n: 1 },
+    { id: "untagged.button", route: "/sessions/$machine/$sessionId", device: "desktop", n: 1 },
+  ])
+  expect(textContent).not.toHaveBeenCalled()
   expect(JSON.stringify(event)).not.toContain("private")
-  document.body.innerHTML = ""
+})
+
+it("flushes uses every five minutes", async () => {
+  const { use, flushUses } = await import("./ui-usage")
+  vi.mocked(fetch).mockClear()
+  use("toolbar.commands")
+  use("toolbar.commands")
+  flushUses()
+  expect(useBatches()).toEqual([{ id: "toolbar.commands", route: "/sessions/$machine/$sessionId", device: "desktop", n: 2 }])
+  vi.mocked(fetch).mockClear()
+  use("sidebar.work")
+  await vi.advanceTimersByTimeAsync(5 * 60_000)
+  expect(useBatches().filter((row) => row.id === "sidebar.work")).toEqual([{ id: "sidebar.work", route: "/sessions/$machine/$sessionId", device: "desktop", n: 1 }])
 })
 
 it("splits multibyte bursts below the server's byte limit without dropping errors", async () => {

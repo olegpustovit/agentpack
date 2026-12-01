@@ -216,7 +216,7 @@ export function LibraryList() {
       </div>
 
       <SourceList aria-label="Library" className="min-h-0 flex-1">
-        <SourceRow render={<Link to="/library/discover" search={true} />} selected={discovering}>
+        <SourceRow data-ui="sidebar.library-discover" render={<Link to="/library/discover" search={true} />} selected={discovering}>
           <Compass aria-hidden className="shrink-0 text-(--fg2) sel:text-(--accent-fg)" />
           <span className="min-w-0 flex-1 truncate">Discover</span>
         </SourceRow>

@@ -25,6 +25,7 @@ import { cacheBuildID, restoreChatQuery } from "@/lib/persist"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { api, ApiError, LOCAL } from "@/lib/api"
+import { use as trackUse } from "@/lib/telemetry"
 import { configQuery } from "@/lib/config"
 import { archiveUnavailableMessage, conversationEventsQuery, conversationErrorMessage, conversationNeedsUpdate, mergeConversationPages, type ConversationPage } from "./queries"
 import type { PromptFrom, ThreadItem } from "./model"
@@ -264,9 +265,13 @@ export default function ConversationPane({
       const target = event.target instanceof Element ? event.target : undefined
       if (target?.closest("[role=dialog], [role=alertdialog], [role=menu], .xterm")) return
       if (!stop && target?.closest("input, textarea")) return
-      if (!stop && subagentId) void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, sub: undefined }) })
-      else if (stop && working && !stopping && !readOnly) stopTurn()
-      else return
+      if (!stop && subagentId) {
+        trackUse("key.escape")
+        void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, sub: undefined }) })
+      } else if (stop && working && !stopping && !readOnly) {
+        trackUse("key.stop")
+        stopTurn()
+      } else return
       event.preventDefault()
     }
     window.addEventListener("keydown", onKey)

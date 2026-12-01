@@ -142,7 +142,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"POST /api/library/agentpacks/{id}/revisions/{revision}/restore",
 		"GET /api/identity", "GET /api/machine", "GET /api/events", "GET /api/agent-sessions", "GET /api/recent", "DELETE /api/recent", "GET /api/packages",
 		"POST /api/packages", "DELETE /api/packages", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
-		"POST /api/worktrees/remove", "POST /api/worktrees/push", "GET /api/limits", "POST /api/limits/refresh", "GET /api/agents",
+		"POST /api/worktrees/remove", "POST /api/worktrees/push", "GET /api/limits", "POST /api/limits/refresh", "GET /api/ui-usage", "GET /api/agents",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",
 		"DELETE /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/logout", "GET /api/agents/defaults", "GET /api/omp/settings", "GET /api/omp/models",
 		"GET /api/node/update", "POST /api/node/update", "POST /api/mcp/credentials/{id}/refresh",

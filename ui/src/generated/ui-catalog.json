@@ -1,0 +1,112 @@
+[
+  {
+    "id": "panel.ask",
+    "area": "Requests",
+    "label": "Answer a question"
+  },
+  {
+    "id": "panel.permission",
+    "area": "Requests",
+    "label": "Answer a permission"
+  },
+  {
+    "id": "settings.limits",
+    "area": "Settings",
+    "label": "Limits"
+  },
+  {
+    "id": "settings.nav-general",
+    "area": "Settings",
+    "label": "General"
+  },
+  {
+    "id": "settings.nav-notifications",
+    "area": "Settings",
+    "label": "Notifications"
+  },
+  {
+    "id": "settings.nav-vault",
+    "area": "Settings",
+    "label": "Vault"
+  },
+  {
+    "id": "settings.topology",
+    "area": "Settings",
+    "label": "Topology"
+  },
+  {
+    "id": "settings.usage",
+    "area": "Settings",
+    "label": "Usage"
+  },
+  {
+    "id": "sidebar.library-discover",
+    "area": "Library",
+    "label": "Discover"
+  },
+  {
+    "id": "sidebar.new-filters",
+    "area": "New session",
+    "label": "Project filters"
+  },
+  {
+    "id": "sidebar.new-session",
+    "area": "Sidebar",
+    "label": "New session (+)"
+  },
+  {
+    "id": "sidebar.pick-agent",
+    "area": "New session",
+    "label": "Pick agent"
+  },
+  {
+    "id": "sidebar.pick-project",
+    "area": "New session",
+    "label": "Pick project"
+  },
+  {
+    "id": "sidebar.start-chat",
+    "area": "New session",
+    "label": "Start chat"
+  },
+  {
+    "id": "sidebar.view-options",
+    "area": "Sidebar",
+    "label": "View options"
+  },
+  {
+    "id": "sidebar.work",
+    "area": "Sidebar",
+    "label": "Work"
+  },
+  {
+    "id": "toolbar.back",
+    "area": "Toolbar",
+    "label": "Back"
+  },
+  {
+    "id": "toolbar.commands",
+    "area": "Toolbar",
+    "label": "Command palette"
+  },
+  {
+    "id": "toolbar.toggle-sidebar",
+    "area": "Toolbar",
+    "label": "Toggle sidebar"
+  },
+  {
+    "id": "toolbar.view-library",
+    "area": "Toolbar",
+    "label": "Library view"
+  },
+  {
+    "id": "toolbar.view-sessions",
+    "area": "Toolbar",
+    "label": "Sessions view"
+  },
+  {
+    "id": "toolbar.view-system",
+    "area": "Toolbar",
+    "label": "System view"
+  }
+]

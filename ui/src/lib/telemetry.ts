@@ -8,6 +8,7 @@ let page = (): PageContext => ({ route: "", search: {} })
 let lastTrace = ""
 let minute = 0, count = 0
 let timer: ReturnType<typeof setTimeout> | undefined
+let onUse: ((id: string) => void) | undefined
 
 export function breadcrumb(crumb: Crumb) {
   crumbs.push({ ...crumb, name: crumb.name.slice(0, 128) })
@@ -35,9 +36,10 @@ export function reportError(error: unknown, traceparent = lastTrace ? `00-${last
   // Nullish reasons are resource/cancel noise that became thousands of bare "Unhandled rejection" rows.
   if (error == null || expected(error)) return
   const { route, search, ui_build_id } = page()
-  const name = (error instanceof Error ? error.name : "Error").slice(0, 80)
+  const o = typeof error === "object" && error !== null
+  const name = (error instanceof Error ? error.name : o ? String((error as { name?: string }).name || (error as object).constructor?.name || "Object") : typeof error).slice(0, 80)
   // Never String(error): a rejected prompt/body must not reach diagnostics.
-  const message = (error instanceof Error ? error.message : "Unhandled rejection").slice(0, 1024)
+  const message = (error instanceof Error ? error.message : o ? `Unhandled rejection (${(error as object).constructor?.name || "Object"})` : "Unhandled rejection").slice(0, 1024)
   if (!message) return
   const now = Date.now(), key = `${name}:${message}:${route}`
   for (const [key, at] of seen) if (now - at >= 10_000) seen.delete(key)
@@ -68,6 +70,14 @@ export function flushTelemetry(beacon = false) {
   }
 }
 
+export function use(id: string) {
+  onUse?.(id)
+}
+
+export function setUseHandler(handler: (id: string) => void) {
+  onUse = handler
+}
+
 export function installTelemetry(context: () => PageContext) {
   page = context
   // event.error is null for resource load failures; reporting that produced the bare Unhandled rejection storm.
@@ -75,10 +85,10 @@ export function installTelemetry(context: () => PageContext) {
   window.addEventListener("unhandledrejection", (event) => reportError(event.reason))
   window.addEventListener("pagehide", () => flushTelemetry(true))
   document.addEventListener("click", (event) => {
-    const control = event.target instanceof Element ? event.target.closest("button,a,[role=button],[role=menuitem]") : null
-    if (control?.closest('[aria-label="Conversation"],[data-slot="agent-message"],[data-slot="user-bubble"]')) return
-    const label = control?.getAttribute("aria-labelledby")
-    const name = control?.getAttribute("aria-label") || (label ? label.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(" ") : control?.textContent)
-    if (name) breadcrumb({ kind: "click", name: name.trim().slice(0, 80) })
+    const t = event.target
+    if (!(t instanceof Element) || t.closest('[aria-label="Conversation"],[data-slot="agent-message"],[data-slot="user-bubble"]')) return
+    const id = t.closest<HTMLElement>("[data-ui]")?.getAttribute("data-ui")?.trim()
+      || ((c) => c && `untagged.${(c.getAttribute("role") || c.tagName).toLowerCase()}`)(t.closest("button,a,[role=button],[role=menuitem]"))
+    if (id) use(id)
   }, { capture: true, passive: true })
 }
