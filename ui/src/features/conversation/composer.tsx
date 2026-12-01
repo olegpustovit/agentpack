@@ -209,7 +209,6 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
   return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, pendingSends, send, resume }
 }
 
-// Context used, as a ring. At 75 % it turns to the warning colour: compact before the agent does it mid-task.
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
 export function Composer({
   composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact,
@@ -591,7 +590,7 @@ export function Composer({
               <ContextMeter
                 used={parent.context_tokens}
                 limit={parent.context_limit}
-                parts={contextParts(parent.items, parent.context_tokens, info?.context_rules)}
+                parts={contextParts(parent.items, parent.context_tokens)}
                 compact={compact}
                 compactReason={`${agentName} doesn't offer compaction.`}
                 onCompactDraft={() => {
