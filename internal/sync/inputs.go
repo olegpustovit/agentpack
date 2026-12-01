@@ -19,7 +19,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-const stagingLayoutVersion = "6"
+const stagingLayoutVersion = "7"
 
 type launchState struct {
 	Digest string `json:"digest"`

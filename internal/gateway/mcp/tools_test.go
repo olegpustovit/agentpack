@@ -154,3 +154,9 @@ func TestTranscriptItemsAreTyped(t *testing.T) {
 		t.Fatalf("URL question: %+v", url)
 	}
 }
+
+func (fakeHost) CodeMCPTools(context.Context) ([]*mcp.Tool, error) { return nil, nil }
+
+func (fakeHost) CallCodeMCPTool(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, errors.New("unknown connected MCP tool")
+}

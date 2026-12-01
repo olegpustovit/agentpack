@@ -92,6 +92,9 @@ type Gateway struct {
 	agents            agentAccounts
 	tailnet           mesh.Cache
 	mcpBroker         mcpBroker
+	codeMCPMu         sync.Mutex
+	codeMCP           map[codeMCPKey]*codeMCPClient
+	codeMCPClosed     bool
 	push              pushWatch
 	omp               ompSettings
 	found             folderDiscovery
@@ -211,6 +214,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		gateway.closing = true
 		gateway.operationMu.Unlock()
 		background.Wait()
+		gateway.closeCodeMCP(ctx, "", true)
 		gateway.starting.Wait()
 		gateway.operations.Wait()
 	}()

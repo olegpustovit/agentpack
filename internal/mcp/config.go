@@ -50,12 +50,24 @@ const (
 	DotAgents Source = ".agents"
 )
 
+// RemoteBridge is a resolved HTTP bridge binding. It carries configuration and a
+// Vault reference, never the Vault value.
+type RemoteBridge struct {
+	Credential string            `json:"credential"`
+	URL        string            `json:"url"`
+	SSE        bool              `json:"sse,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+}
+
+const RemoteBridgesFile = "mcp-http-bridges.json"
+
 type Entry struct {
 	Server Server
 	Source Source
 	// Module and CacheKey name the package a plugin's server came from.
 	Module   string
 	CacheKey string
+	Bridge   *RemoteBridge `json:"-"`
 }
 
 type Entries map[string]Entry

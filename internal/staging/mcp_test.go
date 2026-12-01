@@ -1,12 +1,14 @@
 package staging
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	base "github.com/olegpustovit/agentpack/internal/harness"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -102,5 +104,46 @@ func TestCollectMCPReadsEveryPublishedPluginLocation(t *testing.T) {
 	winner := entries["context-mode"]
 	if *winner.Server.Command != "node" || winner.Server.Args[0] != "${CLAUDE_PLUGIN_ROOT}/start.mjs" || winner.Module != "github.com/o/inline" || winner.CacheKey != "b-inline" || winner.Source != mcp.Plugin {
 		t.Fatalf("context-mode = %#v", winner)
+	}
+}
+
+func TestProjectedRemoteBridgesUseTheHarnessLogin(t *testing.T) {
+	endpoint, cmd := "https://inbox.example/mcp", "docker"
+	entries := mcp.Entries{
+		"inbox":    {Server: mcp.Server{URL: &endpoint}},
+		"shadowed": {Server: mcp.Server{URL: &endpoint}},
+		"local":    {Server: mcp.Server{Command: &cmd, Credential: "env"}},
+	}
+	index := mcp.CredentialIndex{Credentials: []mcp.CredentialRef{
+		{ID: "default", Match: endpoint, Kind: mcp.CredentialOAuth},
+		{ID: "chosen", Match: endpoint, Kind: mcp.CredentialHeader},
+		{ID: "env", Kind: mcp.CredentialEnv},
+	}}
+	bridged, _ := mcp.ApplyCredentials(entries, index, mcp.ProjectLogins{URLs: map[string]string{endpoint: "chosen"}}, "/bin/agentpack")
+	projection := base.MCPProjection{Servers: []base.MCPProjectedServer{
+		{Name: "inbox"}, {Name: "shadowed", Winner: "user"}, {Name: "local"},
+	}}
+	got := projectedRemoteBridges(bridged, projection)
+	if len(got) != 1 || got["inbox"].Credential != "chosen" || got["inbox"].URL != endpoint {
+		t.Fatalf("remote bindings %+v", got)
+	}
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	if err := writeRemoteBridges(bundle, map[base.Target]map[string]mcp.RemoteBridge{base.Claude: got}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bundle, mcp.RemoteBridgesFile)
+	var recorded map[base.Target]map[string]mcp.RemoteBridge
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &recorded); err != nil || recorded[base.Claude]["inbox"].Credential != "chosen" {
+		t.Fatalf("staged bindings %s, error %v", data, err)
+	}
+	if err := writeRemoteBridges(bundle, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("removed bindings are still staged: %v", err)
 	}
 }

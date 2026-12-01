@@ -750,7 +750,11 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 
 func (g *Gateway) stopSession(ctx context.Context, id, requestID string) error {
 	if requestID == "" {
-		return network.StopWorker(ctx, g.options.Home, id)
+		if err := network.StopWorker(ctx, g.options.Home, id); err != nil {
+			return err
+		}
+		g.closeCodeMCP(ctx, id, false)
+		return nil
 	}
 	record, err := network.ReadWorkerRecord(g.options.Home, id)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -766,7 +770,11 @@ func (g *Gateway) stopSession(ctx context.Context, id, requestID string) error {
 	if record.Secret == "" || !bytes.Equal(claimed, fingerprint[:]) {
 		return nil
 	}
-	return network.ControlWorkerRecord(ctx, record, "stop", requestID)
+	if err := network.ControlWorkerRecord(ctx, record, "stop", requestID); err != nil {
+		return err
+	}
+	g.closeCodeMCP(ctx, id, false)
+	return nil
 }
 
 var (
@@ -1097,6 +1105,7 @@ func (g *Gateway) runReaper(ctx context.Context, interval time.Duration) {
 			g.chatLifecycle.Lock()
 			g.reapStoppedChats(ctx)
 			g.chatLifecycle.Unlock()
+			g.closeCodeMCP(ctx, "", false)
 		}
 	}
 }

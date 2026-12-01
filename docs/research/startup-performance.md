@@ -212,6 +212,26 @@ go test ./internal/sync -run '^$' -bench 'Benchmark(MaterializationHome|CodexSet
 After the change, individual cold runs ranged from 14.8 to 46.7 ms. These
 shared-host measurements leave the Linux ARM64 release budget unverified.
 
+## Code-mode HTTP bridge staging (2026-12-01)
+
+Linux amd64, Intel i9-12900K, Go 1.27.3. Each value is the median of
+five 250 ms runs with the existing 32 MiB history fixture. The baseline
+was `b1c86450`.
+
+| Benchmark | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| MaterializationHome | 119.264 | 115.324 |
+| CodexSetup/warm | 0.137 | 0.129 |
+| CodexSetup/cold | 14.367 | 9.247 |
+
+```sh
+go test ./internal/sync -run '^$' -bench '^BenchmarkMaterializationHome$' -benchtime=250ms -count=5
+go test ./internal/sync -run '^$' -bench '^BenchmarkCodexSetup$/(cold|warm)$' -benchtime=250ms -count=5
+```
+
+MaterializationHome exceeded the reference target on this host in both
+revisions. The ARM64 release budget was not measured.
+
 ## State migration release check — Linux ARM64
 
 Measured 2026-11-15 on the deployment host (`oracle-vm`, aarch64 Neoverse-N1,

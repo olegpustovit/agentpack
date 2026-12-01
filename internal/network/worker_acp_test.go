@@ -24,7 +24,9 @@ import (
 	"github.com/olegpustovit/agentpack/internal/acp/acptest"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
@@ -1588,5 +1590,47 @@ func TestDropSharedEnvRemovesAnAgentsSecrets(t *testing.T) {
 	}
 	if os.Getenv("OTHER") != "kept" {
 		t.Fatal("unrelated variable removed")
+	}
+}
+
+func TestSnapshotRemoteBridgesUsesTheSelectedHarness(t *testing.T) {
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	project, sessionDir := t.TempDir(), t.TempDir()
+	launch := base.LaunchContext{ProjectRoot: project, Mode: mode.ImplicitEffective()}
+	plugins, err := paths.StagingPluginsDirForMode(project, launch.Mode.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(plugins, paths.StagedAgentpackBundleName)
+	if err := os.MkdirAll(staged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(sessionDir, mcp.RemoteBridgesFile)
+	snapshot := func(target base.Target) error { return snapshotRemoteBridges(launch, sessionDir, target) }
+	if err := snapshot(base.Claude); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(staged, mcp.RemoteBridgesFile)
+	if err := os.WriteFile(path, []byte(`{"claude":{"test":{"credential":"picked"}},"opencode":{"other":{"credential":"hidden"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot(base.Grok); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("snapshot exists for a target without bindings: %v", err)
+	}
+	if err := snapshot(base.Claude); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil || string(data) != `{"test":{"credential":"picked"}}` {
+		t.Fatalf("snapshot %s: %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot(base.Claude); err == nil {
+		t.Fatal("invalid staged bindings accepted")
 	}
 }

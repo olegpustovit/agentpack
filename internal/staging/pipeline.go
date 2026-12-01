@@ -173,6 +173,7 @@ func (pipeline Pipeline) Rebuild() (_ []string, rebuildErr error) {
 		return nil, err
 	}
 	var mcpProjections []base.MCPProjection
+	bridges := make(map[base.Target]map[string]mcp.RemoteBridge)
 	if len(merged) != 0 {
 		for _, candidate := range harnesses {
 			projection, err := candidate.PlanMCP(merged, ctx)
@@ -183,7 +184,13 @@ func (pipeline Pipeline) Rebuild() (_ []string, rebuildErr error) {
 				return nil, fmt.Errorf("write MCP %s: %w", candidate.Target, err)
 			}
 			mcpProjections = append(mcpProjections, projection)
+			if servers := projectedRemoteBridges(merged, projection); len(servers) != 0 {
+				bridges[candidate.Target] = servers
+			}
 		}
+	}
+	if err := writeRemoteBridges(bundle, bridges); err != nil {
+		return nil, err
 	}
 	declaredServers, err := CollectLSP(pipeline.Lock, &pipeline.Mode)
 	if err != nil {
@@ -527,7 +534,11 @@ func (pipeline Pipeline) managedRebuildPaths(ctx base.StageContext, harnesses []
 	if err != nil {
 		return nil, err
 	}
-	managed = append(managed, pluginRoots)
+	plugins, err := paths.StagingPluginsDirForMode(pipeline.ProjectRoot, pipeline.Mode.Name())
+	if err != nil {
+		return nil, err
+	}
+	managed = append(managed, pluginRoots, filepath.Join(plugins, paths.StagedAgentpackBundleName, mcp.RemoteBridgesFile))
 	manifestPath, err := paths.StagedManifestPath(pipeline.ProjectRoot, pipeline.Mode.Name())
 	if err != nil {
 		return nil, err

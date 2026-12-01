@@ -25,12 +25,12 @@ import (
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
-
-	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir string, conv *ConversationSession) (conversation *ConversationSession, cleanup func(), result error) {
@@ -45,6 +45,12 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 	}()
 	if err := paths.EnsurePrivateDirectory(sessionDir); err != nil {
 		return nil, nil, fmt.Errorf("protect ACP session directory: %w", err)
+	}
+	// A restart must not offer the previous agent's bindings during its handshake.
+	if launch.Session.CodeMode {
+		if err := os.Remove(filepath.Join(sessionDir, mcp.RemoteBridgesFile)); err != nil && !os.IsNotExist(err) {
+			return nil, nil, err
+		}
 	}
 	switch os.Getenv("AGENTPACK_TEST_ACP") {
 	case "1":
@@ -252,8 +258,19 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	var stopping atomic.Bool
 	exitCode := &atomic.Int32{}
 	exitCode.Store(-1)
+	clearBridges := func() {
+		if !launch.Session.CodeMode {
+			return
+		}
+		if err := os.Remove(filepath.Join(sessionDir, mcp.RemoteBridgesFile)); err != nil && !os.IsNotExist(err) {
+			_, event := obs.Start(ctx, "worker", "remove_mcp_bindings")
+			event.Fail(err)
+			event.End()
+		}
+	}
 	cleanup := func() {
 		stopping.Store(true)
+		clearBridges()
 		conv.setShell(nil)
 		cancel()
 		if client.Terminals != nil {
@@ -290,6 +307,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			event.Fail(err)
 			event.End()
 		}
+		clearBridges()
 		appendACPAgentExit(log)
 		cancel()
 		close(agentDone)
@@ -314,6 +332,11 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			rewriter.mu.Lock()
 			acpLaunch.Rewrite = rewrite
 			rewriter.mu.Unlock()
+		}
+		if launch.Session.CodeMode && launchCtx.AgentpackTools {
+			if err := snapshotRemoteBridges(launchCtx, sessionDir, target); err != nil {
+				return err
+			}
 		}
 		conv.configureACPGoal(initialize.Meta, prompter.pauseGoal)
 		return nil
@@ -1396,3 +1419,25 @@ func AgentEntry(name string) (registry.Entry, bool) {
 
 // Agents are the registry entries the gateway reads, signs in and probes; tests replace them.
 var Agents = registry.All()
+
+func snapshotRemoteBridges(launch base.LaunchContext, sessionDir string, target base.Target) error {
+	plugins, err := paths.StagingPluginsDirForMode(launch.ProjectRoot, launch.Mode.Name())
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(plugins, paths.StagedAgentpackBundleName, mcp.RemoteBridgesFile))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var targets map[base.Target]json.RawMessage
+	if err := json.Unmarshal(data, &targets); err != nil {
+		return errors.New("invalid staged MCP bridge bindings")
+	}
+	if data := targets[target]; len(data) != 0 {
+		return paths.WriteAtomic(filepath.Join(sessionDir, mcp.RemoteBridgesFile), data, 0o600)
+	}
+	return nil
+}

@@ -290,8 +290,12 @@ func ApplyCredentials(entries Entries, index CredentialIndex, logins ProjectLogi
 		bridged := Server{Command: &executable, Disabled: server.Disabled}
 		switch {
 		case server.IsRemote() && ref.Kind != CredentialEnv:
-			bridged.Args = []string{"mcp-bridge", ref.ID, "--url", *server.URL}
-			if server.Type != nil && strings.EqualFold(*server.Type, "sse") {
+			entry.Bridge = &RemoteBridge{
+				Credential: ref.ID, URL: *server.URL, Headers: server.Headers,
+				SSE: server.Type != nil && strings.EqualFold(*server.Type, "sse"),
+			}
+			bridged.Args = []string{"mcp-bridge", entry.Bridge.Credential, "--url", entry.Bridge.URL}
+			if entry.Bridge.SSE {
 				bridged.Args = append(bridged.Args, "--sse")
 			}
 			for _, key := range sortedKeys(server.Headers) {

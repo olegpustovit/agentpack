@@ -38,6 +38,8 @@ type bridgeCredential struct {
 	home, id string
 	mu       sync.Mutex
 	secret   *mcpBridgeSecret
+	// Gateway-side clients recheck account ownership at dispatch.
+	fetch func(context.Context, int64) (mcpBridgeSecret, error)
 }
 
 func (c *bridgeCredential) request(ctx context.Context, method, path string, body io.Reader) (mcpBridgeSecret, error) {
@@ -62,6 +64,9 @@ func (c *bridgeCredential) request(ctx context.Context, method, path string, bod
 }
 
 func (c *bridgeCredential) get(ctx context.Context) (mcpBridgeSecret, error) {
+	if c.fetch != nil {
+		return c.fetch(ctx, 0)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.secret != nil && usable(*c.secret, time.Now()) {
@@ -77,6 +82,10 @@ func (c *bridgeCredential) get(ctx context.Context) (mcpBridgeSecret, error) {
 
 // refresh asks for a token newer than the one the server rejected; concurrent rejections refresh once.
 func (c *bridgeCredential) refresh(ctx context.Context, rejected int64) error {
+	if c.fetch != nil {
+		_, err := c.fetch(ctx, rejected)
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.secret != nil && c.secret.Generation > rejected {
@@ -97,9 +106,14 @@ type bridgeTransport struct {
 	headers    map[string]string
 	version    func() string
 	base       http.RoundTripper
+	// The SDK's legacy SSE transport accepts an endpoint named by the server.
+	allow func(*http.Request) bool
 }
 
 func (t *bridgeTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if t.allow != nil && !t.allow(request) {
+		return nil, errors.New("MCP request left the configured origin")
+	}
 	for attempt := 0; ; attempt++ {
 		var secret mcpBridgeSecret
 		var err error
@@ -120,8 +134,10 @@ func (t *bridgeTransport) RoundTrip(request *http.Request) (*http.Response, erro
 		for key, value := range secret.Headers {
 			out.Header.Set(key, value)
 		}
-		if version := t.version(); version != "" && out.Header.Get("MCP-Protocol-Version") == "" {
-			out.Header.Set("MCP-Protocol-Version", version)
+		if t.version != nil && out.Header.Get("MCP-Protocol-Version") == "" {
+			if version := t.version(); version != "" {
+				out.Header.Set("MCP-Protocol-Version", version)
+			}
 		}
 		response, err := t.base.RoundTrip(out)
 		if err != nil || t.credential == nil || response.StatusCode != http.StatusUnauthorized || attempt > 0 || request.Body != nil && request.GetBody == nil {

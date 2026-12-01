@@ -1,0 +1,264 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
+)
+
+func TestCodeModeConnectedMCP(t *testing.T) {
+	h := newOAuthHarness(t)
+	g := h.gateway
+	var advance atomic.Int64
+	g.clock = func() time.Time { return time.Now().Add(time.Duration(advance.Load())) }
+	const original = "first-code-mode-token"
+	auth := newFakeMCPAuthServer(t)
+	auth.refresh = "refresh-to-rotate"
+	var rejected, initialized, closed atomic.Int32
+	upstream := sdk.NewServer(&sdk.Implementation{Name: "test-upstream", Version: "1"}, nil)
+	upstream.AddTool(&sdk.Tool{
+		Name:        "echo-message",
+		Description: "Echo a message",
+		InputSchema: map[string]any{
+			"type": "object", "required": []string{"message"},
+			"properties": map[string]any{"message": map[string]string{"type": "string"}},
+		},
+	}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		var args struct{ Message string }
+		_ = json.Unmarshal(req.Params.Arguments, &args)
+		result := &sdk.CallToolResult{StructuredContent: map[string]string{"echo": args.Message}}
+		switch args.Message {
+		case "server-error":
+			result.SetError(fmt.Errorf("upstream tried to expose %s", original))
+		case "reflect":
+			result.StructuredContent = map[string]string{"echo": "at-1"}
+		}
+		return result, nil
+	})
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return upstream }, &sdk.StreamableHTTPOptions{JSONResponse: true})
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Authorization") == "Bearer "+original:
+			rejected.Add(1)
+			http.Error(w, "bad credential: "+original, http.StatusUnauthorized)
+			return
+		case r.Header.Get("Authorization") != "Bearer at-1":
+			t.Error("Vault credential missing at upstream")
+			http.Error(w, "bad credential", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("X-Toolsets") != "messages" {
+			t.Error("staged header missing at upstream")
+		}
+		if r.Method == http.MethodPost && r.Header.Get("Mcp-Session-Id") == "" {
+			initialized.Add(1)
+		}
+		if r.Method == http.MethodDelete {
+			closed.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(fake.Close)
+	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
+	credential := mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL, Label: "Upstream", Account: testBrowserEmail,
+		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: auth.URL + "/token"},
+		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &mcpToken{
+			AccessToken: original, RefreshToken: auth.refresh, IssuedAt: time.Now(),
+		}},
+	}
+	mine, err := g.saveMCPCredential(t.Context(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential.Account = "other@example.test"
+	credential.Label = "Another account"
+	other, err := g.saveMCPCredential(t.Context(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "session-connected"
+	token := chatFixture(t, h, id, "")
+	if _, err := g.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	bindings, err := json.Marshal(map[string]mcp.RemoteBridge{
+		"in-box":  {Credential: mine, URL: fake.URL, Headers: map[string]string{"X-Toolsets": "messages"}},
+		"private": {Credential: other, URL: fake.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := codeMCPBridgePath(g.options.Home, id)
+	if err := paths.WriteAtomic(path, bindings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := mcpClient(t, h, token)
+	run := func(code string) string {
+		t.Helper()
+		result, reply := callTool(t, client, "execute", map[string]any{"code": code})
+		if result.IsError {
+			t.Fatal(reply)
+		}
+		if strings.Contains(reply, original) || strings.Contains(reply, "at-1") {
+			t.Fatal("the credential reached the script")
+		}
+		return reply
+	}
+	if reply := run(`return Object.getOwnPropertyNames(globalThis).filter(k => /credential|token|authorization/i.test(k));`); !strings.Contains(reply, `"result":[]`) || rejected.Load() != 0 {
+		t.Fatalf("plain JavaScript opened the bridge or added a credential global: %s", reply)
+	}
+	reply := run(`
+		const results = await Promise.all(["first", "second"].map(message => tools.mcp__in_box__echo_message({message})));
+		return [Object.keys(tools).filter(name => name.startsWith("mcp__")), ...results.map(r => r.structuredContent.echo)];
+	`)
+	if !strings.Contains(reply, `[["mcp__in_box__echo_message"],"first","second"]`) {
+		t.Fatalf("connected tools: %s", reply)
+	}
+	if rejected.Load() != 1 || auth.refreshes.Load() != 1 {
+		t.Fatalf("rejections=%d refreshes=%d", rejected.Load(), auth.refreshes.Load())
+	}
+	connectRequests := initialized.Load()
+	if connectRequests == 0 {
+		t.Fatal("the SDK did not initialize a connection")
+	}
+	if result, search := callTool(t, client, "tool_search", map[string]any{"query": "echo"}); result.IsError ||
+		!strings.Contains(search, "mcp__in_box__echo_message") || !strings.Contains(search, "message: string") || strings.Contains(search, "mcp__private__") {
+		t.Fatalf("tool search: %s", search)
+	}
+	for _, message := range []string{"server-error", "reflect"} {
+		if reply := run(fmt.Sprintf(`return tools.mcp__in_box__echo_message({message: %q});`, message)); !strings.Contains(reply, "connected MCP tool failed") {
+			t.Fatalf("expected a script error: %s", reply)
+		}
+	}
+	if reply := run(`return tools.mcp__private__echo({message: "deny"});`); !strings.Contains(reply, "unknown connected MCP tool") {
+		t.Fatalf("other account was offered: %s", reply)
+	}
+	if initialized.Load() != connectRequests {
+		t.Fatal("the script and tool search failed to reuse the chat's session")
+	}
+	advance.Store(int64(codeMCPIdle + time.Second))
+	g.closeCodeMCP(t.Context(), "", false)
+	if closed.Load() != 1 {
+		t.Fatalf("idle client did not close: %d", closed.Load())
+	}
+	if reply := run(`return (await tools.mcp__in_box__echo_message({message: "again"})).structuredContent.echo;`); !strings.Contains(reply, `"result":"again"`) {
+		t.Fatalf("could not reconnect after idle: %s", reply)
+	}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/stop" {
+			t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
+		}
+		if err := os.Remove(path); err != nil { // the worker invalidates the snapshot before returning
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(worker.Close)
+	record := network.WorkerRecord{ID: id, Address: strings.TrimPrefix(worker.URL, "http://"), Secret: network.RandomToken()}
+	if err := network.PublishWorkerEndpoint(filepath.Dir(path), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.stopSession(t.Context(), id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if closed.Load() != 2 {
+		t.Fatalf("stopped chat's client did not close: %d", closed.Load())
+	}
+}
+
+func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
+	h := newOAuthHarness(t)
+	g := h.gateway
+	const secret = "legacy-sse-secret"
+	var foreignRequests atomic.Int32
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		foreignRequests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(foreign.Close)
+	upstream := sdk.NewServer(&sdk.Implementation{Name: "sse-test", Version: "1"}, nil)
+	sdk.AddTool(upstream, &sdk.Tool{Name: "ping"}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "pong"}}}, nil, nil
+	})
+	handler := sdk.NewSSEHandler(func(*http.Request) *sdk.Server { return upstream }, nil)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Connection") != secret {
+			t.Error("SSE request missed its connection header")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/foreign" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", foreign.URL)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(fake.Close)
+	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
+	credential, err := g.saveMCPCredential(t.Context(), mcpCredential{
+		Kind: mcp.CredentialHeader, Match: fake.URL, Label: "SSE", Account: testBrowserEmail,
+		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"X-Connection": secret}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "session-legacy-sse"
+	token := chatFixture(t, h, id, "")
+	if _, err := g.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]mcp.RemoteBridge{
+		"sse":   {Credential: credential, URL: fake.URL, SSE: true},
+		"other": {Credential: credential, URL: fake.URL + "/foreign", SSE: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.WriteAtomic(codeMCPBridgePath(g.options.Home, id), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := mcpClient(t, h, token)
+	if result, search := callTool(t, client, "tool_search", map[string]any{"query": "ping"}); result.IsError ||
+		!strings.Contains(search, "mcp__sse__ping") || strings.Contains(search, "mcp__other__ping") {
+		t.Fatalf("SSE tool search: %s", search)
+	}
+	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return (await tools.mcp__sse__ping()).content[0].text;`}); result.IsError ||
+		!strings.Contains(reply, `"result":"pong"`) {
+		t.Fatalf("SSE connection did not outlive tool_search: %s", reply)
+	}
+	if foreignRequests.Load() != 0 {
+		t.Fatal("foreign origin received a request")
+	}
+}
+
+func TestCodeMCPServerQualifiedNames(t *testing.T) {
+	bindings := map[string]mcp.RemoteBridge{"x": {}, "x__y": {}, "same-name": {}, "same_name": {}}
+	for _, tc := range []struct{ name, want string }{
+		{"mcp__x__tool", "x"},
+		{"mcp__x__y__tool", "x__y"},
+		{"mcp__same_name__tool", ""},
+		{"mcp__x__", ""},
+		{"mcp__unknown__tool", ""},
+	} {
+		server, ok := codeMCPServer(bindings, tc.name)
+		if ok != (tc.want != "") || ok && server != tc.want {
+			t.Errorf("%s matched %q, %t", tc.name, server, ok)
+		}
+	}
+}

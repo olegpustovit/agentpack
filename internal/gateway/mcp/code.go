@@ -115,15 +115,16 @@ func (e *codeEngine) registerTools(m *Server, server *mcp.Server, cat *catalog) 
 	addTool(m, server, cat, "wait_cell", "Wait for a script cell by cell_id. Returns new output, an error, or the final result. Set terminate to stop the cell. max_output_tokens defaults to the execute budget.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in codeWaitIn) (*mcp.CallToolResult, codeExecuteOut, error) {
 		return e.handleWait(ctx, in)
 	})
-	addTool(m, server, cat, "tool_search", "Search agentpack tools by name and description; returns TypeScript declarations.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
-		return e.handleSearch(cat, in)
+	addTool(m, server, cat, "tool_search", "Search agentpack and connected MCP tools by name and description; returns TypeScript declarations.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
+		return e.handleSearch(ctx, cat, in)
 	})
 }
 
 func (e *codeEngine) executeDescription(cat *catalog) string {
 	var b strings.Builder
-	b.WriteString("Run JavaScript that chains agentpack tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. ")
+	b.WriteString("Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. ")
 	b.WriteString("Globals: tools.<name>(input) for each catalog tool (excluding execute, wait_cell, tool_search); tools.wait for sessions; tools.sh(cmd or {cmd, cwd?, timeout_ms?, node?}) for shell; ")
+	b.WriteString("Use tool_search to discover connected tools named tools.mcp__server__tool. ")
 	b.WriteString("text(value), console.log, store(key,value), load(key), yield_control(), exit(), setTimeout, clearTimeout. ")
 	b.WriteString("When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n")
 	for _, entry := range cat.entries {
@@ -180,7 +181,7 @@ func (e *codeEngine) handleWait(ctx context.Context, in codeWaitIn) (*mcp.CallTo
 	return nil, out, err
 }
 
-func (e *codeEngine) handleSearch(cat *catalog, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
+func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 10
@@ -191,7 +192,19 @@ func (e *codeEngine) handleSearch(cat *catalog, in codeSearchIn) (*mcp.CallToolR
 		entry toolCatalogEntry
 	}
 	var hits []scored
-	for _, entry := range cat.entries {
+	entries := slices.Clone(cat.entries)
+	tools, err := e.m.host.CodeMCPTools(ctx)
+	if err != nil {
+		return nil, codeSearchOut{}, err
+	}
+	for _, tool := range tools {
+		var schema *jsonschema.Schema
+		if raw, err := json.Marshal(tool.InputSchema); err == nil {
+			_ = json.Unmarshal(raw, &schema)
+		}
+		entries = append(entries, toolCatalogEntry{name: tool.Name, description: tool.Description, input: schema})
+	}
+	for _, entry := range entries {
 		if codeExcluded[entry.name] {
 			continue
 		}
@@ -646,7 +659,47 @@ func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat 
 			return json.Marshal(out)
 		})
 	})
-	_ = vm.Set("tools", tools)
+	connected := func(name string) goja.Value {
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			return async(call.Argument(0), func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
+				return c.e.m.host.CallCodeMCPTool(ctx, name, data)
+			})
+		})
+	}
+	// A direct call only opens its own server. Enumerating tools explicitly
+	// discovers the connected catalog, just as tool_search does.
+	listed := false
+	ownKeys, _ := goja.AssertFunction(vm.Get("Reflect").ToObject(vm).Get("ownKeys"))
+	_ = vm.Set("tools", vm.NewProxy(tools, &goja.ProxyTrapConfig{
+		Get: func(target *goja.Object, name string, _ goja.Value) goja.Value {
+			if value := target.Get(name); value != nil {
+				return value
+			}
+			if strings.HasPrefix(name, "mcp__") {
+				return connected(name)
+			}
+			return nil
+		},
+		OwnKeys: func(target *goja.Object) *goja.Object {
+			if !listed {
+				discovered, err := c.e.m.host.CodeMCPTools(c.ctx)
+				if err != nil {
+					panic(vm.NewTypeError("%s", err))
+				}
+				for _, tool := range discovered {
+					if target.Get(tool.Name) == nil {
+						_ = target.Set(tool.Name, connected(tool.Name))
+					}
+				}
+				listed = true
+			}
+			keys, err := ownKeys(goja.Undefined(), target)
+			if err != nil {
+				panic(err)
+			}
+			return keys.ToObject(vm)
+		},
+	}))
 	text := func(call goja.FunctionCall) goja.Value {
 		switch value := call.Argument(0).(type) {
 		case goja.String:
@@ -700,11 +753,10 @@ func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat 
 	})
 }
 
+var tsIdentifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]*$`)
+
 // schemaToTS renders JSON Schema as a TypeScript declare for one tool input.
 func schemaToTS(name string, schema *jsonschema.Schema) (string, bool) {
-	if schema == nil {
-		return fmt.Sprintf("declare function %s(input: unknown): unknown;\n", name), false
-	}
 	body, truncated := renderTSType(schema, 0)
 	decl := fmt.Sprintf("declare function %s(input: %s): unknown;\n", name, body)
 	if len(decl) > codeTSTypeBudget {
@@ -744,6 +796,9 @@ func renderTSType(schema *jsonschema.Schema, depth int) (string, bool) {
 			comment := ""
 			if prop != nil && prop.Description != "" {
 				comment = fmt.Sprintf("  /** %s */\n", strings.ReplaceAll(prop.Description, "*/", ""))
+			}
+			if !tsIdentifier.MatchString(k) {
+				k = strconv.Quote(k)
 			}
 			fields = append(fields, fmt.Sprintf("%s  %s%s: %s;", comment, k, opt, ts))
 		}

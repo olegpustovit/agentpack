@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -208,4 +209,35 @@ func applyMCPCredentials(projectRoot string, entries mcp.Entries) (mcp.Entries, 
 		log.Printf("warning: %s", note)
 	}
 	return applied, nil
+}
+
+func projectedRemoteBridges(entries mcp.Entries, projection base.MCPProjection) map[string]mcp.RemoteBridge {
+	var bridges map[string]mcp.RemoteBridge
+	for _, server := range projection.Servers {
+		if bridge := entries[server.Name].Bridge; bridge != nil && server.Winner != "user" {
+			if bridges == nil {
+				bridges = make(map[string]mcp.RemoteBridge)
+			}
+			bridges[server.Name] = *bridge
+		}
+	}
+	return bridges
+}
+
+func writeRemoteBridges(bundle string, bridges map[base.Target]map[string]mcp.RemoteBridge) error {
+	path := filepath.Join(bundle, mcp.RemoteBridgesFile)
+	if len(bridges) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	data, err := json.Marshal(bridges)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		return err
+	}
+	return paths.WriteAtomic(path, data, 0o600)
 }
