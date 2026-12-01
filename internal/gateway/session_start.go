@@ -142,6 +142,8 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 			Mode: record.Session.Mode, Transport: "acp", ParentID: input.ParentID, Tools: &record.Session.Tools,
 			forkSessionID: record.Session.AgentSessionID, definitionRoot: record.Session.DefinitionRoot,
 			forkKeepNativeSubagents: record.Session.KeepNativeSubagents,
+			forkCodeMode:            record.Session.CodeMode,
+			forkReplaceShell:        record.Session.ReplaceShell,
 		})
 		writeSessionStart(w, r, info, err)
 		return
@@ -155,6 +157,8 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 		ParentID:            input.ParentID,
 		Tools:               record.Session.Tools,
 		KeepNativeSubagents: record.Session.KeepNativeSubagents,
+		CodeMode:            record.Session.CodeMode,
+		ReplaceShell:        record.Session.ReplaceShell,
 	}, record.Session.AgentSessionID)
 	writeSessionStart(w, r, info, err)
 }
@@ -369,6 +373,8 @@ type chatStartRequest struct {
 	forkSessionID           string
 	definitionRoot          string
 	forkKeepNativeSubagents bool
+	forkCodeMode            bool
+	forkReplaceShell        bool
 }
 
 type firstImage struct {
@@ -451,6 +457,8 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	if input.forkSessionID != "" {
 		info.Tools = input.Tools != nil && *input.Tools
 		info.KeepNativeSubagents = input.forkKeepNativeSubagents
+		info.CodeMode = input.forkCodeMode
+		info.ReplaceShell = input.forkReplaceShell
 	} else if err := g.applyAgentDefaults(ctx, &info, input.Tools); err != nil {
 		return session.SessionInfo{}, err
 	}

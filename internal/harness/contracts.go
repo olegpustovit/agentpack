@@ -43,6 +43,7 @@ type LaunchContext struct {
 	// AgentpackTools is set when the chat can access agentpack tools.
 	AgentpackTools   bool
 	ReplaceSubagents bool
+	ReplaceShell     bool
 }
 
 type MCPProjectedFile struct {
