@@ -1,9 +1,10 @@
+import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Check, ChevronRight, Circle, CircleDot, Flag, Pause, Pencil, Play, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { api, LOCAL } from "@/lib/api"
 import type { GoalLimits, GoalState } from "@/lib/api-types"
-import { clock, goalElapsedMs, goalStateWords } from "@/lib/goal"
+import { goalElapsedMs, goalStateWords } from "@/lib/goal"
 import { hud } from "@/lib/hud"
 import { useNow } from "@/lib/use-now"
 import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
@@ -56,7 +57,14 @@ export function resumeGate(goal: GoalState, signInOpen?: boolean) {
   return goal.state === "blocked" && signInOpen ? { disabled: true, title: "Sign in first", className: "disabled:pointer-events-auto" } : {}
 }
 
-// The goal takes the plan pill's slot and absorbs it: plan steps open from the pill.
+// Minutes are enough on a bar that sits on screen for hours; seconds only pull the eye.
+function minutes(ms: number) {
+  const h = Math.floor(ms / 3_600_000), m = Math.floor((ms % 3_600_000) / 60_000)
+  return ms < 60_000 ? "<1 min" : h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`
+}
+
+// The goal takes the plan pill's slot and absorbs it: plan steps open from the bar.
+// The one action the state calls for, and Clear, are always on the bar; details open below it.
 export function GoalPill({
   goal,
   plan,
@@ -73,47 +81,55 @@ export function GoalPill({
   onEdit: () => void
   onAction: (action: GoalAction) => void
 }) {
-  const now = useNow(goal?.state === "active")
+  const [open, setOpen] = useState(false)
+  const now = useNow(goal?.state === "active", 60_000)
   if (!goal && plan.length === 0) return null
   const done = plan.filter((entry) => entry.status === "completed").length
   const step = plan.find((entry) => entry.status === "in_progress") ?? plan.find((entry) => entry.status === "pending") ?? plan.at(-1)
+  const parked = goal && goal.state !== "active"
+  const tone = !goal ? "" : goal.state === "active" ? "text-(--accent)" : goal.state === "met" ? "text-(--ok-word)" : goal.state === "paused" ? "text-(--fg3)" : "text-(--warn-word)"
+  const primary = !goal || readOnly ? null
+    : goal.state === "active" ? <Button type="button" size="sm" variant="ghost" data-ui="goal.pause" onClick={() => onAction("pause")}><Pause aria-hidden /> Pause</Button>
+    : goal.state === "paused" || goal.state === "blocked" ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}><Play aria-hidden /> Resume</Button>
+    : goal.state === "limited" ? <Button type="button" size="sm" variant="ghost" data-ui="goal.raise-limit" onClick={onEdit}>Raise limit…</Button>
+    : null
   return (
-    <details data-slot={goal ? "goal-pill" : "plan-pill"} className="group overflow-hidden rounded-(--r-sheet) bg-(--glass) shadow-(--shadow-composer) backdrop-blur-xl backdrop-saturate-[1.8]">
-      <summary className="flex min-h-(--row-h) cursor-default list-none items-center gap-(--s3) px-(--s4) py-(--s2) text-(length:--fs-sm) marker:content-none [&::-webkit-details-marker]:hidden">
-        {goal ? (
-          <>
-            <Flag aria-hidden className={`size-(--s4) shrink-0 ${goal.state === "active" ? "text-(--accent)" : goal.state === "met" ? "text-(--ok-word)" : "text-(--fg3)"}`} />
-            <span className="shrink-0 font-medium">{goalTitle(goal)}</span>
-            <span className="shrink-0 tabular-nums text-(--fg2)">{clock(goalElapsedMs(goal, now))}</span>
-            <span className="min-w-0 flex-1 truncate text-(--fg2)">{goal.objective}</span>
-            {plan.length > 0 && <span className="shrink-0 text-(--fg3)">{done} of {plan.length}</span>}
-          </>
-        ) : (
-          <>
-            <span className="shrink-0 font-medium">{done} of {plan.length}</span>
-            <span className="min-w-0 flex-1 truncate text-(--fg2)">{step?.content}</span>
-          </>
+    <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden rounded-(--r-sheet) bg-(--glass) shadow-(--shadow-composer) backdrop-blur-xl backdrop-saturate-[1.8]">
+      <div className="flex min-h-(--row-h) items-center gap-(--s2) py-(--s1) ps-(--s4) pe-(--s2) text-(length:--fs-sm)">
+        <button type="button" aria-expanded={open} data-ui="goal.details" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-(--s3) self-stretch text-start outline-none focus-visible:ring-2 focus-visible:ring-(--accent)">
+          {goal ? (
+            <>
+              <Flag aria-hidden className={`size-(--s4) shrink-0 ${tone}`} />
+              {/* Parked: what stopped it comes first, because that is what you act on. */}
+              {parked && <span className={`shrink-0 font-medium ${tone}`}>{goalTitle(goal)}{goal.state === "met" ? ` in ${minutes(goalElapsedMs(goal, now))}` : goal.last_reason && goal.state !== "blocked" ? ` · ${goal.last_reason}` : ""}</span>}
+              <span className={`min-w-0 flex-1 truncate ${parked ? "text-(--fg2)" : ""}`}>{goal.objective}</span>
+              {plan.length > 0 && <span className="shrink-0 tabular-nums text-(--fg3)">{done} of {plan.length}</span>}
+            </>
+          ) : (
+            <>
+              <span className="shrink-0 font-medium">{done} of {plan.length}</span>
+              <span className="min-w-0 flex-1 truncate text-(--fg2)">{step?.content}</span>
+            </>
+          )}
+          <ChevronRight aria-hidden className={`size-(--s4) shrink-0 text-(--fg3) transition-transform ${open ? "rotate-90" : ""}`} />
+        </button>
+        {primary}
+        {goal && !readOnly && (
+          <Button type="button" size="icon" variant="ghost" data-ui="goal.clear" aria-label="Clear goal" title="Clear goal (undo in the activity viewer)" onClick={() => onAction("clear")}>
+            <X aria-hidden />
+          </Button>
         )}
-        <ChevronRight aria-hidden className="size-(--s4) shrink-0 text-(--fg3) transition-transform group-open:rotate-90" />
-      </summary>
-      {goal && (
+      </div>
+      {open && goal && (
         <div className="flex flex-col gap-(--s2) border-t-[0.5px] border-(--sep) px-(--s4) py-(--s3) text-(length:--fs-sm)">
+          <p className="whitespace-pre-wrap text-(--fg) [overflow-wrap:anywhere]">{goal.objective}</p>
           {goal.checks && <p className="text-(--fg2)"><span className="text-(--fg3)">Done when: </span>{goal.checks}</p>}
           {goal.last_reason && <p className="text-(--fg2)"><span className="text-(--fg3)">Last check: </span>{goal.last_reason}</p>}
-          {!readOnly && (
-            <div className="flex flex-wrap gap-(--s2)">
-              {goal.state === "active" ? (
-                <Button type="button" size="sm" onClick={() => onAction("pause")}><Pause aria-hidden /> Pause</Button>
-              ) : goal.state !== "met" ? (
-                <Button type="button" size="sm" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}><Play aria-hidden /> Resume</Button>
-              ) : null}
-              <Button type="button" size="sm" onClick={onEdit}><Pencil aria-hidden /> Edit</Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => onAction("clear")}><X aria-hidden /> Clear</Button>
-            </div>
-          )}
+          <p className="text-(--fg3)">{[minutes(goalElapsedMs(goal, now)) + " active", goal.turns && `${goal.turns} turns`, ...Object.entries(goal.limits ?? {}).filter(([, value]) => value).map(([key, value]) => `limit ${key === "cost_usd" ? `$${value}` : `${value} ${key}`}`)].filter(Boolean).join(" · ")}</p>
+          {!readOnly && <Button type="button" size="sm" className="self-start" data-ui="goal.edit" onClick={onEdit}><Pencil aria-hidden /> Edit…</Button>}
         </div>
       )}
-      {plan.length > 0 && (
+      {open && plan.length > 0 && (
         <ol className="flex flex-col border-t-[0.5px] border-(--sep) px-(--s4) py-(--s2)">
           {plan.map((entry, index) => {
             const completed = entry.status === "completed"
@@ -134,6 +150,6 @@ export function GoalPill({
           })}
         </ol>
       )}
-    </details>
+    </section>
   )
 }

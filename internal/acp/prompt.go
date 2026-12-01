@@ -39,6 +39,8 @@ type PromptInput struct {
 	Images       []PromptImage
 	ResourceLink *PromptResourceLink
 	From         *PromptFrom
+	// Goal marks a command the gateway sent for Set/Update/Clear/pause, so the thread skips the bubble.
+	Goal bool
 }
 
 // PromptFrom names the chat whose agent sent a prompt. A person's prompt has no sender chat.

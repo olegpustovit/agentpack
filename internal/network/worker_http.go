@@ -254,10 +254,12 @@ func (worker *WorkerHTTP) Stop(ctx context.Context) (result error) {
 			worker.stopping = false
 		}
 	}()
-	if worker.conversationSession() != nil {
+	if conversation := worker.conversationSession(); conversation != nil {
 		if worker.stopACP == nil {
 			return errors.New("session cannot stop")
 		}
+		conversation.parkGoalChatStopped()
+		_ = conversation.Log.Flush()
 		if err := worker.stopACP(ctx); err != nil {
 			return err
 		}

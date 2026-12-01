@@ -291,6 +291,11 @@ func (g *Gateway) setSessionClosed(w http.ResponseWriter, r *http.Request, close
 	default:
 		if closed {
 			g.dropAutoResume(id)
+			if err := network.ParkActiveGoalStopped(ctx, g.store.DB, id); err != nil {
+				if event := obs.From(ctx); event != nil {
+					event.Fail(err)
+				}
+			}
 		}
 		if closed && saved == stamp {
 			info, _ := sessionRow(ctx, id)

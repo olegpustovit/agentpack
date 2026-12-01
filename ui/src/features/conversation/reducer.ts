@@ -363,8 +363,12 @@ class ThreadReducer {
       case "goal_update": {
         const next = entry.payload as GoalState
         if (!next?.state) break
-        // The thread records each change of state, not every clock tick.
-        if (next.state !== this.goal?.state) state.items.push({ kind: "goal", data: next })
+        // The thread records each change of state, not every clock tick. An agent that goes quiet reads as
+        // "met" and picks the same goal up again when it wakes: that pair is one pursuit, so the "met" line goes.
+        const resumedQuietly = next.state === "active" && this.goal?.state === "met" && this.goal.last_reason === "the agent finished" && next.objective === this.goal.objective
+        const line = resumedQuietly ? state.items.findLastIndex((item) => item.kind === "goal") : -1
+        if (line >= 0) state.items.splice(line, 1)
+        else if (next.state !== this.goal?.state) state.items.push({ kind: "goal", data: next })
         this.goal = next.state === "cleared" ? undefined : next
         break
       }
@@ -415,13 +419,14 @@ class ThreadReducer {
         break
       }
       case "prompt": {
-        const prompt = entry.payload as { queueId?: string; steered?: boolean }
+        const prompt = entry.payload as { queueId?: string; steered?: boolean; goal?: boolean }
         queue.delete(prompt.queueId ?? "")
         if (!prompt.steered) {
           state.working = true
           this.turn = { ts: entry.ts, tokens: state.context_tokens, cost: state.cost_usd }
         }
-        state.items.push({ kind: "user_message_chunk", data: entry.payload })
+        // A goal command the gateway sent for a button or /goal is not your message: the goal line records it.
+        if (!prompt.goal) state.items.push({ kind: "user_message_chunk", data: entry.payload })
         break
       }
     }

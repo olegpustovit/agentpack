@@ -83,7 +83,7 @@ func NewConversationSession(log *acp.EventLog, broker *acp.Broker) *Conversation
 		}
 	}
 	// Replayed history already acted on its goal checks.
-	session.goalPauseDue, session.goalNoticeDue = false, ""
+	session.goalPauseDue = false
 	thread = fold.Thread.State()
 	session.state, session.waiting = conversationState(thread), len(thread.Waiting)
 	close(session.initialized)
@@ -131,8 +131,8 @@ func (cs *ConversationSession) applyLogEntry(entry acp.LogEntry) {
 		settleDelay, settleGen, settleAfter = cs.unpromptedSettlePlan()
 		cycleEnd = cs.queuesPrompts && cs.delivering > 0 && bytes.Contains(entry.Payload, []byte(`"cost"`))
 	}
-	goalDirty, pause, notice := cs.goalDirty, cs.goalPauseDue, cs.goalNoticeDue
-	cs.goalDirty, cs.goalPauseDue, cs.goalNoticeDue = false, false, ""
+	goalDirty, pause := cs.goalDirty, cs.goalPauseDue
+	cs.goalDirty, cs.goalPauseDue = false, false
 	var afterIdle func()
 	if cs.afterIdle != nil && cs.idleLocked() {
 		afterIdle, cs.afterIdle = cs.afterIdle, nil
@@ -170,12 +170,7 @@ func (cs *ConversationSession) applyLogEntry(entry acp.LogEntry) {
 		obs.Go("acp.goal_publish", cs.publishGoal)
 	}
 	if pause {
-		obs.Go("acp.goal_pause", func() {
-			if notice != "" {
-				cs.goalNotice(notice)
-			}
-			cs.pauseNativeGoal(context.Background())
-		})
+		obs.Go("acp.goal_pause", func() { cs.pauseNativeGoal(context.Background()) })
 	}
 	if cycleEnd {
 		obs.Go("acp.deliver", func() { cs.deliverDuringTurn(true) })
@@ -542,9 +537,6 @@ func (cs *ConversationSession) Cancel(ctx context.Context) error {
 	if pause != nil {
 		// Pause future cycles first, so cancellation cannot immediately start another one.
 		pauseErr = cs.requestNativeGoalPause(ctx, pause)
-		if pauseErr == nil {
-			cs.goalNotice(goalInterruptedNotice)
-		}
 	}
 	err := broker.Cancel(ctx)
 	if err == nil && settleDelay > 0 {
