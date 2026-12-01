@@ -275,7 +275,7 @@ func TestOnlyTheUnreleasedMainRefreshesAndPushes(t *testing.T) {
 		if err != nil || roles.MainNode != node {
 			t.Fatalf("%s: %+v %v", node, roles, err)
 		}
-		may, err := g.mcpMayRefresh(t.Context(), mcpCredential{CreatedNode: "c"}, time.Duration(1<<62))
+		_, may, err := g.mcpRenewal(t.Context(), mcpCredential{CreatedNode: "c"}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

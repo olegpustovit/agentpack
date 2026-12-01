@@ -558,14 +558,6 @@ func peerPullFailure(err error) string {
 	return peerPullFailureMessage(err.Error())
 }
 
-func peerReplicationLag(peerVersion, cursor int64) int64 {
-	lag := peerVersion - cursor
-	if lag < 0 {
-		return 0
-	}
-	return lag
-}
-
 func peerPullFailureMessage(msg string) string {
 	if msg == "" {
 		return ""
@@ -613,17 +605,8 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 		contact.LastSuccess = prior.LastSuccess
 		if err == nil {
 			contact.LastSuccess = contact.At
-			if cursor, cerr := g.store.Replicator().Cursor(pullCtx, page.SiteID); cerr == nil {
-				lag := peerReplicationLag(page.Next, cursor)
-				contact.Lag = &lag
-			}
-		} else if len(site) == 16 && prior.Version > 0 {
-			if cursor, cerr := g.store.Replicator().Cursor(pullCtx, site); cerr == nil {
-				lag := peerReplicationLag(prior.Version, cursor)
-				if lag > 0 {
-					contact.Lag = &lag
-				}
-			}
+			zero := int64(0)
+			contact.Lag = &zero
 		}
 		wait := interval
 		failure := peerPullFailure(err)

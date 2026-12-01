@@ -542,12 +542,3 @@ func TestStatePeerTreatsUnavailableAndUnreachableAsOneOutage(t *testing.T) {
 		t.Fatalf("contact.Error = %q, want an original offline detail", err)
 	}
 }
-
-func TestPeerReplicationLag(t *testing.T) {
-	if got := peerReplicationLag(10, 7); got != 3 {
-		t.Fatalf("lag = %d", got)
-	}
-	if got := peerReplicationLag(5, 8); got != 0 {
-		t.Fatalf("negative lag = %d", got)
-	}
-}

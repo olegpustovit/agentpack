@@ -1,5 +1,5 @@
 import type { PeerReplica, ReplicationPeers, TailnetNode, TopologyPeer } from "@/lib/api-types"
-import { plural, relativeTime } from "@/lib/format"
+import { relativeTime } from "@/lib/format"
 
 // Diagram geometry in SVG user units. Rows are 44 px apart; the gateway sits left, peers stack right.
 export const ROW_H = 44
@@ -31,8 +31,6 @@ export function meshState(node: TailnetNode, replica: PeerReplica | undefined, c
   if (!node.online) return { text: seen ? `Offline · last seen ${age(seen)}` : "Offline", glyph: "offline", member: true }
   if (contact?.error) return { text: "Sync failed", glyph: "needsYou", warn: true, detail: contact.error, member: true }
   const stale = !sharing || contact?.reachable === false || (!!contact?.at && now - Date.parse(contact.at) > 90_000)
-  const lag = contact?.lag
-  if (lag != null && lag > 0) return { text: plural(lag, "change") + " behind", glyph: stale ? "idle" : "running", member: true }
   const synced = contact?.last_sync
   if (synced) return { text: `${stale ? "Last synced" : "Synced"} ${age(synced)}`, glyph: stale ? "idle" : "running", member: true }
   return { text: "Not synced yet", glyph: "idle", member: true }

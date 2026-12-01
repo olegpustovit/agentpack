@@ -449,31 +449,41 @@ func TestMCPCredentialOnTimeRenewerRefreshes(t *testing.T) {
 	}
 }
 
+// Birch renews, as the last renewer or as Main; this machine takes over one renewalStep after birch is late.
 func TestMCPCredentialHolderTakesOverWhenRenewerLate(t *testing.T) {
-	g, _ := startCredentialGateway(t)
-	self, err := g.store.NodeID(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.store.DB.Exec(`INSERT OR IGNORE INTO mesh_nodes(node_id,name) VALUES ('birch','Birch'), (?,?)`, self, "local"); err != nil {
-		t.Fatal(err)
-	}
-	now := startCatchingUp(t, g)
-	g.replicaStatus.Store("birch", replicaContact{LastSuccess: now.Add(time.Second)})
-	id, fake := mcpDueCredential(t, g, "birch")
-	g.renewMCPTokens(t.Context())
-	if fake.refreshes.Load() != 0 {
-		t.Fatal("holder renewed on the renewer's turn")
-	}
-	g.clock = func() time.Time { return now.Add(renewalStep) }
-	g.replicaStatus.Store("birch", replicaContact{LastSuccess: g.wallNow().Add(time.Millisecond)})
-	g.renewMCPTokens(t.Context())
-	if fake.refreshes.Load() != 1 {
-		t.Fatal("holder did not take over from a late renewer")
-	}
-	current, _ := g.loadMCPCredential(t.Context(), id)
-	if current.State.Generation != 2 || current.State.Renewer != self {
-		t.Fatalf("takeover: %+v", current.State)
+	for _, birchIsMain := range []bool{false, true} {
+		g, _ := startCredentialGateway(t)
+		self, err := g.store.NodeID(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.store.DB.Exec(`INSERT OR IGNORE INTO mesh_nodes(node_id,name) VALUES ('birch','Birch'), (?,?)`, self, "local"); err != nil {
+			t.Fatal(err)
+		}
+		renewer := "birch"
+		if birchIsMain {
+			renewer = self
+			if _, err := g.store.DB.Exec(`INSERT INTO mesh_settings(key,value) VALUES ('main_node','birch')`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		now := startCatchingUp(t, g)
+		g.replicaStatus.Store("birch", replicaContact{LastSuccess: now.Add(time.Second)})
+		id, fake := mcpDueCredential(t, g, renewer)
+		g.renewMCPTokens(t.Context())
+		if fake.refreshes.Load() != 0 {
+			t.Fatalf("main=%v: holder renewed on the renewer's turn", birchIsMain)
+		}
+		g.clock = func() time.Time { return now.Add(renewalStep) }
+		g.replicaStatus.Store("birch", replicaContact{LastSuccess: g.wallNow().Add(time.Millisecond)})
+		g.renewMCPTokens(t.Context())
+		if fake.refreshes.Load() != 1 {
+			t.Fatalf("main=%v: holder did not take over from a late renewer", birchIsMain)
+		}
+		current, _ := g.loadMCPCredential(t.Context(), id)
+		if current.State.Generation != 2 || current.State.Renewer != self {
+			t.Fatalf("main=%v takeover: %+v", birchIsMain, current.State)
+		}
 	}
 }
 

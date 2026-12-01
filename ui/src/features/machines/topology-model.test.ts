@@ -34,7 +34,6 @@ describe("meshState", () => {
     expect(meshState(node(true), { node: "mac", mesh: true }, { at: "2026-11-27T11:59:50Z", needs_trust: true }, undefined, true, now).text).toBe("Add this machine on mac to sync")
     expect(meshState(node(false), { node: "mac", mesh: true }, { at: "2026-11-27T02:00:00Z" }, undefined, true, now).text).toBe("Offline · last seen 10 hours ago")
     expect(meshState(node(true), { node: "mac", mesh: true }, { at: "2026-11-27T11:59:50Z", last_sync: "2026-11-27T11:59:00Z" }, undefined, true, now)).toMatchObject({ text: "Synced 1 minute ago", glyph: "running" })
-    expect(meshState(node(true), { node: "mac", mesh: true }, { at: "2026-11-27T11:59:50Z", last_sync: "2026-11-27T11:59:00Z", lag: 3 }, undefined, true, now)).toMatchObject({ text: "3 changes behind", glyph: "running" })
     expect(meshState(node(true), { node: "mac", mesh: true }, { at: "2026-11-27T11:50:00Z", last_sync: "2026-11-27T11:50:00Z" }, undefined, true, now).text).toBe("Last synced 10 minutes ago")
   })
 })

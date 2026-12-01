@@ -314,60 +314,37 @@ func (credential mcpCredential) mcpPublisher() string {
 	return cmp.Or(credential.State.Renewer, credential.CreatedNode)
 }
 
-func mcpDueAt(token *mcpToken) time.Time {
+// mcpDue is when a token is renewed ahead of its expiry; zero for a token that never expires.
+func mcpDue(token *mcpToken) time.Time {
 	if token == nil || token.Expiry.IsZero() {
 		return time.Time{}
 	}
-	lifetime := token.Expiry.Sub(token.IssuedAt)
-	return token.IssuedAt.Add(lifetime * 4 / 5)
+	return token.IssuedAt.Add(token.Expiry.Sub(token.IssuedAt) * 4 / 5)
 }
 
-// mcpOverdue is how long past the proactive refresh point the token is; urgent allows an early refresh only for the renewer's turn.
-func mcpOverdue(token *mcpToken, now time.Time, urgent bool) time.Duration {
-	if token == nil {
-		return -1
-	}
-	due := mcpDueAt(token)
-	if due.IsZero() || now.Before(due) {
-		if !urgent {
-			return -1
-		}
-		return 0
-	}
-	return now.Sub(due)
-}
-
-// mcpRenewerNode is the machine other nodes ask over the mesh: Main, or the publisher when there is no Main.
-func (g *Gateway) mcpRenewerNode(ctx context.Context, credential mcpCredential) (string, error) {
-	roles, err := g.store.Main(ctx)
-	if err != nil {
-		return "", err
-	}
-	return cmp.Or(roles.MainNode, credential.mcpPublisher()), nil
-}
-
-// mcpMayRefresh reports that this machine's renewal turn has come for an overdue token.
-func (g *Gateway) mcpMayRefresh(ctx context.Context, credential mcpCredential, overdue time.Duration) (bool, error) {
+// mcpRenewal names the renewer (Main, or the machine that last renewed it) and whether this machine
+// may renew now: the renewer at once, every other holder once the token is its renewalTurn past due.
+func (g *Gateway) mcpRenewal(ctx context.Context, credential mcpCredential, now time.Time) (renewer string, may bool, err error) {
 	self, err := g.store.NodeID(ctx)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	roles, err := g.store.Main(ctx)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	renewer := cmp.Or(roles.MainNode, credential.mcpPublisher())
-	if roles.MainNode != "" && renewer == roles.MainNode && !roles.ActsAsMain(self) {
-		return false, nil
+	renewer = cmp.Or(roles.MainNode, credential.mcpPublisher())
+	// A Main that released its epoch stops before its successor's row arrives.
+	if roles.MainNode == self && !roles.ActsAsMain(self) {
+		return renewer, false, nil
 	}
 	late, err := g.renewalTurn(ctx, roles, credential.mcpPublisher(), self)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	if overdue < 0 {
-		return late == 0, nil
-	}
-	return overdue >= late, nil
+	// shortcut: a token without an expiry is renewed only by its renewer; give it a due time if such servers appear.
+	due := mcpDue(credential.State.Token)
+	return renewer, renewer == "" || late == 0 || !due.IsZero() && now.Sub(due) >= late, nil
 }
 
 // onDemandCatchUp plus the 30 s token call stays inside the bridge's one-minute request.
@@ -386,39 +363,22 @@ func (g *Gateway) freshMCPSecret(ctx context.Context, id string, failedGeneratio
 	if secret.Status == mcpStatusNeedsLogin {
 		return secret, errMCPNeedsLogin
 	}
-	now := g.wallNow()
-	urgent := failedGeneration > 0 || !usable(secret, now)
-	overdue := mcpOverdue(credential.State.Token, now, urgent)
-	refresher, err := g.mcpRenewerNode(ctx, credential)
+	refresher, may, err := g.mcpRenewal(ctx, credential, g.wallNow())
 	if err != nil {
 		return secret, err
-	}
-	may, err := g.mcpMayRefresh(ctx, credential, overdue)
-	if err != nil {
-		return secret, err
-	}
-	if !may && refresher != "" {
-		self, err := g.store.NodeID(ctx)
-		if err != nil {
-			return secret, err
-		}
-		if self != refresher {
-			remote, err := g.remoteMCPRefresh(ctx, refresher, credential, max(failedGeneration, secret.Generation))
-			if err == nil {
-				g.mcpBroker.mu.Lock()
-				if g.mcpBroker.fresh == nil {
-					g.mcpBroker.fresh = map[string]mcpBridgeSecret{}
-				}
-				g.mcpBroker.fresh[id] = remote
-				g.mcpBroker.mu.Unlock()
-				return remote, nil
-			}
-			return secret, err
-		}
-		return secret, errMCPRefresherUnreachable
 	}
 	if !may {
-		return secret, errMCPRefresherUnreachable
+		remote, err := g.remoteMCPRefresh(ctx, refresher, credential, max(failedGeneration, secret.Generation))
+		if err == nil {
+			g.mcpBroker.mu.Lock()
+			if g.mcpBroker.fresh == nil {
+				g.mcpBroker.fresh = map[string]mcpBridgeSecret{}
+			}
+			g.mcpBroker.fresh[id] = remote
+			g.mcpBroker.mu.Unlock()
+			return remote, nil
+		}
+		return secret, err
 	}
 	// A newer token may still be on its way after a start or wake; an agent is waiting, so not for long.
 	g.awaitCaughtUp(ctx, g.wallNow().Add(onDemandCatchUp))
@@ -446,14 +406,7 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 	if credential.State.Generation > failedGeneration && usable(g.bridgeSecret(credential), g.wallNow()) {
 		return credential, nil
 	}
-	now := g.wallNow()
-	secret := g.bridgeSecret(credential)
-	urgent := failedGeneration > secret.Generation || !usable(secret, now)
-	overdue := mcpOverdue(credential.State.Token, now, urgent)
-	if urgent && overdue < 0 {
-		overdue = 0
-	}
-	may, err := g.mcpMayRefresh(ctx, credential, overdue)
+	_, may, err := g.mcpRenewal(ctx, credential, g.wallNow())
 	if err != nil {
 		return credential, err
 	}
@@ -495,10 +448,9 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 		next.RefreshToken = token.RefreshToken
 	}
 	state.Token = &next
-	if nodeID, err := g.store.NodeID(ctx); err != nil {
+	// The machine that renews becomes the renewer, as with agent sign-ins.
+	if state.Renewer, err = g.store.NodeID(ctx); err != nil {
 		return credential, err
-	} else {
-		state.Renewer = nodeID
 	}
 	if err := g.writeMCPState(ctx, id, state); err != nil {
 		return credential, err
@@ -1104,32 +1056,12 @@ func (g *Gateway) renewMCPTokens(ctx context.Context) {
 		if err != nil || token == nil || token.RefreshToken == "" || token.Expiry.IsZero() || credential.State.Status == mcpStatusNeedsLogin {
 			continue
 		}
-		if now.After(token.IssuedAt.Add(token.Expiry.Sub(token.IssuedAt) * 4 / 5)) {
+		if now.After(mcpDue(token)) {
 			due = append(due, credential)
 		}
 	}
-	roles, err := g.store.Main(ctx)
-	if err != nil {
-		return
-	}
-	self, err := g.store.NodeID(ctx)
-	if err != nil {
-		return
-	}
 	for _, credential := range due {
-		if !g.accountEnabled(ctx, credential.Account) {
-			continue
-		}
-		if roles.MainNode == self && roles.ActsAsMain(self) && credential.mcpPublisher() != self &&
-			credential.State.Status == mcpStatusConnected && credential.State.Token != nil {
-			credential.State.Renewer = self
-			if err := g.writeMCPState(ctx, credential.ID, credential.State); err != nil {
-				continue
-			}
-		}
-		overdue := mcpOverdue(credential.State.Token, now, false)
-		may, err := g.mcpMayRefresh(ctx, credential, overdue)
-		if err != nil || !may {
+		if _, may, err := g.mcpRenewal(ctx, credential, now); err != nil || !may || !g.accountEnabled(ctx, credential.Account) {
 			continue
 		}
 		if _, err := g.refreshMCPToken(ctx, credential.ID, credential.State.Generation); err != nil && ctx.Err() == nil {
