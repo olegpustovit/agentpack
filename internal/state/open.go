@@ -9,10 +9,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+// BusyTimeout is the SQLite busy_timeout for state.db. Keep crsqlite's C init in sync.
+const BusyTimeout = 30 * time.Second
 
 type Store struct {
 	DB     *sql.DB
@@ -36,7 +41,7 @@ func Open(home string) (*Store, error) {
 	if err := prepareStateFile(path); err != nil {
 		return nil, err
 	}
-	params := url.Values{"_journal_mode": {"WAL"}, "_synchronous": {"FULL"}, "_busy_timeout": {"30000"}, "_txlock": {"immediate"}}
+	params := url.Values{"_journal_mode": {"WAL"}, "_synchronous": {"FULL"}, "_busy_timeout": {strconv.FormatInt(BusyTimeout.Milliseconds(), 10)}, "_txlock": {"immediate"}}
 	dsn := "file:" + url.PathEscape(filepath.ToSlash(path)) + "?"
 	writer, err := sql.Open(driverName, dsn+params.Encode())
 	if err != nil {

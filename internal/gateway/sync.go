@@ -548,6 +548,31 @@ func (g *Gateway) runStateSync(ctx context.Context) {
 	}
 }
 
+// peerPullFailure is the diagnostic class for a pull error. Tailscale "unavailable" and dial
+// "unreachable" are one outage: recording each flap was the 2819/1482 telemetry burst.
+// contact.Error still keeps the original text for topology.
+func peerPullFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	return peerPullFailureMessage(err.Error())
+}
+
+func peerPullFailureMessage(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	switch {
+	case msg == "node is unavailable or not allowed",
+		msg == "state peer is unreachable",
+		msg == "state transfer peer is unreachable",
+		strings.Contains(msg, "Tailscale is unavailable"):
+		return "peer is unreachable"
+	default:
+		return msg
+	}
+}
+
 func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan struct{}, interval time.Duration, targetFor func(context.Context, string) (*url.URL, error)) {
 	delay := time.Second
 	client := &http.Client{Transport: mesh.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -584,24 +609,27 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 			contact.Lag = &zero
 		}
 		wait := interval
-		failure := ""
+		failure := peerPullFailure(err)
 		if err != nil {
-			failure = err.Error()
-			contact.Error = failure
+			contact.Error = err.Error()
 			contact.NeedsUpdate = errors.Is(err, errSyncNeedsUpdate)
 			contact.NeedsTrust = errors.Is(err, errSyncNeedsTrust)
-			event.Fail(err)
 			wait = min(delay, interval)
 			delay = min(delay*2, interval)
 		} else {
 			delay = time.Second
 		}
 		g.replicaStatus.Store(peer, contact)
-		if !known || prior.Reachable != contact.Reachable || prior.Error != contact.Error ||
+		if !known || prior.Reachable != contact.Reachable || peerPullFailureMessage(prior.Error) != failure ||
 			prior.NeedsUpdate != contact.NeedsUpdate || prior.Schema != contact.Schema {
 			g.emitEvent(eventMessage{Topic: "replication"})
 		}
-		if err != nil && failure != lastFailure || changed {
+		if err != nil {
+			if failure != lastFailure {
+				event.Fail(err)
+				event.End()
+			}
+		} else if changed {
 			event.End()
 		}
 		lastFailure = failure

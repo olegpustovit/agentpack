@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -108,6 +110,27 @@ func TestGatewayStatusPrintsUnclaimedPublicURL(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "UNCLAIMED: open https://agentpack.example now") {
 		t.Fatal(output.String())
+	}
+}
+
+func TestGatewayStatusMissingNodeIsCleanExpectedStatus(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	var output strings.Builder
+	runner := Runner{Stdout: &output, Stderr: io.Discard, Stdin: strings.NewReader("")}
+	code, err := runner.Execute(context.Background(), []string{"gateway", "status"})
+	if code != 1 || !errors.Is(err, gateway.ErrGatewayNotRunning) {
+		t.Fatalf("status: %d %v", code, err)
+	}
+	if output.String() != "{\"running\":false}\n" {
+		t.Fatalf("status output: %q", output.String())
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "logs", "spool"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected stopped status was recorded to diagnostics: %d files", len(entries))
 	}
 }
 

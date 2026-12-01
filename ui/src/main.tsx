@@ -7,7 +7,8 @@ import { safeReturnTo } from "./features/auth/return-to"
 import { setUnauthorizedHandler } from "./lib/api"
 import { terminalPool } from "./features/terminal/pool"
 import { queryClient, router } from "./router"
-import { breadcrumb, flushTelemetry, installTelemetry, reportError } from "./lib/telemetry"
+import { breadcrumb, installTelemetry, reportError } from "./lib/telemetry"
+import { checkServedBuildAndRecover, recoverStaleChunk, staleChunk } from "./lib/stale-chunk"
 import { configQuery } from "./lib/config"
 import { cacheBuildID, forgetQueries, persistQueries, restoreQueries } from "./lib/persist"
 
@@ -26,16 +27,16 @@ router.subscribe("onResolved", () => breadcrumb({ kind: "navigate", name: router
 // reload once to pick up the new build. The stamp stops a loop if the chunk is really broken.
 window.addEventListener("vite:preloadError", (event) => {
   // Report first: the reload otherwise erases the only record of which chunk failed.
-  reportError((event as Event & { payload?: unknown }).payload)
-  flushTelemetry(true)
-  try {
-    if (Date.now() - Number(sessionStorage.getItem("agentpack:reloaded") ?? 0) < 10_000) return
-    sessionStorage.setItem("agentpack:reloaded", String(Date.now()))
-  } catch {
-    return
-  }
-  event.preventDefault()
-  location.reload()
+  reportError((event as Event & { payload?: unknown }).payload ?? new Error("Failed to fetch dynamically imported module"))
+  // preventDefault only when reloading: otherwise Vite resolves the import as undefined
+  // and TanStack hits `undefined is not an object (evaluating 'e[t??default]')`.
+  if (recoverStaleChunk(true)) event.preventDefault()
+})
+// Safari has no vite:preloadError. configQuery is staleTime:Infinity, so fetch a fresh build id.
+// A failed check must not swallow the rejection (no preventDefault here).
+window.addEventListener("unhandledrejection", (event) => {
+  if (!staleChunk(event.reason)) return
+  void checkServedBuildAndRecover(cacheBuildID)
 })
 
 // A 401 ends the session: close every terminal socket before the login screen takes over.

@@ -193,6 +193,10 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 	if action == "status" && runtime.GOOS == "windows" {
 		data, err := gateway.NodeRequest(ctx, home, "GET", "/api/sessions")
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(runner.Stdout, `{"running":false}`)
+				return 1, gateway.ErrGatewayNotRunning
+			}
 			return 1, fmt.Errorf("gateway is stopped or unavailable: %w", err)
 		}
 		fmt.Fprintln(runner.Stdout, string(data))

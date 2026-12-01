@@ -2,7 +2,9 @@ package network
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -474,5 +476,58 @@ func TestBlockingStoreDoesNotBlockAppendOrReads(t *testing.T) {
 	conv.storeSettled()
 	if err := log.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConversationPersistTimeoutCoversBusyWait(t *testing.T) {
+	if conversationPersistTimeout <= state.BusyTimeout {
+		t.Fatalf("conversationPersistTimeout=%s; must exceed state.BusyTimeout=%s", conversationPersistTimeout, state.BusyTimeout)
+	}
+	home := t.TempDir()
+	store := statetest.Open(t, home)
+	locker := statetest.Open(t, home)
+	hold := func() *sql.Tx {
+		t.Helper()
+		tx, err := locker.DB.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec("UPDATE sessions SET title=title"); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	flushUnderLock := func(id string, persistTimeout, holdFor time.Duration) error {
+		t.Helper()
+		if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: id, Transport: "acp"}); err != nil {
+			t.Fatal(err)
+		}
+		log, err := newConversationLog(t.Context(), store, id, func(error) {}, nil, persistTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer log.Close()
+		tx := hold()
+		log.Append("prompt", 1, json.RawMessage(`{}`))
+		done := make(chan error, 1)
+		go func() { done <- log.Flush() }()
+		time.Sleep(holdFor)
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+
+	// Per-instance sink deadline under real SQLite contention (same shape as BusyTimeout vs headroom).
+	err := flushUnderLock("session-busy-short", 40*time.Millisecond, 80*time.Millisecond)
+	if err == nil || !strings.Contains(strings.ToUpper(err.Error()), "INTERRUPT") && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline inside a busy wait must interrupt once the lock clears: %v", err)
+	}
+	if err := flushUnderLock("session-busy-ok", 300*time.Millisecond, 50*time.Millisecond); err != nil {
+		t.Fatalf("deadline past the busy wait must commit: %v", err)
+	}
+	var count int
+	if err := store.Reader.QueryRow("SELECT count(*) FROM conversation_events WHERE session_id='session-busy-ok'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("persisted events=%d err=%v", count, err)
 	}
 }

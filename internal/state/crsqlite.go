@@ -40,6 +40,7 @@ static int initialize_crsqlite(void *db, char **error, const void *api) {
  // Day logs, archives and the cache index are deliberately plain SQLite.
  if (sqlite3_uri_boolean(sqlite3_db_filename(db, "main"), "agentpack_plain", 0)) return 0;
  // Auto-extension setup runs before the Go driver's DSN pragmas.
+ // Keep 30000 in sync with state.BusyTimeout.
  int rc = sqlite3_busy_timeout(db, 30000);
  if (rc != 0) return rc;
  return sqlite3_crsqlite_init(db, error, api);

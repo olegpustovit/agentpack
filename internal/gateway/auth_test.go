@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"golang.org/x/crypto/bcrypt"
@@ -347,5 +350,36 @@ func TestLimiterKeyGroupsIPv6AndSparesTheLocalOrigin(t *testing.T) {
 	}
 	if got, local := key("203.0.113.9"); local || got != "203.0.113.9" {
 		t.Fatalf("internet client: %q %v", got, local)
+	}
+}
+
+func TestAuthFailureIgnoresCanceledRequests(t *testing.T) {
+	sink := obs.NewQueue()
+	reqCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ctx, event := obs.Start(obs.WithSink(reqCtx, sink, obs.Metadata{Proc: "gateway"}), "http", "/")
+	w := httptest.NewRecorder()
+	authFailure(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), "account state unavailable", context.Canceled)
+	event.End()
+	got := <-sink.Events
+	if got.Level == "error" || w.Code != http.StatusOK {
+		t.Fatalf("canceled request recorded as failure: level=%s status=%d body=%q", got.Level, w.Code, w.Body.String())
+	}
+	// A canceled error while the request is still live must still be recorded.
+	w = httptest.NewRecorder()
+	ctx, event = obs.Start(obs.WithSink(t.Context(), sink, obs.Metadata{Proc: "gateway"}), "http", "/")
+	authFailure(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), "account state unavailable", context.Canceled)
+	event.End()
+	got = <-sink.Events
+	if got.Level != "error" || w.Code != http.StatusInternalServerError {
+		t.Fatalf("subsystem cancel while request lives: level=%s status=%d", got.Level, w.Code)
+	}
+	w = httptest.NewRecorder()
+	ctx, event = obs.Start(obs.WithSink(t.Context(), sink, obs.Metadata{Proc: "gateway"}), "http", "/")
+	authFailure(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), "account state unavailable", errors.New("disk full"))
+	event.End()
+	got = <-sink.Events
+	if got.Level != "error" || w.Code != http.StatusInternalServerError {
+		t.Fatalf("real failure lost: level=%s status=%d", got.Level, w.Code)
 	}
 }

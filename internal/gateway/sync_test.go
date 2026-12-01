@@ -509,3 +509,36 @@ func TestStatePeerRecordsARepeatedFailureOnce(t *testing.T) {
 		t.Fatalf("recorded %d failures for two distinct errors over %d attempts", got, attempts.Load())
 	}
 }
+
+func TestStatePeerTreatsUnavailableAndUnreachableAsOneOutage(t *testing.T) {
+	target, _, _ := syncGateway(t, "target")
+	sink := &countingSink{}
+	ctx, cancel := context.WithCancel(obs.WithSink(t.Context(), sink, obs.Metadata{}))
+	var attempts atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		target.runStatePeer(ctx, "trusted", nil, time.Millisecond, func(context.Context, string) (*url.URL, error) {
+			n := attempts.Add(1)
+			if n%2 == 0 {
+				return nil, errors.New("node is unavailable or not allowed")
+			}
+			return nil, errors.New("state peer is unreachable")
+		})
+	}()
+	for attempts.Load() < 12 {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if got := sink.errors.Load(); got != 1 {
+		t.Fatalf("recorded %d failures for one offline outage over %d attempts", got, attempts.Load())
+	}
+	v, ok := target.replicaStatus.Load("trusted")
+	if !ok {
+		t.Fatal("missing contact")
+	}
+	if err := v.(replicaContact).Error; err != "node is unavailable or not allowed" && err != "state peer is unreachable" {
+		t.Fatalf("contact.Error = %q, want an original offline detail", err)
+	}
+}

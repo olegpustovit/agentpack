@@ -173,6 +173,9 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 	// takes over in turn once the renewer is that late, so a machine that is off or failing never
 	// leaves the token to the agent's own refresh, which every machine would spend at once.
 	case agent.Login.Refresh != nil && localUsable && same && g.caughtUp():
+		if _, failed := g.refreshFailed.Load(signInRevision{key, shared.Rev}); failed {
+			return false, nil // first refusal already recorded; Vault shows expired until a new sign-in
+		}
 		late, err := g.renewalTurn(ctx, roles, shared.Node, node)
 		if err != nil {
 			return false, err
@@ -180,12 +183,12 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 		// Once sent, the server may rotate the token whatever happens here: a shutdown must not drop the answer.
 		ctx := context.WithoutCancel(ctx)
 		renewed, err := agent.Login.Refresh(ctx, local, late)
-		// shortcut: only the renewing gateway reports it; elsewhere expires_at shows the expiry
-		// Only the provider's refusal marks the sign-in expired: after a network error or an outage
-		// the token may still work.
+		// Only a terminal provider refusal marks the sign-in expired: after a network error, throttle,
+		// or outage the token may still work. Report the first refusal once; later rounds skip it.
 		var refused harness.RefreshRefused
 		if errors.As(err, &refused) {
-			g.refreshFailed.LoadOrStore(signInRevision{key, shared.Rev}, time.Now())
+			g.refreshFailed.Store(signInRevision{key, shared.Rev}, time.Now())
+			return false, err
 		} else if err == nil {
 			g.refreshFailed.Delete(signInRevision{key, shared.Rev})
 		}

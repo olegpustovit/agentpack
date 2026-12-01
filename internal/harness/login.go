@@ -96,7 +96,10 @@ func RefreshToken(ctx context.Context, endpoint string, grant map[string]string,
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode/100 == 4 {
+	// Only terminal client refusals mean the grant is dead. 429 and other 4xx are treated like an
+	// outage: the token may still work once the provider accepts requests again.
+	switch response.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
 		return RefreshRefused{response.Status}
 	}
 	if response.StatusCode/100 != 2 {
@@ -105,8 +108,8 @@ func RefreshToken(ctx context.Context, endpoint string, grant map[string]string,
 	return json.NewDecoder(response.Body).Decode(reply)
 }
 
-// RefreshRefused is a token endpoint's 4xx answer: the provider turned the sign-in down, unlike a
-// network error or an outage, after which the token may still work.
+// RefreshRefused is a terminal token-endpoint refusal (400/401/403): the provider turned the sign-in
+// down. Throttling and other 4xx are plain errors, after which the token may still work.
 type RefreshRefused struct{ Status string }
 
 func (e RefreshRefused) Error() string { return "token refresh answered " + e.Status }

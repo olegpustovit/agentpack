@@ -36,7 +36,7 @@ func (runner Runner) Execute(ctx context.Context, arguments []string) (int, erro
 	if err != nil && exitCode == 0 {
 		exitCode = 2
 	}
-	if err != nil || exitCode != 0 {
+	if (err != nil || exitCode != 0) && !errors.Is(err, gateway.ErrGatewayNotRunning) {
 		runner.recordFailure(ctx, root, arguments, exitCode, err)
 	}
 	return exitCode, err

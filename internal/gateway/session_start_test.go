@@ -459,6 +459,24 @@ func TestSignInFailureMarksTheNoticeAndTheChatStartsLater(t *testing.T) {
 	}
 }
 
+// A worker last-line that is only the end of Codex's revoked-token JSON still becomes a sign-in card.
+func TestRevokedTokenLastLineMarksAuthRequired(t *testing.T) {
+	home := t.TempDir()
+	dir := seedFolder(t, home)
+	g, _ := identityGateway(t, home, func(context.Context, session.SessionInfo, string) (string, error) {
+		return "", errors.New(`your refresh token was revoked. Please log out and sign in again.\n\nYou have been logged out. Please try again."}.`)
+	})
+	info, err := g.startSession(context.Background(), session.LocalActor("local"), session.SessionInfo{Directory: dir, Harness: "codex", Mode: "default", Transport: "acp"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.starting.Wait()
+	var body string
+	if err := g.store.Reader.QueryRow("SELECT group_concat(body) FROM conversation_events WHERE session_id=?", info.ID).Scan(&body); err != nil || !strings.Contains(body, `"code":"auth_required"`) || !strings.Contains(body, `"harness":"codex"`) {
+		t.Fatalf("transcript %q, %v", body, err)
+	}
+}
+
 func TestStartingChatPersistsThreePromptsBeforeTheWorkerExists(t *testing.T) {
 	home := t.TempDir()
 	dir := seedFolder(t, home)

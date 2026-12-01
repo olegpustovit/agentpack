@@ -265,7 +265,8 @@ func (g *Gateway) browsableRows(ctx context.Context, folders []network.RecentFol
 			obs.From(ctx).Fail(errors.New("couldn't read folder package contents"))
 			row.Error = "Folder package contents are unavailable."
 		}
-		if !row.DetailsDeferred && folderMarker(row.Directory, ".git") && gitAvailable() {
+		// Discovery can see hundreds of checkouts; git status there blew the 30 s /api/folders/found budget.
+		if explicit && !row.DetailsDeferred && folderMarker(row.Directory, ".git") && gitAvailable() {
 			row.Git = projectGit(ctx, row.Directory, false)
 		}
 	}
@@ -291,6 +292,7 @@ func (g *Gateway) foundFolders(ctx context.Context) ([]ProjectRow, error) {
 		return nil, err
 	}
 	if time.Since(g.found.at) >= 10*time.Minute {
+		// Discovery skips git (browsableRows explicit=false); keep the request's total bound.
 		rows := g.browsableRows(ctx, discoverFolders(ctx, home, g.options.Home), false)
 		if err := ctx.Err(); err != nil {
 			return nil, err

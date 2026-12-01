@@ -1328,8 +1328,28 @@ func MustRawJSON(v any) json.RawMessage {
 // authRequired reports an agent refusing work until it is signed in again.
 func authRequired(err error) bool {
 	var request *sdkacp.RequestError
-	// shortcut: Codex answers a revoked or expired sign-in with a generic -32603 and this sentence; match its code once codex-acp sends auth_required.
-	return errors.As(err, &request) && (request.Code == sdkacp.NewAuthRequired(nil).Code || strings.Contains(err.Error(), "access token could not be refreshed"))
+	if !errors.As(err, &request) {
+		return false
+	}
+	if request.Code == sdkacp.NewAuthRequired(nil).Code {
+		return true
+	}
+	// shortcut: Codex answers a revoked or expired sign-in with a generic -32603; match its code once codex-acp sends auth_required.
+	return revokedSignInMessage(err.Error())
+}
+
+// NeedsSignIn reports a start or turn failure that means the agent must be signed in again, including
+// a worker's last stderr line that is only a fragment of Codex's revoked-token JSON.
+func NeedsSignIn(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return authRequired(err) || strings.Contains(msg, NotSignedIn) || revokedSignInMessage(msg)
+}
+
+func revokedSignInMessage(msg string) bool {
+	return strings.Contains(msg, "access token could not be refreshed") || strings.Contains(msg, "refresh token was revoked")
 }
 
 // logFailedTurn explains a prompt the agent refused, such as one that needs a sign-in, and ends

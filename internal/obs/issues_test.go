@@ -3,6 +3,7 @@ package obs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -532,5 +533,45 @@ func TestShutdownLeavesUnpublishedIssuesForRecovery(t *testing.T) {
 	flushStore(t, logs)
 	if got := count(); got != 1 {
 		t.Fatalf("recovered %d issues, want one", got)
+	}
+}
+
+func TestPublishDeadlineDoesNotPoisonClose(t *testing.T) {
+	home := t.TempDir()
+	canonical, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer canonical.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	logs, err := Open(home, StoreOptions{
+		State: canonical, StateContext: ctx, FlushInterval: time.Hour,
+		Metadata: Metadata{NodeID: "test-node"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs.flushBudget = 50 * time.Millisecond
+	hold, err := canonical.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec("CREATE TABLE IF NOT EXISTS _hold(x INTEGER)"); err != nil {
+		hold.Rollback()
+		t.Fatal(err)
+	}
+	logs.Write(issueEvent(time.Now(), "v1.0.0"))
+	flushErr := logs.Flush(context.Background())
+	if !errors.Is(flushErr, context.DeadlineExceeded) {
+		hold.Rollback()
+		t.Fatalf("flush error=%v, want deadline exceeded", flushErr)
+	}
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if err := logs.Close(); err != nil {
+		t.Fatalf("Close poisoned by publish deadline: %v", err)
 	}
 }

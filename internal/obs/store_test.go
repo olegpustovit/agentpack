@@ -3,6 +3,7 @@ package obs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -287,5 +288,33 @@ func TestDayStoreRefusesSymlinkAndReportsWriteFailure(t *testing.T) {
 	}
 	if err := store.Close(); err == nil {
 		t.Fatal("Close ignored persistence failure")
+	}
+}
+
+func TestDayLogMapsTxDoneToContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mapDayLogTxError(ctx, sql.ErrTxDone); !errors.Is(err, context.Canceled) {
+		t.Fatalf("mapped %v, want context.Canceled", err)
+	}
+	if err := mapDayLogTxError(context.Background(), sql.ErrTxDone); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("live context dropped ErrTxDone: %v", err)
+	}
+	home := t.TempDir()
+	store, err := Open(home, StoreOptions{FlushInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	if err := store.openDay(context.Background(), now.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	err = store.insert(ctx, []Event{logEvent(now, "http")})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("insert error=%v, want context.Canceled", err)
+	}
+	if errors.Is(err, sql.ErrTxDone) {
+		t.Fatal("surfaced sql.ErrTxDone to callers")
 	}
 }

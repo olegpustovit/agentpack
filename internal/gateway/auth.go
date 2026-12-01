@@ -359,6 +359,10 @@ func clearCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 func authFailure(w http.ResponseWriter, r *http.Request, message string, err error) {
+	// Only the HTTP request hanging up is noise; a canceled subsystem while the request lives is still a fault.
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		return
+	}
 	if event := obs.From(r.Context()); event != nil {
 		event.Fail(fmt.Errorf("%s: %w", message, err))
 	}

@@ -32,10 +32,13 @@ export function recordAPI(method: string, path: string, traceparent: string, sta
 }
 
 export function reportError(error: unknown, traceparent = lastTrace ? `00-${lastTrace}-${lastTrace.slice(0, 16)}-01` : traceRequest()) {
-  if (expected(error)) return
+  // Nullish reasons are resource/cancel noise that became thousands of bare "Unhandled rejection" rows.
+  if (error == null || expected(error)) return
   const { route, search, ui_build_id } = page()
   const name = (error instanceof Error ? error.name : "Error").slice(0, 80)
+  // Never String(error): a rejected prompt/body must not reach diagnostics.
   const message = (error instanceof Error ? error.message : "Unhandled rejection").slice(0, 1024)
+  if (!message) return
   const now = Date.now(), key = `${name}:${message}:${route}`
   for (const [key, at] of seen) if (now - at >= 10_000) seen.delete(key)
   if (seen.has(key)) return
@@ -67,7 +70,8 @@ export function flushTelemetry(beacon = false) {
 
 export function installTelemetry(context: () => PageContext) {
   page = context
-  window.addEventListener("error", (event) => reportError(event.error))
+  // event.error is null for resource load failures; reporting that produced the bare Unhandled rejection storm.
+  window.addEventListener("error", (event) => { if (event.error != null) reportError(event.error) })
   window.addEventListener("unhandledrejection", (event) => reportError(event.reason))
   window.addEventListener("pagehide", () => flushTelemetry(true))
   document.addEventListener("click", (event) => {

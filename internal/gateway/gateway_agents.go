@@ -352,7 +352,10 @@ func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string, sign
 	// Older stopped chats wait for a message, so a sign-in does not start every chat it ever refused.
 	waiting, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+" FROM sessions s WHERE node_id="+state.LocalNodeSQL+
 		` AND transport='acp' AND closed_at=0 AND archived_at=0 AND (ended_at=0 OR ended_at>?) AND IFNULL((SELECT kind='notice' AND (json_extract(body,'$.payload.code')='auth_required'
-		OR json_extract(body,'$.payload.title')='The agent could not run this prompt' AND json_extract(body,'$.payload.description') LIKE '%Authentication required%')
+		OR json_extract(body,'$.payload.title')='The agent could not run this prompt' AND json_extract(body,'$.payload.description') LIKE '%Authentication required%'
+		OR json_extract(body,'$.payload.title') LIKE 'Could not start %' AND (json_extract(body,'$.payload.description') LIKE '% is not signed in on %'
+			OR json_extract(body,'$.payload.description') LIKE '%access token could not be refreshed%'
+			OR json_extract(body,'$.payload.description') LIKE '%refresh token was revoked%'))
 		FROM conversation_events WHERE session_id=s.id AND kind IN ('notice','agent_message_chunk','tool_call') ORDER BY seq DESC LIMIT 1), 0)`,
 		session.SessionTimestamp(time.Now().Add(-24*time.Hour)))
 	waiting = slices.DeleteFunc(waiting, func(info session.SessionInfo) bool {

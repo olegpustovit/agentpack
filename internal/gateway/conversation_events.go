@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -53,6 +55,8 @@ func (g *Gateway) followConversation(r *http.Request) <-chan conversationStreamF
 		// Subscribed before the first read, so a change made while reading still wakes the wait.
 		changes, stop := g.listen()
 		defer func() { stop() }()
+		delay := time.Second
+		lastFailure := ""
 		for ctx.Err() == nil {
 			next, live, err := g.readConversationStream(ctx, id, node, since, send)
 			since = max(next, since)
@@ -60,11 +64,17 @@ func (g *Gateway) followConversation(r *http.Request) <-chan conversationStreamF
 				send(conversationStreamFrame{event: "conversation_fallback"})
 				return
 			}
-			if err != nil && ctx.Err() == nil && !errors.Is(err, session.ErrSessionUnavailable) {
+			failure := conversationRelayFailure(err)
+			if err != nil && ctx.Err() == nil && !errors.Is(err, session.ErrSessionUnavailable) && failure != lastFailure {
 				_, event := obs.Start(ctx, "gateway", "relay_conversation")
 				event.Set("session_id", id)
 				event.Fail(err)
 				event.End()
+			}
+			if err == nil {
+				lastFailure, delay = "", time.Second
+			} else {
+				lastFailure = failure
 			}
 			if live {
 				// The worker's stream ended, so it is restarting or exiting: reconnect promptly.
@@ -75,13 +85,50 @@ func (g *Gateway) followConversation(r *http.Request) <-chan conversationStreamF
 				}
 				continue
 			}
-			// Nothing is streaming this chat: read it again only once state or the mesh changes.
+			if err != nil && !errors.Is(err, session.ErrSessionUnavailable) {
+				// Dial/HTTP outages retry with backoff; do not spin on unrelated mesh event storms.
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				delay = min(2*delay, conversationRelayMaxDelay)
+				continue
+			}
+			// Unavailable peers and idle chats wait for nodes/state; recovery reconnects promptly.
 			if !g.awaitConversationChange(ctx, &changes, &stop) {
 				return
 			}
 		}
 	})
 	return frames
+}
+
+// conversationRelayMaxDelay caps reconnect attempts while a peer gateway is down.
+const conversationRelayMaxDelay = 30 * time.Second
+
+// conversationRelayFailure groups dial/EOF weather so one outage is one diagnostic.
+func conversationRelayFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "peer unreachable"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return "peer unreachable"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "connection refused"),
+		strings.Contains(msg, "i/o timeout"),
+		strings.Contains(msg, "network is unreachable"),
+		strings.Contains(msg, "no such host"):
+		return "peer unreachable"
+	default:
+		return msg
+	}
 }
 
 // conversationRecheck bounds how long an offline chat tab goes without rereading the chat, in case

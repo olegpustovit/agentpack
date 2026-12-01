@@ -70,6 +70,19 @@ it("reports only network failures and server errors with no response text", asyn
   expect(JSON.stringify(batches())).not.toContain("private")
 })
 
+it("skips nullish noise and never stringifies rejection bodies into diagnostics", async () => {
+  const { installTelemetry, reportError, flushTelemetry } = await import("./telemetry")
+  installTelemetry(() => ({ route: "/library/", search: {}, ui_build_id: "build" }))
+  window.dispatchEvent(new ErrorEvent("error", { error: null }))
+  reportError(null)
+  reportError(undefined)
+  reportError("private prompt text")
+  reportError(new TypeError("Importing a module script failed."))
+  flushTelemetry()
+  expect(batches().map((event) => event.message)).toEqual(["Unhandled rejection", "Importing a module script failed."])
+  expect(JSON.stringify(batches())).not.toContain("private prompt")
+})
+
 it("uses beacon on page hide and does not recurse when uploads fail", async () => {
   const { reportError, flushTelemetry } = await import("./telemetry")
   const beacon = vi.fn(() => true)

@@ -316,9 +316,19 @@ func ReadConversationEntries(ctx context.Context, tx *sql.Tx, id string, span co
 	return entries, truncated, nil
 }
 
+// conversationPersistTimeout bounds one sink write (including Close's final flush). It stays
+// strictly above state.BusyTimeout so a lock that clears near the busy limit still commits, and
+// a never-cleared lock returns "database is locked" instead of INTERRUPT at an equal boundary.
+const conversationPersistTimeout = state.BusyTimeout + 5*time.Second
+
 // NewConversationLog restores a session's log and its fold, and stores what is appended to it.
 // starting, when set, holds an instant start's row "starting" until it is cleared and Republish runs.
 func NewConversationLog(ctx context.Context, store *state.Store, id string, fail func(error), starting *atomic.Bool) (*acp.EventLog, error) {
+	return newConversationLog(ctx, store, id, fail, starting, conversationPersistTimeout)
+}
+
+// newConversationLog is NewConversationLog with a per-instance sink deadline for tests.
+func newConversationLog(ctx context.Context, store *state.Store, id string, fail func(error), starting *atomic.Bool, persistTimeout time.Duration) (*acp.EventLog, error) {
 	entries, lastSeq, truncated, err := StoredConversationTail(ctx, store.Reader, id, 0)
 	if err != nil {
 		return nil, err
@@ -339,7 +349,7 @@ func NewConversationLog(ctx context.Context, store *state.Store, id string, fail
 	// archived chat stops the worker. Each run of failures is recorded once.
 	var failing atomic.Bool
 	err = log.EnableSink(func(changes acp.LogChanges) error {
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 		defer cancel()
 		err := PersistConversationChangesSince(writeCtx, store.DB, id, changes, lastSeq, starting != nil && starting.Load())
 		switch {

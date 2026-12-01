@@ -191,12 +191,24 @@ func TestSharedAgentsReportsMetadataOnly(t *testing.T) {
 	}
 	failing = refused
 	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
-		t.Fatal("renewal", err)
+		t.Fatal("renewal refusal", err)
 	}
 	if _, _, rows := call("owner"); rows["claude"].State != "expired" || rows["claude"].RefreshErrorAt.IsZero() {
 		t.Fatalf("expired by refresh failure: %+v", rows["claude"])
 	}
+	// A later round for the same revision must not call the provider again or Fail again.
+	failing = errors.New("refresh must not run again for a refused revision")
+	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); err != nil {
+		t.Fatal("refused revision retried", err)
+	}
 	failing = nil
+	// A newer published revision clears the failure once renewal succeeds.
+	if err := g.publishAgentCredential(ctx, "claude/auth.json", sharedAgentCredential{Data: data, Rev: 2, Modified: 2000, Node: node}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.recordAgentCredential(ctx, "claude/auth.json", sharedAgentCredential{Data: data, Rev: 2}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); err != nil {
 		t.Fatal(err)
 	}

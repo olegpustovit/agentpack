@@ -68,6 +68,10 @@ func GatewayAccountStatus(ctx context.Context, home string) (AccountStatus, erro
 
 var ErrGatewayDisabled = errors.New("gateway is stopped; run agentpack gateway start to enable sharing")
 
+// ErrGatewayNotRunning is the expected status when network/node.json is absent
+// (never started, or removed on a clean stop).
+var ErrGatewayNotRunning = errors.New("gateway is stopped")
+
 func GatewayEnabled(home string) (bool, error) {
 	_, err := os.Stat(filepath.Join(home, "network", "disabled"))
 	if os.IsNotExist(err) {

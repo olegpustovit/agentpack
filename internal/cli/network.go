@@ -135,6 +135,10 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 		}
 		data, err := gateway.NodeRequest(ctx, home, method, path)
 		if err != nil {
+			if action == "status" && errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(runner.Stdout, `{"running":false}`)
+				return 1, gateway.ErrGatewayNotRunning
+			}
 			return 1, err
 		}
 		fmt.Fprintln(runner.Stdout, string(data))

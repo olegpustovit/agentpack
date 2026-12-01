@@ -63,6 +63,7 @@ type Store struct {
 	firstError    error
 	pendingIssues map[string]pendingIssue
 	published     map[string]time.Time
+	flushBudget   time.Duration
 }
 
 func Open(home string, options StoreOptions) (*Store, error) {
@@ -82,7 +83,7 @@ func Open(home string, options StoreOptions) (*Store, error) {
 	if err := paths.EnsurePrivateDirectory(directory); err != nil {
 		return nil, err
 	}
-	store := &Store{queue: NewQueue(), directory: directory, options: options, flush: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{}), pendingIssues: map[string]pendingIssue{}, published: map[string]time.Time{}}
+	store := &Store{queue: NewQueue(), directory: directory, options: options, flush: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{}), pendingIssues: map[string]pendingIssue{}, published: map[string]time.Time{}, flushBudget: flushBudget}
 	err := store.recoverIssues()
 	if err == nil {
 		err = store.sweep(context.Background(), false)
@@ -201,7 +202,17 @@ func (s *Store) run() {
 	}
 	flush := func(ctx context.Context, force bool) {
 		flushEvents(ctx)
-		failed(s.maintainState(ctx, force))
+		if err := s.maintainState(ctx, force); err != nil {
+			// A flush-budget deadline leaves day counters for the next flush or recovery.
+			if !force && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				if pendingError == nil {
+					pendingError = err
+				}
+				armFlush()
+			} else {
+				failed(err)
+			}
+		}
 		if s.options.Now().Sub(s.swept) >= s.options.SweepInterval {
 			failed(s.sweep(ctx, true))
 		}
@@ -211,7 +222,7 @@ func (s *Store) run() {
 		}
 	}
 	withBudget := func(run func(context.Context)) {
-		ctx, cancel := context.WithTimeout(context.Background(), flushBudget)
+		ctx, cancel := context.WithTimeout(context.Background(), s.flushBudget)
 		defer cancel()
 		run(ctx)
 	}
@@ -330,7 +341,18 @@ func (s *Store) writeBatch(ctx context.Context, events []Event) error {
 	return nil
 }
 
+func mapDayLogTxError(ctx context.Context, err error) error {
+	if errors.Is(err, sql.ErrTxDone) && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func (s *Store) insert(ctx context.Context, events []Event) error {
+	return mapDayLogTxError(ctx, s.insertTx(ctx, events))
+}
+
+func (s *Store) insertTx(ctx context.Context, events []Event) error {
 	if s.options.State != nil {
 		aliases := map[string]bool{}
 		rows, err := s.options.State.Reader.QueryContext(ctx, "SELECT node_id FROM local_node_aliases")

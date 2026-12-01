@@ -856,6 +856,11 @@ func TestACPAuthRequiredNamesAgentAndMachine(t *testing.T) {
 	if err := explainACPAuthRequired(revoked, base.Codex); !strings.HasPrefix(err.Error(), "Codex"+NotSignedIn) {
 		t.Fatalf("revoked Codex sign-in not explained: %v", err)
 	}
+	// The gateway's worker last-line capture can keep only the end of that JSON.
+	fragment := errors.New(`your refresh token was revoked. Please log out and sign in again.\n\nYou have been logged out. Please try again."}.`)
+	if !NeedsSignIn(fragment) || NeedsSignIn(errors.New("stream disconnected")) {
+		t.Fatal("revoked last-line fragment not recognized")
+	}
 	other := errors.New("acp session/new: boom")
 	if explainACPAuthRequired(other, base.Agy) != other {
 		t.Fatal("unrelated error rewritten")

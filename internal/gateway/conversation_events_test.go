@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -94,4 +96,42 @@ func TestOfflineConversationFollowWaitsForStateChanges(t *testing.T) {
 	add(3)
 	recheck <- time.Now()
 	expect(3)
+}
+
+func TestConversationRelayRecordsRepeatedOutageOnce(t *testing.T) {
+	home := t.TempDir()
+	g, _ := identityGateway(t, home, nil)
+	sink := &countingSink{}
+	recheck := make(chan time.Time)
+	g.events.recheck = recheck
+	const id = "session-relay-outage"
+	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Transport: "acp"}); err != nil {
+		t.Fatal(err)
+	}
+	var connects atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connects.Add(1)
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer worker.Close()
+	directory := filepath.Join(home, "network", "sessions", id)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(directory, network.WorkerRecord{ID: id, Address: strings.TrimPrefix(worker.URL, "http://"), Secret: strings.Repeat("s", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(obs.WithSink(t.Context(), sink, obs.Metadata{}))
+	defer cancel()
+	_ = g.followConversation(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/events?session="+id+"&owner=local", nil))
+	deadline := time.Now().Add(4 * time.Second)
+	for connects.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if connects.Load() < 2 {
+		t.Fatalf("reconnects = %d, want backoff retries", connects.Load())
+	}
+	if got := sink.errors.Load(); got != 1 {
+		t.Fatalf("recorded %d relay failures over %d reconnects", got, connects.Load())
+	}
 }

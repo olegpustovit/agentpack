@@ -865,7 +865,7 @@ func (g *Gateway) failStart(ctx context.Context, info session.SessionInfo, cause
 	err := func() error {
 		notice := map[string]any{"title": fmt.Sprintf("Could not start %s", info.Harness), "description": cause.Error()}
 		// The chat offers a sign-in in place of the error, with the agent's ways to sign in.
-		if strings.Contains(cause.Error(), network.NotSignedIn) {
+		if network.NeedsSignIn(cause) {
 			notice["code"], notice["harness"], notice["methods"] = "auth_required", info.Harness, network.LoginMethods(info.Harness)
 		}
 		if err := recordStop(ctx, g.store, info.ID, notice); err != nil {
