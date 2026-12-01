@@ -167,18 +167,18 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
             const next = nextNeedsYou(sessions, openKey)
             if (next) void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: next.machine, sessionId: next.id } })
           }
-        } else {
-          if (!event.repeat) trackUse(command === "new" ? "key.terminal-new" : "key.terminal")
-          if (requestTerminal(command, event.repeat) || event.repeat) {
-            // Handled by an open terminal, or a key-repeat while one is starting.
-          } else if (machine) {
+        } else if (!requestTerminal(command, event.repeat)) {
+          if (event.repeat) return
+          trackUse(command === "new" ? "key.terminal-new" : "key.terminal")
+          if (machine) {
             void api<SessionInfo>("/api/sessions", { machine, body: { transport: "shell", place: "home" } }).then(
               (shell) => navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: shell.id } }),
               (error: Error) => hud.error(`Couldn't open the machine's shell. ${error.message}`),
             )
           } else {
             const chat = queueLastChatTerminal(command)
-            if (chat) void navigate({ to: "/sessions/$machine/$sessionId", params: chat })
+            if (!chat) return
+            void navigate({ to: "/sessions/$machine/$sessionId", params: chat })
           }
         }
         event.preventDefault()

@@ -50,10 +50,18 @@ type browserUse struct {
 }
 
 var (
-	uiUsageID     = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
-	uiUsageRoute  = regexp.MustCompile(`^/[A-Za-z0-9._$/-]{0,127}$`)
-	uiUsageDevice = regexp.MustCompile(`^(desktop|phone)$`)
+	uiUsageID    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
+	uiUsageRoute = regexp.MustCompile(`^/[A-Za-z0-9._$/-]{0,127}$`)
 )
+
+func sortUIUsageRows(rows []uiUsageSummary) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Uses != rows[j].Uses {
+			return rows[i].Uses > rows[j].Uses
+		}
+		return rows[i].ID < rows[j].ID
+	})
+}
 
 func (a *gatewayAuth) allowTelemetry(r *http.Request, count int, now time.Time) int {
 	cookie, err := r.Cookie(cookieName(r))
@@ -177,9 +185,7 @@ func (g *Gateway) telemetry(w http.ResponseWriter, r *http.Request) {
 			rows[i] = state.UIUsageRow{Day: day, ID: use.ID, Route: use.Route, Device: use.Device, N: use.N}
 		}
 		if err := g.store.RecordUIUsage(r.Context(), day, rows); err != nil {
-			_, event := obs.Start(obs.WithSink(r.Context(), g.logs, obs.BuildMetadata(g.options.Version, "", "gateway")), "gateway.ui_usage", "record")
-			event.Fail(err)
-			event.End()
+			obs.From(r.Context()).Fail(err)
 			http.Error(w, "could not store interface use", http.StatusServiceUnavailable)
 			return
 		}
@@ -195,7 +201,7 @@ func validateBrowserUses(uses []browserUse) error {
 		if use.Route == "" || !uiUsageRoute.MatchString(use.Route) {
 			return errors.New("invalid use route")
 		}
-		if !uiUsageDevice.MatchString(use.Device) {
+		if use.Device != "desktop" && use.Device != "phone" {
 			return errors.New("invalid use device")
 		}
 		if use.N < 1 || use.N > 10_000 {
@@ -232,60 +238,33 @@ func (g *Gateway) readUIUsage(w http.ResponseWriter, r *http.Request) {
 		days = n
 	}
 	since := state.UIUsageCutoff(time.Now(), days)
-	rows, err := g.store.ListUIUsage(r.Context(), since)
+	rows, viewed, err := g.store.ListUIUsage(r.Context(), since)
 	if err != nil {
-		_, event := obs.Start(obs.WithSink(r.Context(), g.logs, obs.BuildMetadata(g.options.Version, "", "gateway")), "gateway.ui_usage", "list")
-		event.Fail(err)
-		event.End()
+		obs.From(r.Context()).Fail(err)
 		http.Error(w, "could not read interface use", http.StatusServiceUnavailable)
 		return
 	}
-	type agg struct {
-		uses int
-		days map[string]bool
+	out := make([]uiUsageSummary, len(rows))
+	for i, row := range rows {
+		out[i] = uiUsageSummary{ID: row.ID, Uses: row.Uses, Days: row.Days}
 	}
-	byID := map[string]*agg{}
-	viewed := map[string]bool{}
-	for _, row := range rows {
-		if strings.HasPrefix(row.ID, "view.") {
-			viewed[row.ID] = true
-			continue
-		}
-		if strings.HasPrefix(row.ID, "untagged.") {
-			continue
-		}
-		item := byID[row.ID]
-		if item == nil {
-			item = &agg{days: map[string]bool{}}
-			byID[row.ID] = item
-		}
-		item.uses += row.N
-		item.days[row.Day] = true
+	sortUIUsageRows(out)
+	if viewed == nil {
+		viewed = []string{}
 	}
-	out := make([]uiUsageSummary, 0, len(byID))
-	for id, item := range byID {
-		out = append(out, uiUsageSummary{ID: id, Uses: item.uses, Days: len(item.days)})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Uses != out[j].Uses {
-			return out[i].Uses > out[j].Uses
-		}
-		return out[i].ID < out[j].ID
-	})
-	viewList := make([]string, 0, len(viewed))
-	for id := range viewed {
-		viewList = append(viewList, id)
-	}
-	sort.Strings(viewList)
-	network.WriteJSON(w, uiUsageResponse{Days: days, Rows: out, Viewed: viewList})
+	network.WriteJSON(w, uiUsageResponse{Days: days, Rows: out, Viewed: viewed})
 }
 
 func (g *Gateway) runUIUsagePrune(ctx context.Context, interval time.Duration) {
+	if g.logs != nil {
+		node, _ := g.store.NodeID(ctx)
+		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway"))
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		if _, err := g.store.PruneUIUsage(ctx, time.Now(), 180); err != nil && ctx.Err() == nil {
-			_, event := obs.Start(obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, "", "gateway")), "gateway.ui_usage", "prune")
+			_, event := obs.Start(ctx, "gateway.ui_usage", "prune")
 			event.Fail(err)
 			event.End()
 		}

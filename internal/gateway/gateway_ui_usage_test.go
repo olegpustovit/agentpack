@@ -119,8 +119,8 @@ func TestUIUsagePruneKeeps180Days(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("prune %d %v", n, err)
 	}
-	rows, err := g.store.ListUIUsage(t.Context(), "1970-01-01")
-	if err != nil || len(rows) != 1 || rows[0].Day != keep {
+	rows, _, err := g.store.ListUIUsage(t.Context(), "1970-01-01")
+	if err != nil || len(rows) != 1 || rows[0].ID != "toolbar.commands" || rows[0].Uses != 1 {
 		t.Fatalf("kept %+v %v", rows, err)
 	}
 }

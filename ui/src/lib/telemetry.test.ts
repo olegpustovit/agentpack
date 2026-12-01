@@ -118,7 +118,7 @@ it("records data-ui ids and never reads textContent for breadcrumbs", async () =
   const { flushUses } = await import("./ui-usage")
   installTelemetry(() => ({ route: "/sessions/$machine/$sessionId", ui_build_id: "EntryHash", search: { view: "active", prompt: "private prompt", token: "private token", q: "private query" } }))
   const textContent = vi.spyOn(Element.prototype, "textContent", "get")
-  document.body.innerHTML = '<button data-ui="toolbar.commands" aria-label="Command palette">private label</button><button aria-label="Refresh">icon</button><div data-slot="agent-message"><a data-ui="panel.ask" href="#">private chat</a></div>'
+  document.body.innerHTML = '<button data-ui="toolbar.commands" aria-label="Command palette">private label</button><button aria-label="Refresh">icon</button><div data-slot="agent-message"><a data-ui="request.ask" href="#">private chat</a></div>'
   for (const control of document.querySelectorAll<HTMLElement>("button,a")) control.click()
   reportError(new Error("render failed"))
   flushTelemetry()

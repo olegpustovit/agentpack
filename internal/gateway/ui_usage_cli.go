@@ -60,12 +60,7 @@ func ReadUIUsage(ctx context.Context, home string, days int, allNodes bool) (uiU
 	for _, row := range merged {
 		out = append(out, *row)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Uses != out[j].Uses {
-			return out[i].Uses > out[j].Uses
-		}
-		return out[i].ID < out[j].ID
-	})
+	sortUIUsageRows(out)
 	viewList := make([]string, 0, len(viewed))
 	for id := range viewed {
 		viewList = append(viewList, id)

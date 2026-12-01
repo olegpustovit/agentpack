@@ -163,14 +163,18 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
 }
 
 type UsageRow = { id: string; area: string; label: string; uses: number; days: number }
-type CatalogEntry = { id: string; area: string; label: string }
-const catalogEntries = catalog as CatalogEntry[]
+const catalogIds = catalog as string[]
 
 const usageQuery = queryOptions({
   queryKey: ["diagnostics", "ui-usage"],
   queryFn: () => api<{ days: number; rows: { id: string; uses: number; days: number }[]; viewed: string[] }>("/api/ui-usage", { query: { days: "30" } }),
   staleTime: 5 * 60_000,
 })
+
+function controlName(id: string) {
+  const [area, ...rest] = id.split(".")
+  return { area: area || id, label: rest.join(" ").replace(/-/g, " ") || id }
+}
 
 function screenOf(id: string) {
   if (id.startsWith("toolbar.") || id.startsWith("key.")) return "*"
@@ -199,19 +203,15 @@ function InterfaceUsage() {
   }
   if (!usage.data) return <RowSkeleton lines={2} />
   const { days, rows, viewed } = usage.data
-  const byId = new Map(catalogEntries.map((entry) => [entry.id, entry]))
-  const enriched: UsageRow[] = rows.flatMap((row) => {
-    const entry = byId.get(row.id)
-    return entry ? [{ id: row.id, area: entry.area, label: entry.label, uses: row.uses, days: row.days }] : []
-  })
+  const enriched: UsageRow[] = rows.map((row) => ({ id: row.id, ...controlName(row.id), uses: row.uses, days: row.days }))
   const used = new Set(rows.map((row) => row.id))
   const screens = viewedScreens(viewed)
   // shortcut: unused only checks coarse sessions/library/system screens, upgrade when catalog carries routes
-  const unused = catalogEntries.filter((entry) => {
-    if (used.has(entry.id)) return false
-    const screen = screenOf(entry.id)
+  const unused = catalogIds.filter((id) => {
+    if (used.has(id)) return false
+    const screen = screenOf(id)
     return screen === "*" || screens.has(screen)
-  })
+  }).map((id) => ({ id, ...controlName(id) }))
   const top = all ? enriched : enriched.slice(0, 8)
   return (
     <>

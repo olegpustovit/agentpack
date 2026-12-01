@@ -15,6 +15,13 @@ type UIUsageRow struct {
 	N      int
 }
 
+// UIUsageSummary is uses and distinct days for one control id.
+type UIUsageSummary struct {
+	ID   string
+	Uses int
+	Days int
+}
+
 // RecordUIUsage adds n to each row for today (UTC), creating the day key when missing.
 func (s *Store) RecordUIUsage(ctx context.Context, day string, rows []UIUsageRow) error {
 	if len(rows) == 0 {
@@ -39,22 +46,43 @@ func (s *Store) RecordUIUsage(ctx context.Context, day string, rows []UIUsageRow
 	return tx.Commit()
 }
 
-// ListUIUsage returns every ui_usage row with day >= since (inclusive, UTC date text).
-func (s *Store) ListUIUsage(ctx context.Context, since string) ([]UIUsageRow, error) {
-	rows, err := s.Reader.QueryContext(ctx, `SELECT day, id, route, device, n FROM ui_usage WHERE day >= ? ORDER BY id, day`, since)
+// ListUIUsage returns per-id totals (excluding view.* and untagged.*) and the distinct view.* ids.
+func (s *Store) ListUIUsage(ctx context.Context, since string) ([]UIUsageSummary, []string, error) {
+	rows, err := s.Reader.QueryContext(ctx, `
+		SELECT id, SUM(n), COUNT(DISTINCT day)
+		FROM ui_usage
+		WHERE day >= ? AND id NOT LIKE 'view.%' AND id NOT LIKE 'untagged.%'
+		GROUP BY id
+		ORDER BY SUM(n) DESC, id`, since)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []UIUsageRow
+	var out []UIUsageSummary
 	for rows.Next() {
-		var row UIUsageRow
-		if err := rows.Scan(&row.Day, &row.ID, &row.Route, &row.Device, &row.N); err != nil {
-			return nil, err
+		var row UIUsageSummary
+		if err := rows.Scan(&row.ID, &row.Uses, &row.Days); err != nil {
+			return nil, nil, err
 		}
 		out = append(out, row)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	viewRows, err := s.Reader.QueryContext(ctx, `SELECT DISTINCT id FROM ui_usage WHERE day >= ? AND id LIKE 'view.%' ORDER BY id`, since)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer viewRows.Close()
+	var viewed []string
+	for viewRows.Next() {
+		var id string
+		if err := viewRows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		viewed = append(viewed, id)
+	}
+	return out, viewed, viewRows.Err()
 }
 
 // PruneUIUsage deletes rows older than retain days (by UTC calendar day).
