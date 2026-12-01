@@ -294,16 +294,21 @@ func TestUnclaimedCodeCellExpires(t *testing.T) {
 		if err := engine.reserveCell(cell); err != nil {
 			t.Fatal(err)
 		}
+		retained := func() bool {
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			return engine.cells[cell.id] == cell
+		}
 		go cell.start(newCatalog(), `return "unclaimed";`)
 		<-cell.done
 		<-time.After(codeCellRetention - time.Second)
 		synctest.Wait()
-		if engine.cells[cell.id] != cell {
+		if !retained() {
 			t.Fatal("cell expired early")
 		}
 		<-time.After(time.Second)
 		synctest.Wait()
-		if engine.cells[cell.id] != nil {
+		if retained() {
 			t.Fatal("cell retained past expiration")
 		}
 	})
