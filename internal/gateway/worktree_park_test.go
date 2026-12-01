@@ -403,4 +403,17 @@ func TestCleanProjectsKeepsUnsafeClones(t *testing.T) {
 	if projectCloneRemovable(t.Context(), clone) {
 		t.Fatal("clone with agentpack ref marked removable")
 	}
+
+	// Upstream deleted on the remote ([gone]) → keep; those commits may exist nowhere else.
+	git(t, clone, "update-ref", "-d", "refs/agentpack/park/x")
+	git(t, clone, "checkout", "-q", "-b", "feature")
+	write(t, filepath.Join(clone, "feat.txt"), "f\n")
+	git(t, clone, "add", "feat.txt")
+	git(t, clone, "commit", "-q", "-m", "feature")
+	git(t, clone, "push", "-q", "-u", "origin", "feature")
+	git(t, source, "branch", "-D", "feature")
+	git(t, clone, "fetch", "-q", "--prune", "origin")
+	if projectCloneRemovable(t.Context(), clone) {
+		t.Fatal("clone with [gone] upstream marked removable")
+	}
 }
