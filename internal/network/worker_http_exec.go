@@ -130,9 +130,6 @@ func (s *chatShell) finish(call, cell string, result ExecResult, err error) {
 // answer for a command that runs on a machine other than this chat's.
 // shortcut: remote commands always ask (the plan's open question); flip always to false to follow bypass.
 func (s *chatShell) ask(ctx context.Context, req ExecRequest) (string, error) {
-	if runtime.GOOS == "windows" {
-		return "", ErrShellWindows
-	}
 	call := s.begin(req.Machine+": "+req.Cmd, req.Cmd, req.Cell)
 	const always = true
 	if err := s.permit(ctx, call, req.Machine+": "+req.Cmd, always); err != nil {
@@ -150,7 +147,7 @@ func (s *chatShell) permit(ctx context.Context, call, title string, always bool)
 	return err
 }
 
-// run is sh on the chat's machine: the row, the prompt, PreToolUse hooks, the command in the
+// run is sh on the chat's machine: the row, PreToolUse hooks, the prompt, the command in the
 // chat folder with the agent's environment, PostToolUse hooks, the result on the row.
 func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult, err error) {
 	if runtime.GOOS == "windows" {
@@ -162,13 +159,14 @@ func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult
 	}
 	call := s.begin(req.Cmd, req.Cmd, req.Cell)
 	defer func() { s.finish(call, req.Cell, result, err) }()
-	if err := s.permit(ctx, call, req.Cmd, false); err != nil {
-		return ExecResult{}, err
-	}
+	// PreToolUse hooks come before the prompt, as in Claude Code, so a guard blocks without asking.
 	if outcome, err := s.dispatch(ctx, hooks.PreToolUse, dir, req.Cmd, nil); err != nil || outcome.Result.Decision == hooks.Deny {
 		if err == nil {
 			err = errors.New(cmp.Or(outcome.Result.Message, "blocked by a hook"))
 		}
+		return ExecResult{}, err
+	}
+	if err := s.permit(ctx, call, req.Cmd, false); err != nil {
 		return ExecResult{}, err
 	}
 	result, err = RunCommand(ctx, s.client.Terminals, dir, s.env, req)
