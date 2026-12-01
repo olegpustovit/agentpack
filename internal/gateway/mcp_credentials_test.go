@@ -400,7 +400,7 @@ func TestMCPCredentialPeerRefreshesThroughRefresher(t *testing.T) {
 		t.Fatalf("stale reconnect overwrote the newer token: generation=%d status=%q err=%v", fresh.State.Generation, fresh.State.Status, err)
 	}
 
-	// An offline Main leaves the peer's replicated credential intact.
+	// An offline Main leaves the peer's replicated credential intact; takeover is locked elsewhere.
 	reachable = false
 	fake.expire()
 	if _, err := peer.freshMCPSecret(t.Context(), id, 2); !errors.Is(err, errMCPRefresherUnreachable) {
@@ -412,6 +412,78 @@ func TestMCPCredentialPeerRefreshesThroughRefresher(t *testing.T) {
 	onPeer, err = peer.loadMCPCredential(t.Context(), id)
 	if err != nil || onPeer.State.Status != mcpStatusConnected {
 		t.Fatalf("peer status=%q err=%v", onPeer.State.Status, err)
+	}
+}
+
+func mcpDueCredential(t *testing.T, g *Gateway, renewer string) (string, *fakeMCPAuthServer) {
+	t.Helper()
+	fake := newFakeMCPAuthServer(t)
+	fake.refresh = "rt"
+	issued := g.wallNow().Add(-49 * time.Minute)
+	expired := mcpToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: issued, Expiry: issued.Add(time.Hour)}
+	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL + "/mcp", Label: "X", Account: testBrowserEmail,
+		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
+		State:  mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &expired, Renewer: renewer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, fake
+}
+
+func TestMCPCredentialOnTimeRenewerRefreshes(t *testing.T) {
+	g, _ := startCredentialGateway(t)
+	self, err := g.store.NodeID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := startCatchingUp(t, g)
+	g.replicaStatus.Store("birch", replicaContact{LastSuccess: now.Add(time.Second)})
+	id, fake := mcpDueCredential(t, g, self)
+	g.renewMCPTokens(t.Context())
+	if got := fake.refreshes.Load(); got != 1 {
+		t.Fatalf("renewer did not refresh on time: %d", got)
+	}
+	current, _ := g.loadMCPCredential(t.Context(), id)
+	if current.State.Generation != 2 || current.State.Renewer != self {
+		t.Fatalf("after refresh: %+v", current.State)
+	}
+}
+
+// Birch renews, as the last renewer or as Main; this machine takes over one renewalStep after birch is late.
+func TestMCPCredentialHolderTakesOverWhenRenewerLate(t *testing.T) {
+	for _, birchIsMain := range []bool{false, true} {
+		g, _ := startCredentialGateway(t)
+		self, err := g.store.NodeID(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.store.DB.Exec(`INSERT OR IGNORE INTO mesh_nodes(node_id,name) VALUES ('birch','Birch'), (?,?)`, self, "local"); err != nil {
+			t.Fatal(err)
+		}
+		renewer := "birch"
+		if birchIsMain {
+			renewer = self
+			if _, err := g.store.DB.Exec(`INSERT INTO mesh_settings(key,value) VALUES ('main_node','birch')`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		now := startCatchingUp(t, g)
+		g.replicaStatus.Store("birch", replicaContact{LastSuccess: now.Add(time.Second)})
+		id, fake := mcpDueCredential(t, g, renewer)
+		g.renewMCPTokens(t.Context())
+		if fake.refreshes.Load() != 0 {
+			t.Fatalf("main=%v: holder renewed on the renewer's turn", birchIsMain)
+		}
+		g.clock = func() time.Time { return now.Add(renewalStep) }
+		g.replicaStatus.Store("birch", replicaContact{LastSuccess: g.wallNow().Add(time.Millisecond)})
+		g.renewMCPTokens(t.Context())
+		if fake.refreshes.Load() != 1 {
+			t.Fatalf("main=%v: holder did not take over from a late renewer", birchIsMain)
+		}
+		current, _ := g.loadMCPCredential(t.Context(), id)
+		if current.State.Generation != 2 || current.State.Renewer != self {
+			t.Fatalf("main=%v takeover: %+v", birchIsMain, current.State)
+		}
 	}
 }
 

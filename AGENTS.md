@@ -80,8 +80,9 @@ disabled. Altering a replicated table uses the migration `crsql-alter` marker.
 MCP connections (`mcp_credentials`, `mcp_credential_approvals`) deliberately
 replicate their secrets so one login serves every node; Library bindings stay
 local. A bridge reads a secret only through the local gateway for the bound
-account. Main (or the creating node) is the only refresher of a rotating
-refresh token; other nodes ask it over the mesh. See `docs/src/concepts/mcp.md`.
+account. Main (or the creating node) renews each rotating refresh token; other
+nodes ask it over the mesh, and take over in node order when it is late, like
+agent sign-ins. See `docs/src/concepts/mcp.md`.
 
 An env connection approved for `agentpack:agents` is a shared secret: it is never
 returned by MCP and reaches only agent processes (never shells), as environment
