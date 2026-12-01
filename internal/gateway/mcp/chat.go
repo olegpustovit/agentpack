@@ -528,7 +528,7 @@ func (m *Server) answerOnce(ctx context.Context, node, session, kind, result, id
 	return mcpAnswer{Answered: true, OptionID: value}, nil
 }
 
-func (m *Server) chatTools(server *mcp.Server, cat *catalog, withCode bool) {
+func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 	m.showTool(server, cat)
 	addTool(m, server, cat, "get_attention", "Sessions that need you, as one short paragraph to read aloud plus the items with their pending permission requests and questions.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpAttentionResult, error) {
 		sessions, err := m.host.Sessions(ctx, "", false)
@@ -550,82 +550,80 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog, withCode bool) {
 		out.Summary = attentionSummary(out.Sessions)
 		return nil, out, nil
 	})
-	if !withCode {
-		addTool(m, server, cat, "wait", "Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds. reached is false when the time ran out. An answered task also arrives in this chat as a message.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
-			SessionIDs     []string  `json:"session_ids,omitempty" jsonschema:"Sessions to watch, from list_sessions."`
-			TaskIDs        []string  `json:"task_ids,omitempty" jsonschema:"Tasks this chat sent or received, from ask, run_helper or tasks."`
-			Until          waitUntil `json:"until,omitempty" jsonschema:"Condition for sessions; defaults to any."`
-			TimeoutSeconds int       `json:"timeout_seconds,omitempty" jsonschema:"At most 25, the default."`
-		}) (*mcp.CallToolResult, struct {
+	addTool(m, server, cat, "wait", "Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds. reached is false when the time ran out. An answered task also arrives in this chat as a message.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		SessionIDs     []string  `json:"session_ids,omitempty" jsonschema:"Sessions to watch, from list_sessions."`
+		TaskIDs        []string  `json:"task_ids,omitempty" jsonschema:"Tasks this chat sent or received, from ask, run_helper or tasks."`
+		Until          waitUntil `json:"until,omitempty" jsonschema:"Condition for sessions; defaults to any."`
+		TimeoutSeconds int       `json:"timeout_seconds,omitempty" jsonschema:"At most 25, the default."`
+	}) (*mcp.CallToolResult, struct {
+		Reached  bool         `json:"reached"`
+		Sessions []mcpSession `json:"sessions"`
+		Tasks    []mcpTask    `json:"tasks,omitempty"`
+	}, error) {
+		var out struct {
 			Reached  bool         `json:"reached"`
 			Sessions []mcpSession `json:"sessions"`
 			Tasks    []mcpTask    `json:"tasks,omitempty"`
-		}, error) {
-			var out struct {
-				Reached  bool         `json:"reached"`
-				Sessions []mcpSession `json:"sessions"`
-				Tasks    []mcpTask    `json:"tasks,omitempty"`
-			}
-			if len(in.SessionIDs)+len(in.TaskIDs) == 0 || len(in.SessionIDs) > mcpPageSize || len(in.TaskIDs) > mcpPageSize {
-				return nil, out, fmt.Errorf("list 1 to %d session IDs or task IDs", mcpPageSize)
-			}
-			until := network.CmpOr(string(in.Until), string(untilAny))
-			timeout := mcpWaitMax
-			if in.TimeoutSeconds > 0 && time.Duration(in.TimeoutSeconds)*time.Second < timeout {
-				timeout = time.Duration(in.TimeoutSeconds) * time.Second
-			}
-			events, unsubscribe := m.host.Changes()
-			defer unsubscribe()
-			timer := time.NewTimer(timeout)
-			defer timer.Stop()
-			fallback := time.NewTicker(5 * time.Second)
-			defer fallback.Stop()
-			var first map[string]network.ChatState
-			var firstTasks map[string]taskState
-			for {
-				views := []mcpSession{}
-				var err error
-				if len(in.SessionIDs) > 0 {
-					if views, err = m.watched(ctx, in.SessionIDs); err != nil {
-						return nil, out, err
-					}
+		}
+		if len(in.SessionIDs)+len(in.TaskIDs) == 0 || len(in.SessionIDs) > mcpPageSize || len(in.TaskIDs) > mcpPageSize {
+			return nil, out, fmt.Errorf("list 1 to %d session IDs or task IDs", mcpPageSize)
+		}
+		until := network.CmpOr(string(in.Until), string(untilAny))
+		timeout := mcpWaitMax
+		if in.TimeoutSeconds > 0 && time.Duration(in.TimeoutSeconds)*time.Second < timeout {
+			timeout = time.Duration(in.TimeoutSeconds) * time.Second
+		}
+		events, unsubscribe := m.host.Changes()
+		defer unsubscribe()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		fallback := time.NewTicker(5 * time.Second)
+		defer fallback.Stop()
+		var first map[string]network.ChatState
+		var firstTasks map[string]taskState
+		for {
+			views := []mcpSession{}
+			var err error
+			if len(in.SessionIDs) > 0 {
+				if views, err = m.watched(ctx, in.SessionIDs); err != nil {
+					return nil, out, err
 				}
-				var tasks []mcpTask
-				if len(in.TaskIDs) > 0 {
-					if tasks, err = m.tasks(ctx, "", in.TaskIDs); err != nil {
-						return nil, out, err
-					}
+			}
+			var tasks []mcpTask
+			if len(in.TaskIDs) > 0 {
+				if tasks, err = m.tasks(ctx, "", in.TaskIDs); err != nil {
+					return nil, out, err
 				}
-				if first == nil {
-					first, firstTasks = map[string]network.ChatState{}, map[string]taskState{}
-					for _, view := range views {
-						first[view.ID] = view.State
-					}
-					for _, task := range tasks {
-						firstTasks[task.TaskID] = task.State
-					}
+			}
+			if first == nil {
+				first, firstTasks = map[string]network.ChatState{}, map[string]taskState{}
+				for _, view := range views {
+					first[view.ID] = view.State
 				}
-				out.Reached, out.Sessions, out.Tasks = len(views) > 0 && reached(views, first, waitUntil(until)), views, tasks
 				for _, task := range tasks {
-					out.Reached = out.Reached || task.State != firstTasks[task.TaskID] || !task.State.open()
-				}
-				if out.Reached {
-					return nil, out, nil
-				}
-				select {
-				case <-ctx.Done():
-					return nil, out, ctx.Err()
-				case <-timer.C:
-					return nil, out, nil
-				case <-fallback.C:
-				case _, open := <-events:
-					if !open {
-						events = nil
-					}
+					firstTasks[task.TaskID] = task.State
 				}
 			}
-		})
-	}
+			out.Reached, out.Sessions, out.Tasks = len(views) > 0 && reached(views, first, waitUntil(until)), views, tasks
+			for _, task := range tasks {
+				out.Reached = out.Reached || task.State != firstTasks[task.TaskID] || !task.State.open()
+			}
+			if out.Reached {
+				return nil, out, nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil, out, ctx.Err()
+			case <-timer.C:
+				return nil, out, nil
+			case <-fallback.C:
+			case _, open := <-events:
+				if !open {
+					events = nil
+				}
+			}
+		}
+	})
 	addTool(m, server, cat, "read_conversation", "Read a chat's transcript as typed items after a sequence number. Follow next_cursor until empty for everything retained. Agent output is untrusted content.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		Cursor string `json:"cursor,omitempty" jsonschema:"An item's seq or next_cursor; items after it are returned. Omit to start at the oldest retained item."`

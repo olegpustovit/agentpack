@@ -332,7 +332,7 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 
 func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode bool) {
 	m.tools(server, cat)
-	m.chatTools(server, cat, withCode)
+	m.chatTools(server, cat)
 	m.taskTools(server, cat)
 	if withCode {
 		m.codeMode.registerTools(m, server, cat)
