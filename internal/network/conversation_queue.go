@@ -55,13 +55,13 @@ type turnRunner struct {
 	goal            *session.Goal
 	goalCleared     *session.Goal // the last goal, kept to log its "cleared" state
 	goalPublished   string
-	goalDirty       bool   // the agent reported a native goal snapshot
-	goalSettled     bool   // the native goal was marked met because the agent went idle
+	goalDirty       bool // the agent reported a native goal snapshot
+	goalSettled     bool // the native goal was marked met because the agent went idle
 	goalPauseDue    bool // the worker paused the native goal from a log entry; tell the agent
 	goalIter        int  // the native goal's last reported iteration
-	nativeGoal      bool   // the agent advertises a /goal command
-	nativeGoalPause bool   // and its /goal takes pause
-	goalHeld        bool   // the worker parked the goal, so an agent that cannot pause may report it gone
+	nativeGoal      bool // the agent advertises a /goal command
+	nativeGoalPause bool // and its /goal takes pause
+	goalHeld        bool // the worker parked the goal, so an agent that cannot pause may report it gone
 	turnText        []byte
 	turnTools       int
 	goalBlocked     int
