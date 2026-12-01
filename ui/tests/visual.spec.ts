@@ -348,9 +348,11 @@ test.describe("conversation pane", () => {
     await page.goto("/sessions/local/local-one")
     await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused()
 
-    const trigger = page.getByRole("combobox", { name: "Permissions" })
+    // Bypass is a short red word with a broken shield: small, and not colour alone.
+    const trigger = page.getByRole("button", { name: "Permissions: Bypass permissions" })
     await expect(trigger).toHaveAttribute("data-danger", "true")
-    expect(await style(trigger, "background-color")).not.toBe(transparent)
+    await expect(trigger).toHaveText("Bypass")
+    expect(await style(trigger, "color")).not.toBe(await style(page.getByRole("button", { name: "Attach files" }), "color"))
 
     // The thread reserves the composer's height plus a 36 px gap, not a fixed 256 px.
     const composer = page.locator('[aria-label="Conversation"] ~ div').filter({ has: page.getByRole("textbox", { name: "Message" }) }).locator("> div").first()
@@ -358,12 +360,12 @@ test.describe("conversation pane", () => {
     expect(reserved - (await composer.boundingBox())!.height).toBe(36)
 
     await trigger.click()
-    const bypass = page.getByRole("option", { name: "Bypass permissions" })
+    const bypass = page.getByRole("menuitemradio", { name: "Bypass permissions" })
     await expect(bypass).toBeVisible()
     expect(await style(bypass, "height")).toBe("26px")
-    expect(await style(page.locator('[data-slot="select-content"]'), "border-top-left-radius")).toBe("12px")
+    expect(await style(page.locator('[data-slot="dropdown-menu-content"]'), "border-top-left-radius")).toBe("12px")
     // Dangerous modes are their own group.
-    await expect(page.locator('[data-slot="select-separator"]')).toHaveCount(1)
+    await expect(page.getByRole("menu").getByRole("separator")).toHaveCount(1)
   })
 
   test("notices and compactions render in the thread", async ({ page }) => {
@@ -480,9 +482,10 @@ test.describe("conversation pane", () => {
     // Idle shows as the agent tile with no dot; its name is on the tile.
     await expect(page.getByRole("img", { name: "Idle" }).first()).toBeAttached()
     await page.goto("/sessions/local/local-one")
-    await page.getByRole("button", { name: "Commands" }).click()
-    await expect(page.locator('[data-slot="composer-hints"]')).toBeVisible()
+    // Typing / or @ opens the lists; the row has no buttons for them.
     const message = page.getByRole("textbox", { name: "Message" })
+    await message.fill("/")
+    await expect(page.locator('[data-slot="composer-hints"]')).toBeVisible()
     await message.fill("/ter")
     await expect(page.locator('[data-slot="composer-hints"]')).toContainText("/terminal")
     // A command is marked behind the textarea, aligned with the text it covers.
@@ -494,7 +497,7 @@ test.describe("conversation pane", () => {
     const [markBox, inputBox] = [await mark.boundingBox(), await message.boundingBox()]
     expect(Math.abs(markBox!.y - inputBox!.y - Number.parseFloat(await style(message, "padding-top")))).toBeLessThan(4)
     await message.fill("")
-    await page.getByRole("button", { name: "Mention a file" }).click()
+    await message.fill("@")
     await expect(page.locator('[data-slot="composer-hints"]')).toContainText("terminal_client.go")
     await expect(page.locator('[data-slot="composer-hints"]')).toBeVisible()
   })

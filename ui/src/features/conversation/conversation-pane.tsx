@@ -379,10 +379,6 @@ export default function ConversationPane({
     }
   }
 
-  const contextPercent =
-    parent.context_limit && parent.context_tokens !== undefined
-      ? Math.min(100, Math.round((parent.context_tokens / parent.context_limit) * 100))
-      : undefined
   const [retryingOffline, setRetryingOffline] = useState(false)
   const lastSync = info?.last_sync ?? info?.last_used
   async function retryOffline() {
@@ -546,7 +542,7 @@ export default function ConversationPane({
       {!readOnly && !subagentId && (
         <Composer
           composer={composer} machine={machine} machineName={machineName} sessionId={sessionId} info={info} parent={parent} history={history}
-          chatConfig={chatConfig} commands={commands} contextPercent={contextPercent} compact={canCompact ? compact : undefined}
+          chatConfig={chatConfig} commands={commands} compact={canCompact ? compact : undefined}
           starting={starting} resumable={resumable} awaitingSignIn={resumable && signInOpen} needsUpdate={needsUpdate} stopping={cancelTurn.isPending} onStop={() => cancelTurn.mutate()}
           onFork={canFork && !fork.isPending ? forkChat : undefined} onSwitchTerminal={onSwitchTerminal} onGoalCommand={goalCommand}
           threadScrollRef={threadScrollRef} stickToBottomRef={stickToBottomRef}

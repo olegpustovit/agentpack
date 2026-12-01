@@ -441,7 +441,7 @@ test("+ opens the composer while the chat claim is still in flight", async ({ pa
   await expect(page.getByRole("dialog")).toBeHidden()
   const composer = page.getByRole("textbox", { name: "Message" })
   await expect(composer).toHaveAttribute("placeholder", "Queue a message while the agent connects…")
-  await expect(page.getByRole("button", { name: "Model", exact: true })).toHaveText("Codex")
+  await expect(page.locator('[data-slot="composer-controls"] [data-slot="model-effort"]')).toHaveText("Codex")
   await composer.fill("check the budgets")
   await composer.press("Enter")
   await expect(page.getByText("check the budgets", { exact: true })).toBeVisible()

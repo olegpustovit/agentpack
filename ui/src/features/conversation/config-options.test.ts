@@ -78,4 +78,16 @@ describe("dangerousMode", () => {
     expect(dangerousMode({ value: "acceptEdits", label: "Accept edits" })).toBe(false)
     expect(dangerousMode({ value: "auto", label: "Auto" })).toBe(false)
   })
+
+  it("trusts the mode kind the agent reports", () => {
+    const [mode] = parseConfigOptions([{
+      id: "mode", type: "select", category: "mode", currentValue: "agent-full-access",
+      options: [
+        { value: "agent", name: "Auto review", _meta: { jetbrains: { air: { kind: "auto_review" } } } },
+        { value: "agent-full-access", name: "Full access", _meta: { jetbrains: { air: { kind: "full_access" } } } },
+      ],
+    }])
+    expect(mode).toMatchObject({ items: [{ kind: "auto_review" }, { kind: "full_access" }] })
+    expect(mode?.type === "select" && mode.items.map(dangerousMode)).toEqual([false, true])
+  })
 })

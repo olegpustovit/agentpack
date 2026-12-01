@@ -84,6 +84,8 @@ export type SessionInfo = {
   // The chat whose agent started this helper, and whether this chat's agent may use agentpack tools.
   parent_id?: string
   tools?: boolean
+  // Tokens agentpack adds to this chat's context (rules, AGENTS.md, skill list, MCP tools), estimated from what it staged. Older peers omit it.
+  context_rules?: number
 }
 
 export type GoalLimits = { minutes?: number; cost_usd?: number; tokens?: number; turns?: number }

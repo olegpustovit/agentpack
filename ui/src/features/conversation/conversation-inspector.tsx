@@ -183,7 +183,7 @@ export function ConversationInspector({
         {(chatConfig?.modelOption || chatConfig?.effortOption) && (
           <Section title="Model and effort">
             <ChatConfigControls config={chatConfig} harness={info?.harness} starting={info?.conversation_state === "starting"}
-              needsYou={thread.needs_you} needsUpdate={Boolean(readOnly)} controls="model" />
+              needsYou={thread.needs_you} needsUpdate={Boolean(readOnly)} />
           </Section>
         )}
         {thread.context_limit !== undefined && thread.context_tokens !== undefined && (

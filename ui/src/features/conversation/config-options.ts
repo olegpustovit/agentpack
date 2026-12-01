@@ -1,4 +1,5 @@
-type ConfigChoice = { value: string; label: string; disabledReason?: string; group?: string }
+// `kind` is the ACP mode family (`standard`, `plan`, `auto_review`, `full_access`) when the agent reports one.
+type ConfigChoice = { value: string; label: string; disabledReason?: string; group?: string; kind?: string }
 
 export type ConfigOption =
   | {
@@ -28,7 +29,8 @@ export function configRole(option: ConfigOption): ConfigRole {
 }
 
 // Modes that let the agent act without asking: Claude's bypassPermissions, Codex full-access, yolo modes.
-export function dangerousMode(item: { value: string; label: string }): boolean {
+export function dangerousMode(item: { value: string; label: string; kind?: string }): boolean {
+  if (item.kind) return item.kind === "full_access"
   return /bypass|full.?access|yolo|dangerous/i.test(`${item.value} ${item.label}`)
 }
 
@@ -49,7 +51,11 @@ function choices(raw: unknown, group?: string): ConfigChoice[] {
       : option.disabled === true || option.available === false
         ? typeof option.description === "string" ? option.description : "Unavailable for this agent"
         : undefined
-    return [{ value, label: String(option.name ?? option.label ?? value), ...(disabledReason && { disabledReason }), ...(group && { group }) }]
+    const kind = record(record(record(option._meta)?.jetbrains)?.air)?.kind
+    return [{
+      value, label: String(option.name ?? option.label ?? value), ...(disabledReason && { disabledReason }), ...(group && { group }),
+      ...(typeof kind === "string" && kind && { kind }),
+    }]
   })
 }
 
