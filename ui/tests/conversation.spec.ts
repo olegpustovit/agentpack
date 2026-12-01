@@ -97,9 +97,8 @@ test("conversation thread renders the latest reply, expandable plan, image, and 
   await expect(plan).toContainText("Publish the branch")
   await expect(plan).toContainText("1 of 2")
   await expect(page.getByText('"entries"', { exact: false })).toHaveCount(0)
-  await expect(plan).not.toHaveAttribute("open")
   await expect(plan.locator("ol")).toBeHidden()
-  await plan.locator("summary").click()
+  await plan.getByRole("button").first().click()
   await expect(plan.locator("ol")).toBeVisible()
   await expect(plan).toContainText("Reproduce with a restarted gateway")
   await expect(page.locator('[data-slot="permission-card"]')).toBeVisible()
@@ -1612,4 +1611,55 @@ test("chat terminal tabs move focus and selection with the keyboard", async ({ p
   await expect.poll(() => closed).toBe("shell-2")
   await page.getByRole("button", { name: "Hide terminal" }).click()
   await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused()
+})
+
+test("the goal bar resumes, clears, and offers Undo", async ({ page }) => {
+  const goal = {
+    objective: "Ship it",
+    state: "paused",
+    engine: "native",
+    last_reason: "stopped by the user",
+  }
+  let current = { ...goal }
+  let action: unknown
+  let set: unknown
+  await page.route("**/api/sessions", (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", goal: current }] })
+  })
+  await page.route("**/api/sessions/*/conversation**", (route) => {
+    if (route.request().url().includes("/goal")) return route.fallback()
+    const body = [
+      JSON.stringify({ seq: 1, ts: 1, kind: "goal_update", payload: current }),
+    ].join("\n") + "\n"
+    return route.fulfill({ body, contentType: "application/x-ndjson" })
+  })
+  await page.route("**/api/sessions/*/conversation/goal", async (route) => {
+    const method = route.request().method()
+    if (method === "PATCH") {
+      action = route.request().postDataJSON()
+      current = { ...current, state: "active", last_reason: undefined as unknown as string }
+    } else if (method === "DELETE") {
+      action = { clear: true }
+      current = { ...current, state: "cleared" }
+    } else if (method === "POST") {
+      set = route.request().postDataJSON()
+      current = { ...goal, state: "active", last_reason: undefined as unknown as string, ...(set as object) }
+    }
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto("/sessions/local/chat-one")
+  const bar = page.locator('[data-slot="goal-pill"]')
+  await expect(bar).toContainText("Goal paused")
+  await bar.getByRole("button", { name: "Resume", exact: true }).click()
+  await expect.poll(() => action).toEqual({ action: "resume" })
+  current = { ...goal, state: "paused", last_reason: "stopped by the user" }
+  action = undefined
+  await page.reload()
+  await expect(bar).toContainText("Goal paused")
+  await bar.getByRole("button", { name: "Clear goal" }).click()
+  await expect.poll(() => action).toEqual({ clear: true })
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  await expect.poll(() => set).toMatchObject({ objective: "Ship it" })
 })

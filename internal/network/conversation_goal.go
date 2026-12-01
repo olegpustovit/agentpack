@@ -2,13 +2,16 @@ package network
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 var ErrNoGoal = errors.New("no goal is set")
@@ -104,17 +107,8 @@ func (cs *ConversationSession) pauseNativeGoal(ctx context.Context) {
 		command = "/goal clear"
 	}
 	cs.mu.Unlock()
-	_, _, _ = cs.Submit(ctx, acp.PromptInput{Text: command}, steer)
+	_, _, _ = cs.Submit(ctx, acp.PromptInput{Text: command, Goal: true}, steer)
 }
-
-func (cs *ConversationSession) goalNotice(title string) {
-	cs.Log.Append("notice", cs.clock().UnixMilli(), MustRawJSON(map[string]string{
-		"sessionUpdate": "notice", "severity": "info", "title": title,
-		"description": "Type /goal resume to continue it, or /goal clear to drop it.",
-	}))
-}
-
-const goalInterruptedNotice = "Goal paused because you interrupted"
 
 // pauseGoalForPrompt lets a person's message take over a native goal that can block every stop.
 // Codex can take ordinary and steered messages while continuing its goal.
@@ -129,8 +123,72 @@ func (cs *ConversationSession) pauseGoalForPrompt(ctx context.Context) {
 	setGoalState(goal, "paused", "paused because you sent a message", cs.clock().UnixMilli())
 	cs.mu.Unlock()
 	cs.publishGoal()
-	cs.goalNotice(goalInterruptedNotice)
 	cs.pauseNativeGoal(ctx)
+}
+
+// parkGoalChatStopped parks an active goal when Stop ends the chat, so it never looks pursued.
+func (cs *ConversationSession) parkGoalChatStopped() {
+	cs.mu.Lock()
+	goal := cs.goal
+	if goal == nil || goal.State != "active" {
+		cs.mu.Unlock()
+		return
+	}
+	setGoalState(goal, "paused", "chat stopped", cs.clock().UnixMilli())
+	cs.goalHeld = true
+	cs.mu.Unlock()
+	cs.publishGoal()
+}
+
+// ParkActiveGoalStopped parks an active goal after the worker is gone (Close), writing a goal_update
+// so the log and the session row agree.
+func ParkActiveGoalStopped(ctx context.Context, db *sql.DB, id string) error {
+	return state.Transaction(ctx, db, func(tx *sql.Tx) error {
+		var raw sql.NullString
+		var lastSeq int64
+		if err := tx.QueryRowContext(ctx, "SELECT goal,last_seq FROM sessions WHERE id=? AND archived_at=0 AND node_id="+state.LocalNodeSQL, id).
+			Scan(&raw, &lastSeq); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if !raw.Valid || raw.String == "" || raw.String == "null" {
+			return nil
+		}
+		var goal session.Goal
+		if json.Unmarshal([]byte(raw.String), &goal) != nil || goal.State != "active" {
+			return nil
+		}
+		now := time.Now().UnixMilli()
+		setGoalState(&goal, "paused", "chat stopped", now)
+		payload := MustRawJSON(goal)
+		seq := lastSeq + 1
+		entry := acp.LogEntry{Seq: seq, TS: now, Kind: "goal_update", Payload: payload}
+		body, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)`, id, seq, string(body)); err != nil {
+			return err
+		}
+		fold := &conversationFold{}
+		var checkpoint string
+		switch err := tx.QueryRowContext(ctx, "SELECT body FROM conversation_checkpoints WHERE session_id=?", id).Scan(&checkpoint); {
+		case err == nil:
+			_ = json.Unmarshal([]byte(checkpoint), fold)
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		fold.Apply(entry)
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET last_seq=?,last_event_at=?,goal=? WHERE id=? AND node_id=`+state.LocalNodeSQL,
+			seq, time.Now().UnixNano(), string(payload), id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_checkpoints(session_id,seq,body) VALUES (?,?,?)
+			ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq,body=excluded.body`, id, fold.Seq, string(MustRawJSON(fold)))
+		return err
+	})
 }
 
 // goalContinuation is the gateway engine's turn prompt, modelled on Codex's goal continuation.
@@ -331,7 +389,7 @@ func (cs *ConversationSession) applyNativeGoal(raw json.RawMessage, now int64) {
 		cs.turnTools = 0
 		if cs.goalIdle >= goalStopRuns {
 			state = "blocked"
-			cs.goalPauseDue, cs.goalNoticeDue = true, "Goal unmet: the goal check kept repeating itself, so it was stopped"
+			cs.goalPauseDue = true
 		}
 	}
 	cs.goalIter = max(cs.goalIter, snapshot.Iterations)
@@ -362,7 +420,7 @@ func (cs *ConversationSession) followNativeGoal(entry acp.LogEntry, state string
 		// A prompted turn is paused by finishTurn; unprompted work has no turn to finish.
 		setGoalState(goal, "paused", "stopped by the user", entry.TS)
 		cs.goalHeld = true
-		cs.goalDirty, cs.goalPauseDue, cs.goalNoticeDue = true, true, goalInterruptedNotice
+		cs.goalDirty, cs.goalPauseDue = true, true
 	case !cs.nativeGoalReports && state == string(StateIdle) && cs.state == string(StateWorking) && goal.State == "active" &&
 		cs.stopReason != "error" && cs.stopReason != "failed" && cs.stopReason != "cancelled":
 		setGoalState(goal, "met", "the agent finished", entry.TS)
@@ -414,11 +472,8 @@ func (cs *ConversationSession) finishTurn(ctx context.Context, err error) {
 	interrupted := cs.userCancelled
 	cs.mu.Unlock()
 	cs.publishGoal()
-	if interrupted {
-		cs.goalNotice(goalInterruptedNotice)
-		if native {
-			cs.pauseNativeGoal(ctx)
-		}
+	if interrupted && native {
+		cs.pauseNativeGoal(ctx)
 	}
 }
 
@@ -498,7 +553,7 @@ func (cs *ConversationSession) SetGoal(ctx context.Context, objective, checks st
 	cs.mu.Unlock()
 	cs.publishGoal()
 	if engine == "native" {
-		_, _, err := cs.Submit(ctx, acp.PromptInput{Text: nativeGoalCommand(objective, checks)}, false)
+		_, _, err := cs.Submit(ctx, acp.PromptInput{Text: nativeGoalCommand(objective, checks), Goal: true}, false)
 		return err
 	}
 	cs.maybeDrain()
@@ -575,7 +630,7 @@ func (cs *ConversationSession) UpdateGoal(ctx context.Context, change GoalChange
 		return nil
 	}
 	if native && command != "" {
-		_, _, err := cs.Submit(ctx, acp.PromptInput{Text: command}, false)
+		_, _, err := cs.Submit(ctx, acp.PromptInput{Text: command, Goal: true}, false)
 		return err
 	}
 	cs.maybeDrain()
@@ -617,7 +672,7 @@ func (cs *ConversationSession) ClearGoal(ctx context.Context) error {
 	cs.mu.Unlock()
 	cs.publishGoal()
 	if native && !closed {
-		_, _, err := cs.Submit(ctx, acp.PromptInput{Text: "/goal clear"}, false)
+		_, _, err := cs.Submit(ctx, acp.PromptInput{Text: "/goal clear", Goal: true}, false)
 		return err
 	}
 	return nil

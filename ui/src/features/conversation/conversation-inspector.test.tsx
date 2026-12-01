@@ -100,14 +100,4 @@ describe("conversation inspector", () => {
     act(() => button.click())
     expect(compact.mock.calls).toEqual([[]])
   })
-
-  it("holds Resume on a blocked goal until the sign-in is done", () => {
-    const goal = { objective: "Ship it", state: "blocked" as const, last_reason: "sign-in required" }
-    const render = (signInOpen: boolean) => act(() => root.render(<QueryClientProvider client={client}><ConversationInspector thread={thread} info={info} machine="local" open goal={goal} signInOpen={signInOpen} /></QueryClientProvider>))
-    const resume = () => [...container.querySelectorAll("button")].find((item) => item.textContent === "Resume")!
-    render(true)
-    expect([resume().disabled, resume().title]).toEqual([true, "Sign in first"])
-    render(false)
-    expect(resume().disabled).toBe(false)
-  })
 })

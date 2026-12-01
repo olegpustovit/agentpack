@@ -31,7 +31,7 @@ import type { PromptFrom, ThreadItem } from "./model"
 import { helperSubagents, isOpenRequest } from "./reducer"
 import { latestUserPrompt, quoteMessage, signInNotice, ThreadView } from "./thread-view"
 import { ElicitationCard, PermissionCard } from "./request-cards"
-import { GoalPill, parseGoalCommand, useGoalActions } from "./goal-sheet"
+import { GoalPill, parseGoalCommand, useGoalActions, type GoalAction } from "./goal-sheet"
 import { subagentRunning } from "./subagent-card"
 import { ConversationInspector } from "./conversation-inspector"
 import { useConversationStream, useHistoryPaging, type DerivedState } from "./conversation-log"
@@ -233,13 +233,19 @@ export default function ConversationPane({
       ? void navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: id.slice("helper:".length) } })
       : void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, sub: id }) })
   const plan = currentPlan(parent.items)
-  // The live record is the log; the session row is the fallback for chats whose log is not loaded.
-  const goal = parent.goal ?? (liveGoal(info?.goal) ? info?.goal : undefined)
+  // The live record is the log; the session row is the fallback for chats whose loaded log has no goal yet.
+  // Once the log has one, its last word wins, so a goal just cleared never comes back from a stale row.
+  const goal = parent.items.some((item) => item.kind === "goal") ? parent.goal : liveGoal(info?.goal) ? info?.goal : undefined
   const [goalSheet, setGoalSheet] = useState<{ objective: string }>()
   // The editor loads on first open and then stays mounted, so closing it still animates.
   const [goalEditorLoaded, setGoalEditorLoaded] = useState(false)
   if (goalSheet && !goalEditorLoaded) setGoalEditorLoaded(true)
   const goalActions = useGoalActions(machine, sessionId)
+  // Clear drops the objective you typed, so it offers Undo instead of asking first.
+  function goalAction(action: GoalAction) {
+    const cleared = action === "clear" && goal ? { objective: goal.objective, checks: goal.checks, limits: goal.limits } : undefined
+    goalActions.act.mutate(action, cleared && { onSuccess: () => hud.success("Goal cleared", () => goalActions.set.mutate({ goal: cleared, edit: false })) })
+  }
   const signInOpen = !!signInNotice(parent.items)
 
   const fork = useStartSession()
@@ -320,7 +326,7 @@ export default function ConversationPane({
   }
   function goalCommand(command: NonNullable<ReturnType<typeof parseGoalCommand>>) {
     if (command.kind === "sheet") setGoalSheet({ objective: "" })
-    else if (command.kind === "action") goalActions.act.mutate(command.action)
+    else if (command.kind === "action") goalAction(command.action)
     else goalActions.set.mutate(
       { goal: { objective: command.objective }, edit: false },
       { onError: (error) => hud.error(conversationErrorMessage(machine, "set the goal", error)) },
@@ -557,7 +563,7 @@ export default function ConversationPane({
             readOnly={readOnly || needsUpdate}
             signInOpen={signInOpen}
             onEdit={() => setGoalSheet({ objective: goal?.objective ?? "" })}
-            onAction={(action) => goalActions.act.mutate(action)}
+            onAction={goalAction}
           />
           {waits.length > 0 && (
             <div data-slot="waiting-strip" role="status" className="flex min-w-0 items-center gap-(--s3) rounded-(--r-ctl) bg-(--card) bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg2)">

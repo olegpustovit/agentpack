@@ -722,16 +722,17 @@ function ThreadItemView({
 // One line per goal state change: set, paused, met, blocked, limited, cleared.
 function GoalLine({ goal }: { goal: GoalState }) {
   const elapsed = goal.active_ms ? ` in ${clock(goal.active_ms)}` : ""
-  const turns = goal.turns ? ` · ${goal.turns} ${goal.turns === 1 ? "turn" : "turns"}` : ""
+  const turns = goal.turns && goal.state !== "cleared" ? ` · ${goal.turns} ${goal.turns === 1 ? "turn" : "turns"}` : ""
   const text =
-    goal.state === "active" ? `Goal: ${goal.objective}` :
+    // Set once with its objective; later activations are resumes, and the bar above the composer has the objective.
+    goal.state === "active" ? (goal.turns || goal.active_ms ? "Goal resumed" : `Goal: ${goal.objective}`) :
     goal.state === "met" ? `Goal met${elapsed}${turns}` :
     `${goalStateWords[goal.state]}${goal.state === "paused" || goal.state === "cleared" ? "" : elapsed}${turns}`
   return (
     <div data-slot="goal-line" className="flex items-center gap-(--s3) text-(length:--fs-xs) text-(--fg3)">
       <Flag aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate">{text}</span>
-      {goal.last_reason && goal.state !== "active" && <span className="min-w-0 truncate text-(--fg2)">· {goal.last_reason}</span>}
+      {goal.last_reason && goal.state !== "active" && goal.state !== "cleared" && <span className="min-w-0 truncate text-(--fg2)">· {goal.last_reason}</span>}
     </div>
   )
 }

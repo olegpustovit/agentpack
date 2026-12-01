@@ -839,3 +839,35 @@ test.describe("kit styling for filters", () => {
     await expect(status.getByRole("button", { name: "Any status" })).toBeVisible()
   })
 })
+
+test("a blocked goal word on the bar uses the amber warning tone", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop")
+  await desktop(page)
+  const goal = { objective: "Ship it", state: "blocked", engine: "native", last_reason: "sign-in required" }
+  await page.route("**/api/sessions", (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", goal }] })
+  })
+  await page.route("**/api/sessions/*/conversation**", (route) =>
+    route.fulfill({
+      body: `${JSON.stringify({ seq: 1, ts: 1, kind: "goal_update", payload: goal })}\n`,
+      contentType: "application/x-ndjson",
+    }),
+  )
+  await page.goto("/sessions/local/chat-one")
+  const word = page.locator('[data-slot="goal-pill"] .font-medium').filter({ hasText: "Goal blocked" })
+  await expect(word).toBeVisible()
+  const warn = await backgroundToken(page.locator("body"), "--warn-word")
+  // The parked title uses the warning word colour; compare computed color via a text probe.
+  const color = await word.evaluate((el) => getComputedStyle(el).color)
+  const probe = await page.locator("body").evaluate((_, token) => {
+    const sample = document.createElement("span")
+    sample.style.color = `var(${token})`
+    document.body.append(sample)
+    const value = getComputedStyle(sample).color
+    sample.remove()
+    return value
+  }, "--warn-word")
+  expect(color).toBe(probe)
+  expect(warn).not.toBe(transparent)
+})

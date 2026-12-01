@@ -57,9 +57,8 @@ type turnRunner struct {
 	goalPublished   string
 	goalDirty       bool   // the agent reported a native goal snapshot
 	goalSettled     bool   // the native goal was marked met because the agent went idle
-	goalPauseDue    bool   // the worker paused the native goal from a log entry; tell the agent
-	goalNoticeDue   string // the notice to post with it
-	goalIter        int    // the native goal's last reported iteration
+	goalPauseDue    bool // the worker paused the native goal from a log entry; tell the agent
+	goalIter        int  // the native goal's last reported iteration
 	nativeGoal      bool   // the agent advertises a /goal command
 	nativeGoalPause bool   // and its /goal takes pause
 	goalHeld        bool   // the worker parked the goal, so an agent that cannot pause may report it gone
@@ -560,12 +559,13 @@ func PromptInputFromLog(payload json.RawMessage) (acp.PromptInput, error) {
 			Blob, Name string
 		} `json:"resource_link"`
 		From *acp.PromptFrom `json:"from"`
+		Goal bool            `json:"goal"`
 	}
 	var input acp.PromptInput
 	if err := json.Unmarshal(payload, &body); err != nil {
 		return input, err
 	}
-	input.QueueID, input.From = body.QueueID, body.From
+	input.QueueID, input.From, input.Goal = body.QueueID, body.From, body.Goal
 	sha := func(blob string) string { return strings.TrimPrefix(blob, "sha256:") }
 	if body.Text != nil {
 		input.Text = body.Text.Text

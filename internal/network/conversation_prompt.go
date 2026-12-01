@@ -72,6 +72,9 @@ func promptLogFields(input acp.PromptInput) map[string]any {
 	if input.From != nil {
 		body["from"] = input.From
 	}
+	if input.Goal {
+		body["goal"] = true
+	}
 	return body
 }
 

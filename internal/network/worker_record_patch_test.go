@@ -9,6 +9,15 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
 
+func TestTitleFromPromptDropsGoalPrefixAndDoneWhen(t *testing.T) {
+	if got := TitleFromPrompt("/goal Ship the release. Done when: tests pass." + nativeGoalDeferral); got != "Ship the release" {
+		t.Fatalf("title = %q", got)
+	}
+	if got := TitleFromPrompt("/goal Ship the release"); got != "Ship the release" {
+		t.Fatalf("title = %q", got)
+	}
+}
+
 func TestPatchWorkerConversationState(t *testing.T) {
 	store := statetest.Open(t, t.TempDir())
 	ctx := context.Background()

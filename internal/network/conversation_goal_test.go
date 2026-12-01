@@ -12,6 +12,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
 
 func startGatewayGoal(t *testing.T, limits *session.GoalLimits) (*ConversationSession, *fakeAgent) {
@@ -382,14 +383,14 @@ func stopPausesClaudeGoal(t *testing.T, reports bool) {
 	if goal := goalNow(conv); goal.State != "paused" {
 		t.Fatalf("the agent's clear dropped the paused goal: %+v", goal)
 	}
-	if titles := goalNotices(agent.log); !slices.Equal(titles, []string{goalInterruptedNotice}) {
+	if titles := goalNotices(agent.log); len(titles) != 0 {
 		t.Fatalf("notices = %q", titles)
 	}
 	if err := conv.UpdateGoal(t.Context(), GoalChange{Action: "resume"}); err != nil {
 		t.Fatal(err)
 	}
-	if prompt := agent.nextPrompt(t); prompt.Text != command {
-		t.Fatalf("resume sent %q, want %q", prompt.Text, command)
+	if prompt := agent.nextPrompt(t); prompt.Text != command || !prompt.Goal {
+		t.Fatalf("resume sent %+v, want goal command %q", prompt, command)
 	}
 	agent.turns <- fakeTurn{}
 }
@@ -465,7 +466,7 @@ func TestUserMessagePausesNativeGoal(t *testing.T) {
 		}
 		agent.turns <- fakeTurn{}
 	}
-	if titles := goalNotices(agent.log); !slices.Equal(titles, []string{goalInterruptedNotice}) {
+	if titles := goalNotices(agent.log); len(titles) != 0 {
 		t.Fatalf("notices = %q", titles)
 	}
 }
@@ -571,7 +572,57 @@ func TestRepeatingNativeGoalCheckStops(t *testing.T) {
 	if goal := goalNow(conv); goal.State != "blocked" {
 		t.Fatalf("goal = %+v", goal)
 	}
-	if titles := goalNotices(agent.log); len(titles) != 1 || !strings.HasPrefix(titles[0], "Goal unmet") {
+	if titles := goalNotices(agent.log); len(titles) != 0 {
 		t.Fatalf("notices = %q", titles)
+	}
+}
+
+func TestGoalCommandsMarkPromptGoal(t *testing.T) {
+	conv, agent := newFakeAgentSession(t, claudeGoalCommand)
+	if err := conv.SetGoal(t.Context(), "ship it", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if prompt := agent.nextPrompt(t); !prompt.Goal || !strings.HasPrefix(prompt.Text, "/goal ") {
+		t.Fatalf("set prompt = %+v", prompt)
+	}
+	agent.turns <- fakeTurn{}
+	if err := conv.ClearGoal(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if prompt := agent.nextPrompt(t); !prompt.Goal || prompt.Text != "/goal clear" {
+		t.Fatalf("clear prompt = %+v", prompt)
+	}
+}
+
+func TestStopParksActiveGoalAsChatStopped(t *testing.T) {
+	conv, agent := startGatewayGoal(t, nil)
+	agent.nextPrompt(t)
+	conv.parkGoalChatStopped()
+	if goal := agent.goalUntil(t, goalIn("paused")); goal.LastReason != "chat stopped" {
+		t.Fatalf("goal = %+v", goal)
+	}
+	agent.turns <- fakeTurn{} // drain the open continuation
+}
+
+func TestParkActiveGoalStoppedWritesPausedUpdate(t *testing.T) {
+	store := statetest.Open(t, t.TempDir())
+	id := "session-close-goal"
+	goal := session.Goal{Objective: "ship", State: "active", Engine: "gateway", StartedAt: 1, ResumedAt: 1, UpdatedAt: 1}
+	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: id, Transport: "acp", Goal: &goal}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`UPDATE sessions SET goal=?,last_seq=2 WHERE id=?`, string(MustRawJSON(goal)), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := ParkActiveGoalStopped(t.Context(), store.DB, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := session.StoredSession(t.Context(), store.Reader, id)
+	if err != nil || got.Goal == nil || got.Goal.State != "paused" || got.Goal.LastReason != "chat stopped" {
+		t.Fatalf("goal = %+v err=%v", got.Goal, err)
+	}
+	entries, last, _, err := StoredConversationTail(t.Context(), store.Reader, id, 0)
+	if err != nil || last != 3 || len(entries) != 1 || entries[0].Kind != "goal_update" {
+		t.Fatalf("entries=%+v last=%d err=%v", entries, last, err)
 	}
 }

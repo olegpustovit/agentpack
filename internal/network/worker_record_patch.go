@@ -32,6 +32,13 @@ func TitleFromPrompt(prompt string) string {
 	if _, body, found := strings.Cut(prompt, EnvelopeSeparator); found && strings.HasPrefix(prompt, "[agentpack ") {
 		prompt = body // a chat asked by another agent is named after the request, not its header
 	}
+	// A chat started with a goal is named after its objective, not the /goal command or Done when tail.
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(prompt), "/goal "); ok {
+		prompt = rest
+		if before, _, cut := strings.Cut(prompt, ". Done when:"); cut {
+			prompt = before
+		}
+	}
 	title := strings.Join(strings.Fields(prompt), " ")
 	if runes := []rune(title); len(runes) > 80 {
 		return string(runes[:79]) + "…"
