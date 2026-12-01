@@ -67,7 +67,7 @@ func TestRewriteSessionPluginsShell(t *testing.T) {
 	}
 	claudeCode, _ := envelope.Params.Meta["claudeCode"].(map[string]any)
 	options, _ := claudeCode["options"].(map[string]any)
-	if got, _ := json.Marshal(options["disallowedTools"]); string(got) != `["Bash","PowerShell","KillShell","KillBash"]` {
+	if got, _ := json.Marshal(options["disallowedTools"]); string(got) != `["Bash","PowerShell","Monitor"]` {
 		t.Fatalf("disallowedTools=%s", got)
 	}
 }

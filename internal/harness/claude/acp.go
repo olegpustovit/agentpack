@@ -88,9 +88,9 @@ func stagedPluginDirs(plugins string) ([]string, error) {
 // subagentTools is Claude Code's subagent tool and its older name; agentpack tools start helpers instead.
 var subagentTools = []string{"Agent", "Task"}
 
-// shellTools are Claude Code's built-in shells, verified on @agentclientprotocol/claude-agent-acp@0.100.0
-// (core-fpeb751h.mjs tool list; v2 initialize sets clientCapabilities.terminal=false, so no mcp__acp__* tools).
-var shellTools = []string{"Bash", "PowerShell", "KillShell", "KillBash"}
+// shellTools are the Claude Code tools that run commands (Monitor streams a command's output), verified on
+// claude-agent-acp@0.100.0; it offers no mcp__acp__ terminal tools because the client sets terminal=false.
+var shellTools = []string{"Bash", "PowerShell", "Monitor"}
 
 func disallowedSessionTools(ctx base.LaunchContext) []string {
 	var names []string
