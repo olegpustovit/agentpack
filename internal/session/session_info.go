@@ -57,6 +57,10 @@ type SessionInfo struct {
 	Tools bool `json:"tools,omitempty"`
 	// KeepNativeSubagents is snapshotted at creation. Older sessions default to replacement.
 	KeepNativeSubagents bool `json:"keep_native_subagents,omitempty"`
+	// CodeMode gives the agent execute, wait and tool_search; snapshotted at creation.
+	CodeMode bool `json:"code_mode,omitempty"`
+	// ReplaceShell removes the agent's own shell so commands go through code mode; snapshotted at creation.
+	ReplaceShell bool `json:"replace_shell,omitempty"`
 
 	// WorktreeOf is the main folder of the agentpack worktree Directory is in. Older peers omit it.
 	WorktreeOf string `json:"worktree_of,omitempty"`

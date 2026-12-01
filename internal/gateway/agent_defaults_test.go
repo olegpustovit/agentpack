@@ -18,8 +18,8 @@ func TestAgentDefaultsRoutes(t *testing.T) {
 	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
 	testBrowserSession(t, g.auth, "member@example.com", "member")
 	handler := g.Handler()
-	original := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true}
-	unattended := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true}
+	original := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, RemoteCommands: true}
+	unattended := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, RemoteCommands: true}
 	for _, tc := range []struct {
 		method, token, body string
 		status              int
@@ -30,9 +30,10 @@ func TestAgentDefaultsRoutes(t *testing.T) {
 		{"PUT", "owner", `{"unknown":false}`, 400, state.AgentDefaults{}},
 		{"PUT", "owner", `{"auto_approve_helpers":null}`, 400, state.AgentDefaults{}},
 		{"PUT", "owner", `{"bypass_permissions":true,"auto_approve_helpers":true}`, 200, unattended},
-		{"PUT", "owner", `{"agentpack_tools":false}`, 200, state.AgentDefaults{ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true}},
-		{"PUT", "owner", `{"replace_subagents":false,"bypass_permissions":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true}},
-		{"GET", "member", "", 200, state.AgentDefaults{AutoApproveHelpers: true}},
+		{"PUT", "owner", `{"agentpack_tools":false}`, 200, state.AgentDefaults{ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, RemoteCommands: true}},
+		{"PUT", "owner", `{"replace_subagents":false,"bypass_permissions":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true, RemoteCommands: true}},
+		{"PUT", "owner", `{"code_mode":true,"replace_shell":true,"remote_commands":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true, ReplaceShell: true}},
+		{"GET", "member", "", 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true, ReplaceShell: true}},
 	} {
 		r := httptest.NewRequest(tc.method, origin.String()+"/api/agents/defaults", strings.NewReader(tc.body))
 		r.Header.Set("Origin", origin.String())

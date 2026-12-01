@@ -245,6 +245,8 @@ type Host interface {
 	ClientKey(r *http.Request) (key string, local bool)
 	// BrowserLogin is the signed-in browser's session cookie value.
 	BrowserLogin(r *http.Request) (string, bool)
+	// Exec runs a code-mode shell command for chat, on in.Node or the chat's own machine.
+	Exec(ctx context.Context, chat string, in network.ExecRequest) (network.ExecResult, error)
 }
 
 // Server is the agentpack MCP server: its tools, the OAuth server that grants them, and the

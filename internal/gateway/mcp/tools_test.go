@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"slices"
@@ -39,6 +40,9 @@ func (fakeHost) ClientKey(r *http.Request) (string, bool) {
 	return host, false
 }
 func (fakeHost) BrowserLogin(*http.Request) (string, bool) { return "", false }
+func (fakeHost) Exec(context.Context, string, network.ExecRequest) (network.ExecResult, error) {
+	return network.ExecResult{}, errors.New("no exec in tests")
+}
 
 const testOrigin = "http://127.0.0.1:7420"
 

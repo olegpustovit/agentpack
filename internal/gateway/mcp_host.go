@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
+	"github.com/olegpustovit/agentpack/internal/network"
 )
 
 // The gateway is the mcp.Host its MCP tools and OAuth server run on.
@@ -56,4 +59,9 @@ func (g *Gateway) BrowserLogin(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return cookie.Value, true
+}
+
+// Exec is filled in by code mode's shell; until then scripts get a plain error.
+func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest) (network.ExecResult, error) {
+	return network.ExecResult{}, errors.New("sh is not available yet")
 }
