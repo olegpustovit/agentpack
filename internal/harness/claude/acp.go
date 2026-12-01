@@ -53,10 +53,7 @@ func prepareSessionPlugins(ctx base.LaunchContext) (func([]byte) []byte, error) 
 	if os.IsNotExist(err) {
 		settingsPath = ""
 	}
-	var disallowed []string
-	if ctx.ReplaceSubagents {
-		disallowed = subagentTools
-	}
+	disallowed := disallowedSessionTools(ctx)
 	var rewrite func([]byte) []byte
 	if len(plugins) > 0 || settingsPath != "" || len(disallowed) > 0 {
 		rewrite = rewriteSessionPlugins(plugins, settingsPath, disallowed)
@@ -90,6 +87,21 @@ func stagedPluginDirs(plugins string) ([]string, error) {
 
 // subagentTools is Claude Code's subagent tool and its older name; agentpack tools start helpers instead.
 var subagentTools = []string{"Agent", "Task"}
+
+// shellTools are Claude Code's built-in shells, verified on @agentclientprotocol/claude-agent-acp@0.100.0
+// (core-fpeb751h.mjs tool list; v2 initialize sets clientCapabilities.terminal=false, so no mcp__acp__* tools).
+var shellTools = []string{"Bash", "PowerShell", "KillShell", "KillBash"}
+
+func disallowedSessionTools(ctx base.LaunchContext) []string {
+	var names []string
+	if ctx.ReplaceSubagents {
+		names = append(names, subagentTools...)
+	}
+	if ctx.ReplaceShell {
+		names = append(names, shellTools...)
+	}
+	return names
+}
 
 func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed []string) func([]byte) []byte {
 	return func(line []byte) []byte {

@@ -94,6 +94,7 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 	}
 	launchCtx.AgentpackTools = launch.Session.Tools && launch.tools.token != ""
 	launchCtx.ReplaceSubagents = launchCtx.AgentpackTools && !launch.Session.KeepNativeSubagents
+	launchCtx.ReplaceShell = launch.Session.ReplaceShell
 	var stageDone <-chan error
 	if launch.StageInWorker {
 		if !harness.ACPStageAtSession {

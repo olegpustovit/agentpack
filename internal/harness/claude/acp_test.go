@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestRewriteSessionPlugins(t *testing.T) {
@@ -49,6 +51,24 @@ func TestRewriteSessionPlugins(t *testing.T) {
 	}
 	if got := rewrite([]byte(`{"method":"session/prompt"}`)); string(got) != `{"method":"session/prompt"}` {
 		t.Fatalf("unexpected rewrite: %s", got)
+	}
+}
+
+func TestRewriteSessionPluginsShell(t *testing.T) {
+	rewrite := rewriteSessionPlugins(nil, "", disallowedSessionTools(base.LaunchContext{ReplaceShell: true}))
+	line := []byte(`{"method":"session/new","params":{"cwd":"/tmp"}}`)
+	var envelope struct {
+		Params struct {
+			Meta map[string]any `json:"_meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(rewrite(line), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	claudeCode, _ := envelope.Params.Meta["claudeCode"].(map[string]any)
+	options, _ := claudeCode["options"].(map[string]any)
+	if got, _ := json.Marshal(options["disallowedTools"]); string(got) != `["Bash","PowerShell","KillShell","KillBash"]` {
+		t.Fatalf("disallowedTools=%s", got)
 	}
 }
 func TestClaudeCodeExecutableOverride(t *testing.T) {
