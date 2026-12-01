@@ -322,6 +322,7 @@ func WorkerHandler(ctx context.Context, pty *Session, conversation *Conversation
 	}
 	if conversation != nil {
 		worker.RegisterConversation(mux)
+		worker.RegisterExec(mux)
 	}
 	mux.HandleFunc("POST /restart", func(w http.ResponseWriter, r *http.Request) {
 		operationID := r.Header.Get("Idempotency-Key")

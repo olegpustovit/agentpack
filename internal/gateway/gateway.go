@@ -403,6 +403,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerEvents(mux)
 	g.registerSessions(mux)
 	g.registerSessionStreams(mux)
+	g.registerExec(mux)
 	g.registerProjects(mux)
 	g.registerGatewayLifecycle(mux)
 
