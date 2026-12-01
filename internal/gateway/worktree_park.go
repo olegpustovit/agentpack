@@ -38,6 +38,28 @@ func projectsRoot(folder string) string { return filepath.Join(folder, "projects
 
 func parkRef(slug string) string { return parkRefPrefix + slug }
 
+// parkedBranch is the branch named in a park commit message, or ap/<slug> when the message has none.
+func parkedBranch(ctx context.Context, top, ref, slug string) string {
+	branch := "ap/" + slug
+	if msg, err := gitLine(ctx, top, "log", "-1", "--pretty=%s", ref); err == nil {
+		if name, ok := strings.CutPrefix(msg, "agentpack "); ok && name != "" {
+			return name
+		}
+	}
+	return branch
+}
+
+// worktreeGitdirMissing reports that a linked worktree's .git file names a gitdir that is gone — the
+// only case where clean-up may delete the folder without asking git.
+func worktreeGitdirMissing(path string) bool {
+	gitdir, ok := gitMetadataPath(filepath.Join(path, ".git"), "gitdir: ")
+	if !ok || gitdir == "" {
+		return false
+	}
+	_, err := os.Stat(gitdir)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // snapshot records tracked and untracked (not ignored) files as a commit on top of HEAD using a
 // temporary index. It touches neither the worktree, the main folder, nor the stash list. A clean
 // worktree returns "" without writing a commit.
@@ -377,18 +399,10 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 	}
 	ref := parkRef(slug)
 	snap, snapErr := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref)
-	branch := "ap/" + slug
-	if snap != "" {
-		if msg, err := gitLine(ctx, top, "log", "-1", "--pretty=%s", snap); err == nil {
-			if name, ok := strings.CutPrefix(msg, "agentpack "); ok && name != "" {
-				branch = name
-			}
-		}
-	}
+	branch := parkedBranch(ctx, top, ref, slug)
+	// The worktree root is already there (e.g. the session folder inside it is missing). Keep the
+	// park ref: deleting it would drop the only copy of uncommitted files without applying them.
 	if _, err := os.Stat(root); err == nil {
-		if snap != "" {
-			_, _ = runGit(ctx, gitTimeout, top, "update-ref", "-d", ref)
-		}
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
@@ -400,6 +414,7 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 		branchOK = true
 	}
 	inUse := false
+	moved := false
 	if branchOK {
 		if entries, err := listWorktrees(ctx, top); err == nil {
 			for _, entry := range entries {
@@ -409,9 +424,16 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 				}
 			}
 		}
+		if snap != "" {
+			parent, err := gitLine(ctx, top, "rev-parse", snap+"^")
+			tip, tipErr := gitLine(ctx, top, "rev-parse", "refs/heads/"+branch)
+			if err == nil && tipErr == nil && parent != tip {
+				moved = true
+			}
+		}
 	}
 	switch {
-	case branchOK && !inUse:
+	case branchOK && !inUse && !moved:
 		if _, err := runGit(ctx, gitSlowTimeout, top, "worktree", "add", root, branch); err != nil {
 			event.Fail(err)
 			return err
@@ -537,7 +559,7 @@ func (g *Gateway) cleanWorkspaceFolder(ctx context.Context, folder string, sessi
 			_ = os.Remove(parent)
 		}
 	}
-	g.cleanParkedRefs(ctx, folder, sessions, result)
+	// shortcut: park refs are kept until removed by hand (they hold the only copy of uncommitted files); add Remove… on parked rows if they pile up.
 	g.cleanProjects(ctx, folder, sessions, idleFor, force, now, result)
 	g.cleanMoveLeftovers(ctx, folder, now, result)
 }
@@ -553,7 +575,7 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 	}
 	main, top, err := worktreeMain(ctx, folder, path)
 	if err != nil {
-		if g.openChatsIn(path, sessions) {
+		if g.openChatsIn(path, sessions) || !worktreeGitdirMissing(path) {
 			return
 		}
 		size := dirSize(path)
@@ -575,6 +597,10 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 		isMerged = isMerged || pullRequestMerged(ctx, path, status)
 	}
 	clean := status.Dirty+status.Untracked == 0
+	// Detached HEAD with commits on no branch: parking would drop them (snapshot is empty when clean).
+	if status.Branch == "" && !isMerged {
+		return
+	}
 	if clean && isMerged {
 		size := dirSize(path)
 		branch := status.Branch
@@ -603,89 +629,33 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 	result.Freed += size
 }
 
-func (g *Gateway) cleanParkedRefs(ctx context.Context, folder string, sessions []session.SessionInfo, result *cleanResult) {
-	mains := map[string]bool{}
-	for _, info := range sessions {
-		if info.WorktreeOf != "" {
-			mains[info.WorktreeOf] = true
-		}
+func projectCloneRemovable(ctx context.Context, path string) bool {
+	out, err := runGit(ctx, gitTimeout, path, "for-each-ref", "--format=%(refname) %(upstream) %(upstream:track)", "refs/heads")
+	if err != nil {
+		return false
 	}
-	for main := range mains {
-		top, err := gitLine(ctx, main, "rev-parse", "--show-toplevel")
-		if err != nil {
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line == "" {
 			continue
 		}
-		out, err := runGit(ctx, gitTimeout, top, "for-each-ref", "--format=%(refname)", parkRefPrefix)
-		if err != nil {
-			continue
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[1] == "" {
+			return false // no upstream
 		}
-		for _, ref := range strings.Split(strings.TrimSpace(out), "\n") {
-			if ref == "" {
-				continue
-			}
-			slug := strings.TrimPrefix(ref, parkRefPrefix)
-			hash := projectHash(top)
-			path := filepath.Join(worktreesRoot(folder), hash, slug)
-			if g.openChatsIn(path, sessions) {
-				// Open chat still points here: only delete when closed and merged.
-				closed := true
-				for _, info := range sessions {
-					if within(path, info.Directory) && info.ClosedAt.IsZero() && info.Transport == "acp" {
-						closed = false
-						break
-					}
-				}
-				if !closed {
-					continue
-				}
-			}
-			branch := "ap/" + slug
-			if msg, err := gitLine(ctx, top, "log", "-1", "--pretty=%s", ref); err == nil {
-				if name, ok := strings.CutPrefix(msg, "agentpack "); ok && name != "" {
-					branch = name
-				}
-			}
-			mainHead, err := gitLine(ctx, main, "rev-parse", "HEAD")
-			if err != nil {
-				continue
-			}
-			branchHead, err := gitLine(ctx, top, "rev-parse", "-q", "--verify", "refs/heads/"+branch)
-			if err != nil || branchHead == "" {
-				// Keep a park snapshot that still holds uncommitted files even if the branch is gone.
-				if snap, err := gitLine(ctx, top, "rev-parse", ref); err == nil {
-					if parent, err := gitLine(ctx, top, "rev-parse", snap+"^"); err == nil {
-						if _, err := runGit(ctx, gitTimeout, top, "diff-tree", "--quiet", parent, snap); err != nil {
-							continue
-						}
-					}
-				}
-				_, _ = runGit(ctx, gitTimeout, top, "update-ref", "-d", ref)
-				result.Removed++
-				continue
-			}
-			if !merged(ctx, top, mainHead, branchHead) && !pullRequestMerged(ctx, top, worktreeStatus{Branch: branch, Head: branchHead, Upstream: "origin/" + branch}) {
-				continue
-			}
-			// A park snapshot with uncommitted files is the only copy; keep it.
-			if snap, err := gitLine(ctx, top, "rev-parse", ref); err == nil {
-				if parent, err := gitLine(ctx, top, "rev-parse", snap+"^"); err == nil {
-					if _, err := runGit(ctx, gitTimeout, top, "diff-tree", "--quiet", parent, snap); err != nil {
-						continue
-					}
-				}
-			}
-			// Chat must be closed.
-			for _, info := range sessions {
-				if within(path, info.Directory) && info.ClosedAt.IsZero() && info.Transport == "acp" {
-					goto nextRef
-				}
-			}
-			_, _ = runGit(ctx, gitTimeout, top, "update-ref", "-d", ref)
-			_, _ = runGit(ctx, gitTimeout, top, "branch", "-d", branch)
-			result.Removed++
-		nextRef:
+		if strings.Contains(line, "ahead") {
+			return false
 		}
 	}
+	if refs, err := runGit(ctx, gitTimeout, path, "for-each-ref", "--format=%(refname)", "refs/agentpack"); err != nil || strings.TrimSpace(refs) != "" {
+		return false
+	}
+	if stash, err := gitLine(ctx, path, "stash", "list"); err != nil || stash != "" {
+		return false
+	}
+	if status, err := gitLine(ctx, path, "status", "--porcelain"); err != nil || status != "" {
+		return false
+	}
+	return true
 }
 
 func (g *Gateway) cleanProjects(ctx context.Context, folder string, sessions []session.SessionInfo, idleFor time.Duration, force bool, now time.Time, result *cleanResult) {
@@ -726,19 +696,7 @@ func (g *Gateway) cleanProjects(ctx context.Context, folder string, sessions []s
 		if wait > 0 && now.Sub(info.ModTime()) < wait {
 			continue
 		}
-		// Every branch pushed: refuse if any local commit is missing from its upstream.
-		out, err := runGit(ctx, gitTimeout, path, "for-each-ref", "--format=%(refname:short) %(upstream:track)", "refs/heads")
-		if err != nil {
-			continue
-		}
-		unpushed := false
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			if strings.Contains(line, "ahead") {
-				unpushed = true
-				break
-			}
-		}
-		if unpushed {
+		if !projectCloneRemovable(ctx, path) {
 			continue
 		}
 		size := dirSize(path)
@@ -789,12 +747,7 @@ func (g *Gateway) runWorktreeCleanup(ctx context.Context, interval time.Duration
 func readParkedWorktree(ctx context.Context, main, ref, path string) worktreeRow {
 	row := worktreeRow{Path: path, Main: main, Parked: true, Sessions: []string{}}
 	slug := strings.TrimPrefix(ref, parkRefPrefix)
-	row.Branch = "ap/" + slug
-	if msg, err := gitLine(ctx, main, "log", "-1", "--pretty=%s", ref); err == nil {
-		if name, ok := strings.CutPrefix(msg, "agentpack "); ok && name != "" {
-			row.Branch = name
-		}
-	}
+	row.Branch = parkedBranch(ctx, main, ref, slug)
 	snap, err := gitLine(ctx, main, "rev-parse", ref)
 	if err != nil {
 		return row

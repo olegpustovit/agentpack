@@ -128,31 +128,74 @@ func TestParkRefusesRunningTurnTerminalAndLargeUntracked(t *testing.T) {
 func TestRestoreWhenBranchMovedElsewhere(t *testing.T) {
 	main := gitRepo(t)
 	home := t.TempDir()
-	created, err := createWorktree(t.Context(), home, main, "moved", false)
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
+
+	restoreDetached := func(t *testing.T, slug string, afterPark func(branch string)) {
+		t.Helper()
+		created, err := createWorktree(t.Context(), home, main, slug, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(created.Path, "note.txt"), "park-me\n")
+		info := session.SessionInfo{ID: "session-" + slug, Directory: created.Path, WorktreeOf: main, Transport: "acp", ConversationState: "idle", EndedAt: time.Now()}
+		if err := session.UpsertSession(t.Context(), g.store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.park(t.Context(), created.Path); err != nil {
+			t.Fatal(err)
+		}
+		afterPark(created.Branch)
+		if err := g.restoreSessionWorktree(t.Context(), info); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(created.Path, "note.txt")); err != nil || string(got) != "park-me\n" {
+			t.Fatalf("restored note = %q %v", got, err)
+		}
+		head, _ := gitLine(t.Context(), created.Path, "rev-parse", "--abbrev-ref", "HEAD")
+		if head != "HEAD" {
+			t.Fatalf("expected detached HEAD, got %q", head)
+		}
+		if _, err := runGit(t.Context(), gitTimeout, main, "show-ref", "--verify", "--quiet", parkRef(slug)); err == nil {
+			t.Fatal("park ref should be deleted after restore")
+		}
+	}
+
+	t.Run("checked out elsewhere", func(t *testing.T) {
+		restoreDetached(t, "inuse", func(branch string) {
+			git(t, main, "checkout", "-q", branch)
+		})
+		git(t, main, "checkout", "-q", "main")
+	})
+
+	t.Run("branch tip moved since parking", func(t *testing.T) {
+		var parkedParent string
+		restoreDetached(t, "moved", func(branch string) {
+			ref := parkRef("moved")
+			parkedParent, _ = gitLine(t.Context(), main, "rev-parse", ref+"^")
+			git(t, main, "checkout", "-q", branch)
+			write(t, filepath.Join(main, "later.md"), "after park\n")
+			git(t, main, "add", "later.md")
+			git(t, main, "commit", "-q", "-m", "move tip")
+			git(t, main, "checkout", "-q", "main")
+		})
+		createdPath := filepath.Join(worktreesRoot(home), projectHash(mustTop(t, main)), "moved")
+		detachedAt, _ := gitLine(t.Context(), createdPath, "rev-parse", "HEAD")
+		if parkedParent == "" || detachedAt != parkedParent {
+			t.Fatalf("detached at %q, want park parent %q", detachedAt, parkedParent)
+		}
+		if _, err := os.Stat(filepath.Join(createdPath, "later.md")); !os.IsNotExist(err) {
+			t.Fatal("moved branch tip was laid under the park tree as a revert")
+		}
+	})
+}
+
+func mustTop(t *testing.T, dir string) string {
+	t.Helper()
+	top, err := gitLine(t.Context(), dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(created.Path, "note.txt"), "park-me\n")
-	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
-	info := session.SessionInfo{ID: "session-moved", Directory: created.Path, WorktreeOf: main, Transport: "acp", ConversationState: "idle", EndedAt: time.Now()}
-	if err := session.UpsertSession(t.Context(), g.store.DB, info); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.park(t.Context(), created.Path); err != nil {
-		t.Fatal(err)
-	}
-	// Check the branch out in the main folder so restore must detach.
-	git(t, main, "checkout", "-q", created.Branch)
-	if err := g.restoreSessionWorktree(t.Context(), info); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(filepath.Join(created.Path, "note.txt")); err != nil || string(got) != "park-me\n" {
-		t.Fatalf("restored note = %q %v", got, err)
-	}
-	head, _ := gitLine(t.Context(), created.Path, "rev-parse", "--abbrev-ref", "HEAD")
-	if head != "HEAD" {
-		t.Fatalf("expected detached HEAD, got %q", head)
-	}
+	return top
 }
 
 func TestCleanUpTable(t *testing.T) {
@@ -208,16 +251,156 @@ func TestCleanUpTable(t *testing.T) {
 	if result.Parked < 1 || result.Removed < 1 {
 		t.Fatalf("clean result %+v", result)
 	}
-	// Orphan with no open chat → delete folder.
+	// Orphan whose .git names a missing gitdir → delete folder.
 	orphan := filepath.Join(worktreesRoot(home), "deadbeefdeadbeef", "orphan")
 	if err := os.MkdirAll(orphan, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(orphan, "leftover"), "x")
+	write(t, filepath.Join(orphan, ".git"), "gitdir: "+filepath.Join(t.TempDir(), "gone.git")+"\n")
 	if _, err := g.cleanWorktrees(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatal("orphan folder kept")
+	}
+}
+
+func TestCleanKeepsWorktreeWhenMainLookupFailsButGitdirExists(t *testing.T) {
+	main := gitRepo(t)
+	home := t.TempDir()
+	created, err := createWorktree(t.Context(), home, main, "locked", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
+	// Point the worktree at a real gitdir so worktreeGitdirMissing is false, but break the trust
+	// check by rewriting .git to a different (existing) empty directory that is not a worktree.
+	bogus := t.TempDir()
+	if err := os.WriteFile(filepath.Join(created.Path, ".git"), []byte("gitdir: "+bogus+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(created.Path, old, old)
+	if _, err := g.cleanWorktrees(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(created.Path); err != nil {
+		t.Fatal("worktree deleted on a non-orphan main lookup failure")
+	}
+}
+
+func TestCleanKeepsDetachedHeadWithUniqueCommits(t *testing.T) {
+	main := gitRepo(t)
+	home := t.TempDir()
+	created, err := createWorktree(t.Context(), home, main, "detach", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(created.Path, "only-here.md"), "unique\n")
+	git(t, created.Path, "add", "only-here.md")
+	git(t, created.Path, "commit", "-q", "-m", "unique")
+	unique, _ := gitLine(t.Context(), created.Path, "rev-parse", "HEAD")
+	git(t, created.Path, "checkout", "-q", "--detach", "HEAD")
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
+	old := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(created.Path, old, old)
+	if _, err := g.cleanWorktrees(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(created.Path); err != nil {
+		t.Fatal("detached worktree was cleaned")
+	}
+	if head, _ := gitLine(t.Context(), created.Path, "rev-parse", "HEAD"); head != unique {
+		t.Fatalf("HEAD moved from %s to %s", unique, head)
+	}
+	if _, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", parkRef("detach")); err == nil {
+		t.Fatal("detached worktree was parked")
+	}
+}
+
+func TestRestoreKeepsParkRefWhenRootAlreadyExists(t *testing.T) {
+	main := gitRepo(t)
+	home := t.TempDir()
+	created, err := createWorktree(t.Context(), home, main, "exists", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(created.Path, "note.txt"), "park-me\n")
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
+	info := session.SessionInfo{ID: "session-exists", Directory: created.Path, WorktreeOf: main, Transport: "acp", ConversationState: "idle", EndedAt: time.Now()}
+	if err := g.park(t.Context(), created.Path); err != nil {
+		t.Fatal(err)
+	}
+	ref := parkRef("exists")
+	snap, err := gitLine(t.Context(), main, "rev-parse", ref)
+	if err != nil || snap == "" {
+		t.Fatal(err)
+	}
+	// Recreate an empty root without restoring, and point the session at a missing subfolder.
+	if err := os.MkdirAll(created.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info.Directory = filepath.Join(created.Path, "missing-sub")
+	if err := g.restoreSessionWorktree(t.Context(), info); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err != nil || got != snap {
+		t.Fatalf("park ref was deleted without restoring files: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(created.Path, "note.txt")); !os.IsNotExist(err) {
+		t.Fatal("files appeared without a restore")
+	}
+}
+
+func TestCleanProjectsKeepsUnsafeClones(t *testing.T) {
+	home := t.TempDir()
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
+	if err := g.setNodeSetting(t.Context(), settingCleanAfter, "1d"); err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(projectsRoot(home), "app")
+	if err := os.MkdirAll(filepath.Dir(clone), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := gitRepo(t)
+	git(t, filepath.Dir(clone), "clone", "-q", source, "app")
+	old := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(clone, old, old)
+	git(t, clone, "branch", "--unset-upstream")
+
+	// No upstream → keep.
+	if projectCloneRemovable(t.Context(), clone) {
+		t.Fatal("clone with no upstream marked removable")
+	}
+	if _, err := g.cleanWorktrees(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(clone); err != nil {
+		t.Fatal("clone without upstream was deleted")
+	}
+
+	// Dirty working tree → keep even with upstream.
+	git(t, clone, "branch", "--set-upstream-to=origin/main", "main")
+	write(t, filepath.Join(clone, "dirt.txt"), "x\n")
+	if projectCloneRemovable(t.Context(), clone) {
+		t.Fatal("dirty clone marked removable")
+	}
+
+	// Stash → keep.
+	os.Remove(filepath.Join(clone, "dirt.txt"))
+	write(t, filepath.Join(clone, "stashed.txt"), "s\n")
+	git(t, clone, "add", "stashed.txt")
+	git(t, clone, "stash", "push", "-q", "-m", "keep")
+	if projectCloneRemovable(t.Context(), clone) {
+		t.Fatal("clone with stash marked removable")
+	}
+
+	// agentpack ref → keep.
+	git(t, clone, "stash", "clear")
+	head, _ := gitLine(t.Context(), clone, "rev-parse", "HEAD")
+	git(t, clone, "update-ref", "refs/agentpack/park/x", head)
+	if projectCloneRemovable(t.Context(), clone) {
+		t.Fatal("clone with agentpack ref marked removable")
 	}
 }
