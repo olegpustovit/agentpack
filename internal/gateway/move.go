@@ -388,7 +388,8 @@ func (g *Gateway) handoverMove(ctx context.Context, st *moveOut, ready moveReady
 		}
 		// shortcut: the new agent gets the transcript (handoffContext, plus read_conversation with agentpack
 		// tools), not Claude's or Codex's native session file, which would need per-agent path rewriting;
-		// revisit if moved chats lose too much. An active goal stays on the row and starts again with it.
+		// revisit if moved chats lose too much. Stopping parks an active goal as paused "chat stopped", so
+		// the moved row arrives paused and Resume continues it on B.
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET node_id=?,directory=?,worktree_of=?,definition_root=?,folder_id=?,agent_session_id='',agent_capabilities=''
 			WHERE id=? AND node_id=`+state.LocalNodeSQL, st.to, ready.Directory, ready.WorktreeOf, ready.DefinitionRoot, ready.FolderID, st.id)
 		return err
