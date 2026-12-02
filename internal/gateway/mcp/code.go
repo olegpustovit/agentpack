@@ -574,6 +574,15 @@ func cellError(message, stack string) codeExecuteOut {
 	return out
 }
 
+func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.RawMessage, call func(context.Context, json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: name, Input: input})
+	out, err := call(ctx, input)
+	if finish != nil {
+		finish(out, err)
+	}
+	return out, err
+}
+
 func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat *catalog, parse, stringify goja.Callable) {
 	encode := func(value goja.Value) json.RawMessage {
 		s, err := stringify(goja.Undefined(), value)
@@ -626,12 +635,7 @@ func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat 
 		if !codeExcluded[entry.name] {
 			_ = tools.Set(entry.name, func(call goja.FunctionCall) goja.Value {
 				return async(call.Argument(0), func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-					finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: entry.name, Input: input})
-					out, err := entry.call(ctx, input)
-					if finish != nil {
-						finish(out, err)
-					}
-					return out, err
+					return c.callLoggedTool(ctx, entry.name, input, entry.call)
 				})
 			})
 		}
@@ -662,7 +666,9 @@ func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat 
 	connected := func(name string) goja.Value {
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			return async(call.Argument(0), func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
-				return c.e.m.host.CallCodeMCPTool(ctx, name, data)
+				return c.callLoggedTool(ctx, name, data, func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+					return c.e.m.host.CallCodeMCPTool(ctx, name, input)
+				})
 			})
 		})
 	}

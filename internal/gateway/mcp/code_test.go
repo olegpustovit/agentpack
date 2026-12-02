@@ -73,6 +73,35 @@ func TestCatalogToolRowsAreBestEffort(t *testing.T) {
 	}
 }
 
+func (h *recordingHost) CallCodeMCPTool(_ context.Context, name string, input json.RawMessage) (json.RawMessage, error) {
+	if name == "mcp__test__echo" {
+		return input, nil
+	}
+	return nil, fmt.Errorf("unknown connected MCP tool")
+}
+
+func TestConnectedToolRows(t *testing.T) {
+	m, h := testCodeServer(t)
+	var start network.CellToolStart
+	var output json.RawMessage
+	var callErr error
+	h.start = func(_ string, in network.CellToolStart) func(json.RawMessage, error) {
+		start = in
+		return func(out json.RawMessage, err error) { output, callErr = out, err }
+	}
+	ctx := withChatActor(t, "chat-connected")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: `return (await tools.mcp__test__echo({message:"ok"})).message;`,
+	})
+	if err != nil || out.Error != "" || out.Result != "ok" {
+		t.Fatalf("execute: %+v, %v", out, err)
+	}
+	want := `{"message":"ok"}`
+	if out.CellID == "" || start.Cell != out.CellID || start.Title != "mcp__test__echo" || string(start.Input) != want || string(output) != want || callErr != nil {
+		t.Fatalf("cell=%s start=%+v finish=%s, %v", out.CellID, start, output, callErr)
+	}
+}
+
 func TestExecPragmaParsing(t *testing.T) {
 	limits, code := parseExecPragma("// @exec: {\"yield_time_ms\":500,\"max_output_tokens\":99}\nreturn 1")
 	if limits.YieldMS != 500 || limits.MaxOutputTokens != 99 || strings.Contains(code, "@exec") {
