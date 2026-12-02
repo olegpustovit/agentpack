@@ -9,17 +9,18 @@ import { useEventsConnected } from "@/features/events/use-events"
 import { harnessName, relativeTime } from "@/lib/format"
 import { projectDirectory } from "./git"
 import { lastActivity, matchesSession, rowKey, sessionLabel, type ListedSession } from "./group"
+import { InlineRename } from "./inline-rename"
 import { projectHistoryQuery } from "./queries"
 import { placeKey, sessionRules, type ProjectPlace } from "./rules"
 import { sessionStatusWord } from "./session-status"
 import { useSessionCommands } from "./actions"
 
-export function ProjectHistory({ places, agent, onRename }: {
+export function ProjectHistory({ places, agent }: {
   places: ProjectPlace[]
   agent: string
-  onRename: (row: ListedSession) => void
 }) {
   const [filter, setFilter] = useState("")
+  const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const commands = useSessionCommands()
   const live = useEventsConnected()
   const queries = useQueries({ queries: places.map(({ machine, row }) => projectHistoryQuery(machine, row.directory, live)) })
@@ -50,29 +51,35 @@ export function ProjectHistory({ places, agent, onRename }: {
       {rows.length > 0 && (
         <ul aria-label="Saved sessions" className="m-0 list-none divide-y-[0.5px] divide-(--sep) p-0">
           {rows.map((row) => {
+            const key = rowKey(row)
             const title = sessionLabel(row)
             const activity = lastActivity(row)
             const when = activity ? relativeTime(new Date(activity), now) : undefined
             const detail = [harnessName(row.harness), row.machineName, when, sessionStatusWord(row, false)].filter(Boolean).join(" · ")
+            const renaming = renamingKey === key
             return (
-              <li key={rowKey(row)} className="flex min-w-0 items-center gap-(--s3) py-(--s2)">
-                <SourceRow
-                  className="h-auto min-h-(--row-h-2) flex-1 flex-col items-start justify-center gap-0 py-(--s2)"
-                  render={<Link to="/sessions/$machine/$sessionId" params={{ machine: row.machine, sessionId: row.id }} search={(prev) => ({
-                    q: typeof prev.q === "string" ? prev.q : undefined,
-                    group: typeof prev.group === "string" ? prev.group : undefined,
-                  })} />}
-                >
-                  <span className="w-full truncate font-semibold max-[760px]:line-clamp-2 max-[760px]:whitespace-normal" title={title}>{title}</span>
-                  <span className="w-full truncate text-(length:--fs-xs) text-(--fg2) max-[760px]:line-clamp-2 max-[760px]:whitespace-normal" title={detail}>{detail}</span>
-                </SourceRow>
-                {sessionRules(row).reopen && !row.archived_at && (
+              <li key={key} className="flex min-w-0 items-center gap-(--s3) py-(--s2)">
+                {renaming ? (
+                  <InlineRename row={row} onDone={() => setRenamingKey(null)} onCancel={() => setRenamingKey(null)} />
+                ) : (
+                  <SourceRow
+                    className="h-auto min-h-(--row-h-2) flex-1 flex-col items-start justify-center gap-0 py-(--s2)"
+                    render={<Link to="/sessions/$machine/$sessionId" params={{ machine: row.machine, sessionId: row.id }} search={(prev) => ({
+                      q: typeof prev.q === "string" ? prev.q : undefined,
+                      group: typeof prev.group === "string" ? prev.group : undefined,
+                    })} />}
+                  >
+                    <span className="w-full truncate font-semibold max-[760px]:line-clamp-2 max-[760px]:whitespace-normal" title={title}>{title}</span>
+                    <span className="w-full truncate text-(length:--fs-xs) text-(--fg2) max-[760px]:line-clamp-2 max-[760px]:whitespace-normal" title={detail}>{detail}</span>
+                  </SourceRow>
+                )}
+                {!renaming && sessionRules(row).reopen && !row.archived_at && (
                   <Button type="button" size="sm" className="max-[760px]:min-h-11" aria-label={`Reopen ${title}`} onClick={() => void commands.reopen([row])}>
                     Reopen
                   </Button>
                 )}
-                {sessionRules(row).rename && (
-                  <Button type="button" variant="ghost" size="sm" className="max-[760px]:min-h-11" aria-label={`Rename ${title}`} onClick={() => onRename(row)}>
+                {!renaming && sessionRules(row).rename && (
+                  <Button type="button" variant="ghost" size="sm" className="max-[760px]:min-h-11" aria-label={`Rename ${title}`} onClick={() => setRenamingKey(key)}>
                     Rename
                   </Button>
                 )}

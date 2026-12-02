@@ -800,6 +800,31 @@ test.describe("kit styling for filters", () => {
   })
 })
 
+test("marquee scrolls truncated text and wraps under reduced motion", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop")
+  await desktop(page)
+  // Config defaults to reduced motion; allow the scroll animation for this check.
+  await page.emulateMedia({ reducedMotion: "no-preference" })
+  const long = "A very long session title that must overflow the sidebar row and scroll once"
+  await page.route("**/api/sessions", (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return route.fulfill({ json: [{ ...session, id: "long-one", name: long, state: { ...session.state, running: false } }] })
+  })
+  await page.goto("/sessions")
+  const title = page.locator('[data-slot="marquee"]').filter({ hasText: long })
+  await expect(title).toBeVisible()
+  await title.evaluate((el) => {
+    Object.defineProperty(el, "scrollWidth", { configurable: true, get: () => 400 })
+    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => 120 })
+  })
+  const row = page.locator('[data-source-row]').filter({ hasText: long })
+  await row.hover()
+  await expect(title).toHaveAttribute("data-scrolling", "true")
+  expect(await style(title.locator(":scope > span"), "animation-name")).toContain("marquee-pan")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await expect(title).toHaveCSS("white-space", "normal")
+})
+
 test("a blocked goal word on the bar uses the amber warning tone", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop")
   await desktop(page)

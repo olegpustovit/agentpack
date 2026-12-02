@@ -5,7 +5,7 @@ import { search } from "@/lib/search"
 import { conversationEventsQuery } from "@/features/conversation/queries"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines } from "@/features/machines/queries"
-import { lastActivity, rowKey, sessionDetail, sessionLabel } from "@/features/sessions/group"
+import { lastActivity, rowKey, sessionLabel, sessionSubtitle } from "@/features/sessions/group"
 import { sessionRowQuery, sessionsQuery } from "@/features/sessions/queries"
 import { markSeen } from "@/features/sessions/session-status"
 import { useStartSession } from "@/features/sessions/start"
@@ -128,7 +128,7 @@ function SessionRoute() {
   const lastSeen = info?.last_sync || activity
   const hostName = host?.name ?? (machine === LOCAL ? "this machine" : machine)
   const seenOn = lastSeen && Number.isFinite(Date.parse(lastSeen)) ? ` · Last seen ${relativeTime(new Date(lastSeen))}` : ""
-  const subtitle = listed && (stale ? `${hostName}${seenOn}` : sessionDetail(listed).split(" · ").slice(listed.name ? 0 : 1).join(" · "))
+  const subtitle = listed && (stale ? `${hostName}${seenOn}` : sessionSubtitle(listed))
   if (loading) return <PaneLoading label="Looking up session…" />
   if (!info || message) {
     const needsUpdate = routeMissing(detail.error)
@@ -196,6 +196,7 @@ function SessionRoute() {
             title={title || undefined}
             subtitle={subtitle || undefined}
             listed
+            row={listed || undefined}
           />
         ) : (
           <PaneLoading label={acp ? "Loading conversation…" : "Loading terminal…"} failed={acp ? conversationFailed : terminalFailed} />

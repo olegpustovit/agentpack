@@ -1,5 +1,6 @@
 import type { SessionInfo } from "@/lib/api-types"
-import { basename, harnessName, relativeTime } from "@/lib/format"
+import { LOCAL } from "@/lib/api"
+import { basename, harnessName } from "@/lib/format"
 import { projectDirectory } from "./git"
 import { isStarting, openWaits } from "./session-status"
 
@@ -44,20 +45,18 @@ export function lastActivity(session: ListedSession): string | undefined {
 
 const UNKNOWN_PROJECT = "Unknown project"
 
-// Row tooltip and terminal subtitle: harness, folder, machine, who started it, when.
-export function sessionDetail(session: ListedSession): string {
-  const actor = session.started_by
-  const started = actor?.agent ? `started by ${harnessName(actor.agent)}` : actor?.user ? `started by ${actor.user} from ${actor.kind}` : undefined
-  const when = lastActivity(session)
-  return [
-    harnessName(session.harness),
-    basename(projectDirectory(session)) || UNKNOWN_PROJECT,
-    session.machineName,
-    started,
-    when ? relativeTime(new Date(when)) : undefined,
-  ]
-    .filter(Boolean)
-    .join(" · ")
+// Toolbar subtitle: project, and the machine when it is not this gateway.
+export function sessionSubtitle(session: ListedSession): string {
+  const project = basename(projectDirectory(session)) || UNKNOWN_PROJECT
+  const machine = session.machine !== LOCAL ? session.machineName : undefined
+  return [project, machine].filter(Boolean).join(" · ")
+}
+
+// Group header: project first (keeps space); machine only when it is not local.
+export function headerLabel(project: string, machineName: string, machineId: string): { primary: string; secondary?: string } {
+  const folder = project || UNKNOWN_PROJECT
+  if (machineId === LOCAL) return { primary: folder }
+  return { primary: folder, secondary: machineName }
 }
 
 // What the filter field matches: everything the row and its tooltip show.

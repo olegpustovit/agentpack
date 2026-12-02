@@ -249,6 +249,17 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
   @media (max-width:760px), (pointer:coarse) { input,textarea,select{font-size:max(16px,1em)!important} }
   /* Keyboard hints mean nothing without a keyboard. */
   @media (hover:none) { kbd{display:none!important} }
+
+  /* Truncated sidebar titles: scroll once on hover/focus; wrap when motion is reduced. */
+  @keyframes marquee-pan { to { transform: translateX(calc(-1 * var(--shift, 0px))) } }
+  [data-slot=marquee] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  [data-slot=marquee] > span { display: inline }
+  [data-slot=marquee][data-scrolling] { text-overflow: clip }
+  [data-slot=marquee][data-scrolling] > span { display: inline-block; animation: marquee-pan var(--t, 2s) linear .35s forwards }
+  @media (prefers-reduced-motion: reduce) {
+    [data-slot=marquee][data-scrolling] { white-space: normal; text-overflow: unset }
+    [data-slot=marquee][data-scrolling] > span { display: inline; animation: none }
+  }
 }
 
 @keyframes pane-loading { to { opacity: 1 } }

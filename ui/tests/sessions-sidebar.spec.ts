@@ -138,3 +138,33 @@ test("the Work composer opens New session with its draft on Meta+Enter", async (
   await task.press("Meta+Enter")
   await expect(page.getByRole("dialog", { name: "New session" }).getByRole("textbox", { name: "First message" })).toHaveValue("Check the build logs")
 })
+
+test("inline rename saves on Enter, cancels on Esc, and starts from F2", async ({ page }) => {
+  await mockAPI(page)
+  let name = ""
+  await page.route((url) => url.pathname === "/api/sessions/local-one", (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback()
+    name = route.request().postDataJSON().name
+    return route.fulfill({ json: { ...session, name } })
+  })
+  await page.goto("/sessions")
+  const row = page.locator('[data-source-row][data-row-key="local:local-one"]')
+  await expect(row).toBeVisible()
+  await row.focus()
+  await page.keyboard.press("F2")
+  const field = page.getByRole("textbox", { name: "Session name" })
+  await expect(field).toBeFocused()
+  await field.fill("Keep draft")
+  await field.press("Escape")
+  await expect(field).toBeHidden()
+  await expect(row).not.toContainText("Keep draft")
+
+  await row.focus()
+  await page.keyboard.press("F2")
+  await expect(field).toBeFocused()
+  await field.fill("Ship sidebar")
+  await field.press("Enter")
+  await expect(field).toBeHidden()
+  await expect(row).toContainText("Ship sidebar")
+  expect(name).toBe("Ship sidebar")
+})

@@ -21,11 +21,11 @@ export function useSessionGit(machine: string, sessionId: string, info?: Session
   return { git: summary.data?.deferred ? details.data : summary.data, canLoad: Boolean(summary.data?.deferred), details }
 }
 
-// "ap/replay-offset · 2 ahead of main", for the toolbar subtitle.
+// "⑂ ap/replay-offset ↑2", for the toolbar subtitle.
 export function branchLine(git?: SessionGit): string | undefined {
   if (git?.removed) return "Worktree removed"
   if (!git?.available || !git.branch) return undefined
-  const ahead = git.base && git.ahead > 0 ? ` · ${git.ahead} ahead of ${git.base}` : ""
+  const ahead = git.ahead > 0 ? ` ↑${git.ahead}` : ""
   return `⑂ ${git.branch}${ahead}`
 }
 

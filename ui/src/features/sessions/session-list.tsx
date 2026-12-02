@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/re
 import { ChevronRight, Ellipsis, History, Laptop, Package, Plus, Server, Settings, X, type LucideIcon } from "lucide-react"
 import { Banner, Empty, RowSkeleton } from "@/components/kit/feedback"
 import { FilterButton, FilterToken } from "@/components/kit/filters"
-import { GroupHeader } from "@/components/kit/list"
+import { GroupHeader, Marquee } from "@/components/kit/list"
 import { Menu, MenuContent, MenuItem, MenuTrigger, menuRow, menuSurface, RowContextMenu, RowContextMenuCheckboxItem, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from "@/components/ui/context-menu"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
@@ -21,7 +21,7 @@ import { use as trackUse } from "@/lib/telemetry"
 import { cn } from "@/lib/utils"
 import { projectPage, useSessionCommands } from "./actions"
 import { clearedFilter, filterSearch, filterTokens, matchesFilter, readFilter, type FilterKey, type SessionFilter } from "./filter"
-import { groupSessions, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
+import { groupSessions, headerLabel, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
 import { NotifyOffer } from "@/features/shell/attention"
 import { loadStartChoices } from "./choices"
 import { agentIds, defaultAgent, sessionRules } from "./rules"
@@ -62,6 +62,7 @@ export function SessionList() {
   // Read when a handler runs, so the list does not re-render on every URL change.
   const router = useRouter()
   const [sheet, setSheet] = useState<SheetState | null>(null)
+  const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
   const [closing, setClosing] = useState<ReadonlySet<string>>(new Set())
@@ -174,7 +175,10 @@ export function SessionList() {
     }
     if (event.key === "F2") {
       const row = rows[current]
-      if (row && sessionRules(row).rename) setSheet({ kind: "rename", row })
+      if (row && sessionRules(row).rename) {
+        event.preventDefault()
+        setRenamingKey(rowKey(row))
+      }
       return
     }
     // ⌘⌫ closes the marked rows, or the focused one, as Finder moves to Trash. Confirms only when it would interrupt an agent.
@@ -331,7 +335,7 @@ export function SessionList() {
 
   function actionsFor(row: ListedSession, selected: boolean): RowActions {
     return {
-      rename: () => setSheet({ kind: "rename", row }),
+      rename: () => setRenamingKey(rowKey(row)),
       restart: () => setConfirm({ kind: "restart", rows: [row] }),
       resume: () => {
         void commands.resume(row)
@@ -375,6 +379,8 @@ export function SessionList() {
           marked={marked.has(key)}
           group={marked.has(key) ? group : undefined}
           nested={nested}
+          renaming={renamingKey === key}
+          onRenameEnd={() => setRenamingKey(null)}
         />
         {children.map((child) => (
           <SubagentRow key={child.id} session={session} subagent={child} selected={selected && openSub === child.id} />
@@ -494,7 +500,7 @@ export function SessionList() {
                   <>
                     {/* Folded: what is inside, without opening it. */}
                     {closed && (
-                      <span className="flex shrink-0 items-center gap-(--s2) font-normal text-(--fg3) tabular-nums group-hover/head:hidden">
+                      <span className="flex shrink-0 items-center gap-(--s2) font-normal text-(--fg3) tabular-nums group-hover/head:hidden group-focus-within/head:hidden">
                         {busy > 0 && <span role="img" aria-label={`${busy} working`} title={`${busy} working`} className="size-1.5 rounded-full bg-(--accent)" />}
                         {all.length}
                       </span>
@@ -502,21 +508,31 @@ export function SessionList() {
                     {only && <NewInFolder head={only} />}
                   </>
                 )}>
-                {byMachine && (group.key === LOCAL ? <Laptop aria-hidden /> : <Server aria-hidden />)}
-                <span className="min-w-0 truncate">{group.label}</span>
-                {only && <span className="min-w-0 truncate font-normal text-(--fg3)">{`· ${only.label}`}</span>}
-                <span className="flex-1" />
-                {byMachine && <span className="shrink-0 font-normal text-(--fg3)">{group.offline ? "Offline" : "Online"}</span>}
+                {byMachine && (group.key === `machine\0${LOCAL}` ? <Laptop aria-hidden /> : <Server aria-hidden />)}
+                {(() => {
+                  // One folder on one machine: project first; name the machine only when remote.
+                  if (only) {
+                    const labeled = headerLabel(folderOf(only), machineOf(only), only.machine)
+                    return (
+                      <>
+                        <Marquee className="max-w-[70%] shrink-0">{labeled.primary}</Marquee>
+                        {labeled.secondary && <Marquee className="min-w-0 font-normal text-(--fg3)">{`· ${labeled.secondary}`}</Marquee>}
+                      </>
+                    )
+                  }
+                  // Multi-subhead group: machine groups keep their name; project groups are the folder.
+                  return <Marquee className="min-w-0">{group.label}</Marquee>
+                })()}
+                {byMachine && <span className="ms-auto shrink-0 font-normal text-(--fg3)">{group.offline ? "Offline" : "Online"}</span>}
               </HeaderMenu>
               {!closed && only && list(only)}
               {!closed && !only && group.subheads.map((head) => (
                 <div key={head.key}>
-                  <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className="ps-(--s6) font-normal">
-                    {!byMachine && <Server aria-hidden />}
-                    <span className="min-w-0 truncate">{head.label}</span>
+                  <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className="ps-(--s6) font-normal"
+                    trailing={<NewInFolder head={head} />}>
+                    {!byMachine && (head.machine === LOCAL ? <Laptop aria-hidden /> : <Server aria-hidden />)}
+                    <Marquee className="min-w-0">{head.label}</Marquee>
                     {head.parent && <span className="ms-(--s2) shrink-0 text-(--fg3)">{head.parent}</span>}
-                    <span className="flex-1" />
-                    <NewInFolder head={head} />
                   </HeaderMenu>
                   {list(head)}
                 </div>
@@ -577,9 +593,10 @@ function NewInFolder({ head }: { head: SessionSubhead }) {
       ),
   }
   const label = head.offline ? `${machineName} is offline` : `New ${harnessName(usual.harness)} chat in ${folder} on ${machineName}`
+  // Absolute so a hidden + does not reserve width and truncate the label.
   const className = cn(
     buttonVariants({ variant: "ghost", size: "icon" }),
-    "ms-auto size-(--head-h) shrink-0 opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+    "absolute top-1/2 right-[calc(var(--head-h)+var(--s1))] size-(--head-h) -translate-y-1/2 opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100",
   )
   if (head.offline) {
     return (
@@ -621,7 +638,7 @@ function NewInFolder({ head }: { head: SessionSubhead }) {
 function HeaderMenu({ entries, headKey, className, open, onToggle, trailing, children }: { entries: HeaderEntry[]; headKey?: string; className?: string; open?: boolean; onToggle?: (others: boolean) => void; trailing?: ReactNode; children: ReactNode }) {
   return (
     <RowContextMenu>
-      <RowContextMenuTrigger render={<GroupHeader data-head-key={headKey?.replace("\0", "|")} className={cn("group/head", className)} onKeyDown={openMenuFromKeyboard} />}>
+      <RowContextMenuTrigger render={<GroupHeader data-head-key={headKey?.replace("\0", "|")} className={cn("group/head relative", className)} onKeyDown={openMenuFromKeyboard} />}>
         {onToggle ? (
           // The whole label toggles the group; ⌥-click keeps only this one open.
           <button type="button" data-ui="heading.fold" aria-expanded={open} title={open ? "Collapse (⌥-click: collapse all others)" : "Expand (⌥-click: collapse all others)"}
@@ -630,10 +647,11 @@ function HeaderMenu({ entries, headKey, className, open, onToggle, trailing, chi
             <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-(--fg3) transition-transform duration-(--dur-1)", open && "rotate-90")} />
             {children}
           </button>
-        ) : children}
+        ) : <div className="flex min-w-0 flex-1 items-center gap-(--s2)">{children}</div>}
         {trailing}
         <Menu>
-          <MenuTrigger render={<Button variant="ghost" size="icon" data-ui="heading.menu" aria-label="More actions" className="size-(--head-h) shrink-0 opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100" />}>
+          {/* Absolute: hidden ⋯ must not reserve width and clip "coordinat…". */}
+          <MenuTrigger render={<Button variant="ghost" size="icon" data-ui="heading.menu" aria-label="More actions" className="absolute top-1/2 right-(--s1) size-(--head-h) -translate-y-1/2 opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100" />}>
             <Ellipsis className="size-(--fs)" />
           </MenuTrigger>
           <MenuContent align="end">{headerItems(entries, false)}</MenuContent>
