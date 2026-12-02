@@ -10,6 +10,19 @@ The plan requires lower cost at the same pass rate to turn code mode on by
 default. Shell replacement must win independently against code mode with the
 built-in shell retained. The available measurements satisfy neither condition.
 
+## Quota recheck on December 1, 2026 at 23:58 UTC
+
+The signed-in Claude CLI on gigacomp reported 100% usage for the all-model
+weekly window and a reset on **December 2 at 06:59 UTC**. The gateway's
+recorded snapshots for gigacomp and kyiv-grid also showed 100% usage and
+displayed the reset as 07:00 UTC. Both gateways reported `0.14.5-dev.410`
+and kyiv-grid had a successful sync on schema `1750902445`.
+
+The six corrected two-machine trials and nine measured coding trials remain
+pending. All 37 identified C6 chats and helpers had ended. The owner settings
+still had code mode and shell replacement off, with remote commands, bypass
+permissions and helper auto-approval on.
+
 ## Measurements from December 1, 2026
 
 The local CLI, gigacomp gateway, and kyiv-grid gateway all reported
