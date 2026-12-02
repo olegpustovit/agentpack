@@ -66,17 +66,18 @@ type codeExecuteIn struct {
 }
 
 type codeExecuteOut struct {
-	Message     string `json:"message,omitempty"`
-	Cut         string `json:"cut,omitempty"`
-	Output      string `json:"output,omitempty"`
-	Result      any    `json:"result,omitempty"`
-	Error       string `json:"error,omitempty"`
-	Line        int    `json:"line,omitempty"`
-	Running     bool   `json:"running,omitempty"`
-	CellID      string `json:"cell_id"`
-	Truncated   bool   `json:"truncated,omitempty"`
-	images      []mcp.Content
-	resultBytes int
+	Message       string `json:"message,omitempty"`
+	Cut           string `json:"cut,omitempty"`
+	Output        string `json:"output,omitempty"`
+	Result        any    `json:"result,omitempty"`
+	Error         string `json:"error,omitempty"`
+	Line          int    `json:"line,omitempty"`
+	Running       bool   `json:"running,omitempty"`
+	CellID        string `json:"cell_id"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	images        []mcp.Content
+	resultBytes   int
+	errorCutBytes int
 }
 
 type codeWaitIn struct {
@@ -357,7 +358,13 @@ func codeImageContent(out codeExecuteOut) *mcp.CallToolResult {
 
 func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 	budget := min(tokens, codeOutputBudget/4) * 4
-	raw, produced := c.output.String(), c.produced
+	raw, produced := c.output.String(), c.produced+out.errorCutBytes
+	if out.Error != "" {
+		keep := codeTextPrefix(out.Error, budget)
+		produced += len(out.Error) - keep
+		out.Error = out.Error[:keep]
+		budget -= keep
+	}
 	if out.resultBytes > budget {
 		produced += out.resultBytes
 		out.Result = nil
@@ -384,12 +391,7 @@ func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 	out.Truncated = true
 	keep := min(budget, len(raw))
 	for {
-		for keep > 0 {
-			if r, size := utf8.DecodeLastRuneInString(raw[:keep]); r != utf8.RuneError || size > 1 {
-				break
-			}
-			keep--
-		}
+		keep = codeTextPrefix(raw, keep)
 		marker := fmt.Sprintf("[… %d bytes cut]", produced-keep)
 		if keep+len(marker) <= budget {
 			out.Output = raw[:keep] + marker
@@ -401,6 +403,17 @@ func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 		}
 		keep = max(0, budget-len(marker))
 	}
+}
+
+func codeTextPrefix(s string, budget int) int {
+	end := min(len(s), budget)
+	for end > 0 {
+		if r, size := utf8.DecodeLastRuneInString(s[:end]); r != utf8.RuneError || size > 1 {
+			break
+		}
+		end--
+	}
+	return end
 }
 
 func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bool) (codeExecuteOut, error) {
@@ -498,11 +511,9 @@ func cellError(message, stack string) codeExecuteOut {
 	if out.Error == "" {
 		out.Error = "Script threw an empty string"
 	} else if len(out.Error) > codeOutputBudget {
-		end := codeOutputBudget - len("…")
-		for end > 0 && !utf8.RuneStart(out.Error[end]) {
-			end--
-		}
-		out.Error = out.Error[:end] + "…"
+		end := codeTextPrefix(out.Error, codeOutputBudget)
+		out.errorCutBytes = len(out.Error) - end
+		out.Error = strings.Clone(out.Error[:end])
 	}
 	return out
 }

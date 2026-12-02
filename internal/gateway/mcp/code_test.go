@@ -451,6 +451,19 @@ func TestOutputTruncationMarked(t *testing.T) {
 	}
 }
 
+func TestCodeErrorSharesOutputBudget(t *testing.T) {
+	cell := &codeCell{}
+	cell.appendOutput("some output")
+	out := cellError(strings.Repeat("€", codeOutputBudget), "")
+	cell.takeOutput(&out, 8)
+	if len(out.Error)+len(out.Output) > 32 || !out.Truncated || !strings.HasSuffix(out.Cut, " bytes cut]") {
+		t.Fatalf("error and output must fit the shared budget: %+v", out)
+	}
+	if out.Error != strings.Repeat("€", 10) {
+		t.Fatalf("error truncated mid-character: %q", out.Error)
+	}
+}
+
 func jsonString(s string) string {
 	data, _ := json.Marshal(s)
 	return string(data)
