@@ -33,7 +33,7 @@ export function ToolbarTitleTarget() {
 }
 
 // Object title and subtitle: the page's one h1. Routes render this instead of an in-pane heading, which would eat pane height.
-// `onRename` makes the title editable in place (click / Enter / F2); `editing` replaces the h1 while renaming.
+// `onRename` makes the heading itself focusable and clickable; keep role/name as the session title.
 export function ToolbarTitle({ title, subtitle, onRename, editing }: {
   title: string
   subtitle?: string
@@ -54,8 +54,6 @@ export function ToolbarTitle({ title, subtitle, onRename, editing }: {
       {editing ?? (
         <h1
           tabIndex={onRename ? 0 : -1}
-          role={onRename ? "button" : undefined}
-          aria-label={onRename ? "Rename session" : undefined}
           title={onRename ? "Rename" : undefined}
           onClick={onRename}
           onKeyDown={onKeyDown}

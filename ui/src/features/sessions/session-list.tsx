@@ -500,7 +500,8 @@ export function SessionList() {
                   <>
                     {/* Folded: what is inside, without opening it. */}
                     {closed && (
-                      <span className="flex shrink-0 items-center gap-(--s2) font-normal text-(--fg3) tabular-nums group-hover/head:hidden group-focus-within/head:hidden">
+                      // Hide only on hover, when +/⋯ appear; keep the count after a fold click leaves focus on the button.
+                      <span className="flex shrink-0 items-center gap-(--s2) font-normal text-(--fg3) tabular-nums group-hover/head:invisible">
                         {busy > 0 && <span role="img" aria-label={`${busy} working`} title={`${busy} working`} className="size-1.5 rounded-full bg-(--accent)" />}
                         {all.length}
                       </span>
