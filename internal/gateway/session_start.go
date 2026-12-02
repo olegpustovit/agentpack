@@ -103,7 +103,7 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		main := filepath.Clean(input.Directory)
-		directory, err := g.newSessionWorktree(r.Context(), actor, main, input.Worktree, input.WorktreeName, input.Carry)
+		directory, err := g.newSessionWorktree(r.Context(), actor, main, input.Worktree, input.WorktreeName, input.worktreeBase, input.Carry)
 		if err != nil {
 			gitFailure(w, r, http.StatusUnprocessableEntity, err, map[string]any{"field": "worktree"})
 			return
@@ -407,6 +407,7 @@ type chatStartRequest struct {
 
 	forkSessionID           string
 	definitionRoot          string
+	worktreeBase            string
 	forkKeepNativeSubagents bool
 	forkCodeMode            bool
 	forkReplaceShell        bool
@@ -703,7 +704,7 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 	directory, definitionRoot := input.Directory, ""
 	if input.Worktree != "" {
 		main := filepath.Clean(input.Directory)
-		directory, err = g.newSessionWorktree(ctx, actor, main, input.Worktree, input.WorktreeName, input.Carry)
+		directory, err = g.newSessionWorktree(ctx, actor, main, input.Worktree, input.WorktreeName, input.worktreeBase, input.Carry)
 		if err != nil {
 			return session.SessionInfo{}, &sessionWorktreeError{err}
 		}
@@ -762,7 +763,7 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 		var err error
 		if request != nil && request.Worktree != "" {
 			main := info.Directory
-			info.Directory, err = g.newSessionWorktree(startCtx, *info.StartedBy, main, request.Worktree, request.WorktreeName, request.Carry)
+			info.Directory, err = g.newSessionWorktree(startCtx, *info.StartedBy, main, request.Worktree, request.WorktreeName, request.worktreeBase, request.Carry)
 			if err == nil {
 				info.FolderID, err = network.FolderIdentity(info.Directory)
 			}

@@ -27,8 +27,14 @@ func gitHubBareOrigin(t *testing.T, extraBranches ...string) string {
 	t.Helper()
 	work := gitRepo(t)
 	for _, br := range extraBranches {
-		git(t, work, "branch", br)
+		git(t, work, "checkout", "-q", "-b", br, "main")
+		if err := os.WriteFile(filepath.Join(work, strings.ReplaceAll(br, "/", "_")+".txt"), []byte(br+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, work, "add", ".")
+		git(t, work, "commit", "-q", "-m", "branch "+br)
 	}
+	git(t, work, "checkout", "-q", "main")
 	origin := filepath.Join(t.TempDir(), "origin.git")
 	git(t, work, "clone", "--bare", "-q", work, origin)
 	return origin
@@ -420,10 +426,30 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 		t.Fatalf("reuse checkout = %+v, want reuse=true path=%q", chk, realSuffixed)
 	}
 
-	// 5. Starting another session on a remote-only branch reuses demo-2, fetches and checks out feature/login.
-	chatID2 := "session-" + network.RandomToken()[:32]
+	// 5. Reusing demo-2 on its current branch ("dev") without a worktree succeeds.
+	dirtyPath := filepath.Join(created.Directory, "dirty.txt")
+	if err := os.WriteFile(dirtyPath, []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
-		"id":        chatID2,
+		"id":        "session-" + network.RandomToken()[:32],
+		"harness":   "claude",
+		"transport": "acp",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "demo",
+			"branch":  "dev",
+		},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("reuse same branch: %d %s", w.Code, w.Body.String())
+	}
+	g.starting.Wait()
+
+	// 6. Reusing demo-2 on another branch ("feature/login") without a worktree is refused and never switches branch.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"id":        "session-" + network.RandomToken()[:32],
 		"harness":   "claude",
 		"transport": "acp",
 		"github": map[string]string{
@@ -433,26 +459,55 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 			"branch":  "feature/login",
 		},
 	})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "start in a new worktree") {
+		t.Fatalf("reuse different branch without worktree: got %d %q, want 400 with worktree hint", w.Code, w.Body.String())
+	}
+	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+		t.Fatalf("main branch changed after refused start: %q (%v)", branch, err)
+	}
+
+	// 7. Reusing demo-2 on another branch with worktree "new" fetches origin/feature/login, cuts the worktree
+	// at that commit, and leaves the main folder's branch and dirty file untouched.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"id":            "session-" + network.RandomToken()[:32],
+		"harness":       "claude",
+		"transport":     "acp",
+		"worktree":      "new",
+		"worktree_name": "login",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "demo",
+			"branch":  "feature/login",
+		},
+	})
 	if w.Code != http.StatusOK {
-		t.Fatalf("start reuse session: %d %s", w.Code, w.Body.String())
+		t.Fatalf("reuse different branch with worktree: %d %s", w.Code, w.Body.String())
 	}
 	g.starting.Wait()
-	var reused session.SessionInfo
-	if err := json.Unmarshal(w.Body.Bytes(), &reused); err != nil {
+	if len(started) != 3 {
+		t.Fatalf("expected 3 started sessions, got %d", len(started))
+	}
+	wtDir := started[2].Directory
+	if !insideWorktrees(home, wtDir) {
+		t.Fatalf("worktree start directory %q is not inside worktreesRoot", wtDir)
+	}
+	wantHead, err := gitLine(ctx, bareOrigin, "rev-parse", "refs/heads/feature/login")
+	if err != nil {
 		t.Fatal(err)
 	}
-	realReused, _ := filepath.EvalSymlinks(reused.Directory)
-	if realReused != realSuffixed {
-		t.Fatalf("reused session directory = %q, want %q", realReused, realSuffixed)
+	gotHead, err := gitLine(ctx, wtDir, "rev-parse", "HEAD")
+	if err != nil || gotHead != wantHead {
+		t.Fatalf("worktree HEAD = %q (%v), want origin/feature/login (%q)", gotHead, err, wantHead)
 	}
-	if branch, err := gitLine(ctx, reused.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "feature/login" {
-		t.Fatalf("reused branch = %q (%v), want feature/login", branch, err)
+	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+		t.Fatalf("main branch = %q (%v), want dev untouched", branch, err)
+	}
+	if gotDirty, err := os.ReadFile(dirtyPath); err != nil || string(gotDirty) != "uncommitted\n" {
+		t.Fatalf("dirty file changed: %q (%v)", gotDirty, err)
 	}
 	if _, err := os.Stat(filepath.Join(projects, "demo-3")); !os.IsNotExist(err) {
 		t.Fatalf("reuse should not have created demo-3")
-	}
-	if len(started) != 2 {
-		t.Fatalf("expected 2 started sessions, got %d", len(started))
 	}
 }
 

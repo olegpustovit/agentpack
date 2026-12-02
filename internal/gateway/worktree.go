@@ -227,12 +227,18 @@ func worktreeSource(ctx context.Context, main string) (top, relative, head strin
 	return top, relative, head, nil
 }
 
-// createWorktree cuts a new branch from main's current HEAD into a fresh linked worktree. carry
-// brings uncommitted tracked changes along without touching main or leaving a stash entry.
-func createWorktree(ctx context.Context, home, main, slug string, carry bool) (createdWorktree, error) {
+// createWorktree cuts a new branch from baseRef (or main's current HEAD when empty) into a fresh
+// linked worktree. carry brings uncommitted tracked changes along without touching main or leaving a stash entry.
+func createWorktree(ctx context.Context, home, main, slug string, carry bool, baseRef ...string) (createdWorktree, error) {
 	top, rel, head, err := worktreeSource(ctx, main)
 	if err != nil {
 		return createdWorktree{}, err
+	}
+	if len(baseRef) > 0 && baseRef[0] != "" {
+		head, err = gitLine(ctx, top, "rev-parse", "--verify", baseRef[0]+"^{commit}")
+		if err != nil {
+			return createdWorktree{}, err
+		}
 	}
 	root := filepath.Join(worktreesRoot(home), projectHash(top))
 	if err := os.MkdirAll(root, 0o700); err != nil {

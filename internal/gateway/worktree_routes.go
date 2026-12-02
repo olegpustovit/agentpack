@@ -118,14 +118,14 @@ func (g *Gateway) preflightSessionWorktree(ctx context.Context, actor session.Ac
 
 type sessionWorktreeError struct{ error }
 
-func (g *Gateway) newSessionWorktree(ctx context.Context, actor session.Actor, main, worktree, name string, carry bool) (string, error) {
+func (g *Gateway) newSessionWorktree(ctx context.Context, actor session.Actor, main, worktree, name, baseRef string, carry bool) (string, error) {
 	dir, err := g.sessionWorktreeFolder(ctx, actor, main, worktree)
 	if err != nil || worktree != "new" {
 		return dir, err
 	}
 	ctx, event := obs.Start(ctx, "gateway", "worktree_create")
 	defer event.End()
-	created, err := createWorktree(ctx, g.workspaceFolder(ctx), main, worktreeSlug(name), carry)
+	created, err := createWorktree(ctx, g.workspaceFolder(ctx), main, worktreeSlug(name), carry, baseRef)
 	if err != nil {
 		event.Fail(err)
 		return "", err

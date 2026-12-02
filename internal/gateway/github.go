@@ -639,32 +639,28 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 		return &gitHubCheckoutError{safeErr}
 	}
 	if reuse && gh.Branch != "" {
-		if err := checkoutGitHubBranch(ctx, top, origin, token, gh.Branch); err != nil {
-			safeErr := errors.New(redactToken(err.Error(), token))
-			if event := obs.From(ctx); event != nil {
-				event.Fail(safeErr)
+		if input.Worktree == "new" {
+			if err := fetchGitHubBranch(ctx, top, origin, token, gh.Branch); err != nil {
+				safeErr := errors.New(redactToken(err.Error(), token))
+				if event := obs.From(ctx); event != nil {
+					event.Fail(safeErr)
+				}
+				return &gitHubCheckoutError{safeErr}
 			}
-			return &gitHubCheckoutError{safeErr}
+			input.worktreeBase = "refs/remotes/origin/" + gh.Branch
+		} else if current, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); current != gh.Branch {
+			where := cmp.Or(current, "a detached HEAD")
+			return gitHubInputError(fmt.Sprintf("%s is on %s; start in a new worktree to work on %s", top, where, gh.Branch))
 		}
 	}
 	input.Directory = top
 	return nil
 }
 
-func checkoutGitHubBranch(ctx context.Context, top, expectedOrigin, token, branch string) error {
-	if current, err := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); err == nil && current == branch {
-		return nil
-	}
-	if _, err := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-		_, err = runGit(ctx, gitTimeout, top, "checkout", "--quiet", branch)
-		return err
-	}
+func fetchGitHubBranch(ctx context.Context, top, expectedOrigin, token, branch string) error {
 	remoteURL, _ := gitLine(ctx, top, "remote", "get-url", "origin")
 	env := gitHubGitEnv(remoteURL, expectedOrigin, token)
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	if _, err := runGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin", "--", refspec); err != nil {
-		return err
-	}
-	_, err := runGit(ctx, gitTimeout, top, "checkout", "--quiet", "-b", branch, "--track", "refs/remotes/origin/"+branch)
+	_, err := runGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin", "--", refspec)
 	return err
 }
