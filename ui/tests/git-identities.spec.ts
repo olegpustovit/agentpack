@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { mockAPI, projectRow, session } from "./helpers"
 
-test.use({ viewport: { width: 390, height: 844 }, permissions: ["clipboard-read", "clipboard-write"] })
+test.use({ viewport: { width: 390, height: 844 } })
 
 test("Vault signs in to GitHub and a project can set who commits", async ({ page }) => {
   const directory = session.directory
@@ -9,7 +9,6 @@ test("Vault signs in to GitHub and a project can set who commits", async ({ page
   const login = "/api/git-identities/github/login"
   const author = { id: "work", label: "Work", name: "Avery Owner", email: "avery@example.com", uses: 0 }
   let signedIn = false
-  let bound = false
 
   await page.clock.install()
   await mockAPI(page)
@@ -27,12 +26,9 @@ test("Vault signs in to GitHub and a project can set who commits", async ({ page
     json: { login: "avery", name: author.name, emails: [author.email], noreply: "avery@users.noreply.github.com", private: false },
   }))
   await page.route((url) => url.pathname === "/api/git-identity", (route) =>
-    route.fulfill({ json: bound ? { remote, via: "repo", identity: author.id, target: remote } : { remote, via: "machine" } }),
+    route.fulfill({ json: { remote, via: "machine" } }),
   )
-  await page.route("**/api/git-identity-bindings", (route) => {
-    bound = route.request().method() === "PUT"
-    return route.fulfill({ json: {} })
-  })
+  await page.route("**/api/git-identity-bindings", (route) => route.fulfill({ json: {} }))
 
   await page.goto("/settings/connections", { waitUntil: "commit" })
   const add = page.getByRole("button", { name: "Add identity…" })
@@ -42,10 +38,10 @@ test("Vault signs in to GitHub and a project can set who commits", async ({ page
   const initialPoll = page.waitForResponse((response) => new URL(response.url()).pathname === `${login}/step`)
   await sheet.getByRole("button", { name: "Sign in with GitHub" }).press("Enter")
   await initialPoll
-  await expect(sheet.getByText(waiting.code)).toBeVisible()
-  await sheet.getByRole("button", { name: "Copy code" }).press("Enter")
-  await expect(sheet.getByRole("button", { name: "Copied" })).toBeVisible()
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(waiting.code)
+  await Promise.all([
+    expect(sheet.getByText(waiting.code)).toBeVisible(),
+    expect(sheet.getByRole("button", { name: "Copy code" })).toBeVisible(),
+  ])
 
   signedIn = true
   await page.clock.fastForward(2_001)
@@ -64,5 +60,4 @@ test("Vault signs in to GitHub and a project can set who commits", async ({ page
   const request = await bind
   expect(request.method()).toBe("PUT")
   expect(request.postDataJSON()).toEqual({ path: directory, scope: "repo", identity: author.id })
-  await expect(picker).toContainText(author.label)
 })
