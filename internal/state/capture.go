@@ -43,7 +43,12 @@ func installCapture(ctx context.Context, db execer, fields map[string]tableField
 				when += " AND " + f.sameKeySQL() + " AND (" + strings.Join(different, " OR ") + ")"
 				statements = captureRows(table, f, "update")
 			case "rekey":
-				event = "update"
+				event = "UPDATE"
+				if table == "conversation_events" {
+					event += " OF session_id, seq"
+				} else if table == "sessions" {
+					event += " OF id"
+				}
 				when += " AND NOT (" + f.sameKeySQL() + ")"
 				statements = captureRows(table, f, "delete") + captureRows(table, f, "insert")
 			default:
@@ -97,16 +102,29 @@ func captureRows(table string, f tableFields, action string) string {
 			ownerClock = "coalesce((SELECT hlc FROM field_clock WHERE \"table\"='sessions' AND pk=" + pk + " AND \"column\"='node_id'),0)"
 		}
 	}
+	// A conversation event captures only its body. The trigger checks for
+	// changed values before entering this path, so it can write one row directly.
+	if table == "conversation_events" {
+		column, value, op := "'body'", "NEW.body", literal(action)
+		if action == "delete" {
+			column, value, op = "'-1'", "NULL", "CASE prune WHEN 1 THEN 'prune' ELSE 'delete' END"
+		}
+		return fmt.Sprintf(`INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
+		 SELECT batch,'conversation_events',%s,%s,%s,stamp,%s,%s,%s,%s FROM sync_meta WHERE id=1;
+		 INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
+		 SELECT l.pk,l.hlc,l.node,m.site,l.batch,l.op IN ('delete','prune')
+		 FROM sync_log l CROSS JOIN sync_meta m WHERE l.id=last_insert_rowid() AND m.id=1
+		 ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
+		 version=excluded.version,visibility=0,deleted=excluded.deleted;`,
+			pk, column, value, LocalNodeSQL, owner, ownerClock, op)
+	}
 	op := literal(action)
 	var columns []string
 	var revisionCases []string
 	if action == "delete" {
 		columns = append(columns, "('-1',NULL,1)")
-		if table == "conversation_events" {
-			op = "CASE prune WHEN 1 THEN 'prune' ELSE 'delete' END"
-		}
 	} else {
-		if action == "insert" && table != "conversation_events" && !strings.HasPrefix(table, "registry_") {
+		if action == "insert" && !strings.HasPrefix(table, "registry_") {
 			columns = append(columns, "('-row',NULL,1)")
 		}
 		names := slices.Clone(f.columns)
@@ -119,7 +137,7 @@ func captureRows(table string, f tableFields, action string) string {
 			value := "NEW." + col
 			if action == "update" {
 				changed = value + " IS NOT OLD." + col
-			} else if table != "conversation_events" && !strings.HasPrefix(table, "registry_") && name != f.owner {
+			} else if !strings.HasPrefix(table, "registry_") && name != f.owner {
 				changed = value + " IS NOT (" + f.defaults[name] + ")"
 			}
 			if key := f.renew[name]; key != "" {
@@ -143,13 +161,6 @@ func captureRows(table string, f tableFields, action string) string {
 		 WITH entries(col,val,changed) AS (VALUES %s) SELECT col,val FROM entries WHERE changed
 		) WHERE id=1;
 	`, literal(table), pk, author, owner, ownerClock, op, strings.Join(columns, ","))
-	if table == "conversation_events" {
-		return query + `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
-		 SELECT l.pk,l.hlc,l.node,m.site,l.batch,l.op IN ('delete','prune')
-		 FROM sync_log l CROSS JOIN sync_meta m WHERE l.id=last_insert_rowid() AND m.id=1
-		 ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
-		 version=excluded.version,visibility=0,deleted=excluded.deleted;`
-	}
 	// The range uses the number of fields as an upper bound on this row's
 	// log entries. Never scan the other rows in a large transaction.
 	query += fmt.Sprintf(`INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)

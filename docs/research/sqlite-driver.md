@@ -52,6 +52,27 @@ Tuned modernc recorded 218/464 ms. The older wazero-backed ncruces v0.30.5
 recorded 403/665 ms with the same cache and journal settings. These exploratory
 runs had concurrent build activity and guide driver selection only.
 
+## Combined cutover gate
+
+The conversation event trigger writes its single log entry directly, avoiding
+the generic multi-column iterator. Session and event rekey triggers compile
+only for statements that can change their primary keys. Migration 0061
+refreshes the triggers for schema-60 databases. The wire version is unchanged.
+
+Using the same production workloads, compile the state and network benchmark
+executables with `go test -c` in each worktree. Run the executables sequentially
+with `-test.run '^$' -test.benchtime=3x`, filtering to the one equivalent benchmark
+in each binary. Alternate CRR and the optimized candidate and run the original
+candidate once per round. The five paired rounds used Go 1.27.3 on Linux amd64
+(i9-12900K, CPU 2, `GOMAXPROCS=1`, ext4 temporary fixtures).
+
+| Median | 10,000 inserts | 100 reply flushes |
+| --- | ---: | ---: |
+| Shipped CRR (`b1c86450`) | 119.18 ms | 166.79 ms |
+| Original combined candidate (`364c4f30`) | 183.32 ms | 233.67 ms |
+| Combined candidate with the capture change | 166.38 ms | 176.30 ms |
+| Optimized / shipped CRR | 1.40× | 1.06× |
+
 ## Migration-copy gate
 
 Use a standalone SQLite backup of the largest pre-cutover `state.db`.

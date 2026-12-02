@@ -1,0 +1,1 @@
+-- Refresh capture triggers for the single-row conversation event path.

@@ -34,3 +34,29 @@ func TestCaptureKeyChange(t *testing.T) {
 		t.Fatalf("rekey captured %d deletes and %d inserts", deletes, inserts)
 	}
 }
+
+func TestCaptureConversationKeyChanges(t *testing.T) {
+	store := originStores(t, "owner")[0]
+	executeSQL(t, store, "INSERT INTO sessions(id,node_id) VALUES ('old','owner')")
+	executeSQL(t, store, "UPDATE sessions SET id='chat' WHERE id='old'")
+	executeSQL(t, store, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,'first')")
+	executeSQL(t, store, "UPDATE conversation_events SET body='edited' WHERE session_id='chat' AND seq=1")
+	executeSQL(t, store, "UPDATE conversation_events SET body=body WHERE session_id='chat' AND seq=1")
+	executeSQL(t, store, "UPDATE conversation_events SET seq=2 WHERE session_id='chat' AND seq=1")
+
+	var events string
+	if err := store.Reader.QueryRow(`SELECT group_concat(op || ':' || CAST(pk AS TEXT) || ':' || coalesce(value,''), ' ' ORDER BY id)
+	 FROM sync_log WHERE "table"='conversation_events' AND owner='owner'`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if want := `insert:["chat",1]:first update:["chat",1]:edited delete:["chat",1]: insert:["chat",2]:edited`; events != want {
+		t.Fatalf("event capture = %q, want %q", events, want)
+	}
+	var rekeyed bool
+	if err := store.Reader.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_log
+	 WHERE "table"='sessions' AND pk=CAST('["old"]' AS BLOB) AND op='delete')
+	 AND EXISTS(SELECT 1 FROM sync_log
+	 WHERE "table"='sessions' AND pk=CAST('["chat"]' AS BLOB) AND op='insert' AND "column"='node_id' AND value='owner')`).Scan(&rekeyed); err != nil || !rekeyed {
+		t.Fatalf("session rekey captured = %t, %v", rekeyed, err)
+	}
+}
