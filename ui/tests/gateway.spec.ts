@@ -73,12 +73,6 @@ function gwSocket(sockets: WebSocketRoute[], index: number): WebSocketRoute {
   return ws
 }
 
-// Library pages read drafts and replication, which mockAPI leaves empty, so these stubs answer with the real shapes.
-async function gwLibraryStubs(page: Page) {
-  await page.route((url) => url.pathname === "/api/library/drafts", (route) => route.fulfill({ json: [] }))
-  await page.route((url) => url.pathname === "/api/library/replication/peers", (route) => route.fulfill({ json: { peers: [], contacts: {} } }))
-}
-
 test("host grid stays fixed while fit, zoom and browser size change", async ({ page }) => {
   const requests = await mockAPI(page)
   const controls = await attachTerminal(page)
@@ -603,24 +597,15 @@ test("the terminal opens with the theme chosen in General", async ({ page }) => 
   await expect.poll(() => page.evaluate(() => window.__agentpackTerminal?.options.theme?.background)).toBe("#ffffff")
 })
 
-test("sessions and library show loaders until their requests finish", async ({ page }) => {
+test("sessions show loaders until their requests finish", async ({ page }) => {
   await mockAPI(page)
-  await gwLibraryStubs(page)
   let releaseSessions: () => void = () => {}
   const sessionsReady = new Promise<void>((resolve) => {
     releaseSessions = resolve
   })
-  let releaseLibrary: () => void = () => {}
-  const libraryReady = new Promise<void>((resolve) => {
-    releaseLibrary = resolve
-  })
   await page.route((url) => url.pathname === "/api/sessions", async (route) => {
     await sessionsReady
     await route.fulfill({ json: [session] })
-  })
-  await page.route((url) => url.pathname === "/api/library/packages", async (route) => {
-    await libraryReady
-    await route.fulfill({ json: [] })
   })
   await page.goto("/")
   // First load: skeleton rows stand in for the list, and "No sessions yet" is not claimed while loading.
@@ -629,11 +614,6 @@ test("sessions and library show loaders until their requests finish", async ({ p
   releaseSessions()
   await expect(gwRow(page, "local:local-one")).toBeVisible()
   await expect(gwSessions(page).locator('[data-slot="skeleton"]')).toHaveCount(0)
-
-  await page.getByRole("link", { name: "Library", exact: true }).click()
-  await expect(page.getByRole("navigation", { name: "Library" }).locator('[data-slot="skeleton"]').first()).toBeVisible()
-  releaseLibrary()
-  await expect(page.getByRole("navigation", { name: "Library" }).locator('[data-slot="skeleton"]')).toHaveCount(0)
 })
 
 test("terminal renders a large replay promptly and accepts live output afterwards @timing", async ({ page }) => {

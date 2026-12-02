@@ -37,11 +37,7 @@ Regression budgets are enforced by `tests/budgets.spec.ts` on the same fixture a
 | Budget | Before | Measured | Required |
 |---|---|---|---|
 | Idle Sessions requests per 60 s, events connected | 92 | 3 | ≤ 6 |
-| Idle Library requests per 30 s, events connected | 146 | 0 | ≤ 3 |
 | Sidebar node changes per 60 s, unchanged data | 960 | 0 | 0 |
-| Return to Library within staleTime: requests | 75 | 0 | 0 |
-| Return to Library within staleTime: loader | shown | not shown | not shown |
-| First Library open requests | 56 | 9 | ≤ 9 |
 | Install rows for the fixture | 36 | 12 | 12 |
 | New Session folder options per machine | 12 | 4 | 4 |
 | Peer answering after several polls appears | never | appears | appears |

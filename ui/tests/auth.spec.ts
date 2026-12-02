@@ -66,12 +66,12 @@ test("Retry repeats the gateway status load and keeps the intended destination",
   expect(new URL(page.url()).searchParams.get("return_to")).toBe(destination)
 })
 
-test("an unknown route offers three ways back into Agentpack", async ({ page }) => {
+test("an unknown route offers ways back into Agentpack", async ({ page }) => {
   await mockAPI(page)
   await page.goto("/nope")
   await expect(page.getByRole("heading", { level: 1, name: "No page at /nope" })).toBeVisible()
   const nav = page.getByRole("navigation", { name: "Go to a section" })
   await expect(nav.getByRole("link", { name: "Sessions" })).toHaveAttribute("href", "/sessions")
-  await expect(nav.getByRole("link", { name: "Library" })).toHaveAttribute("href", "/library")
   await expect(nav.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings")
+  await expect(nav.getByRole("link")).toHaveCount(2)
 })

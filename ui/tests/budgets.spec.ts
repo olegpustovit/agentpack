@@ -41,9 +41,7 @@ function countApi(page: Page) {
   return { paths, stop: () => page.off("request", onRequest) }
 }
 
-const skeletons = (page: Page) => page.locator('[data-slot="skeleton"]')
 const sessionRows = (page: Page) => page.locator('nav[aria-label="Sessions"] [data-source-row]')
-const libraryEmpty = (page: Page) => page.getByText("Nothing in the library yet")
 
 test("Idle Sessions makes at most 6 requests per 60 s with events connected", async ({ page }) => {
   await page.clock.install()
@@ -58,20 +56,6 @@ test("Idle Sessions makes at most 6 requests per 60 s with events connected", as
   await page.clock.runFor(60_000)
   seen.stop()
   expect(seen.paths.length).toBeLessThanOrEqual(6)
-})
-
-test("Idle Library makes at most 3 requests per 30 s with events connected", async ({ page }) => {
-  await page.clock.install()
-  await page.addInitScript(openEventStream)
-  await mockFleet(page)
-  await page.goto("/library")
-  await expect(libraryEmpty(page)).toBeVisible()
-  await page.waitForLoadState("networkidle")
-
-  const seen = countApi(page)
-  await page.clock.runFor(30_000)
-  seen.stop()
-  expect(seen.paths.length).toBeLessThanOrEqual(3)
 })
 
 test("the Sessions sidebar has 0 DOM mutations per 60 s of unchanged data", async ({ page }) => {
@@ -100,40 +84,6 @@ test("the Sessions sidebar has 0 DOM mutations per 60 s of unchanged data", asyn
   await page.waitForLoadState("networkidle")
   polls.stop()
   expect(await page.evaluate(() => (window as Window & { churn?: number }).churn)).toBe(0)
-})
-
-// Returning inside staleTime re-reads nothing: the status guard and the Library queries are still fresh.
-test("returning to Library within staleTime sends no requests and shows no loader", async ({ page }) => {
-  await page.addInitScript(openEventStream)
-  await mockFleet(page)
-  await page.goto("/library")
-  await expect(libraryEmpty(page)).toBeVisible()
-  await page.getByRole("link", { name: "Sessions", exact: true }).click()
-  await expect(sessionRows(page)).toHaveCount(36)
-  await page.waitForLoadState("networkidle")
-
-  const seen = countApi(page)
-  await page.getByRole("link", { name: "Library", exact: true }).click()
-  await expect(libraryEmpty(page)).toBeVisible()
-  seen.stop()
-  expect(seen.paths).toEqual([])
-  await expect(skeletons(page)).toHaveCount(0)
-})
-
-// Counts the per-machine library queries (packages, agentpacks, projects on 3 machines). The drafts list loads with the shell.
-test("first Library open makes at most 9 requests", async ({ page }) => {
-  await page.addInitScript(openEventStream)
-  await mockFleet(page)
-  await page.goto("/sessions")
-  await expect(sessionRows(page)).toHaveCount(36)
-  await page.waitForLoadState("networkidle")
-
-  const seen = countApi(page)
-  await page.getByRole("link", { name: "Library", exact: true }).click()
-  await expect(libraryEmpty(page)).toBeVisible()
-  await page.waitForLoadState("networkidle")
-  seen.stop()
-  expect(seen.paths.length).toBeLessThanOrEqual(9)
 })
 
 test("New Session merges each machine's 4 folders into 4 projects", async ({ page }) => {
