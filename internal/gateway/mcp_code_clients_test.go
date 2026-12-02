@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +20,56 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+func TestCodeMCPCredentialFilter(t *testing.T) {
+	var client codeMCPClient
+	client.remember(mcpBridgeSecret{Headers: map[string]string{"Authorization": "Bearer at-1"}})
+	for _, row := range []struct {
+		json   string
+		secret bool
+	}{
+		{`{"status":"ready"}`, false},
+		{`{"status":"at-1"}`, true},
+		{`{"status":"credential is at-1"}`, true},
+	} {
+		if got := client.containsSecret([]byte(row.json)); got != row.secret {
+			t.Errorf("credential filter = %v, want %v", got, row.secret)
+		}
+	}
+}
+
+func TestBridgeBoundsBufferedResponseBodies(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", r.Header.Get("X-Test-Response-Type"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "123456789")
+	}))
+	t.Cleanup(upstream.Close)
+	client := &http.Client{Transport: &bridgeTransport{base: upstream.Client().Transport, maxResponseBytes: 8}}
+	for _, row := range []struct {
+		media   string
+		bounded bool
+	}{
+		{"application/json", true},
+		{"text/event-stream", false},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-Test-Response-Type", row.media)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		var limit *http.MaxBytesError
+		if row.bounded && !errors.As(err, &limit) || !row.bounded && err != nil {
+			t.Errorf("%s read error = %v", row.media, err)
+		}
+	}
+}
 
 func TestCodeModeConnectedMCP(t *testing.T) {
 	h := newOAuthHarness(t)
