@@ -156,6 +156,11 @@ var routeTable = []route{
 	{pattern: "PUT /api/git-identity-bindings/target", policy: owner, peer: peerWrite},
 	{pattern: "DELETE /api/git-identity-bindings/target", policy: owner, peer: peerWrite},
 
+	{pattern: "GET /api/github/accounts", timeout: timeoutMinute},
+	{pattern: "GET /api/github/repos", timeout: timeoutMinute},
+	{pattern: "GET /api/github/branches", timeout: timeoutMinute},
+	{pattern: "GET /api/github/checkout", peer: peerRead},
+
 	{pattern: "POST /api/mcp/servers", policy: owner, peer: peerWrite, timeout: timeoutMinute},
 	{pattern: "GET /api/mcp/credentials", timeout: timeoutMinute},
 	{pattern: "POST /api/mcp/credentials", timeout: timeoutMinute},

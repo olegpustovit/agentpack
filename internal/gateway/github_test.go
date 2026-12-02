@@ -1,0 +1,658 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+func gitHubBareOrigin(t *testing.T, extraBranches ...string) string {
+	t.Helper()
+	work := gitRepo(t)
+	for _, br := range extraBranches {
+		git(t, work, "checkout", "-q", "-b", br, "main")
+		if err := os.WriteFile(filepath.Join(work, strings.ReplaceAll(br, "/", "_")+".txt"), []byte(br+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, work, "add", ".")
+		git(t, work, "commit", "-q", "-m", "branch "+br)
+	}
+	git(t, work, "checkout", "-q", "main")
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	git(t, work, "clone", "--bare", "-q", work, origin)
+	return origin
+}
+
+func browserRequest(t *testing.T, handler http.Handler, origin, cookie, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, origin+path, reader)
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: cookie})
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	return w
+}
+
+func TestGitHubValidationAndPeerRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		owner string
+		want  bool
+	}{
+		{"octo-dev", true},
+		{"acme_labs", true},
+		{"a", true},
+		{"", false},
+		{"-bad", false},
+		{"../evil", false},
+		{"a/b", false},
+		{"a.b", false},
+		{strings.Repeat("a", 40), false},
+	} {
+		if got := validGitHubOwner(tc.owner); got != tc.want {
+			t.Errorf("validGitHubOwner(%q) = %v, want %v", tc.owner, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"agentpack", true},
+		{".github", true},
+		{"foo.js", true},
+		{"my_repo-1", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"-flag", false},
+		{"a/b", false},
+		{strings.Repeat("a", 101), false},
+	} {
+		if got := validGitHubRepoName(tc.name); got != tc.want {
+			t.Errorf("validGitHubRepoName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		branch string
+		want   bool
+	}{
+		{"main", true},
+		{"release/1.4", true},
+		{"feat/user_auth-2", true},
+		{"", false},
+		{"-b", false},
+		{"/main", false},
+		{"main/", false},
+		{"a..b", false},
+		{"a//b", false},
+		{"a@{0}", false},
+		{"foo.lock", false},
+		{"a/.b", false},
+		{"a b", false},
+		{"a~1", false},
+		{"@", false},
+	} {
+		if got := validGitBranch(tc.branch); got != tc.want {
+			t.Errorf("validGitBranch(%q) = %v, want %v", tc.branch, got, tc.want)
+		}
+	}
+	if !peerRoute(http.MethodGet, "/api/github/checkout") {
+		t.Error("GET /api/github/checkout must be peer-routable")
+	}
+	for _, path := range []string{"/api/github/accounts", "/api/github/repos", "/api/github/branches"} {
+		if peerRoute(http.MethodGet, path) {
+			t.Errorf("GET %s should stay local to the gateway", path)
+		}
+	}
+}
+
+func TestGitHubReadRoutesAndCaching(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	g.clock = func() time.Time { return now }
+
+	const secretToken = "ghp_superSecretTokenValue1234567890"
+	var orgCalls, repoCalls atomic.Int32
+	var failOrgs atomic.Bool
+
+	fakeGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secretToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"Bad credentials"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/user/orgs":
+			orgCalls.Add(1)
+			if failOrgs.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"missing org scope"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"login": "acme-labs"}, {"login": "octo-dev"}})
+		case "/user/repos":
+			repoCalls.Add(1)
+			page := r.URL.Query().Get("page")
+			if page == "" || page == "1" {
+				w.Header().Set("Link", `<https://api.github.com/user/repos?page=2>; rel="next"`)
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{
+						"name": "agentpack", "owner": map[string]string{"login": "octo-dev"},
+						"private": true, "default_branch": "dev",
+						"clone_url": "https://github.com/octo-dev/agentpack.git",
+						"pushed_at": "2026-12-02T11:00:00Z",
+					},
+					{
+						"name": "gateway", "owner": map[string]string{"login": "acme-labs"},
+						"private": false, "default_branch": "main",
+						"clone_url": "https://github.com/acme-labs/gateway.git",
+						"pushed_at": "2026-12-01T10:00:00Z",
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"name": "billing", "owner": map[string]string{"login": "acme-labs"},
+					"private": true, "default_branch": "main",
+					"clone_url": "https://github.com/acme-labs/billing.git",
+					"pushed_at": "2026-11-30T09:00:00Z",
+				},
+			})
+		case "/repos/octo-dev/agentpack":
+			_ = json.NewEncoder(w).Encode(map[string]string{"default_branch": "dev"})
+		case "/repos/octo-dev/agentpack/branches":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"name": "main"}, {"name": "dev"}, {"name": "release/1.4"}})
+		case "/repos/octo-dev/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(fakeGH.Close)
+	g.gitHubAPIBase = fakeGH.URL
+
+	ctx := t.Context()
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: secretToken, GHLogin: "octo-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noTokenIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "SSH only", Name: "SSH", Email: "ssh@example.com"}, state.GitIdentitySecret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner-cookie")
+	testBrowserSession(t, g.auth, "member@example.com", "member-cookie")
+	handler := g.Handler()
+
+	// 1. Accounts: only identities with a GitHub token, with login + orgs, cached 10 min.
+	w := browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/accounts", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("accounts: %d %s", w.Code, w.Body.String())
+	}
+	var accts struct {
+		Accounts []gitHubAccountInfo `json:"accounts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &accts); err != nil {
+		t.Fatal(err)
+	}
+	if len(accts.Accounts) != 1 || accts.Accounts[0].ID != ghIdent.ID || accts.Accounts[0].Login != "octo-dev" || accts.Accounts[0].Name != "Personal" {
+		t.Fatalf("accounts = %+v", accts.Accounts)
+	}
+	if !slices.Equal(accts.Accounts[0].Owners, []string{"octo-dev", "acme-labs"}) {
+		t.Fatalf("owners = %v", accts.Accounts[0].Owners)
+	}
+	now = now.Add(9 * time.Minute)
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/accounts", nil)
+	if w.Code != http.StatusOK || orgCalls.Load() != 1 {
+		t.Fatalf("expected cached owners (calls=%d): %d", orgCalls.Load(), w.Code)
+	}
+	// After 10 min expiry, an org lookup error falls back to [login] without failing accounts.
+	now = now.Add(2 * time.Minute)
+	failOrgs.Store(true)
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/accounts", nil)
+	if w.Code != http.StatusOK || orgCalls.Load() != 2 {
+		t.Fatalf("expected org refresh (calls=%d): %d", orgCalls.Load(), w.Code)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &accts); err != nil || !slices.Equal(accts.Accounts[0].Owners, []string{"octo-dev"}) {
+		t.Fatalf("fallback owners = %+v (%v)", accts.Accounts, err)
+	}
+	// Other user sees none of owner's identities.
+	w = browserRequest(t, handler, origin.String(), "member-cookie", http.MethodGet, "/api/github/accounts", nil)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &accts) != nil || len(accts.Accounts) != 0 {
+		t.Fatalf("member should see no accounts, got %d %+v", w.Code, accts.Accounts)
+	}
+
+	// 2. Repos: paging, search q, 1 min cache per account+q.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/repos?account="+ghIdent.ID, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("repos page 1: %d %s", w.Code, w.Body.String())
+	}
+	var repos gitHubReposResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &repos); err != nil {
+		t.Fatal(err)
+	}
+	if len(repos.Repos) != 2 || repos.Repos[0].Name != "agentpack" || !repos.Repos[0].Private || repos.Next != "2" {
+		t.Fatalf("repos page 1 = %+v", repos)
+	}
+	now = now.Add(30 * time.Second)
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/repos?account="+ghIdent.ID, nil)
+	if w.Code != http.StatusOK || repoCalls.Load() != 1 {
+		t.Fatalf("expected cached repos (calls=%d): %d", repoCalls.Load(), w.Code)
+	}
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/repos?account="+ghIdent.ID+"&cursor=2", nil)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &repos) != nil || len(repos.Repos) != 1 || repos.Repos[0].Name != "billing" || repos.Next != "" {
+		t.Fatalf("repos page 2 = %d %+v", w.Code, repos)
+	}
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/repos?account="+ghIdent.ID+"&q=BILL", nil)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &repos) != nil || len(repos.Repos) != 1 || repos.Repos[0].Owner != "acme-labs" || repos.Repos[0].Name != "billing" {
+		t.Fatalf("repos search = %d %+v", w.Code, repos)
+	}
+	beforeExpiry := repoCalls.Load()
+	now = now.Add(61 * time.Second)
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/repos?account="+ghIdent.ID, nil)
+	if w.Code != http.StatusOK || repoCalls.Load() != beforeExpiry+1 {
+		t.Fatalf("expected cache expiry (calls=%d, before=%d): %d", repoCalls.Load(), beforeExpiry, w.Code)
+	}
+
+	// 3. Branches: default_branch first.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/branches?account="+ghIdent.ID+"&owner=octo-dev&name=agentpack", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("branches: %d %s", w.Code, w.Body.String())
+	}
+	var branches gitHubBranchesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &branches); err != nil {
+		t.Fatal(err)
+	}
+	if branches.DefaultBranch != "dev" || len(branches.Branches) != 3 || branches.Branches[0] != "dev" {
+		t.Fatalf("branches = %+v", branches)
+	}
+
+	// 4. Auth and validation refusals.
+	for _, tc := range []struct {
+		name, cookie, path string
+		wantStatus         int
+	}{
+		{"unauthenticated accounts", "", "/api/github/accounts", http.StatusUnauthorized},
+		{"unauthenticated repos", "", "/api/github/repos?account=" + ghIdent.ID, http.StatusUnauthorized},
+		{"unauthenticated branches", "", "/api/github/branches?account=" + ghIdent.ID + "&owner=octo-dev&name=agentpack", http.StatusUnauthorized},
+		{"unauthenticated checkout", "", "/api/github/checkout?owner=octo-dev&name=agentpack", http.StatusUnauthorized},
+		{"other account repos", "member-cookie", "/api/github/repos?account=" + ghIdent.ID, http.StatusNotFound},
+		{"other account branches", "member-cookie", "/api/github/branches?account=" + ghIdent.ID + "&owner=octo-dev&name=agentpack", http.StatusNotFound},
+		{"identity without token", "owner-cookie", "/api/github/repos?account=" + noTokenIdent.ID, http.StatusBadRequest},
+		{"missing account param", "owner-cookie", "/api/github/repos", http.StatusBadRequest},
+		{"invalid cursor", "owner-cookie", "/api/github/repos?account=" + ghIdent.ID + "&cursor=abc", http.StatusBadRequest},
+		{"invalid owner branches", "owner-cookie", "/api/github/branches?account=" + ghIdent.ID + "&owner=../x&name=agentpack", http.StatusBadRequest},
+		{"invalid repo branches", "owner-cookie", "/api/github/branches?account=" + ghIdent.ID + "&owner=octo-dev&name=-flag", http.StatusBadRequest},
+		{"missing repo 404", "owner-cookie", "/api/github/branches?account=" + ghIdent.ID + "&owner=octo-dev&name=missing", http.StatusNotFound},
+		{"invalid checkout owner", "owner-cookie", "/api/github/checkout?owner=-bad&name=app", http.StatusBadRequest},
+		{"invalid checkout name", "owner-cookie", "/api/github/checkout?owner=octo-dev&name=..", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := browserRequest(t, handler, origin.String(), tc.cookie, http.MethodGet, tc.path, nil)
+			if resp.Code != tc.wantStatus {
+				t.Fatalf("%s: got %d (%s), want %d", tc.path, resp.Code, strings.TrimSpace(resp.Body.String()), tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	var started []session.SessionInfo
+	g, origin := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		started = append(started, info)
+		return info.ID, nil
+	})
+
+	bareOrigin := gitHubBareOrigin(t, "dev", "feature/login")
+	g.gitHubCloneURL = func(_, _ string) string { return bareOrigin }
+
+	const secretToken = "ghp_cloneTokenSecret9876543210abcdef"
+	ctx := t.Context()
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: secretToken, GHLogin: "octo-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner-cookie")
+	handler := g.Handler()
+	projects := projectsRoot(home)
+
+	// 1. Checkout preview before anything exists: projects/demo, reuse=false.
+	w := browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/checkout?owner=octo-dev&name=demo", nil)
+	var chk gitHubCheckoutResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &chk) != nil {
+		t.Fatalf("checkout preview: %d %s", w.Code, w.Body.String())
+	}
+	wantFirst := filepath.Join(projects, "demo")
+	if chk.Path != wantFirst || chk.Reuse {
+		t.Fatalf("initial checkout = %+v, want path=%q reuse=false", chk, wantFirst)
+	}
+
+	// 2. Suffixing when projects/demo is already occupied by a non-matching directory.
+	if err := os.MkdirAll(wantFirst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/checkout?owner=octo-dev&name=demo", nil)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &chk) != nil {
+		t.Fatalf("suffixed checkout: %d %s", w.Code, w.Body.String())
+	}
+	wantSuffixed := filepath.Join(projects, "demo-2")
+	if chk.Path != wantSuffixed || chk.Reuse {
+		t.Fatalf("suffixed checkout = %+v, want path=%q reuse=false", chk, wantSuffixed)
+	}
+
+	// 3. POST /api/sessions clones into demo-2, checks out "dev", never writes token to .git/config.
+	chatID := "session-" + network.RandomToken()[:32]
+	startBody := map[string]any{
+		"id":        chatID,
+		"harness":   "claude",
+		"transport": "acp",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "demo",
+			"branch":  "dev",
+		},
+	}
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", startBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start clone session: %d %s", w.Code, w.Body.String())
+	}
+	g.starting.Wait()
+	var created session.SessionInfo
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	realSuffixed, _ := filepath.EvalSymlinks(wantSuffixed)
+	realCreated, _ := filepath.EvalSymlinks(created.Directory)
+	if realCreated != realSuffixed {
+		t.Fatalf("session directory = %q, want %q", realCreated, realSuffixed)
+	}
+	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+		t.Fatalf("cloned branch = %q (%v), want dev", branch, err)
+	}
+	gitConfig, err := os.ReadFile(filepath.Join(created.Directory, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedToken := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + secretToken))
+	if strings.Contains(string(gitConfig), secretToken) || strings.Contains(string(gitConfig), encodedToken) || strings.Contains(strings.ToLower(string(gitConfig)), "extraheader") {
+		t.Fatalf(".git/config leaked token or extraHeader:\n%s", gitConfig)
+	}
+
+	// 4. Checkout preview now reports reuse=true for demo-2.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodGet, "/api/github/checkout?owner=octo-dev&name=demo", nil)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &chk) != nil {
+		t.Fatalf("reuse checkout: %d %s", w.Code, w.Body.String())
+	}
+	realChk, _ := filepath.EvalSymlinks(chk.Path)
+	if !chk.Reuse || realChk != realSuffixed {
+		t.Fatalf("reuse checkout = %+v, want reuse=true path=%q", chk, realSuffixed)
+	}
+
+	// 5. Reusing demo-2 on its current branch ("dev") without a worktree succeeds.
+	dirtyPath := filepath.Join(created.Directory, "dirty.txt")
+	if err := os.WriteFile(dirtyPath, []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"id":        "session-" + network.RandomToken()[:32],
+		"harness":   "claude",
+		"transport": "acp",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "demo",
+			"branch":  "dev",
+		},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("reuse same branch: %d %s", w.Code, w.Body.String())
+	}
+	g.starting.Wait()
+
+	// 6. Reusing demo-2 on another branch ("feature/login") without a worktree is refused and never switches branch.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"id":        "session-" + network.RandomToken()[:32],
+		"harness":   "claude",
+		"transport": "acp",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "demo",
+			"branch":  "feature/login",
+		},
+	})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "start in a new worktree") {
+		t.Fatalf("reuse different branch without worktree: got %d %q, want 400 with worktree hint", w.Code, w.Body.String())
+	}
+	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+		t.Fatalf("main branch changed after refused start: %q (%v)", branch, err)
+	}
+
+	// 7. Reusing demo-2 on another branch with worktree "new" fetches origin/feature/login, cuts the worktree
+	// at that commit, and leaves the main folder's branch and dirty file untouched.
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"id":            "session-" + network.RandomToken()[:32],
+		"harness":       "claude",
+		"transport":     "acp",
+		"worktree":      "new",
+		"worktree_name": "login",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "demo",
+			"branch":  "feature/login",
+		},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("reuse different branch with worktree: %d %s", w.Code, w.Body.String())
+	}
+	g.starting.Wait()
+	if len(started) != 3 {
+		t.Fatalf("expected 3 started sessions, got %d", len(started))
+	}
+	wtDir := started[2].Directory
+	if !insideWorktrees(home, wtDir) {
+		t.Fatalf("worktree start directory %q is not inside worktreesRoot", wtDir)
+	}
+	wantHead, err := gitLine(ctx, bareOrigin, "rev-parse", "refs/heads/feature/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotHead, err := gitLine(ctx, wtDir, "rev-parse", "HEAD")
+	if err != nil || gotHead != wantHead {
+		t.Fatalf("worktree HEAD = %q (%v), want origin/feature/login (%q)", gotHead, err, wantHead)
+	}
+	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+		t.Fatalf("main branch = %q (%v), want dev untouched", branch, err)
+	}
+	if gotDirty, err := os.ReadFile(dirtyPath); err != nil || string(gotDirty) != "uncommitted\n" {
+		t.Fatalf("dirty file changed: %q (%v)", gotDirty, err)
+	}
+	if _, err := os.Stat(filepath.Join(projects, "demo-3")); !os.IsNotExist(err) {
+		t.Fatalf("reuse should not have created demo-3")
+	}
+}
+
+func TestGitHubSessionStartRefusals(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: "ghp_refusalToken1234567890abcdef", GHLogin: "octo-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noTokenIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Local", Name: "Local", Email: "local@example.com"}, state.GitIdentitySecret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner-cookie")
+	testBrowserSession(t, g.auth, "other@example.com", "other-cookie")
+	handler := g.Handler()
+
+	for _, tc := range []struct {
+		name, cookie string
+		body         map[string]any
+		wantStatus   int
+	}{
+		{
+			name: "other account identity refused", cookie: "other-cookie",
+			body:       map[string]any{"harness": "claude", "transport": "acp", "github": map[string]string{"account": ghIdent.ID, "owner": "octo-dev", "name": "demo"}},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "identity without token refused", cookie: "owner-cookie",
+			body:       map[string]any{"harness": "claude", "transport": "acp", "github": map[string]string{"account": noTokenIdent.ID, "owner": "octo-dev", "name": "demo"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "invalid owner refused", cookie: "owner-cookie",
+			body:       map[string]any{"harness": "claude", "transport": "acp", "github": map[string]string{"account": ghIdent.ID, "owner": "-flag", "name": "demo"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "invalid branch refused", cookie: "owner-cookie",
+			body:       map[string]any{"harness": "claude", "transport": "acp", "github": map[string]string{"account": ghIdent.ID, "owner": "octo-dev", "name": "demo", "branch": "--upload-pack=evil"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "shell transport refused", cookie: "owner-cookie",
+			body:       map[string]any{"harness": "claude", "transport": "shell", "github": map[string]string{"account": ghIdent.ID, "owner": "octo-dev", "name": "demo"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "resume with github refused", cookie: "owner-cookie",
+			body:       map[string]any{"harness": "claude", "transport": "acp", "resume": "native-1", "github": map[string]string{"account": ghIdent.ID, "owner": "octo-dev", "name": "demo"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "unauthenticated refused", cookie: "",
+			body:       map[string]any{"harness": "claude", "transport": "acp", "github": map[string]string{"account": ghIdent.ID, "owner": "octo-dev", "name": "demo"}},
+			wantStatus: http.StatusUnauthorized,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := browserRequest(t, handler, origin.String(), tc.cookie, http.MethodPost, "/api/sessions", tc.body)
+			if resp.Code != tc.wantStatus {
+				t.Fatalf("got %d (%s), want %d", resp.Code, strings.TrimSpace(resp.Body.String()), tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestGitHubClonePassesHeaderAndRedactsTokenOnFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	g, origin := identityGateway(t, home, nil)
+	logs, err := obs.Open(home, obs.StoreOptions{Metadata: obs.BuildMetadata("test", "node-1", "gateway")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logs.Close() })
+	g.logs = logs
+
+	const secretToken = "ghp_headerCheckToken1234567890abcdef"
+	encodedToken := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + secretToken))
+	wantAuth := "Basic " + encodedToken
+	var sawAuth atomic.Bool
+
+	fakeGitHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == wantAuth {
+			sawAuth.Store(true)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, "denied for %s", secretToken)
+	}))
+	t.Cleanup(fakeGitHTTP.Close)
+
+	g.gitHubCloneURL = func(owner, name string) string {
+		return fmt.Sprintf("%s/%s/%s.git", fakeGitHTTP.URL, owner, name)
+	}
+
+	ctx := t.Context()
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Work", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: secretToken, GHLogin: "octo-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner-cookie")
+
+	w := browserRequest(t, g.Handler(), origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"harness":   "claude",
+		"transport": "acp",
+		"github": map[string]string{
+			"account": ghIdent.ID,
+			"owner":   "octo-dev",
+			"name":    "private-repo",
+		},
+	})
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on failed clone, got %d %s", w.Code, w.Body.String())
+	}
+	if !sawAuth.Load() {
+		t.Fatal("git clone did not send one-shot Authorization header with token")
+	}
+	if strings.Contains(w.Body.String(), secretToken) || strings.Contains(w.Body.String(), encodedToken) {
+		t.Fatalf("error response leaked token: %s", w.Body.String())
+	}
+	if err := g.logs.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var sawLog bool
+	_ = filepath.WalkDir(filepath.Join(home, "logs"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		sawLog = true
+		if strings.Contains(string(data), secretToken) || strings.Contains(string(data), encodedToken) {
+			t.Fatalf("diagnostic log %s leaked token", path)
+		}
+		return nil
+	})
+	if !sawLog {
+		t.Fatal("expected diagnostic log file to record the clone failure")
+	}
+	if env := gitHubGitEnv("https://evil.example.com/a/b.git", "https://github.com/a/b.git", secretToken); len(env) != 0 {
+		t.Fatalf("gitHubGitEnv attached token to mismatched host: %v", env)
+	}
+}

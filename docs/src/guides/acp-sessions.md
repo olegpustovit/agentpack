@@ -76,6 +76,16 @@ Signed-in browser accounts can browse folders the gateway's OS user can read and
 
 Choose a [Git identity](../concepts/git-identities.md) when starting a session to override the identity resolved for its folder.
 
+## Starting from a GitHub repository
+
+Any Git identity with a GitHub sign-in can also start a session directly from a GitHub repository (same session authentication as other session routes; each account can read and use only its own identities):
+
+- `GET /api/github/accounts` returns `{accounts: [{id, login, name, owners}]}` for the caller's Git identities that hold a GitHub token, with `owners` (the login plus visible organizations) cached for 10 minutes.
+- `GET /api/github/repos?account=ID&q=TEXT&cursor=C` returns `{repos: [{owner, name, private, default_branch, clone_url, pushed_at}], next}`, newest push first, filtered by `q`, paged, and cached for 1 minute per account and query.
+- `GET /api/github/branches?account=ID&owner=O&name=N` returns `{branches, default_branch}`.
+- `GET /api/github/checkout?owner=O&name=N` (node-routed with `?node=`) returns `{path, reuse}`: `reuse: true` with the existing checkout path when a project on that machine already has the same normalized `origin`, otherwise `<workspace folder>/projects/<slug>` (suffixed `-2..` on collision, matching `Move to`).
+- `POST /api/sessions` accepts an optional `github: {account, owner, name, branch?}` on the target node. A fresh clone checks out `branch` and starts the session there; a reused checkout never switches its main folder's branch — starting on another branch requires `worktree: "new"` (which fetches `origin/<branch>` and cuts the worktree from it), and starting without a new worktree on a different branch is refused. The GitHub token reaches `git` only for that clone or fetch via one-shot `http.extraHeader` environment configuration and is never written to `.git/config`, logs, or errors. Older peers without these routes return 404.
+
 ## Conversation API
 
 Worker routes (gateway proxies as `/api/sessions/{id}/conversation/...` with the same auth and `?node=` peer routing as other session APIs):

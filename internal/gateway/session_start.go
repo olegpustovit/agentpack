@@ -67,6 +67,10 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 		actor = session.BrowserActor(g.auth.email(r))
 	}
 	if input.Transport == "shell" {
+		if input.GitHub != nil {
+			badRequest(w, "shell sessions cannot start from a GitHub repository")
+			return
+		}
 		g.startShell(w, r, actor, input)
 		return
 	}
@@ -88,6 +92,10 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	if input.Resume != "" && input.AgentSessionID == "" {
 		input.AgentSessionID = input.Resume
 	}
+	if err := g.prepareGitHubStart(r.Context(), actor, &input); err != nil {
+		writeSessionStart(w, r, session.SessionInfo{}, err)
+		return
+	}
 	definitionRoot := ""
 	if input.Worktree != "" {
 		if input.AgentSessionID != "" {
@@ -95,7 +103,7 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		main := filepath.Clean(input.Directory)
-		directory, err := g.newSessionWorktree(r.Context(), actor, main, input.Worktree, input.WorktreeName, input.Carry)
+		directory, err := g.newSessionWorktree(r.Context(), actor, main, input.Worktree, input.WorktreeName, input.worktreeBase, input.Carry)
 		if err != nil {
 			gitFailure(w, r, http.StatusUnprocessableEntity, err, map[string]any{"field": "worktree"})
 			return
@@ -387,7 +395,8 @@ type chatStartRequest struct {
 	FirstMessage   string `json:"first_message,omitempty"`
 	Tools          *bool  `json:"tools,omitempty"`
 
-	GitIdentity *string `json:"git_identity,omitempty"`
+	GitIdentity *string             `json:"git_identity,omitempty"`
+	GitHub      *gitHubSessionStart `json:"github,omitempty"`
 
 	// Worktree is "new" or an existing worktree of Directory; Carry brings uncommitted changes.
 	Worktree     string `json:"worktree,omitempty"`
@@ -398,6 +407,7 @@ type chatStartRequest struct {
 
 	forkSessionID           string
 	definitionRoot          string
+	worktreeBase            string
 	forkKeepNativeSubagents bool
 	forkCodeMode            bool
 	forkReplaceShell        bool
@@ -475,6 +485,9 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		return info, err
 	}
 	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
+		return session.SessionInfo{}, err
+	}
+	if err := g.prepareGitHubStart(ctx, actor, &input); err != nil {
 		return session.SessionInfo{}, err
 	}
 	info := session.SessionInfo{
@@ -657,6 +670,9 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
 		return session.SessionInfo{}, err
 	}
+	if err := g.prepareGitHubStart(ctx, actor, &input); err != nil {
+		return session.SessionInfo{}, err
+	}
 	resume := network.CmpOr(input.AgentSessionID, input.Resume)
 	if input.Worktree != "" && resume != "" {
 		return session.SessionInfo{}, errResumeOwnFolder
@@ -688,7 +704,7 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 	directory, definitionRoot := input.Directory, ""
 	if input.Worktree != "" {
 		main := filepath.Clean(input.Directory)
-		directory, err = g.newSessionWorktree(ctx, actor, main, input.Worktree, input.WorktreeName, input.Carry)
+		directory, err = g.newSessionWorktree(ctx, actor, main, input.Worktree, input.WorktreeName, input.worktreeBase, input.Carry)
 		if err != nil {
 			return session.SessionInfo{}, &sessionWorktreeError{err}
 		}
@@ -747,7 +763,7 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 		var err error
 		if request != nil && request.Worktree != "" {
 			main := info.Directory
-			info.Directory, err = g.newSessionWorktree(startCtx, *info.StartedBy, main, request.Worktree, request.WorktreeName, request.Carry)
+			info.Directory, err = g.newSessionWorktree(startCtx, *info.StartedBy, main, request.Worktree, request.WorktreeName, request.worktreeBase, request.Carry)
 			if err == nil {
 				info.FolderID, err = network.FolderIdentity(info.Directory)
 			}

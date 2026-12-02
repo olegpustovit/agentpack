@@ -37,6 +37,10 @@ GET /api/git-identities/github/login/{step}/profile
 GET /api/git-identities/scan
 GET /api/git-identities/scan/key
 GET /api/git-identity
+GET /api/github/accounts
+GET /api/github/branches
+GET /api/github/checkout
+GET /api/github/repos
 GET /api/identity
 GET /api/library/agentpacks
 GET /api/library/agentpacks/{id}
