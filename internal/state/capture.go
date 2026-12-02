@@ -1,0 +1,156 @@
+package state
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Enable capture in the same migration that declares its tables. A batch is
+// opened on the first write of a transaction, and subsequent rows reuse it.
+func installCapture(ctx context.Context, db execer, fields map[string]tableFields) error {
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS sync_local_batch AFTER INSERT ON sync_batches
+	WHEN NEW.token IS NOT NULL BEGIN
+		UPDATE sync_meta SET token=NEW.token,batch=NEW.id,
+		 hlc=max(hlc+1,CAST(unixepoch('subsec')*1000 AS INTEGER)*65536),
+		 stamp=max(hlc+1,CAST(unixepoch('subsec')*1000 AS INTEGER)*65536) WHERE id=1;
+		INSERT INTO peer_positions(origin,seq) VALUES (NEW.origin,NEW.seq)
+		 ON CONFLICT(origin) DO UPDATE SET seq=excluded.seq;
+	END;`); err != nil {
+		return err
+	}
+	for _, table := range slices.Sorted(maps.Keys(fields)) {
+		f := fields[table]
+		for _, action := range []string{"insert", "update", "delete", "rekey"} {
+			trigger := ident("sync_capture_" + table + "_" + action)
+			if _, err := db.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+trigger); err != nil {
+				return err
+			}
+			when := "(SELECT applying=0 FROM sync_meta WHERE id=1)"
+			event := action
+			var statements string
+			switch action {
+			case "update":
+				var different []string
+				for _, col := range f.columns {
+					different = append(different, "OLD."+ident(col)+" IS NOT NEW."+ident(col))
+				}
+				if len(different) == 0 {
+					continue
+				}
+				when += " AND " + f.keySQL("OLD.") + "=" + f.keySQL("NEW.") + " AND (" + strings.Join(different, " OR ") + ")"
+				statements = captureRows(table, f, "update")
+			case "rekey":
+				event = "update"
+				when += " AND " + f.keySQL("OLD.") + "<>" + f.keySQL("NEW.")
+				statements = captureRows(table, f, "delete") + captureRows(table, f, "insert")
+			default:
+				statements = captureRows(table, f, action)
+			}
+			if strings.HasPrefix(table, "registry_") {
+				statements += `INSERT INTO sync_table_versions("table",version)
+				SELECT ` + literal(table) + `,batch FROM sync_meta WHERE id=1
+				ON CONFLICT("table") DO UPDATE SET version=version+1;`
+			}
+			query := fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s WHEN %s BEGIN
+				INSERT INTO sync_batches(origin,seq,token)
+				SELECT site,coalesce((SELECT seq FROM peer_positions WHERE origin=site),0)+1,replica_batch()
+				FROM sync_meta WHERE id=1 AND token IS NOT replica_batch();
+				%s
+			END`, trigger, event, ident(table), when, statements)
+			if _, err := db.ExecContext(ctx, query); err != nil {
+				return fmt.Errorf("install capture on %s: %w", table, err)
+			}
+		}
+	}
+	return nil
+}
+
+func captureRows(table string, f tableFields, action string) string {
+	ref := "NEW."
+	if action == "delete" {
+		ref = "OLD."
+	}
+	pk := f.keySQL(ref)
+	owner, ownerClock := "''", "0"
+	switch f.owner {
+	case "sessions.node_id":
+		owner = "coalesce((SELECT node_id FROM sessions WHERE id=" + ref + "session_id),'')"
+		ownerClock = "coalesce((SELECT hlc FROM field_clock WHERE \"table\"='sessions' AND pk=CAST(json_array(" + ref + "session_id) AS BLOB) AND \"column\"='node_id'),0)"
+	case "node_id":
+		owner = ref + "node_id"
+		if action == "update" {
+			owner = "OLD.node_id"
+		}
+		if table == "sessions" && action != "insert" {
+			ownerClock = "coalesce((SELECT hlc FROM field_clock WHERE \"table\"='sessions' AND pk=" + pk + " AND \"column\"='node_id'),0)"
+		}
+	}
+	op := literal(action)
+	var columns []string
+	var revisionCases []string
+	if action == "delete" {
+		columns = append(columns, "SELECT '-1' AS col,NULL AS val")
+		if table == "conversation_events" {
+			op = "CASE prune WHEN 1 THEN 'prune' ELSE 'delete' END"
+		}
+	} else {
+		if action == "insert" && table != "conversation_events" && !strings.HasPrefix(table, "registry_") {
+			columns = append(columns, "SELECT '-row' AS col,NULL AS val")
+		}
+		names := slices.Clone(f.columns)
+		if table == "sessions" {
+			names = append(slices.DeleteFunc(names, func(c string) bool { return c == "node_id" }), "node_id")
+		}
+		for _, name := range names {
+			col := ident(name)
+			query := "SELECT " + literal(name) + " AS col,NEW." + col + " AS val"
+			if action == "update" {
+				query += " WHERE OLD." + col + " IS NOT NEW." + col
+			} else if table != "conversation_events" && !strings.HasPrefix(table, "registry_") && name != f.owner {
+				query += " WHERE NEW." + col + " IS NOT (" + f.defaults[name] + ")"
+			}
+			if key := f.renew[name]; key != "" {
+				revisionCases = append(revisionCases, "WHEN l.\"column\"="+literal(name)+" AND json_valid(l.value) THEN coalesce(json_extract(l.value,"+literal("$."+key)+"),0)")
+			}
+			columns = append(columns, query)
+		}
+	}
+	revision := "0"
+	if len(revisionCases) > 0 {
+		revision = "CASE " + strings.Join(revisionCases, " ") + " ELSE 0 END"
+	}
+
+	author := LocalNodeSQL
+	if action == "insert" && f.owner == "node_id" && table != "sessions" {
+		author = "CASE WHEN binding=" + owner + " AND binding<>'' THEN binding ELSE " + author + " END"
+	}
+	query := fmt.Sprintf(`INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
+		SELECT batch,%s,%s,col,val,stamp,%s,%s,%s,%s
+		FROM sync_meta CROSS JOIN (%s) WHERE id=1;
+	`, literal(table), pk, author, owner, ownerClock, op, strings.Join(columns, " UNION ALL "))
+	if table == "conversation_events" {
+		return query + `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
+		 SELECT l.pk,l.hlc,l.node,m.site,l.batch,l.op IN ('delete','prune')
+		 FROM sync_log l CROSS JOIN sync_meta m WHERE l.id=last_insert_rowid() AND m.id=1
+		 ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
+		 version=excluded.version,visibility=0,deleted=excluded.deleted;`
+	}
+	// The range uses the number of fields as an upper bound on this row's
+	// log entries. Never scan the other rows in a large transaction.
+	query += fmt.Sprintf(`INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
+		SELECT l."table",l.pk,l."column",l.hlc,l.node,m.site,l.batch,%s,l.op IN ('delete','prune')
+		FROM sync_log l CROSS JOIN sync_meta m
+		WHERE l.id>last_insert_rowid()-%d AND l.id<=last_insert_rowid() AND m.id=1
+		 AND l.batch=m.batch AND l."table"=%s AND l.pk=%s
+		ON CONFLICT("table",pk,"column") DO UPDATE SET
+			hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted
+			WHERE excluded.hlc>=field_clock.hlc;
+	`, revision, len(columns), literal(table), pk)
+	if action == "delete" {
+		query += `DELETE FROM field_clock WHERE "table"=` + literal(table) + " AND pk=" + pk + ` AND "column"<>'-1';`
+	}
+	return query
+}

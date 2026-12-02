@@ -96,7 +96,7 @@ func observeHTTP(mux *http.ServeMux, next http.Handler, sink obs.Sink, metadata 
 		observed := metrics.writer(w)
 		defer func() {
 			// Peers poll this every few seconds; the puller records every pull that changed something.
-			if pattern == "GET /api/sync/changes" && event.Level != "error" && event.Status < 400 {
+			if pattern == "GET /api/sync/log" && event.Level != "error" && event.Status < 400 {
 				return
 			}
 			event.End()

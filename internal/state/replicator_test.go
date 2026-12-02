@@ -6,7 +6,7 @@ import (
 )
 
 func TestReplicatorHooksQuarantineAndSignalChangedTables(t *testing.T) {
-	RegisterValidation("hooked_", func(_ *Store, change Change) (string, error) {
+	RegisterValidation("agent_defaults", func(_ *Store, change Change) (string, error) {
 		var text string
 		if change.Column == "value" && json.Unmarshal(change.Value.Data, &text) == nil && text == "bad" {
 			return "refused by hook", nil
@@ -24,12 +24,7 @@ func TestReplicatorHooksQuarantineAndSignalChangedTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	for _, s := range []*Store{a, b} {
-		if _, err := s.DB.Exec("CREATE TABLE hooked_values(id INTEGER NOT NULL PRIMARY KEY, value TEXT NOT NULL DEFAULT ''); SELECT crsql_as_crr('hooked_values')"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := a.DB.Exec("INSERT INTO hooked_values(id,value) VALUES (1,'good'),(2,'bad')"); err != nil {
+	if _, err := a.DB.Exec("INSERT INTO agent_defaults(key,value) VALUES ('good','good'),('bad','bad')"); err != nil {
 		t.Fatal(err)
 	}
 	changes, next, err := a.Replicator().Changes(ctx, 0, nil, 1<<20)
@@ -42,7 +37,7 @@ func TestReplicatorHooksQuarantineAndSignalChangedTables(t *testing.T) {
 		t.Fatalf("rejected %v %v", rejected, err)
 	}
 	var good string
-	if err := b.Reader.QueryRow("SELECT value FROM hooked_values WHERE id=1").Scan(&good); err != nil || good != "good" {
+	if err := b.Reader.QueryRow("SELECT value FROM agent_defaults WHERE key='good'").Scan(&good); err != nil || good != "good" {
 		t.Fatal(good, err)
 	}
 	select {
@@ -50,7 +45,7 @@ func TestReplicatorHooksQuarantineAndSignalChangedTables(t *testing.T) {
 	default:
 		t.Fatal("no change signal")
 	}
-	if tables := b.Replicator().TakeChanged(); !tables["hooked_values"] || len(tables) != 1 {
+	if tables := b.Replicator().TakeChanged(); !tables["agent_defaults"] || len(tables) != 1 {
 		t.Fatal(tables)
 	}
 	if tables := b.Replicator().TakeChanged(); len(tables) != 0 {

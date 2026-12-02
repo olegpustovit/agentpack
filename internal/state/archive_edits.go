@@ -1,10 +1,8 @@
 package state
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -17,140 +15,102 @@ type archiveEdit struct {
 	CL      int64  `json:"cl"`
 	Version int64  `json:"version"`
 	Site    []byte `json:"site"`
+	Node    string `json:"node,omitempty"`
 	Deleted bool   `json:"deleted"`
 }
 
 var errInvalidEventKey = errors.New("invalid archived event key")
 
-func eventKey(ctx context.Context, tx *sql.Tx, pk []byte) (string, int64, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT cell FROM crsql_unpack_columns(?)", pk)
-	if err != nil {
-		return "", 0, err
+func eventKey(pk []byte) (string, int64, error) {
+	if len(pk) > 0 && pk[0] == 2 {
+		return legacyEventKey(pk)
 	}
-	defer rows.Close()
-	var id string
+	var key []json.RawMessage
+	var session string
 	var seq int64
-	if !rows.Next() || rows.Scan(&id) != nil || !rows.Next() || rows.Scan(&seq) != nil || rows.Next() || id == "" || len(id) > 256 || seq <= 0 {
+	if json.Unmarshal(pk, &key) != nil || len(key) != 2 || json.Unmarshal(key[0], &session) != nil ||
+		json.Unmarshal(key[1], &seq) != nil || session == "" || len(session) > 256 || seq <= 0 {
 		return "", 0, errInvalidEventKey
 	}
-	return id, seq, rows.Err()
+	return session, seq, nil
 }
 
-// Preserve edits in one journal transaction before a replicated tombstone can absorb them.
-func (s *Store) preserveArchiveEdits(ctx context.Context, writer transactionStarter, changes []Change, values []any) error {
-	var eventKeys []string
-	clocks := map[string]string{}
-	for i, change := range changes {
-		switch {
-		case change.Table == "conversation_events" && (change.Column == "body" || change.Column == "-1" && change.CL%2 == 0):
-			eventKeys = append(eventKeys, hex.EncodeToString(change.PK))
-		case change.Table == "archive_event_clocks" && change.Column == "clock":
-			// The first prune can bring its proof in the same page.
-			var pk []byte
-			if err := s.Reader.QueryRowContext(ctx, "SELECT cell FROM crsql_unpack_columns(?)", change.PK).Scan(&pk); err != nil {
-				return err
-			}
-			clocks[string(pk)], _ = values[i].(string)
-		}
-	}
-	if len(eventKeys) == 0 {
-		return nil
-	}
-	keys, err := json.Marshal(eventKeys)
+func (r *Replicator) preserveArchiveEdit(ctx context.Context, tx *sql.Tx, c receivedChange) (handled, changed bool, reject string, err error) {
+	id, seq, err := eventKey(c.PK)
 	if err != nil {
-		return err
+		return false, false, "invalid archive event key", nil
 	}
-	rows, err := s.Reader.QueryContext(ctx, `SELECT a.pk,a.clock FROM json_each(?) k
- JOIN archive_event_clocks a ON a.pk=unhex(k.value)`, string(keys))
+	var encoded string
+	err = tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", c.PK).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, "", nil
+	}
 	if err != nil {
-		return err
+		return false, false, "", err
 	}
-	for rows.Next() {
-		var pk []byte
-		var clock string
-		if err := rows.Scan(&pk, &clock); err != nil {
-			rows.Close()
-			return err
+	var proof archiveClock
+	if json.Unmarshal([]byte(encoded), &proof) != nil || proof.Version < 0 || len(proof.Site) != 16 {
+		return false, false, "invalid archived event clock", nil
+	}
+	// A cutover seed has no event revision relative to an existing archive.
+	// Migrated pending edits carry their legacy revision in the journal.
+	if c.Op == "seed" {
+		return true, false, "", nil
+	}
+	edit := archiveEdit{PK: c.PK, Session: id, CL: 1, Version: c.ColVersion, Site: c.SiteID, Node: c.Node, Deleted: c.Op == "delete"}
+	body, _ := c.value.(string)
+	if c.Op == "prune" {
+		// The receiver may still have the owner's newer live body. Preserve it
+		// before deleting the live copy, including on the next Main.
+		err = tx.QueryRowContext(ctx, `SELECT e.body,f.hlc,f.node,f.origin FROM conversation_events e
+		JOIN event_clock f ON f.pk=? AND NOT f.deleted
+		WHERE e.session_id=? AND e.seq=?`, c.PK, id, seq).Scan(&body, &edit.Version, &edit.Node, &edit.Site)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, "", nil
 		}
-		clocks[string(pk)] = clock
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(clocks) == 0 {
-		return err
-	}
-	return Transaction(ctx, writer, func(tx *sql.Tx) error {
-		for i, change := range changes {
-			deleted := change.Column == "-1" && change.CL%2 == 0
-			if change.Table != "conversation_events" || change.Column != "body" && !deleted {
-				continue
-			}
-			encoded, ok := clocks[string(change.PK)]
-			if !ok {
-				continue
-			}
-			if err := func() error {
-				id, seq, err := eventKey(ctx, tx, change.PK)
-				if errors.Is(err, errInvalidEventKey) {
-					return archiveDataError{change.DBVersion, err}
-				}
-				if err != nil {
-					return err
-				}
-				var previous archiveClock
-				if err := json.Unmarshal([]byte(encoded), &previous); err != nil {
-					return archiveDataError{change.DBVersion, err}
-				}
-				if previous.CL <= 0 || previous.Version < 0 || len(previous.Site) != 16 {
-					return archiveDataError{change.DBVersion, errors.New("invalid archived event clock")}
-				}
-				body, _ := values[i].(string)
-				clock := archiveClock{CL: change.CL, Version: change.ColVersion, Site: change.SiteID}
-				if deleted && bytes.Equal(change.SiteID, previous.PrunedBy) {
-					err := tx.QueryRowContext(ctx, `SELECT cl,col_version,site_id,val FROM crsql_changes
- WHERE "table"='conversation_events' AND pk=? AND cid='body'`, change.PK).Scan(&clock.CL, &clock.Version, &clock.Site, &body)
-					if errors.Is(err, sql.ErrNoRows) {
-						return nil
-					}
-					if err != nil {
-						return err
-					}
-					deleted = false
-				}
-				if deleted {
-					body = ""
-				}
-				if !archiveUpdatePending(clock, body, previous) {
-					return nil
-				}
-				if !deleted {
-					var entry struct {
-						Seq int64 `json:"seq"`
-					}
-					if json.Unmarshal([]byte(body), &entry) != nil || entry.Seq != seq {
-						return archiveDataError{change.DBVersion, errors.New("invalid archived event body")}
-					}
-				}
-				edit := archiveEdit{PK: change.PK, Session: id, CL: clock.CL, Version: clock.Version, Site: clock.Site, Deleted: deleted}
-				metadata, err := json.Marshal(edit)
-				if err != nil {
-					return err
-				}
-				key := archivedValueHash(string(metadata) + "\x00" + body)
-				var acknowledged bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crsql_changes
- WHERE "table"='archive_edits' AND pk=crsql_pack_columns(?) AND cid='-1' AND cl%2=0)`, key).Scan(&acknowledged); err != nil {
-					return err
-				}
-				if acknowledged {
-					return nil
-				}
-				_, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO archive_edits(id,edit,body) VALUES (?,?,?)", key, string(metadata), body)
-				return err
-			}(); err != nil {
-				return err
-			}
+		if err != nil {
+			return false, false, "", err
 		}
-		return nil
-	})
+	}
+	if edit.Version < proof.Version || edit.Version == proof.Version &&
+		(edit.Node < proof.Node || edit.Node == proof.Node && archivedValueHash(body) == proof.Hash) {
+		return c.Op != "prune", false, "", nil
+	}
+	if !edit.Deleted {
+		var entry struct {
+			Seq int64 `json:"seq"`
+		}
+		if json.Unmarshal([]byte(body), &entry) != nil || entry.Seq != seq {
+			return false, false, "invalid archived event body", nil
+		}
+	} else {
+		edit.CL = 2
+	}
+	metadata, err := json.Marshal(edit)
+	if err != nil {
+		return false, false, "", err
+	}
+	key := archivedValueHash(string(metadata) + "\x00" + body)
+	var acknowledged bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM field_clock WHERE "table"='archive_edits'
+	AND pk=CAST(json_array(?) AS BLOB) AND "column"='-1' AND deleted)
+	OR EXISTS(SELECT 1 FROM sync_log WHERE "table"='archive_edits' AND pk=CAST(json_array(?) AS BLOB) AND op='delete')`, key, key).Scan(&acknowledged)
+	if err != nil || acknowledged {
+		return c.Op != "prune", false, "", err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET applying=0 WHERE id=1"); err != nil {
+		return false, false, "", err
+	}
+	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO archive_edits(id,edit,body) VALUES (?,?,?)", key, string(metadata), body)
+	if err != nil {
+		return false, false, "", err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return false, false, "", err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET applying=1 WHERE id=1")
+	return c.Op != "prune", count > 0, "", err
 }
 
 // DrainArchiveEdits acknowledges a relayed edit only after archive.db has durably committed it.
@@ -210,7 +170,7 @@ func (s *Store) DrainArchiveEdits(ctx context.Context) (result error) {
 			if id != archivedValueHash(encoded+"\x00"+body) || edit.CL <= 0 || edit.Version < 0 || len(edit.Site) != 16 {
 				return errors.New("invalid archived edit")
 			}
-			session, _, err := eventKey(ctx, tx, edit.PK)
+			session, _, err := eventKey(edit.PK)
 			if err != nil {
 				return err
 			}

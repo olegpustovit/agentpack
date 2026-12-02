@@ -4,11 +4,17 @@ Migrations are contiguous, additive SQL files. Replicated tables may only gain
 columns with defaults; local authentication and synchronization cursors never
 become replicated tables.
 
-When altering an existing replicated table, start the file with
-`-- crsql-alter: <table>`. The migration runner's `alterCRR` helper wraps its SQL
-in `crsql_begin_alter` and `crsql_commit_alter`, inside the version transaction.
-Use one replicated table per alteration file. Creating a new table uses ordinary
-SQL followed by `SELECT crsql_as_crr('<table>')` when it should replicate.
+Use plain `ALTER TABLE` for additive changes. Declare a new replicated table
+in `internal/state/fields.go` and update the UI's generated table list. Local
+tables stay outside the capture policy. The migration runner rebuilds capture
+triggers in the same schema transaction. Generated columns stay derived.
+
+Migration 0059 keeps the materialized rows intact, converts retained archive
+keys, reclaims the old replication tables, and seeds the origin log and clocks
+in one transaction. Finish deferred archive versions on the previous release before
+cutover. The release guard checks that reachable peers have no unread old
+wire pages. Offline changes that never reached the active mesh can be lost
+during cutover.
 
 acp_session_owners replicates native ACP session ownership (formerly hidden `ownership-*` rows in
 sessions); each node reads only its own bindings.
@@ -17,12 +23,11 @@ Machine-local account bindings and pending joins live in local_node. Browser
 session epochs stay local; mesh_settings retains the shared revocation epoch
 even after users are deleted. Do not reset that key when reclaiming an owner.
 
-archive_event_clocks replicates conflict positions, not chat bodies. Keep each
-clock in one JSON cell so a Main handover cannot mix fields from different
-positions. Archive pruning records original clocks before tombstones. Sync writes immutable
-archive_edits backups in one transaction before applying a page that could absorb
-a newer body. The received page and cursor commit together. Main deletes each backup only after its archive commits it. These
-independent backups may survive a rejected page and are safe to relay or retry.
+archive_event_clocks replicates conflict positions. Keep each clock in one
+JSON cell so a Main handover transfers a complete position. Archive pruning
+records the copied clock before deleting a live event. A late edit is journaled
+in the same transaction that applies the page and its origin cursor. Main
+acknowledges the journal entry only after the archive commits it.
 conversation_checkpoints is local: the owning worker's fold of a chat's log, written in the same
 transaction as the events and the sessions row's derived columns (conversation_state, waiting,
 subagents, goal, title). conversation_events.kind is a virtual column derived from body, so it never replicates.
@@ -42,13 +47,14 @@ registry_bindings and registry_peers are local: raw configuration secrets and
 machine trust must never enter a change page. Draft bodies store stable target
 node IDs; local aliases are applied only at the Store API boundary.
 
-The pinned extension keeps per-author db_version counters. The transport uses a
-monotonic database-wide counter instead: applied source-version groups receive
-new local transport versions, preserving author, column version, lifetime and
-sequence. The local persisted counter advances atomically with data and cursor.
-Writer connections are retired between transactions so the next native write
-reloads that counter. Never derive the high-water mark from surviving clock rows:
-overwriting the last row of an old version must not move a peer's cursor backward.
+Write triggers append batches to the origin log in the same transaction as
+materialized updates. Each receiving peer uses the original origin and
+sequence to deduplicate relays. Keep local ingestion versions for change
+notifications and track origin positions separately. Shared fields use hybrid
+logical clock and node ID order. Renewed fields compare revision first. An
+owned field requires its recorded owner. A handoff dependency or archive guard
+can defer a batch while the cursor advances. Acknowledged tombstones can shed
+their field clocks. Retain the compact delete record for peers that join later.
 
 push_keys and push_subscriptions replicate Web Push VAPID key pairs and browser
 endpoints, secrets included, so Main can notify every device. The oldest key pair
@@ -70,7 +76,7 @@ revision, without comparing clocks across machines. A sign-out
 from the web UI leaves a newer empty row that stops sharing without deleting other
 nodes' files.
 
-The mesh wire version is `ReplicationVersion`, a hash of the replicated tables'
-columns. A local-only migration leaves it unchanged; adding or changing a
+The mesh wire version is `ReplicationVersion`, a hash of the protocol and the replicated tables'
+columns and policies. A local-only migration leaves it unchanged; adding or changing a
 replicated column fails `TestReplicationVersionIsPinned` until the constant is
 updated, and peers on the old value show Needs update until they upgrade.

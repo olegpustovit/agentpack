@@ -4,7 +4,7 @@ CREATE TABLE local_node (
     node_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE local_node_aliases (node_id TEXT NOT NULL PRIMARY KEY);
-INSERT INTO local_node(id,node_id) VALUES (1,'site:' || lower(hex(crsql_site_id())));
+INSERT INTO local_node(id,node_id) VALUES (1,'site:' || lower(hex(randomblob(16))));
 INSERT INTO local_node_aliases(node_id) VALUES ('local');
 UPDATE node_settings SET node_id=(SELECT node_id FROM local_node WHERE id=1) WHERE node_id='local';
 UPDATE limits SET node_id=(SELECT node_id FROM local_node WHERE id=1) WHERE node_id='local';

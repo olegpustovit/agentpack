@@ -3,9 +3,10 @@ package state
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -14,27 +15,7 @@ import (
 const replicatedTablesFile = "../../ui/src/generated/replicated-tables.json"
 
 func TestReplicatedTablesMatchUIList(t *testing.T) {
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	rows, err := store.Reader.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%\_\_crsql\_clock' ESCAPE '\' ORDER BY name`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	tables := []string{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			t.Fatal(err)
-		}
-		tables = append(tables, strings.TrimSuffix(name, "__crsql_clock"))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
+	tables := slices.Sorted(maps.Keys(fieldPolicies))
 	want, err := json.MarshalIndent(tables, "", "  ")
 	if err != nil {
 		t.Fatal(err)

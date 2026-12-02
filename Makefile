@@ -131,7 +131,10 @@ install: release
 	   echo "Installed $$dest"; \
 	 done
 
-dev-deploy: ui-stage install
+dev-deploy:
+	$(MAKE) ui-stage
+	./scripts/local-release.sh --check-cutover-only oracle-vm $(HOSTS)
+	$(MAKE) install
 	"$(INSTALL_DIR)/$(BINARY)" gateway stop
 	"$(INSTALL_DIR)/$(BINARY)" gateway start
 	"$(INSTALL_DIR)/$(BINARY)" deploy

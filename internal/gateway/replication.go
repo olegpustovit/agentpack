@@ -23,7 +23,7 @@ type replicaContact struct {
 	NeedsTrust  bool      `json:"needs_trust,omitempty"`
 	Schema      int       `json:"schema_version,omitempty"`
 	Version     int64     `json:"version,omitempty"`
-	Lag         *int64    `json:"lag,omitempty"`
+	Lag         int64     `json:"lag,omitempty"`
 }
 
 // enrollPeer pairs an allowed peer; an unclaimed gateway first closes its claim window to join the mesh's accounts.

@@ -16,4 +16,3 @@ CREATE TABLE usage_hourly (
     agent_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, node_id, harness, folder_id, model)
 );
-SELECT crsql_as_crr('usage_hourly');

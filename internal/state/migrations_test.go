@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
+
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -315,35 +315,6 @@ func TestAheadSchemaIsNotChanged(t *testing.T) {
 	}
 }
 
-func TestReplicatedAlterMigrationMarkers(t *testing.T) {
-	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	enroll := regexp.MustCompile(`(?i)\bcrsql_as_crr\s*\(\s*'([a-z0-9_]+)'\s*\)`)
-	alter := regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+["\x60\[]?([a-z0-9_]+)`)
-	replicated := map[string]bool{}
-	for _, file := range files {
-		body, err := migrationFiles.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		first, _, _ := strings.Cut(string(body), "\n")
-		sqlText := regexp.MustCompile(`(?m)--[^\n]*`).ReplaceAllString(string(body), "")
-		for _, statement := range strings.Split(sqlText, ";") {
-			for _, match := range alter.FindAllStringSubmatch(statement, -1) {
-				table := strings.ToLower(match[1])
-				if replicated[table] && first != "-- crsql-alter: "+table {
-					t.Errorf("%s alters replicated table %s without its first-line marker", file, table)
-				}
-			}
-			for _, match := range enroll.FindAllStringSubmatch(statement, -1) {
-				replicated[strings.ToLower(match[1])] = true
-			}
-		}
-	}
-}
-
 // Readers filter events by kind through the derived column and its index, never by parsing every body.
 func TestConversationEventKindIsIndexed(t *testing.T) {
 	store, err := Open(t.TempDir())
@@ -435,46 +406,28 @@ func TestOwnerBindingsMigrationMovesPseudoRows(t *testing.T) {
 	}
 }
 
-// Sync reads clock tables by db_version alone; cr-sqlite's own index leads with site_id.
-func TestClockTablesHaveVersionIndex(t *testing.T) {
-	store, err := Open(t.TempDir())
+func TestPlainAlterMigratesCapture(t *testing.T) {
+	home := t.TempDir()
+	store, err := Open(home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	plan := func() string {
-		t.Helper()
-		rows, err := store.Reader.Query("EXPLAIN QUERY PLAN SELECT * FROM conversation_events__crsql_clock WHERE db_version>?", 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var plan strings.Builder
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-				t.Fatal(err)
-			}
-			plan.WriteString(detail + "\n")
-		}
-		return plan.String()
-	}
-	if got := plan(); !strings.Contains(got, "conversation_events__crsql_clock_dbv") {
-		t.Fatalf("plan does not use the version index:\n%s", got)
-	}
-	// A later crsql-alter migration on an existing database keeps the index.
 	fixture := fstest.MapFS{}
 	files, _ := fs.Glob(migrationFiles, "migrations/*.sql")
 	for _, name := range files {
 		data, _ := fs.ReadFile(migrationFiles, name)
 		fixture[name] = &fstest.MapFile{Data: data}
 	}
-	fixture[fmt.Sprintf("migrations/%04d_alter.sql", len(files)+1)] = &fstest.MapFile{Data: []byte("-- crsql-alter: conversation_events\nALTER TABLE conversation_events ADD COLUMN extra TEXT;\n")}
+	fixture[fmt.Sprintf("migrations/%04d_alter.sql", len(files)+1)] = &fstest.MapFile{Data: []byte("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT '';")}
 	if err := migrate(t.Context(), store.DB, fixture); err != nil {
 		t.Fatal(err)
 	}
-	if got := plan(); !strings.Contains(got, "conversation_events__crsql_clock_dbv") {
-		t.Fatalf("plan after crsql-alter does not use the version index:\n%s", got)
+	if _, err := store.DB.Exec("INSERT INTO users(email,nickname) VALUES ('owner@example.test','test')"); err != nil {
+		t.Fatal(err)
+	}
+	var nickname string
+	if err := store.Reader.QueryRow("SELECT value FROM sync_log WHERE \"table\"='users' AND \"column\"='nickname'").Scan(&nickname); err != nil || nickname != "test" {
+		t.Fatalf("new field missing from log: %q %v", nickname, err)
 	}
 }

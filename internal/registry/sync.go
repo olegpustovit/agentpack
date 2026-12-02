@@ -14,8 +14,8 @@ var ErrInvalidChange = errors.New("invalid registry change")
 
 // A peer's registry change that validateChanges refuses is quarantined.
 func init() {
-	state.RegisterValidation("registry_", func(store *state.Store, change state.Change) (string, error) {
-		err := validateChanges(store, []state.Change{change})
+	state.RegisterValidation("registry_", func(_ *state.Store, change state.Change) (string, error) {
+		err := validateChanges([]state.Change{change})
 		if errors.Is(err, ErrInvalidChange) {
 			return err.Error(), nil
 		}
@@ -24,7 +24,7 @@ func init() {
 }
 
 // validateChanges checks public records before a peer page can enter the local database.
-func validateChanges(store *state.Store, changes []state.Change) error {
+func validateChanges(changes []state.Change) error {
 	for _, change := range changes {
 		if !strings.HasPrefix(change.Table, "registry_") || change.Column != "body" {
 			continue
@@ -33,17 +33,7 @@ func validateChanges(store *state.Store, changes []state.Change) error {
 		if change.Value.Type != "text" || json.Unmarshal(change.Value.Data, &body) != nil {
 			return fmt.Errorf("%w: invalid registry change body", ErrInvalidChange)
 		}
-		rows, err := store.Reader.Query("SELECT cell FROM crsql_unpack_columns(?)", change.PK)
-		if err != nil {
-			return err
-		}
-		var id string
-		validKey := rows.Next() && rows.Scan(&id) == nil && !rows.Next()
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
+		id, validKey := state.TextKey(change.PK)
 		if !validKey {
 			return fmt.Errorf("%w: invalid registry change key", ErrInvalidChange)
 		}

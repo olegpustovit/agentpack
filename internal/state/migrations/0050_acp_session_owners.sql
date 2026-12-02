@@ -9,7 +9,6 @@ CREATE TABLE acp_session_owners (
     owner_email TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(node_id, key)
 );
-SELECT crsql_as_crr('acp_session_owners');
 -- An id is ownership-<site hex>-<key>; import markers (empty owner) are dropped.
 INSERT OR IGNORE INTO acp_session_owners(node_id,key,folder_id,harness,started_by,owner_email)
     SELECT node_id, substr(id, 11 + instr(substr(id, 11), '-')), folder_id, harness, started_by, owner_email

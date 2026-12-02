@@ -3,4 +3,3 @@ CREATE TABLE omp_settings (
     key TEXT NOT NULL PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
-SELECT crsql_as_crr('omp_settings');

@@ -9,7 +9,6 @@ CREATE TABLE push_keys (
     private_key TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT 0
 );
-SELECT crsql_as_crr('push_keys');
 CREATE TABLE push_subscriptions (
     endpoint TEXT NOT NULL PRIMARY KEY,
     email TEXT NOT NULL DEFAULT '',
@@ -19,7 +18,6 @@ CREATE TABLE push_subscriptions (
     created_node TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT 0
 );
-SELECT crsql_as_crr('push_subscriptions');
 CREATE INDEX push_subscriptions_email ON push_subscriptions(email);
 INSERT INTO push_keys(public_key,private_key,created_at)
  SELECT public_key,private_key,CAST(strftime('%s','now') AS INTEGER)*1000 FROM push_keys_local;

@@ -350,6 +350,12 @@ func addInternalCommands(root *cobra.Command, leaf func(use, short string) *cobr
 		Args:   cobra.NoArgs,
 		RunE:   runStateSelfcheck,
 	})
+	root.AddCommand(&cobra.Command{
+		Use:    "state-cutover-status",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE:   runStateCutoverStatus,
+	})
 }
 
 // leafInvocation names a parsed command by its top-level command, with the

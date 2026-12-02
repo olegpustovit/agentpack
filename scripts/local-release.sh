@@ -11,6 +11,42 @@ cd "$(dirname "$0")/.."
 ssh() { command ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$@"; }
 scp() { command scp -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$@"; }
 
+# Check all target processes while the old controller can still read legacy
+# peer cursors. A session-worker can run before its gateway sees any record.
+check_cutover() {
+    [ "${FORCE:-0}" != 1 ] || return 0
+    legacy=$(python3 scripts/check-state-cutover.py) || return
+    [ "$legacy" = legacy ] || return 0
+    for target in "$@"; do
+        if ssh "$target" uname -s >/dev/null 2>&1; then
+            ssh "$target" /bin/sh -s <<'EOF' || { echo "$target: cutover worker check failed" >&2; return 1; }
+set -eu
+processes=$(ps -x -ww -o command=)
+if printf '%s\n' "$processes" | grep -Eq ' session-worker[[:space:]]*$'; then
+    echo "Legacy session workers are still running" >&2
+    exit 1
+fi
+EOF
+        else
+            # The check script is encoded so neither OpenSSH shell can reinterpret its syntax.
+            script=$(cat <<'EOF'
+$ErrorActionPreference = 'Stop'
+if (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '\s+session-worker\s*$' }) {
+    throw 'Legacy session workers are still running'
+}
+EOF
+)
+            ssh "$target" "powershell -NoProfile -NonInteractive -EncodedCommand $(printf '%s' "$script" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)" || { echo "$target: cutover worker check failed" >&2; return 1; }
+        fi
+    done
+}
+
+if [ "${1:-}" = --check-cutover-only ]; then
+    shift
+    check_cutover "$@"
+    exit
+fi
+
 if [ "${1:-}" = --install-host ]; then
     out=$2
     host=$3
@@ -67,6 +103,10 @@ echo "Built $version in $out"
 fi
 
 if [ "${1:-}" != --install-host ]; then
+    # Check after building, immediately before installing on the first host.
+    if [ "$#" -gt 0 ]; then
+        check_cutover "$@"
+    fi
     result=0
     for host in "$@"; do
         if ! "$0" --install-host "$out" "$host"; then
@@ -95,7 +135,7 @@ foreach ($name in 'ap.exe','agentpack.exe') {
   Copy-Item $new $path
 }
 Remove-Item $new
-& { $ErrorActionPreference = 'Continue'; & (Join-Path $bin 'ap.exe') gateway start *> $null }
+& { $ErrorActionPreference = 'Continue'; & (Join-Path $bin 'ap.exe') gateway start 1> $null }
 if ($LASTEXITCODE) { throw "gateway start exited $LASTEXITCODE" }
 "$env:COMPUTERNAME`: $(& (Join-Path $bin 'ap.exe') --version)"
 EOF

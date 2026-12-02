@@ -82,8 +82,8 @@ func (s *Store) readObject(id string, target any) error {
 }
 
 type objectStamp struct {
-	id, site    string
-	version, cl int64
+	id, site string
+	version  int64
 }
 
 type memoKey struct{ kind, id string }
@@ -128,8 +128,7 @@ type stampCache struct {
 	byID    map[string]objectStamp
 }
 
-// bodyStamps answers every lookup from one crsql_changes scan until the database version moves:
-// a per-object query scans the whole change table each time, which made Library reads O(objects × changes).
+// bodyStamps reads the indexed field clocks once per registry change.
 func (s *Store) bodyStamps() (map[string]objectStamp, error) {
 	version, err := s.dbVersion()
 	if err != nil {
@@ -140,41 +139,19 @@ func (s *Store) bodyStamps() (map[string]objectStamp, error) {
 	if s.stamps.byID != nil && s.stamps.version == version {
 		return s.stamps.byID, nil
 	}
-	digests := map[string]string{}
-	rows, err := s.sql.Reader.Query(`SELECT digest,crsql_pack_columns(digest) FROM registry_objects
- UNION ALL SELECT digest,crsql_pack_columns(digest) FROM registry_names`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var digest string
-		var pk []byte
-		if err := rows.Scan(&digest, &pk); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		digests[string(pk)] = digest
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
-	byID := make(map[string]objectStamp, len(digests))
-	rows, err = s.sql.Reader.Query(`SELECT pk,col_version,cl,site_id FROM crsql_changes
- WHERE "table" IN ('registry_objects','registry_names') AND cid='body'`)
+	rows, err := s.sql.Reader.Query(`SELECT json_extract(CAST(pk AS TEXT),'$[0]'),hlc,node FROM field_clock
+	WHERE "table" IN ('registry_objects','registry_names') AND "column"='body'`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	byID := map[string]objectStamp{}
 	for rows.Next() {
-		var pk, site []byte
 		var stamp objectStamp
-		if err := rows.Scan(&pk, &stamp.version, &stamp.cl, &site); err != nil {
+		if err := rows.Scan(&stamp.id, &stamp.version, &stamp.site); err != nil {
 			return nil, err
 		}
-		if digest, ok := digests[string(pk)]; ok {
-			stamp.id, stamp.site = digest, string(site)
-			byID[digest] = stamp
-		}
+		byID[stamp.id] = stamp
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -268,15 +245,11 @@ func (s *Store) readIndex() (index, error) {
 	return index{Agentpacks: maps.Clone(idx.Agentpacks), Packages: idx.Packages}, nil
 }
 
-// dbVersion is the newest change to a table the index reads. Each clock table's db_version index answers it
-// directly; the database-wide version moves on every streamed chat flush and would rebuild the index constantly.
+// Streaming writes do not invalidate the Library index.
 func (s *Store) dbVersion() (int64, error) {
 	var version int64
-	err := s.sql.Reader.QueryRow(`SELECT max(
- (SELECT coalesce(max(db_version),0) FROM registry_objects__crsql_clock),
- (SELECT coalesce(max(db_version),0) FROM registry_names__crsql_clock),
- (SELECT coalesce(max(db_version),0) FROM registry_heads__crsql_clock),
- (SELECT coalesce(max(db_version),0) FROM registry_tombstones__crsql_clock))`).Scan(&version)
+	err := s.sql.Reader.QueryRow(`SELECT coalesce(sum(version),0) FROM sync_table_versions
+	WHERE "table" IN ('registry_objects','registry_names','registry_heads','registry_tombstones')`).Scan(&version)
 	return version, err
 }
 

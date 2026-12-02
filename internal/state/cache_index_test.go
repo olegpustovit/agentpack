@@ -29,9 +29,7 @@ func TestOpenCacheIndexDropsLegacyAndUsesPrivatePlainSQLite(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO aliases(alias,cache_key) VALUES ('a','key')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("SELECT crsql_db_version()"); err == nil {
-		t.Fatal("cache index loaded cr-sqlite")
-	}
+
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

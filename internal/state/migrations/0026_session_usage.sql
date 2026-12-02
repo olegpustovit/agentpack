@@ -1,4 +1,3 @@
--- crsql-alter: sessions
 ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;

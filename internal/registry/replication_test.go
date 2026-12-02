@@ -22,7 +22,7 @@ func registryChanges(t *testing.T, s *Store) []state.Change {
 
 func applyRegistryChanges(t *testing.T, to *Store, changes []state.Change) {
 	t.Helper()
-	if err := validateChanges(to.sql, changes); err != nil {
+	if err := validateChanges(changes); err != nil {
 		t.Fatal(err)
 	}
 	if err := to.sql.Replicator().Apply(t.Context(), changes); err != nil {
@@ -153,7 +153,7 @@ func TestRegistryChangesRejectChangedDigestAndMalformedObjects(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := validateChanges(target.sql, registryChanges(t, source)); err == nil {
+	if err := validateChanges(registryChanges(t, source)); err == nil {
 		t.Fatal("malformed object accepted")
 	}
 	source = mustStore(t)
@@ -167,7 +167,7 @@ func TestRegistryChangesRejectChangedDigestAndMalformedObjects(t *testing.T) {
 			break
 		}
 	}
-	if err := validateChanges(target.sql, changes); err == nil || !strings.Contains(err.Error(), "object") {
+	if err := validateChanges(changes); err == nil || !strings.Contains(err.Error(), "object") {
 		t.Fatalf("changed digest accepted: %v", err)
 	}
 	if ids, err := target.objectIDs(); err != nil || len(ids) != 0 {

@@ -5,4 +5,3 @@ CREATE TABLE agent_credentials (
     key TEXT NOT NULL PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
-SELECT crsql_as_crr('agent_credentials');

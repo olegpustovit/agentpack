@@ -8,4 +8,3 @@ CREATE TABLE agent_snapshots (
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (node_id, harness, definition_root, mode, agent_version)
 );
-SELECT crsql_as_crr('agent_snapshots');

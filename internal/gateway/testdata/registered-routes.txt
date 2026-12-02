@@ -68,8 +68,8 @@ GET /api/sessions/{id}/shells
 GET /api/sessions/{id}/terminal
 GET /api/settings
 GET /api/status
-GET /api/sync/changes
 GET /api/sync/events
+GET /api/sync/log
 GET /api/topology
 GET /api/ui-usage
 GET /api/usage

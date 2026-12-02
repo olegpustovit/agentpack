@@ -704,24 +704,33 @@ func TestNewMainCapturesItsOwnNewerBodyBeforeOldPruning(t *testing.T) {
 }
 
 func TestArchivedEditsRelayThroughIntermediatePeer(t *testing.T) {
-	main, _ := identityGateway(t, t.TempDir(), nil)
-	worker, _ := identityGateway(t, t.TempDir(), nil)
-	relay, _ := identityGateway(t, t.TempDir(), nil)
-	if err := main.auth.store.BindNode(t.Context(), "main"); err != nil {
-		t.Fatal(err)
+	main, mainToRelay := registryGateway(t, "main", "relay")
+	worker, workerToMain := registryGateway(t, "worker", "main")
+	relay, relayToMain := registryGateway(t, "relay", "main")
+	workerToRelay := syncPeerServer(t, worker, "relay")
+	for g, peers := range map[*Gateway][]string{main: {"relay"}, worker: {"main", "relay"}, relay: {"main"}} {
+		for _, peer := range peers {
+			if err := g.options.Library.Store.EnrollPeer(peer); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if err := worker.auth.store.BindNode(t.Context(), "worker"); err != nil {
-		t.Fatal(err)
+	pull := func(to *Gateway, from *httptest.Server) {
+		t.Helper()
+		endpoint, _ := url.Parse(from.URL)
+		if _, _, err := pullState(t.Context(), to.store, from.Client(), endpoint, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	archiveRoles(t, main, "main", "main")
 	now := time.Now()
 	const id = "session-archive-relay"
 	archiveFixture(t, worker, id, now.Add(-8*24*time.Hour), 2, 1, 2)
-	syncArchiveFixture(t, worker.auth.store, main.auth.store)
+	pull(main, workerToMain)
 	if count, err := main.archivePass(t.Context(), now); err != nil || count != 1 {
 		t.Fatalf("archive: %d %v", count, err)
 	}
-	syncArchiveFixture(t, main.auth.store, relay.auth.store)
+	pull(relay, mainToRelay)
 	if err := network.PersistConversationChangesSince(t.Context(), worker.auth.store.DB, id, acp.LogChanges{
 		LastSeq: 3, Removed: []int64{2}, Entries: []acp.LogEntry{
 			{Seq: 1, Kind: "agent_message_chunk", Payload: json.RawMessage(`{"text":{"text":"relayed coalesced edit"}}`)},
@@ -730,7 +739,7 @@ func TestArchivedEditsRelayThroughIntermediatePeer(t *testing.T) {
 	}, 0, false); err != nil {
 		t.Fatal(err)
 	}
-	syncArchiveFixture(t, worker.auth.store, relay.auth.store)
+	pull(relay, workerToRelay)
 	var edits int
 	if err := relay.auth.store.Reader.QueryRow("SELECT count(*) FROM archive_edits").Scan(&edits); err != nil || edits != 2 {
 		t.Fatalf("relay did not preserve edit and delete: %d %v", edits, err)
@@ -742,7 +751,7 @@ func TestArchivedEditsRelayThroughIntermediatePeer(t *testing.T) {
 	if err := worker.auth.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	syncArchiveFixture(t, relay.auth.store, main.auth.store)
+	pull(main, relayToMain)
 	if _, err := main.auth.store.DB.Exec("CREATE TRIGGER crash_archive_ack BEFORE DELETE ON archive_edits BEGIN SELECT RAISE(ABORT,'crash after archive commit'); END"); err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +771,7 @@ func TestArchivedEditsRelayThroughIntermediatePeer(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "relayed coalesced edit") || !strings.Contains(w.Body.String(), `"seq":3`) || strings.Contains(w.Body.String(), `"seq":2`) {
 		t.Fatalf("relay lost edits: %d %s", w.Code, w.Body.String())
 	}
-	syncArchiveFixture(t, main.auth.store, relay.auth.store)
+	pull(relay, mainToRelay)
 	for _, table := range []string{"archive_edits", "conversation_events"} {
 		var count int
 		if err := relay.auth.store.Reader.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
@@ -776,7 +785,7 @@ func TestArchivedEditsRelayThroughIntermediatePeer(t *testing.T) {
 	if err := relay.auth.store.Reader.QueryRow("SELECT count(*) FROM archive_edits").Scan(&edits); err != nil || edits != 0 {
 		t.Fatalf("replay resurrected a journal row: %d %v", edits, err)
 	}
-	syncArchiveFixture(t, relay.auth.store, main.auth.store)
+	pull(main, relayToMain)
 	if err := main.auth.store.Reader.QueryRow("SELECT count(*) FROM archive_edits").Scan(&edits); err != nil || edits != 0 {
 		t.Fatalf("acknowledged edits returned: %d %v", edits, err)
 	}

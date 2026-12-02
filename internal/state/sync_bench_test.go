@@ -1,6 +1,7 @@
 package state
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -55,4 +56,41 @@ func BenchmarkChangesFirstSync(b *testing.B) {
 			}
 		})
 	}
+}
+
+func BenchmarkInsertEvents(b *testing.B) {
+	const count = 10_000
+	for range b.N {
+		b.StopTimer()
+		s, err := Open(b.TempDir())
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := s.DB.Exec("INSERT INTO sessions(id,node_id) VALUES ('s'," + LocalNodeSQL + ")"); err != nil {
+			b.Fatal(err)
+		}
+		body := strings.Repeat("x", 200)
+		b.StartTimer()
+		err = Transaction(b.Context(), s.DB, func(tx *sql.Tx) error {
+			insert, err := tx.Prepare("INSERT INTO conversation_events(session_id,seq,body) VALUES ('s',?,?)")
+			if err != nil {
+				return err
+			}
+			defer insert.Close()
+			for i := 1; i <= count; i++ {
+				if _, err := insert.Exec(i, body); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		b.StopTimer()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(count, "events/op")
 }

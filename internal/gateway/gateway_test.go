@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,6 +349,71 @@ func TestNodeRequestStreamStopsAtLimit(t *testing.T) {
 	got.Reset()
 	if err := NodeRequestStream(context.Background(), home, http.MethodGet, "/exact", &got, 3); err != nil || got.String() != "abc" {
 		t.Fatalf("exact response = %q, %v; want success", got.String(), err)
+	}
+}
+
+func TestWaitForGatewayAllowsDelayedLegacyStartup(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "state.db")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenPlain(path, state.PlainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("CREATE TABLE crsql_site_id (id INTEGER)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	if err := os.Mkdir(filepath.Join(home, "network"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(network.NodeRecord{Address: server.Listener.Addr().String(), Secret: strings.Repeat("x", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "network", "node.json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := waitForGateway(ctx, home, nil, 0); err != nil || calls.Load() != 2 {
+		t.Fatalf("legacy migration did not wait for readiness: %v, %d probes", err, calls.Load())
+	}
+}
+
+func TestEnsureNodeReportsEarlyProcessExitAndDiagnosticLog(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake executable is a shell script")
+	}
+	home := t.TempDir()
+	executable := filepath.Join(home, "ap")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho 'test gateway startup failure' >&2\nexit 7\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	logPath := filepath.Join(home, "network", "gateway.log")
+	if err := EnsureNode(ctx, home, executable); err == nil || !strings.Contains(err.Error(), "exit status 7") ||
+		!strings.Contains(err.Error(), logPath) {
+		t.Fatalf("startup did not report the process exit and log path: %v", err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil || !bytes.Contains(log, []byte("test gateway startup failure")) {
+		t.Fatalf("startup discarded diagnostics: %q, %v", log, err)
 	}
 }
 

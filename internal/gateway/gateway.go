@@ -348,7 +348,7 @@ func (g *Gateway) buildHandler() http.Handler {
 				authFailure(w, r, "account state unavailable", err)
 				return
 			}
-			if !hasAccounts && (!g.peer(peer).Mesh || !(r.Method == http.MethodGet && (r.URL.Path == "/api/sync/changes" || r.URL.Path == "/api/sync/events" || r.URL.Path == "/api/events"))) {
+			if !hasAccounts && (!g.peer(peer).Mesh || !(r.Method == http.MethodGet && (r.URL.Path == "/api/sync/log" || r.URL.Path == "/api/sync/events" || r.URL.Path == "/api/events"))) {
 				http.Error(w, "waiting for mesh accounts", http.StatusForbidden)
 				return
 			}
@@ -729,24 +729,46 @@ func EnsureNode(ctx context.Context, home, executable string) error {
 	if err = command.Start(); err != nil {
 		return err
 	}
-	go command.Wait()
-	return WaitForGateway(ctx, home)
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+	return waitForGateway(ctx, home, exited, 10*time.Second)
 }
 
 // WaitForGateway waits for the selected background launcher to publish a healthy endpoint.
 func WaitForGateway(ctx context.Context, home string) error {
+	return waitForGateway(ctx, home, nil, 10*time.Second)
+}
+
+func waitForGateway(ctx context.Context, home string, exited <-chan error, timeout time.Duration) error {
+	// A systemd or launchd start may have already entered the migration. Its
+	// committed schema remains readable until the whole upgrade commits.
+	legacy, _ := state.LegacyCutoverPending(ctx, home)
+	if legacy {
+		timeout = 5 * time.Minute
+	}
+	probe, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-timer.C:
+		case err := <-exited:
+			if err == nil {
+				err = errors.New("process exited")
+			}
+			return fmt.Errorf("gateway exited before becoming ready (see %s): %w", filepath.Join(home, "network", "gateway.log"), err)
+		case <-probe.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if legacy {
+				return errors.New("gateway startup timed out during the legacy state migration")
+			}
 			return errors.New("gateway startup timed out")
 		case <-ticker.C:
-			if _, err := NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
+			if _, err := NodeRequest(probe, home, "GET", "/healthz"); err == nil {
 				return nil
 			}
 		}

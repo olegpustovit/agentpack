@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -50,13 +49,20 @@ func registryGateway(t *testing.T, node, caller string) (*Gateway, *httptest.Ser
 		}
 	})
 	g.options.Library.Store = store
-	mux := http.NewServeMux()
-	g.registerStateSync(mux)
+	return g, syncPeerServer(t, g, caller)
+}
+
+// Simulate the tailnet identity at the boundary, then use the real gateway
+// route, authentication and page handlers over HTTP.
+func syncPeerServer(t *testing.T, g *Gateway, caller string) *httptest.Server {
+	t.Helper()
+	var identity mesh.Identity
+	identity.Node.StableID = caller
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, caller)))
+		g.ServePeer(w, r, nil, identity)
 	}))
 	t.Cleanup(server.Close)
-	return g, server
+	return server
 }
 
 func pullRegistry(t *testing.T, to *Gateway, server *httptest.Server) error {
@@ -154,7 +160,7 @@ func TestLibraryStatePageQuarantinesChangedDigestAndAdvancesCursor(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor, err := b.auth.store.Replicator().Cursor(t.Context(), site)
+	cursor, err := b.auth.store.Replicator().Position(t.Context(), site)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +170,7 @@ func TestLibraryStatePageQuarantinesChangedDigestAndAdvancesCursor(t *testing.T)
 	if err := pullRegistry(t, b, server); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := b.auth.store.Replicator().Cursor(t.Context(), site); err != nil || after <= cursor {
+	if after, err := b.auth.store.Replicator().Position(t.Context(), site); err != nil || after <= cursor {
 		t.Fatalf("quarantine did not advance cursor: %d %d %v", cursor, after, err)
 	}
 	var rejected int
@@ -184,7 +190,7 @@ func TestReplicationIdentityCannotBeSuppliedInHeaders(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
-	request := httptest.NewRequest("GET", "/api/sync/changes?schema=1", nil)
+	request := httptest.NewRequest("GET", "/api/sync/log?schema=1", nil)
 	request.Header.Set("X-Agentpack-Peer", "claimed")
 	request.Header.Set("Authorization", "Bearer local-secret")
 	response := httptest.NewRecorder()
@@ -233,7 +239,7 @@ func TestPullerRestartsWhenSourceCursorIsAhead(t *testing.T) {
 	}
 	site, _ := src.auth.store.SiteID(t.Context())
 	// The destination saw versions a restored source no longer has.
-	if err := dst.auth.store.Replicator().SetCursor(t.Context(), site, 1<<40); err != nil {
+	if _, err := dst.auth.store.DB.ExecContext(t.Context(), "INSERT INTO peer_positions(origin,seq) VALUES (?,?)", site, 1<<40); err != nil {
 		t.Fatal(err)
 	}
 	if err := pullRegistry(t, dst, srcServer); err != nil {
@@ -243,7 +249,7 @@ func TestPullerRestartsWhenSourceCursorIsAhead(t *testing.T) {
 	if err := dst.auth.store.Reader.QueryRow("SELECT name FROM sessions WHERE id='kept'").Scan(&name); err != nil {
 		t.Fatalf("puller did not restart from the beginning: %v", err)
 	}
-	if cursor, _ := dst.auth.store.Replicator().Cursor(t.Context(), site); cursor >= 1<<40 {
+	if cursor, _ := dst.auth.store.Replicator().Position(t.Context(), site); cursor >= 1<<40 {
 		t.Fatalf("cursor stayed ahead: %d", cursor)
 	}
 }

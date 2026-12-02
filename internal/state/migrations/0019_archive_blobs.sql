@@ -3,7 +3,6 @@ CREATE TABLE archive_blobs (
     sha TEXT NOT NULL,
     PRIMARY KEY (session_id, sha)
 );
-SELECT crsql_as_crr('archive_blobs');
 
 CREATE TABLE archive_cleanup (
     session_id TEXT NOT NULL PRIMARY KEY,

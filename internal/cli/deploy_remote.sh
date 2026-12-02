@@ -21,6 +21,12 @@ trap 'rm -rf -- "$work"' EXIT
 install -m 0755 "$upload/agentpack" "$work/agentpack"
 printf '%s  %s\n' "$expected" "$work/agentpack" | sha256sum --check --status
 binary="$base/agentpack"
+cutover=$(AGENTPACK_HOME="$state" "$work/agentpack" state-cutover-status)
+case "$cutover" in
+  current) ready_seconds=30 ;;
+  legacy) ready_seconds=300 ;;
+  *) echo 'Could not identify the gateway state schema.' >&2; exit 1 ;;
+esac
 cat >"$work/agentpack-gateway.service" <<'UNIT'
 [Unit]
 Description=Agentpack public gateway
@@ -51,8 +57,16 @@ for path in "$binary" "$unit"; do
 done
 rollback() {
   trap - ERR
+  if ! systemctl --user stop agentpack-gateway.service; then
+    echo 'Could not stop the gateway after deployment failed. Keeping the installed binary and service configuration.' >&2
+    exit 1
+  fi
+  if [[ "$cutover" == legacy ]] &&
+     [[ "$(AGENTPACK_HOME="$state" "$work/agentpack" state-cutover-status)" != legacy ]]; then
+    echo 'Deployment failed after the state schema changed. Keeping the new binary and service configuration.' >&2
+    exit 1
+  fi
   echo 'Deployment failed; restoring the previous binary and service configuration.' >&2
-  systemctl --user stop agentpack-gateway.service || true
   for path in "$binary" "$unit"; do
     if [[ -f "$work/$(basename "$path").before" ]]; then
       cp -p "$work/$(basename "$path").before" "$path"
@@ -73,11 +87,17 @@ systemctl --user daemon-reload
 systemctl --user enable agentpack-gateway.service
 systemctl --user restart agentpack-gateway.service
 healthy=false
-for attempt in {1..30}; do
+deadline=$((SECONDS + ready_seconds))
+while (( SECONDS < deadline )); do
   if systemctl --user is-active --quiet agentpack-gateway.service && curl --fail --silent --max-time 2 -H 'Host: agentpack.microapps.space' http://127.0.0.1:7420/api/status | grep -q 'claimed'; then healthy=true; break; fi
+  if systemctl --user is-failed --quiet agentpack-gateway.service; then break; fi
   sleep 1
 done
-"$healthy"
+if ! "$healthy"; then
+  echo 'Gateway failed to become ready.' >&2
+  systemctl --user status --no-pager agentpack-gateway.service >&2 || true
+  false
+fi
 curl --fail --silent --max-time 20 https://agentpack.microapps.space/api/status | grep -q 'claimed'
 if [[ -f "$work/agentpack.before" ]]; then install -m 0755 "$work/agentpack.before" "$base/agentpack.previous"; fi
 trap - ERR

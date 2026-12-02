@@ -14,54 +14,31 @@ type archiveClock struct {
 	CL       int64  `json:"cl"`
 	Version  int64  `json:"version"`
 	Site     []byte `json:"site"`
+	Node     string `json:"node,omitempty"`
 	Hash     string `json:"hash"`
 	PrunedBy []byte `json:"pruned_by"`
 }
 
 var ErrArchivePending = errors.New("newer archived history awaits the main gateway; retry after archive handover")
 
-// archiveGuardError names the live session an incoming archive marker would prune.
-type archiveGuardError struct{ session string }
-
-func (e archiveGuardError) Error() string { return ErrArchivePending.Error() }
-func (e archiveGuardError) Unwrap() error { return ErrArchivePending }
-
-// archiveDataError is a peer change whose archived history cannot be preserved; retrying never helps.
-type archiveDataError struct {
-	version int64
-	err     error
-}
-
-func (e archiveDataError) Error() string { return e.err.Error() }
-
 func archivedValueHash(body string) string {
 	sum := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(sum[:])
 }
 
-func archiveUpdatePending(clock archiveClock, body string, previous archiveClock) bool {
-	if clock.CL != previous.CL {
-		return clock.CL > previous.CL
-	}
-	if clock.Version != previous.Version {
-		return clock.Version > previous.Version
-	}
-	return !bytes.Equal(clock.Site, previous.Site) || archivedValueHash(body) != previous.Hash
-}
-
-// RememberArchiveClocks retains original event clocks before archive pruning creates tombstones.
+// RememberArchiveClocks retains the copied body stamps before live pruning.
 func RememberArchiveClocks(ctx context.Context, tx *sql.Tx, id string) error {
-	rows, err := tx.QueryContext(ctx, `WITH keys AS MATERIALIZED (
- SELECT crsql_pack_columns(session_id,seq) AS pk FROM conversation_events WHERE session_id=?
- )
- SELECT c.pk,c.cl,c.col_version,c.site_id,c.val,crsql_site_id()
- FROM crsql_changes c CROSS JOIN keys k ON c.pk=k.pk
- WHERE c."table"='conversation_events' AND c.cid='body'`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT f.pk,f.hlc,f.node,f.origin,e.body,m.site
+ FROM conversation_events e CROSS JOIN event_clock f
+ ON f.pk=CAST(json_array(e.session_id,e.seq) AS BLOB) AND NOT f.deleted
+ CROSS JOIN sync_meta m WHERE e.session_id=?`, id)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	insert, err := tx.PrepareContext(ctx, "INSERT OR IGNORE INTO archive_event_clocks(pk,clock) VALUES (?,?)")
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO archive_event_clocks(pk,clock) VALUES (?,?)
+	ON CONFLICT(pk) DO UPDATE SET clock=json_set(clock,'$.pruned_by',json_extract(excluded.clock,'$.pruned_by'))
+	WHERE json_extract(clock,'$.pruned_by') IS NOT json_extract(excluded.clock,'$.pruned_by')`)
 	if err != nil {
 		return err
 	}
@@ -69,52 +46,50 @@ func RememberArchiveClocks(ctx context.Context, tx *sql.Tx, id string) error {
 	for rows.Next() {
 		var pk []byte
 		var clock archiveClock
-		var value string
-		if err := rows.Scan(&pk, &clock.CL, &clock.Version, &clock.Site, &value, &clock.PrunedBy); err != nil {
+		var body string
+		if err := rows.Scan(&pk, &clock.Version, &clock.Node, &clock.Site, &body, &clock.PrunedBy); err != nil {
 			return err
 		}
-		clock.Hash = archivedValueHash(value)
-		body, err := json.Marshal(clock)
+		clock.CL = 1
+		clock.Hash = archivedValueHash(body)
+		data, err := json.Marshal(clock)
 		if err != nil {
 			return err
 		}
-		if _, err := insert.ExecContext(ctx, pk, string(body)); err != nil {
+		if _, err := insert.ExecContext(ctx, pk, string(data)); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
 }
 
-func guardArchiveMarkers(ctx context.Context, tx *sql.Tx, changes []Change, values []any) error {
-	markers := map[string]bool{}
-	for i, change := range changes {
-		if change.Table == "sessions" && change.Column == "archived_at" {
-			if value, ok := values[i].(int64); ok && value > 0 {
-				var id string
-				if err := tx.QueryRowContext(ctx, "SELECT cell FROM crsql_unpack_columns(?)", change.PK).Scan(&id); err != nil {
-					return err
-				}
-				markers[id] = true
-			}
-		}
+// PruneArchivedEvents distinguishes a verified archive copy from an owner's
+// deletion of a coalesced event. Both operations travel in the origin log.
+func PruneArchivedEvents(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET prune=1 WHERE id=1"); err != nil {
+		return err
 	}
-	if len(markers) > 0 {
-		for id := range markers {
-			var pending bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND node_id=`+LocalNodeSQL+`
- AND ended_at=0 AND conversation_state IN ('working','needs_you'))`, id).Scan(&pending); err != nil {
-				return err
-			}
-			if pending {
-				return archiveGuardError{id}
-			}
-		}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM conversation_events WHERE session_id=?", id); err != nil {
+		return err
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET prune=0 WHERE id=1"); err != nil {
+		return err
+	}
+	var enrolled bool
+	var site []byte
+	var seq int64
+	if err := tx.QueryRowContext(ctx, `SELECT site,(SELECT seq FROM peer_positions WHERE origin=site),
+	 EXISTS(SELECT 1 FROM registry_peers WHERE mesh=1 AND removed=0) FROM sync_meta WHERE id=1`).Scan(&site, &seq, &enrolled); err != nil {
+		return err
+	}
+	if enrolled {
+		return nil
+	}
+	return collectTombstones(ctx, tx, site, seq)
 }
 
 func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit archiveEdit, body string) error {
-	id, seq, err := eventKey(ctx, tx, edit.PK)
+	id, seq, err := eventKey(edit.PK)
 	if err != nil {
 		return err
 	}
@@ -125,9 +100,16 @@ func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit arc
 	if !archived {
 		return ErrArchivePending
 	}
+	// Legacy journal keys retain their original encoding for acknowledgement.
+	pk := edit.PK
+	if pk[0] == 2 {
+		if err := tx.QueryRowContext(ctx, "SELECT CAST(json_array(?,?) AS BLOB)", id, seq).Scan(&pk); err != nil {
+			return err
+		}
+	}
 	var previous archiveClock
 	var encoded string
-	err = tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", edit.PK).Scan(&encoded)
+	err = tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", pk).Scan(&encoded)
 	if err == nil {
 		if err := json.Unmarshal([]byte(encoded), &previous); err != nil {
 			return err
@@ -160,9 +142,13 @@ func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit arc
 		return err
 	}
 	var newer bool
-	// Match cr-sqlite's lifetime/version/value/site ordering.
-	if err := tx.QueryRowContext(ctx, "SELECT (?,?,?,?)>(?,?,?,?)", edit.CL, edit.Version, body, edit.Site, previous.CL, previous.Version, oldBody, previous.Site).Scan(&newer); err != nil {
-		return err
+	// Old pending journal records keep their pre-cutover order.
+	if edit.Node == "" && previous.Node == "" {
+		if err := tx.QueryRowContext(ctx, "SELECT (?,?,?,?)>(?,?,?,?)", edit.CL, edit.Version, body, edit.Site, previous.CL, previous.Version, oldBody, previous.Site).Scan(&newer); err != nil {
+			return err
+		}
+	} else {
+		newer = edit.Version > previous.Version || edit.Version == previous.Version && edit.Node > previous.Node
 	}
 	if !newer {
 		return nil
@@ -176,9 +162,9 @@ func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit arc
 	if err != nil {
 		return err
 	}
-	incoming := archiveClock{CL: edit.CL, Version: edit.Version, Site: edit.Site, Hash: archivedValueHash(body), PrunedBy: previous.PrunedBy}
+	incoming := archiveClock{CL: edit.CL, Version: edit.Version, Site: edit.Site, Node: edit.Node, Hash: archivedValueHash(body), PrunedBy: previous.PrunedBy}
 	if len(incoming.PrunedBy) == 0 {
-		if err := tx.QueryRowContext(ctx, "SELECT crsql_site_id()").Scan(&incoming.PrunedBy); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT site FROM sync_meta WHERE id=1").Scan(&incoming.PrunedBy); err != nil {
 			return err
 		}
 	}
@@ -187,7 +173,7 @@ func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit arc
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_event_clocks(pk,clock) VALUES (?,?)
- ON CONFLICT(pk) DO UPDATE SET clock=excluded.clock`, edit.PK, string(clock)); err != nil {
+ ON CONFLICT(pk) DO UPDATE SET clock=excluded.clock`, pk, string(clock)); err != nil {
 		return err
 	}
 	return copy.Commit()
