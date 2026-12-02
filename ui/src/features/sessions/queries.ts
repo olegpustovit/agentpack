@@ -64,7 +64,9 @@ export const sessionHistoryQuery = (live: boolean) =>
       // Older gateways ignore the query flag and return the recent list.
       if (raw === null || Array.isArray(raw)) throw new ApiError("not found", 404)
       const page = object(raw, "history page")
-      return { sessions: array(page.sessions, "history sessions") as SessionInfo[], next: string(page.next, "history cursor") }
+      // Older gateways do not filter helpers out of History on the server.
+      const sessions = (array(page.sessions, "history sessions") as SessionInfo[]).filter((row) => !row.parent_id)
+      return { sessions, next: string(page.next, "history cursor") }
     },
     getNextPageParam: (page) => page.next || undefined,
     staleTime: 15_000,
@@ -79,7 +81,8 @@ export function useSessionHistory() {
 export const projectHistoryQuery = (machine: string, directory: string, live: boolean) =>
   queryOptions({
     queryKey: [...projectHistoryKey, machine, directory],
-    queryFn: async ({ signal }) => (await api<SessionInfo[] | null>("/api/sessions", { machine, query: { directory }, signal })) ?? [],
+    queryFn: async ({ signal }) =>
+      ((await api<SessionInfo[] | null>("/api/sessions", { machine, query: { directory }, signal })) ?? []).filter((row) => !row.parent_id),
     staleTime: 15_000,
     refetchInterval: live ? false : 15_000,
   })

@@ -77,7 +77,7 @@ export function SessionsHome({ draft, setDraft, onReview, rememberPosition, take
     waiting.length && `${waiting.length} waiting`,
   ].filter(Boolean).join(" · ")
   // The last chats closed, newest first: History's front door, and the way back from a Close you regret.
-  const recentlyClosed = listed.sessions.filter((session) => session.closed_at)
+  const recentlyClosed = listed.sessions.filter((session) => session.closed_at && !session.parent_id)
     .sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? ""))
   const lastChat = last && sessions.find((session) => session.machine === last.machine && session.id === last.sessionId)
 

@@ -81,7 +81,7 @@ Logout invalidates the server session and active terminal access.
   Pass `directory` to read a project's saved sessions, including its worktrees and chats older than the recent list. The scope is the local machine or the machine specified by `node`.
 - `GET /api/sessions?history=1&before=<last_used_unix_nano>:<id>&limit=<n>`:
   `{sessions, next}` across machines from the local replicated store. It returns
-  visible ACP chats, including closed chats, newest first. The default limit is
+  visible top-level ACP chats, including closed and archived chats, newest first. The default limit is
   100, the maximum is 200, and an empty `next` marks the last page.
 - `GET /api/recent`: array (or `{recent: [...]}`) of `{directory,harness,mode,last_used?,available,unavailable_reason?}`.
   Missing or replaced folders remain visible but cannot start until a fresh local launch.
