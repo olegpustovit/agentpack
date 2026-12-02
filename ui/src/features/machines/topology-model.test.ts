@@ -36,6 +36,15 @@ describe("meshState", () => {
     expect(meshState(node(true), { node: "mac", mesh: true }, { at: "2026-11-27T11:59:50Z", last_sync: "2026-11-27T11:59:00Z" }, undefined, true, now)).toMatchObject({ text: "Synced 1 minute ago", glyph: "running" })
     expect(meshState(node(true), { node: "mac", mesh: true }, { at: "2026-11-27T11:50:00Z", last_sync: "2026-11-27T11:50:00Z" }, undefined, true, now).text).toBe("Last synced 10 minutes ago")
   })
+
+  it("shows lag in origin batches and preserves a pull failure", () => {
+    const replica = { node: "mac", mesh: true }
+    const contact = { at: "2026-11-27T12:00:00Z", reachable: true, lag: 1 }
+    expect(meshState(node(true), replica, contact, undefined, true, now).text).toBe("1 batch behind")
+    expect(meshState(node(true), replica, { ...contact, lag: 2, error: "page unavailable" }, undefined, true, now)).toMatchObject({
+      text: "Sync failed · 2 batches behind", detail: "page unavailable",
+    })
+  })
 })
 
 describe("layoutDiagram", () => {

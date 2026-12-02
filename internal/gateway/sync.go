@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -30,6 +31,7 @@ const replicationVersion = state.ReplicationVersion
 
 type stateChangePage struct {
 	reachable bool
+	lag       int64
 	Schema    int                    `json:"schema"`
 	SiteID    []byte                 `json:"site_id"`
 	Origin    []byte                 `json:"origin,omitempty"`
@@ -288,7 +290,7 @@ func fetchStatePage(ctx context.Context, client *http.Client, target *url.URL, a
 }
 
 // Pull positions belong to origins, never to the machine serving their copies.
-func pullState(ctx context.Context, store *state.Store, client *http.Client, target *url.URL) (stateChangePage, bool, error) {
+func pullState(ctx context.Context, store *state.Store, client *http.Client, target *url.URL, progress func(stateChangePage)) (stateChangePage, bool, error) {
 	local, err := store.SiteID(ctx)
 	if err != nil {
 		return stateChangePage{}, false, err
@@ -301,14 +303,34 @@ func pullState(ctx context.Context, store *state.Store, client *http.Client, tar
 		return index, false, errors.New("cannot replicate a copy of the local database")
 	}
 	replicator := store.Replicator()
+	positions, err := replicator.Positions(ctx)
+	if err != nil {
+		return index, false, err
+	}
+	cursors := make(map[string]int64, len(positions))
+	for _, p := range positions {
+		cursors[string(p.Origin)] = p.Seq
+	}
+	// Count unapplied batches the peer can serve, including its relayed origins.
+	measure := func() {
+		index.lag = 0
+		for _, p := range index.Positions {
+			if !bytes.Equal(p.Origin, local) {
+				missing := max(0, p.Seq-cursors[string(p.Origin)])
+				index.lag += min(math.MaxInt64-index.lag, missing)
+			}
+		}
+	}
+	measure()
 	changed := false
 	for _, p := range index.Positions {
 		if bytes.Equal(p.Origin, local) {
 			continue
 		}
-		after, err := replicator.Position(ctx, p.Origin)
-		if err != nil {
-			return index, changed, err
+		origin := string(p.Origin)
+		after := cursors[origin]
+		if bytes.Equal(p.Origin, index.SiteID) {
+			index.Next = p.Seq
 		}
 		// A relay can be older than the local copy. Its log is still useful
 		// to other machines that have not pulled the origin as far.
@@ -323,12 +345,11 @@ func pullState(ctx context.Context, store *state.Store, client *http.Client, tar
 			if err != nil {
 				return index, changed, err
 			}
+			cursors[origin] = after
+			measure()
 			if after > p.Seq {
 				continue
 			}
-		}
-		if bytes.Equal(p.Origin, index.SiteID) {
-			index.Next = p.Seq
 		}
 		for {
 			page, err := fetchStatePage(ctx, client, target, after, p.Origin)
@@ -337,6 +358,9 @@ func pullState(ctx context.Context, store *state.Store, client *http.Client, tar
 			}
 			if !bytes.Equal(index.SiteID, page.SiteID) {
 				return index, changed, errors.New("peer database changed during pull")
+			}
+			if page.Next == after && after < p.Seq {
+				return index, changed, errors.New("peer log head moved backwards during pull")
 			}
 			rejected, err := replicator.ApplyLog(ctx, page.Changes, p.Origin, page.Next)
 			if err != nil {
@@ -350,8 +374,15 @@ func pullState(ctx context.Context, store *state.Store, client *http.Client, tar
 				event.End()
 			}
 			changed = changed || len(page.Changes) > len(rejected)
-			if page.Next >= p.Seq || page.Next == after || len(page.Changes) == 0 {
+			cursors[origin] = page.Next
+			measure()
+			if page.Next >= p.Seq {
 				break
+			}
+			// Publish only while multiple pages are in flight. Normal one-page
+			// pulls publish the final contact without a transient lag event.
+			if progress != nil {
+				progress(index)
 			}
 			after = page.Next
 		}
@@ -622,21 +653,29 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 		target, err := targetFor(pullCtx, peer)
 		var page stateChangePage
 		var changed bool
+		previous, known := g.replicaStatus.Load(peer)
+		prior, _ := previous.(replicaContact)
 		if err == nil {
-			page, changed, err = pullState(pullCtx, g.store, client, target)
+			page, changed, err = pullState(pullCtx, g.store, client, target, func(update stateChangePage) {
+				contact := replicaContact{
+					Reachable: true, At: time.Now().UTC(), LastSuccess: prior.LastSuccess,
+					Schema: update.Schema, Version: update.Next, Lag: update.lag,
+				}
+				g.replicaStatus.Store(peer, contact)
+				if !known || prior.Error != "" || !prior.Reachable || prior.Lag != contact.Lag || prior.Schema != contact.Schema {
+					g.emitEvent(eventMessage{Topic: "replication"})
+				}
+				prior, known = contact, true
+			})
 		}
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
-		contact := replicaContact{Reachable: page.reachable, At: time.Now().UTC(), Schema: page.Schema, Version: page.Next}
-		previous, known := g.replicaStatus.Load(peer)
-		prior, _ := previous.(replicaContact)
+		contact := replicaContact{Reachable: page.reachable, At: time.Now().UTC(), Schema: page.Schema, Version: page.Next, Lag: page.lag}
 		contact.LastSuccess = prior.LastSuccess
 		if err == nil {
 			contact.LastSuccess = contact.At
-			zero := int64(0)
-			contact.Lag = &zero
 		}
 		wait := interval
 		failure := peerPullFailure(err)
@@ -651,7 +690,7 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 		}
 		g.replicaStatus.Store(peer, contact)
 		if !known || prior.Reachable != contact.Reachable || peerPullFailureMessage(prior.Error) != failure ||
-			prior.NeedsUpdate != contact.NeedsUpdate || prior.Schema != contact.Schema {
+			prior.NeedsUpdate != contact.NeedsUpdate || prior.Schema != contact.Schema || prior.Lag != contact.Lag {
 			g.emitEvent(eventMessage{Topic: "replication"})
 		}
 		if err != nil {

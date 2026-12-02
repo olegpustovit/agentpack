@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // SQLiteValue keeps integers exact and distinguishes an empty blob from NULL.
@@ -322,7 +324,7 @@ func (r *Replicator) NoteServed(version int64) error {
 	if version <= s.served {
 		return nil
 	}
-	if err := os.WriteFile(s.servedFile(), []byte(strconv.FormatInt(version, 10)), 0600); err != nil {
+	if err := paths.WriteAtomic(s.servedFile(), []byte(strconv.FormatInt(version, 10)), 0600, paths.SyncFileAndParent); err != nil {
 		return err
 	}
 	s.served = version
@@ -336,9 +338,9 @@ func (s *Store) catchUpServed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.served, _ = strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	if s.served <= 0 {
-		return nil
+	s.served, err = strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil || s.served < 0 {
+		return errors.New("invalid served replication watermark")
 	}
 	site, err := s.SiteID(ctx)
 	if err != nil {

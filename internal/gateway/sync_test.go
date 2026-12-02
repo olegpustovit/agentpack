@@ -247,7 +247,7 @@ func TestStatePullConvergesThroughPeerAndHealsPartition(t *testing.T) {
 	}
 	pull := func(dst *Gateway, src *httptest.Server) error {
 		target, _ := url.Parse(src.URL)
-		_, _, err := pullState(t.Context(), dst.auth.store, src.Client(), target)
+		_, _, err := pullState(t.Context(), dst.auth.store, src.Client(), target, nil)
 		return err
 	}
 	if err := pull(b, as); err != nil {
@@ -283,6 +283,68 @@ func TestStatePullConvergesThroughPeerAndHealsPartition(t *testing.T) {
 	partition.Store(0)
 	if err := pull(c, bs); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStatePullReportsRemainingOriginBatchesOnPageFailure(t *testing.T) {
+	source, sourceServer := registryGateway(t, "source", "relay")
+	relay, _ := registryGateway(t, "relay", "target")
+	target, _, _ := syncGateway(t, "target")
+	if err := source.options.Library.Store.EnrollPeer("relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.options.Library.Store.EnrollPeer("target"); err != nil {
+		t.Fatal(err)
+	}
+	sourceSite, err := source.store.SiteID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if _, err := source.store.DB.Exec("INSERT INTO mesh_settings VALUES (?,?)", fmt.Sprintf("lag-test-%d", i), strings.Repeat("x", 700)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceURL, _ := url.Parse(sourceServer.URL)
+	if _, _, err := pullState(t.Context(), relay.store, sourceServer.Client(), sourceURL, nil); err != nil {
+		t.Fatal(err)
+	}
+	head, err := relay.store.Replicator().Position(t.Context(), sourceSite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity mesh.Identity
+	identity.Node.StableID = "target"
+	origin := fmt.Sprintf("%x", sourceSite)
+	var failContinuation atomic.Bool
+	failContinuation.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("origin") == origin {
+			if failContinuation.Load() && query.Get("after") != "0" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			query.Set("max_bytes", "1800")
+			r.URL.RawQuery = query.Encode()
+		}
+		relay.ServePeer(w, r, nil, identity)
+	}))
+	t.Cleanup(server.Close)
+	endpoint, _ := url.Parse(server.URL)
+	var pending int64
+	page, _, err := pullState(t.Context(), target.store, server.Client(), endpoint, func(update stateChangePage) {
+		pending = update.lag
+	})
+	cursor, cursorErr := target.store.Replicator().Position(t.Context(), sourceSite)
+	if err == nil || cursorErr != nil || cursor <= 0 || head <= cursor || page.lag != head-cursor || pending != page.lag {
+		t.Fatalf("head=%d cursor=%d intermediate lag=%d final lag=%d pull error=%v cursor error=%v", head, cursor, pending, page.lag, err, cursorErr)
+	}
+	failContinuation.Store(false)
+	page, _, err = pullState(t.Context(), target.store, server.Client(), endpoint, nil)
+	cursor, cursorErr = target.store.Replicator().Position(t.Context(), sourceSite)
+	if err != nil || cursorErr != nil || cursor != head || page.lag != 0 {
+		t.Fatalf("retry head=%d cursor=%d lag=%d pull error=%v cursor error=%v", head, cursor, page.lag, err, cursorErr)
 	}
 }
 

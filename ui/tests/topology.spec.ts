@@ -40,7 +40,10 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/library/replication/peers", (route) => route.fulfill({
     json: {
       peers: [{ node: "n-mac", mesh: true }, { node: "n-fed", mesh: true }, { node: "n-build", mesh: true }],
-      contacts: { "n-mac": { last_sync: "2026-10-27T10:00:00Z", schema_version: 21 } },
+      contacts: {
+        "n-mac": { last_sync: "2026-10-27T10:00:00Z", schema_version: 21 },
+        "n-fed": { at: new Date().toISOString(), reachable: true, lag: 2 },
+      },
     },
   }))
 })
@@ -60,6 +63,7 @@ test("the mesh table shows versions, schema, sync state and Main", async ({ page
   await expect(mac).toContainText("0.9.2 · schema 21")
   await expect(mac.getByRole("button", { name: "Update", exact: true })).toBeEnabled()
   await expect(mac).toContainText("Synced")
+  await expect(row(page, "fedora-laptop")).toContainText("2 batches behind")
   await expect(row(page, "build-box")).toContainText("Offline · last seen")
 })
 

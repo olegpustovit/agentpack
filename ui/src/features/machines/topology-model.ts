@@ -29,8 +29,11 @@ export function meshState(node: TailnetNode, replica: PeerReplica | undefined, c
   if (contact?.needs_update || node.needs_update) return { text: "Needs update to sync", glyph: "needsUpdate", warn: true, member: true }
   const seen = lastSeen ?? contact?.at
   if (!node.online) return { text: seen ? `Offline · last seen ${age(seen)}` : "Offline", glyph: "offline", member: true }
-  if (contact?.error) return { text: "Sync failed", glyph: "needsYou", warn: true, detail: contact.error, member: true }
+  const lag = contact?.lag ?? 0
+  const behind = lag > 0 ? `${lag} ${lag === 1 ? "batch" : "batches"} behind` : ""
+  if (contact?.error) return { text: behind ? `Sync failed · ${behind}` : "Sync failed", glyph: "needsYou", warn: true, detail: contact.error, member: true }
   const stale = !sharing || contact?.reachable === false || (!!contact?.at && now - Date.parse(contact.at) > 90_000)
+  if (!stale && behind) return { text: behind, glyph: "idle", member: true }
   const synced = contact?.last_sync
   if (synced) return { text: `${stale ? "Last synced" : "Synced"} ${age(synced)}`, glyph: stale ? "idle" : "running", member: true }
   return { text: "Not synced yet", glyph: "idle", member: true }

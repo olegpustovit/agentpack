@@ -100,9 +100,16 @@ func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit arc
 	if !archived {
 		return ErrArchivePending
 	}
+	// Legacy journal keys retain their original encoding for acknowledgement.
+	pk := edit.PK
+	if pk[0] == 2 {
+		if err := tx.QueryRowContext(ctx, "SELECT CAST(json_array(?,?) AS BLOB)", id, seq).Scan(&pk); err != nil {
+			return err
+		}
+	}
 	var previous archiveClock
 	var encoded string
-	err = tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", edit.PK).Scan(&encoded)
+	err = tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", pk).Scan(&encoded)
 	if err == nil {
 		if err := json.Unmarshal([]byte(encoded), &previous); err != nil {
 			return err
@@ -166,7 +173,7 @@ func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit arc
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_event_clocks(pk,clock) VALUES (?,?)
- ON CONFLICT(pk) DO UPDATE SET clock=excluded.clock`, edit.PK, string(clock)); err != nil {
+ ON CONFLICT(pk) DO UPDATE SET clock=excluded.clock`, pk, string(clock)); err != nil {
 		return err
 	}
 	return copy.Commit()

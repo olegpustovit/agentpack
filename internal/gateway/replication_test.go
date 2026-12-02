@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -50,19 +49,26 @@ func registryGateway(t *testing.T, node, caller string) (*Gateway, *httptest.Ser
 		}
 	})
 	g.options.Library.Store = store
-	mux := http.NewServeMux()
-	g.registerStateSync(mux)
+	return g, syncPeerServer(t, g, caller)
+}
+
+// Simulate the tailnet identity at the boundary, then use the real gateway
+// route, authentication and page handlers over HTTP.
+func syncPeerServer(t *testing.T, g *Gateway, caller string) *httptest.Server {
+	t.Helper()
+	var identity mesh.Identity
+	identity.Node.StableID = caller
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, caller)))
+		g.ServePeer(w, r, nil, identity)
 	}))
 	t.Cleanup(server.Close)
-	return g, server
+	return server
 }
 
 func pullRegistry(t *testing.T, to *Gateway, server *httptest.Server) error {
 	t.Helper()
 	target, _ := url.Parse(server.URL)
-	_, _, err := pullState(t.Context(), to.auth.store, server.Client(), target)
+	_, _, err := pullState(t.Context(), to.auth.store, server.Client(), target, nil)
 	// The gateway's replication consumer merges heads; run it inline so the test sees its result.
 	to.replicationApplied(t.Context(), to.store.Replicator().TakeChanged())
 	return err

@@ -90,7 +90,8 @@ connections, and that account can modify only its own ACP conversations.
 
 Topology reads the recorded machine inventory locally and discovers allowed
 Tailscale peers that can be added to the mesh. Sync liveness determines whether
-a machine is reachable.
+a machine is reachable. Topology shows how many batches remain from the origin
+heads advertised by each peer, including origins that peer relays.
 
 ## Protocol and version skew
 
@@ -111,6 +112,28 @@ record for new peers.
 Peers need the same replication version. An older endpoint or a schema mismatch
 shows **Needs update** in Topology. The mesh retries after machines update. Use
 ordinary SQLite migrations. Foreground harness launch setup never opens state.db.
+
+## One-time origin-log cutover
+
+Stage the cross-host binaries with `scripts/local-release.sh` before the
+maintenance window. Stop the legacy session workers on the controller and every
+target, and pause new sessions and state changes until all gateways have
+upgraded. A gateway stop leaves session workers running. Keep the legacy
+gateways available for the preflight so the controller can check their cursors.
+
+Run `make dev-deploy HOSTS="…"` with the full SSH target list. Before it can
+replace the controller or public gateway, it runs the same preflight as
+`local-release`. The preflight checks the controller's processes, reachable
+legacy sessions, pending archive changes, and unread legacy pages. It also checks
+for worker processes by SSH on the listed targets and public gateway. A failed
+probe blocks the upgrade. Once the controller has upgraded, install the staged
+binaries on the same hosts with `scripts/local-release.sh --install-only dist/local …`.
+The first startup can take up to five minutes while the legacy database
+migrates. Keep a pre-upgrade backup if a rollback is needed.
+
+The cursor check requires the legacy controller. Keep maintenance in effect
+between preflight and the last install. A change that existed only on an offline
+machine may be lost, and older peers show **Needs update** until they upgrade.
 
 ## Main gateway and archive
 

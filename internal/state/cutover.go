@@ -4,13 +4,37 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
+
+// LegacyCutoverPending checks the committed schema without opening a state writer.
+func LegacyCutoverPending(ctx context.Context, home string) (bool, error) {
+	path := filepath.Join(home, "state.db")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("state database must be a regular file")
+	}
+	db, err := OpenPlain(path, PlainOptions{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var legacy bool
+	err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='crsql_site_id')").Scan(&legacy)
+	return legacy, err
+}
 
 func legacyObjects(ctx context.Context, conn *sql.Conn, kind, condition string) ([]string, error) {
 	rows, err := conn.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type=? AND ("+condition+") ORDER BY name", kind)
@@ -171,7 +195,7 @@ func legacyEventKey(raw []byte) (string, int64, error) {
 	raw = raw[2+width:]
 	session := string(raw[:length])
 	raw = raw[length:]
-	if session == "" || len(raw) == 0 || raw[0]&7 != 1 || len(raw) != 1+int(raw[0]>>3) {
+	if session == "" || len(session) > 256 || len(raw) == 0 || raw[0]&7 != 1 || len(raw) != 1+int(raw[0]>>3) {
 		return "", 0, bad
 	}
 	seq, ok := read(raw[1:], len(raw)-1)
@@ -182,15 +206,6 @@ func legacyEventKey(raw []byte) (string, int64, error) {
 }
 
 func migrateArchiveKeys(ctx context.Context, db *sql.Conn) error {
-	convert := func(old []byte) ([]byte, error) {
-		session, seq, err := legacyEventKey(old)
-		if err != nil {
-			return nil, err
-		}
-		var key []byte
-		err = db.QueryRowContext(ctx, "SELECT CAST(json_array(?,?) AS BLOB)", session, seq).Scan(&key)
-		return key, err
-	}
 	rows, err := db.QueryContext(ctx, "SELECT pk FROM archive_event_clocks")
 	if err != nil {
 		return err
@@ -208,49 +223,16 @@ func migrateArchiveKeys(ctx context.Context, db *sql.Conn) error {
 		return err
 	}
 	for _, old := range keys {
-		key, err := convert(old)
+		session, seq, err := legacyEventKey(old)
 		if err != nil {
 			return err
 		}
-		if _, err := db.ExecContext(ctx, "UPDATE archive_event_clocks SET pk=? WHERE pk=?", key, old); err != nil {
+		if _, err := db.ExecContext(ctx, "UPDATE archive_event_clocks SET pk=CAST(json_array(?,?) AS BLOB) WHERE pk=?", session, seq, old); err != nil {
 			return err
 		}
 	}
-	rows, err = db.QueryContext(ctx, "SELECT id,edit,body FROM archive_edits")
-	if err != nil {
-		return err
-	}
-	type pending struct{ id, metadata, body string }
-	var edits []pending
-	for rows.Next() {
-		var edit pending
-		if err := rows.Scan(&edit.id, &edit.metadata, &edit.body); err != nil {
-			rows.Close()
-			return err
-		}
-		edits = append(edits, edit)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	for _, row := range edits {
-		var edit archiveEdit
-		if err := json.Unmarshal([]byte(row.metadata), &edit); err != nil {
-			return err
-		}
-		edit.PK, err = convert(edit.PK)
-		if err != nil {
-			return err
-		}
-		metadata, err := json.Marshal(edit)
-		if err != nil {
-			return err
-		}
-		id := archivedValueHash(string(metadata) + "\x00" + row.body)
-		if _, err := db.ExecContext(ctx, "UPDATE archive_edits SET id=?,edit=? WHERE id=?", id, string(metadata), row.id); err != nil {
-			return err
-		}
-	}
+	// Journal IDs hash their legacy metadata. Keep it byte-for-byte so
+	// acknowledgement tombstones still match journals on every peer.
 	return nil
 }
 

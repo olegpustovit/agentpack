@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"github.com/spf13/cobra"
 )
@@ -56,5 +57,22 @@ func runStateSelfcheck(command *cobra.Command, _ []string) (err error) {
 	}
 
 	_, err = fmt.Fprintln(command.OutOrStdout(), "ok")
+	return err
+}
+
+func runStateCutoverStatus(command *cobra.Command, _ []string) error {
+	home, err := paths.UserAgentpackHome()
+	if err != nil {
+		return err
+	}
+	legacy, err := state.LegacyCutoverPending(command.Context(), home)
+	if err != nil {
+		return err
+	}
+	status := "current"
+	if legacy {
+		status = "legacy"
+	}
+	_, err = fmt.Fprintln(command.OutOrStdout(), status)
 	return err
 }

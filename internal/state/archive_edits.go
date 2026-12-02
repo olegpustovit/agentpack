@@ -22,6 +22,9 @@ type archiveEdit struct {
 var errInvalidEventKey = errors.New("invalid archived event key")
 
 func eventKey(pk []byte) (string, int64, error) {
+	if len(pk) > 0 && pk[0] == 2 {
+		return legacyEventKey(pk)
+	}
 	var key []json.RawMessage
 	var session string
 	var seq int64
@@ -48,6 +51,11 @@ func (r *Replicator) preserveArchiveEdit(ctx context.Context, tx *sql.Tx, c rece
 	var proof archiveClock
 	if json.Unmarshal([]byte(encoded), &proof) != nil || proof.Version < 0 || len(proof.Site) != 16 {
 		return false, false, "invalid archived event clock", nil
+	}
+	// A cutover seed has no event revision relative to an existing archive.
+	// Migrated pending edits carry their legacy revision in the journal.
+	if c.Op == "seed" {
+		return true, false, "", nil
 	}
 	edit := archiveEdit{PK: c.PK, Session: id, CL: 1, Version: c.ColVersion, Site: c.SiteID, Node: c.Node, Deleted: c.Op == "delete"}
 	body, _ := c.value.(string)

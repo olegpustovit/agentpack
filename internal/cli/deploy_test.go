@@ -123,8 +123,9 @@ func TestDeployInstallerIdempotentAndRollback(t *testing.T) {
 			t.Skipf("installer integration requires %s", tool)
 		}
 	}
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+	for _, mode := range []string{"current", "legacy-delayed", "restart-failed", "legacy-ready-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			fail := strings.HasSuffix(mode, "failed")
 			root := t.TempDir()
 			write := func(path, data string, mode os.FileMode) {
 				t.Helper()
@@ -143,25 +144,50 @@ func TestDeployInstallerIdempotentAndRollback(t *testing.T) {
 			for path, data := range before {
 				write(path, data, 0644)
 			}
-			payload := "#!/usr/bin/env bash\nexit 99\n"
+			payload := `#!/usr/bin/env bash
+[[ $1 == state-cutover-status ]] || exit 99
+if [[ $DEPLOY_MODE == legacy-* && ! -f "$HOME/migrated" ]]; then echo legacy; else echo current; fi
+`
 			write("/tmp/agentpack-deploy.A1234567/agentpack", payload, 0700)
 			write("/tools/uname", "#!/usr/bin/env bash\nif [[ $1 == -s ]]; then echo Linux; else echo aarch64; fi\n", 0700)
 			write("/tools/loginctl", "#!/usr/bin/env bash\necho yes\n", 0700)
-			write("/tools/curl", "#!/usr/bin/env bash\nif [[ $* == *127.0.0.1* && $* != *'Host: agentpack.microapps.space'* ]]; then exit 1; fi\necho '{\"claimed\":true}'\n", 0700)
-			write("/tools/systemctl", "#!/usr/bin/env bash\nif [[ ${DEPLOY_TEST_FAIL:-} == 1 && $2 == restart ]]; then exit 1; fi\nexit 0\n", 0700)
+			write("/tools/curl", `#!/usr/bin/env bash
+if [[ $* == *127.0.0.1* ]]; then
+  [[ $* == *'Host: agentpack.microapps.space'* ]] || exit 1
+  [[ $DEPLOY_MODE != legacy-ready-failed ]] || exit 1
+  if [[ $DEPLOY_MODE == legacy-delayed && ! -f "$HOME/probed" ]]; then touch "$HOME/probed"; exit 1; fi
+fi
+echo '{"claimed":true}'
+`, 0700)
+			write("/tools/systemctl", `#!/usr/bin/env bash
+case "$2" in
+  restart)
+    [[ $DEPLOY_MODE != restart-failed ]] || exit 1
+    if [[ $DEPLOY_MODE == legacy-* ]]; then touch "$HOME/migrated"; fi ;;
+  is-failed) [[ $DEPLOY_MODE == legacy-ready-failed ]]; exit ;;
+  status) echo 'fake gateway error detail' ;;
+esac
+exit 0
+`, 0700)
+			write("/tools/sleep", "#!/bin/sh\nexit 0\n", 0700)
 			script := deployScript
 			// The shell validates the real remote upload path before mapping it into this fixture.
 			script = strings.Replace(script, "work=\"$(mktemp", "upload='"+root+"'\"$upload\"\nwork=\"$(mktemp", 1)
 			for attempt := 0; attempt < 2; attempt++ {
 				command := exec.Command("bash", "-s", "--", "/tmp/agentpack-deploy.A1234567", fmt.Sprintf("%x", sha256.Sum256([]byte(payload))))
 				command.Stdin = strings.NewReader(script)
-				command.Env = append(os.Environ(), "PATH="+root+"/tools:"+os.Getenv("PATH"), "HOME="+root)
-				if fail {
-					command.Env = append(command.Env, "DEPLOY_TEST_FAIL=1")
-				}
+				command.Env = append(os.Environ(), "PATH="+root+"/tools:"+os.Getenv("PATH"), "HOME="+root, "DEPLOY_MODE="+mode)
 				out, err := command.CombinedOutput()
 				if (err != nil) != fail {
 					t.Fatalf("installer: %v\n%s", err, out)
+				}
+				if mode == "legacy-ready-failed" {
+					got, _ := os.ReadFile(root + "/.local/lib/agentpack/agentpack")
+					if string(got) != payload || !strings.Contains(string(out), "fake gateway error detail") ||
+						!strings.Contains(string(out), "Keeping the new binary") {
+						t.Fatalf("failed readiness lost its diagnostic or rolled back migrated state:\n%s", out)
+					}
+					break
 				}
 				if fail {
 					for path, data := range before {
