@@ -668,3 +668,20 @@ ranged from 0.407 to 0.976 ms before and from 0.627 to 1.125 ms after.
 Cold setup ranged from 23.799 to 31.596 ms before and from 25.173 to
 111.435 ms after. These measurements leave the ARM64 release budgets
 unverified.
+
+## Combined code-mode lane (2026-12-02)
+
+Linux amd64, Intel i9-12900K, Go 1.27.3. Five interleaved samples with
+the 32 MiB fixture, using the ten-iteration commands above with
+`PATH=/usr/bin:/bin` and CPUs 2 and 4.
+
+| Benchmark | Before (`b1c86450`, ms) | Combined (`43eb269e`, ms) |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.203 | 1.117 |
+| `BenchmarkCodexSetup/cold` | 44.989 | 44.102 |
+| `BenchmarkCodexSetup/warm` | 0.555 | 0.722 |
+
+Other fleet builds and tests were active during these measurements. Cold
+setup ranged from 31.981 to 58.455 ms on the baseline and from 28.917 to
+56.479 ms on the combined branch. The Linux ARM64 release budgets remain
+unverified.
