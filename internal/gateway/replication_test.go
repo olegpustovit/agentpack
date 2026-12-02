@@ -84,14 +84,12 @@ func TestLibraryUsesStatePagesAndConcurrentConflictResolution(t *testing.T) {
 	if err := b.options.Library.Store.EnrollPeer("a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := pullRegistry(t, b, aServer); err == nil {
-		t.Fatal("source accepted an unenrolled peer")
-	}
-	if err := a.options.Library.Store.EnrollPeer("b"); err != nil {
-		t.Fatal(err)
-	}
+	// The listener admits only verified, allowed identities, so the source pairs b on first contact.
 	if err := pullRegistry(t, b, aServer); err != nil {
 		t.Fatal(err)
+	}
+	if !a.peer("b").Mesh {
+		t.Fatal("a verified peer was not paired on first contact")
 	}
 	got, revisions, err := b.options.Library.Store.Get(pack.ID)
 	if err != nil || got.Name != "Example" || len(revisions) != 1 || revisions[0].ID != revision.ID {
@@ -223,6 +221,39 @@ func TestDiscoveredPeersEnrollAutomatically(t *testing.T) {
 	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nPeer"}})
 	if g.peer("nPeer").Mesh {
 		t.Fatal("a removed peer was paired again")
+	}
+	server := syncPeerServer(t, g, "nPeer")
+	response, err := server.Client().Get(server.URL + "/api/sync/log?schema=" + strconv.Itoa(replicationVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden || g.peer("nPeer").Mesh {
+		t.Fatal("a removed peer was paired again on contact", response.StatusCode)
+	}
+}
+
+func TestUnclaimedGatewayJoinsOnlyAPeerWithAccounts(t *testing.T) {
+	g, _ := registryGateway(t, "nSelf", "")
+	if _, err := g.store.DB.Exec("DELETE FROM users"); err != nil {
+		t.Fatal(err)
+	}
+	var joinPeer string
+	read := func() string {
+		t.Helper()
+		if err := g.store.Reader.QueryRow("SELECT join_peer FROM local_node WHERE id=1").Scan(&joinPeer); err != nil {
+			t.Fatal(err)
+		}
+		return joinPeer
+	}
+	// Two fresh gateways must not wait on each other's accounts.
+	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nFresh"}})
+	if !g.peer("nFresh").Mesh || read() != "" {
+		t.Fatalf("fresh peer: mesh=%v join=%q", g.peer("nFresh").Mesh, joinPeer)
+	}
+	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nOwner", Claimed: true}})
+	if !g.peer("nOwner").Mesh || read() != "nOwner" {
+		t.Fatalf("claimed peer: mesh=%v join=%q", g.peer("nOwner").Mesh, joinPeer)
 	}
 }
 

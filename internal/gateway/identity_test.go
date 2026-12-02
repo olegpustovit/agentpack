@@ -61,7 +61,7 @@ func TestIdentityWithoutTailscaleReportsSignedInEmail(t *testing.T) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}}
-	t.Cleanup(func() { mesh.Tailscale = local.Client{} })
+	t.Cleanup(func() { mesh.Tailscale = noTailscale() })
 	home := t.TempDir()
 	g, origin := identityGateway(t, home, nil)
 	r := httptest.NewRequest("GET", origin.String()+"/api/identity", nil)
@@ -707,7 +707,7 @@ func TestTailnetWhoisIsCachedButFailuresAreNot(t *testing.T) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}}
-	t.Cleanup(func() { mesh.Tailscale = local.Client{} })
+	t.Cleanup(func() { mesh.Tailscale = noTailscale() })
 	g := &Gateway{}
 	address := netip.MustParseAddr("100.64.0.1")
 	if _, err := g.tailnet.Whois(t.Context(), address); err == nil {

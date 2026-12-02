@@ -42,30 +42,25 @@ has no reset date and reads `starts on first use`.
 
 ## Trust and enrollment
 
-A mesh member receives account password hashes and chat history. Add only
-machines you fully trust. An owner can choose **Add** in System → Topology. The
-other gateway must independently add or approve this one. The authenticated
-machine-local administrative transport can also manage mesh membership.
-
-Existing Library-only peers must explicitly enable mesh sync. Automatic Library
-discovery never grants access to shared accounts or conversations. Removing a
-peer stops new sync; it does not erase copies already held by either machine.
+A mesh member receives account password hashes and chat history, so the
+tailnet sharing allow list (by default, your own machines) is the trust
+boundary. Pairing needs no approval: every gateway probes its allowed tailnet
+peers every 30 seconds and pairs with each one, and a gateway pairs any
+Tailscale-verified, allowed peer on that peer's first request. A fresh,
+unclaimed gateway takes the accounts of the first peer that has them; it never
+waits on another unclaimed gateway. Removing a peer in System → Topology stops
+new sync and keeps it from pairing again until you choose **Add**; it does not
+erase copies already held by either machine.
 
 ## Join an existing mesh
 
-On a new machine, before starting its gateway, run:
+Start `ap` on the new machine. Within a minute it pairs with the mesh and
+receives its accounts; then sign in with an existing account.
 
-```sh
-agentpack gateway join SOURCE_NODE_ID
-agentpack gateway start
-```
-
-The join command asks you to type `trust`, records your local approval, and closes
-the owner-claim window before the gateway starts. On the existing gateway, its
-owner must independently approve this machine in System → Topology. Until
-accounts arrive, the new gateway shows `Joining your mesh` and offers no owner
-claim form. After sync, sign in with an existing account. For an already
-claimed gateway, its owner can add the peer in Topology.
+To close the owner-claim window before the gateway first starts, run
+`agentpack gateway join SOURCE_NODE_ID` (type `trust`) and then
+`agentpack gateway start`. Until accounts arrive, the new gateway shows
+`Joining your mesh` and offers no owner claim form.
 
 Local gateway actions use the mesh owner account by default. Bind this machine's
 OS user to another enabled account with `agentpack gateway whoami EMAIL`.
