@@ -26,11 +26,12 @@ type replicaContact struct {
 	Lag         int64     `json:"lag,omitempty"`
 }
 
-// enrollPeer pairs an allowed peer; an unclaimed gateway first closes its claim window to join the mesh's accounts.
-func (g *Gateway) enrollPeer(ctx context.Context, peer string) error {
+// enrollPeer pairs an allowed peer. With join, an unclaimed gateway first closes its claim window to
+// join the peer's accounts; only a peer known to hold accounts is joined, so two fresh gateways never wait on each other.
+func (g *Gateway) enrollPeer(ctx context.Context, peer string, join bool) error {
 	var claimed bool
 	err := g.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users) OR (SELECT join_peer<>'' FROM local_node WHERE id=1)").Scan(&claimed)
-	if err == nil && !claimed {
+	if err == nil && join && !claimed {
 		err = PrepareMeshJoin(ctx, g.store, peer)
 	}
 	if err == nil {
@@ -84,7 +85,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 			http.Error(w, "choose an allowed Tailscale peer", http.StatusBadRequest)
 			return
 		}
-		err = g.enrollPeer(r.Context(), input.Peer)
+		err = g.enrollPeer(r.Context(), input.Peer, true)
 		libraryResponse(w, map[string]bool{"enrolled": err == nil}, err)
 	})
 	mux.HandleFunc("DELETE "+replicationPrefix+"peers/{peer}", func(w http.ResponseWriter, r *http.Request) {

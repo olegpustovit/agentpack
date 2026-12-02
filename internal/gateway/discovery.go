@@ -34,15 +34,21 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		network.WriteJSON(w, mesh.Node{ID: self.ID, Name: self.HostName, Online: true, Version: g.options.Version, Schema: replicationVersion})
+		var claimed bool
+		if err := g.store.Reader.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM users)").Scan(&claimed); err != nil {
+			fail(w, r, err)
+			return
+		}
+		network.WriteJSON(w, mesh.Node{ID: self.ID, Name: self.HostName, Online: true, Version: g.options.Version, Schema: replicationVersion, Claimed: claimed})
 		return
 	}
+	// The tailnet listener admitted only a verified, allowed identity: pair it on first contact
+	// unless the owner removed it.
 	peer := identity.Node.StableID
-	if g.peer(peer).Node == "" {
-		http.Error(w, "peer is not enrolled", http.StatusForbidden)
-		return
-	}
 	removed, err := g.options.Library.Store.PeerRemoved(peer)
+	if err == nil && !removed && !g.peer(peer).Mesh {
+		err = g.enrollPeer(r.Context(), peer, false)
+	}
 	if err != nil || removed {
 		if err != nil {
 			if event := obs.From(r.Context()); event != nil {
@@ -96,7 +102,7 @@ func (g *Gateway) autoEnroll(ctx context.Context, discovered []mesh.Node) {
 			continue
 		}
 		if err == nil {
-			err = g.enrollPeer(ctx, node.ID)
+			err = g.enrollPeer(ctx, node.ID, node.Claimed)
 		}
 		if err != nil {
 			_, event := obs.Start(ctx, "mesh", "auto_enroll")
@@ -106,7 +112,7 @@ func (g *Gateway) autoEnroll(ctx context.Context, discovered []mesh.Node) {
 	}
 }
 
-// tailnetNodes probes only allowed, online peers learned from the local daemon.
+// tailnetNodes probes only allowed, online peers learned from the local daemon and pairs new ones.
 func (g *Gateway) tailnetNodes(ctx context.Context) ([]mesh.Node, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()

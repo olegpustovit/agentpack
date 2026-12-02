@@ -550,11 +550,21 @@ func (g *Gateway) runStateSync(ctx context.Context) {
 	defer func() { unsubscribe() }()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	var discovered time.Time
 	for {
 		if err := g.cleanStateTransfers(time.Now()); err != nil {
 			_, event := obs.Start(ctx, "sync.pull", "clean expired transfers")
 			event.Fail(err)
 			event.End()
+		}
+		// Pairing must not wait for someone to open the web UI; replication events rerun this loop, so probe at most once a tick.
+		if time.Since(discovered) >= 30*time.Second {
+			discovered = time.Now()
+			discover := g.events.nodes
+			if discover == nil {
+				discover = g.tailnetNodes
+			}
+			_, _ = discover(ctx)
 		}
 		list, err := g.options.Library.Store.ListPeers()
 		if err != nil {

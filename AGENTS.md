@@ -19,7 +19,7 @@ A state migration or a wire-format change can break mesh compatibility. Publish 
 1. Commit, then `make ship-patch` (or `ship-dev`) for the version tag; a GitHub release is optional and never blocks the rollout.
 2. `make dev-deploy` updates this machine and the public gateway on oracle-vm.
 3. `make local-release HOSTS="olegs-mac-mini olegs-macbook-air kyiv-grid kyiv-win-1"` cross-builds all five targets locally with cgo disabled. It replaces `ap` on each SSH host and restarts its gateway. Windows hosts are updated through PowerShell over OpenSSH.
-4. Confirm in System → Topology that every peer shows *Synced* and no `schema` mismatch. For a scripted check, `GET /api/library/replication/peers` shows each contact with a `schema_version` and no error. For a former Library-only peer, use **Add** or **Approve** in Topology on **both** sides. The scripted equivalent is `POST /api/library/replication/peers {"peer": NODE_ID}` with the local gateway secret from `network/node.json`.
+4. Confirm in System → Topology that every peer shows *Synced* and no `schema` mismatch. For a scripted check, `GET /api/library/replication/peers` shows each contact with a `schema_version` and no error. Pairing is implicit: allowed tailnet gateways pair within 30 seconds of discovery or on first contact. Only a peer removed in Topology needs **Add**; the scripted equivalent is `POST /api/library/replication/peers {"peer": NODE_ID}` with the local gateway secret from `network/node.json`.
 
 Product GitHub releases (tags `v*`), when published, must begin with copyable, version-pinned install commands for every supported operating-system family: the shell installer for macOS/Linux and the PowerShell installer for Windows. Keep these commands in GoReleaser's `release.header`; do not publish a changelog-only release. The URLs must use `{{ .Tag }}` so each release installs itself rather than whatever `latest` points to. Both installer scripts and `checksums.txt` must be attached to the same release, and release validation must fail if any command or asset declaration is removed.
 
@@ -71,9 +71,10 @@ The full path table lives in [docs/src/reference/internals.md](docs/src/referenc
 
 
 State sync shares password hashes and chat history with mesh peers. Every
-gateway on the tailnet sharing allow list pairs automatically once discovery
-reaches it, so starting `ap` is enough to be visible; a peer the owner removed
-stays removed. Session and limits UI reads use local replicated rows; live actions
+gateway on the tailnet sharing allow list pairs automatically, with no approval:
+each gateway probes allowed peers every 30 seconds and pairs a verified, allowed
+peer on its first request, so starting `ap` is enough. A peer the owner removed
+stays removed. An unclaimed gateway joins only a peer that has accounts. Session and limits UI reads use local replicated rows; live actions
 route to their owning node. Keep offline history readable and all live controls
 disabled. Replicated tables use plain SQLite migrations and the field policies
 in `internal/state/fields.go`. The same SQLite transaction records writes in the

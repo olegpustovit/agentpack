@@ -279,7 +279,7 @@ password, which claiming preserves.
 | `agentpack gateway user list` | List emails, roles and disabled state |
 | `agentpack gateway user disable EMAIL` | Disable an account and revoke its logins |
 | `agentpack gateway passwd EMAIL` | Change a password and revoke existing logins |
-| `agentpack gateway join NODE` | Prepare a new gateway to inherit mesh accounts; type `trust`, start it, then approve it on the existing gateway |
+| `agentpack gateway join NODE` | Close a new gateway's claim window so it inherits mesh accounts; type `trust`, then start it |
 | `agentpack gateway whoami EMAIL` | Bind local gateway actions to an enabled mesh account |
 | `agentpack gateway reset-owner` | Type `reset` to delete accounts and revoke all logins, then claim again |
 

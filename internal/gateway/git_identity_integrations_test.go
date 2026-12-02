@@ -296,13 +296,17 @@ esac
 		identity.Node.StableID = from
 		peer.ServePeer(w, r, &mesh.Peer{ID: peerID}, identity)
 	}
+	// Allowed peers pair on first contact; only one the owner removed stays refused.
+	if err := peer.options.Library.Store.RemovePeer("removed-mesh"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		from, account, path string
 		want                int
 	}{
 		{"fake-client", "member@example.com", path, 403},
 		{"fake-client", "", path, 403},
-		{"unenrolled-mesh", testBrowserEmail, path, 403},
+		{"removed-mesh", testBrowserEmail, path, 403},
 		{"fake-client", testBrowserEmail, outside, 400},
 		{"fake-client", testBrowserEmail, filepath.Join(sshDir, "outside"), 400},
 	} {

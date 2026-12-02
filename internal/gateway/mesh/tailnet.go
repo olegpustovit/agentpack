@@ -43,6 +43,8 @@ type Node struct {
 	// Version is what a peer's /peer answer reports; empty from a peer that predates it.
 	Version string `json:"version,omitempty"`
 	Schema  int    `json:"schema_version,omitempty"`
+	// Claimed: the peer holds accounts, so an unclaimed gateway may join it.
+	Claimed bool `json:"claimed,omitempty"`
 }
 type Peer struct {
 	ID           string
