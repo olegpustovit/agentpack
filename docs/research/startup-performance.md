@@ -681,5 +681,27 @@ the 32 MiB fixture, using the ten-iteration commands above with
 
 Other fleet builds and tests were active during these measurements. Cold
 setup ranged from 31.981 to 58.455 ms on the baseline and from 28.917 to
-56.479 ms on the combined branch. The Linux ARM64 release budgets remain
-unverified.
+56.479 ms on the combined branch. The paired reference measurements follow.
+
+## Agentpack v2 combined launch check (2026-12-02)
+
+Compared `b1c86450` with `364c4f30`, using the 32 MiB history fixture, a
+minimal `PATH=/usr/bin:/bin`, and the same temporary filesystem for both
+binaries. Runs alternated revision order over five pairs. Timing is in ms/op.
+
+| Benchmark | ARM64 ext4 before | ARM64 ext4 after | ARM64 budget | amd64 tmpfs before | amd64 tmpfs after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.857 | 0.895 | <1 | 0.493 | 0.495 |
+| `BenchmarkCodexSetup/cold` | 18.667 | 18.282 | <20 | 8.483 | 8.944 |
+| `BenchmarkCodexSetup/warm` | 0.517 | 0.744 | <1 | 0.194 | 0.194 |
+
+The reference run on `oracle-vm` used 10 iterations per sample. A 100-iteration
+ARM64 repeat measured 0.806 → 0.872 ms for materialization and 0.427 → 0.397 ms
+for warm setup. The amd64 tmpfs run used 100 iterations and CPUs 6 and 8.
+A 10-iteration amd64 ext4 comparison gave 0.457 → 0.539 ms for materialization,
+13.957 → 10.914 ms for cold setup, and 0.197 → 0.211 ms for warm setup.
+
+Build each revision's `./internal/sync` test binary and use the two separate
+benchmark commands above with `-test.cpu=2`. Build the baseline using its
+pinned cr-sqlite library and `CGO_ENABLED=1`. Build the combined revision using
+`CGO_ENABLED=0`. Run each sample on the target architecture.

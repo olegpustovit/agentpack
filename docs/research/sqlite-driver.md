@@ -87,10 +87,35 @@ CGO_ENABLED=0 AGENTPACK_MIGRATION_SNAPSHOT=/path/to/standalone-backup.db \
 
 On Linux amd64, a 1,869,926,400-byte schema-58 backup migrated in 37.29 s and
 passed quick_check in 10.65 s. Under concurrent fleet builds an earlier run
-took 69.67 s and 80.29 s, respectively. First-start readiness must allow time
-for the migration. The largest fleet host still needs a native migration-copy timing
-before rollout. The test removes its copy at exit and leaves the input backup
-intact.
+took 69.67 s and 80.29 s, respectively. The test removes its copy at exit and
+leaves the input backup intact.
 
 The release workflow verifies WAL and a real origin-log exchange using the
 release binary on Linux amd64/arm64, macOS amd64/arm64, and Windows amd64.
+
+## Native combined upgrade checks (2026-12-02)
+
+Both tests used disposable online backups from the target host and temporary
+binaries. The kyiv-grid gateway ran in isolated mount, network, PID, and user
+namespaces with a private runtime directory. The Windows test opened and
+closed the upgraded copy through `gateway sharing off`.
+
+| Target | Candidate | Schema-58 backup | Backup time | Upgrade command | Quick check |
+| --- | --- | ---: | ---: | ---: | ---: |
+| kyiv-grid (Linux x86_64) | `8ebd2879` | 1,866,223,616 bytes | 59.589 s | 321.109 s to healthy | 118.437 s, ok |
+| kyiv-win-1 (Windows amd64) | `636224f9` | 1,867,534,336 bytes | 85.531 s | 252.437 s including close | 142.391 s, ok |
+
+Both copies reached schema 61 and retained WAL. The Linux copy had no legacy
+CRR schema objects and preserved 1 user, 1,216 sessions, and all 747,273
+conversation-event keys, storage types, and bodies. A row-order digest scan
+took 15.405 s before the upgrade and 2.460 s after it. Gateway shutdown took
+5.128 s. The Linux verification connection used a 128 MiB cache and a 1 GiB
+mapping for `PRAGMA quick_check`. The Windows copy held 747,060 events after
+the upgrade.
+
+An earlier kyiv-grid trial at `364c4f30` took 334.629 s to open, migrate,
+write local sharing settings, and close. Its integrity check remained in disk
+wait for over six minutes before the disposable verifier was stopped. The
+rerun at `8ebd2879` exercised `gateway start` with the ten-minute readiness
+budget. The public installer shares that readiness limit and has a
+thirteen-minute enclosing command limit.

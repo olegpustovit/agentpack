@@ -159,3 +159,22 @@ verify that the final streamed update renders.
 cd ui
 bun run e2e conversation.spec.ts --project=timing --project=webkit --no-deps --workers=1 --repeat-each=3 -g 'chat stream stays responsive'
 ```
+
+## Agentpack v2 idle gateway on a schema-58 backup (2026-12-02)
+
+Tested a disposable 1.87 GB backup with 1,214 sessions and 743,365 events on
+Linux amd64. Sharing was off and the test gateway used a separate profile
+and loopback listener. Measured `utime+stime` and `rchar` over 60 seconds
+with no browser. The candidate runs used a local CPU profile during the
+sample.
+
+| Revision | Idle CPU | Logical reads |
+| --- | ---: | ---: |
+| Shipped CRR (`b1c86450`) | 0.400% | 4.672 MB/s |
+| Combined (`364c4f30`), first sample | 0.517% | 1.312 MB/s |
+| Combined (`364c4f30`), repeat | 0.400% | 1.245 MB/s |
+| Trigger optimization (`636224f9`) | 0.400% | 1.266 MB/s |
+
+All samples met the CPU budget. The candidate still exceeded the 1 MB/s
+read budget. The profiles captured signed-out chat queries and SQLite
+reader/schema initialization.
