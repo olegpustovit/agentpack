@@ -159,6 +159,43 @@ func TestAdaptAgentStdoutPassesThroughAndDropsExplicitEmpty(t *testing.T) {
 	}
 }
 
+// A harness's Later rows (Codex's logged retry wait) reach the log after the line that started them.
+func TestAdaptAgentStdoutAppendsLaterRows(t *testing.T) {
+	log := acp.NewEventLog(0)
+	received := make(chan acp.LogEntry, 2)
+	log.SetOnAppend(func(entry acp.LogEntry) { received <- entry })
+	client := acp.NewHarnessClient("", log, nil)
+	clientInput, clientInputWriter := io.Pipe()
+	agentOutput, agentOutputWriter := io.Pipe()
+	defer clientInput.Close()
+	defer agentOutputWriter.Close()
+	_ = client.NewClientSideConnection(io.Discard, clientInput)
+	adapt := func([]byte) base.AgentAdaptResult {
+		return base.AgentAdaptResult{
+			Log:   []base.LogKind{{Kind: "retry_status", Payload: json.RawMessage(`{"attempt":1}`)}},
+			Later: func() []base.LogKind { return []base.LogKind{{Kind: "retry_status", Payload: json.RawMessage(`{"attempt":1,"retryAt":5}`)}} },
+		}
+	}
+	go adaptAgentStdout(agentOutput, clientInputWriter, adapt, log)
+	if _, err := agentOutputWriter.Write([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update"}}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for len(got) < 2 {
+		select {
+		case entry := <-received:
+			if entry.Kind == "retry_status" {
+				got = append(got, string(entry.Payload))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("retry rows = %q", got)
+		}
+	}
+	if got[0] != `{"attempt":1}` || got[1] != `{"attempt":1,"retryAt":5}` {
+		t.Fatalf("retry rows = %q", got)
+	}
+}
+
 type stalledACPFrameReader struct {
 	input  *strings.Reader
 	closed bool

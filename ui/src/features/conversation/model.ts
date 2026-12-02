@@ -36,10 +36,15 @@ export type ThreadState = {
   turn_started?: number
   /** The worker cannot save the chat right now; it keeps it in memory and retries. */
   unsaved?: boolean
+  /** The agent is retrying a failed model request (retry_status); progress or the turn's end clears it. */
+  retry?: RetryStatus
   queue?: QueuedPrompt[]
   goal?: GoalState
   subagents?: Record<string, Subagent>
 }
+
+// retryAt: when the agent's own wait ends, only when the agent reported it. ts: when the retry was reported.
+export type RetryStatus = { title: string; details?: string; attempt?: number; maxAttempts?: number; retryAt?: number; ts: number }
 
 // delivered: the agent has it but has not taken it in yet, so it can no longer be changed.
 export type QueuedPrompt = UserMessagePayload & { queueId: string; steer?: boolean; delivered?: boolean }

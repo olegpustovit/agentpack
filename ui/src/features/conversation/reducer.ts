@@ -1,6 +1,6 @@
 import type { GoalState, SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
-import type { CompactionPayload, LogEntry, QueuedPrompt, Subagent, ThreadItem, ThreadState, ToolPayload, UserAttachmentPayload, UserMessagePayload } from "./model"
+import type { CompactionPayload, LogEntry, QueuedPrompt, RetryStatus, Subagent, ThreadItem, ThreadState, ToolPayload, UserAttachmentPayload, UserMessagePayload } from "./model"
 import { onSignOut } from "@/lib/persist"
 import { groupScriptCells, scriptResult, scriptSource, scriptTool, type ScriptEvent } from "./script-cells"
 
@@ -190,7 +190,15 @@ class ThreadReducer {
     const echo: boolean = this.afterPrompt && entry.kind === "user_message_chunk"
     this.afterPrompt = entry.kind === "prompt" || echo
     if (echo) return
+    // Any sign of the agent moving on ends the retry it reported; a late wait for that retry stays out.
+    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "turn_end", "agent_exit", "prompt"].includes(entry.kind)) state.retry = undefined
     switch (entry.kind) {
+      case "retry_status": {
+        const retry = entry.payload as Omit<RetryStatus, "ts">
+        if (retry.retryAt === undefined) state.retry = { ...retry, ts: entry.ts }
+        else if (state.retry && state.retry.attempt === retry.attempt) state.retry = { ...state.retry, retryAt: retry.retryAt }
+        break
+      }
       case "agent_message_chunk":
       case "user_message_chunk":
       case "agent_thought_chunk":

@@ -784,6 +784,17 @@ func adaptAgentStdoutWithDrainTimeout(r io.ReadCloser, w io.WriteCloser, adapt f
 	defer w.Close()
 	defer func() { _, _ = io.Copy(io.Discard, r) }()
 	reader := bufio.NewReaderSize(r, 64<<10)
+	var writing sync.Mutex // Later rows share the pipe with agent lines
+	write := func(lines [][]byte) error {
+		writing.Lock()
+		defer writing.Unlock()
+		for _, forward := range lines {
+			if _, err := w.Write(append(forward, '\n')); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for {
 		line, oversized, err := readACPFrame(reader, r, drainTimeout)
 		if oversized {
@@ -806,11 +817,18 @@ func adaptAgentStdoutWithDrainTimeout(r io.ReadCloser, w io.WriteCloser, adapt f
 				} else if len(result.Forward) > 0 {
 					lines = append(lines, result.Forward)
 				}
-			}
-			for _, forward := range lines {
-				if _, err := w.Write(append(forward, '\n')); err != nil {
-					return
+				if later := result.Later; later != nil {
+					obs.Go("acp.adapt_later", func() {
+						var rows [][]byte
+						for _, kind := range later() {
+							rows = append(rows, acp.AgentLogLine(kind.Kind, kind.Payload))
+						}
+						_ = write(rows) // the pipe closed: the agent is gone and so is the row's point
+					})
 				}
+			}
+			if write(lines) != nil {
+				return
 			}
 		}
 		if errors.Is(err, io.EOF) {

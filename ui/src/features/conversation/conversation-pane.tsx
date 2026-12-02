@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, FileDiff, PanelRight, Square, SquareTerminal } from "lucide-react"
+import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, FileDiff, PanelRight, RotateCcw, Square, SquareTerminal } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Banner, Spinner } from "@/components/kit/feedback"
@@ -321,6 +321,7 @@ export default function ConversationPane({
       ? retryPromptInput(prompt, info?.agent_capabilities?.promptCapabilities?.image === true)
       : undefined
   })()
+  const retryModel = chatConfig.modelOption?.items.find((item) => item.value === chatConfig.modelOption?.value)?.label.replace(/\s*\(recommended\)$/i, "") ?? chatConfig.modelOption?.value
   const canRetry = !readOnly && Boolean(retryInput && !thread.needs_you && !needsUpdate && !send.isPending)
   const canFork = !readOnly && Boolean(!needsUpdate && info?.agent_session_id && info.agent_capabilities?.sessionCapabilities?.fork)
   function retryLastPrompt() {
@@ -580,6 +581,18 @@ export default function ConversationPane({
                 <ThreadView
                   scrollRef={threadScrollRef}
                   pinRequests={!readOnly && !subagentId}
+                  retry={!subagent && thread.retry ? {
+                    status: thread.retry,
+                    model: retryModel,
+                    actions: readOnly ? undefined : (
+                      <>
+                        {/* Stop first: the resent prompt waits in the queue until the stopped turn ends. */}
+                        <Button type="button" size="sm" variant="ghost" disabled={!canRetry || stopping} onClick={() => cancelTurn.mutate(undefined, undefined, { onSuccess: retryLastPrompt })}><RotateCcw aria-hidden /> Retry now</Button>
+                        {chatConfig.modelOption && <Button type="button" size="sm" variant="ghost" onClick={() => document.querySelector<HTMLElement>('[data-slot="model-effort"]')?.click()}>Change model</Button>}
+                        <Button type="button" size="sm" variant="ghost" disabled={stopping} onClick={() => stopTurn()}><Square aria-hidden className="fill-current" /> Stop</Button>
+                      </>
+                    ),
+                  } : undefined}
                   items={subagent ? thread.items : withSending(thread.items, entries, composer.pendingSends)}
                   machine={machine}
                   sessionId={sessionId}

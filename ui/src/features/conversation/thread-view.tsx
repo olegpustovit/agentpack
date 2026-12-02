@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
 import type { GoalState } from "@/lib/api-types"
 import { clock, goalStateWords } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
-import { promptSender, promptText, type CompactionPayload, type NoticePayload, type PromptFrom, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
+import { promptSender, promptText, type CompactionPayload, type NoticePayload, type PromptFrom, type RetryStatus, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
 import { compactCount, SubagentCard, subagentRunning } from "./subagent-card"
 import { AgentMessageBody } from "./agent-message"
 import { ToolOutput } from "./tool-output"
@@ -815,16 +815,35 @@ export function livePhase(items: ThreadItem[], subagents: Record<string, Subagen
   return { label: "Working", since: last?.ts }
 }
 
-function LiveLine({ items, subagents, turnStarted }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number }) {
+// A retry the agent reported: a countdown only when the agent said how long it waits, else time since.
+export function retryPhase(retry: RetryStatus, model: string | undefined, now: number): { label: string; since?: number } {
+  const what = model ? `${retry.title} (${model})` : retry.title
+  const attempt = retry.attempt && retry.maxAttempts ? ` ${retry.attempt}/${retry.maxAttempts}` : ""
+  if (retry.retryAt === undefined) return { label: `${what}: retry${attempt} pending`, since: retry.ts }
+  if (retry.retryAt > now) return { label: `${what}: retrying${attempt} in ${clock(retry.retryAt - now + 999)}` }
+  return { label: `${what}: retrying${attempt}`, since: retry.retryAt }
+}
+
+export type LiveRetry = { status: RetryStatus; model?: string; actions?: ReactNode }
+
+function LiveLine({ items, subagents, turnStarted, retry }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number; retry?: LiveRetry }) {
   const now = useNow(true)
-  const phase = livePhase(items, subagents)
-  const since = phase.since ?? turnStarted
-  return (
+  const phase = retry ? retryPhase(retry.status, retry.model, now) : livePhase(items, subagents)
+  const since = retry ? phase.since : phase.since ?? turnStarted
+  const line = (
     <p data-slot="thread-working" className="flex min-w-0 items-center gap-(--s3) text-(length:--fs-sm) text-(--fg3)">
       <Spinner />
       <span className="min-w-0 truncate">{phase.label}</span>
       {since !== undefined && <span className="shrink-0 tabular-nums">{clock(Math.max(0, now - since))}</span>}
     </p>
+  )
+  if (!retry) return line
+  return (
+    <div data-slot="thread-retry" role="status" className="flex min-w-0 flex-col gap-(--s2)">
+      {line}
+      {retry.status.details && <p className="min-w-0 truncate text-(length:--fs-sm) text-(--fg3)" title={retry.status.details}>{retry.status.details}</p>}
+      {retry.actions && <div className="flex flex-wrap gap-(--s2)">{retry.actions}</div>}
+    </div>
   )
 }
 
@@ -873,6 +892,7 @@ export function ThreadView({
   authHarness,
   scrollRef,
   pinRequests,
+  retry: liveRetry,
 }: {
   readOnly?: boolean
   agent?: string
@@ -898,6 +918,8 @@ export function ThreadView({
   scrollRef?: RefObject<HTMLDivElement | null>
   /** Open requests are answered from the card pinned above the composer, so a busy thread cannot bury them. */
   pinRequests?: boolean
+  /** A model request the agent is retrying; it replaces the working line while the turn runs. */
+  retry?: LiveRetry
 }) {
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
@@ -988,7 +1010,7 @@ export function ThreadView({
     else instance?.scrollToOffset(previousOffset.current)
   }, [canAnchor])
   if (items.length === 0) {
-    return working ? <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} /> : <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No messages yet.</p>
+    return working ? <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} /> : <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No messages yet.</p>
   }
 
   // When an agent reply follows a run of work, the run lasted until that reply began.
@@ -1078,7 +1100,7 @@ export function ThreadView({
           ))}
         </div>
       ) : entries.map(renderEntry)}
-      {working && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} />}
+      {working && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} />}
     </div>
   )
 }

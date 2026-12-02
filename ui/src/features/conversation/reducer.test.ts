@@ -596,3 +596,20 @@ describe("Go reducer conformance", () => {
     expect(state.items.map((item) => item.data)).toEqual([{ compactionId: "c0", status: "in_progress", summary: "Summary" }])
   })
 })
+
+describe("retry status", () => {
+  const capacity = { sessionUpdate: "retry_status", title: "Model at capacity", details: "Selected model is at capacity. Please try a different model.", attempt: 1, maxAttempts: 5 }
+  const prompt: LogEntry = { seq: 1, ts: 1_000, kind: "prompt", payload: { text: { text: "go" } } }
+  const retry: LogEntry = { seq: 2, ts: 2_000, kind: "retry_status", payload: capacity }
+  const wait: LogEntry = { seq: 3, ts: 3_000, kind: "retry_status", payload: { ...capacity, retryAt: 341_000 } }
+
+  it("shows the agent's retry and adds the wait it logged", () => {
+    expect(reduceThread("retry-wait", [prompt, retry, wait]).retry).toEqual({ ...capacity, ts: 2_000, retryAt: 341_000 })
+  })
+
+  it("clears on progress or the turn's end, and a late wait does not bring it back", () => {
+    const chunk: LogEntry = { seq: 3, ts: 2_500, kind: "agent_message_chunk", payload: { content: { type: "text", text: "back" } } }
+    expect(reduceThread("retry-progress", [prompt, retry, chunk, { ...wait, seq: 4 }]).retry).toBeUndefined()
+    expect(reduceThread("retry-end", [prompt, retry, { seq: 3, ts: 3_000, kind: "turn_end", payload: { stopReason: "cancelled" } }]).retry).toBeUndefined()
+  })
+})

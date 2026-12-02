@@ -1803,3 +1803,36 @@ test("Review navigates files with j/k and brackets, collapses files, toggles sco
   await review.getByRole("button", { name: "Done" }).click()
   await expect(review).toHaveCount(0)
 })
+
+test("a model retry counts down to the agent's wait and Retry now stops the turn, then resends the prompt", async ({ page }) => {
+  const now = new Date("2026-12-02T14:38:00Z").getTime()
+  await page.clock.install({ time: now })
+  const retry = { sessionUpdate: "retry_status", title: "Model at capacity", details: "Selected model is at capacity. Please try a different model.", attempt: 1, maxAttempts: 5 }
+  const entries = [
+    { seq: 1, ts: now - 5_000, kind: "prompt", payload: { text: { text: "Fix the import" } } },
+    { seq: 2, ts: now - 4_000, kind: "retry_status", payload: retry },
+    { seq: 3, ts: now - 1_000, kind: "retry_status", payload: { ...retry, retryAt: now + 339_000 } },
+  ]
+  const calls: string[] = []
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({
+    body: entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+    contentType: "application/x-ndjson",
+  }))
+  for (const action of ["cancel", "prompt"]) {
+    await page.route(`**/api/sessions/chat-one/conversation/${action}`, (route) => {
+      calls.push(`${action} ${route.request().postData() ?? ""}`)
+      return route.fulfill({ json: { accepted: true } })
+    })
+  }
+  await page.goto("/sessions/local/chat-one")
+  const status = page.locator('[data-slot="thread-retry"]')
+  await expect(status).toContainText("Selected model is at capacity. Please try a different model.")
+  // Loading takes real time; from a fixed instant the countdown is exact.
+  await page.clock.pauseAt(now + 10_000)
+  await expect(status).toContainText("Model at capacity: retrying 1/5 in 5m 29s")
+  await page.clock.runFor(60_000)
+  await expect(status).toContainText("retrying 1/5 in 4m 29s")
+  await status.getByRole("button", { name: "Retry now" }).click()
+  await expect.poll(() => calls.map((call) => call.split(" ")[0])).toEqual(["cancel", "prompt"])
+  expect(calls[1]).toContain("Fix the import")
+})

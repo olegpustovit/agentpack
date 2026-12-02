@@ -61,4 +61,6 @@ type LogKind struct {
 type AgentAdaptResult struct {
 	Forward []byte
 	Log     []LogKind
+	// Later runs off the agent's stdout path; its rows follow whatever the agent sent meanwhile.
+	Later func() []LogKind
 }

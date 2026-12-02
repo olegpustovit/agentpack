@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ThreadItem } from "./model"
-import { latestUserPrompt, noticeText, quoteMessage, ThreadView } from "./thread-view"
+import { latestUserPrompt, noticeText, quoteMessage, retryPhase, ThreadView } from "./thread-view"
 
 const items: ThreadItem[] = [
   { kind: "user_message_chunk", data: { text: { text: "Run the tests" } } },
@@ -275,5 +275,16 @@ describe("tool row titles (P1.34)", () => {
       expect(container.textContent).toContain(name)
       expect(container.textContent).not.toMatch(/\bTool\b/)
     }
+  })
+})
+
+describe("retryPhase", () => {
+  const status = { title: "Model at capacity", attempt: 1, maxAttempts: 5, ts: 1_000 }
+  it("counts down only to a wait the agent reported", () => {
+    expect(retryPhase({ ...status, retryAt: 340_000 }, "gpt-6.2-sol", 1_000)).toEqual({ label: "Model at capacity (gpt-6.2-sol): retrying 1/5 in 5m 39s" })
+    expect(retryPhase({ ...status, retryAt: 340_000 }, undefined, 345_000)).toEqual({ label: "Model at capacity: retrying 1/5", since: 340_000 })
+  })
+  it("shows time since the report when the wait is unknown", () => {
+    expect(retryPhase({ title: "Connection lost", ts: 1_000 }, undefined, 9_000)).toEqual({ label: "Connection lost: retry pending", since: 1_000 })
   })
 })
