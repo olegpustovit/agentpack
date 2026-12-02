@@ -88,6 +88,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
 		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
 		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
+		"PUT /api/git-identity-bindings/target", "DELETE /api/git-identity-bindings/target",
 	}
 	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
@@ -142,6 +143,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
 		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
 		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
+		"PUT /api/git-identity-bindings/target", "DELETE /api/git-identity-bindings/target",
 		"GET /api/cache/{cache_key}", "POST /api/logs/ingest", "GET /api/logs/trace/{trace}", "GET /api/sync/log", "GET /api/sync/events", "POST /api/sync/main/release",
 		"GET /api/library/packages", "GET /api/library/agentpacks", "POST /api/library/agentpacks", "POST /api/library/latest", "POST /api/library/draft-state",
 		"GET /api/library/agentpacks/{id}", "PATCH /api/library/agentpacks/{id}", "DELETE /api/library/agentpacks/{id}", "GET /api/library/agentpacks/{id}/conflict",

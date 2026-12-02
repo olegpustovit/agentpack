@@ -20,6 +20,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func mcpClient(t *testing.T, h *oauthHarness, token string) *mcp.ClientSession {
@@ -333,8 +334,14 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 	client := mcpClient(t, h, token)
 	directory := seedFolder(t, h.gateway.options.Home)
 	h.gateway.options.Start = func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil }
+	identity, err := h.gateway.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{
+		Label: "Work", Name: "Work User", Email: "work@example.com", Key: "none",
+	}, state.GitIdentitySecret{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	args := map[string]any{"directory": directory, "agent": "codex", "top_level": true,
-		"model": "codex-selected", "effort": "high", "prompt": "Proceed with the handoff"}
+		"model": "codex-selected", "effort": "high", "prompt": "Proceed with the handoff", "git_identity": identity.ID}
 	result, message := callTool(t, client, "start_session", args)
 	if result.IsError {
 		t.Fatal(message)
@@ -347,6 +354,9 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 	info, err := session.StoredSession(t.Context(), h.gateway.store.Reader, started.ID)
 	if err != nil || info.ParentID != "" || info.StartedBy == nil || info.StartedBy.User != testBrowserEmail || info.StartedBy.Agent != "claude" {
 		t.Fatalf("standalone chat: %+v, %v", info, err)
+	}
+	if info.GitIdentity == nil || *info.GitIdentity != identity.ID {
+		t.Fatalf("standalone chat lost its Git identity: %+v", info)
 	}
 	var model, effort, queued string
 	err = h.gateway.store.Reader.QueryRow(`SELECT json_extract(wanted_config,'$."$start".model'),

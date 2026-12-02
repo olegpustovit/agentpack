@@ -142,6 +142,7 @@ func (runner Runner) rootCommand(original []string, exitCode *int) *cobra.Comman
 	)
 
 	addMCPCommands(root, leaf)
+	root.AddCommand(runner.gitCommand())
 
 	mode := &cobra.Command{Use: "mode", Short: "Manage project-local staging modes"}
 	mode.AddCommand(

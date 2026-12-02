@@ -83,6 +83,11 @@ writes the handoff on the old owner before the new owner starts writing. Shared
 fields resolve independently by hybrid logical clock and stable node ID.
 Credential revisions take priority over clocks.
 
+Git identities replicate their SSH keys and GitHub tokens like agent sign-ins.
+Only the owning account's agent processes receive Git identity environment
+variables. The GitHub token is passed in the environment, and the SSH command
+points to a private key file under `$AGENTPACK_HOME/git-identities/`.
+
 MCP connections (`mcp_credentials`, `mcp_credential_approvals`) deliberately
 replicate their secrets so one login serves every node; Library bindings stay
 local. A bridge reads a secret only through the local gateway for the bound

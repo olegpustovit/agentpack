@@ -72,6 +72,8 @@ In **New session**, choose a machine and type an absolute path or select **Open 
 
 Signed-in browser accounts can browse folders the gateway's OS user can read and start sessions in existing folders without a prior launch. A folder joins the machine's recent projects once a session runs there. Folder browsing requires an updated gateway on the selected machine.
 
+Choose a [Git identity](../concepts/git-identities.md) when starting a session to override the identity resolved for its folder.
+
 ## Conversation API
 
 Worker routes (gateway proxies as `/api/sessions/{id}/conversation/...` with the same auth and `?node=` peer routing as other session APIs):
