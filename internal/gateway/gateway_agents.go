@@ -347,22 +347,21 @@ func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string, sign
 	if err != nil {
 		return
 	}
-	// The card retires once the agent answers, so only a notice after the last answer counts.
+	// Seek the latest notice and any newer reply by kind so long tails don't scan event bodies.
 	// Older adapters only said so in the description, which the chat's sign-in card also accepts.
 	// Older stopped chats wait for a message, so a sign-in does not start every chat it ever refused.
 	waiting, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+" FROM sessions s WHERE node_id="+state.LocalNodeSQL+
-		` AND transport='acp' AND closed_at=0 AND archived_at=0 AND (ended_at=0 OR ended_at>?) AND IFNULL((SELECT kind='notice' AND (json_extract(body,'$.payload.code')='auth_required'
+		` AND transport='acp' AND harness IN (?,?) AND closed_at=0 AND archived_at=0 AND (ended_at=0 OR ended_at>?)
+		AND (SELECT (json_extract(body,'$.payload.code')='auth_required'
 		OR json_extract(body,'$.payload.title')='The agent could not run this prompt' AND json_extract(body,'$.payload.description') LIKE '%Authentication required%'
 		OR json_extract(body,'$.payload.title') LIKE 'Could not start %' AND (json_extract(body,'$.payload.description') LIKE '% is not signed in on %'
 			OR json_extract(body,'$.payload.description') LIKE '%access token could not be refreshed%'
 			OR json_extract(body,'$.payload.description') LIKE '%refresh token was revoked%'))
-		FROM conversation_events WHERE session_id=s.id AND kind IN ('notice','agent_message_chunk','tool_call') ORDER BY seq DESC LIMIT 1), 0)`,
-		session.SessionTimestamp(time.Now().Add(-24*time.Hour)))
+		AND NOT EXISTS (SELECT 1 FROM conversation_events e
+			WHERE e.session_id=s.id AND e.kind IN ('agent_message_chunk','tool_call') AND e.seq>n.seq)
+		FROM conversation_events n WHERE n.session_id=s.id AND n.kind='notice' ORDER BY n.seq DESC LIMIT 1)`,
+		string(target), target.LauncherName(), session.SessionTimestamp(time.Now().Add(-24*time.Hour)))
 	waiting = slices.DeleteFunc(waiting, func(info session.SessionInfo) bool {
-		chat, err := network.HarnessTarget(info.Harness)
-		if err != nil || chat != target {
-			return true
-		}
 		// The swap claims the chat for this sign-in: a chat that fails again on it waits for the next.
 		tried, _ := g.signInRetries.Swap(info.ID, signIn)
 		return tried == signIn

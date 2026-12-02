@@ -178,3 +178,51 @@ sample.
 All samples met the CPU budget. The candidate still exceeded the 1 MB/s
 read budget. The profiles captured signed-out chat queries and SQLite
 reader/schema initialization.
+
+## Agentpack v2 sign-in recovery query (2026-12-02)
+
+The candidate at `43368dfa` read 1.315 MB/s at 0.367% CPU over 60 seconds
+with a 30-second local CPU profile. The profile attributed 50 of 120 ms of
+CPU samples to `reloadSignedOutChats` and 60 ms to opening SQLite
+connections. A separate `strace -f -e trace=pread64 -s 0 -yy` capture,
+mapped from file offsets to tables with SQLite `dbstat`, attributed about
+31.6 of 39 MB per steady 30-second window to `conversation_events` and its
+primary-key index. Schema page reads accounted for about 0.8 MB per window.
+
+SQLite used the primary-key index to walk backward through event bodies to
+find the latest notice or reply, repeating the search for every usable
+credential. With a warmed 2 MB SQLite page cache, the old query read about
+6.2 MB per call. Seeking the latest notice and any newer reply via the
+existing `conversation_events_kind` index read about 2.1 MB per call on the
+same set of sessions. The gateway also limits each lookup to the credential's
+harness and launcher alias before touching its events. A newer reply, tool
+call or unrelated notice still retires a sign-in request. Other later events
+and legacy auth notice formats retain their behavior.
+
+Paired samples used two copies of the same migrated backup on the Linux amd64
+development host (i9-12900K, Go 1.27.3). The schema-58 source had 1,217 sessions
+and 747,484 conversation events. Migration preserved all event keys and
+bodies and passed SQLite's quick check. Each process used a private profile,
+loopback listener, sharing off and `GOMAXPROCS=4`. After a 30-second warm-up,
+both ran for two back-to-back 60-second windows without a browser or profiler.
+The measurements use `/proc` CPU ticks and logical read bytes.
+
+| Sample | Baseline CPU | Fixed CPU | Baseline reads | Fixed reads |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.400% | 0.200% | 1.326 MB/s | 0.131 MB/s |
+| 2 | 0.333% | 0.200% | 1.313 MB/s | 0.062 MB/s |
+| Budget | < 1% | < 1% | < 1 MB/s | < 1 MB/s |
+
+The loopback latency probe used the gateway prompt route and shared event
+stream with a real worker HTTP handler and a deterministic ACP broker.
+Over three runs of 30 measurements per revision, prompt acknowledgement
+peaked at 4.76 ms before and 3.71 ms after. Worker log append to gateway SSE
+delivery peaked at 17.04 ms before and 18.76 ms after. Both paths met the
+30 ms budget. The probe used a synthetic chat and required no hosted model.
+
+The change is confined to the gateway read query and its regression test.
+The [ARM64 setup measurements](startup-performance.md#agentpack-v2-combined-launch-check-2026-12-02)
+cover the existing launch code. A local amd64 check compared five alternating
+100-iteration runs on tmpfs with the 32 MiB history fixture, a minimal
+`PATH` and two pinned CPUs. Median materialization, cold and warm times
+were 0.767 / 16.173 / 0.312 ms before and 0.894 / 15.871 / 0.263 ms after.

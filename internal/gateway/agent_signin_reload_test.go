@@ -67,20 +67,34 @@ func TestSignInRestartsTheChatsThatWaitedForIt(t *testing.T) {
 	chat("session-older-adapter", "claude", map[string]any{"title": "The agent could not run this prompt", "description": `{"code":-32000,"message":"Authentication required"}`})
 	chat("session-revoked-fragment", "claude", map[string]any{"title": "Could not start claude", "description": `your refresh token was revoked. Please log out and sign in again.\n\nYou have been logged out. Please try again."}.`})
 	chat("session-revoked-unrelated-title", "claude", map[string]any{"title": "Interrupted to steer", "description": `your refresh token was revoked.`})
+	for _, kind := range []string{"agent_message_chunk", "tool_call", "notice", "turn_end"} {
+		id := "session-followed-by-" + kind
+		chat(id, "claude", map[string]any{"code": "auth_required"})
+		entries := []acp.LogEntry{{Seq: 2, Kind: kind, Payload: json.RawMessage(`{}`)}}
+		if err := network.PersistConversationChangesSince(t.Context(), auth.store.DB, id, acp.LogChanges{Entries: entries, LastSeq: 2}, 1, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chat("session-launcher-alias", "agent", map[string]any{"code": "auth_required"})
 	queue := obs.NewQueue()
 	g.reloadSignedOutChats(obs.WithSink(t.Context(), queue, obs.Metadata{}), "claude", [32]byte{1})
 	slices.Sort(restarted)
-	if !slices.Equal(restarted, []string{"session-older-adapter", "session-revoked-fragment", "session-waiting"}) {
+	want := []string{"session-followed-by-turn_end", "session-older-adapter", "session-revoked-fragment", "session-waiting"}
+	if !slices.Equal(restarted, want) {
 		t.Fatalf("restarted %v", restarted)
 	}
 	// Every round asks again; a chat restarts once per sign-in, so a dead one cannot loop.
 	g.reloadSignedOutChats(t.Context(), "claude", [32]byte{1})
-	if len(restarted) != 3 {
+	if len(restarted) != len(want) {
 		t.Fatalf("restarted again on the same sign-in: %v", restarted)
 	}
 	g.reloadSignedOutChats(t.Context(), "claude", [32]byte{2})
-	if len(restarted) != 6 {
+	if len(restarted) != 2*len(want) {
 		t.Fatalf("a new sign-in did not restart the waiting chats: %v", restarted)
+	}
+	g.reloadSignedOutChats(t.Context(), "cursor", [32]byte{1})
+	if len(restarted) != 2*len(want)+1 || restarted[len(restarted)-1] != "session-launcher-alias" {
+		t.Fatalf("cursor sign-in missed its launcher alias: %v", restarted)
 	}
 	for len(queue.Events) > 0 {
 		if event := <-queue.Events; event.Level == "error" {
