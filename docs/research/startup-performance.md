@@ -387,13 +387,11 @@ The same launch checks also passed on the Linux ARM64 reference host
 | Codex setup, warm | 0.310 ms | 0.289 ms | 1 ms |
 
 On a Linux ARM64 toolchain, run the launch command above natively. To build
-the same benchmark binary on Linux amd64, use the pinned cross toolchain.
+the same benchmark binary on Linux amd64, cross-compile with cgo disabled.
 
 ```sh
-./scripts/fetch-crsqlite.sh linux arm64
-CGO_ENABLED=1 CGO_LDFLAGS=-lunwind GOOS=linux GOARCH=arm64 \
-  CC="$PWD/scripts/cc-crsqlite.sh linux arm64" go test -c -trimpath \
-  -ldflags '-linkmode=external -extldflags=-static' -o /tmp/agentpack-launch-bench ./internal/sync
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -trimpath \
+  -o /tmp/agentpack-launch-bench ./internal/sync
 # On the reference host
 /tmp/agentpack-launch-bench -test.run '^$' -test.bench '^Benchmark(MaterializationHome|CodexSetup)$' -test.count 5 -test.benchtime 150ms
 ```

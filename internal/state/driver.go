@@ -5,25 +5,23 @@ import (
 	"database/sql"
 	"encoding/hex"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/driver"
 )
 
-const driverName = "agentpack-state"
-
-func init() {
-	sql.Register(driverName, &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
-		// SQLite transactions and trigger bodies run on the same connection. Rows
-		// written by a statement that rolls back disappear with its batch.
+func openStateWriter(dsn string) (*sql.DB, error) {
+	return driver.Open(dsn, func(conn *sqlite3.Conn) error {
+		// A transaction and its capture triggers share a token until commit or rollback.
 		var token string
-		conn.RegisterCommitHook(func() int { token = ""; return 0 })
-		conn.RegisterRollbackHook(func() { token = "" })
-		return conn.RegisterFunc("replica_batch", func() string {
+		conn.CommitHook(func() bool { token = ""; return true })
+		conn.RollbackHook(func() { token = "" })
+		return conn.CreateFunction("replica_batch", 0, sqlite3.INNOCUOUS, func(ctx sqlite3.Context, _ ...sqlite3.Value) {
 			if token == "" {
 				var random [16]byte
 				rand.Read(random[:])
 				token = hex.EncodeToString(random[:])
 			}
-			return token
-		}, false)
-	}})
+			ctx.ResultText(token)
+		})
+	})
 }

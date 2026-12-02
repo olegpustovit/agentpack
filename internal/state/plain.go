@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"net/url"
 	"path/filepath"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 // PlainOptions selects how OpenPlain opens a non-replicated SQLite file.
@@ -22,17 +20,18 @@ func OpenPlain(path string, opts PlainOptions) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{"_busy_timeout": {"5000"}}
+	params := url.Values{"_pragma": {"busy_timeout(5000)"}, "_txlock": {"deferred"}}
 	if opts.ReadOnly {
 		params.Set("mode", "ro")
-		params.Set("_query_only", "1")
+		params.Add("_pragma", "query_only(1)")
 	} else {
 		params.Set("mode", "rw")
-		params.Set("_journal_mode", "WAL")
-		params.Set("_synchronous", "NORMAL")
+		params.Add("_pragma", "journal_mode(WAL)")
 		if opts.Durable {
-			params.Set("_synchronous", "FULL")
+			params.Add("_pragma", "synchronous(FULL)")
 			params.Set("_txlock", "immediate")
+		} else {
+			params.Add("_pragma", "synchronous(NORMAL)")
 		}
 	}
 	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path))+"?"+params.Encode())

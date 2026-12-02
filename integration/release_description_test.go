@@ -48,7 +48,7 @@ func TestReleaseBuildsGatewayUIBeforeEmbedding(t *testing.T) {
 	}
 }
 
-func TestReleaseCachedLibrariesStillRunPlatformGates(t *testing.T) {
+func TestReleaseRequiresPlatformGates(t *testing.T) {
 	contents, err := os.ReadFile("../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -62,18 +62,17 @@ func TestReleaseCachedLibrariesStillRunPlatformGates(t *testing.T) {
 	if err := yaml.Unmarshal(contents, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for job, dependencies := range map[string][]string{"codex-windows": {"crsqlite"}, "goreleaser": {"crsqlite"}, "smoke": {"goreleaser"}, "publish": {"smoke", "codex-windows"}} {
-		condition := workflow.Jobs[job].If
-		for _, dependency := range dependencies {
-			if !slices.Contains(workflow.Jobs[job].Needs, dependency) || !strings.Contains(condition, "always()") || !strings.Contains(condition, "needs."+dependency+".result == 'success'") {
-				t.Errorf("%s must require a successful %s even when the source-build ancestor was skipped: %s", job, dependency, condition)
-			}
+	for job, dependencies := range map[string][]string{
+		"codex-windows": nil,
+		"goreleaser":    nil,
+		"smoke":         {"goreleaser"},
+		"publish":       {"smoke", "codex-windows"},
+	} {
+		config, ok := workflow.Jobs[job]
+		if !ok || !slices.Equal(config.Needs, dependencies) || strings.Contains(config.If, "always()") {
+			t.Errorf("%s must run with successful dependencies %v, got %+v", job, dependencies, config)
 		}
 	}
-	if slices.Contains(workflow.Jobs["goreleaser"].Needs, "codex-windows") {
-		t.Fatal("independent platform checks must run concurrently")
-	}
-
 }
 
 func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {

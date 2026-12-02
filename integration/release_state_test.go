@@ -8,11 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/goccy/go-yaml"
-	"github.com/pelletier/go-toml/v2"
 )
 
 func validateStateBuilds(contents []byte) error {
@@ -29,29 +29,19 @@ func validateStateBuilds(contents []byte) error {
 		return fmt.Errorf("missing product builds")
 	}
 	for _, build := range config.Builds {
-		cgo, cc, timestamp := false, false, false
+		if !slices.Contains(build.Env, "CGO_ENABLED=0") {
+			return fmt.Errorf("product builds must disable cgo")
+		}
+		if !slices.Contains(build.Env, "SOURCE_DATE_EPOCH=0") {
+			return fmt.Errorf("deterministic Windows timestamp missing")
+		}
 		for _, entry := range build.Env {
-			if entry == "SOURCE_DATE_EPOCH=0" {
-				timestamp = true
-			}
-			if entry == "CGO_ENABLED=0" {
-				return fmt.Errorf("cgo disabled")
-			}
-			if entry == "CGO_ENABLED=1" {
-				cgo = true
-			}
-			if strings.HasPrefix(entry, "CC=") && len(entry) > 3 {
-				cc = true
+			if strings.HasPrefix(entry, "CC=") || strings.HasPrefix(entry, "CGO_LDFLAGS=") {
+				return fmt.Errorf("native compiler setting %q in product build", entry)
 			}
 		}
-		if !cgo || !cc {
-			return fmt.Errorf("build requires cgo and a target compiler")
-		}
-		if !timestamp {
-			return fmt.Errorf("deterministic Windows link flags missing")
-		}
-		if !strings.Contains(strings.Join(build.LDFlags, " "), "-extldflags=-static") {
-			return fmt.Errorf("Linux static link flags missing")
+		if strings.Contains(strings.Join(build.LDFlags, " "), "-linkmode=external") {
+			return fmt.Errorf("product builds cannot use an external linker")
 		}
 	}
 	return nil
@@ -68,9 +58,8 @@ func TestReleaseStateBuildContract(t *testing.T) {
 		good    bool
 	}{
 		{"configured", contents, true},
-		{"disabled", []byte(strings.Replace(string(contents), "CGO_ENABLED=1", "CGO_ENABLED=0", 1)), false},
-		{"compiler-missing", []byte(strings.Replace(string(contents), "CC=", "IGNORED_CC=", 1)), false},
-		{"dynamic-linux", []byte(strings.Replace(string(contents), "-extldflags=-static", "", 1)), false},
+		{"enabled", []byte(strings.Replace(string(contents), "CGO_ENABLED=0", "CGO_ENABLED=1", 1)), false},
+		{"native-compiler", []byte(strings.Replace(string(contents), "- CGO_ENABLED=0", "- CGO_ENABLED=0\n      - CC=cc", 1)), false},
 		{"variable-windows-timestamp", []byte(strings.Replace(string(contents), "SOURCE_DATE_EPOCH=0", "IGNORED_SOURCE_DATE_EPOCH=0", 1)), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,25 +67,6 @@ func TestReleaseStateBuildContract(t *testing.T) {
 				t.Fatalf("validation result %v, want valid=%v", err, tc.good)
 			}
 		})
-	}
-}
-
-func TestReleaseStateLibraryChecksums(t *testing.T) {
-	contents, err := os.ReadFile("../third_party/crsqlite.lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pin struct {
-		SHA256 map[string]string `toml:"sha256"`
-	}
-	if err := toml.Unmarshal(contents, &pin); err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64", "windows_amd64"} {
-		hash := pin.SHA256[target]
-		if len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" {
-			t.Errorf("missing or invalid library checksum for %s", target)
-		}
 	}
 }
 
@@ -195,15 +165,13 @@ func TestReleaseChecksEveryPlatform(t *testing.T) {
 	if err := yaml.Unmarshal(contents, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for _, job := range []string{"crsqlite-build", "smoke"} {
-		targets := map[string]int{}
-		for _, target := range workflow.Jobs[job].Strategy.Matrix.Include {
-			targets[target.Goos+"_"+target.Goarch]++
-		}
-		for _, target := range []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64", "windows_amd64"} {
-			if targets[target] != 1 {
-				t.Errorf("%s must cover %s exactly once", job, target)
-			}
+	targets := map[string]int{}
+	for _, target := range workflow.Jobs["smoke"].Strategy.Matrix.Include {
+		targets[target.Goos+"_"+target.Goarch]++
+	}
+	for _, target := range []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64", "windows_amd64"} {
+		if targets[target] != 1 {
+			t.Errorf("smoke must cover %s exactly once", target)
 		}
 	}
 }
@@ -241,46 +209,4 @@ func TestReleaseSmokeInputsKeepTheCheckoutClean(t *testing.T) {
 		}
 	}
 	t.Fatal("publishing must download the smoke inputs to its ignored verification directory")
-}
-
-func TestReleaseCachesZigTargetRuntimes(t *testing.T) {
-	contents, err := os.ReadFile("../.github/workflows/release.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Env   map[string]string
-			Steps []struct {
-				Uses string
-				With map[string]string
-			}
-		}
-	}
-	if err := yaml.Unmarshal(contents, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"goreleaser", "publish"} {
-		job := workflow.Jobs[name]
-		const cachePath = ".build/zig-global-cache"
-		if job.Env["ZIG_GLOBAL_CACHE_DIR"] != "${{ github.workspace }}/"+cachePath {
-			t.Errorf("%s must use its cached Zig runtime directory", name)
-		}
-		restored := false
-		for _, step := range job.Steps {
-			if step.Uses == "actions/cache@v4" && step.With["path"] == cachePath {
-				key := step.With["key"]
-				if !strings.Contains(key, "runner.os") || !strings.Contains(key, "runner.arch") || !strings.Contains(key, "needs.crsqlite-check.outputs.zig") {
-					t.Errorf("%s Zig cache must be scoped to the host and pinned compiler", name)
-				}
-				restored = true
-			}
-			if strings.HasPrefix(step.Uses, "goreleaser/goreleaser-action") && !restored {
-				t.Errorf("%s builds before restoring Zig runtimes", name)
-			}
-		}
-		if !restored {
-			t.Errorf("%s lacks Zig runtime caching", name)
-		}
-	}
 }

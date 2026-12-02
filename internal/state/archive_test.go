@@ -63,7 +63,7 @@ func TestArchiveRoundTripIsPrivateDurableAndPlainSQLite(t *testing.T) {
 func TestArchiveRefusesUnrelatedDatabaseAndLinksWithoutChangingThem(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "archive.db")
-	db, err := sql.Open("sqlite3", "file:"+filepath.ToSlash(path)+"?agentpack_plain=1")
+	db, err := sql.Open("sqlite3", "file:"+filepath.ToSlash(path))
 	if err != nil {
 		t.Fatal(err)
 	}

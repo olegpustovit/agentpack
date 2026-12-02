@@ -33,18 +33,18 @@ func installCapture(ctx context.Context, db execer, fields map[string]tableField
 			var statements string
 			switch action {
 			case "update":
+				if len(f.columns) == 0 {
+					continue
+				}
 				var different []string
 				for _, col := range f.columns {
 					different = append(different, "OLD."+ident(col)+" IS NOT NEW."+ident(col))
 				}
-				if len(different) == 0 {
-					continue
-				}
-				when += " AND " + f.keySQL("OLD.") + "=" + f.keySQL("NEW.") + " AND (" + strings.Join(different, " OR ") + ")"
+				when += " AND " + f.sameKeySQL() + " AND (" + strings.Join(different, " OR ") + ")"
 				statements = captureRows(table, f, "update")
 			case "rekey":
 				event = "update"
-				when += " AND " + f.keySQL("OLD.") + "<>" + f.keySQL("NEW.")
+				when += " AND NOT (" + f.sameKeySQL() + ")"
 				statements = captureRows(table, f, "delete") + captureRows(table, f, "insert")
 			default:
 				statements = captureRows(table, f, action)
@@ -66,6 +66,15 @@ func installCapture(ctx context.Context, db execer, fields map[string]tableField
 		}
 	}
 	return nil
+}
+
+func (f tableFields) sameKeySQL() string {
+	comparisons := make([]string, len(f.keys))
+	for i, key := range f.keys {
+		col := ident(key)
+		comparisons[i] = "OLD." + col + " IS NEW." + col + " COLLATE BINARY"
+	}
+	return strings.Join(comparisons, " AND ")
 }
 
 func captureRows(table string, f tableFields, action string) string {
@@ -92,13 +101,13 @@ func captureRows(table string, f tableFields, action string) string {
 	var columns []string
 	var revisionCases []string
 	if action == "delete" {
-		columns = append(columns, "SELECT '-1' AS col,NULL AS val")
+		columns = append(columns, "('-1',NULL,1)")
 		if table == "conversation_events" {
 			op = "CASE prune WHEN 1 THEN 'prune' ELSE 'delete' END"
 		}
 	} else {
 		if action == "insert" && table != "conversation_events" && !strings.HasPrefix(table, "registry_") {
-			columns = append(columns, "SELECT '-row' AS col,NULL AS val")
+			columns = append(columns, "('-row',NULL,1)")
 		}
 		names := slices.Clone(f.columns)
 		if table == "sessions" {
@@ -106,16 +115,17 @@ func captureRows(table string, f tableFields, action string) string {
 		}
 		for _, name := range names {
 			col := ident(name)
-			query := "SELECT " + literal(name) + " AS col,NEW." + col + " AS val"
+			changed := "1"
+			value := "NEW." + col
 			if action == "update" {
-				query += " WHERE OLD." + col + " IS NOT NEW." + col
+				changed = value + " IS NOT OLD." + col
 			} else if table != "conversation_events" && !strings.HasPrefix(table, "registry_") && name != f.owner {
-				query += " WHERE NEW." + col + " IS NOT (" + f.defaults[name] + ")"
+				changed = value + " IS NOT (" + f.defaults[name] + ")"
 			}
 			if key := f.renew[name]; key != "" {
 				revisionCases = append(revisionCases, "WHEN l.\"column\"="+literal(name)+" AND json_valid(l.value) THEN coalesce(json_extract(l.value,"+literal("$."+key)+"),0)")
 			}
-			columns = append(columns, query)
+			columns = append(columns, "("+literal(name)+","+value+","+changed+")")
 		}
 	}
 	revision := "0"
@@ -129,8 +139,10 @@ func captureRows(table string, f tableFields, action string) string {
 	}
 	query := fmt.Sprintf(`INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
 		SELECT batch,%s,%s,col,val,stamp,%s,%s,%s,%s
-		FROM sync_meta CROSS JOIN (%s) WHERE id=1;
-	`, literal(table), pk, author, owner, ownerClock, op, strings.Join(columns, " UNION ALL "))
+		FROM sync_meta CROSS JOIN (
+		 WITH entries(col,val,changed) AS (VALUES %s) SELECT col,val FROM entries WHERE changed
+		) WHERE id=1;
+	`, literal(table), pk, author, owner, ownerClock, op, strings.Join(columns, ","))
 	if table == "conversation_events" {
 		return query + `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
 		 SELECT l.pk,l.hlc,l.node,m.site,l.batch,l.op IN ('delete','prune')

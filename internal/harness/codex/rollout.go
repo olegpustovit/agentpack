@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "github.com/ncruces/go-sqlite3/driver"
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
@@ -72,7 +72,7 @@ func repairRollout(sqliteHome, native, threadID string) error {
 }
 
 func repairRolloutIn(index, native, threadID string) error {
-	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(index))+"?agentpack_plain=1&mode=rw&_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(index))+"?mode=rw&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
 	}

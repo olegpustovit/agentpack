@@ -35,7 +35,10 @@ func TestMeshReadsSurviveOwnerShutdownAndRefuseWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.auth.store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES (?,1,?); UPDATE sessions SET last_seq=1,ended_at=1", info.ID, string(body)); err != nil {
+	if _, err := source.auth.store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES (?,1,?)", info.ID, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.auth.store.DB.Exec("UPDATE sessions SET last_seq=1,ended_at=1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.auth.store.DB.Exec(`INSERT INTO limits(node_id,harness,snapshot,collected_at) VALUES ('remote','codex','{"harness":"codex","state":"available","windows":[]}',1)`); err != nil {

@@ -15,7 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/ncruces/go-sqlite3"
+	sqliteDriver "github.com/ncruces/go-sqlite3/driver"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -803,13 +804,15 @@ func TestArchiveCopyAllowsWorkerWriteAndRetainsEditedLiveRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = conn.Raw(func(raw any) error {
-		return raw.(*sqlite3.SQLiteConn).RegisterFunc("edit_live_history", func() (int, error) {
+		return raw.(sqliteDriver.Conn).Raw().CreateFunction("edit_live_history", 0, 0, func(sqlCtx sqlite3.Context, _ ...sqlite3.Value) {
 			writeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			defer cancel()
 			_, err := g.store.DB.ExecContext(writeCtx, `UPDATE conversation_events
  SET body='{"seq":1,"kind":"message","payload":{"text":"new body"}}' WHERE session_id=? AND seq=1`, id)
-			return 1, err
-		}, false)
+			if err != nil {
+				sqlCtx.ResultError(err)
+			}
+		})
 	})
 	if err != nil {
 		t.Fatal(err)

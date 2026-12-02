@@ -18,7 +18,7 @@ import (
 func dayReader(t *testing.T, home string, day time.Time) *sql.DB {
 	t.Helper()
 	path := filepath.Join(home, "logs", day.UTC().Format(time.DateOnly)+".db")
-	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path))+"?agentpack_plain=1&mode=ro&_query_only=1")
+	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path))+"?mode=ro&_pragma=query_only(1)")
 	if err != nil {
 		t.Fatal(err)
 	}

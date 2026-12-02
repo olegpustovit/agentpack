@@ -14,11 +14,9 @@ builds:
     main: ./cmd/agentpack
     binary: ap
     env:
-      - CGO_ENABLED=1
+      - CGO_ENABLED=0
       - SOURCE_DATE_EPOCH=0
-      - 'CC="{{ .Env.PWD }}/scripts/cc-crsqlite.sh" {{ .Os }} {{ .Arch }}'
       - 'GOCACHE={{ .Env.HOME }}/.cache/agentpack-go/{{ .Os }}_{{ .Arch }}'
-      - 'CGO_LDFLAGS={{ if ne .Os "darwin" }}-lunwind{{ end }}'
     goos:
       - darwin
       - linux
@@ -34,7 +32,6 @@ builds:
     ldflags:
       - >-
         -s -w -X github.com/olegpustovit/agentpack/internal/cli.Version={{ .Version }}
-        {{ if eq .Os "linux" }}-linkmode=external -extldflags=-static{{ end }}
 
     hooks:
       post:
