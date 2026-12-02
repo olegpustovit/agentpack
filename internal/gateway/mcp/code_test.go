@@ -45,7 +45,7 @@ func (h *recordingHost) BeginCellTool(_ context.Context, chat string, in network
 
 func TestCatalogToolRowsAreBestEffort(t *testing.T) {
 	m, h := testCodeServer(t)
-	ctx := withChatActor(t, "chat-rows")
+	ctx := withChatActor(t, m, "chat-rows")
 	for _, unavailable := range []bool{false, true} {
 		var chat string
 		var start network.CellToolStart
@@ -89,7 +89,7 @@ func TestConnectedToolRows(t *testing.T) {
 		start = in
 		return func(out json.RawMessage, err error) { output, callErr = out, err }
 	}
-	ctx := withChatActor(t, "chat-connected")
+	ctx := withChatActor(t, m, "chat-connected")
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
 		Code: `return (await tools.mcp__test__echo({message:"ok"})).message;`,
 	})
@@ -169,7 +169,7 @@ func TestSchemaToTSRenderer(t *testing.T) {
 	}
 }
 
-func testCodeServer(t *testing.T) (*Server, *recordingHost) {
+func testCodeServer(t testing.TB) (*Server, *recordingHost) {
 	t.Helper()
 	h := &recordingHost{}
 	store, err := state.Open(t.TempDir())
@@ -201,9 +201,13 @@ func testCodeServer(t *testing.T) (*Server, *recordingHost) {
 	return m, h
 }
 
-func withChatActor(t *testing.T, chat string) context.Context {
+func withChatActor(t *testing.T, m *Server, chat string) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	if _, err := m.store.DB.ExecContext(t.Context(), "INSERT INTO sessions(id, tools) VALUES (?, 1)", chat); err != nil {
+		t.Fatal(err)
+	}
+	// Race instrumentation can make the first WASM compilation take several seconds.
+	ctx, cancel := context.WithTimeout(t.Context(), codeDefaultYield)
 	t.Cleanup(cancel)
 	return session.WithActor(ctx, session.Actor{Chat: chat, Agent: "claude", User: "owner@example.com"})
 }
@@ -225,7 +229,7 @@ func TestNestedToolCallSurvivesYield(t *testing.T) {
 			}
 		},
 	})
-	ctx := withChatActor(t, "chat-1")
+	ctx := withChatActor(t, m, "chat-1")
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	_, first, err := m.codeMode.handleExecute(callCtx, m.codeCat, codeExecuteIn{
@@ -247,7 +251,7 @@ func TestNestedToolCallSurvivesYield(t *testing.T) {
 
 func TestNestedToolCallsOverlap(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-parallel")
+	ctx := withChatActor(t, m, "chat-parallel")
 	entered := make(chan string, 2)
 	release := make(chan struct{})
 	m.codeCat.add(toolCatalogEntry{
@@ -285,11 +289,11 @@ func TestNestedToolCallsOverlap(t *testing.T) {
 
 func TestTerminateStopsCell(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-term")
+	ctx := withChatActor(t, m, "chat-term")
 	_, first, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
-		Code: "// @exec: {\"yield_time_ms\":5}\nwhile(true){}",
+		Code: `notify("loop entered"); while(true){}`,
 	})
-	if err != nil || !first.Running {
+	if err != nil || !first.Running || first.Output != "loop entered" {
 		t.Fatalf("execute: %+v, %v", first, err)
 	}
 	_, out, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID, Terminate: true})
@@ -300,14 +304,14 @@ func TestTerminateStopsCell(t *testing.T) {
 
 func TestWaitCellRejectsOtherChats(t *testing.T) {
 	m, _ := testCodeServer(t)
-	owner := withChatActor(t, "owner")
+	owner := withChatActor(t, m, "owner")
 	_, first, err := m.codeMode.handleExecute(owner, m.codeCat, codeExecuteIn{
 		Code: `yield_control(); await new Promise(() => {});`,
 	})
 	if err != nil || !first.Running {
 		t.Fatalf("execute: %+v, %v", first, err)
 	}
-	other := withChatActor(t, "other")
+	other := withChatActor(t, m, "other")
 	for _, terminate := range []bool{false, true} {
 		if _, _, err := m.codeMode.handleWait(other, codeWaitIn{CellID: first.CellID, Terminate: terminate}); err == nil || err.Error() != "unknown cell" {
 			t.Fatalf("foreign wait (terminate=%t): %v", terminate, err)
@@ -321,7 +325,7 @@ func TestWaitCellRejectsOtherChats(t *testing.T) {
 
 func TestYieldedCellsStillCountAgainstChatLimit(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-limit")
+	ctx := withChatActor(t, m, "chat-limit")
 	type response struct {
 		out codeExecuteOut
 		err error
@@ -362,8 +366,9 @@ func TestYieldedCellsStillCountAgainstChatLimit(t *testing.T) {
 }
 
 func TestUnclaimedCodeCellExpires(t *testing.T) {
+	home := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
-		engine := newCodeEngine(nil)
+		engine := newCodeEngine(&Server{home: home})
 		ctx, cancel := context.WithTimeout(t.Context(), codeMaxCellLife)
 		defer cancel()
 		cell := &codeCell{e: engine, id: "expires", chat: "chat", ctx: ctx, cancel: cancel, done: make(chan struct{})}
@@ -392,12 +397,12 @@ func TestUnclaimedCodeCellExpires(t *testing.T) {
 
 func TestCodeCellTimersAndExit(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-timers")
+	ctx := withChatActor(t, m, "chat-timers")
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
 		Code: `clearTimeout(setTimeout(() => text("cancelled"), 0));
 			clearTimeout({});
 			await new Promise(resolve => setTimeout(resolve, 0));
-			console.log("before");
+			text("before");
 			try { exit(); } catch (_) { text("caught"); }
 			text("after");`,
 	})
@@ -408,7 +413,7 @@ func TestCodeCellTimersAndExit(t *testing.T) {
 
 func TestCodeErrorLine(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-error")
+	ctx := withChatActor(t, m, "chat-error")
 	for _, tc := range []struct {
 		code, message string
 		line          int
@@ -426,7 +431,7 @@ func TestCodeErrorLine(t *testing.T) {
 
 func TestCodeOutputBudgetRefreshesAfterYield(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-output")
+	ctx := withChatActor(t, m, "chat-output")
 	_, first, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
 		Code: "// @exec: {\"max_output_tokens\":8}\ntext('é'.repeat(30)); yield_control(); text('second'); return 42;",
 	})
@@ -441,11 +446,24 @@ func TestCodeOutputBudgetRefreshesAfterYield(t *testing.T) {
 
 func TestOutputTruncationMarked(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-trunc")
+	ctx := withChatActor(t, m, "chat-trunc")
 	blob := strings.Repeat("x", codeOutputBudget+10)
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `text(` + jsonString(blob) + `); return 1;`})
-	if err != nil || !out.Truncated || len(out.Output) > codeOutputBudget || !strings.HasSuffix(out.Output, " bytes cut]") {
+	if err != nil || !out.Truncated || len(out.Output)+out.resultBytes > codeOutputBudget || !strings.HasSuffix(out.Output, " bytes cut]") {
 		t.Fatalf("truncated=%v len=%d err=%v", out.Truncated, len(out.Output), err)
+	}
+}
+
+func TestCodeErrorSharesOutputBudget(t *testing.T) {
+	cell := &codeCell{}
+	cell.appendOutput("some output")
+	out := cellError(strings.Repeat("€", codeOutputBudget), "")
+	cell.takeOutput(&out, 8)
+	if len(out.Error)+len(out.Output) > 32 || !out.Truncated || !strings.HasSuffix(out.Cut, " bytes cut]") {
+		t.Fatalf("error and output must fit the shared budget: %+v", out)
+	}
+	if out.Error != strings.Repeat("€", 10) {
+		t.Fatalf("error truncated mid-character: %q", out.Error)
 	}
 }
 
@@ -456,7 +474,7 @@ func jsonString(s string) string {
 
 func TestExecuteCannotCallItself(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-self")
+	ctx := withChatActor(t, m, "chat-self")
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return tools.execute({code:"return 1"})`})
 	if err != nil {
 		t.Fatal(err)
@@ -468,31 +486,31 @@ func TestExecuteCannotCallItself(t *testing.T) {
 
 func TestUnknownToolThrows(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-unknown")
-	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `try { return await tools.no_such_tool({}); } catch (e) { return e.message; }`})
+	ctx := withChatActor(t, m, "chat-unknown")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `try { return await tools.no_such_tool({}); } catch (e) { return e.name; }`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Error != "" || !strings.Contains(fmt.Sprint(out.Result), "no_such_tool") {
+	if out.Error != "" || out.Result != "TypeError" {
 		t.Fatal(out)
 	}
 }
 
 func TestRemovedGlobalsAbsent(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-globals")
-	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return [typeof fetch, typeof ALL_TOOLS, typeof require, typeof setInterval, typeof tools.wait, typeof tools.wait_cell].join(",");`})
+	ctx := withChatActor(t, m, "chat-globals")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return [typeof fetch, typeof console, typeof require, typeof setInterval, typeof tools.wait, typeof tools.wait_cell, typeof __cell_start].join(",");`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Result != "undefined,undefined,undefined,undefined,function,undefined" {
+	if out.Result != "undefined,undefined,undefined,undefined,function,undefined,undefined" {
 		t.Fatalf("result=%v err=%s", out.Result, out.Error)
 	}
 }
 
 func TestToolsShPassesCellID(t *testing.T) {
 	m, h := testCodeServer(t)
-	ctx := withChatActor(t, "chat-sh")
+	ctx := withChatActor(t, m, "chat-sh")
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.sh("echo hi");`})
 	if err != nil || out.Error != "" {
 		t.Fatalf("%+v %v", out, err)
@@ -504,7 +522,7 @@ func TestToolsShPassesCellID(t *testing.T) {
 
 func TestToolsShInvalidInputLogsFailureBeforeDispatch(t *testing.T) {
 	m, h := testCodeServer(t)
-	ctx := withChatActor(t, "chat-sh-invalid")
+	ctx := withChatActor(t, m, "chat-sh-invalid")
 	var start network.CellToolStart
 	var failure error
 	h.start = func(_ string, in network.CellToolStart) func(json.RawMessage, error) {
@@ -525,7 +543,7 @@ func TestToolsShSharesPendingLimit(t *testing.T) {
 			return data, nil
 		},
 	})
-	ctx := withChatActor(t, "chat-pending")
+	ctx := withChatActor(t, m, "chat-pending")
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
 		Code: fmt.Sprintf(`
 			const shell = tools.sh("echo hi");
@@ -544,10 +562,7 @@ func TestToolsShSharesPendingLimit(t *testing.T) {
 
 func TestWaitCellOverMCP(t *testing.T) {
 	m, _ := testCodeServer(t)
-	ctx := withChatActor(t, "chat-mcp")
-	if _, err := m.store.DB.ExecContext(ctx, "INSERT INTO sessions(id, tools) VALUES ('chat-mcp', 1)"); err != nil {
-		t.Fatal(err)
-	}
+	ctx := withChatActor(t, m, "chat-mcp")
 	ct, st := mcp.NewInMemoryTransports()
 	if _, err := m.codeMCP.Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
@@ -583,5 +598,129 @@ func TestWaitCellOverMCP(t *testing.T) {
 	last := call("wait_cell", map[string]any{"cell_id": first.CellID, "max_output_tokens": 1})
 	if last.Running || last.CellID != first.CellID || last.Result != "ok" || last.Output != "" || last.Cut != "[… 16 bytes cut]" {
 		t.Fatalf("wait_cell: %+v", last)
+	}
+}
+
+func TestCodeCellHardMemoryLimit(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-memory")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
+		const a = new Uint8Array(33 * 1024 * 1024);
+		const b = new Uint8Array(33 * 1024 * 1024);
+		return a.byteLength + b.byteLength;
+	`})
+	if err != nil || !strings.Contains(out.Error, "memory") || out.Result != nil {
+		t.Fatalf("memory cap: %+v, %v", out, err)
+	}
+	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return "healthy";`})
+	if err != nil || out.Result != "healthy" {
+		t.Fatalf("new cell after OOM: %+v, %v", out, err)
+	}
+}
+
+func TestCodeModeSandboxGlobals(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-helpers")
+	res, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
+		store("hello\0world", 42);
+		store("hello", 24);
+		image({image_url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"});
+		const available = ALL_TOOLS.some(tool => tool.name === "sh")
+			&& !ALL_TOOLS.some(tool => tool.name === "execute")
+			&& ALL_TOOLS.length === Object.keys(tools).length;
+		let blocked = false;
+		try { await import("qjs:std"); } catch { blocked = true; }
+		return available && blocked && load("hello\0world") === 42;
+	`})
+	if err != nil || out.Result != true || res == nil || len(res.Content) != 2 {
+		t.Fatalf("helpers: %+v, %+v, %v", res, out, err)
+	}
+	image, ok := res.Content[1].(*mcp.ImageContent)
+	if !ok || image.MIMEType != "image/gif" {
+		t.Fatalf("unexpected image: %+v", res.Content[1])
+	}
+	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
+		let bounded = false;
+		try { store("oversized", "x".repeat(65536)); } catch (e) { bounded = e.message.includes("limit"); }
+		return bounded && load("hello") === 24;
+	`})
+	if err != nil || out.Result != true {
+		t.Fatalf("chat store: %+v, %v", out, err)
+	}
+}
+
+func TestOversizedCodeResultIsCut(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-result")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: `text("complete"); return "é".repeat(22000);`,
+	})
+	if err != nil || !out.Truncated || out.Result != nil || out.Output != "complete[… 44002 bytes cut]" {
+		t.Fatalf("code result: %+v, %v", out, err)
+	}
+}
+
+func TestCodeToolSearchShellTypes(t *testing.T) {
+	m, _ := testCodeServer(t)
+	_, out, err := m.codeMode.handleSearch(t.Context(), m.codeCat, codeSearchIn{Query: "sh", Limit: 1})
+	for _, want := range []string{"declare function sh(input: string | {", "cmd: string;", "node?: string;", "Promise<{", "exit_code: number;", "stdout: string;", "stderr: string;"} {
+		if err != nil || !strings.Contains(out.Declarations, want) {
+			t.Fatalf("want %q in %q, err=%v", want, out.Declarations, err)
+		}
+	}
+	large := &jsonschema.Schema{
+		Type: "object", Properties: map[string]*jsonschema.Schema{
+			"result": {Type: "string", Description: strings.Repeat("x", codeTSTypeBudget)},
+		},
+	}
+	declaration, cut := schemaToTS("large", nil, large)
+	if !cut || len(declaration)+len(codeTypeCut) > codeTSTypeBudget || !strings.Contains(declaration, "Promise<unknown>") {
+		t.Fatalf("oversized schema cut=%v, declaration bytes=%d", cut, len(declaration))
+	}
+}
+
+func TestCodeToolDispatchRequiresEnabledChat(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-tools-off")
+	if _, err := m.store.DB.ExecContext(ctx, "UPDATE sessions SET tools=0 WHERE id=?", "chat-tools-off"); err != nil {
+		t.Fatal(err)
+	}
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.list_nodes();`})
+	if err != nil || !strings.Contains(out.Error, errChatToolsOff.Error()) || out.Result != nil {
+		t.Fatalf("disabled dispatch: %+v, %v", out, err)
+	}
+}
+
+func TestCodeCellTerminationCancelsNestedTool(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-cancel-tool")
+	started, stopped := make(chan struct{}), make(chan struct{})
+	m.codeCat.add(toolCatalogEntry{
+		name: "block", call: func(ctx context.Context, _ json.RawMessage) (json.RawMessage, error) {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		},
+	})
+	_, first, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: `const call = tools.block(); yield_control(); await call;`,
+	})
+	if err != nil || !first.Running {
+		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("tool never started")
+	}
+	_, last, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID, Terminate: true})
+	if err != nil || last.Error != context.Canceled.Error() {
+		t.Fatalf("terminate: %+v, %v", last, err)
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("tool did not observe cancellation")
 	}
 }

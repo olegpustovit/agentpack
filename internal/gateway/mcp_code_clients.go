@@ -24,10 +24,12 @@ import (
 )
 
 const (
-	codeMCPIdle       = 2 * time.Minute
-	codeMCPDiscovery  = 10 * time.Second
-	codeMCPMaxTools   = 1024
-	codeMCPResultSize = 1 << 20
+	codeMCPIdle        = 2 * time.Minute
+	codeMCPDiscovery   = 10 * time.Second
+	codeMCPMaxTools    = 1024
+	codeMCPResultSize  = 1 << 20
+	codeMCPWireSize    = 2 << 20
+	codeMCPCatalogSize = 8 << 20
 )
 
 var (
@@ -79,13 +81,7 @@ func (c *codeMCPClient) remember(secret mcpBridgeSecret) {
 func (c *codeMCPClient) containsSecret(data []byte) bool {
 	c.secretMu.Lock()
 	defer c.secretMu.Unlock()
-	return slices.ContainsFunc(c.sent, func(secret []byte) bool {
-		// Very short values can also occur in JSON syntax or ordinary words.
-		if len(secret) < 8 {
-			return bytes.Contains(data, append(append([]byte{'"'}, secret...), '"'))
-		}
-		return bytes.Contains(data, secret)
-	})
+	return slices.ContainsFunc(c.sent, func(secret []byte) bool { return bytes.Contains(data, secret) })
 }
 
 func codeMCPBridgePath(home, id string) string {
@@ -195,6 +191,7 @@ func (g *Gateway) CodeMCPTools(ctx context.Context) (_ []*sdk.Tool, result error
 func (c *codeMCPClient) list(ctx context.Context, server string) error {
 	c.tools = make(map[string]*sdk.Tool)
 	ambiguous := make(map[string]bool)
+	var listedBytes int
 	for tool, err := range c.conn.Tools(ctx, nil) {
 		if err != nil {
 			return err
@@ -202,6 +199,10 @@ func (c *codeMCPClient) list(ctx context.Context, server string) error {
 		data, err := json.Marshal(tool)
 		if err != nil || len(data) > codeMCPResultSize || c.containsSecret(data) {
 			continue
+		}
+		listedBytes += len(data)
+		if listedBytes > codeMCPCatalogSize {
+			break
 		}
 		name := codeMCPPrefix(server) + codeMCPNameChars.ReplaceAllString(tool.Name, "_")
 		if _, exists := c.tools[name]; exists {
@@ -354,17 +355,18 @@ func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mc
 	base := client.Transport.(*http.Transport)
 	client.Transport = &bridgeTransport{
 		credential: credential, headers: binding.Headers, base: base,
+		maxResponseBytes: codeMCPWireSize,
 		allow: func(r *http.Request) bool {
 			return r.URL.Scheme == endpoint.Scheme && strings.EqualFold(r.URL.Host, endpoint.Host) && r.URL.User == nil
 		},
 	}
-	var transport sdk.Transport = &sdk.StreamableClientTransport{Endpoint: binding.URL, HTTPClient: client, DisableStandaloneSSE: true}
+	var transport sdk.Transport = &sdk.StreamableClientTransport{Endpoint: binding.URL, HTTPClient: client, DisableStandaloneSSE: true, MaxEventSize: codeMCPWireSize}
 	// SSE's GET has to outlive the particular search or call that opened it.
 	connectCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, cancel)
 	if binding.SSE {
 		client.Timeout = 0
-		transport = &sdk.SSEClientTransport{Endpoint: binding.URL, HTTPClient: client}
+		transport = &sdk.SSEClientTransport{Endpoint: binding.URL, HTTPClient: client, MaxEventSize: codeMCPWireSize}
 	}
 	sdkClient := sdk.NewClient(&sdk.Implementation{Name: "agentpack", Version: "1"}, &sdk.ClientOptions{
 		Logger: slog.New(slog.DiscardHandler),

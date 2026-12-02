@@ -57,17 +57,19 @@ describe("script cells", () => {
     expect(ids(pending.items[1])).toEqual(["a1", "b1"])
   })
 
-  it("keeps rows and output from wait_cell under the original execute", () => {
+  it("keeps rows, output, and attachments from wait_cell under the original execute", () => {
+    const attachment = { type: "content", content: { type: "image", blob: "image-sha", mimeType: "image/png" } }
     const state = reduceLog([
       start(1, "execute", "mcp__agentpack__execute"),
       finish(2, "execute", { rawOutput: '{"cell_id":"cell-a","running":true,"output":"before"}' }),
       start(3, "wait", "mcp__agentpack__wait_cell"),
       start(4, "nested", "list_nodes", "cell-a"),
       finish(5, "nested", { _cell: "cell-a", rawOutput: "nodes" }),
-      finish(6, "wait", { rawOutput: { result: { content: [{ text: '{"cell_id":"cell-a","output":"after","result":42}' }] } } }),
+      finish(6, "wait", { content: [attachment], rawOutput: { result: { content: [{ text: '{"cell_id":"cell-a","output":"after","result":42}' }] } } }),
     ])
     expect(state.items).toHaveLength(1)
     expect(ids(state.items[0])).toEqual(["nested"])
+    expect(state.items[0]?.script?.attachments).toEqual([attachment])
     expect(state.items[0]?.script?.results).toMatchObject([{ running: true, output: "before" }, { running: false, output: "after", result: 42 }])
   })
 

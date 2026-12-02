@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -107,7 +108,8 @@ type bridgeTransport struct {
 	version    func() string
 	base       http.RoundTripper
 	// The SDK's legacy SSE transport accepts an endpoint named by the server.
-	allow func(*http.Request) bool
+	allow            func(*http.Request) bool
+	maxResponseBytes int64
 }
 
 func (t *bridgeTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -141,6 +143,12 @@ func (t *bridgeTransport) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 		response, err := t.base.RoundTrip(out)
 		if err != nil || t.credential == nil || response.StatusCode != http.StatusUnauthorized || attempt > 0 || request.Body != nil && request.GetBody == nil {
+			if err == nil && t.maxResponseBytes > 0 {
+				mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+				if response.StatusCode < 200 || response.StatusCode >= 300 || mediaType != "text/event-stream" {
+					response.Body = http.MaxBytesReader(nil, response.Body, t.maxResponseBytes)
+				}
+			}
 			return response, err
 		}
 		response.Body.Close()

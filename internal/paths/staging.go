@@ -1,6 +1,7 @@
 package paths
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,6 +70,31 @@ func stagingGenerations(legacy string) GenerationSet {
 		Prefix:    filepath.Base(legacy) + "-g-",
 		Pointer:   legacy + ".current",
 	}
+}
+
+// LeaseStagingRoot borrows a generation without changing the process's launch selection.
+// With no recorded root it borrows the current publication.
+func LeaseStagingRoot(projectRoot, modeName, recorded string) (string, func() error, error) {
+	modePath, err := stagingModePath(projectRoot, modeName, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	set := stagingGenerations(modePath)
+	if recorded != "" {
+		lease, err := set.Lease(recorded)
+		if lease == nil || err != nil {
+			return "", nil, err
+		}
+		return recorded, lease.Unlock, nil
+	}
+	root, lease, err := set.LeaseCurrent()
+	if lease == nil || err != nil {
+		return "", nil, err
+	}
+	return root, lease.Unlock, nil
 }
 
 func StagingRootForMode(projectRoot, modeName string) (string, error) {

@@ -3,11 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
-	"os/exec"
-	"runtime"
-	"strings"
 	"testing"
-	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 )
@@ -85,64 +81,6 @@ func TestLogCellUpdateStampsTheCell(t *testing.T) {
 	if len(entries) != 1 || entries[0].Kind != "tool_call" || json.Unmarshal(entries[0].Payload, &payload) != nil ||
 		payload["_cell"] != "cell-7" || payload["toolCallId"] != "sh-1" || payload["kind"] != "execute" {
 		t.Fatalf("entries = %+v", entries)
-	}
-}
-
-func shellPool(t *testing.T) *TerminalPool {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("PTY terminals are unix-only in this build")
-	}
-	pool := NewTerminalPool()
-	t.Cleanup(func() { _ = pool.Close() })
-	return pool
-}
-
-func TestTerminalPoolRunReturnsExitCodeAndOutput(t *testing.T) {
-	pool := shellPool(t)
-	code, output, truncated, err := pool.Run(t.Context(), exec.Command("sh", "-c", "echo out; echo err >&2; exit 3"), 1<<10)
-	if err != nil || code != 3 || truncated || !strings.Contains(output, "out\n") || !strings.Contains(output, "err\n") || strings.Contains(output, "\r") {
-		t.Fatalf("code=%d output=%q truncated=%v err=%v", code, output, truncated, err)
-	}
-	if _, output, _, err := pool.Run(t.Context(), exec.Command("true"), 1<<10); err != nil || output != "" {
-		t.Fatalf("empty output = %q, %v", output, err)
-	}
-}
-
-func TestTerminalPoolRunCapsOutputAtItsTail(t *testing.T) {
-	pool := shellPool(t)
-	_, output, truncated, err := pool.Run(t.Context(), exec.Command("sh", "-c", "head -c 100000 /dev/zero | tr '\\0' x; echo tail"), 1000)
-	if err != nil || !truncated || len(output) < 990 || len(output) > 1000 || !strings.HasSuffix(output, "xxxtail\n") {
-		t.Fatalf("len=%d truncated=%v err=%v tail=%q", len(output), truncated, err, output[max(0, len(output)-12):])
-	}
-}
-
-func TestTerminalPoolRunKillsTheProcessGroupWhenCancelled(t *testing.T) {
-	pool := shellPool(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		_, _, _, err := pool.Run(ctx, exec.Command("sh", "-c", "sleep 30 & echo ready; wait"), 1<<10)
-		result <- err
-	}()
-	var term *managedTerminal
-	for term == nil || !strings.Contains(term.snapshot().Output, "ready") {
-		select {
-		case <-ctx.Done():
-			t.Fatal("command did not start")
-		case <-time.After(time.Millisecond):
-		}
-		term, _ = pool.get("1")
-	}
-	cancel()
-	if err := <-result; err == nil {
-		t.Fatal("a cancelled command returned no error")
-	}
-	// done closes once the terminal reads its end, which waits for the background sleep too.
-	select {
-	case <-term.done:
-	default:
-		t.Fatal("the process group is still running")
 	}
 }
 

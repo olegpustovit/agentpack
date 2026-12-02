@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
@@ -735,29 +736,28 @@ func TestFailedPromptEndsTheTurnWithANotice(t *testing.T) {
 }
 
 func TestStartPromptOutlivesTheRequest(t *testing.T) {
-	previous := promptAcceptWait
-	promptAcceptWait = 10 * time.Millisecond
-	t.Cleanup(func() { promptAcceptWait = previous })
-	release, finished := make(chan struct{}), make(chan error, 1)
-	session := NewConversationSession(acp.NewEventLog(0), acp.NewBroker(func(ctx context.Context, _ acp.PromptInput) error {
-		<-release
-		finished <- ctx.Err()
-		return nil
-	}, nil, nil, nil))
-	ctx, cancel := context.WithCancel(t.Context())
-	if _, err := startPrompt(ctx, session, acp.PromptInput{Text: "go"}, false); err != nil {
-		t.Fatalf("a long turn was not accepted: %v", err)
-	}
-	cancel()
-	close(release)
-	if err := <-finished; err != nil {
-		t.Fatalf("ending the request cancelled the turn: %v", err)
-	}
-	if _, err := startPrompt(t.Context(), NewConversationSession(acp.NewEventLog(0), acp.NewBroker(func(context.Context, acp.PromptInput) error {
-		return errors.New("refused")
-	}, nil, nil, nil)), acp.PromptInput{Text: "go"}, false); err == nil {
-		t.Fatal("an immediate failure was reported as accepted")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release, finished := make(chan struct{}), make(chan error, 1)
+		session := NewConversationSession(acp.NewEventLog(0), acp.NewBroker(func(ctx context.Context, _ acp.PromptInput) error {
+			<-release
+			finished <- ctx.Err()
+			return nil
+		}, nil, nil, nil))
+		ctx, cancel := context.WithCancel(t.Context())
+		if _, err := startPrompt(ctx, session, acp.PromptInput{Text: "go"}, false); err != nil {
+			t.Fatalf("a long turn was not accepted: %v", err)
+		}
+		cancel()
+		close(release)
+		if err := <-finished; err != nil {
+			t.Fatalf("ending the request cancelled the turn: %v", err)
+		}
+		if _, err := startPrompt(t.Context(), NewConversationSession(acp.NewEventLog(0), acp.NewBroker(func(context.Context, acp.PromptInput) error {
+			return errors.New("refused")
+		}, nil, nil, nil)), acp.PromptInput{Text: "go"}, false); err == nil {
+			t.Fatal("an immediate failure was reported as accepted")
+		}
+	})
 }
 
 func TestStartPromptReturnsOnceThePromptIsSent(t *testing.T) {
@@ -1561,6 +1561,9 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 		<-process.adapted
 		if !slices.Equal(launch.Environment, []string{"VAULT_TOKEN=from-the-machine"}) {
 			t.Fatal("the launch itself changed")
+		}
+		if slices.Contains(process.shellEnv, "VAULT_TOKEN=s3cret-value") || !slices.Contains(process.shellEnv, "VAULT_TOKEN=from-the-machine") {
+			t.Fatal("the shell must only receive the ordinary launch environment")
 		}
 		return process.cmd.Env
 	}

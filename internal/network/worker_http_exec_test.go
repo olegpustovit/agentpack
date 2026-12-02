@@ -31,13 +31,13 @@ type shellFixture struct {
 
 func newShellFixture(t *testing.T) *shellFixture {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("sh runs through PTY terminals, which are unix-only in this build")
+		t.Skip("this fixture uses Unix shell commands")
 	}
 	dir := t.TempDir()
 	log := acp.NewEventLog(0)
 	broker := acp.NewBroker(nil, nil, nil, nil)
 	client := acp.NewHarnessClient(dir, log, broker)
-	shell := &chatShell{client: client, env: append(os.Environ(), "AGENT_ONLY=agent-env"), dir: dir, session: "chat-1"}
+	shell := &chatShell{client: client, env: append(os.Environ(), "AGENT_ONLY=agent-env"), dir: dir, life: t.Context(), staged: commandHooks{session: "chat-1"}}
 	conv := NewConversationSession(log, broker)
 	conv.setShell(shell)
 	worker, err := WorkerHandler(t.Context(), nil, conv, strings.Repeat("s", 64), t.TempDir())
@@ -208,7 +208,7 @@ func TestExecRunsPreAndPostToolUseHooksAndADenyBlocks(t *testing.T) {
 	write("pre.json", hooks.ExecutionSpec{Target: harness.Claude, Event: hooks.PreToolUse, Matcher: "Bash", WorkingDir: specs, Handler: hooks.Handler{Kind: hooks.CommandHandler,
 		Command: `if grep -q 'rm -rf' ; then printf '{"decision":"deny","message":"no rm"}'; exit 2; fi`}})
 	write("post.json", hooks.ExecutionSpec{Target: harness.Claude, Event: hooks.PostToolUse, Matcher: "Bash", WorkingDir: specs, Handler: hooks.Handler{Kind: hooks.CommandHandler, Command: "cat > " + seen}})
-	f.shell.hooks, f.shell.specs = claude.HookRenderer{}, specs
+	f.shell.staged.renderer, f.shell.staged.specs = claude.HookRenderer{}, specs
 
 	if status, result, body := f.exec(t, ExecRequest{Cmd: "echo fine"}); status != http.StatusOK || result.Output != "fine\n" {
 		t.Fatalf("allowed command: %d %+v %q", status, result, body)
@@ -291,7 +291,7 @@ func TestExecAskForAnotherMachineAlwaysAsksAndDoneFinishesTheRow(t *testing.T) {
 	if len(rows) != 1 || rows[0]["title"] != "kyiv-grid: make test" || rows[0]["_cell"] != "cell-2" || len(asks) != 1 || asks[0]["summary"] != "kyiv-grid: make test" {
 		t.Fatalf("rows=%v asks=%v", rows, asks)
 	}
-	done, err := f.post(t.Context(), "/exec/done", ExecFinish{Call: asked.Call, Cell: "cell-2", Result: ExecResult{Output: "ok\n"}})
+	done, err := f.post(t.Context(), "/exec/done", ExecFinish{Call: asked.Call, Cell: "cell-2", Result: ExecLogResult{Output: "ok\n"}})
 	if err != nil || done.StatusCode != http.StatusOK {
 		t.Fatalf("done = %v %v", done, err)
 	}
@@ -319,7 +319,7 @@ func TestCatalogToolWorkerRows(t *testing.T) {
 	client := acp.NewHarnessClient(t.TempDir(), log, broker)
 	t.Cleanup(func() { _ = client.Terminals.Close() })
 	conv := NewConversationSession(log, broker)
-	conv.setShell(&chatShell{client: client})
+	conv.setShell(&chatShell{client: client, life: t.Context()})
 	secret := strings.Repeat("s", 64)
 	worker, err := WorkerHandler(t.Context(), nil, conv, secret, t.TempDir())
 	if err != nil {
@@ -342,7 +342,7 @@ func TestCatalogToolWorkerRows(t *testing.T) {
 	if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &id) != nil || id.Call == "" {
 		t.Fatalf("start: %d %s", start.Code, start.Body)
 	}
-	result := ExecResult{Output: "cut" + strings.Repeat("x", ExecLoggedOutputLimit)}
+	result := ExecLogResult{Output: "cut" + strings.Repeat("x", ExecLoggedOutputLimit)}
 	if response := post("/exec/done", ExecFinish{Call: id.Call, Cell: "c1", Result: result}); response.Code != http.StatusOK {
 		t.Fatalf("finish: %d %s", response.Code, response.Body)
 	}

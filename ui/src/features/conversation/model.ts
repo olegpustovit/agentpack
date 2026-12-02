@@ -17,7 +17,7 @@ export type ThreadItem = {
   ts?: number
   /** ts of the latest update to a tool call. */
   endTs?: number
-  script?: { rows: ThreadItem[]; results: CellResult[] }
+  script?: { rows: ThreadItem[]; results: CellResult[]; attachments?: ToolDiffBlock[] }
 }
 
 export type ThreadState = {

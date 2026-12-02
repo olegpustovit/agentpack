@@ -39,11 +39,8 @@ func (g *Gateway) updateAgentDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for key, raw := range input {
-		switch key {
-		case "agentpack_tools", "replace_subagents", "bypass_permissions", "auto_approve_helpers", "code_mode", "replace_shell", "remote_commands":
-			if string(raw) == "true" || string(raw) == "false" {
-				continue
-			}
+		if state.ValidAgentDefaultKey(key) && (string(raw) == "true" || string(raw) == "false") {
+			continue
 		}
 		recordInvalidAgentDefaults(r)
 		badRequest(w, "expected agent defaults with boolean values")
