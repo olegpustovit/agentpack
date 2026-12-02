@@ -36,7 +36,6 @@ export function useRenameSession(row: Pick<ListedSession, "id" | "machine">) {
       void queryClient.invalidateQueries({ queryKey: projectHistoryKey })
       void queryClient.invalidateQueries({ queryKey: sessionHistoryKey })
       void queryClient.invalidateQueries({ queryKey: ["m", LOCAL, "session-row", row.machine, row.id] })
-      hud.success("Session renamed")
     },
   })
 }

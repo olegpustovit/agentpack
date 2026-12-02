@@ -154,7 +154,7 @@ export default function CommandPalette({
     { id: "settings", group: "Go to", label: "Settings", icon: <Settings aria-hidden />, run: () => void navigate({ to: "/settings" }) },
     ...sessions.filter((session) => !waiting.includes(session) && !session.archived_at && !session.closed_at).map((session) => sessionEntry(session, "Sessions", true)),
     // Closed sessions stay findable by name, as Safari's Recently Closed.
-    ...sessions.filter((session) => session.closed_at).map((session) => ({ ...sessionEntry(session, "History", true), note: `Closed · ${basename(session.directory)} · ${session.machineName}` })),
+    ...sessions.filter((session) => session.closed_at && !session.parent_id).map((session) => ({ ...sessionEntry(session, "History", true), note: `Closed · ${basename(session.directory)} · ${session.machineName}` })),
   )
 
   function sessionCommands(session: ListedSession): PaletteEntry[] {
