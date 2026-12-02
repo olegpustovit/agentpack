@@ -68,7 +68,7 @@ export function useFolderBrowser(machine: Machine | undefined, needsUpdate: bool
   }
 }
 
-export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, tools, filters, children, className, done }: {
+export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, tools, filters, children, className, done, lead }: {
   browser: ReturnType<typeof useFolderBrowser>
   query: string
   setQuery: (query: string) => void
@@ -79,6 +79,7 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, too
   children: ReactNode
   className?: string
   done?: () => void
+  lead?: ReactNode
 }) {
   const id = useId()
   const aside = useRef<HTMLElement>(null)
@@ -149,6 +150,7 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, too
 
   return (
     <aside ref={aside} className={cn("flex min-h-0 flex-col gap-(--s3) border-r-[0.5px] border-(--sep) bg-(--sidebar) pt-(--s5) max-[760px]:border-r-0", className)}>
+      {lead}
       {/* One field: search projects, or type a path (/ or ~/) to browse folders. The filter button and tokens come from the caller. */}
       <div className="flex min-w-0 items-center gap-(--s2) px-(--s5)">
         {browsing && (

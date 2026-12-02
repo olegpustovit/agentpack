@@ -63,6 +63,11 @@ describe("startSessionBody", () => {
     expect(startSessionBody(base)).not.toHaveProperty("git_identity")
     expect(startSessionBody({ ...base, gitIdentity: "" })).toMatchObject({ git_identity: "" })
     expect(startSessionBody({ ...base, gitIdentity: "work" })).toMatchObject({ git_identity: "work" })
+    expect(startSessionBody(base)).not.toHaveProperty("github")
+    expect(startSessionBody({
+      ...base,
+      github: { account: "1", owner: "octo", name: "app", branch: "dev" },
+    })).toMatchObject({ github: { account: "1", owner: "octo", name: "app", branch: "dev" } })
   })
 
   it("maps chat to acp transport and terminal to terminal transport", () => {
