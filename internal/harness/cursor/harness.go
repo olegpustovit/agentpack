@@ -96,7 +96,7 @@ func allowsTrust(arguments []string) bool {
 	return false
 }
 func stagedRoot(ctx base.StageContext) (string, error) {
-	return paths.StagingBundleDir(ctx.ProjectRoot, ctx.Mode.Name(), "cursor")
+	return ctx.StagingSubdir(filepath.Join("cursor", paths.StagedAgentpackBundleName))
 }
 func resetPaths(ctx base.StageContext) ([]string, error) {
 	bundle, err := stagingDir(ctx.ProjectRoot, ctx.Mode.Name())

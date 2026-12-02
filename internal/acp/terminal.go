@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 )
@@ -153,38 +152,6 @@ func (p *TerminalPool) release(ctx context.Context, id string) error {
 	}
 	p.mu.Unlock()
 	return errors.Join(errs...)
-}
-
-// Run runs command to its end and returns its exit code and the last limit bytes of its output, as
-// a terminal shows them. Ending ctx kills the whole process group.
-func (p *TerminalPool) Run(ctx context.Context, command *exec.Cmd, limit int) (code int, output string, truncated bool, err error) {
-	id, err := p.start(command, limit)
-	if err != nil {
-		return 0, "", false, err
-	}
-	defer func() {
-		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = p.release(release, id)
-	}()
-	exit, err := p.wait(ctx, id)
-	if err != nil {
-		return 0, "", false, err
-	}
-	snapshot, err := p.output(id)
-	if err != nil {
-		return 0, "", false, err
-	}
-	code = -1
-	if exit.ExitCode != nil {
-		code = *exit.ExitCode
-	}
-	output = snapshot.Output
-	if output == " " { // an empty output reads as one space, which ACP clients need and a script does not
-		output = ""
-	}
-	output = strings.ReplaceAll(output, "\r\n", "\n")
-	return code, output, snapshot.Truncated, nil
 }
 
 // Close prevents new terminals and terminates every managed process group.

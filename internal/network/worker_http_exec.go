@@ -1,42 +1,33 @@
 package network
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
-	"runtime"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/registry"
-	"github.com/olegpustovit/agentpack/internal/hooks"
 )
 
 // chatShell is what code mode's sh needs from a chat's running agent: the client that logs and asks
 // for it, the agent's environment, and the staged hooks of its harness (none for Grok).
 type chatShell struct {
-	client  *acp.HarnessClient
-	env     []string
-	dir     string
-	session string
-	hooks   hooks.Renderer
-	specs   string
+	client *acp.HarnessClient
+	env    []string
+	dir    string
+	life   context.Context
+	staged commandHooks
 }
 
 // newChatShell is the shell of a chat whose agent runs launchCtx's staging with env.
-func newChatShell(client *acp.HarnessClient, env []string, launch WorkerLaunch, launchCtx base.LaunchContext, target base.Target) *chatShell {
-	shell := &chatShell{client: client, env: env, dir: launchCtx.WorkspaceRoot, session: launch.Session.ID}
-	if entry, err := registry.ByTarget(target); err == nil && entry.Hooks != nil {
-		if root, err := entry.Root(base.StageContext{ProjectRoot: launchCtx.ProjectRoot, WorkspaceRoot: launchCtx.WorkspaceRoot, Mode: launchCtx.Mode, LaunchTarget: &target}); err == nil {
-			shell.hooks, shell.specs = entry.Hooks, hooks.HookAssetRoot(target, root)
-		}
-	}
-	return shell
+func newChatShell(life context.Context, client *acp.HarnessClient, env []string, launch WorkerLaunch, launchCtx base.LaunchContext, target base.Target) *chatShell {
+	staged, _ := stagedCommandHooks(base.StageContext{
+		ProjectRoot: launchCtx.ProjectRoot, WorkspaceRoot: launchCtx.WorkspaceRoot, Mode: launchCtx.Mode, LaunchTarget: &target,
+	}, target, launch.Session.ID)
+	return &chatShell{client: client, env: env, dir: launchCtx.WorkspaceRoot, life: life, staged: staged}
 }
 
 func (cs *ConversationSession) setShell(shell *chatShell) {
@@ -57,12 +48,16 @@ func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 			conv.mu.Lock()
 			shell := conv.shell
 			conv.mu.Unlock()
-			if shell == nil {
+			if shell == nil || shell.life.Err() != nil {
 				event.Fail(errors.New("chat agent is not running"))
 				http.Error(w, "the chat's agent is not running", http.StatusConflict)
 				return
 			}
-			result, err := call(r.Context(), shell, r, w)
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			stop := context.AfterFunc(shell.life, cancel)
+			defer stop()
+			result, err := call(ctx, shell, r, w)
 			if err != nil {
 				event.Fail(errors.New("worker exec request failed"))
 			}
@@ -125,7 +120,7 @@ func (s *chatShell) begin(title, cell, prefix string, kind sdkacp.ToolKind, inpu
 }
 
 // finish completes the row begin made: failed on an error or a nonzero exit.
-func (s *chatShell) finish(call, cell string, result ExecResult, err error) {
+func (s *chatShell) finish(call, cell string, result ExecLogResult, err error) {
 	status, output := sdkacp.ToolCallStatusCompleted, result.Output
 	if err != nil {
 		status, output = sdkacp.ToolCallStatusFailed, err.Error()
@@ -144,7 +139,7 @@ func (s *chatShell) ask(ctx context.Context, req ExecRequest) (string, error) {
 	call := s.begin(req.Machine+": "+req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
 	const always = true
 	if err := s.permit(ctx, call, req.Machine+": "+req.Cmd, always); err != nil {
-		s.finish(call, req.Cell, ExecResult{}, err)
+		s.finish(call, req.Cell, ExecLogResult{}, err)
 		return "", err
 	}
 	return call, nil
@@ -161,44 +156,18 @@ func (s *chatShell) permit(ctx context.Context, call, title string, always bool)
 // run is sh on the chat's machine: the row, PreToolUse hooks, the prompt, the command in the
 // chat folder with the agent's environment, PostToolUse hooks, the result on the row.
 func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult, err error) {
-	call := s.begin(req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
-	defer func() { s.finish(call, req.Cell, result, err) }()
-	if runtime.GOOS == "windows" {
-		return ExecResult{}, ErrShellWindows
-	}
 	dir := req.Cwd
 	if dir == "" || !filepath.IsAbs(dir) {
 		dir = filepath.Join(s.dir, dir)
 	}
+	call := s.begin(req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
+	defer func() { s.finish(call, req.Cell, result.ForLog(), err) }()
 	// PreToolUse hooks come before the prompt, as in Claude Code, so a guard blocks without asking.
-	if outcome, err := s.dispatch(ctx, hooks.PreToolUse, dir, req.Cmd, nil); err != nil || outcome.Result.Decision == hooks.Deny {
-		if err == nil {
-			err = errors.New(cmp.Or(outcome.Result.Message, "blocked by a hook"))
-		}
+	if err := s.staged.pre(ctx, dir, req.Cmd); err != nil {
 		return ExecResult{}, err
 	}
 	if err := s.permit(ctx, call, req.Cmd, false); err != nil {
 		return ExecResult{}, err
 	}
-	result, err = RunCommand(ctx, s.client.Terminals, dir, s.env, req)
-	if err == nil {
-		_, _ = s.dispatch(ctx, hooks.PostToolUse, dir, req.Cmd, &result)
-	}
-	return result, err
-}
-
-// dispatch runs the staged hooks of event for a Bash-shaped tool call; nobody's hooks allow it.
-func (s *chatShell) dispatch(ctx context.Context, event hooks.Event, dir, command string, result *ExecResult) (hooks.DispatchOutcome, error) {
-	if s.hooks == nil {
-		return hooks.DispatchOutcome{}, nil
-	}
-	input := map[string]any{"hook_event_name": event, "session_id": s.session, "cwd": dir, "tool_name": "Bash", "tool_input": map[string]string{"command": command}}
-	if result != nil {
-		input["tool_response"] = map[string]any{"output": result.Output, "exit_code": result.ExitCode}
-	}
-	stdin, err := json.Marshal(input)
-	if err != nil {
-		return hooks.DispatchOutcome{}, err
-	}
-	return hooks.Dispatch(ctx, hooks.DispatchArgs{Renderer: s.hooks, Event: event, SpecsDirectory: s.specs, Stdin: stdin})
+	return s.staged.run(ctx, dir, s.env, req)
 }

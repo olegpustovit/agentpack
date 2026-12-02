@@ -230,7 +230,6 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		closeACPEventLog(log)
 		return nil, nil, err
 	}
-	conv.setShell(newChatShell(client, cmd.Env, launch, launchCtx, target))
 	stdinWriter, rewriter, clientConn := process.stdin, process.rewriter, process.conn
 	agentOutR, agentOutW, clientInR, adaptDone := process.agentOutR, process.agentOutW, process.clientInR, process.adapted
 	prompter.mu.Lock()
@@ -349,6 +348,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		cleanup()
 		return nil, nil, explainACPAuthRequired(err, target)
 	}
+	conv.setShell(newChatShell(ctx, client, cmd.Env, launch, launchCtx, target))
 	prompter.ready(setup)
 	launch.Session.AgentSessionID = setup.AgentSessionID
 	conv.stderr = stderr

@@ -114,11 +114,7 @@ func addSessionStateHooks(settings map[string]any, executable, sessionID string)
 }
 
 func stagedRoot(ctx base.StageContext) (string, error) {
-	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(plugins, paths.StagedAgentpackBundleName), nil
+	return ctx.StagingSubdir(filepath.Join("plugins", paths.StagedAgentpackBundleName))
 }
 func resetPaths(ctx base.StageContext) ([]string, error) {
 	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())

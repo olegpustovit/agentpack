@@ -55,7 +55,7 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	return exec.Command(binary, arguments...), base.Done, nil
 }
 func stagedRoot(ctx base.StageContext) (string, error) {
-	return paths.StagingBundleDir(ctx.ProjectRoot, ctx.Mode.Name(), "agy")
+	return ctx.StagingSubdir(filepath.Join("agy", paths.StagedAgentpackBundleName))
 }
 func resetPaths(ctx base.StageContext) ([]string, error) {
 	root, err := paths.StagingSubdir(ctx.ProjectRoot, ctx.Mode.Name(), "agy")

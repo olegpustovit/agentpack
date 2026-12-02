@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,8 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
 // execCalls records what a fake chat worker was asked, in order: "path body".
@@ -102,7 +108,7 @@ func TestExecReportsTheWorkersRefusalAndAMissingChat(t *testing.T) {
 func remoteExec(t *testing.T) (one, two *oauthHarness, idTwo string, calls *execCalls) {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("sh runs through PTY terminals, which are unix-only in this build")
+		t.Skip("this fixture uses Unix shell commands")
 	}
 	one, two, _, idTwo = meshPair(t)
 	chatFixture(t, one, "session-a", "")
@@ -125,14 +131,14 @@ func TestExecOnAnotherMachineAsksThenRunsThereThenFinishesTheRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without cwd the command runs in the machine's recent folder named like the chat's.
-	result, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "pwd; exit 2", Node: idTwo, Cell: "c1"})
+	result, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "pwd; echo problem >&2; exit 2", Node: idTwo, Cell: "c1"})
 	want, _ := filepath.EvalSymlinks(project)
-	if err != nil || result.ExitCode != 2 || !strings.HasPrefix(result.Output, want+"\n") {
+	if err != nil || result.ExitCode != 2 || result.Stdout != want+"\n" || result.Stderr != "problem\n" {
 		t.Fatalf("result = %+v, %v (want dir %s)", result, err, want)
 	}
 	got := calls.list()
 	if len(got) != 2 || !strings.HasPrefix(got[0], `/exec/ask {"cmd":"pwd;`) || !strings.Contains(got[0], `"machine":"kyiv-grid"`) || !strings.Contains(got[0], `"project":"proj"`) ||
-		!strings.HasPrefix(got[1], `/exec/done {"call":"sh-1","cell":"c1","result":{"exit_code":2,"output":"`) || strings.Contains(got[1], `"error"`) {
+		!strings.HasPrefix(got[1], `/exec/done {"call":"sh-1","cell":"c1","result":{"exit_code":2,"output":"`) || strings.Contains(got[1], `"error"`) || strings.Contains(got[1], `"stderr"`) {
 		t.Fatalf("worker calls = %q", got)
 	}
 	// An explicit cwd is used as it is.
@@ -225,9 +231,25 @@ func TestExecOnAnotherMachineMapsAnOldAndAnUnreachablePeer(t *testing.T) {
 }
 
 func TestExecCancellingReachesTheMachineThatRunsTheCommand(t *testing.T) {
-	one, _, idTwo, calls := remoteExec(t)
+	one, two, idTwo, calls := remoteExec(t)
+	remoteDone := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(remoteDone)
+		actor := session.Actor{Kind: "peer", Account: true, User: testBrowserEmail}
+		two.gateway.serveExec(w, r.WithContext(session.WithActor(r.Context(), actor)))
+	}))
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one.gateway.mcpNodes = func(string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mesh.ProxyTo(w, r, one.gateway, idTwo, target)
+		})
+	}
 	started := filepath.Join(t.TempDir(), "started")
-	ctx, cancel := context.WithTimeout(execCtx(t), 10*time.Second)
+	ctx, cancel := context.WithTimeout(execCtx(t), 1500*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -242,17 +264,23 @@ func TestExecCancellingReachesTheMachineThatRunsTheCommand(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		case err := <-done:
 			t.Fatal("command ended early:", err)
+		case <-ctx.Done():
+			t.Fatal("remote shell did not start")
 		}
 	}
 	cancel()
-	// Exec returns only after the other machine's handler did, which ends when its command is killed.
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("a cancelled command succeeded")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Second):
 		t.Fatal("the remote command outlived its request")
+	}
+	select {
+	case <-remoteDone:
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not reach the peer handler")
 	}
 	if got := calls.list(); len(got) != 2 || !strings.Contains(got[1], `"error":"context canceled"`) {
 		t.Fatalf("the row did not end with the cancellation: %q", got)
@@ -274,5 +302,102 @@ func TestServeExecRunsOnlyForAPeersAccount(t *testing.T) {
 	h.gateway.serveExec(response, request.WithContext(session.WithActor(request.Context(), session.Actor{Kind: "peer", Account: true, User: testBrowserEmail})))
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "absolute") {
 		t.Fatalf("relative cwd: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestExecOnAnotherMachineUsesItsStagedHooks(t *testing.T) {
+	one, _, idTwo, calls := remoteExec(t)
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	project := t.TempDir()
+	cwd := filepath.Join(project, "sub")
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ManifestPath(project), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const modeName = "guarded"
+	if _, err := one.gateway.store.DB.Exec("UPDATE sessions SET mode=? WHERE id='session-a'", modeName); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := paths.BeginStagingGeneration(project, modeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stage.Abort)
+	bundle := filepath.Join(stage.Root(), "plugins", paths.StagedAgentpackBundleName)
+	specs := hooks.HookAssetRoot(harness.Claude, bundle)
+	if err := os.MkdirAll(specs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for event, command := range map[hooks.Event]string{
+		hooks.PreToolUse:  `if grep -q ran; then printf '{"decision":"deny","message":"destination blocked"}'; fi`,
+		hooks.PostToolUse: `cat > post.json`,
+	} {
+		data, err := json.Marshal(hooks.ExecutionSpec{Target: harness.Claude, Event: event, Matcher: "Bash", WorkingDir: specs,
+			Handler: hooks.Handler{Kind: hooks.CommandHandler, Command: command}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(specs, string(event)+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stage.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := packSync.WriteLaunchDigest(project, modeName, harness.Claude, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"current", "launch record", "sync record"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "launch record" {
+				next, err := paths.BeginStagingGeneration(project, modeName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer next.Abort()
+				if err := next.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "sync record" {
+				launch, err := paths.LaunchSyncStatePath(project, modeName, string(harness.Claude))
+				if err != nil {
+					t.Fatal(err)
+				}
+				synced := filepath.Join(filepath.Dir(launch), "synced-"+paths.ModePathComponent(modeName)+".json")
+				if err := os.Rename(launch, synced); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "echo allowed", Cwd: cwd, Node: idTwo})
+			if err != nil || result.Stdout != "allowed\n" {
+				t.Fatalf("allowed: result = %+v, %v", result, err)
+			}
+			post := filepath.Join(cwd, "post.json")
+			body, err := os.ReadFile(post)
+			if err != nil || !strings.Contains(string(body), `"stdout":"allowed\n"`) {
+				t.Fatalf("PostToolUse: %s (%v)", body, err)
+			}
+			if err := os.Remove(post); err != nil {
+				t.Fatal(err)
+			}
+			_, err = one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "touch ran", Cwd: cwd, Node: idTwo})
+			if err == nil || err.Error() != "destination blocked" {
+				t.Fatalf("deny = %v", err)
+			}
+			for _, name := range []string{"ran", "post.json"} {
+				if _, err := os.Stat(filepath.Join(cwd, name)); !os.IsNotExist(err) {
+					t.Fatalf("%s was created after a hook denial: %v", name, err)
+				}
+			}
+			got := calls.list()
+			if len(got) < 2 || !strings.HasPrefix(got[len(got)-2], "/exec/ask ") || !strings.Contains(got[len(got)-1], `"error":"destination blocked"`) {
+				t.Fatalf("worker calls = %q", got)
+			}
+		})
 	}
 }

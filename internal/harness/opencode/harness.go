@@ -131,7 +131,7 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 }
 
 func stagedRoot(ctx base.StageContext) (string, error) {
-	return StagingDir(ctx.ProjectRoot, ctx.Mode.Name())
+	return ctx.StagingSubdir("opencode")
 }
 
 func prepare(ctx base.StageContext) error {

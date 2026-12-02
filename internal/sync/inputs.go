@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -255,18 +258,61 @@ func selectLaunchGeneration(projectRoot, modeName string, target base.Target) er
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+	root, _, err := readStagingRoot(path)
+	if err != nil || root == "" {
 		return err
 	}
-	var state launchState
-	if json.Unmarshal(data, &state) != nil || state.Root == "" {
-		return nil
+	return paths.SelectStagingGeneration(projectRoot, modeName, root)
+}
+
+// RecordedStagingRoots finds the most recent full sync and target launch generations,
+// newest record first. Callers must acquire a lease before using a root.
+func RecordedStagingRoots(projectRoot, modeName string, target base.Target) ([]string, error) {
+	launch, err := paths.LaunchSyncStatePath(projectRoot, modeName, string(target))
+	if err != nil {
+		return nil, err
 	}
-	return paths.SelectStagingGeneration(projectRoot, modeName, state.Root)
+	synced, err := syncedStatePath(projectRoot, modeName)
+	if err != nil {
+		return nil, err
+	}
+	launchRoot, launchedAt, err := readStagingRoot(launch)
+	if err != nil {
+		return nil, err
+	}
+	syncRoot, syncedAt, err := readStagingRoot(synced)
+	if err != nil {
+		return nil, err
+	}
+	roots := []string{syncRoot, launchRoot}
+	if launchedAt.After(syncedAt) {
+		roots[0], roots[1] = roots[1], roots[0]
+	}
+	return slices.DeleteFunc(slices.Compact(roots), func(root string) bool { return root == "" }), nil
+}
+
+func readStagingRoot(path string) (string, time.Time, error) {
+	file, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	var state launchState
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if json.Unmarshal(data, &state) != nil {
+		return "", time.Time{}, nil
+	}
+	return state.Root, info.ModTime(), nil
 }
 
 // materializationStatePath is per target: a launch rebuilds one harness and

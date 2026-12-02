@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -23,6 +23,12 @@ import (
 // command ends, and the tailnet transport waits five minutes for an answer.
 // shortcut: stream the answer's header first to lift this to the 30 minutes of a local command.
 const remoteShellLimit = 4 * time.Minute
+
+// Headers keep /api/exec's strict JSON contract compatible with older peers.
+const (
+	execHarnessHeader = "X-Agentpack-Exec-Harness"
+	execModeHeader    = "X-Agentpack-Exec-Mode"
+)
 
 func (g *Gateway) registerExec(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/exec", g.serveExec)
@@ -71,8 +77,8 @@ func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest)
 	if err := workerExec(ctx, record, "/exec/ask", in, &asked); err != nil {
 		return result, err
 	}
-	result, err = g.execOn(ctx, in)
-	finishCellTool(ctx, record, network.ExecFinish{Call: asked.Call, Cell: in.Cell, Result: result}, err)
+	result, err = g.execOn(ctx, in, record.Session)
+	finishCellTool(ctx, record, network.ExecFinish{Call: asked.Call, Cell: in.Cell, Result: result.ForLog()}, err)
 	return result, err
 }
 
@@ -96,7 +102,7 @@ func (g *Gateway) BeginCellTool(ctx context.Context, chat string, in network.Cel
 	}
 	return func(out json.RawMessage, err error) {
 		finishCellTool(ctx, record, network.ExecFinish{
-			Call: started.Call, Cell: in.Cell, Result: network.ExecResult{Output: string(out)},
+			Call: started.Call, Cell: in.Cell, Result: network.ExecLogResult{Output: string(out)},
 		}, err)
 	}
 }
@@ -122,7 +128,7 @@ func finishCellTool(ctx context.Context, record network.WorkerRecord, finish net
 
 // execOn forwards the command to in.Node as POST /api/exec, through the peer routing of other live
 // actions; cancelling ctx ends the remote request, which kills the command there.
-func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest) (network.ExecResult, error) {
+func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest, chat session.SessionInfo) (network.ExecResult, error) {
 	var result network.ExecResult
 	body, err := json.Marshal(network.ExecRequest{Cmd: in.Cmd, Cwd: in.Cwd, TimeoutMS: in.TimeoutMS, Project: in.Project})
 	if err != nil {
@@ -133,6 +139,8 @@ func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest) (network.E
 		return result, err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(execHarnessHeader, chat.Harness)
+	request.Header.Set(execModeHeader, chat.Mode)
 	response := httptest.NewRecorder()
 	g.ServeAPI(response, request, in.Node)
 	switch {
@@ -150,10 +158,10 @@ func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest) (network.E
 
 // serveExec runs a command for a chat on another machine. Only a peer's enrolled account reaches
 // it: the chat's own machine has the person's answer already, and its worker runs local commands.
-// It runs with this gateway's own environment, never the agent's, and without hooks.
-// shortcut: no hooks on the machine that runs it, since no staged agent is there; run its project's hooks when asked.
+// It runs with this gateway's environment and the destination folder's staged hooks.
 func (g *Gateway) serveExec(w http.ResponseWriter, r *http.Request) {
-	if actor, _ := session.ActorFrom(r.Context()); actor.Kind != "peer" || !actor.Account {
+	actor, _ := session.ActorFrom(r.Context())
+	if actor.Kind != "peer" || !actor.Account {
 		http.Error(w, "commands run here only for a chat on another machine", http.StatusForbidden)
 		return
 	}
@@ -169,10 +177,18 @@ func (g *Gateway) serveExec(w http.ResponseWriter, r *http.Request) {
 	if limit := int(remoteShellLimit / time.Millisecond); in.TimeoutMS <= 0 || in.TimeoutMS > limit {
 		in.TimeoutMS = limit
 	}
-	pool := acp.NewTerminalPool()
-	defer pool.Close()
-	result, err := network.RunCommand(r.Context(), pool, dir, nil, in)
+	target, err := network.HarnessTarget(cmp.Or(r.Header.Get(execHarnessHeader), actor.Agent, "claude"))
 	if err != nil {
+		http.Error(w, "unknown harness", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), remoteShellLimit)
+	defer cancel()
+	result, err := network.RunRemoteCommand(ctx, dir, target, r.Header.Get(execModeHeader), in)
+	if err != nil {
+		if event := obs.From(ctx); event != nil {
+			event.Fail(errors.New("remote shell request failed"))
+		}
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -212,6 +228,7 @@ func workerExec(ctx context.Context, record network.WorkerRecord, path string, b
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+record.Secret)
+	request.Header.Set("traceparent", obs.TraceParent(ctx))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("traceparent", obs.TraceParent(ctx))
 	// A command may run for minutes: only ctx ends it.

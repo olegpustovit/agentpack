@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
 )
@@ -84,6 +85,10 @@ func ExtractJSONObject(text string) (any, error) {
 }
 
 func RunCommand(ctx context.Context, spec ExecutionSpec, stdin []byte) (CommandOutput, error) {
+	return runCommand(ctx, spec, stdin, "")
+}
+
+func runCommand(ctx context.Context, spec ExecutionSpec, stdin []byte, directory string) (CommandOutput, error) {
 	if spec.Handler.Kind != CommandHandler {
 		return CommandOutput{}, fmt.Errorf("command executor received non-command hook")
 	}
@@ -106,6 +111,11 @@ func RunCommand(ctx context.Context, spec ExecutionSpec, stdin []byte) (CommandO
 	// Each agent names the plugin directory its own way; a hook written for
 	// one of them finds it under that name on all of them.
 	command.Env = append(os.Environ(), "CLAUDE_PLUGIN_ROOT="+spec.WorkingDir, "CURSOR_PLUGIN_ROOT="+spec.WorkingDir, "PLUGIN_ROOT="+spec.WorkingDir, "AGENTPACK_PLUGIN_ROOT="+spec.WorkingDir)
+	command.Dir = directory
+	if directory != "" {
+		// In-process shell dispatch must return when a cancelled hook leaves a pipe open.
+		command.WaitDelay = 250 * time.Millisecond
+	}
 	command.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -230,6 +240,7 @@ type DispatchArgs struct {
 	Renderer       Renderer
 	Event          Event
 	SpecsDirectory string
+	Directory      string
 	Stdin          []byte
 	Client         *http.Client
 }
@@ -253,7 +264,10 @@ func Dispatch(ctx context.Context, arguments DispatchArgs) (DispatchOutcome, err
 		if spec.Event != arguments.Event || !MatcherMatches(spec.Matcher, candidates) {
 			continue
 		}
-		result, err := executeSpec(ctx, spec, arguments.Stdin, arguments.Client)
+		if err := ctx.Err(); err != nil {
+			return DispatchOutcome{}, err
+		}
+		result, err := executeSpec(ctx, spec, arguments.Stdin, arguments.Client, arguments.Directory)
 		if err != nil {
 			if arguments.Event == PreToolUse || arguments.Event == PermissionRequest {
 				merged.Decision = Deny
@@ -367,10 +381,10 @@ func loadSpecs(root string) []loadedSpec {
 	return specs
 }
 
-func executeSpec(ctx context.Context, spec ExecutionSpec, stdin []byte, client *http.Client) (Result, error) {
+func executeSpec(ctx context.Context, spec ExecutionSpec, stdin []byte, client *http.Client, directory string) (Result, error) {
 	switch spec.Handler.Kind {
 	case CommandHandler:
-		output, err := RunCommand(ctx, spec, stdin)
+		output, err := runCommand(ctx, spec, stdin, directory)
 		if err != nil {
 			return Result{}, err
 		}

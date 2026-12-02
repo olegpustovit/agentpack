@@ -17,10 +17,13 @@ import (
 	"github.com/olegpustovit/agentpack/internal/artifacts"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
 
 type StageContext struct {
+	// GenerationRoot is set when borrowing an already published generation for one operation.
+	GenerationRoot string
 	ProjectRoot    string
 	WorkspaceRoot  string
 	Mode           mode.Effective
@@ -28,6 +31,13 @@ type StageContext struct {
 	StagedRoots    map[Target]string
 	SeedConfig     []byte
 	StrictExternal bool
+}
+
+func (ctx StageContext) StagingSubdir(segment string) (string, error) {
+	if ctx.GenerationRoot != "" {
+		return filepath.Join(ctx.GenerationRoot, segment), nil
+	}
+	return paths.StagingSubdir(ctx.ProjectRoot, ctx.Mode.Name(), segment)
 }
 
 type LaunchContext struct {

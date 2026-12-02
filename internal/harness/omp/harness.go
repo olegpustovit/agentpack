@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func New() base.Harness {
@@ -19,11 +18,7 @@ func New() base.Harness {
 }
 
 func stagedRoot(ctx base.StageContext) (string, error) {
-	root, err := paths.StagingRootForMode(ctx.ProjectRoot, ctx.Mode.Name())
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(root, "omp"), nil
+	return ctx.StagingSubdir("omp")
 }
 
 func prepare(ctx base.StageContext) error {

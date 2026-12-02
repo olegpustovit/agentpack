@@ -56,13 +56,8 @@ func startTerminal(command *exec.Cmd, rows, columns uint16) (_ *terminal, retErr
 			}
 		}
 	}()
-	terminal.job, err = windows.CreateJobObject(nil, nil)
+	terminal.job, err = createKillOnCloseJob()
 	if err != nil {
-		return nil, err
-	}
-	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(terminal.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
 		return nil, err
 	}
 	attrs := syscall.SysProcAttr{}
@@ -93,7 +88,7 @@ func startTerminal(command *exec.Cmd, rows, columns uint16) (_ *terminal, retErr
 	if err != nil {
 		return nil, err
 	}
-	if err := resumeConsoleProcess(uint32(pid)); err != nil {
+	if err := resumeSuspendedProcess(uint32(pid)); err != nil {
 		return nil, err
 	}
 	return terminal, nil
@@ -140,7 +135,21 @@ func consolePipe() (*os.File, windows.Handle, error) {
 	return file, slave, nil
 }
 
-func resumeConsoleProcess(pid uint32) error {
+func createKillOnCloseJob() (windows.Handle, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0, err
+	}
+	return job, nil
+}
+
+func resumeSuspendedProcess(pid uint32) error {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
 	if err != nil {
 		return err
@@ -159,7 +168,7 @@ func resumeConsoleProcess(pid uint32) error {
 		_ = windows.CloseHandle(thread)
 		return err
 	}
-	return fmt.Errorf("find suspended terminal thread: %w", err)
+	return fmt.Errorf("find suspended process thread: %w", err)
 }
 
 func (terminal *terminal) Read(data []byte) (int, error)  { return terminal.output.Read(data) }

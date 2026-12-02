@@ -4,18 +4,22 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/olegpustovit/agentpack/internal/acp"
 )
 
 func TestRunCommandCapsOutputAtOneMiB(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("sh runs through PTY terminals, which are unix-only in this build")
+		t.Skip("this fixture uses Unix shell commands")
 	}
-	pool := acp.NewTerminalPool()
-	defer pool.Close()
-	result, err := RunCommand(t.Context(), pool, t.TempDir(), nil, ExecRequest{Cmd: "head -c 3000000 /dev/zero | tr '\\0' x; echo tail"})
-	if err != nil || result.ExitCode != 0 || !result.Truncated || len(result.Output) > shellOutputLimit || len(result.Output) < shellOutputLimit-10 || !strings.HasSuffix(result.Output, "xxxtail\n") {
-		t.Fatalf("exit=%d truncated=%v len=%d err=%v", result.ExitCode, result.Truncated, len(result.Output), err)
+	result, err := RunCommand(t.Context(), t.TempDir(), nil, ExecRequest{Cmd: `
+head -c 3000000 /dev/zero | tr '\0' x
+printf 'tail out\n'
+(head -c 3000000 /dev/zero | tr '\0' y; printf 'tail err\n') >&2
+exit 3
+`})
+	if err != nil || result.ExitCode != 3 || !result.Truncated || len(result.Output) != shellOutputLimit ||
+		len(result.Stdout) != shellOutputLimit || !strings.HasSuffix(result.Stdout, "xxxtail out\n") ||
+		len(result.Stderr) != shellOutputLimit || !strings.HasSuffix(result.Stderr, "yyytail err\n") {
+		t.Fatalf("exit=%d truncated=%v stdout=%d stderr=%d output=%d err=%v",
+			result.ExitCode, result.Truncated, len(result.Stdout), len(result.Stderr), len(result.Output), err)
 	}
 }
