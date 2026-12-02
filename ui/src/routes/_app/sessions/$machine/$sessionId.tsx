@@ -100,7 +100,7 @@ function SessionRoute() {
   const loading = !info && (sessions.isPending || detail.isPending)
   const stale = info?.reachable === false || host?.online === false
   const message = unavailableMessage(info, stale)
-  const { q, group, tab, sub } = Route.useSearch()
+  const { q, group, tab, sub, review, file } = Route.useSearch()
   const listed = info && { ...info, machine, machineName: host?.name ?? machine, offline: stale }
   const activity = listed && lastActivity(listed)
   const markable = listed?.transport === "acp" && listed.provisionalStart !== "claim"
@@ -173,6 +173,8 @@ function SessionRoute() {
                 sessionId={chat.sessionId}
                 info={chatInfo}
                 subagent={visible ? sub : undefined}
+                review={visible && review === "1"}
+                reviewFile={visible ? file : undefined}
                 helpers={data?.filter((session) => session.parent_id === chat.sessionId)}
                 readOnly={chatInfo.reachable === false || machines.find((item) => item.id === chat.machine)?.online === false}
                 title={visible ? title || undefined : undefined}
@@ -213,6 +215,9 @@ export const Route = createFileRoute("/_app/sessions/$machine/$sessionId")({
     new: "flag",
     // The subagent open in the main view; Back returns to the parent.
     sub: "text",
+    // Review changes overlay and optional focused file path.
+    review: "flag",
+    file: "text",
   }),
   // Runs on hover too (intent preload): the pane's code and the chat log start loading before the click.
   // Nothing is awaited, so navigation never waits on it.

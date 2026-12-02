@@ -1,7 +1,7 @@
 import { act } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createRoot, type Root } from "react-dom/client"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SessionInfo } from "@/lib/api-types"
 import type { ThreadState } from "./model"
 import { ConversationInspector } from "./conversation-inspector"
@@ -45,7 +45,8 @@ describe("conversation inspector", () => {
     expect(container.querySelector('[aria-controls="conversation-inspector-content"]')).toBeNull()
   })
 
-  it("shows changed files from the thread", () => {
+  it("shows changed files from the thread and opens Review on click", () => {
+    const onOpenReview = vi.fn()
     const withDiff: ThreadState = {
       ...thread,
       items: [
@@ -58,13 +59,17 @@ describe("conversation inspector", () => {
         },
       ],
     }
-    act(() => root.render(<QueryClientProvider client={client}><ConversationInspector thread={withDiff} info={info} machine="local" open /></QueryClientProvider>))
+    act(() => root.render(<QueryClientProvider client={client}><ConversationInspector thread={withDiff} info={info} machine="local" open onOpenReview={onOpenReview} /></QueryClientProvider>))
     const row = container.querySelector<HTMLButtonElement>('button[title="src/main.go"]')!
     expect(row.textContent).toContain("main.go")
     expect(row.textContent).toContain("src")
     expect(container.textContent).toContain("Changes · 1")
     expect(container.textContent).toContain("+1")
     expect(container.textContent).toContain("−1")
+    act(() => row.click())
+    expect(onOpenReview).toHaveBeenCalledWith("src/main.go")
+    expect(container.querySelector('[data-slot="inspector-diff"]')).toBeNull()
+    expect(container.querySelector('[data-ui="panel.quick-look"]')).toBeNull()
   })
 
   it("hides when the toolbar closes the inspector", () => {

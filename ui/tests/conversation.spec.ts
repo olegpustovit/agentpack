@@ -103,8 +103,9 @@ test("conversation thread renders the latest reply, expandable plan, image, and 
   await expect(plan).toContainText("Reproduce with a restarted gateway")
   await expect(page.locator('[data-slot="permission-card"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible()
-  await expect(page.locator('[data-slot="conversation-inspector"]')).toBeVisible()
-  await expect(page.getByRole("button", { name: "Hide changes" })).toBeVisible()
+  await expect(page.locator('[data-slot="conversation-inspector"]')).toBeHidden()
+  await expect(page.getByRole("button", { name: "Show inspector" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Review changes, 1 file" })).toBeVisible()
 })
 
 test("uploads use resource_link unless the agent advertises image blocks", async ({ page }) => {
@@ -244,7 +245,7 @@ test("only a named choice can answer a permission request", async ({ page }) => 
   })
   await page.goto("/sessions/local/chat-one")
   const card = page.locator('[data-slot="permission-card"]').first()
-  await page.getByRole("button", { name: "Hide changes" }).focus()
+  await page.getByRole("button", { name: "Show inspector" }).focus()
   await page.keyboard.press("1")
   expect(answers).toHaveLength(0)
   await card.focus()
@@ -590,10 +591,10 @@ test("phone chat detail uses Back and opens the session inspector on demand", as
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveCount(0)
   const inspector = page.locator('[data-slot="conversation-inspector"]')
   await expect(inspector).toBeHidden()
-  await page.getByRole("button", { name: "Show changes" }).click()
+  await page.getByRole("button", { name: "Show inspector" }).click()
   await expect(inspector).toBeVisible()
   expect((await inspector.boundingBox())?.width).toBe(272)
-  await page.getByRole("button", { name: "Hide changes" }).click()
+  await page.getByRole("button", { name: "Hide inspector" }).click()
   await expect(inspector).toBeHidden()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
 })
@@ -1672,4 +1673,131 @@ test("the goal bar resumes, clears, and offers Undo", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Undo", exact: true }).click()
   await expect.poll(() => set).toMatchObject({ objective: "Ship it" })
+})
+
+test("a growing diff keeps the inspector closed while the toolbar changes button shows the count", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(() => {
+    class Feed extends EventTarget {
+      onopen: (() => void) | null = null
+      constructor(url: URL | string) {
+        super()
+        if (String(url).includes("session=chat-one")) Reflect.set(window, "diffFeed", this)
+        queueMicrotask(() => this.onopen?.())
+      }
+      close() {}
+    }
+    Reflect.set(window, "EventSource", Feed)
+  })
+  await page.route("**/api/config", (route) => route.fulfill({ json: { ui_build_id: "diff-grow", conversation_events: true } }))
+  await page.route("**/api/sessions/chat-one/git", (route) => route.fulfill({
+    json: { available: true, worktree: true, branch: "feat/review", ahead: 1, dirty: 0, untracked: 0 },
+  }))
+  await page.route("**/api/sessions/chat-one/conversation**", (route) => {
+    if (route.request().url().endsWith("/config-options")) return route.fulfill({ json: [] })
+    return route.fulfill({
+      body: JSON.stringify({ seq: 1, ts: 1, kind: "prompt", payload: { text: { text: "Edit two files" } } }) + "\n",
+      contentType: "application/x-ndjson",
+    })
+  })
+  await page.goto("/sessions/local/chat-one")
+  const inspector = page.locator('[data-slot="conversation-inspector"]')
+  await expect(inspector).toBeHidden()
+  await expect(page.locator('[data-ui="toolbar.review"]')).toHaveCount(0)
+  await page.waitForFunction(() => Boolean(Reflect.get(window, "diffFeed")))
+
+  const pushDiff = (seq: number, path: string) => page.evaluate(([seq, path]) => {
+    Reflect.get(window, "diffFeed").dispatchEvent(new MessageEvent("conversation", {
+      data: JSON.stringify({
+        seq, ts: seq, kind: "tool_call",
+        payload: { toolCallId: `edit-${seq}`, title: `Edit ${path}`, kind: "edit", status: "completed", content: [{ type: "diff", path, oldText: "a\n", newText: "b\n" }] },
+      }),
+    }))
+  }, [seq, path] as const)
+
+  await pushDiff(2, "src/first.go")
+  await expect(page.getByRole("button", { name: "Review changes, 1 file" })).toContainText("1")
+  await expect(inspector).toBeHidden()
+
+  await pushDiff(3, "src/second.go")
+  await expect(page.getByRole("button", { name: "Review changes, 2 files" })).toContainText("2")
+  await expect(inspector).toBeHidden()
+
+  // User choice persists across reloads.
+  await page.getByRole("button", { name: "Show inspector" }).click()
+  await expect(inspector).toBeVisible()
+  await page.reload()
+  await expect(inspector).toBeVisible()
+  await page.getByRole("button", { name: "Hide inspector" }).click()
+  await expect(inspector).toBeHidden()
+})
+
+test("Review navigates files with j/k and brackets, collapses files, toggles scope, and Esc keeps chat scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const filler = Array.from({ length: 4 }, (_, index) => [
+    { seq: index * 2 + 1, ts: index * 2 + 1, kind: "prompt", payload: { text: { text: `Note ${index}` } } },
+    { seq: index * 2 + 2, ts: index * 2 + 2, kind: "agent_message_chunk", payload: { text: { text: `Reply ${index}\n\n${"line\n\n".repeat(12)}` } } },
+  ]).flat()
+  const base = filler.length
+  const entries = [
+    ...filler,
+    { seq: base + 1, ts: base + 1, kind: "tool_call", payload: { toolCallId: "t1", title: "Edit older.go", kind: "edit", status: "completed", content: [{ type: "diff", path: "src/older.go", oldText: "v0\n", newText: "v1\n" }] } },
+    { seq: base + 2, ts: base + 2, kind: "prompt", payload: { text: { text: "Next turn edits" } } },
+    { seq: base + 3, ts: base + 3, kind: "tool_call", payload: { toolCallId: "t2", title: "Edit alpha.go", kind: "edit", status: "completed", content: [{ type: "diff", path: "src/alpha.go", oldText: "oldA\n", newText: "newA\n" }] } },
+    { seq: base + 4, ts: base + 4, kind: "tool_call", payload: { toolCallId: "t3", title: "Edit beta.go", kind: "edit", status: "completed", content: [{ type: "diff", path: "src/beta.go", oldText: "oldB\n", newText: "newB\n" }] } },
+  ]
+  await page.route("**/api/sessions/chat-one/conversation**", (route) => {
+    if (route.request().url().endsWith("/config-options")) return route.fulfill({ json: [] })
+    return route.fulfill({ body: entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n", contentType: "application/x-ndjson" })
+  })
+  await page.goto("/sessions/local/chat-one")
+  const thread = page.getByLabel("Conversation", { exact: true })
+  await expect.poll(() => thread.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  await thread.evaluate((el) => { el.scrollTop = 120 })
+  const savedTop = await thread.evaluate((el) => el.scrollTop)
+  expect(savedTop).toBeGreaterThan(0)
+
+  await page.getByRole("button", { name: "Review changes, 3 files" }).click()
+  await expect(page).toHaveURL(/review=(?:1|%221%22)/)
+  const review = page.locator('[data-slot="review-pane"]')
+  await expect(review).toBeVisible()
+  await expect(review.getByRole("heading", { name: /Changes · 2 files/ })).toBeVisible()
+  const nav = review.getByRole("navigation", { name: "Changed files" })
+  const alpha = nav.getByRole("button", { name: /alpha\.go/ })
+  const beta = nav.getByRole("button", { name: /beta\.go/ })
+  await expect(alpha).toHaveAttribute("aria-current", "true")
+
+  await page.keyboard.press("j")
+  await expect(beta).toHaveAttribute("aria-current", "true")
+  await expect(page).toHaveURL(/file=src%2Fbeta\.go/)
+  await page.keyboard.press("k")
+  await expect(alpha).toHaveAttribute("aria-current", "true")
+  await page.keyboard.press("]")
+  await expect(beta).toHaveAttribute("aria-current", "true")
+  await page.keyboard.press("[")
+  await expect(alpha).toHaveAttribute("aria-current", "true")
+
+  // Collapsible file section.
+  const alphaDetails = review.locator('details[data-file="src/alpha.go"]')
+  await expect(alphaDetails).toHaveAttribute("open", "")
+  await alphaDetails.locator("> summary").click()
+  await expect(alphaDetails).not.toHaveAttribute("open")
+
+  // Scope switch reveals earlier turns.
+  await review.getByRole("button", { name: "All turns" }).click()
+  await expect(review.getByRole("heading", { name: /Changes · 3 files/ })).toBeVisible()
+  await expect(nav.getByRole("button", { name: /older\.go/ })).toBeVisible()
+
+  // Esc closes Review and preserves the chat scroll position.
+  await page.keyboard.press("Escape")
+  await expect(review).toHaveCount(0)
+  await expect(page).not.toHaveURL(/review=/)
+  expect(await thread.evaluate((el) => el.scrollTop)).toBe(savedTop)
+
+  // Deep link to a file from an earlier turn switches to All turns and selects it.
+  await page.goto("/sessions/local/chat-one?review=1&file=src%2Folder.go")
+  await expect(review).toBeVisible()
+  await expect(nav.getByRole("button", { name: /older\.go/ })).toHaveAttribute("aria-current", "true")
+  await review.getByRole("button", { name: "Done" }).click()
+  await expect(review).toHaveCount(0)
 })
