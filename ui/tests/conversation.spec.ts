@@ -375,10 +375,12 @@ test("a long thought title leaves the activity counts readable beside the chevro
     await page.setViewportSize({ width, height: 844 })
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme })
-      await expect(counts).toBeVisible()
-      const [chevron, label] = await Promise.all([summary.locator("svg").boundingBox(), summary.locator("span").first().boundingBox()])
-      expect(label!.x - (chevron!.x + chevron!.width)).toBeLessThanOrEqual(8)
-      expect((await counts.boundingBox())!.width).toBeGreaterThan(40)
+      // Crossing the phone breakpoint remounts the pane, so measure until the new tree has settled.
+      await expect(async () => {
+        const [chevron, label, box] = await Promise.all([summary.locator("svg").boundingBox(), summary.locator("span").first().boundingBox(), counts.boundingBox()])
+        expect(label!.x - (chevron!.x + chevron!.width)).toBeLessThanOrEqual(8)
+        expect(box!.width).toBeGreaterThan(40)
+      }).toPass()
     }
   }
 })
