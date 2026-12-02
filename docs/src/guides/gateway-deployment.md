@@ -46,7 +46,9 @@ agentpack gateway reset-owner
 
 Password commands read hidden input twice from the terminal and accept no plaintext flags. Password changes and disabling revoke that account's logins. **Sign out everywhere** in Account settings also revokes its connected MCP assistants. `reset-owner` requires typing `reset`; it removes all accounts and revokes browser/OAuth logins, after which the gateway can be claimed again. Existing agents keep running.
 
-Subsequent deployments retain administrator credentials and application data. The installer checks gateway health and the public HTTPS route, and restores the previous binary and service configuration if activation fails. The previous executable also remains at `~/.local/lib/agentpack/agentpack.previous`. Rollback does not undo application data changes. Deployment fails and rolls back if the public status endpoint is unreachable.
+Subsequent deployments retain administrator credentials and application data. Activation requires a healthy gateway and a reachable public HTTPS endpoint. On success, the installer saves the previous executable at `~/.local/lib/agentpack/agentpack.previous`. On activation failure it restores the previous binary and service configuration, subject to the legacy cutover rule below. Rollback affects the binary and service configuration only.
+
+The first startup from legacy cr-sqlite state has a ten-minute readiness budget. The public installer command allows thirteen minutes for readiness, service operations, and the HTTPS check. If the schema upgrade has committed when activation fails, the public installer retains the new binary and service configuration.
 
 Inspect or stop the gateway from PowerShell or any SSH-capable terminal:
 

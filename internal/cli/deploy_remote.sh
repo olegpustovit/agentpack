@@ -4,7 +4,8 @@ umask 077
 
 upload="$1"
 expected="$2"
-[[ "$upload" =~ ^/tmp/agentpack-deploy\.[A-Za-z0-9]{8}$ && "$expected" =~ ^[a-f0-9]{64}$ ]]
+legacy_ready_seconds="$3"
+[[ "$upload" =~ ^/tmp/agentpack-deploy\.[A-Za-z0-9]{8}$ && "$expected" =~ ^[a-f0-9]{64}$ && "$legacy_ready_seconds" =~ ^[1-9][0-9]*$ ]]
 [[ "$(uname -s)" == Linux && "$(uname -m)" == aarch64 ]]
 for tool in systemctl loginctl curl sha256sum flock install; do command -v "$tool" >/dev/null; done
 [[ "$(loginctl show-user "$(id -u)" -p Linger --value)" == yes ]] || {
@@ -24,7 +25,7 @@ binary="$base/agentpack"
 cutover=$(AGENTPACK_HOME="$state" "$work/agentpack" state-cutover-status)
 case "$cutover" in
   current) ready_seconds=30 ;;
-  legacy) ready_seconds=300 ;;
+  legacy) ready_seconds="$legacy_ready_seconds" ;;
   *) echo 'Could not identify the gateway state schema.' >&2; exit 1 ;;
 esac
 cat >"$work/agentpack-gateway.service" <<'UNIT'

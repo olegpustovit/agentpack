@@ -16,6 +16,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/gateway"
 )
 
 func deploymentELF(t *testing.T) (string, []byte) {
@@ -56,9 +59,12 @@ func TestDeployUploadAndCleanup(t *testing.T) {
 					}
 				case 4:
 					if !failUpload {
-						want := fmt.Sprintf("bash /tmp/agentpack-deploy.A1234567/install.sh /tmp/agentpack-deploy.A1234567 %x", sha256.Sum256(data))
+						want := fmt.Sprintf("bash /tmp/agentpack-deploy.A1234567/install.sh /tmp/agentpack-deploy.A1234567 %x %d", sha256.Sum256(data), gateway.LegacyStartupTimeout/time.Second)
 						if command.Args[len(command.Args)-1] != want {
 							t.Fatalf("install arguments: %v", command.Args)
+						}
+						if deployInstallTimeout <= gateway.LegacyStartupTimeout+20*time.Second {
+							t.Fatal("SSH deadline must leave room for the public HTTPS probe")
 						}
 					}
 				}
@@ -170,12 +176,12 @@ case "$2" in
 esac
 exit 0
 `, 0700)
-			write("/tools/sleep", "#!/bin/sh\nexit 0\n", 0700)
 			script := deployScript
 			// The shell validates the real remote upload path before mapping it into this fixture.
 			script = strings.Replace(script, "work=\"$(mktemp", "upload='"+root+"'\"$upload\"\nwork=\"$(mktemp", 1)
+			script = strings.Replace(script, "sleep 1", "touch \"$HOME/waited\"; SECONDS=$((SECONDS + 400))", 1)
 			for attempt := 0; attempt < 2; attempt++ {
-				command := exec.Command("bash", "-s", "--", "/tmp/agentpack-deploy.A1234567", fmt.Sprintf("%x", sha256.Sum256([]byte(payload))))
+				command := exec.Command("bash", "-s", "--", "/tmp/agentpack-deploy.A1234567", fmt.Sprintf("%x", sha256.Sum256([]byte(payload))), fmt.Sprint(int64(gateway.LegacyStartupTimeout/time.Second)))
 				command.Stdin = strings.NewReader(script)
 				command.Env = append(os.Environ(), "PATH="+root+"/tools:"+os.Getenv("PATH"), "HOME="+root, "DEPLOY_MODE="+mode)
 				out, err := command.CombinedOutput()
@@ -183,6 +189,9 @@ exit 0
 					t.Fatalf("installer: %v\n%s", err, out)
 				}
 				if mode == "legacy-ready-failed" {
+					if _, err := os.Stat(root + "/waited"); !os.IsNotExist(err) {
+						t.Fatalf("failed service waited for another readiness probe: %v", err)
+					}
 					got, _ := os.ReadFile(root + "/.local/lib/agentpack/agentpack")
 					if string(got) != payload || !strings.Contains(string(out), "fake gateway error detail") ||
 						!strings.Contains(string(out), "Keeping the new binary") {

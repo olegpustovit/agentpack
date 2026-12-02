@@ -352,7 +352,8 @@ func TestNodeRequestStreamStopsAtLimit(t *testing.T) {
 	}
 }
 
-func TestWaitForGatewayAllowsDelayedLegacyStartup(t *testing.T) {
+func legacyGatewayHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	path := filepath.Join(home, "state.db")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -369,6 +370,11 @@ func TestWaitForGatewayAllowsDelayedLegacyStartup(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return home
+}
+
+func TestWaitForGatewayAllowsDelayedLegacyStartup(t *testing.T) {
+	home := legacyGatewayHome(t)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {
@@ -399,7 +405,7 @@ func TestEnsureNodeReportsEarlyProcessExitAndDiagnosticLog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake executable is a shell script")
 	}
-	home := t.TempDir()
+	home := legacyGatewayHome(t)
 	executable := filepath.Join(home, "ap")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho 'test gateway startup failure' >&2\nexit 7\n"), 0700); err != nil {
 		t.Fatal(err)

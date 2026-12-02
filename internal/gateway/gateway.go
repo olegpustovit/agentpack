@@ -739,12 +739,15 @@ func WaitForGateway(ctx context.Context, home string) error {
 	return waitForGateway(ctx, home, nil, 10*time.Second)
 }
 
+// LegacyStartupTimeout allows the first startup to migrate a large mesh database.
+const LegacyStartupTimeout = 10 * time.Minute
+
 func waitForGateway(ctx context.Context, home string, exited <-chan error, timeout time.Duration) error {
 	// A systemd or launchd start may have already entered the migration. Its
 	// committed schema remains readable until the whole upgrade commits.
 	legacy, _ := state.LegacyCutoverPending(ctx, home)
 	if legacy {
-		timeout = 5 * time.Minute
+		timeout = LegacyStartupTimeout
 	}
 	probe, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

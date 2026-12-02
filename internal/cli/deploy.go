@@ -13,14 +13,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/gateway"
 )
 
 //go:embed deploy_remote.sh
 var deployScript string
 
 var deployStagePattern = regexp.MustCompile(`^/tmp/agentpack-deploy\.[A-Za-z0-9]{8}$`)
+
+// Leave time outside readiness for service operations and the public HTTPS probe.
+const deployInstallTimeout = gateway.LegacyStartupTimeout + 3*time.Minute
 
 func (runner Runner) runDeploy(ctx context.Context, invocation Invocation) (int, error) {
 	binary, supplied, dryRun := stringFlag(invocation, "binary"), invocation.Flags.Changed("binary"), boolFlag(invocation, "dry-run")
@@ -33,7 +39,7 @@ func (runner Runner) runDeploy(ctx context.Context, invocation Invocation) (int,
 	if dryRun {
 		fmt.Fprintln(runner.Stdout, "# Target: oracle-vm; public URL: https://agentpack.microapps.space")
 		fmt.Fprintln(runner.Stdout, "# Uses persistent user services; Caddy must already forward the domain to 127.0.0.1:7420.")
-		fmt.Fprintln(runner.Stdout, "# Remote installer; arguments are upload directory and SHA-256. No commands executed.")
+		fmt.Fprintln(runner.Stdout, "# Remote installer arguments are upload directory, SHA-256 and legacy readiness seconds.")
 		_, err := io.WriteString(runner.Stdout, deployScript)
 		return 0, err
 	}
@@ -138,9 +144,12 @@ func deployRemote(ctx context.Context, binary string, run func(*exec.Cmd) error)
 	if err := run(script); err != nil {
 		return fmt.Errorf("upload gateway installer: %w", err)
 	}
-	install := ssh(ctx, "bash "+remote+"/install.sh "+remote+" "+digest)
+	installCtx, cancel := context.WithTimeout(ctx, deployInstallTimeout)
+	defer cancel()
+	legacySeconds := strconv.FormatInt(int64(gateway.LegacyStartupTimeout/time.Second), 10)
+	install := ssh(installCtx, "bash "+remote+"/install.sh "+remote+" "+digest+" "+legacySeconds)
 	if err := run(install); err != nil {
-		return fmt.Errorf("install gateway: %w", err)
+		return fmt.Errorf("install gateway: %w", errors.Join(err, installCtx.Err()))
 	}
 	return nil
 }
