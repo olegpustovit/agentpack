@@ -75,7 +75,8 @@ export function groupScriptCells(items: ThreadItem[], events: ReadonlyMap<number
 
   return items.filter((item) => {
     if (item.kind !== "tool" || item.seq === undefined) return true
-    const cell = (item.data as ToolPayload)._cell
+    const tool = item.data as ToolPayload
+    const cell = tool._cell
     if (cell) {
       const owner = owners.get(cell) ?? guesses.get(item.seq)?.findLast((seq) => !events.get(seq)?.result)
       if (owner === undefined) return true
@@ -85,7 +86,12 @@ export function groupScriptCells(items: ThreadItem[], events: ReadonlyMap<number
       return false
     }
     const event = events.get(item.seq)
-    return event?.name !== "wait_cell" || !event.result || !owners.has(event.result.cell_id)
+    const owner = event?.name === "wait_cell" && event.result ? owners.get(event.result.cell_id) : undefined
+    if (owner === undefined) return true
+    const attachments = tool.content?.filter((block) =>
+      block.type === "content" && (block.content?.type === "image" || block.content?.type === "resource_link"))
+    if (attachments?.length) (cards.get(owner)!.attachments ??= []).push(...attachments)
+    return false
   }).map((item) => {
     const script = item.kind === "tool" && item.seq !== undefined ? cards.get(item.seq) : undefined
     return script ? { ...item, script } : item

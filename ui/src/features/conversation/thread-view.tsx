@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
 import type { GoalState } from "@/lib/api-types"
 import { clock, goalStateWords } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
-import { promptSender, promptText, type CompactionPayload, type NoticePayload, type PromptFrom, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
+import { promptSender, promptText, type CompactionPayload, type NoticePayload, type PromptFrom, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
 import { compactCount, SubagentCard, subagentRunning } from "./subagent-card"
 import { AgentMessageBody } from "./agent-message"
 import { ToolOutput } from "./tool-output"
@@ -246,8 +246,8 @@ function useOpen(initial: boolean) {
 }
 
 // Images and links a tool returned, e.g. a browser screenshot from an MCP server.
-function toolAttachments(tool: ToolPayload): UserAttachmentPayload[] {
-  return (tool.content ?? []).flatMap((block): UserAttachmentPayload[] => {
+function toolAttachments(tool: ToolPayload, extra?: ToolDiffBlock[]): UserAttachmentPayload[] {
+  return [...tool.content ?? [], ...extra ?? []].flatMap((block): UserAttachmentPayload[] => {
     const content = block.type === "content" ? block.content : undefined
     if (content?.type === "image" && content.blob) return [{ blob: content.blob, mime: content.mimeType, name: tool.title }]
     if (content?.type === "resource_link" && content.uri) return [{ uri: content.uri, name: content.name }]
@@ -334,7 +334,7 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
   return sessionId === undefined ? row : (
     <>
       {row}
-      <Attachments slot="tool-attachments" items={toolAttachments(tool)} machine={machine ?? LOCAL} sessionId={sessionId} />
+      <Attachments slot="tool-attachments" items={toolAttachments(tool, script?.attachments)} machine={machine ?? LOCAL} sessionId={sessionId} />
     </>
   )
 }
