@@ -8,7 +8,7 @@ import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow } from "@/
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { LoginGlyph } from "@/features/library/mcp-inspector"
+import { LoginGlyph } from "@/features/sessions/login-glyph"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"

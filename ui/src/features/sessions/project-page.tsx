@@ -12,16 +12,16 @@ import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { installMCP, installPackage } from "@/features/library/mutations"
-import type { LibraryProject, PackageItem } from "@/features/library/model"
-import { catalogQuery, packagesQuery, useSettled } from "@/features/library/queries"
-import { useLibrary } from "@/features/library/use-library"
+import { installMCP, installPackage } from "@/features/sessions/package-mutations"
+import type { LibraryProject, PackageItem } from "@/features/sessions/package-model"
+import { catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
+import { useLibrary } from "@/features/sessions/use-library"
 import { useMachines } from "@/features/machines/queries"
 import { connectionsQuery, loginsFor, serverName, type Connection } from "@/features/settings/connections-model"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
 import type { CatalogItem, MCPServerInput, ProjectMCP, ProjectPackage } from "@/lib/api-types"
-import { basename, plural, shortHash } from "@/lib/format"
+import { basename, plural } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { ProjectSignInStatus, useProjectSignIn } from "./project-sign-in"
@@ -97,7 +97,7 @@ export function pastedServer(input: string, taken: string[]): MCPServerInput | u
   return (/^https?:\/\//i.test(text) ? !sourceSpec(text) : runner.test(text)) ? serverFrom(text, "", taken) : undefined
 }
 
-// One thing this project has, or could have: installed here, pinned elsewhere in the mesh (Library), or in a catalog.
+// One thing this project has, or could have: installed here, pinned elsewhere in the mesh, or in a catalog.
 type Entry = {
   key: string
   kind: "skill" | "plugin" | "mcp"
@@ -119,7 +119,7 @@ type Entry = {
 const kindLabel = { skill: "Skill", plugin: "Plugin", mcp: "MCP server" }
 
 // A project's page in the main pane, as VS Code's Extensions view: one search over what is installed here, what the
-// mesh already pins (Library) and the public catalogs, with the same row for each. Installed rows carry their
+// mesh already pins and the public catalogs, with the same row for each. Installed rows carry their
 // controls (Remove, the server switch and its login); the rest carry Install. Nothing to save; Remove offers Undo.
 export function ProjectPage({ machine, directory, install, find }: { machine: string; directory: string; install: boolean; find?: string }) {
   const queryClient = useQueryClient()
@@ -132,7 +132,6 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
   const active = summary?.details_deferred ? details : projects
   const project = summary?.details_deferred ? details.data : summary
   const { items: library } = useLibrary()
-  const target = useRouterState({ select: (state) => state.location.state.projectInstall })
   const [text, setText] = useState(find ?? "")
   const needle = text.trim().toLowerCase()
   const catalog = useQuery(catalogQuery(useSettled(text.trim())))
@@ -244,29 +243,12 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
   // Catalog servers (`add`) were already matched by the registry, which searches more than it returns.
   const results = needle ? all.filter((entry) => entry.add || `${entry.name} ${entry.description ?? ""} ${entry.from ?? ""}`.toLowerCase().includes(needle))
     .sort((a, b) => rank(a) - rank(b)) : []
-  // A handoff preserves the selected pin or server definition even when the catalog cannot supply it.
-  const selectedTarget = text === find && target
-  if (find && selectedTarget) {
-    const key = selectedTarget.server ? `mcp:${selectedTarget.server.name.toLowerCase()}` : `pkg:${moduleOf(selectedTarget.spec)}`
-    const entry = entries.get(key)
-    const commit = selectedTarget.spec?.split("@")[1]
-    const changingPin = entry?.pkg && commit && entry.pkg.commit !== commit
-    const selected: Entry = entry && !available(entry) && !changingPin ? entry : {
-      key, kind: entry?.kind ?? (selectedTarget.server ? "mcp" : "plugin"), name: find,
-      description: changingPin ? `Version ${shortHash(commit)}` : entry?.description,
-      from: entry?.from ?? (selectedTarget.spec ? shortSource(selectedTarget.spec) : selectedTarget.server?.url),
-      elsewhere: entry?.elsewhere ?? [], spec: selectedTarget.spec, add: selectedTarget.server,
-    }
-    const index = results.findIndex((result) => result.key === key)
-    if (index >= 0) results.splice(index, 1)
-    results.unshift(selected)
-  }
-  const spec = selectedTarget ? undefined : sourceSpec(text)
+  const spec = sourceSpec(text)
   if (spec && !entries.has(`pkg:${moduleOf(spec)}`)) results.unshift({ key: `source:${spec}`, kind: "plugin", name: shortSource(spec), description: "Install from this GitHub source", from: "GitHub", elsewhere: [], spec, pasted: true })
-  const pasted = selectedTarget ? undefined : pastedServer(text, taken)
+  const pasted = pastedServer(text, taken)
   if (pasted) results.unshift({ key: `add:${pasted.name}`, kind: "mcp", name: pasted.name, description: pasted.url ?? [pasted.command, ...(pasted.args ?? [])].join(" "), from: pasted.url ? new URL(pasted.url).host : "Command", elsewhere: [], add: pasted, pasted: true })
   const suggestions = all.filter(available).sort((a, b) => rank(a) - rank(b))
-  // At rest Discover shows a few of each kind, so servers aren't buried under the plugin list.
+  // At rest show a few of each kind, so servers aren't buried under the plugin list.
   const firstSuggestions = [...suggestions.filter((entry) => entry.kind !== "mcp").slice(0, 5), ...suggestions.filter((entry) => entry.kind === "mcp").slice(0, 3)]
 
   // A found entry turns into its installed row in place; a pasted one clears the search, since its new row is
@@ -382,7 +364,7 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
     : project && !project.available ? project.unavailable_reason || "Project folder unavailable."
     : project?.error
   const catalogProblem = catalog.isError
-    ? routeMissing(catalog.error) || (catalog.error instanceof ApiError && catalog.error.status === 404) ? "This gateway needs an update to search the catalog." : "Couldn't reach the catalog, so only this project and your Library were searched."
+    ? routeMissing(catalog.error) || (catalog.error instanceof ApiError && catalog.error.status === 404) ? "This gateway needs an update to search the catalog." : "Couldn't reach the catalog, so only this project and packages pinned elsewhere were searched."
     : catalog.data?.sources.filter((source) => source.error).map((source) => `Couldn't reach ${source.name}. ${source.error}`).join(" ")
   const catalogNote = (catalogProblem || (catalog.isFetching && needle)) && (
     <p role="status" className="flex items-center gap-(--s3) px-(--s2) text-(length:--fs-sm) text-(--fg2)">
@@ -441,7 +423,7 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
                     <button type="button" onClick={() => setMore(!more)} className="text-(length:--fs-sm) text-(--accent) hover:underline">{more ? "Show fewer" : `Show all ${suggestions.length}`}</button>
                   )}>
                     {(more ? suggestions : firstSuggestions).map(row)}
-                    {suggestions.length === 0 && !catalog.isPending && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">Everything in your Library and the catalog is already here.</p>}
+                    {suggestions.length === 0 && !catalog.isPending && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">Everything pinned elsewhere and in the catalog is already here.</p>}
                     {catalog.isPending && <p className="flex items-center gap-(--s3) px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)"><Spinner /> Loading the catalog…</p>}
                   </FormGroup>
                   {catalogNote}

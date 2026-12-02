@@ -30,6 +30,7 @@ import { useStartSession } from "./start"
 import { foldOlder, isUnread, sessionGlyphState, useSeen } from "./session-status"
 import { SessionRow, shownEntries, SubagentRow, type GroupActions, type RowActions } from "./session-row"
 import { projectDirectory } from "./git"
+import { PendingInstalls } from "./pending-installs"
 import { RowSheet, type SheetState } from "./session-sheets"
 import { SessionActionAlert } from "./session-action-alert"
 
@@ -436,6 +437,7 @@ export function SessionList() {
         onClick={onClick}
         onContextMenu={onContextMenu}
       >
+        <PendingInstalls />
         {discovery.error && <Banner tone="warn">{`Can't look for other machines: ${discovery.error.message}`}</Banner>}
         {machines.map((machine) => {
           const error = !outdated.includes(machine) && queries.errors[machine.id]

@@ -16,7 +16,6 @@ const dir = "/tmp/t71-screens"
 const views: { name: string; path: string; ready: (page: Page) => Locator }[] = [
   { name: "sessions", path: "/sessions", ready: (page) => page.getByRole("heading", { level: 1, name: "Sessions" }) },
   { name: "conversation", path: "/sessions/local/local-one", ready: (page) => page.locator('[data-slot="agent-message"]').first() },
-  { name: "library", path: "/library", ready: (page) => page.getByRole("navigation", { name: "Library" }) },
   { name: "machines", path: "/machines/peer-1", ready: (page) => page.getByRole("heading", { level: 1, name: "Build server" }) },
   { name: "topology", path: "/machines/topology", ready: (page) => page.getByRole("heading", { level: 1, name: "Topology" }) },
   { name: "usage", path: "/usage", ready: (page) => page.locator('[data-slot="usage-hero"]') },

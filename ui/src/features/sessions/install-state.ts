@@ -1,7 +1,7 @@
 import type { Machine } from "@/features/machines/queries"
 import type { PackagePin, ProjectRow, SessionInfo } from "@/lib/api-types"
 import { plural, shortHash } from "@/lib/format"
-import type { DraftReview } from "./mutations"
+import type { DraftReview } from "./package-mutations"
 
 // The package being installed or restored, with the identity a draft must pin.
 export type InstallItem = { module: string; commit: string; name: string; cache_key: string; content_hash?: string }

@@ -10,35 +10,7 @@ const server = { name: "docs-remote", url: "https://example.com/mcp", type: "htt
 const mcp = { kind: "mcp", name: "Docs Remote", source: "Servers", server }
 const searchName = "Search skills, plugins and MCP servers"
 
-test("Discover chooses a recent project and focuses the matching install result", async ({ page }) => {
-  const requests = await mockAPI(page)
-  const folders = Array.from({ length: 9 }, (_, i) => projectRow(`/work/project-${i}`, [], {
-    last_used: `2026-11-${10 + i}T12:00:00Z`,
-  }))
-  await page.route("**/api/projects", (route) => route.fulfill({ json: folders }))
-  await page.route((url) => url.pathname === "/api/library/catalog", (route) =>
-    route.fulfill({ json: { items: [plugin], sources: [] } }),
-  )
-  await page.goto("/library/discover")
-  await page.getByRole("button", { name: "Install Docs Catalog…" }).click()
-  const picker = page.getByRole("dialog", { name: "Choose a project" })
-  await expect(picker.getByRole("link").first()).toHaveText(/^project-8 · /)
-  const filter = picker.getByRole("searchbox", { name: "Search projects" })
-  await filter.fill("project-3")
-  await expect(picker.getByRole("link")).toHaveCount(1)
-  await picker.getByRole("link", { name: /^project-3 · / }).click()
-  await expect(page).toHaveURL(/\/sessions\/project\/local\/%2Fwork%2Fproject-3\?install=1&find=Docs(?:%20|\+)Catalog$/i)
-  const search = page.getByRole("searchbox", { name: searchName })
-  await expect(search).toHaveValue("Docs Catalog")
-  await expect(search).toBeFocused()
-  expect(requests.filter((request) => request.method === "POST")).toHaveLength(0)
-  await page.getByRole("region", { name: "Results" }).getByRole("button", { name: "Install Docs Catalog" }).click()
-  await expect.poll(() => requests.find((request) => request.path === "/api/packages")).toMatchObject({
-    method: "POST", body: { directory: "/work/project-3", spec: plugin.spec, restart: false },
-  })
-})
-
-test("project search finds installed, Library and catalog items and installs them in place", async ({ page }) => {
+test("project search finds installed, mesh-pinned and catalog items and installs them in place", async ({ page }) => {
   await page.clock.install()
   const requests = await mockAPI(page)
   const packages: unknown[] = [installed]
@@ -216,4 +188,23 @@ test("project MCP Edit loads command settings and saves exact arguments", async 
   await expect.poll(() => requests.find(({ method, path }) => method === "PUT" && path === "/api/projects/settings")?.body)
     .toMatchObject({ directory, servers: [{ name: "tools", command: "/opt/my tools/server", args: ["--stdio", "new path", ""], cwd: "" }] })
   expect(reads).toEqual(["peer-1"])
+})
+
+test("project MCP row signs in a remote server", async ({ page }) => {
+  await mockAPI(page)
+  await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(directory, [], {
+    mcp: [{ name: "cloudflare", url: "https://mcp.cloudflare.com/mcp", launcher: "remote", transport: "http" }],
+  })] }))
+  await page.route("**/api/mcp/credentials", (route) => route.fulfill({ json: { credentials: [] } }))
+  let login: Record<string, unknown> | undefined
+  await page.route("**/api/mcp/logins", (route) => {
+    if (route.request().method() !== "POST") return route.fallback()
+    login = route.request().postDataJSON() as Record<string, unknown>
+    return route.fulfill({ json: { login: "l1", authorize_url: "https://example.com/authorize" } })
+  })
+  await page.route("**/api/mcp/logins/l1", (route) => route.fulfill({ json: { status: "connected", credential_id: "c1" } }))
+  await page.goto(projectURL)
+  await page.getByRole("button", { name: "Sign in…" }).click()
+  await expect.poll(() => login).toMatchObject({ url: "https://mcp.cloudflare.com/mcp" })
+  await expect(page.getByRole("button", { name: "Sign in…" })).toHaveCount(0)
 })

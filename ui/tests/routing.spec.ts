@@ -14,7 +14,7 @@ async function openFleet(page: Page) {
 }
 
 // Desktop shows the Views bar in the top toolbar; under 760 px the Tabs bar takes over.
-function viewLink(page: Page, label: "Sessions" | "Library" | "System") {
+function viewLink(page: Page, label: "Sessions" | "System") {
   return page
     .getByRole("navigation", { name: "Views" })
     .or(page.getByRole("navigation", { name: "Tabs" }))
@@ -29,7 +29,6 @@ async function expectNoCrash(page: Page, errors: string[]) {
 }
 
 const sessionsNav = (page: Page) => page.getByRole("navigation", { name: "Sessions" })
-const libraryNav = (page: Page) => page.getByRole("navigation", { name: "Library" })
 const usageEmpty = (page: Page) => page.getByText("No usage in this range", { exact: true })
 const topologyHeading = (page: Page) => page.getByRole("heading", { level: 1, name: "Topology" })
 const systemNav = (page: Page) => page.getByRole("navigation", { name: "System" })
@@ -37,7 +36,7 @@ const systemNav = (page: Page) => page.getByRole("navigation", { name: "System" 
 // `settles` is the URL the route ends on when it redirects.
 const deepLinks: { path: string; settles?: string; rendered: (page: Page) => Locator }[] = [
   { path: "/sessions/local/local-alpha-claude", rendered: (page) => page.getByRole("button", { name: "Larger" }) },
-  { path: "/library/package/github.com/acme/tools", rendered: (page) => page.getByText("Package not found") },
+  { path: "/library/package/github.com/acme/tools", settles: "/sessions", rendered: sessionsNav },
   { path: "/machines/topology", rendered: topologyHeading },
   { path: "/settings/sharing", rendered: (page) => page.getByRole("switch", { name: "Tailscale sharing" }) },
   { path: "/system", settles: "/usage", rendered: usageEmpty },
@@ -88,7 +87,6 @@ test("back and forward step through the views, with each view's URL", async ({ p
   const sidebar = (name: string) => systemNav(page).getByRole("link", { name, exact: true })
   const trail = [
     { open: () => viewLink(page, "Sessions"), url: "/sessions", rendered: sessionsNav },
-    { open: () => viewLink(page, "Library"), url: "/library", rendered: libraryNav },
     { open: () => viewLink(page, "System"), url: "/usage", rendered: usageEmpty },
     { open: () => sidebar("Topology"), url: "/machines/topology", rendered: topologyHeading },
     { open: () => sidebar("General"), url: "/settings/general", rendered: systemNav },
@@ -119,16 +117,6 @@ test("malformed sessions search falls back to grouping by project", async ({ pag
   await expect(sessionsNav(page)).toBeVisible()
   await page.getByRole("button", { name: "View options" }).click()
   await expect(page.getByRole("button", { name: "Project", exact: true })).toHaveAttribute("aria-pressed", "true")
-  await expectNoCrash(page, errors)
-})
-
-test("malformed library search falls back to the All filter", async ({ page }) => {
-  const errors = trackPageErrors(page)
-  await openFleet(page)
-  await page.goto("/library?type=bogus&sort=zzz&q=%ZZ")
-  await expect(libraryNav(page)).toBeVisible()
-  // The button's name includes its count ("All 0"), so match the prefix.
-  await expect(page.getByRole("button", { name: /^All\b/ })).toHaveAttribute("aria-pressed", "true")
   await expectNoCrash(page, errors)
 })
 
@@ -165,5 +153,16 @@ test("views with nothing selected say what to do", async ({ page }) => {
   await expect(page.getByRole("form", { name: "Start a task" })).toBeVisible()
   await expect(page.getByText("Nothing needs attention", { exact: true })).toBeVisible()
   await page.goto("/library")
-  await expect(page.getByText("Select an item")).toBeVisible()
+  await expect(page).toHaveURL(/\/sessions$/)
+  await expect(sessionsNav(page)).toBeVisible()
+})
+
+test("old Library URLs redirect to Sessions", async ({ page }) => {
+  const errors = trackPageErrors(page)
+  await openFleet(page)
+  for (const path of ["/library", "/library/discover", "/library/mcp/foo", "/library/agentpack/pk1"]) {
+    await page.goto(path)
+    await expect(page).toHaveURL(/\/sessions$/)
+  }
+  await expectNoCrash(page, errors)
 })

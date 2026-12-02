@@ -1,5 +1,5 @@
 import { api } from "@/lib/api"
-import type { Agentpack, Draft, MCPServerInput, PackagePin, Revision } from "@/lib/api-types"
+import type { Draft, MCPServerInput, PackagePin } from "@/lib/api-types"
 
 // Shapes from internal/gateway/library*.go and internal/registry/drafts.go.
 export type PackageDiff = { add: string[]; update: string[]; remove: string[]; mode?: string; preview_digest?: string }
@@ -24,15 +24,6 @@ export type DraftInput = {
   expected_pins: Record<string, PackagePin>
 }
 
-export type SaveRevisionInput = {
-  directory: string
-  name: string
-  agentpack_id?: string
-  label?: string
-  mode: string
-  auto_capture: boolean
-}
-
 // `machine` is the gateway id ("local" for this gateway). The api helper omits `node` for it.
 export function installPackage(machine: string, directory: string, spec: string, restart: boolean, previewDigest?: string) {
   return api<{ installed: boolean }>("/api/packages", {
@@ -45,34 +36,11 @@ export function installMCP(machine: string, directory: string, server: MCPServer
   return api<{ installed: boolean }>("/api/mcp/servers", { machine, body: { ...server, directory, restart } })
 }
 
-export function restorePreview(machine: string, packId: string, revisionId: string, directory: string) {
-  return api<PackageDiff>(
-    `/api/library/agentpacks/${encodeURIComponent(packId)}/revisions/${encodeURIComponent(revisionId)}/restore-preview?directory=${encodeURIComponent(directory)}`,
-    { machine },
-  )
-}
-
-export function restoreRevision(machine: string, packId: string, revisionId: string, directory: string, restart: boolean, previewDigest: string) {
+function restoreRevision(machine: string, packId: string, revisionId: string, directory: string, restart: boolean, previewDigest: string) {
   return api<{ restored: boolean }>(
     `/api/library/agentpacks/${encodeURIComponent(packId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
     { machine, body: { directory, restart, preview_digest: previewDigest } },
   )
-}
-
-export function saveRevision(machine: string, input: SaveRevisionInput) {
-  return api<{ agentpack: Agentpack; revision: Revision }>("/api/library/agentpacks", { machine, body: input })
-}
-
-export function renameAgentpack(machine: string, id: string, name: string) {
-  return api<Agentpack>(`/api/library/agentpacks/${encodeURIComponent(id)}`, { machine, method: "PATCH", body: { name } })
-}
-
-export function resolveConflict(machine: string, id: string, heads: string[], choices: Record<string, string>) {
-  return api<Revision>(`/api/library/agentpacks/${encodeURIComponent(id)}/resolve`, { machine, body: { heads, choices } })
-}
-
-export function saveDraft(input: DraftInput) {
-  return api<Draft>("/api/library/drafts", { body: input })
 }
 
 export function reviewDraft(id: string) {
@@ -93,4 +61,3 @@ export async function applyDraft(draft: Draft, restart: boolean, previewDigest: 
   }
   await discardDraft(draft.id)
 }
-

@@ -1,7 +1,7 @@
 import { forgetQueries } from "@/lib/persist"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { replicationQuery } from "@/features/library/queries"
+import { replicationQuery } from "@/features/sessions/package-queries"
 import { nodesQuery } from "@/features/machines/queries"
 import { sessionsQuery } from "@/features/sessions/queries"
 import { terminalPool } from "@/features/terminal/pool"

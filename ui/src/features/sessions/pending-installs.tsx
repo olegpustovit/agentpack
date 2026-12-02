@@ -6,16 +6,15 @@ import { FieldError } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { useMachines } from "@/features/machines/queries"
-import { projectsQuery } from "@/features/sessions/queries"
+import { useMachines, useReplicatedQueries } from "@/features/machines/queries"
+import { projectsQuery, sessionsQuery } from "@/features/sessions/queries"
 import type { Draft } from "@/lib/api-types"
 import { plural } from "@/lib/format"
 import { hud } from "@/lib/hud"
-import { canApplyDraft } from "./install-state"
-import type { LibraryInput } from "./model"
-import { applyDraft, discardDraft, reviewDraft, type DraftReview, type PackageDiff } from "./mutations"
-import { draftsQuery } from "./queries"
-import { RestoreRestartChoice } from "./restore-sheet"
+import { affectedAgentLabels, canApplyDraft } from "./install-state"
+import type { LibraryInput } from "./package-model"
+import { applyDraft, discardDraft, reviewDraft, type DraftReview, type PackageDiff } from "./package-mutations"
+import { draftsQuery } from "./package-queries"
 import { useLibrary } from "./use-library"
 
 const signs = { add: "+", update: "~", remove: "−" } as const
@@ -47,7 +46,7 @@ function describeDraft(draft: Draft, inputs: LibraryInput[]): { title: string; s
   return { title, status: "Ready" }
 }
 
-// Pending changes saved while a machine or folder was unreachable. Listed above the library.
+// Pending changes saved while a machine or folder was unreachable. Listed above the session list.
 export function PendingInstalls() {
   const drafts = useQuery(draftsQuery)
   const machines = useMachines()
@@ -256,5 +255,39 @@ function DiffList({ diff }: { diff: PackageDiff }) {
         ))}
       </ul>
     </>
+  )
+}
+
+
+function RestoreRestartChoice({
+  machine, directory, restart, disabled, onChange,
+}: {
+  machine: string
+  directory: string
+  restart: boolean
+  disabled: boolean
+  onChange: (restart: boolean) => void
+}) {
+  const sessions = useReplicatedQueries(sessionsQuery)
+  const target = sessions.byMachine[machine]
+  const agents = affectedAgentLabels(target?.data ?? [], directory)
+  const checking = target?.pending ?? sessions.firstLoadPending
+  return (
+    <div className="flex min-w-0 flex-col gap-(--s2) text-(length:--fs-sm)">
+      {agents.length > 0 && (
+        <section aria-label="Affected sessions">
+          <h3 className="font-medium">Affected sessions</h3>
+          <ul className="list-inside list-disc break-words text-(--fg2)">
+            {agents.map((agent, index) => <li key={`${agent}-${index}`}>{agent}</li>)}
+          </ul>
+        </section>
+      )}
+      {checking && <p className="text-(--fg2)">Checking affected sessions…</p>}
+      {target?.error && <FieldError>{`Couldn't check affected sessions: ${errorText(target.error)}`}</FieldError>}
+      <label className="flex min-h-6 items-center gap-(--s3) max-[760px]:min-h-11">
+        <Checkbox checked={restart} disabled={disabled || checking || Boolean(target?.error)} onCheckedChange={onChange} />
+        Restart affected agents after restore
+      </label>
+    </div>
   )
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { AgentpackWithRevisions, Package, ProjectMCP, ProjectPackage, ProjectRow, Revision } from "@/lib/api-types"
-import { arrangeLibrary, buildLibrary, packageName, parseFilter, parseSort, updateCheckSummary, type LibraryInput, type LibraryMachine, type LibraryView, type PackageItem } from "./model"
+import { arrangeLibrary, buildLibrary, packageName, parseFilter, parseSort, updateCheckSummary, type LibraryInput, type LibraryMachine, type LibraryView, type PackageItem } from "./package-model"
 
 const oracle: LibraryMachine = { id: "local", name: "oracle-vm" }
 const studio: LibraryMachine = { id: "n2", name: "mac-studio" }

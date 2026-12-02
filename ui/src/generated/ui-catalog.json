@@ -49,7 +49,6 @@
   "settings.topology",
   "settings.usage",
   "settings.worktrees",
-  "sidebar.library-discover",
   "sidebar.new-filters",
   "sidebar.new-session",
   "sidebar.older",
@@ -64,7 +63,6 @@
   "toolbar.commit",
   "toolbar.pull-request",
   "toolbar.toggle-sidebar",
-  "toolbar.view-library",
   "toolbar.view-sessions",
   "toolbar.view-system"
 ]

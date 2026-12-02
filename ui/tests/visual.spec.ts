@@ -66,14 +66,6 @@ async function desktop(page: Page) {
   await mockAPI(page)
 }
 
-async function openToolsPackage(page: Page) {
-  await desktop(page)
-  await page.route("**/api/library/packages**", (route) => route.fulfill({ json: [{
-    id: "tools", module: "github.com/acme/tools", owner: "acme", repo: "tools", kind: "plugin", name: "Tools", commit: "a".repeat(40),
-  }] }))
-  await page.goto("/library/package/github.com/acme/tools")
-}
-
 test.describe("kit styling", () => {
   test.skip(({ isMobile }) => isMobile, "desktop chrome")
 
@@ -144,13 +136,6 @@ test.describe("kit styling", () => {
     expect(await style(on, "background-color")).toBe(transparent)
     expect(await style(on, "color")).toBe(await style(page.locator("body"), "color"))
     expect(await style(track.getByRole("button", { name: "Project", exact: true }), "color")).not.toBe(await style(on, "color"))
-  })
-
-  test("popup selects show the label, not the raw value", async ({ page }) => {
-    await desktop(page)
-    await page.goto("/library")
-    await expect(page.getByRole("combobox", { name: "Sort" })).toContainText("Type")
-    expect((await page.getByRole("combobox", { name: "Sort" }).boundingBox())?.height).toBe(26)
   })
 
   test("Limits uses the danger meter and large percentage for exhausted quota", async ({ page }) => {
@@ -636,17 +621,10 @@ test.describe("a peer on an older version", () => {
     const unlessPeer = (json: unknown, peerJson: unknown, status = 200) => (route: Route) =>
       // Go's mux answers a missing route in plain text, not JSON.
       new URL(route.request().url()).searchParams.has("node") ? route.fulfill(typeof peerJson === "string" ? { status, body: peerJson } : { status, json: peerJson }) : route.fulfill({ json })
-    // It ignores ?include=revisions and has no /api/projects.
-    await page.route("**/api/library/agentpacks**", unlessPeer([], [{ id: "bare", name: "bare-pack", revisions: ["r1"], heads: ["r1"] }]))
+    // Peer has no /api/projects.
     await page.route("**/api/projects**", unlessPeer([], "404 page not found", 404))
     await page.route("**/api/machine?**", unlessPeer({}, "404 page not found", 404))
   }
-
-  test("the Library lists its bare agentpacks instead of crashing", async ({ page }) => {
-    await oldPeer(page)
-    await page.goto("/library")
-    await expect(page.getByRole("link", { name: /bare-pack/ })).toBeVisible()
-  })
 
   test("Machines asks for an update, with no raw 404", async ({ page }) => {
     await oldPeer(page)
@@ -739,29 +717,10 @@ test("a grid column can be dragged wider", async ({ page, isMobile, browserName 
   expect((await header.boundingBox())!.width).toBe(cancelledWidth)
 })
 
-test("kit styling lets the project picker open by keyboard and restores its opener", async ({ page }) => {
-  await openToolsPackage(page)
-  const install = page.getByRole("button", { name: "Install…" })
-  await install.focus()
-  await install.press("Enter")
-  const dialog = page.getByRole("dialog", { name: "Choose a project" })
-  await expect(dialog.getByRole("link").first()).toBeVisible()
-  await page.keyboard.press("Escape")
-  await expect(dialog).toBeHidden()
-  await expect(install).toBeFocused()
-})
-
 for (const colorScheme of ["light", "dark"] as const) {
-  test(`kit styling keeps the Install controls and selected Usage metric legible in ${colorScheme}`, async ({ page }) => {
+  test(`kit styling keeps the selected Usage metric legible in ${colorScheme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme })
-    await openToolsPackage(page)
-    await page.getByRole("button", { name: "Install…" }).click()
-    const destination = page.getByRole("dialog", { name: "Choose a project" }).getByRole("link").first()
-    await expect(destination).toBeVisible()
-    expect(await contrast(destination, "color")).toBeGreaterThanOrEqual(4.5)
-    await page.keyboard.press("Escape")
-    await expect(destination).toBeHidden()
-
+    await desktop(page)
     const hour = Math.floor(Date.now() / 3_600_000) * 3600
     await page.route("**/api/usage?**", (route) => route.fulfill({ json: {
       hourly: [{ hour, node_id: "gateway", harness: "claude", folder_id: "f", model: "", turns: 1, sessions: 1, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, cost_micros: 50_000, agent_ms: 1 }],
@@ -774,25 +733,6 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(await contrast(metric, "color")).toBeGreaterThanOrEqual(4.5)
   })
 }
-
-test("Update on an Installed in row moves only that project to the latest version", async ({ page, isMobile }) => {
-  test.skip(isMobile, "desktop")
-  await desktop(page)
-  const pin = (commit: string) => ({ module: "github.com/acme/tools", commit: commit.repeat(40), content_hash: "", cache_key: commit, kind: "skill", name: "tools", url: "", direct: true })
-  await page.route("**/api/projects**", (route) => route.fulfill({ json: [projectRow("/work/a", [{ harness: "claude" }], { packages: [pin("a")] }), projectRow("/work/b", [{ harness: "claude" }], { packages: [pin("b")] })] }))
-  await page.route("**/api/library/packages**", (route) => route.fulfill({ json: ["a", "b"].map((commit) => ({ ...pin(commit), id: commit, owner: "acme", repo: "tools" })) }))
-  const posted: { spec: string; directory: string }[] = []
-  await page.route("**/api/packages", (route) => {
-    posted.push(route.request().postDataJSON())
-    return route.fulfill({ json: { installed: true } })
-  })
-  await page.route("**/api/library/latest**", (route) => route.fulfill({ json: { commit: "b".repeat(40), current: ["b".repeat(40)], exact: true } }))
-  await page.goto("/library/package/github.com/acme/tools")
-  await page.getByRole("button", { name: "Update to bbbbbbb" }).click()
-  await page.getByRole("dialog").getByRole("button", { name: "Update 1 project", exact: true }).click()
-  await expect.poll(() => posted.length).toBe(1)
-  expect(posted[0]).toMatchObject({ spec: `github.com/acme/tools@${"b".repeat(40)}`, directory: "/work/a", restart: false })
-})
 
 test("a long project path stays inside the New session sheet", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop")

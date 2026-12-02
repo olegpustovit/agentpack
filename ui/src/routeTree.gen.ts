@@ -19,7 +19,7 @@ import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AppSystemRouteImport } from './routes/_app/system'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
 import { Route as AppLibraryIndexRouteImport } from './routes/_app/library/index'
-import { Route as AppLibraryDiscoverRouteImport } from './routes/_app/library/discover'
+import { Route as AppLibrarySplatRouteImport } from './routes/_app/library/$'
 import { Route as AppMachinesIndexRouteImport } from './routes/_app/machines/index'
 import { Route as AppMachinesMachineRouteImport } from './routes/_app/machines/$machine'
 import { Route as AppMachinesTopologyRouteImport } from './routes/_app/machines/topology'
@@ -28,9 +28,6 @@ import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/ind
 import { Route as AppSettingsPaneRouteImport } from './routes/_app/settings/$pane'
 import { Route as AppUsageIndexRouteImport } from './routes/_app/usage/index'
 import { Route as AppUsageLimitsRouteImport } from './routes/_app/usage/limits'
-import { Route as AppLibraryAgentpackIdRouteImport } from './routes/_app/library/agentpack/$id'
-import { Route as AppLibraryMcpNameRouteImport } from './routes/_app/library/mcp/$name'
-import { Route as AppLibraryPackageSplatRouteImport } from './routes/_app/library/package/$'
 import { Route as AppSessionsMachineSessionIdRouteImport } from './routes/_app/sessions/$machine/$sessionId'
 import { Route as AppUsageKindIdRouteImport } from './routes/_app/usage/$kind/$id'
 import { Route as AppSessionsProjectMachineFolderRouteImport } from './routes/_app/sessions/project/$machine/$folder'
@@ -84,9 +81,9 @@ const AppLibraryIndexRoute = AppLibraryIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppLibraryRoute,
 } as any)
-const AppLibraryDiscoverRoute = AppLibraryDiscoverRouteImport.update({
-  id: '/discover',
-  path: '/discover',
+const AppLibrarySplatRoute = AppLibrarySplatRouteImport.update({
+  id: '/$',
+  path: '/$',
   getParentRoute: () => AppLibraryRoute,
 } as any)
 const AppMachinesIndexRoute = AppMachinesIndexRouteImport.update({
@@ -129,21 +126,6 @@ const AppUsageLimitsRoute = AppUsageLimitsRouteImport.update({
   path: '/limits',
   getParentRoute: () => AppUsageRoute,
 } as any)
-const AppLibraryAgentpackIdRoute = AppLibraryAgentpackIdRouteImport.update({
-  id: '/agentpack/$id',
-  path: '/agentpack/$id',
-  getParentRoute: () => AppLibraryRoute,
-} as any)
-const AppLibraryMcpNameRoute = AppLibraryMcpNameRouteImport.update({
-  id: '/mcp/$name',
-  path: '/mcp/$name',
-  getParentRoute: () => AppLibraryRoute,
-} as any)
-const AppLibraryPackageSplatRoute = AppLibraryPackageSplatRouteImport.update({
-  id: '/package/$',
-  path: '/package/$',
-  getParentRoute: () => AppLibraryRoute,
-} as any)
 const AppSessionsMachineSessionIdRoute =
   AppSessionsMachineSessionIdRouteImport.update({
     id: '/$machine/$sessionId',
@@ -171,7 +153,7 @@ export interface FileRoutesByFullPath {
   '/sessions': typeof AppSessionsRouteWithChildren
   '/system': typeof AppSystemRoute
   '/usage': typeof AppUsageRouteWithChildren
-  '/library/discover': typeof AppLibraryDiscoverRoute
+  '/library/$': typeof AppLibrarySplatRoute
   '/machines/$machine': typeof AppMachinesMachineRoute
   '/machines/topology': typeof AppMachinesTopologyRoute
   '/settings/$pane': typeof AppSettingsPaneRoute
@@ -181,9 +163,6 @@ export interface FileRoutesByFullPath {
   '/sessions/': typeof AppSessionsIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/usage/': typeof AppUsageIndexRoute
-  '/library/agentpack/$id': typeof AppLibraryAgentpackIdRoute
-  '/library/mcp/$name': typeof AppLibraryMcpNameRoute
-  '/library/package/$': typeof AppLibraryPackageSplatRoute
   '/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
   '/usage/$kind/$id': typeof AppUsageKindIdRoute
   '/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
@@ -193,7 +172,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/limits': typeof AppLimitsRoute
   '/system': typeof AppSystemRoute
-  '/library/discover': typeof AppLibraryDiscoverRoute
+  '/library/$': typeof AppLibrarySplatRoute
   '/machines/$machine': typeof AppMachinesMachineRoute
   '/machines/topology': typeof AppMachinesTopologyRoute
   '/settings/$pane': typeof AppSettingsPaneRoute
@@ -203,9 +182,6 @@ export interface FileRoutesByTo {
   '/sessions': typeof AppSessionsIndexRoute
   '/settings': typeof AppSettingsIndexRoute
   '/usage': typeof AppUsageIndexRoute
-  '/library/agentpack/$id': typeof AppLibraryAgentpackIdRoute
-  '/library/mcp/$name': typeof AppLibraryMcpNameRoute
-  '/library/package/$': typeof AppLibraryPackageSplatRoute
   '/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
   '/usage/$kind/$id': typeof AppUsageKindIdRoute
   '/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
@@ -221,7 +197,7 @@ export interface FileRoutesById {
   '/_app/sessions': typeof AppSessionsRouteWithChildren
   '/_app/system': typeof AppSystemRoute
   '/_app/usage': typeof AppUsageRouteWithChildren
-  '/_app/library/discover': typeof AppLibraryDiscoverRoute
+  '/_app/library/$': typeof AppLibrarySplatRoute
   '/_app/machines/$machine': typeof AppMachinesMachineRoute
   '/_app/machines/topology': typeof AppMachinesTopologyRoute
   '/_app/settings/$pane': typeof AppSettingsPaneRoute
@@ -231,9 +207,6 @@ export interface FileRoutesById {
   '/_app/sessions/': typeof AppSessionsIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/usage/': typeof AppUsageIndexRoute
-  '/_app/library/agentpack/$id': typeof AppLibraryAgentpackIdRoute
-  '/_app/library/mcp/$name': typeof AppLibraryMcpNameRoute
-  '/_app/library/package/$': typeof AppLibraryPackageSplatRoute
   '/_app/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
   '/_app/usage/$kind/$id': typeof AppUsageKindIdRoute
   '/_app/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
@@ -249,7 +222,7 @@ export interface FileRouteTypes {
     | '/sessions'
     | '/system'
     | '/usage'
-    | '/library/discover'
+    | '/library/$'
     | '/machines/$machine'
     | '/machines/topology'
     | '/settings/$pane'
@@ -259,9 +232,6 @@ export interface FileRouteTypes {
     | '/sessions/'
     | '/settings/'
     | '/usage/'
-    | '/library/agentpack/$id'
-    | '/library/mcp/$name'
-    | '/library/package/$'
     | '/sessions/$machine/$sessionId'
     | '/usage/$kind/$id'
     | '/sessions/project/$machine/$folder'
@@ -271,7 +241,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/limits'
     | '/system'
-    | '/library/discover'
+    | '/library/$'
     | '/machines/$machine'
     | '/machines/topology'
     | '/settings/$pane'
@@ -281,9 +251,6 @@ export interface FileRouteTypes {
     | '/sessions'
     | '/settings'
     | '/usage'
-    | '/library/agentpack/$id'
-    | '/library/mcp/$name'
-    | '/library/package/$'
     | '/sessions/$machine/$sessionId'
     | '/usage/$kind/$id'
     | '/sessions/project/$machine/$folder'
@@ -298,7 +265,7 @@ export interface FileRouteTypes {
     | '/_app/sessions'
     | '/_app/system'
     | '/_app/usage'
-    | '/_app/library/discover'
+    | '/_app/library/$'
     | '/_app/machines/$machine'
     | '/_app/machines/topology'
     | '/_app/settings/$pane'
@@ -308,9 +275,6 @@ export interface FileRouteTypes {
     | '/_app/sessions/'
     | '/_app/settings/'
     | '/_app/usage/'
-    | '/_app/library/agentpack/$id'
-    | '/_app/library/mcp/$name'
-    | '/_app/library/package/$'
     | '/_app/sessions/$machine/$sessionId'
     | '/_app/usage/$kind/$id'
     | '/_app/sessions/project/$machine/$folder'
@@ -394,11 +358,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppLibraryIndexRouteImport
       parentRoute: typeof AppLibraryRoute
     }
-    '/_app/library/discover': {
-      id: '/_app/library/discover'
-      path: '/discover'
-      fullPath: '/library/discover'
-      preLoaderRoute: typeof AppLibraryDiscoverRouteImport
+    '/_app/library/$': {
+      id: '/_app/library/$'
+      path: '/$'
+      fullPath: '/library/$'
+      preLoaderRoute: typeof AppLibrarySplatRouteImport
       parentRoute: typeof AppLibraryRoute
     }
     '/_app/machines/': {
@@ -457,27 +421,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppUsageLimitsRouteImport
       parentRoute: typeof AppUsageRoute
     }
-    '/_app/library/agentpack/$id': {
-      id: '/_app/library/agentpack/$id'
-      path: '/agentpack/$id'
-      fullPath: '/library/agentpack/$id'
-      preLoaderRoute: typeof AppLibraryAgentpackIdRouteImport
-      parentRoute: typeof AppLibraryRoute
-    }
-    '/_app/library/mcp/$name': {
-      id: '/_app/library/mcp/$name'
-      path: '/mcp/$name'
-      fullPath: '/library/mcp/$name'
-      preLoaderRoute: typeof AppLibraryMcpNameRouteImport
-      parentRoute: typeof AppLibraryRoute
-    }
-    '/_app/library/package/$': {
-      id: '/_app/library/package/$'
-      path: '/package/$'
-      fullPath: '/library/package/$'
-      preLoaderRoute: typeof AppLibraryPackageSplatRouteImport
-      parentRoute: typeof AppLibraryRoute
-    }
     '/_app/sessions/$machine/$sessionId': {
       id: '/_app/sessions/$machine/$sessionId'
       path: '/$machine/$sessionId'
@@ -503,19 +446,13 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppLibraryRouteChildren {
-  AppLibraryDiscoverRoute: typeof AppLibraryDiscoverRoute
+  AppLibrarySplatRoute: typeof AppLibrarySplatRoute
   AppLibraryIndexRoute: typeof AppLibraryIndexRoute
-  AppLibraryAgentpackIdRoute: typeof AppLibraryAgentpackIdRoute
-  AppLibraryMcpNameRoute: typeof AppLibraryMcpNameRoute
-  AppLibraryPackageSplatRoute: typeof AppLibraryPackageSplatRoute
 }
 
 const AppLibraryRouteChildren: AppLibraryRouteChildren = {
-  AppLibraryDiscoverRoute: AppLibraryDiscoverRoute,
+  AppLibrarySplatRoute: AppLibrarySplatRoute,
   AppLibraryIndexRoute: AppLibraryIndexRoute,
-  AppLibraryAgentpackIdRoute: AppLibraryAgentpackIdRoute,
-  AppLibraryMcpNameRoute: AppLibraryMcpNameRoute,
-  AppLibraryPackageSplatRoute: AppLibraryPackageSplatRoute,
 }
 
 const AppLibraryRouteWithChildren = AppLibraryRoute._addFileChildren(

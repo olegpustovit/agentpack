@@ -26,7 +26,6 @@ import { ToolbarProvider, ToolbarTarget, ToolbarTitleTarget } from "./toolbar-sl
 
 const viewDataUi = {
   sessions: "toolbar.view-sessions",
-  library: "toolbar.view-library",
   system: "toolbar.view-system",
 } as const
 
@@ -60,7 +59,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   )
 }
 
-// Switching views (Sessions, Library, …) fades the new pane in with a hint of lift; within a view nothing moves.
+// Switching views (Sessions, System, …) fades the new pane in with a hint of lift; within a view nothing moves.
 function useViewEnter() {
   const router = useRouter()
   useEffect(() => router.subscribe("onRendered", ({ fromLocation, toLocation }) => {
@@ -96,12 +95,12 @@ function useDetailHeadingFocus() {
   }), [router])
 }
 
-// ⌘\ and ⌘1–3 fire even from inputs and the terminal, so they are the only global keys.
+// ⌘\ and ⌘1–2 fire even from inputs and the terminal, so they are the only global keys.
 function useShellShortcuts() {
   const navigate = useNavigate()
   const { toggle } = useSidebar()
   useEffect(() => {
-    // G then 1–3, outside text fields: plain keys, which no browser, OS or password manager takes.
+    // G then 1–2, outside text fields: plain keys, which no browser, OS or password manager takes.
     let goAt = -Infinity
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -282,7 +281,7 @@ function TabBar() {
     <nav
       aria-label="Tabs"
       data-slot="tab-bar"
-      className="hidden grid-cols-3 border-t-[0.5px] border-(--sep) bg-(--chrome) max-[760px]:grid"
+      className="hidden grid-cols-2 border-t-[0.5px] border-(--sep) bg-(--chrome) max-[760px]:grid"
     >
       {views.map((tab) => (
         <Link
