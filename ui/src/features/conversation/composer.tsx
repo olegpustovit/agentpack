@@ -24,7 +24,6 @@ import { QueueChips, sendNowDismisses } from "./queue-chips"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
 import { ContextMeter } from "./context-meter"
-import { contextParts } from "./context-parts"
 import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
@@ -599,7 +598,8 @@ export function Composer({
               <ContextMeter
                 used={parent.context_tokens}
                 limit={parent.context_limit}
-                parts={contextParts(parent.items, parent.context_tokens)}
+                items={parent.items}
+                hasOlder={hasOlder}
                 compact={compact}
                 compactReason={`${agentName} doesn't offer compaction.`}
                 onCompactDraft={() => {

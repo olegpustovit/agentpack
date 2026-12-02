@@ -1,16 +1,18 @@
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
-import { contextPartInfo, type ContextPart } from "./context-parts"
+import { contextPartInfo, contextParts } from "./context-parts"
+import type { ThreadItem } from "./model"
 
 const k = (tokens: number) => tokens >= 999_500 ? `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : `${tokens}`
 
 // The composer's context gauge: a pie and the percentage. Hover (or tap) shows what fills the window,
 // and Compact. The parts are estimates (≈); the total is what the agent reports.
-export function ContextMeter({ used, limit, parts, compact, compactReason, onCompactDraft, disabled }: {
+export function ContextMeter({ used, limit, items, hasOlder, compact, compactReason, onCompactDraft, disabled }: {
   used: number
   limit: number
-  parts?: ContextPart[]
+  items: ThreadItem[]
+  hasOlder: boolean
   compact?: () => void
   compactReason?: string
   /** ⌥-click on Compact: put `/compact ` in the composer to say what to keep. */
@@ -19,7 +21,6 @@ export function ContextMeter({ used, limit, parts, compact, compactReason, onCom
 }) {
   const percent = Math.min(100, Math.round((used / Math.max(limit, 1)) * 100))
   const tone = percent >= 90 ? "var(--danger)" : percent >= 75 ? "var(--warn)" : "var(--fg2)"
-  const free = Math.max(0, limit - used)
   return (
     <Popover>
       <PopoverTrigger
@@ -41,24 +42,10 @@ export function ContextMeter({ used, limit, parts, compact, compactReason, onCom
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={6} className="w-60 gap-(--s4) rounded-(--r-pop) bg-(--raised) p-(--s5) text-(length:--fs) text-(--fg) shadow-(--e-pop) ring-0">
         <div className="flex items-baseline justify-between gap-(--s3)">
-          <span className="font-semibold">Context</span>
+          <PopoverTitle className="font-semibold">Context</PopoverTitle>
           <span className="text-(length:--fs-sm) text-(--fg2) tabular-nums">{k(used)} of {k(limit)}</span>
         </div>
-        {parts && (
-          <>
-            <div aria-hidden className="flex h-1.5 gap-px overflow-hidden rounded-full bg-(--sunken)">
-              {parts.filter((part) => part.tokens > 0).map((part) => (
-                <span key={part.key} className="h-full" style={{ width: `${(part.tokens / Math.max(limit, 1)) * 100}%`, background: contextPartInfo[part.key].color }} />
-              ))}
-            </div>
-            <dl className="-my-(--s1) flex flex-col text-(length:--fs-sm)">
-              {parts.map((part) => (
-                <Row key={part.key} color={contextPartInfo[part.key].color} name={contextPartInfo[part.key].name} value={`≈ ${k(part.tokens)}`} />
-              ))}
-              <Row free name="Free" value={k(free)} />
-            </dl>
-          </>
-        )}
+        <ContextBreakdown used={used} limit={limit} items={items} hasOlder={hasOlder} />
         <Button
           type="button"
           size="sm"
@@ -75,6 +62,33 @@ export function ContextMeter({ used, limit, parts, compact, compactReason, onCom
         </Button>
       </PopoverContent>
     </Popover>
+  )
+}
+
+function ContextBreakdown({ used, limit, items, hasOlder }: {
+  used: number
+  limit: number
+  items: ThreadItem[]
+  hasOlder: boolean
+}) {
+  const { parts, partial } = contextParts(items, used, hasOlder)
+  return (
+    <>
+      <div aria-hidden className="flex h-1.5 gap-px overflow-hidden rounded-full bg-(--sunken)">
+        {parts.filter((part) => part.tokens > 0).map((part) => (
+          <span key={part.key} className="h-full" style={{ width: `${(part.tokens / Math.max(limit, 1)) * 100}%`, background: contextPartInfo[part.key].color }} />
+        ))}
+      </div>
+      <dl className="-my-(--s1) flex flex-col text-(length:--fs-sm)">
+        {parts.map((part) => (
+          <Row key={part.key} color={contextPartInfo[part.key].color} name={contextPartInfo[part.key].name} value={`≈ ${k(part.tokens)}`} />
+        ))}
+        <Row free name="Free" value={k(Math.max(0, limit - used))} />
+      </dl>
+      <PopoverDescription className="text-(length:--fs-sm) text-(--fg2)">
+        {partial ? "Estimates cover loaded chat history only. The agent reports total usage." : "The agent reports total usage. The breakdown is estimated from chat history."}
+      </PopoverDescription>
+    </>
   )
 }
 

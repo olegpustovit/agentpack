@@ -175,8 +175,10 @@ func TestAdaptAgentStdoutAppendsLaterRows(t *testing.T) {
 	_ = client.NewClientSideConnection(io.Discard, clientInput)
 	adapt := func([]byte) base.AgentAdaptResult {
 		return base.AgentAdaptResult{
-			Log:   []base.LogKind{{Kind: "retry_status", Payload: json.RawMessage(`{"attempt":1}`)}},
-			Later: func() []base.LogKind { return []base.LogKind{{Kind: "retry_status", Payload: json.RawMessage(`{"attempt":1,"retryAt":5}`)}} },
+			Log: []base.LogKind{{Kind: "retry_status", Payload: json.RawMessage(`{"attempt":1}`)}},
+			Later: func() []base.LogKind {
+				return []base.LogKind{{Kind: "retry_status", Payload: json.RawMessage(`{"attempt":1,"retryAt":5}`)}}
+			},
 		}
 	}
 	go adaptAgentStdout(agentOutput, clientInputWriter, adapt, log)

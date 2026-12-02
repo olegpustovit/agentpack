@@ -61,6 +61,33 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
+test("the Codex context meter leaves usage outside the loaded history unattributed", async ({ page }) => {
+  await page.route("**/api/sessions", (route) =>
+    route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", harness: "codex" }] }),
+  )
+  const entries = [
+    { kind: "prompt", payload: { text: { text: "Read ".repeat(1_600) } } },
+    { kind: "tool_call", payload: { toolCallId: "tool-1", kind: "execute", rawOutput: "text\n".repeat(16_000), status: "completed" } },
+    { kind: "usage_update", payload: { used: 443_117, size: 475_000 } },
+  ]
+  const now = Date.now()
+  await page.route("**/api/sessions/*/conversation", (route) =>
+    route.fulfill({
+      headers: { "X-Agentpack-Truncated": "true" },
+      contentType: "application/x-ndjson",
+      body: entries.map((entry, index) => JSON.stringify({ seq: 100 + index, ts: now + index, ...entry })).join("\n"),
+    }),
+  )
+  await page.goto("/sessions/local/chat-one")
+  await page.getByRole("button", { name: "Context 93% full" }).click()
+  const meter = page.getByRole("dialog", { name: "Context" })
+  await expect(meter.getByText("443k of 475k")).toBeVisible()
+  await expect(meter.getByText("Messages").locator("..")).toHaveText("Messages≈ 2k")
+  await expect(meter.getByText("Tool activity").locator("..")).toHaveText("Tool activity≈ 20k")
+  await expect(meter.getByText("Unattributed").locator("..")).toHaveText("Unattributed≈ 421k")
+  await expect(meter).toHaveAccessibleDescription("Estimates cover loaded chat history only. The agent reports total usage.")
+})
+
 test("agent images, tool screenshots and shown cards render from the blob store", async ({ page }) => {
   const rich = readFileSync(join(dirname(fixturePath), "rich.jsonl"), "utf8")
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: rich, contentType: "application/x-ndjson" }))
