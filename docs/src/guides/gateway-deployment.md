@@ -1,6 +1,6 @@
 # Deploy the public gateway
 
-`agentpack deploy` builds the current checkout for Linux ARM64 and deploys it over SSH to `oracle-vm`, serving `https://agentpack.microapps.space`. Run it from the Agentpack source repository with Go, Zig 0.17.1, Bash, Python 3.11+, curl, and OpenSSH installed. Source builds fetch the checksum-pinned cr-sqlite archive and link a static musl binary. Prebuilt deployment works from PowerShell, Bash, or other shells without the build toolchain.
+`agentpack deploy` builds the current checkout for Linux ARM64 and deploys it over SSH to `oracle-vm`, serving `https://agentpack.microapps.space`. Run it from the Agentpack source repository with Go, Bash, Python 3.11+, curl, and OpenSSH installed. Source builds cross-compile a static Go binary with cgo disabled. Prebuilt deployment works from PowerShell, Bash, or other shells without the build toolchain.
 
 ```powershell
 agentpack deploy --dry-run

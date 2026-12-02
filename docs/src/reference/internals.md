@@ -28,6 +28,8 @@ This page holds the implementation reference that used to sit in `AGENTS.md`. Th
 | **`$AGENTPACK_HOME/projects/<hash>/grok-homes/<mode>/<generation>/`** | Durable Grok configuration home for a project; refreshed for the selected mode while credentials and sessions survive rebuilds. |
 | **`<staged Claude bundle>/agentpack-settings.json`** | Per-project/mode attribution and MCP overlay, passed as inline JSON via **`--settings`**. **`CLAUDE_CONFIG_DIR`** stays unset for native keychain continuity. |
 
+The SQLite driver is `ncruces/go-sqlite3`. State and archive writers use WAL with FULL synchronization. Product builds cross-compile with `CGO_ENABLED=0`. The release smoke test opens a disposable database in WAL mode and exchanges an origin log on all five targets. [The R3 benchmark and migration-copy gate](https://github.com/olegpustovit/agentpack/blob/dev/docs/research/sqlite-driver.md) describe the checks to run before a fleet cutover.
+
 **Default `AGENTPACK_HOME`:** if unset, **Windows** uses **`%LOCALAPPDATA%\agentpack`**; **Unix** uses **`$XDG_DATA_HOME/agentpack`** when **`XDG_DATA_HOME`** is set, otherwise **`$HOME/.local/share/agentpack`**.
 
 ### Module IDs

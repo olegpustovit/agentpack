@@ -24,7 +24,7 @@ type SQLiteValue struct {
 
 func sqliteValue(value any) (SQLiteValue, error) {
 	var kind string
-	switch value.(type) {
+	switch typed := value.(type) {
 	case nil:
 		kind = "null"
 	case int64:
@@ -35,6 +35,10 @@ func sqliteValue(value any) (SQLiteValue, error) {
 		kind = "text"
 	case []byte:
 		kind = "blob"
+		// The driver can represent an empty BLOB as a typed nil slice.
+		if typed == nil {
+			value = []byte{}
+		}
 	default:
 		return SQLiteValue{}, errors.New("unsupported SQLite value type")
 	}

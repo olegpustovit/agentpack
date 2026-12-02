@@ -24,6 +24,13 @@ func runStateSelfcheck(command *cobra.Command, _ []string) (err error) {
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
 	ctx := command.Context()
+	var mode string
+	if err := store.Reader.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return fmt.Errorf("check SQLite WAL mode: %w", err)
+	}
+	if mode != "wal" {
+		return fmt.Errorf("SQLite journal mode %q, want wal", mode)
+	}
 	if err := store.Mesh().SetSetting(ctx, "selfcheck", "ok"); err != nil {
 		return err
 	}

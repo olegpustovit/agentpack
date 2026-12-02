@@ -117,7 +117,7 @@ func TestSessionsMigrationDefaultsAndEventIdentity(t *testing.T) {
 
 func TestSessionsMigrationPreservesAccounts(t *testing.T) {
 	home := t.TempDir()
-	db, err := sql.Open(driverName, "file:"+filepath.ToSlash(filepath.Join(home, "state.db")))
+	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(home, "state.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestSessionsMigrationPreservesAccounts(t *testing.T) {
 }
 
 func TestConversationProgressMigrationPreservesSession(t *testing.T) {
-	db, err := sql.Open(driverName, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
+	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestConversationProgressMigrationPreservesSession(t *testing.T) {
 }
 
 func TestPushMigrationKeepsSubscriptionsWithTheirKey(t *testing.T) {
-	db, err := sql.Open(driverName, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
+	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestAheadSchemaIsNotChanged(t *testing.T) {
 		next.Close()
 		t.Fatal("accepted a newer schema")
 	}
-	db, err := sql.Open(driverName, "file:"+filepath.ToSlash(filepath.Join(home, "state.db")))
+	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(home, "state.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestConversationEventKindIsIndexed(t *testing.T) {
 
 // Native ownership bindings move out of sessions with their owner; import markers are dropped.
 func TestOwnerBindingsMigrationMovesPseudoRows(t *testing.T) {
-	db, err := sql.Open(driverName, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
+	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

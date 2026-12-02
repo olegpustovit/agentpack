@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -229,28 +230,21 @@ func TestRequireStagedUI(t *testing.T) {
 
 func TestDeploymentBuildPreservesStateLinkage(t *testing.T) {
 	var commands []*exec.Cmd
-	err := buildDeploymentBinary(context.Background(), "/tmp/output", func(cmd *exec.Cmd) error { commands = append(commands, cmd); return nil })
-	if err != nil || len(commands) != 2 {
+	buildErr := errors.New("build failed")
+	err := buildDeploymentBinary(t.Context(), "/tmp/output", func(cmd *exec.Cmd) error {
+		commands = append(commands, cmd)
+		return buildErr
+	})
+	if !errors.Is(err, buildErr) || len(commands) != 1 {
 		t.Fatalf("commands=%d err=%v", len(commands), err)
 	}
-	if !reflect.DeepEqual(commands[0].Args[1:], []string{"scripts/fetch-crsqlite.sh", "linux", "arm64"}) {
-		t.Fatal(commands[0].Args)
-	}
-	env := strings.Join(commands[1].Env, "\n")
-	for _, required := range []string{"GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=1", "CC=zig cc -target aarch64-linux-musl", "CGO_LDFLAGS=-lunwind"} {
-		if !strings.Contains(env, required) {
+	env := commands[0].Environ()
+	for _, required := range []string{"GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0"} {
+		if !slices.Contains(env, required) {
 			t.Fatalf("missing build setting %s", required)
 		}
 	}
-	if !strings.Contains(strings.Join(commands[1].Args, " "), "-linkmode=external -extldflags=-static") {
-		t.Fatal("deployment binary is not statically linked")
-	}
-	if !strings.Contains(strings.Join(commands[1].Args, " "), "internal/cli.Version="+Version) {
+	if !strings.Contains(strings.Join(commands[0].Args, " "), "internal/cli.Version="+Version) {
 		t.Fatal("deployment binary does not carry the deploying version")
-	}
-	called := 0
-	err = buildDeploymentBinary(context.Background(), "/tmp/output", func(*exec.Cmd) error { called++; return errors.New("fetch failed") })
-	if err == nil || called != 1 {
-		t.Fatal("built after archive preparation failed", err, called)
 	}
 }

@@ -6,14 +6,12 @@ BINARY := ap
 BUILD_DIR := bin
 RELEASE_BIN := $(BUILD_DIR)/$(BINARY)
 RELEASE_BRANCH ?= dev
-export CGO_ENABLED := 1
-CRSQLITE_GOOS := $(shell $(GO) env GOOS)
-CRSQLITE_GOARCH := $(shell $(GO) env GOARCH)
+export CGO_ENABLED := 0
 VERSION := $(shell sh scripts/build-version.sh)
 
 .PHONY: help all build release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release
 
-.PHONY: crsqlite crsqlite-build deadcode
+.PHONY: deadcode
 
 .DEFAULT_GOAL := help
 
@@ -21,12 +19,10 @@ help:
 	@echo "Local build / install:"
 	@echo "  all, release    build an optimized agentpack binary"
 	@echo "  build           build agentpack"
-	@echo "  crsqlite        download and verify the pinned host static library"
-	@echo "  crsqlite-build  rebuild it (pinned Rust/Zig and libclang required)"
 	@echo "  install         release, then copy binary to INSTALL_DIR ($(INSTALL_DIR))"
 	@echo "  uninstall       remove binary from INSTALL_DIR"
 	@echo "  dev-deploy      ui-stage + install and restart the gateway here, deploy the checkout to oracle-vm and install its CLI there"
-	@echo "  local-release   build every platform locally (macOS on a Mac over SSH) and install on HOSTS=\"host ...\""
+	@echo "  local-release   build every platform locally here and install on HOSTS=\"host ...\""
 	@echo ""
 	@echo "Quality gates (local; CI only builds releases):"
 	@echo "  fmt             format all Go files"
@@ -50,18 +46,12 @@ help:
 
 all: release
 
-build: crsqlite
+build:
 	@if [ ! -f internal/gateway/webdist/index.html ]; then echo "warning: gateway UI is the placeholder; run make ui-stage first" >&2; fi
 	$(GO) build -o "$(RELEASE_BIN)" ./cmd/agentpack
 
-release: crsqlite
-	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "-s -w -X github.com/olegpustovit/agentpack/internal/cli.Version=$(VERSION)" -o "$(RELEASE_BIN)" ./cmd/agentpack
-
-crsqlite:
-	./scripts/fetch-crsqlite.sh "$(CRSQLITE_GOOS)" "$(CRSQLITE_GOARCH)"
-
-crsqlite-build:
-	./scripts/build-crsqlite.sh "$(CRSQLITE_GOOS)" "$(CRSQLITE_GOARCH)"
+release:
+	$(GO) build -trimpath -ldflags "-s -w -X github.com/olegpustovit/agentpack/internal/cli.Version=$(VERSION)" -o "$(RELEASE_BIN)" ./cmd/agentpack
 
 fmt:
 	$(GOFMT) -w $$(find . -name '*.go' -not -path './vendor/*')
@@ -69,16 +59,16 @@ fmt:
 fmt-check:
 	@test -z "$$($(GOFMT) -l $$(find . -name '*.go' -not -path './vendor/*'))" || { $(GOFMT) -l $$(find . -name '*.go' -not -path './vendor/*'); exit 1; }
 
-lint: crsqlite
+lint:
 	$(GO) vet ./...
 
-test: crsqlite
+test:
 	$(GO) test ./...
 
-race: crsqlite
-	$(GO) test -race ./...
+race:
+	CGO_ENABLED=1 $(GO) test -race ./...
 
-deadcode: crsqlite
+deadcode:
 	@findings=$$($(GO) run golang.org/x/tools/cmd/deadcode@v0.53.0 -filter '/internal/(harness(/.*)?|network|gateway(/.*)?|session|cache)$$' ./cmd/...) || exit $$?; \
 	printf '%s\n' "$$findings"; \
 	case "$$findings" in *internal/harness/*|*internal/gateway/*|*internal/network/*|*internal/cache/*|*internal/session/*) exit 1;; esac
@@ -112,7 +102,7 @@ ui-build: ui-install
 ui-stage: ui-build
 	cd ui && bun scripts/stage.ts
 
-ui-e2e: ui-build crsqlite
+ui-e2e: ui-build
 	$(GO) test -c -o .build/telemetry-e2e ./internal/gateway
 	cd ui && AGENTPACK_TELEMETRY_TEST_BINARY="$(CURDIR)/.build/telemetry-e2e" bun run e2e
 

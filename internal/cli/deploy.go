@@ -73,12 +73,9 @@ func (runner Runner) runDeploy(ctx context.Context, invocation Invocation) (int,
 }
 
 func buildDeploymentBinary(ctx context.Context, binary string, run func(*exec.Cmd) error) error {
-	if err := run(exec.CommandContext(ctx, "bash", "scripts/fetch-crsqlite.sh", "linux", "arm64")); err != nil {
-		return fmt.Errorf("prepare pinned cr-sqlite: %w", err)
-	}
 	// The deployed gateway reports the deploying CLI's version, which make dev-deploy has just built from this checkout.
-	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags=-linkmode=external -extldflags=-static -X github.com/olegpustovit/agentpack/internal/cli.Version="+Version, "-o", binary, "./cmd/agentpack")
-	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=1", "CC=zig cc -target aarch64-linux-musl", "CGO_LDFLAGS=-lunwind")
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags=-X github.com/olegpustovit/agentpack/internal/cli.Version="+Version, "-o", binary, "./cmd/agentpack")
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
 	return run(build)
 }
 

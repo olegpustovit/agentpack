@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/ncruces/go-sqlite3"
 )
 
 type RejectedChange struct {
@@ -442,8 +442,7 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 		}
 		changed, reason, err := r.applyField(ctx, tx, id, c)
 		if err != nil {
-			var sqlErr sqlite3.Error
-			if errors.As(err, &sqlErr) && sqlErr.Code == sqlite3.ErrConstraint {
+			if errors.Is(err, sqlite3.CONSTRAINT) {
 				reason = "replicated value violates a table constraint"
 			} else {
 				return nil, nil, err

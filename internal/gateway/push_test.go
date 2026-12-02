@@ -184,8 +184,10 @@ func TestPushSubscriptionsAndTransitions(t *testing.T) {
 		t.Fatal("baseline sent", count, err)
 	}
 	request := `{"seq":4,"kind":"permission_request","payload":{"requestId":"p1","tool":"execute","summary":"rm -rf private-secret","options":[{"id":"yes","label":"Allow","kind":"allow_once"},{"id":"always","label":"Always","kind":"allow_always"},{"id":"no","label":"Deny","kind":"reject_once"}]}}`
-	if _, err := db.Exec(`INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-a',4,?);
- UPDATE sessions SET conversation_state='needs_you',last_seq=4,title='private prompt text' WHERE id='session-a'`, request); err != nil {
+	if _, err := db.Exec(`INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-a',4,?)`, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE sessions SET conversation_state='needs_you',last_seq=4,title='private prompt text' WHERE id='session-a'`); err != nil {
 		t.Fatal(err)
 	}
 	if count, err := g.pushPass(t.Context()); err != nil || count != 1 {
@@ -289,8 +291,10 @@ func TestPushMainSendsForEveryNode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO sessions(id,directory,harness,transport,conversation_state,node_id) VALUES ('s','/w','claude','acp','working',?);
- INSERT INTO mesh_nodes(node_id,name) VALUES (?,'gigacomp')`, local, local); err != nil {
+	if _, err := db.Exec(`INSERT INTO sessions(id,directory,harness,transport,conversation_state,node_id) VALUES ('s','/w','claude','acp','working',?)`, local); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mesh_nodes(node_id,name) VALUES (?,'gigacomp')`, local); err != nil {
 		t.Fatal(err)
 	}
 	transition := func() int {
