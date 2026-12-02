@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, FileDiff, PanelRight, Square, SquareTerminal } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
@@ -51,38 +51,9 @@ const TerminalPanel = lazy(() => import("@/features/terminal/terminal-panel"))
 const GoalSheet = lazy(() => import("./goal-editor").then((module) => ({ default: module.GoalSheet })))
 const ReviewPane = lazy(() => import("./review-pane").then((module) => ({ default: module.ReviewPane })))
 
+// One remembered choice for every chat, closed by default; the panel never opens by itself.
 const INSPECTOR_KEY = "agentpack.inspector"
-const inspectorListeners = new Set<() => void>()
 
-function readInspectorOpen() {
-  try {
-    return localStorage.getItem(INSPECTOR_KEY) === "1"
-  } catch {
-    return false
-  }
-}
-
-function setInspectorOpen(open: boolean) {
-  try {
-    if (open) localStorage.setItem(INSPECTOR_KEY, "1")
-    else localStorage.removeItem(INSPECTOR_KEY)
-  } catch {
-    // Ignore private-mode storage rejections.
-  }
-  inspectorListeners.forEach((listener) => listener())
-}
-
-function subscribeInspector(listener: () => void) {
-  inspectorListeners.add(listener)
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === INSPECTOR_KEY || event.key === null) listener()
-  }
-  window.addEventListener("storage", onStorage)
-  return () => {
-    inspectorListeners.delete(listener)
-    window.removeEventListener("storage", onStorage)
-  }
-}
 type PlanEntry = { id?: string; status?: string; content?: string }
 
 function currentPlan(items: ThreadItem[]): PlanEntry[] {
@@ -182,7 +153,11 @@ export default function ConversationPane({
   const machines = useMachines()
   const stickToBottomRef = useRef(true)
   // Remembered per-browser choice, closed by default; never opens on its own.
-  const inspectorOpen = useSyncExternalStore(subscribeInspector, readInspectorOpen, () => false)
+  const [inspectorOpen, setInspectorState] = useState(() => localStorage.getItem(INSPECTOR_KEY) === "1")
+  function setInspectorOpen(open: boolean) {
+    setInspectorState(open)
+    localStorage.setItem(INSPECTOR_KEY, open ? "1" : "")
+  }
   const reviewButtonRef = useRef<HTMLButtonElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const threadContentRef = useRef<HTMLDivElement>(null)
