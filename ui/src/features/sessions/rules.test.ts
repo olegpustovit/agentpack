@@ -58,6 +58,13 @@ describe("sessionRules", () => {
 })
 
 describe("startSessionBody", () => {
+  it("distinguishes an inherited identity from explicitly using the machine's git settings", () => {
+    const base = { directory: "/w", harness: "claude", mode: "default", view: "chat" } as const
+    expect(startSessionBody(base)).not.toHaveProperty("git_identity")
+    expect(startSessionBody({ ...base, gitIdentity: "" })).toMatchObject({ git_identity: "" })
+    expect(startSessionBody({ ...base, gitIdentity: "work" })).toMatchObject({ git_identity: "work" })
+  })
+
   it("maps chat to acp transport and terminal to terminal transport", () => {
     const base = { directory: "/work/x", harness: "claude", mode: "default" }
     expect(startSessionBody({ ...base, view: "chat" })).toMatchObject({ transport: "acp" })

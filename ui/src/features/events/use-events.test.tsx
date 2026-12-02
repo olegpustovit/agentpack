@@ -264,14 +264,18 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["sessions", "conversation_events"])).toEqual([["m", LOCAL, "sessions"], ["m", LOCAL, "session-row"]])
     expect(stateFamilies(["mesh_nodes", "mesh_settings"])).toHaveLength(4)
     expect(stateFamilies(["mcp_credentials", "mcp_credential_approvals"])).toEqual([["mcp-credentials"]])
+    for (const table of ["git_identities", "git_identity_bindings", "git_identity_defaults"]) {
+      expect(stateFamilies([table])).toEqual([["git-identities"]])
+    }
+    expect(stateFamilies(["git_identities", "git_identity_bindings", "git_identity_defaults"])).toEqual([["git-identities"]])
     expect(stateFamilies(["agent_snapshots"])).toEqual([["agent-snapshot"]])
     expect(stateFamilies(["omp_settings"])).toEqual([["omp-settings"]])
     expect(stateFamilies(["agent_credentials"])).toEqual([["agents"]])
     expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["drafts"]])
     expect(stateFamilies(["node_settings"])).toContainEqual(["settings"])
     expect(stateFamilies(["agent_defaults"])).toEqual([["agent-defaults"]])
-    expect(stateFamilies(undefined)).toHaveLength(17)
-    expect(stateFamilies(["a_future_table"])).toHaveLength(17)
+    expect(stateFamilies(undefined)).toHaveLength(18)
+    expect(stateFamilies(["a_future_table"])).toHaveLength(18)
   })
 
   // internal/state TestReplicatedTablesMatchUIList keeps the JSON in step with the schema.

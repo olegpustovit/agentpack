@@ -4,7 +4,7 @@ import { Check, Copy, ExternalLink, Lock } from "lucide-react"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Spinner } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
-import { api, routeMissing } from "@/lib/api"
+import { api, ApiError, routeMissing } from "@/lib/api"
 import { harnessName } from "@/lib/format"
 import { useCopied } from "@/lib/hud"
 import { useMachines } from "@/features/machines/queries"
@@ -28,6 +28,7 @@ export function SignIn({
   harness,
   methods,
   onSignedIn,
+  onCancel,
   path,
   title,
 }: {
@@ -36,6 +37,7 @@ export function SignIn({
   harness: string
   methods: AgentMethod[]
   onSignedIn?: (step: LoginStep) => void
+  onCancel?: () => void
   /** Another login with the same steps, such as a git identity's GitHub sign-in. */
   path?: `/api/${string}`
   title?: string
@@ -45,20 +47,22 @@ export function SignIn({
   const [pasted, setPasted] = useState("")
   const name = title ?? harnessName(harness)
   const base = path ?? agentPath(harness)
+  const complete = (next: LoginStep) => {
+    if (next.state !== "done") return
+    if (!path) void queryClient.invalidateQueries({ queryKey: agentsQuery(machine).queryKey })
+    onSignedIn?.(next)
+  }
   const start = useMutation({
     mutationFn: async (method: string) => readStep(await api<unknown>(base, { machine, body: { method } })),
-    onSuccess: setStep,
+    onSuccess: (next) => { setStep(next); complete(next) },
   })
   // The sign-in runs on the machine, possibly a peer whose events don't reach this browser, so
   // its state is polled while the person is signing in.
   const status = useQuery({
-    queryKey: ["agent-login", machine, harness, step?.id],
-    queryFn: async () => {
-      const next = readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine }))
-      if (next.state === "done") {
-        void queryClient.invalidateQueries({ queryKey: agentsQuery(machine).queryKey })
-        onSignedIn?.(next)
-      }
+    queryKey: ["agent-login", machine, base, step?.id],
+    queryFn: async ({ signal }) => {
+      const next = readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine, signal }))
+      complete(next)
       return next
     },
     enabled: step?.state === "waiting",
@@ -70,9 +74,10 @@ export function SignIn({
     onSuccess: () => setPasted(""),
   })
   // A gateway restart or a newer attempt can make this login unknown to the machine.
-  const missing = routeMissing(status.error)
+  const needsUpdate = path && status.error instanceof ApiError && status.error.status === 404
+  const missing = needsUpdate || routeMissing(status.error)
   const current: LoginStep | undefined = missing && step
-    ? { ...step, state: "failed", error: `This attempt is no longer available on ${machineName}.` }
+    ? { ...step, state: "failed", error: needsUpdate ? "Needs update" : `This attempt is no longer available on ${machineName}.` }
     : status.data ?? step
   const cancel = () => {
     if (step?.state === "waiting" && current?.state === "waiting") {
@@ -95,6 +100,7 @@ export function SignIn({
     return (
       <div className="flex flex-col gap-(--s3)">
         <div className="flex flex-wrap justify-end gap-(--s2)">
+          {onCancel && <Button type="button" size="sm" onClick={onCancel} disabled={start.isPending}>Cancel</Button>}
           {methods.map((method, index) => (
             <Button key={method.id} type="button" size="sm" variant={index === 0 ? "primary" : "default"} disabled={start.isPending} onClick={() => start.mutate(method.id)}>
               {start.isPending && start.variables === method.id ? <Spinner /> : null}
@@ -109,7 +115,7 @@ export function SignIn({
   if (current.state === "failed") {
     return (
       <div className="flex flex-col gap-(--s3)">
-        <FieldError>{current.error ? `Sign-in failed: ${current.error}` : "Sign-in failed."}</FieldError>
+        <FieldError>{needsUpdate ? "Needs update" : current.error ? `Sign-in failed. ${current.error}` : "Sign-in failed."}</FieldError>
         <div className="flex justify-end">
           <Button type="button" size="sm" onClick={cancel}>Try again</Button>
         </div>
@@ -137,7 +143,7 @@ export function SignIn({
             <span aria-hidden className="grid size-5 place-items-center rounded-full bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">2</span>
             <div className="flex min-w-0 flex-col items-start gap-(--s2)">
               <span>Enter this code there</span>
-              <span className="flex items-center gap-(--s3)">
+              <span className="flex flex-wrap items-center gap-(--s3)">
                 <span data-slot="login-code" className="text-[22px] font-semibold tracking-[.12em] tabular-nums select-all">{current.code}</span>
                 <CopyCodeButton code={current.code} />
               </span>
@@ -182,7 +188,7 @@ export function SignIn({
           {current.expiresAt && ` · Expires at ${new Date(current.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`}
         </span>
         {status.error && !missing && <Button type="button" size="sm" onClick={() => void status.refetch()}>Retry</Button>}
-        <Button type="button" size="sm" onClick={cancel}>Cancel</Button>
+        <Button type="button" size="sm" onClick={() => { cancel(); onCancel?.() }}>Cancel</Button>
       </div>
     </div>
   )
