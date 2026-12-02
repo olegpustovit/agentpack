@@ -106,13 +106,16 @@ host, *cmd = args
 with open(os.environ["PROBE_LOG"], "a") as out:
     print(host, cmd[0].split()[0], file=out)
 if cmd == ["uname", "-s"]:
-    sys.exit(1 if host.startswith("win-") else 0)
+    if host.startswith("win-"):
+        sys.exit(1)
+    print("MINGW64_NT-10.0-26200" if host == "msys-busy" else "Linux")
+    sys.exit(0)
 if cmd == ["/bin/sh", "-s"]:
     sys.exit(subprocess.call(cmd, env=dict(os.environ, PROBE_HOST=host)))
 if cmd[0].startswith("powershell "):
     script = base64.b64decode(cmd[0].split()[-1]).decode("utf-16le")
     assert "Get-CimInstance Win32_Process" in script and "session-worker" in script
-    sys.exit(1 if host == "win-busy" else 0)
+    sys.exit(1 if host in ("win-busy", "msys-busy") else 0)
 sys.exit(2)
 """)
         self.add_executable(home / "fake-make", """#!/bin/sh
@@ -134,6 +137,15 @@ printf 'make %s\n' "$*" >>"$PROBE_LOG"
             "unix-ready uname", "unix-ready /bin/sh", "win-ready uname", "win-ready powershell",
             "win-busy uname", "win-busy powershell",
         ])
+
+    def test_msys_uses_the_native_windows_worker_probe(self):
+        result = subprocess.run(
+            ["sh", "scripts/local-release.sh", "--check-cutover-only", "msys-busy"],
+            cwd=self.root, env=self.env, capture_output=True, text=True, timeout=5,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("msys-busy: cutover worker check failed", result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ["msys-busy uname", "msys-busy powershell"])
 
     def test_dev_deploy_stops_before_install_when_a_host_has_a_worker(self):
         result = subprocess.run(

@@ -16,16 +16,9 @@ check_cutover() {
     legacy=$(python3 scripts/check-state-cutover.py) || return
     [ "$legacy" = legacy ] || return 0
     for target in "$@"; do
-        if ssh "$target" uname -s >/dev/null 2>&1; then
-            ssh "$target" /bin/sh -s <<'EOF' || { echo "$target: cutover worker check failed" >&2; return 1; }
-set -eu
-processes=$(ps -x -ww -o command=)
-if printf '%s\n' "$processes" | grep -Eq ' session-worker[[:space:]]*$'; then
-    echo "Legacy session workers are still running" >&2
-    exit 1
-fi
-EOF
-        else
+        platform=$(ssh "$target" uname -s 2>/dev/null) || platform=Windows
+        case "$platform" in
+        Windows|MINGW*|MSYS*|CYGWIN*)
             # The check script is encoded so neither OpenSSH shell can reinterpret its syntax.
             script=$(cat <<'EOF'
 $ErrorActionPreference = 'Stop'
@@ -35,7 +28,18 @@ if (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '\s+ses
 EOF
 )
             ssh "$target" "powershell -NoProfile -NonInteractive -EncodedCommand $(printf '%s' "$script" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)" || { echo "$target: cutover worker check failed" >&2; return 1; }
-        fi
+            ;;
+        *)
+            ssh "$target" /bin/sh -s <<'EOF' || { echo "$target: cutover worker check failed" >&2; return 1; }
+set -eu
+processes=$(ps -x -ww -o command=)
+if printf '%s\n' "$processes" | grep -Eq ' session-worker[[:space:]]*$'; then
+    echo "Legacy session workers are still running" >&2
+    exit 1
+fi
+EOF
+            ;;
+        esac
     done
 }
 
