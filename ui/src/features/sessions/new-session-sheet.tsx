@@ -1,7 +1,9 @@
 import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 import { loadProjectFilters, loadStartChoices, saveProjectFilters } from "./choices"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
+import { SessionGitSelect } from "@/features/git-identities/commits-as"
+import { MACHINE } from "@/features/git-identities/model"
 import { FieldError, PopupSelect } from "@/components/kit/forms"
 import { StatusGlyph } from "@/components/kit/status-dot"
 import { Kbd, Spinner } from "@/components/kit/feedback"
@@ -141,6 +143,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const [chosenView, setView] = useState<SessionView | null>(null)
   const [resume, setResume] = useState(false)
   const [resumeId, setResumeId] = useState("")
+  // Who this session commits as, when it differs from the project's identity; dropped when the project changes.
+  const [gitChoice, setGitChoice] = useState<{ key: string; id?: string }>()
+  const navigate = useNavigate()
   const [prompt, setPrompt] = useState(initialPrompt ?? "")
   // Closing the sheet discards these, as it discards the typed text.
   const [images, setImages] = useState<SheetImage[]>([])
@@ -244,6 +249,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const resuming = view === "chat" && resume
   const branchName = `ap/${branchSlug(view === "chat" ? prompt : "")}`
   const machineName = place?.machineName ?? "this machine"
+  const gitKey = place && row ? `${place.machine}:${row.directory}` : ""
+  const gitPick = gitChoice?.key === gitKey ? gitChoice.id : undefined
   const launchMachineName = start.input ? machines.find((machine) => machine.id === start.input?.machine)?.name ?? start.input.machine : machineName
   const startable = Boolean(place?.online && row?.available)
   const account = accounts.data?.find((item) => item.harness === harnessId)
@@ -442,6 +449,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
         effort: view === "chat" ? chosenEffort : undefined,
         worktree: !canWorktree ? undefined : workspace === "folder" ? "" : workspace,
         carry: workspace === "new" && dirty > 0 && carry,
+        gitIdentity: gitPick === MACHINE ? "" : gitPick,
       })
     }
   }
@@ -786,6 +794,10 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                     {modes.length > 1 && (
                       <PopupSelect label="Mode" value={modeValue} onValueChange={(value) => { setMode(value); setResumeId("") }}
                         items={modes.map((name) => ({ value: name, label: name === "default" ? "Default mode" : name }))} />
+                    )}
+                    {!resuming && (
+                      <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => setGitChoice({ key: gitKey, id })}
+                        onProject={() => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } })} />
                     )}
                     {showWorkspace && !resuming && (
                       <div ref={worktreeControl} aria-invalid={worktreeError ? true : undefined} aria-describedby={worktreeError ? worktreeErrorId : undefined} className="contents">

@@ -28,19 +28,25 @@ export function SignIn({
   harness,
   methods,
   onSignedIn,
+  path,
+  title,
 }: {
   machine: string
   machineName: string
   harness: string
   methods: AgentMethod[]
-  onSignedIn?: () => void
+  onSignedIn?: (step: LoginStep) => void
+  /** Another login with the same steps, such as a git identity's GitHub sign-in. */
+  path?: `/api/${string}`
+  title?: string
 }) {
   const queryClient = useQueryClient()
   const [step, setStep] = useState<LoginStep>()
   const [pasted, setPasted] = useState("")
-  const name = harnessName(harness)
+  const name = title ?? harnessName(harness)
+  const base = path ?? agentPath(harness)
   const start = useMutation({
-    mutationFn: async (method: string) => readStep(await api<unknown>(agentPath(harness), { machine, body: { method } })),
+    mutationFn: async (method: string) => readStep(await api<unknown>(base, { machine, body: { method } })),
     onSuccess: setStep,
   })
   // The sign-in runs on the machine, possibly a peer whose events don't reach this browser, so
@@ -48,10 +54,10 @@ export function SignIn({
   const status = useQuery({
     queryKey: ["agent-login", machine, harness, step?.id],
     queryFn: async () => {
-      const next = readStep(await api<unknown>(`${agentPath(harness)}/${encodeURIComponent(step!.id)}`, { machine }))
+      const next = readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine }))
       if (next.state === "done") {
         void queryClient.invalidateQueries({ queryKey: agentsQuery(machine).queryKey })
-        onSignedIn?.()
+        onSignedIn?.(next)
       }
       return next
     },
@@ -60,7 +66,7 @@ export function SignIn({
     retry: false,
   })
   const submit = useMutation({
-    mutationFn: async (input: string) => readStep(await api<unknown>(`${agentPath(harness)}/${encodeURIComponent(step!.id)}`, { machine, body: { input } })),
+    mutationFn: async (input: string) => readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine, body: { input } })),
     onSuccess: () => setPasted(""),
   })
   // A gateway restart or a newer attempt can make this login unknown to the machine.
@@ -70,7 +76,7 @@ export function SignIn({
     : status.data ?? step
   const cancel = () => {
     if (step?.state === "waiting" && current?.state === "waiting") {
-      void api(`${agentPath(harness)}/${encodeURIComponent(step.id)}`, { machine, method: "DELETE" }).catch(() => {})
+      void api(`${base}/${encodeURIComponent(step.id)}`, { machine, method: "DELETE" }).catch(() => {})
     }
     setStep(undefined)
     start.reset()

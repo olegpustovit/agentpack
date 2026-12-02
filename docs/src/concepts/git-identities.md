@@ -1,0 +1,82 @@
+# Git identities
+
+A git identity is a Vault item that decides who agents commit, push and sign as. It holds an author name and email, an optional ed25519 SSH key, an optional GitHub login used by `gh` and HTTPS pushes, and a label ("Work", "Personal"). Identities replicate to every enrolled machine like agent sign-ins, secrets included, so a new machine needs no git setup.
+
+## Resolution
+
+When a chat starts, the gateway resolves one identity for the session's directory. The first match wins:
+
+1. **Session override**: `git_identity` on the start request (or a restart), stored on the `sessions` row. An empty string means "no identity" (the machine's git settings).
+2. **Folder binding**: the longest absolute-path prefix of the session directory, on this node only. Worktrees resolve through `WorktreeOf`, so they inherit their project.
+3. **Repository binding**: `host/owner/repo` from `origin` (normalized: `git@github.com:Acme/api.git`, `ssh://git@github.com:22/acme/api`, `https://u@github.com/acme/api.git` → host lowercased, `.git` stripped).
+4. **Owner binding**: `host/owner`.
+5. **Account default**.
+6. Nothing: no variables are injected and the machine's own git config applies.
+
+A binding whose identity is the empty string pins "machine's git settings" at that scope.
+
+## What the agent gets
+
+The identity reaches the agent through the existing `GET /api/sessions/{id}/agent-env` path (`agentSecrets`), only for sessions started by an enabled account that owns the identity, never for shells:
+
+```
+GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL
+GIT_SSH_COMMAND=ssh -i <key> -o IdentitiesOnly=yes -o IdentityAgent=none     (when the identity has a key)
+GH_TOKEN=<token>                                                             (when it has a GitHub login)
+GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n:
+  gpg.format=ssh, user.signingkey=<key>.pub, commit.gpgsign=true, tag.gpgsign=true   (key)
+  credential.https://github.com.helper=""  then  "!gh auth git-credential"            (GitHub login)
+```
+
+The private key is written by the gateway of the node that starts the session to `$AGENTPACK_HOME/git-identities/<id>/<sha256-of-key>/id_ed25519` (0600, owner-only ACL on Windows) with the `.pub` beside it; ssh needs a path. A user-created env connection may never set a `GIT_*` name (`agentEnvName`). Agents never receive keys or tokens through MCP.
+
+## State
+
+| Table | Policy | Columns |
+|---|---|---|
+| `git_identities` | shared row, secret JSON `renewed` by `generation` (like `mcp_credentials`) | `id, account, label, name, email, created_node, created_at, secret` (JSON: `ssh_private, ssh_public, gh_token, gh_login, gh_verified_emails, gh_noreply, key_on_github, generation`) |
+| `git_identity_bindings` | shared | `account, scope` (`repo`/`owner`/`folder`), `target`, `node_id` (folder only, else ""), `identity_id` ("" = machine), primary key `(account, scope, target, node_id)` |
+| `git_identity_defaults` | shared | `account` (pk), `identity_id` |
+| `sessions.git_identity` | column, snapshotted at start | nullable text; NULL = not overridden, "" = machine |
+
+## HTTP API
+
+All routes require an owner browser account or the local CLI (same policy as the Vault's MCP credential routes), honour `?node=` proxying, and record failures through `internal/obs`. JSON field names below are exact; the web UI in `ui/src/features/git-identities/model.ts` reads them.
+
+| Route | Body / query | Response |
+|---|---|---|
+| `GET /api/git-identities` | | `{default?: id, identities: [Identity], bindings: [{scope, target, node_id?, identity}]}` |
+| `POST /api/git-identities` | `{label?, name, email, key: "create"\|"paste"\|"none", private_key?, github_login?: <login step id>, upload?: bool}` | `Identity` |
+| `PATCH /api/git-identities/{id}` | `{label?, name?, email?}` | `{}` |
+| `DELETE /api/git-identities/{id}?remove_github_key=true` | | `{}`; deletes its bindings; a deleted default falls back to none |
+| `PUT /api/git-identities/default` | `{id}` (`""` clears) | `{}` |
+| `POST /api/git-identities/{id}/key` | `{upload?: bool}` | `{}`; creates or replaces the key |
+| `POST /api/git-identities/{id}/github/keys` | | `{}`; `gh ssh-key add --type authentication` and `--type signing` |
+| `PUT /api/git-identities/{id}/github` | `{github_login: <step id>}` | `{}`; attaches a finished login |
+| `POST /api/git-identities/github/login` | `{method: "browser"}` | login step, same shape as agent logins: `{id, state: "waiting"\|"done"\|"failed", url?, code?, error?, expires_at?}` |
+| `GET /api/git-identities/github/login/{step}` | | login step |
+| `DELETE /api/git-identities/github/login/{step}` | | `{}` |
+| `GET /api/git-identities/github/login/{step}/profile` | | `{login, name, emails: [verified], noreply, private: bool}` |
+| `GET /api/git-identities/scan` (per node via `?node=`) | | `{name, email, github?: login, keys: [{path, fingerprint, state: "importable"\|"passphrase"\|"unreadable", on_github?: bool}]}`. Never private key bytes. |
+| `POST /api/git-identities/import` | `{default?: email, items: [{name, email, github?, key: {node, path} \| null}]}` | `{}`; fetches each chosen key from its node over the mesh (mesh-only route `GET /api/git-identities/scan/key?path=`), creates identities |
+| `GET /api/git-identity?path=DIR` (per node) | | `Resolved`: `{identity?, via: "session"\|"folder"\|"repo"\|"owner"\|"default"\|"machine", target?, remote?, repo_email?, can_push?}` |
+| `PUT /api/git-identity-bindings` (per node) | `{path, scope, identity, replace?: bool}` | `{}`; the node turns `path` into the target (folder path, or `origin`'s repo/owner). `replace` removes the binding that currently applies at a narrower or the owner scope first |
+| `DELETE /api/git-identity-bindings` (per node) | `{path}` | `{}`; removes the folder and repository bindings for `path` |
+| `GET /api/sessions/{id}/git-identity` | | `Resolved` for that session (`via: "session"` when overridden) |
+| `POST /api/sessions/{id}/restart` | adds optional `{git_identity}` | restarts with the new override |
+| `POST /api/sessions` | adds optional `git_identity` | |
+
+`Identity` = `{id, label, name, email, uses, github?: {login, verified_emails, noreply}, key?: {fingerprint, public_key, on_github}}`. `uses` counts bindings.
+
+GitHub login runs `gh auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key,admin:ssh_signing_key,user:email` in a hidden terminal with a throwaway `GH_CONFIG_DIR` on the gateway's machine, exactly like agent logins (`internal/gateway/agent_login.go`), then keeps only `gh auth token` and the profile (`gh api user`, `gh api user/emails`). Never log the token, the device code, or key material.
+
+`can_push` comes from `gh api repos/{owner}/{repo} --jq .permissions.push` with the identity's token, cached for ten minutes; absent when unknown.
+
+## CLI and MCP
+
+- `ap git identity list|add|default|delete|import`, `ap git bind TARGET ID` (TARGET is a folder, `host/owner/*` or `host/owner/repo`), `ap git unbind TARGET`, `ap git which [DIR]` printing `Label <email> via <reason>`.
+- MCP `start_session` accepts `git_identity`; `list_chat_options` lists identities as `{id, label, email}` only.
+
+## Older peers
+
+Every UI read treats a 404 as `Needs update`. A peer without these routes simply resolves nothing (machine settings).

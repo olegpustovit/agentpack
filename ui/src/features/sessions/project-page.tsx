@@ -4,6 +4,7 @@ import { Link, useRouterState } from "@tanstack/react-router"
 import { Check, ChevronDown, ChevronLeft } from "lucide-react"
 import { Empty, Spinner } from "@/components/kit/feedback"
 import { FieldError, FormGroup } from "@/components/kit/forms"
+import { ProjectGitGroup } from "@/features/git-identities/commits-as"
 import { SearchField } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
@@ -423,6 +424,7 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
               </section>
             ) : (
               <>
+                <ProjectGitGroup machine={machine} machineName={machineName} directory={directory} />
                 <FormGroup title="Packages" footer={dependencies.length > 0 && `Plugins also load ${dependencies.map((pkg) => pkg.name || basename(pkg.module)).join(", ")}.`}>
                   {all.filter((entry) => entry.pkg).map(row)}
                   {!all.some((entry) => entry.pkg) && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">No skills or plugins yet. Search above to add one.</p>}

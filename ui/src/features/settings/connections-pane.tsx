@@ -17,6 +17,7 @@ import { hud } from "@/lib/hud"
 import { connectionsQuery, loginsFor, serverName, signInOutcome, startSignIn, type Connection } from "./connections-model"
 import { LoadError, Pane } from "./panes"
 import { VaultAgents } from "./vault-agents"
+import { GitIdentities } from "@/features/git-identities/vault"
 import { AGENTS_MODULE, secretReach } from "./vault-model"
 import { SecretsGroup, SecretSheet } from "./vault-secrets"
 
@@ -53,6 +54,7 @@ export function ConnectionsPane() {
   return (
     <Pane title="Vault">
       <VaultAgents />
+      <GitIdentities />
       <MCPConnections />
     </Pane>
   )

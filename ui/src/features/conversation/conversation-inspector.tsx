@@ -11,6 +11,7 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { cn } from "@/lib/utils"
 import type { ThreadState } from "./model"
 import { groupByPath, listDiffChanges, reviewPrompt, type ReviewComment } from "./diff-summary"
+import { SessionGitSection } from "@/features/git-identities/commits-as"
 
 const ToolDiffBody = lazy(() => import("./tool-diff").then((module) => ({ default: module.ToolDiffBody })))
 
@@ -244,6 +245,7 @@ export function ConversationInspector({
         )}
         {git}
         {all.length === 0 && !git && <p className="py-(--s6) text-center text-(--fg3)">Files {agentName} edits appear here.</p>}
+        {sessionId && info?.transport === "acp" && <SessionGitSection machine={machine} sessionId={sessionId} readOnly={readOnly} />}
       </div>
     </aside>
   )
