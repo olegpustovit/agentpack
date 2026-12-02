@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, PanelRight, Square, SquareTerminal } from "lucide-react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, FileDiff, PanelRight, Square, SquareTerminal } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Banner, Spinner } from "@/components/kit/feedback"
@@ -18,7 +18,7 @@ import { openWaits, waitingDetail } from "@/features/sessions/session-status"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import type { SessionInfo } from "@/lib/api-types"
-import { harnessName, relativeTime } from "@/lib/format"
+import { harnessName, plural, relativeTime } from "@/lib/format"
 import { liveGoal } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
 import { cacheBuildID, restoreChatQuery } from "@/lib/persist"
@@ -46,6 +46,40 @@ import { chatTiming, Composer, useComposer, withSending } from "./composer"
 const TerminalPanel = lazy(() => import("@/features/terminal/terminal-panel"))
 
 const GoalSheet = lazy(() => import("./goal-editor").then((module) => ({ default: module.GoalSheet })))
+const ReviewPane = lazy(() => import("./review-pane").then((module) => ({ default: module.ReviewPane })))
+
+const INSPECTOR_KEY = "agentpack.inspector"
+const inspectorListeners = new Set<() => void>()
+
+function readInspectorOpen() {
+  try {
+    return localStorage.getItem(INSPECTOR_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+function setInspectorOpen(open: boolean) {
+  try {
+    if (open) localStorage.setItem(INSPECTOR_KEY, "1")
+    else localStorage.removeItem(INSPECTOR_KEY)
+  } catch {
+    // Ignore private-mode storage rejections.
+  }
+  inspectorListeners.forEach((listener) => listener())
+}
+
+function subscribeInspector(listener: () => void) {
+  inspectorListeners.add(listener)
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === INSPECTOR_KEY || event.key === null) listener()
+  }
+  window.addEventListener("storage", onStorage)
+  return () => {
+    inspectorListeners.delete(listener)
+    window.removeEventListener("storage", onStorage)
+  }
+}
 type PlanEntry = { id?: string; status?: string; content?: string }
 
 function currentPlan(items: ThreadItem[]): PlanEntry[] {
@@ -120,6 +154,8 @@ export default function ConversationPane({
   onSwitchTerminal,
   readOnly: unavailable = false,
   subagent: subagentId,
+  review = false,
+  reviewFile,
   helpers = [],
 }: {
   machine: string
@@ -128,6 +164,10 @@ export default function ConversationPane({
   sessionId: string
   /** A subagent open in the main view. */
   subagent?: string
+  /** Review changes overlay open over the chat pane. */
+  review?: boolean
+  /** Optional focused file path when Review is open. */
+  reviewFile?: string
   info?: SessionInfo
   title?: string
   subtitle?: string
@@ -138,8 +178,9 @@ export default function ConversationPane({
   const navigate = useNavigate()
   const machines = useMachines()
   const stickToBottomRef = useRef(true)
-  // Opens by itself only when it has work to show; a toggle sticks for this chat.
-  const [inspectorChoice, setInspectorChoice] = useState<boolean>()
+  // Remembered per-browser choice, closed by default; never opens on its own.
+  const inspectorOpen = useSyncExternalStore(subscribeInspector, readInspectorOpen, () => false)
+  const reviewButtonRef = useRef<HTMLButtonElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const threadContentRef = useRef<HTMLDivElement>(null)
   const lastScrollRef = useRef({ top: 0, height: 0 })
@@ -322,7 +363,17 @@ export default function ConversationPane({
   const { git, canLoad: canLoadGit, details: gitDetails } = useSessionGit(machine, sessionId, info)
   const branch = branchLine(git)
   const changedFiles = new Set(listDiffChanges(parent.items).map((change) => change.path)).size
-  const inspectorOpen = inspectorChoice ?? (window.innerWidth > 1240 && (changedFiles > 0 || Boolean(git?.worktree)))
+  const reviewOpen = review && !subagentId
+  function openReview(file?: string) {
+    void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, review: "1", file }) })
+  }
+  function selectReviewFile(file: string) {
+    void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, review: "1", file }), replace: true })
+  }
+  function closeReview() {
+    void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, review: undefined, file: undefined }), replace: true })
+    requestAnimationFrame(() => reviewButtonRef.current?.focus())
+  }
   function compact() {
     if (!canCompact || readOnly) return
     submitPrompt({ text: "/compact", attachments: [], clearComposer: false })
@@ -427,21 +478,37 @@ export default function ConversationPane({
             <SquareTerminal aria-hidden />
           </Button>
         ))}
+        {!subagentId && (changedFiles > 0 || reviewOpen) && (
+          <Button
+            ref={reviewButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon"
+            data-ui="toolbar.review"
+            aria-label={reviewOpen ? "Close review" : `Review changes, ${plural(changedFiles, "file")}`}
+            aria-pressed={reviewOpen}
+            title={reviewOpen ? "Close review" : "Review changes"}
+            onClick={() => (reviewOpen ? closeReview() : openReview())}
+            className="w-auto gap-(--s1) px-(--s2) aria-pressed:text-(--accent)"
+          >
+            <FileDiff aria-hidden />
+            {changedFiles > 0 && <span className="text-(length:--fs-xs) tabular-nums text-(--fg2)">{changedFiles}</span>}
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
           data-ui="panel.toggle"
-          aria-label={inspectorOpen ? "Hide changes" : changedFiles ? `Show changes, ${changedFiles} files` : "Show changes"}
+          aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"}
           aria-controls="conversation-inspector-content"
           aria-expanded={inspectorOpen}
-          title={inspectorOpen ? "Hide changes" : "Show changes"}
-          onClick={() => setInspectorChoice(!inspectorOpen)}
-          className="w-auto gap-(--s1) px-(--s2)"
+          aria-pressed={inspectorOpen}
+          title={inspectorOpen ? "Hide inspector" : "Show inspector"}
+          onClick={() => setInspectorOpen(!inspectorOpen)}
+          className="aria-pressed:text-(--accent)"
         >
           <PanelRight aria-hidden />
-          {/* Closed: how much is waiting for review, as Xcode's issue count. */}
-          {!inspectorOpen && changedFiles > 0 && <span className="text-(length:--fs-xs) tabular-nums text-(--fg2)">{changedFiles}</span>}
         </Button>
       </ToolbarSlot>
       {readOnly && (
@@ -594,6 +661,20 @@ export default function ConversationPane({
               />
             </Suspense>
           )}
+          {reviewOpen && (
+            <Suspense>
+              <ReviewPane
+                thread={parent}
+                info={info}
+                initialFile={reviewFile}
+                onSelectFile={selectReviewFile}
+                onClose={closeReview}
+                readOnly={readOnly || needsUpdate}
+                onSendComments={(text, sent) => submitPrompt({ text, attachments: [], clearComposer: false }, undefined, { onSuccess: sent })}
+                sendingComments={send.isPending}
+              />
+            </Suspense>
+          )}
         </div>
         <ConversationInspector
           thread={parent}
@@ -602,8 +683,7 @@ export default function ConversationPane({
           open={inspectorOpen}
           sessionId={sessionId}
           readOnly={readOnly || needsUpdate}
-          onSendComments={(text, sent) => submitPrompt({ text, attachments: [], clearComposer: false }, undefined, { onSuccess: sent })}
-          sendingComments={send.isPending}
+          onOpenReview={(path) => openReview(path)}
           git={git ? (
             <GitInspectorSections machine={machine} sessionId={sessionId} git={git} readOnly={readOnly || needsUpdate} onAskRebase={askAgent} />
           ) : canLoadGit && !readOnly ? (

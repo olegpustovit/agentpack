@@ -188,20 +188,31 @@ function diffBlock(oldText: string, newText: string, language: string | undefine
   return rows
 }
 
-// With `review` this is the inspector's copy, which is not a scroll target, so it carries no anchor id.
+// With `review` this is rendered inside ReviewPane's sticky file card, so it omits card chrome and anchor ids.
 export function ToolDiffBody({ content, toolId, review }: { content: ToolDiffBlock[] | undefined; toolId?: string; review?: DiffReview }) {
   const highlighter = useHighlighter()
   const diffs = (content ?? []).filter((block) => block.type === "diff" && !block.newTextFromInput && (block.oldText || block.newText))
   if (diffs.length === 0) return null
+  if (review) {
+    return (
+      <div data-slot="review-diff" className="flex flex-col divide-y divide-(--sep)">
+        {diffs.map((block, index) => (
+          <div key={index} data-slot="tool-diff" className="flex flex-col gap-px overflow-x-auto py-(--s1)">
+            {diffBlock(block.oldText ?? "", block.newText ?? "", diffLanguage(block.path), highlighter?.highlightCodeLines, { path: block.path?.trim() || "change", index, hooks: review })}
+          </div>
+        ))}
+      </div>
+    )
+  }
   return (
     <div className="mt-(--s2) flex flex-col gap-(--s3)">
       {diffs.map((block, index) => (
-        <div key={index} id={block.path && !review ? diffAnchorId(block.path, toolId) : undefined} data-slot="tool-diff" className="flex flex-col overflow-hidden rounded-(--r-pop) bg-(--window) shadow-(--shadow-card)">
+        <div key={index} id={block.path ? diffAnchorId(block.path, toolId) : undefined} data-slot="tool-diff" className="flex flex-col overflow-hidden rounded-(--r-pop) bg-(--window) shadow-(--shadow-card)">
           {block.path && (
             <p className="border-b-[0.5px] border-(--sep) bg-(--code) px-(--s3) py-(--s2) font-(family-name:--mono) text-(length:--fs-xs) text-(--fg2)">{block.path}</p>
           )}
           <div className="flex flex-col gap-px overflow-x-auto py-(--s1)">
-            {diffBlock(block.oldText ?? "", block.newText ?? "", diffLanguage(block.path), highlighter?.highlightCodeLines, review && { path: block.path?.trim() || "change", index, hooks: review })}
+            {diffBlock(block.oldText ?? "", block.newText ?? "", diffLanguage(block.path), highlighter?.highlightCodeLines)}
           </div>
         </div>
       ))}

@@ -209,7 +209,7 @@ The gateway's browser app lives in `ui/` (Vite, Bun only; no Node or npm). `make
 | `/` | none (redirects to `/sessions`) |
 | `/login` | `return_to` |
 | `/sessions` | `q`, `group`, `new`, `view` (`history`), `find` (text), `project` (folder name), `on` (node ID), `by` (agent) |
-| `/sessions/$machine/$sessionId` | same, plus `sub` (the subagent open in the main view) |
+| `/sessions/$machine/$sessionId` | same, plus `sub` (the subagent open in the main view), `review` (`1`, opens the changes review overlay), `file` (focused file path in review) |
 | `/sessions/project/$machine/$folder` | same, plus `install` (focuses project search); `find` prefills project search |
 | `/library` | `q`, `type`, `sort`, `add` |
 | `/library/package/$` | same |

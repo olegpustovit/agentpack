@@ -387,7 +387,7 @@ test.describe("conversation pane", () => {
     await expect(compaction).toContainText("Compaction summary retained.")
   })
 
-  test("reviewing a changed file widens the inspector and sends line comments as one prompt", async ({ page }) => {
+  test("reviewing a changed file opens Review over the chat pane and sends line comments as one prompt", async ({ page }) => {
     await desktop(page)
     await page.route("**/api/sessions", (route) => {
       if (route.request().method() !== "GET") return route.fallback()
@@ -401,20 +401,27 @@ test.describe("conversation pane", () => {
     })
     await page.goto("/sessions/local/local-one")
     const inspector = page.locator('[data-slot="conversation-inspector"]')
+    await expect(inspector).toBeHidden()
+    await page.getByRole("button", { name: "Show inspector" }).click()
+    await expect(inspector).toBeVisible()
     expect(await style(inspector, "width")).toBe("272px")
     await inspector.getByRole("button", { name: /terminal_client\.go/ }).click()
-    expect(await style(inspector, "width")).toBe("480px")
-    const line = inspector.locator('[data-slot="inspector-diff"] .group').last()
+    // Inspector keeps its fixed width; diffs open in the full-width Review pane.
+    expect(await style(inspector, "width")).toBe("272px")
+    const review = page.locator('[data-slot="review-pane"]')
+    await expect(review).toBeVisible()
+    expect(await style(review.locator('[data-slot="review-file"] > summary').first(), "position")).toBe("sticky")
+    const line = review.locator('[data-slot="review-diff"] .group').last()
     const add = line.locator('[data-slot="diff-comment-add"]')
     expect(await style(add, "opacity")).toBe("0")
     await line.hover()
     await expect.poll(() => style(add, "opacity")).toBe("1")
     await add.click()
-    await inspector.getByRole("textbox", { name: "Comment on internal/network/terminal_client.go:1" }).fill("Clamp the offset.")
-    await inspector.getByRole("button", { name: "Add comment" }).click()
-    await inspector.getByRole("button", { name: "Send 1 comment to Claude" }).click()
+    await review.getByRole("textbox", { name: "Comment on internal/network/terminal_client.go:1" }).fill("Clamp the offset.")
+    await review.getByRole("button", { name: "Add comment" }).click()
+    await review.getByRole("button", { name: "Send 1 comment to Claude" }).click()
     await expect.poll(() => prompts).toEqual([{ text: "internal/network/terminal_client.go:1: Clamp the offset." }])
-    await expect(inspector.getByRole("button", { name: /Send 1 comment/ })).toHaveCount(0)
+    await expect(review.getByRole("button", { name: /Send 1 comment/ })).toHaveCount(0)
   })
 
   test("sidebar status dot: accent arc while working, solid dot when finished unread, warn for needs you", async ({ page }) => {
