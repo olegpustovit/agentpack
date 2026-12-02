@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os/exec"
+	"syscall"
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
@@ -31,8 +32,8 @@ func startShell(cmd *exec.Cmd) (_ func(), retErr error) {
 			kill()
 		}
 	}()
-	ConfigureDetached(cmd)
-	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	// Windows PowerShell needs a console even when its streams use pipes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
