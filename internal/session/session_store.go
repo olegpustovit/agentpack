@@ -61,7 +61,8 @@ func UpsertSession(ctx context.Context, db *sql.DB, info SessionInfo) error {
 		agent_capabilities=excluded.agent_capabilities,
 		conversation_state=CASE WHEN excluded.transport='acp' THEN sessions.conversation_state ELSE excluded.conversation_state END,
 		state=excluded.state,started_at=excluded.started_at,started_by=excluded.started_by,
-		node_id=excluded.node_id,owner_email=excluded.owner_email,ended_at=0,closed_at=0 WHERE sessions.archived_at=0`, args...)
+		node_id=excluded.node_id,owner_email=excluded.owner_email,ended_at=0,
+		closed_at=CASE WHEN sessions.ended_at>0 THEN 0 ELSE sessions.closed_at END WHERE sessions.archived_at=0`, args...)
 	if err == nil {
 		count, countErr := result.RowsAffected()
 		if countErr != nil {

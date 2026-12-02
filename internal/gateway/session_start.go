@@ -304,18 +304,12 @@ func (g *Gateway) setSessionClosed(w http.ResponseWriter, r *http.Request, close
 	var stamp int64
 	query := "UPDATE sessions SET closed_at=? WHERE id=? AND archived_at=0"
 	if closed {
-		if _, err := network.ReadWorkerRecord(g.options.Home, id); err == nil {
-			http.Error(w, "Stop the session before closing it.", http.StatusConflict)
-			return
-		}
 		stamp = time.Now().UnixNano()
-		query = "UPDATE sessions SET closed_at=CASE WHEN closed_at=0 THEN ? ELSE closed_at END WHERE id=? AND archived_at=0 AND ended_at>0"
+		query = "UPDATE sessions SET closed_at=CASE WHEN closed_at=0 THEN ? ELSE closed_at END WHERE id=? AND archived_at=0"
 	}
 	var saved int64
 	err := g.store.DB.QueryRowContext(ctx, query+" RETURNING closed_at", stamp, id).Scan(&saved)
 	switch {
-	case errors.Is(err, sql.ErrNoRows) && closed:
-		http.Error(w, "Stop the session before closing it.", http.StatusConflict)
 	case errors.Is(err, sql.ErrNoRows):
 		http.Error(w, "session unavailable", http.StatusConflict)
 	case err != nil:
@@ -331,11 +325,39 @@ func (g *Gateway) setSessionClosed(w http.ResponseWriter, r *http.Request, close
 					event.Fail(err)
 				}
 			}
-		}
-		if closed && saved == stamp {
-			info, _ := sessionRow(ctx, id)
-			if local, err := g.nodeID(ctx); err == nil && info.NodeID == local {
-				g.removeClosedWorktree(ctx, info)
+			var worktree *session.SessionInfo
+			if saved == stamp {
+				if info, ok := sessionRow(ctx, id); ok {
+					if local, err := g.nodeID(ctx); err == nil && info.NodeID == local {
+						worktree = &info
+					}
+				}
+			}
+			if _, err := network.ReadWorkerRecord(g.options.Home, id); err == nil {
+				// Stop a live worker in the background so close returns immediately; remove its
+				// worktree once it has stopped so git does not race the exiting process.
+				if g.beginBackground(&g.operations) {
+					bg := context.WithoutCancel(ctx)
+					obs.Go("gateway.close_stop", func() {
+						defer g.operations.Done()
+						stopCtx, cancel := context.WithTimeout(bg, network.WorkerRequestTimeout(http.MethodPost, "/stop"))
+						defer cancel()
+						if err := g.stopSession(stopCtx, id, ""); err != nil {
+							_, event := obs.Start(stopCtx, "gateway", "close_stop")
+							event.Set("session_id", id)
+							event.Fail(err)
+							event.End()
+						}
+						if worktree != nil {
+							g.removeClosedWorktree(stopCtx, *worktree)
+						}
+					})
+				}
+			} else {
+				g.closeCodeMCP(ctx, id, false)
+				if worktree != nil {
+					g.removeClosedWorktree(ctx, *worktree)
+				}
 			}
 		}
 		network.WriteJSON(w, map[string]bool{"closed": closed})

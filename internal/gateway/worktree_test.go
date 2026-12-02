@@ -214,19 +214,16 @@ func TestNewWorktreeSessionSharesTheProjectAndCloseRemovesIt(t *testing.T) {
 		t.Fatalf("projects %+v %v", projects, err)
 	}
 
+	// Closing a running chat records closed_at immediately and keeps the worktree its sibling still uses;
+	// closing the last one removes the worktree.
 	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=0 WHERE id=?", info.ID); err != nil {
 		t.Fatal(err)
 	}
-	if w := call("PATCH", "/api/sessions/"+info.ID, `{"closed":true}`); w.Code != 409 || !strings.Contains(w.Body.String(), "Stop the session before closing it.") {
+	if w := call("PATCH", "/api/sessions/"+info.ID, `{"closed":true}`); w.Code != 200 {
 		t.Fatalf("close running chat: %d %s", w.Code, w.Body)
 	}
-	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=1 WHERE id=?", info.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	// Closing one chat keeps the worktree its sibling still uses; the last one removes it.
-	if w := call("PATCH", "/api/sessions/"+info.ID, `{"closed":true}`); w.Code != 200 {
-		t.Fatalf("close: %d %s", w.Code, w.Body)
+	if stored, err := session.StoredSession(t.Context(), g.store.Reader, info.ID); err != nil || stored.ClosedAt.IsZero() {
+		t.Fatalf("running chat not marked closed: %+v %v", stored, err)
 	}
 	if _, err := os.Stat(info.Directory); err != nil {
 		t.Fatalf("worktree removed while in use: %v", err)

@@ -766,3 +766,68 @@ func TestReaperSettlesInterruptedChatStart(t *testing.T) {
 		t.Fatalf("reaper settled an active start: %v", err)
 	}
 }
+
+func TestCloseRunningSessionStopsWorkerAndStaysClosedWhenItEnds(t *testing.T) {
+	home := t.TempDir()
+	g, origin := identityGateway(t, home, nil)
+	ctx := t.Context()
+	const id = "session-running-close"
+	actor, err := g.localActor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := session.SessionInfo{
+		ID: id, Directory: seedFolder(t, home), Harness: "claude", Transport: "acp",
+		ConversationState: "working", State: session.TerminalState{Running: true}, StartedBy: &actor,
+	}
+	if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+		t.Fatal(err)
+	}
+	var stops atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/stop" {
+			t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
+		}
+		stops.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer worker.Close()
+	directory := filepath.Join(home, "network", "sessions", id)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(directory, network.WorkerRecord{
+		ID: id, Address: strings.TrimPrefix(worker.URL, "http://"), Secret: strings.Repeat("c", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPatch, origin.String()+"/api/sessions/"+id, strings.NewReader(`{"closed":true}`))
+	req.Header.Set("Authorization", "Bearer "+g.local.Secret)
+	w := httptest.NewRecorder()
+	g.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("close running session: %d %s", w.Code, w.Body)
+	}
+	g.operations.Wait()
+	if stops.Load() != 1 {
+		t.Fatalf("worker stop count = %d, want 1", stops.Load())
+	}
+	stored, err := session.StoredSession(ctx, g.store.Reader, id)
+	if err != nil || stored.ClosedAt.IsZero() {
+		t.Fatalf("expected closed_at set: %+v %v", stored, err)
+	}
+	closedAt := stored.ClosedAt
+
+	// A late live-session upsert and the worker's subsequent EndSession must keep it closed.
+	if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.EndSession(ctx, g.store.DB, id, session.TerminalState{ExitCode: 0}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := session.StoredSession(ctx, g.store.Reader, id)
+	if err != nil || after.EndedAt.IsZero() || !after.ClosedAt.Equal(closedAt) {
+		t.Fatalf("closed session changed on end: ended=%v closed=%v want=%v err=%v", after.EndedAt, after.ClosedAt, closedAt, err)
+	}
+}

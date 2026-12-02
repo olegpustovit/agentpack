@@ -47,7 +47,7 @@ test("the project header confirms only the agents that will stop", async ({ page
   expect(requests.filter((request) => request.method !== "GET")).toEqual([])
   await dialog.getByRole("button", { name: "Stop and Close" }).click()
   await expect.poll(() => requests.filter((request) => request.path.startsWith("/api/sessions/") && request.method !== "GET").map((request) => request.path).sort())
-    .toEqual(["/api/sessions/busy", "/api/sessions/busy/stop", "/api/sessions/local-one"])
+    .toEqual(["/api/sessions/busy", "/api/sessions/local-one"])
 })
 
 test("a closed chat is readable when opened by URL", async ({ page }) => {

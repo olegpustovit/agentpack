@@ -670,7 +670,7 @@ test("the palette reviews Stop agent before making a request", async ({ page }) 
   expect(closed).toEqual([])
 })
 
-test("the palette names what Close stops before sending either request", async ({ page }) => {
+test("the palette names what Close stops before sending the request", async ({ page }) => {
   const requests: { action: string; body?: unknown }[] = []
   await attachTerminal(page)
   await page.route("**/api/sessions/s1/stop", (route) => {
@@ -699,7 +699,7 @@ test("the palette names what Close stops before sending either request", async (
   expect(requests).toEqual([])
   await close.click()
   await alert.getByRole("button", { name: "Stop and Close" }).click()
-  await expect.poll(() => requests).toEqual([{ action: "stop" }, { action: "close", body: { closed: true } }])
+  await expect.poll(() => requests).toEqual([{ action: "close", body: { closed: true } }])
   await expect(page).toHaveURL(/\/sessions\?group=machine$/)
   await expect(page.locator('[data-row-key="local:s1"]')).toHaveCount(0)
 })
