@@ -1,6 +1,5 @@
 import { createContext, type KeyboardEvent, type ReactNode, useContext, useState } from "react"
 import { createPortal } from "react-dom"
-import { cn } from "@/lib/utils"
 
 type SlotElement = HTMLElement | null
 type SlotTarget = { element: SlotElement; setElement: (element: SlotElement) => void; title: SlotElement; setTitle: (element: SlotElement) => void }
@@ -33,7 +32,7 @@ export function ToolbarTitleTarget() {
 }
 
 // Object title and subtitle: the page's one h1. Routes render this instead of an in-pane heading, which would eat pane height.
-// `onRename` makes the heading itself focusable and clickable; keep role/name as the session title.
+// `onRename` puts a button inside the h1: the heading keeps the title as its name, and the button announces as one.
 export function ToolbarTitle({ title, subtitle, onRename, editing }: {
   title: string
   subtitle?: string
@@ -42,24 +41,22 @@ export function ToolbarTitle({ title, subtitle, onRename, editing }: {
 }) {
   const target = useContext(ToolbarSlotContext)
   if (!target?.title) return null
-  function onKeyDown(event: KeyboardEvent<HTMLHeadingElement>) {
-    if (!onRename) return
-    if (event.key === "Enter" || event.key === "F2") {
-      event.preventDefault()
-      onRename()
-    }
+  // Enter and Space come with the button; F2 matches rename in the sidebar.
+  function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== "F2" || !onRename) return
+    event.preventDefault()
+    onRename()
   }
   return createPortal(
     <div className="flex min-w-0 flex-col justify-center leading-tight">
       {editing ?? (
-        <h1
-          tabIndex={onRename ? 0 : -1}
-          title={onRename ? "Rename" : undefined}
-          onClick={onRename}
-          onKeyDown={onKeyDown}
-          className={cn("truncate text-(length:--fs-lg) font-semibold tracking-[-.01em]", onRename && "cursor-text")}
-        >
-          {title}
+        <h1 tabIndex={-1} className="truncate text-(length:--fs-lg) font-semibold tracking-[-.01em]">
+          {onRename ? (
+            <button type="button" title="Rename" onClick={onRename} onKeyDown={onKeyDown}
+              className="max-w-full cursor-text truncate rounded-(--r-xs) text-start outline-none focus-visible:ring-2 focus-visible:ring-(--accent)">
+              {title}
+            </button>
+          ) : title}
         </h1>
       )}
       {subtitle && !editing && <span className="truncate text-(length:--fs-xs) text-(--fg2)">{subtitle}</span>}
