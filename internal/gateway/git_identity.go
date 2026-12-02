@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"net/mail"
 	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -25,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -73,10 +72,34 @@ func validGitIdentityEmail(value string) bool {
 
 // CreateGitIdentity saves an identity with an optional verified GitHub login supplied by the caller.
 func (g *Gateway) CreateGitIdentity(ctx context.Context, account string, input GitIdentityInput, secret state.GitIdentitySecret) (GitIdentityInfo, error) {
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		return GitIdentityInfo{}, err
+	}
+	identity, err := newGitIdentity(account, node, input, secret)
+	if err != nil {
+		return GitIdentityInfo{}, err
+	}
+	if input.Upload {
+		if err := g.uploadGitHubKeys(ctx, identity); err != nil {
+			return GitIdentityInfo{}, g.undoGitHubKeyUpload(ctx, identity, err)
+		}
+		identity.Secret.KeyOnGitHub = true
+	}
+	if err := g.store.Credentials().InsertGitIdentity(ctx, identity); err != nil {
+		if input.Upload {
+			err = g.undoGitHubKeyUpload(ctx, identity, err)
+		}
+		return GitIdentityInfo{}, err
+	}
+	return publicGitIdentity(identity, 0), nil
+}
+
+func newGitIdentity(account, node string, input GitIdentityInput, secret state.GitIdentitySecret) (state.GitIdentity, error) {
 	input.Label, input.Name, input.Email = strings.TrimSpace(input.Label), strings.TrimSpace(input.Name), strings.TrimSpace(input.Email)
 	input.Label = cmp.Or(input.Label, input.Name)
 	if !validGitIdentityText(input.Name) || !validGitIdentityText(input.Label) || !validGitIdentityEmail(input.Email) {
-		return GitIdentityInfo{}, gitIdentityInputError("a name and valid email are required; labels, names and emails must fit on one line")
+		return state.GitIdentity{}, gitIdentityInputError("a name and valid email are required; labels, names and emails must fit on one line")
 	}
 	var err error
 	switch input.Key {
@@ -86,24 +109,16 @@ func (g *Gateway) CreateGitIdentity(ctx context.Context, account string, input G
 		secret.SSHPrivate, secret.SSHPublic, err = ParseGitIdentityKey(input.PrivateKey)
 	case "", "none":
 	default:
-		return GitIdentityInfo{}, gitIdentityInputError("key must be create, paste or none")
+		return state.GitIdentity{}, gitIdentityInputError("key must be create, paste or none")
 	}
 	if err != nil {
-		return GitIdentityInfo{}, err
-	}
-	node, err := g.nodeID(ctx)
-	if err != nil {
-		return GitIdentityInfo{}, err
+		return state.GitIdentity{}, err
 	}
 	secret.Generation = 1
-	identity := state.GitIdentity{
+	return state.GitIdentity{
 		ID: "giti-" + network.RandomToken()[:32], Account: account, Label: input.Label, Name: input.Name,
 		Email: input.Email, CreatedNode: node, CreatedAt: time.Now().UnixMilli(), Secret: secret,
-	}
-	if err := g.store.Credentials().InsertGitIdentity(ctx, identity); err != nil {
-		return GitIdentityInfo{}, err
-	}
-	return publicGitIdentity(identity, 0), nil
+	}, nil
 }
 
 func GenerateGitIdentityKey() (private, public string, err error) {
@@ -255,7 +270,7 @@ func gitIdentityBinding(bindings []state.GitIdentityBinding, directory, node, re
 func (g *Gateway) ResolveGitIdentity(ctx context.Context, account string, info session.SessionInfo) (ResolvedGitIdentity, error) {
 	resolved, identity, err := g.resolveGitIdentity(ctx, account, info, true)
 	if err == nil {
-		resolved.CanPush = g.gitPushPermissions.get(ctx, resolved.Remote, identity.Secret.GHToken)
+		resolved.CanPush = g.gitHubPushPermission(ctx, resolved.Remote, identity)
 	}
 	return resolved, err
 }
@@ -435,8 +450,8 @@ type gitPushPermissions struct {
 }
 
 type gitPushPermissionKey struct {
-	remote    string
-	tokenHash [sha256.Size]byte
+	identity, repo string
+	tokenHash      [sha256.Size]byte
 }
 
 type gitPushPermission struct {
@@ -444,12 +459,14 @@ type gitPushPermission struct {
 	expires time.Time
 }
 
-func (cache *gitPushPermissions) get(ctx context.Context, remote, token string) *bool {
-	repo, ok := strings.CutPrefix(remote, "github.com/")
+func (g *Gateway) gitHubPushPermission(ctx context.Context, remote string, identity state.GitIdentity) *bool {
+	cache := &g.gitPushPermissions
+	token := identity.Secret.GHToken
+	repo, ok := strings.CutPrefix(strings.ToLower(remote), "github.com/")
 	if !ok || token == "" || strings.ContainsRune(token, 0) {
 		return nil
 	}
-	key := gitPushPermissionKey{remote, sha256.Sum256([]byte(token))}
+	key := gitPushPermissionKey{identity.ID, repo, sha256.Sum256([]byte(token))}
 	now := time.Now()
 	cache.mu.Lock()
 	entry, cached := cache.entries[key]
@@ -458,15 +475,21 @@ func (cache *gitPushPermissions) get(ctx context.Context, remote, token string) 
 		return entry.value
 	}
 	var answer *bool
-	if exe, err := paths.LookPathForBackground("gh"); err == nil {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, exe, "api", "--hostname", "github.com", "repos/"+repo, "--jq", ".permissions.push")
-		cmd.Env = append(os.Environ(), "GH_TOKEN="+token, "GH_PROMPT_DISABLED=1")
-		if body, err := cmd.Output(); err == nil {
-			if value, err := strconv.ParseBool(strings.TrimSpace(string(body))); err == nil {
-				answer = &value
-			}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	body, err := g.ghOutput(probeCtx, token, "", "check repository push permission", "api", "repos/"+repo, "--jq", ".permissions.push")
+	if err == nil {
+		switch strings.TrimSpace(string(body)) {
+		case "true", "false":
+			value := strings.TrimSpace(string(body)) == "true"
+			answer = &value
+		default:
+			err = errors.New("GitHub CLI returned unknown repository push permission")
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		if event := obs.From(ctx); event != nil {
+			event.Fail(err)
 		}
 	}
 	if ctx.Err() == nil {

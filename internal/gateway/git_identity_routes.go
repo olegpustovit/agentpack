@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -42,8 +40,8 @@ func publicGitIdentity(row state.GitIdentity, uses int) GitIdentityInfo {
 	if row.Secret.GHLogin != "" {
 		info.GitHub = &gitIdentityGitHubInfo{row.Secret.GHLogin, append([]string{}, row.Secret.GHVerifiedEmails...), row.Secret.GHNoreply}
 	}
-	if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(row.Secret.SSHPublic)); err == nil {
-		info.Key = &gitIdentityKeyInfo{ssh.FingerprintSHA256(key), row.Secret.SSHPublic, row.Secret.KeyOnGitHub}
+	if fingerprint := sshKeyFingerprint(row.Secret.SSHPublic); fingerprint != "" {
+		info.Key = &gitIdentityKeyInfo{fingerprint, row.Secret.SSHPublic, row.Secret.KeyOnGitHub}
 	}
 	return info
 }
@@ -55,6 +53,15 @@ func (g *Gateway) registerGitIdentities(mux routeRegistrar) {
 	mux.HandleFunc("DELETE /api/git-identities/{id}", gitIdentityRoute(g.deleteGitIdentity))
 	mux.HandleFunc("PUT /api/git-identities/default", gitIdentityRoute(g.setGitIdentityDefault))
 	mux.HandleFunc("POST /api/git-identities/{id}/key", gitIdentityRoute(g.replaceGitIdentityKey))
+	mux.HandleFunc("POST /api/git-identities/github/login", gitIdentityRoute(g.startGitHubLogin))
+	mux.HandleFunc("GET /api/git-identities/github/login/{step}", gitIdentityRoute(g.getGitHubLogin))
+	mux.HandleFunc("DELETE /api/git-identities/github/login/{step}", gitIdentityRoute(g.deleteGitHubLogin))
+	mux.HandleFunc("GET /api/git-identities/github/login/{step}/profile", gitIdentityRoute(g.getGitHubProfile))
+	mux.HandleFunc("PUT /api/git-identities/{id}/github", gitIdentityRoute(g.attachGitHubLogin))
+	mux.HandleFunc("POST /api/git-identities/{id}/github/keys", gitIdentityRoute(g.uploadGitIdentityKeys))
+	mux.HandleFunc("GET /api/git-identities/scan", gitIdentityRoute(g.scanGitIdentities))
+	mux.HandleFunc("GET /api/git-identities/scan/key", gitIdentityRoute(g.serveGitIdentityScanKey))
+	mux.HandleFunc("POST /api/git-identities/import", gitIdentityRoute(g.importGitIdentities))
 	mux.HandleFunc("GET /api/git-identity", gitIdentityRoute(g.serveGitIdentity))
 	mux.HandleFunc("PUT /api/git-identity-bindings", gitIdentityRoute(g.setGitIdentityBinding))
 	mux.HandleFunc("DELETE /api/git-identity-bindings", gitIdentityRoute(g.deleteGitIdentityBindings))
@@ -133,11 +140,16 @@ func (g *Gateway) createGitIdentity(w http.ResponseWriter, r *http.Request, acco
 	if !network.ReadJSON(w, r, &input) {
 		return
 	}
-	if input.GitHubLogin != "" || input.Upload {
-		badRequest(w, "GitHub sign-in is not available yet")
-		return
+	var secret state.GitIdentitySecret
+	if input.GitHubLogin != "" {
+		login, err := g.completedGitHubLogin(account, input.GitHubLogin)
+		if err != nil {
+			gitIdentityFailure(w, r, err)
+			return
+		}
+		login.attach(&secret)
 	}
-	identity, err := g.CreateGitIdentity(r.Context(), account, input, state.GitIdentitySecret{})
+	identity, err := g.CreateGitIdentity(r.Context(), account, input, secret)
 	if err != nil {
 		gitIdentityFailure(w, r, err)
 		return
@@ -171,11 +183,20 @@ func (g *Gateway) updateGitIdentity(w http.ResponseWriter, r *http.Request, acco
 }
 
 func (g *Gateway) deleteGitIdentity(w http.ResponseWriter, r *http.Request, account string) {
+	ctx, id := r.Context(), r.PathValue("id")
+	defer g.lockGitIdentityKey(id)()
+	creds := g.store.Credentials()
 	if r.URL.Query().Get("remove_github_key") == "true" {
-		badRequest(w, "GitHub key removal is not available yet")
-		return
+		identity, err := creds.GitIdentity(ctx, account, id)
+		if err == nil {
+			err = g.removeGitHubKeys(ctx, identity)
+		}
+		if err != nil {
+			gitIdentityFailure(w, r, err)
+			return
+		}
 	}
-	writeGitIdentityMutation(w, r, g.store.Credentials().DeleteGitIdentity(r.Context(), account, r.PathValue("id")))
+	writeGitIdentityMutation(w, r, creds.DeleteGitIdentity(ctx, account, id))
 }
 
 func (g *Gateway) setGitIdentityDefault(w http.ResponseWriter, r *http.Request, account string) {
@@ -199,11 +220,23 @@ func (g *Gateway) replaceGitIdentityKey(w http.ResponseWriter, r *http.Request, 
 	if !network.ReadJSON(w, r, &input) {
 		return
 	}
+	ctx, id := r.Context(), r.PathValue("id")
+	defer g.lockGitIdentityKey(id)()
 	if input.Upload {
-		badRequest(w, "GitHub sign-in is not available yet")
-		return
+		identity, err := g.store.Credentials().GitIdentity(ctx, account, id)
+		if err == nil && identity.Secret.GHToken == "" {
+			err = gitIdentityInputError("attach a GitHub login before uploading an SSH key")
+		}
+		if err != nil {
+			gitIdentityFailure(w, r, err)
+			return
+		}
 	}
-	writeGitIdentityMutation(w, r, g.ReplaceGitIdentityKey(r.Context(), account, r.PathValue("id")))
+	err := g.ReplaceGitIdentityKey(ctx, account, id)
+	if err == nil && input.Upload {
+		err = g.publishGitIdentityKeys(ctx, account, id)
+	}
+	writeGitIdentityMutation(w, r, err)
 }
 
 func validGitIdentityPath(path string) bool {

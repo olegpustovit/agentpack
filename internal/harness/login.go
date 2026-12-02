@@ -23,6 +23,10 @@ type LoginFlow struct {
 	Answers []LoginAnswer
 	// Code finds a one-time code printed next to the link (device flows). Nil when there is none.
 	Code *regexp.Regexp
+	// Link restricts the URL shown when the command prints other links around its sign-in URL.
+	Link *regexp.Regexp
+	// PrivateOutput keeps terminal output out of login errors and diagnostics.
+	PrivateOutput bool
 	// Input says what the person pastes back after signing in: "" (nothing), "code", or "url"
 	// (the address the browser landed on).
 	Input string

@@ -2,6 +2,7 @@
 /api/
 /api/library/
 DELETE /api/agents/{harness}/login/{id}
+DELETE /api/git-identities/github/login/{step}
 DELETE /api/git-identities/{id}
 DELETE /api/git-identity-bindings
 DELETE /api/library/agentpacks/{id}
@@ -30,6 +31,10 @@ GET /api/events
 GET /api/folders
 GET /api/folders/found
 GET /api/git-identities
+GET /api/git-identities/github/login/{step}
+GET /api/git-identities/github/login/{step}/profile
+GET /api/git-identities/scan
+GET /api/git-identities/scan/key
 GET /api/git-identity
 GET /api/identity
 GET /api/library/agentpacks
@@ -96,6 +101,9 @@ POST /api/debug/timings
 POST /api/exec
 POST /api/folders
 POST /api/git-identities
+POST /api/git-identities/github/login
+POST /api/git-identities/import
+POST /api/git-identities/{id}/github/keys
 POST /api/git-identities/{id}/key
 POST /api/library/agentpacks
 POST /api/library/agentpacks/{id}/resolve
@@ -164,6 +172,7 @@ POST /api/worktrees/push
 POST /api/worktrees/remove
 PUT /api/agents/defaults
 PUT /api/git-identities/default
+PUT /api/git-identities/{id}/github
 PUT /api/git-identity-bindings
 PUT /api/omp/settings/{key}
 PUT /api/projects/mcp-login

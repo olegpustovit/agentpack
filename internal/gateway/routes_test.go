@@ -87,12 +87,21 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"PUT /api/worktrees/settings", "POST /api/worktrees/clean",
 		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
 		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
+		"POST /api/git-identities/github/login",
+		"GET /api/git-identities/github/login/{step}",
+		"DELETE /api/git-identities/github/login/{step}",
+		"GET /api/git-identities/github/login/{step}/profile",
+		"PUT /api/git-identities/{id}/github",
+		"POST /api/git-identities/{id}/github/keys",
+		"GET /api/git-identities/scan",
+		"GET /api/git-identities/scan/key",
+		"POST /api/git-identities/import",
 		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
 	}
 	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
 	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release"}
-	noETag := []string{"GET /api/projects/mcp-command", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle"}
+	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle"}
 	for _, row := range routeTable {
 		want := account
 		switch {
@@ -108,7 +117,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		}
 		if row.peer != peerNone {
 			wantPeer := peerWrite
-			if strings.HasPrefix(row.pattern, "GET ") && row.pattern != "GET /api/sessions/{id}/terminal" && row.pattern != "GET /api/projects/mcp-command" || slices.Contains(identityOnly, row.pattern) {
+			if strings.HasPrefix(row.pattern, "GET ") && row.pattern != "GET /api/sessions/{id}/terminal" && row.pattern != "GET /api/projects/mcp-command" && !row.meshOnly || slices.Contains(identityOnly, row.pattern) {
 				wantPeer = peerRead
 			}
 			if row.peer != wantPeer {
@@ -141,6 +150,15 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	old := []string{
 		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
 		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
+		"POST /api/git-identities/github/login",
+		"GET /api/git-identities/github/login/{step}",
+		"DELETE /api/git-identities/github/login/{step}",
+		"GET /api/git-identities/github/login/{step}/profile",
+		"PUT /api/git-identities/{id}/github",
+		"POST /api/git-identities/{id}/github/keys",
+		"GET /api/git-identities/scan",
+		"GET /api/git-identities/scan/key",
+		"POST /api/git-identities/import",
 		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
 		"GET /api/cache/{cache_key}", "POST /api/logs/ingest", "GET /api/logs/trace/{trace}", "GET /api/sync/log", "GET /api/sync/events", "POST /api/sync/main/release",
 		"GET /api/library/packages", "GET /api/library/agentpacks", "POST /api/library/agentpacks", "POST /api/library/latest", "POST /api/library/draft-state",
