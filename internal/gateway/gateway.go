@@ -109,6 +109,9 @@ type Gateway struct {
 	// resumePending holds the IDs of cut-off chats waiting to resume.
 	resumePending sync.Map
 
+	gitPushPermissions  gitPushPermissions
+	gitIdentityRestarts [16]sync.Mutex // serializes each session's override and worker restart
+
 	worktreeHistoryMu sync.Mutex
 	worktreeHistory   map[string]worktreeDivergence
 
@@ -396,6 +399,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerAgents(mux)
 	g.registerDiagnostics(mux)
 	g.registerMCPCredentials(mux)
+	g.registerGitIdentities(mux)
 	g.registerWorktrees(mux)
 	g.registerMoves(mux)
 	g.registerAgentDefaults(mux)
@@ -547,7 +551,7 @@ func writeSessionStart(w http.ResponseWriter, r *http.Request, info session.Sess
 		http.Error(w, "could not verify ACP session owner", http.StatusInternalServerError)
 		return
 	}
-	if errors.Is(err, errUnknownFolder) || errors.Is(err, errInvalidChatID) || errors.Is(err, errInvalidTerminalID) || errors.Is(err, errResumeOwnFolder) {
+	if errors.Is(err, errUnknownFolder) || errors.Is(err, errInvalidChatID) || errors.Is(err, errInvalidTerminalID) || errors.Is(err, errResumeOwnFolder) || errors.Is(err, errGitIdentityInput) {
 		badRequest(w, err.Error())
 		return
 	}

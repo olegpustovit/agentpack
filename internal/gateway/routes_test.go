@@ -85,6 +85,9 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"DELETE /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/logout", "GET /api/agents/shared",
 		"PUT /api/agents/defaults", "PUT /api/omp/settings/{key}", "DELETE /api/omp/settings/{key}", "POST /api/worktrees/remove", "POST /api/worktrees/push",
 		"PUT /api/worktrees/settings", "POST /api/worktrees/clean",
+		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
+		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
+		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
 	}
 	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
@@ -136,6 +139,9 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	}
 	// The expected peer allow list.
 	old := []string{
+		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
+		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
+		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
 		"GET /api/cache/{cache_key}", "POST /api/logs/ingest", "GET /api/logs/trace/{trace}", "GET /api/sync/log", "GET /api/sync/events", "POST /api/sync/main/release",
 		"GET /api/library/packages", "GET /api/library/agentpacks", "POST /api/library/agentpacks", "POST /api/library/latest", "POST /api/library/draft-state",
 		"GET /api/library/agentpacks/{id}", "PATCH /api/library/agentpacks/{id}", "DELETE /api/library/agentpacks/{id}", "GET /api/library/agentpacks/{id}/conflict",

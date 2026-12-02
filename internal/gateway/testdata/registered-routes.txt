@@ -2,6 +2,8 @@
 /api/
 /api/library/
 DELETE /api/agents/{harness}/login/{id}
+DELETE /api/git-identities/{id}
+DELETE /api/git-identity-bindings
 DELETE /api/library/agentpacks/{id}
 DELETE /api/library/drafts/{id}
 DELETE /api/library/replication/peers/{peer}
@@ -27,6 +29,8 @@ GET /api/debug/timings
 GET /api/events
 GET /api/folders
 GET /api/folders/found
+GET /api/git-identities
+GET /api/git-identity
 GET /api/identity
 GET /api/library/agentpacks
 GET /api/library/agentpacks/{id}
@@ -63,6 +67,7 @@ GET /api/sessions/{id}/blobs/{sha}
 GET /api/sessions/{id}/blobs/{sha}/held
 GET /api/sessions/{id}/conversation
 GET /api/sessions/{id}/git
+GET /api/sessions/{id}/git-identity
 GET /api/sessions/{id}/output
 GET /api/sessions/{id}/shells
 GET /api/sessions/{id}/terminal
@@ -78,6 +83,7 @@ GET /api/worktrees
 GET /api/worktrees/settings
 GET /healthz
 GET /mcp-oauth/callback
+PATCH /api/git-identities/{id}
 PATCH /api/library/agentpacks/{id}
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
@@ -89,6 +95,8 @@ POST /api/claim
 POST /api/debug/timings
 POST /api/exec
 POST /api/folders
+POST /api/git-identities
+POST /api/git-identities/{id}/key
 POST /api/library/agentpacks
 POST /api/library/agentpacks/{id}/resolve
 POST /api/library/agentpacks/{id}/revisions/{revision}/restore
@@ -155,6 +163,8 @@ POST /api/worktrees/clean
 POST /api/worktrees/push
 POST /api/worktrees/remove
 PUT /api/agents/defaults
+PUT /api/git-identities/default
+PUT /api/git-identity-bindings
 PUT /api/omp/settings/{key}
 PUT /api/projects/mcp-login
 PUT /api/projects/settings

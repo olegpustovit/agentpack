@@ -668,7 +668,7 @@ func TestMCPCredentialAgentsApprovalAndReservedNames(t *testing.T) {
 	if err := approve(given); err != nil {
 		t.Fatal(err)
 	}
-	for i, name := range []string{"PATH", "Path", "HOME", "SHELL", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "AGENTPACK_HOME", "agentpack_trace"} {
+	for i, name := range []string{"PATH", "Path", "HOME", "SHELL", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "AGENTPACK_HOME", "agentpack_trace", "GIT_AUTHOR_NAME", "git_config_count"} {
 		// A local MCP server may need such a name; only agents never get it.
 		label := fmt.Sprintf("server-%d", i)
 		id, err := save(label, name)

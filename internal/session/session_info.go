@@ -64,6 +64,8 @@ type SessionInfo struct {
 
 	// WorktreeOf is the main folder of the agentpack worktree Directory is in. Older peers omit it.
 	WorktreeOf string `json:"worktree_of,omitempty"`
+	// GitIdentity records the session override. An empty value selects the machine's Git settings.
+	GitIdentity *string `json:"git_identity,omitempty"`
 	// ResumePending marks a cut-off chat that resumes once sign-ins have synced. The owning gateway
 	// sets it on reads; it is not stored. Older peers omit it.
 	ResumePending bool `json:"resume_pending,omitempty"`

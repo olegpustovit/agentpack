@@ -66,7 +66,7 @@ func TestSessionsMigrationDefaultsAndEventIdentity(t *testing.T) {
 		"conversation_truncated": false, "archived_at": false, "archived_seq": false, "title": false, "goal": false, "subagents": false, "waiting": false, "parent_id": false, "tools": false, "worktree_of": false,
 		"model": false, "turns": false, "output_tokens": false, "input_tokens": false,
 		"cache_read_tokens": false, "cache_write_tokens": false, "cost_micros": false,
-		"wanted_config": false, "keep_native_subagents": false, "code_mode": false, "replace_shell": false, "closed_at": false,
+		"wanted_config": false, "keep_native_subagents": false, "code_mode": false, "replace_shell": false, "closed_at": false, "git_identity": false,
 	}
 	rows, err := store.Reader.Query("PRAGMA table_info(sessions)")
 	if err != nil {
@@ -79,7 +79,12 @@ func TestSessionsMigrationDefaultsAndEventIdentity(t *testing.T) {
 		if err := rows.Scan(&index, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
 			t.Fatal(err)
 		}
-		if _, known := columns[name]; !known || notNull != 1 || (name != "id" && !defaultValue.Valid) {
+		_, known := columns[name]
+		valid := notNull == 1 && (name == "id" || defaultValue.Valid)
+		if name == "git_identity" {
+			valid = kind == "TEXT" && notNull == 0 && !defaultValue.Valid
+		}
+		if !known || !valid {
 			t.Fatalf("invalid session column: name=%s not_null=%d default=%v", name, notNull, defaultValue)
 		}
 		columns[name] = true

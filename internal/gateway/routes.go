@@ -134,6 +134,16 @@ var routeTable = []route{
 	{pattern: "POST /api/logs/issues/{fingerprint}/reopen"},
 	{pattern: "POST /api/logs/issues/{fingerprint}/ignore"},
 
+	{pattern: "GET /api/git-identities", policy: owner, peer: peerRead},
+	{pattern: "POST /api/git-identities", policy: owner, peer: peerWrite},
+	{pattern: "PATCH /api/git-identities/{id}", policy: owner, peer: peerWrite},
+	{pattern: "DELETE /api/git-identities/{id}", policy: owner, peer: peerWrite},
+	{pattern: "PUT /api/git-identities/default", policy: owner, peer: peerWrite},
+	{pattern: "POST /api/git-identities/{id}/key", policy: owner, peer: peerWrite},
+	{pattern: "GET /api/git-identity", policy: owner, peer: peerRead},
+	{pattern: "PUT /api/git-identity-bindings", policy: owner, peer: peerWrite},
+	{pattern: "DELETE /api/git-identity-bindings", policy: owner, peer: peerWrite},
+
 	{pattern: "POST /api/mcp/servers", policy: owner, peer: peerWrite, timeout: timeoutMinute},
 	{pattern: "GET /api/mcp/credentials", timeout: timeoutMinute},
 	{pattern: "POST /api/mcp/credentials", timeout: timeoutMinute},
@@ -220,6 +230,7 @@ var routeTable = []route{
 	{pattern: "POST /api/sessions/{id}/input", peer: peerWrite, session: true},
 	{pattern: "GET /api/sessions/{id}/blobs/{sha}", peer: peerRead, session: true, timeout: timeoutLong},
 	{pattern: "GET /api/sessions/{id}/blobs/{sha}/held", peer: peerRead, session: true}, // this node's verified copy, never fetched
+	{pattern: "GET /api/sessions/{id}/git-identity", policy: owner, peer: peerRead, session: true},
 	{pattern: "GET /api/sessions/{id}/git", peer: peerRead, session: true},
 	{pattern: "POST /api/sessions/{id}/git/commit", peer: peerWrite, session: true},
 	{pattern: "POST /api/sessions/{id}/git/pr", peer: peerWrite, session: true},
