@@ -65,7 +65,7 @@ func TestAgentDefaultsRoutes(t *testing.T) {
 	}{
 		{"GET", "member", "", 200, original},
 		{"PUT", "member", `{"bypass_permissions":true}`, 403, state.AgentDefaults{}},
-		{"PUT", "owner", `{"unknown":false}`, 400, state.AgentDefaults{}},
+		{"PUT", "owner", `{"agentpack_tools":false,"unknown":false}`, 400, state.AgentDefaults{}},
 		{"PUT", "owner", `{"auto_approve_helpers":null}`, 400, state.AgentDefaults{}},
 		{"PUT", "owner", `{"bypass_permissions":true,"auto_approve_helpers":true}`, 200, unattended},
 		{"PUT", "owner", `{"agentpack_tools":false}`, 200, state.AgentDefaults{ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, RemoteCommands: true}},
