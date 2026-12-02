@@ -109,8 +109,12 @@ type Gateway struct {
 	// resumePending holds the IDs of cut-off chats waiting to resume.
 	resumePending sync.Map
 
-	gitPushPermissions  gitPushPermissions
-	gitIdentityRestarts [16]sync.Mutex // serializes each session's override and worker restart
+	ghBinary                string   // GitHub CLI override for tests
+	gitHubLogins            sync.Map // step ID -> *gitHubLogin
+	gitIdentityKeyLocks     [16]sync.Mutex
+	gitIdentityImportTarget func(context.Context, string) (*url.URL, error) // tests stand in a mesh peer
+	gitPushPermissions      gitPushPermissions
+	gitIdentityRestarts     [16]sync.Mutex // serializes each session's override and worker restart
 
 	worktreeHistoryMu sync.Mutex
 	worktreeHistory   map[string]worktreeDivergence
@@ -446,6 +450,10 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 		}
 		if row.policy != public && !local && email == "" {
 			http.Error(w, "login required", 401)
+			return
+		}
+		if row.meshOnly && (callerOf(r.Context()) != callerPeer || r.URL.Query().Has("node")) {
+			http.Error(w, "mesh access only", http.StatusForbidden)
 			return
 		}
 		if row.policy == cli && callerOf(r.Context()) != callerCLI {

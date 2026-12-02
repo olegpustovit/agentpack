@@ -61,13 +61,14 @@ func (class timeoutClass) client() time.Duration {
 // route is one row of the gateway's route table. The mux, the peer allow list, client timeouts,
 // tailnet transports, ETags and session routing are all derived from routeTable.
 type route struct {
-	pattern string
-	policy  policy
-	peer    peerAccess
-	timeout timeoutClass
-	session bool   // resolve the session row once and route the request to its owning node
-	noETag  bool   // streams, status and configuration are never answered with 304
-	worker  string // forwarded unchanged to the session's worker at /conversation+worker
+	pattern  string
+	policy   policy
+	peer     peerAccess
+	timeout  timeoutClass
+	session  bool   // resolve the session row once and route the request to its owning node
+	meshOnly bool   // direct authenticated mesh caller only, including before ?node= forwarding
+	noETag   bool   // streams, status and configuration are never answered with 304
+	worker   string // forwarded unchanged to the session's worker at /conversation+worker
 }
 
 var routeTable = []route{
@@ -135,11 +136,20 @@ var routeTable = []route{
 	{pattern: "POST /api/logs/issues/{fingerprint}/ignore"},
 
 	{pattern: "GET /api/git-identities", policy: owner, peer: peerRead},
-	{pattern: "POST /api/git-identities", policy: owner, peer: peerWrite},
+	{pattern: "POST /api/git-identities", policy: owner, peer: peerWrite, timeout: timeoutMinute},
 	{pattern: "PATCH /api/git-identities/{id}", policy: owner, peer: peerWrite},
-	{pattern: "DELETE /api/git-identities/{id}", policy: owner, peer: peerWrite},
+	{pattern: "DELETE /api/git-identities/{id}", policy: owner, peer: peerWrite, timeout: timeoutMinute},
 	{pattern: "PUT /api/git-identities/default", policy: owner, peer: peerWrite},
-	{pattern: "POST /api/git-identities/{id}/key", policy: owner, peer: peerWrite},
+	{pattern: "POST /api/git-identities/{id}/key", policy: owner, peer: peerWrite, timeout: timeoutMinute},
+	{pattern: "POST /api/git-identities/github/login", policy: owner, peer: peerWrite, timeout: timeoutMinute},
+	{pattern: "GET /api/git-identities/github/login/{step}", policy: owner, peer: peerRead, noETag: true},
+	{pattern: "DELETE /api/git-identities/github/login/{step}", policy: owner, peer: peerWrite},
+	{pattern: "GET /api/git-identities/github/login/{step}/profile", policy: owner, peer: peerRead, noETag: true},
+	{pattern: "PUT /api/git-identities/{id}/github", policy: owner, peer: peerWrite},
+	{pattern: "POST /api/git-identities/{id}/github/keys", policy: owner, peer: peerWrite, timeout: timeoutMinute},
+	{pattern: "GET /api/git-identities/scan", policy: owner, peer: peerRead, timeout: timeoutSlow},
+	{pattern: "GET /api/git-identities/scan/key", policy: owner, peer: peerWrite, meshOnly: true, noETag: true},
+	{pattern: "POST /api/git-identities/import", policy: owner, peer: peerWrite, timeout: timeoutMinute},
 	{pattern: "GET /api/git-identity", policy: owner, peer: peerRead},
 	{pattern: "PUT /api/git-identity-bindings", policy: owner, peer: peerWrite},
 	{pattern: "DELETE /api/git-identity-bindings", policy: owner, peer: peerWrite},

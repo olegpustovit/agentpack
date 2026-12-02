@@ -92,13 +92,46 @@ func (c Credentials) GitIdentityOptions(ctx context.Context, account string) ([]
 }
 
 func (c Credentials) InsertGitIdentity(ctx context.Context, identity GitIdentity) error {
+	return insertGitIdentity(ctx, c.s.DB, identity)
+}
+
+func insertGitIdentity(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, identity GitIdentity) error {
 	secret, err := json.Marshal(identity.Secret)
 	if err != nil {
 		return err
 	}
-	_, err = c.s.DB.ExecContext(ctx, "INSERT INTO git_identities("+gitIdentityColumns+") VALUES (?,?,?,?,?,?,?,?)",
+	_, err = db.ExecContext(ctx, "INSERT INTO git_identities("+gitIdentityColumns+") VALUES (?,?,?,?,?,?,?,?)",
 		identity.ID, identity.Account, identity.Label, identity.Name, identity.Email, identity.CreatedNode, identity.CreatedAt, string(secret))
 	return err
+}
+
+// ImportGitIdentities commits a machine import and its optional default together.
+func (c Credentials) ImportGitIdentities(ctx context.Context, identities []GitIdentity, defaultEmail string) error {
+	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
+		for _, identity := range identities {
+			var existing string
+			err := tx.QueryRowContext(ctx, "SELECT id FROM git_identities WHERE account=? AND lower(email)=lower(?) ORDER BY created_at,id LIMIT 1", identity.Account, identity.Email).Scan(&existing)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				if err := insertGitIdentity(ctx, tx, identity); err != nil {
+					return err
+				}
+			case err != nil:
+				return err
+			default:
+				identity.ID = existing
+			}
+			if identity.Email == defaultEmail {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO git_identity_defaults(account,identity_id) VALUES (?,?)
+					ON CONFLICT(account) DO UPDATE SET identity_id=excluded.identity_id`, identity.Account, identity.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // UpdateGitIdentity changes the supplied metadata fields without overwriting concurrent edits to other fields.

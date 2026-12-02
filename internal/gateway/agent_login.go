@@ -124,11 +124,6 @@ func (a *loginAttempt) current() loginStep {
 
 func (a *loginAttempt) run(ctx context.Context, replay []byte) {
 	defer a.cancel()
-	defer func() {
-		if a.flow.Cleanup != nil {
-			a.flow.Cleanup()
-		}
-	}()
 	go func() {
 		<-ctx.Done()
 		_ = stopLogin(a.session, a.grace)
@@ -152,6 +147,9 @@ func (a *loginAttempt) run(ctx context.Context, replay []byte) {
 		err = errors.New("sign-in was cancelled")
 	case err == nil:
 		err = a.failure(code)
+	}
+	if a.flow.Cleanup != nil {
+		a.flow.Cleanup()
 	}
 	a.mu.Lock()
 	if err != nil {
@@ -188,7 +186,11 @@ func (a *loginAttempt) observe(data []byte) {
 		}
 	}
 	if a.step.URL == "" {
-		a.step.URL = loginURL.FindString(screen)
+		link := a.flow.Link
+		if link == nil {
+			link = loginURL
+		}
+		a.step.URL = link.FindString(screen)
 	}
 	if a.step.URL != "" && a.flow.Code != nil && a.step.Code == "" {
 		a.step.Code = a.flow.Code.FindString(screen)
@@ -203,6 +205,9 @@ func (a *loginAttempt) observe(data []byte) {
 func (a *loginAttempt) failure(code int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.flow.PrivateOutput {
+		return fmt.Errorf("the login command exited with code %d", code)
+	}
 	lines := strings.Split(ansi.Strip(string(a.raw)), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
