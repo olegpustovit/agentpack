@@ -941,7 +941,7 @@ test("the composer continues a chat with another agent", async ({ page }) => {
     return route.fulfill({ json: { ...session, id: "chat-one", transport: "acp", harness: "codex" } })
   })
   await page.goto("/sessions/local/chat-one")
-  await page.getByRole("button", { name: "Claude", exact: true }).click()
+  await page.locator('[data-slot="composer-controls"]').getByRole("button", { name: "Claude", exact: true }).click()
   await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Options" }).click()
   await page.getByRole("menuitem", { name: "Continue with" }).click()
   await expect(page.getByRole("menuitemradio", { name: "Claude" })).toBeDisabled()
