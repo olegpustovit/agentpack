@@ -126,11 +126,13 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 		c.nested++
 		go func() {
 			var result json.RawMessage
-			var err error
-			if name == "sh" {
-				result, err = call(ctx, json.RawMessage(data))
-			} else {
-				result, err = c.callLoggedTool(ctx, name, json.RawMessage(data), call)
+			err := c.e.m.chatToolsOn(ctx, c.chat)
+			if err == nil {
+				if name == "sh" {
+					result, err = call(ctx, json.RawMessage(data))
+				} else {
+					result, err = c.callLoggedTool(ctx, name, json.RawMessage(data), call)
+				}
 			}
 			if ctx.Err() != nil {
 				return

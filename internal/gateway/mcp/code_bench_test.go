@@ -7,7 +7,11 @@ import (
 )
 
 func BenchmarkCodeCell(b *testing.B) {
-	e := newCodeEngine(&Server{home: b.TempDir()})
+	m, _ := testCodeServer(b)
+	const chat = "benchmark"
+	if _, err := m.store.DB.ExecContext(b.Context(), "INSERT INTO sessions(id, tools) VALUES (?, 1)", chat); err != nil {
+		b.Fatal(err)
+	}
 	cat := newCatalog()
 	cat.add(toolCatalogEntry{name: "echo", call: func(_ context.Context, data json.RawMessage) (json.RawMessage, error) {
 		return data, nil
@@ -20,7 +24,7 @@ func BenchmarkCodeCell(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
 				ctx, cancel := context.WithCancel(b.Context())
-				cell := &codeCell{e: e, ctx: ctx, cancel: cancel}
+				cell := &codeCell{e: m.codeMode, chat: chat, ctx: ctx, cancel: cancel}
 				out := cell.run(cat, bc.script)
 				cancel()
 				if out.Error != "" || out.Result != float64(42) {
