@@ -648,6 +648,8 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 				return &gitHubCheckoutError{safeErr}
 			}
 			input.worktreeBase = "refs/remotes/origin/" + gh.Branch
+			// The main folder's uncommitted changes belong to its own branch, not this one.
+			input.Carry = false
 		} else if current, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); current != gh.Branch {
 			where := cmp.Or(current, "a detached HEAD")
 			return gitHubInputError(fmt.Sprintf("%s is on %s; start in a new worktree to work on %s", top, where, gh.Branch))
