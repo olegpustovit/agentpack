@@ -20,8 +20,6 @@ test("view digits follow the physical key, whatever the layout types", async ({ 
   await expect(views).toBeVisible()
   // AZERTY: the unshifted digit row types punctuation.
   await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "&", code: "Digit2", metaKey: true, bubbles: true })))
-  await expect(page).toHaveURL(/\/library$/)
-  await page.keyboard.press("Meta+3")
   await expect(page).toHaveURL(/\/usage$/)
   await expect(views.getByRole("link", { name: "System" })).toHaveAttribute("aria-current", "page")
   // Safari keeps ⌘1–9 for itself, so ⌥⌘ switches too.
@@ -30,7 +28,7 @@ test("view digits follow the physical key, whatever the layout types", async ({ 
   // Plain keys outside a text field: G then a digit.
   await page.keyboard.press("g")
   await page.keyboard.press("2")
-  await expect(page).toHaveURL(/\/library$/)
+  await expect(page).toHaveURL(/\/usage$/)
 })
 
 test("sidebar toggle is on every list-detail view and survives view switch and reload", async ({ page }) => {
@@ -38,20 +36,14 @@ test("sidebar toggle is on every list-detail view and survives view switch and r
   const toggle = page.getByRole("button", { name: "Toggle sidebar" })
   const sidebar = page.getByRole("region", { name: "Sidebar" })
 
-  for (const path of ["/sessions", "/library"]) {
-    await page.goto(path)
-    await expect(toggle).toBeVisible()
-    await expect(toggle).toHaveAttribute("aria-expanded", "true")
-    await expect(sidebar).toBeVisible()
-  }
+  await page.goto("/sessions")
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toHaveAttribute("aria-expanded", "true")
+  await expect(sidebar).toBeVisible()
 
   await page.keyboard.press("Meta+Backslash")
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
   await expect(sidebar).toBeHidden()
-
-  await page.keyboard.press("Meta+2")
-  await expect(page).toHaveURL(/\/library$/)
-  await expect(toggle).toHaveAttribute("aria-expanded", "false")
 
   await page.reload()
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
@@ -72,13 +64,13 @@ test("the tab title counts the sessions that need you", async ({ page }) => {
   await expect(page).toHaveTitle("(1) Agentpack")
 })
 
-test("390 px shows all three tabs, none covered", async ({ page }) => {
+test("390 px shows both tabs, none covered", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   // /limits has the widest content: its table must not widen the window and push tabs off screen.
   for (const path of ["/sessions", "/limits"]) {
     await page.goto(path)
     const tabs = page.getByRole("navigation", { name: "Tabs" }).getByRole("link")
-    await expect(tabs).toHaveCount(3)
+    await expect(tabs).toHaveCount(2)
 
     for (const tab of await tabs.all()) {
       const href = await tab.getAttribute("href")
@@ -91,23 +83,6 @@ test("390 px shows all three tabs, none covered", async ({ page }) => {
       expect(hit).toBe(href)
     }
   }
-})
-
-test("phone Back remembers the filtered Library across search changes, browser history, and reload", async ({ page }) => {
-  await mockAPI(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto("/library?q=alpha")
-  await page.getByRole("link", { name: "Discover" }).click()
-  await page.getByRole("searchbox", { name: "Search catalog" }).fill("beta")
-  const back = page.getByRole("link", { name: "Back to Library" })
-  await expect(back).toHaveAttribute("href", "/library?q=alpha")
-  await page.goBack()
-  await expect(page).toHaveURL(/\/library\?q=alpha$/)
-  await page.goForward()
-  await page.reload()
-  await back.click()
-  await expect(page).toHaveURL(/\/library\?q=alpha$/)
-  await expect(page.getByRole("searchbox", { name: "Search library" })).toHaveValue("alpha")
 })
 
 test("the phone System tab opens Usage; Back and a second tap open its list", async ({ page }) => {
@@ -185,14 +160,13 @@ test("the skip link and palette are visible entry points and Settings moves focu
   await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible()
 })
 
-test("the Command palette stays in reach in the 320 px Library toolbar", async ({ page }) => {
+test("the Command palette stays in reach in the 320 px Sessions toolbar", async ({ page }) => {
   await mockAPI(page)
   await page.setViewportSize({ width: 320, height: 568 })
-  await page.goto("/library")
+  await page.goto("/sessions")
   const toolbar = page.locator('[data-slot="toolbar"]')
   const commands = toolbar.getByRole("button", { name: "Command palette" })
   await expect(commands).toBeVisible()
-  await expect(toolbar.getByRole("button", { name: "Save agentpack…" })).toBeVisible()
   const box = (await commands.boundingBox())!
   expect(box.x).toBeGreaterThanOrEqual(0)
   expect(box.x + box.width).toBeLessThanOrEqual(320)

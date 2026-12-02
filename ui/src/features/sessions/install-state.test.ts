@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { ProjectRow } from "@/lib/api-types"
 import { affectedAgents, canApplyDraft, destinationState, expectedPins, restartCopy, restorePlan, runLimited, type Destination, type InstallItem } from "./install-state"
 import type { SessionInfo } from "@/lib/api-types"
-import type { DraftReview } from "./mutations"
+import type { DraftReview } from "./package-mutations"
 
 const item: InstallItem = { module: "github.com/acme/alpha", commit: "abcd1234ef56", name: "alpha", cache_key: "key-1" }
 

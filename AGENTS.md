@@ -211,11 +211,7 @@ The gateway's browser app lives in `ui/` (Vite, Bun only; no Node or npm). `make
 | `/sessions` | `q`, `group`, `new`, `view` (`history`), `find` (text), `project` (folder name), `on` (node ID), `by` (agent) |
 | `/sessions/$machine/$sessionId` | same, plus `sub` (the subagent open in the main view) |
 | `/sessions/project/$machine/$folder` | same, plus `install` (focuses project search); `find` prefills project search |
-| `/library` | `q`, `type`, `sort`, `add` |
-| `/library/package/$` | same |
-| `/library/mcp/$name` | same |
-| `/library/discover` | same |
-| `/library/agentpack/$id` | same, plus `revision`, `restore` |
+| `/library`, `/library/*` | redirect to `/sessions` (Library view removed; packages are managed on the project page) |
 | `/system` | none. Desktop redirects to `/usage`; phones show the System list |
 | `/usage` | `range` (`day`, `week`, `month`), `back`, `metric`, and the filters `project` (folder name), `machine` (node ID), `agent` |
 | `/usage/$kind/$id` | redirects to `/usage` with that filter (`machine`, `agent`; old `project` links open unfiltered) |
@@ -228,7 +224,7 @@ The gateway's browser app lives in `ui/` (Vite, Bun only; no Node or npm). `make
 | `/settings/account`, `/settings/appearance`, `/settings/accessibility` | redirect to `/settings/general` |
 | `/settings/replication` | redirects to `/machines/topology` |
 
-The toolbar and phone tab bar hold three views, Sessions, Library and System (⌘1–3 or ⌥⌘1–3, since Safari keeps ⌘1–9, with Ctrl off Mac). System (`ui/src/features/system/`) uses a fixed 80 px icon rail on desktop and a full-width list on phones. Both show Usage, Limits and Topology, then General, Vault and Notifications under Settings. The sidebar toggle is available on Sessions and Library. Open a machine page from its row or graph node in Topology.
+The toolbar and phone tab bar hold two views, Sessions and System (⌘1–2 or ⌥⌘1–2, since Safari keeps ⌘1–9, with Ctrl off Mac). System (`ui/src/features/system/`) uses a fixed 80 px icon rail on desktop and a full-width list on phones. Both show Usage, Limits and Topology, then General, Vault and Notifications under Settings. The sidebar toggle is available on Sessions. Open a machine page from its row or graph node in Topology. Package install, remove and MCP sign-in live on the project page (`/sessions/project/…`).
 
 - **Session lifecycle:** Close records `closed_at` and keeps the chat in History. Reopen clears it. Chats moved to cold storage show Read-only.
 - **Peers update on their own schedule.** The gateway routinely talks to older peers, so API reads tolerate them: a 404 means `Needs update`, never a raw error, and a response shape that changed is normalized in its query. This is runtime interoperability and is not covered by the pre-release rule. Test new endpoints against a peer without them.

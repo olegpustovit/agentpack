@@ -35,7 +35,6 @@ export function PageNotFound() {
       <h1 className="text-(length:--fs-lg) font-semibold">No page at <bdi>{path}</bdi></h1>
       <nav aria-label="Go to a section" className="flex flex-wrap gap-(--s5)">
         <Link className={linkStyle} to="/sessions">Sessions</Link>
-        <Link className={linkStyle} to="/library">Library</Link>
         <Link className={linkStyle} to="/settings">Settings</Link>
       </nav>
     </AuthCard>

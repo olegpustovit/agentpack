@@ -4,7 +4,7 @@ import { createFileRoute, Outlet, redirect, useRouterState } from "@tanstack/rea
 import { RowSkeleton } from "@/components/kit/feedback"
 import { safeReturnTo } from "@/features/auth/return-to"
 import { EventsProvider } from "@/features/events/use-events"
-import { draftsQuery } from "@/features/library/queries"
+import { draftsQuery } from "@/features/sessions/package-queries"
 import { AppShell } from "@/features/shell/shell"
 import { SidebarProvider } from "@/features/shell/sidebar"
 import { routePosition } from "@/features/shell/views"
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/_app")({
 })
 
 function AppLayout() {
-  // Keep the shell's drafts read subscribed so reconnect catch-up refreshes it before Library opens.
+  // Keep drafts subscribed so reconnect catch-up refreshes pending installs in the session list.
   useQuery(draftsQuery)
   return (
     <EventsProvider>

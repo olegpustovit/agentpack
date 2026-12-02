@@ -64,41 +64,32 @@ Closing the terminal or tmux pane that launched an interactive agent stops that 
 
 Package changes automatically restart interactive sessions whose selected mode inputs changed. Restarting launches a fresh conversation unless the original agent command explicitly requested resume. Headless commands retain their pipes and continue running; they are not restarted because replaying a batch operation could duplicate work.
 
-## Library, installs, and offline work
+## Packages, installs, and offline work
 
-Save an agentpack from a session's menu to record its manifest, exact package pins,
-mode, and revision history under `$AGENTPACK_HOME/registry`. Enable automatic capture
-for that project to append a revision after successful lock, add, remove, update,
-or sync commands when its normalized content changes. MCP credentials stay in
-private local bindings; snapshots that depend on them show “Needs local configuration”.
-
-Install and restore sheets show the current pins before confirmation. Install can
-target several trusted recent folders, with at most two requests running per machine.
-Clear the restart checkbox to leave current agents running with their existing
-configuration. Restore previews additions, changes, and removals, backs up both
-definition files, and rolls them back if preparation fails. An interrupted restore
-is recovered under the definition lock on the next mutation or launch; preflight
-reports it without changing files.
+Install, remove and MCP sign-in live on each project's page in Sessions
+(`/sessions/project/…`, or **Install package…** from a chat). Search covers what
+is already installed there, packages pinned elsewhere in the mesh, and the public
+catalogs. MCP credentials stay in private local bindings.
 
 Gateways pair automatically: every gateway on the tailnet sharing allow list joins
 the mesh as soon as discovery reaches it, and an unclaimed one takes the peer's
-accounts. Mesh members receive accounts, chat history, limits and Library records,
+accounts. Mesh members receive accounts, chat history, limits and registry records,
 so keep the allow list to machines you trust. To add a removed machine again,
 turn on tailnet sharing and choose **Add** in System → Topology.
 
-Objects are immutable and named by their SHA-256, and secrets are stripped before hashing, so machines converge on the same objects. Edits made on two machines merge three-way against their common ancestor; every machine computes the identical merge, so they agree without coordinating. When both changed one value differently, nothing is overwritten: the agentpack shows a conflict in the Library until someone chooses a value, and later captures continue their own project’s branch meanwhile. A deletion wins over a concurrent edit.
+Objects are immutable and named by their SHA-256, and secrets are stripped before hashing, so machines converge on the same objects. Edits made on two machines merge three-way against their common ancestor; every machine computes the identical merge, so they agree without coordinating. A deletion wins over a concurrent edit.
 
 The gateway exposes last contact, schema version and sync progress. Shared state
-travels in bounded atomic change pages. Public Library records are validated
+travels in bounded atomic change pages. Public registry records are validated
 before a page commits; raw local credential bindings, terminal output and
 arbitrary project files are excluded. Deletion retains a tombstone, and CRR
 deletion clocks let an offline machine learn collection after reconnecting.
 
-Offline installs are saved drafts. Review rechecks the destination's identity,
-pins, and current diff before showing a confirmation; reconnect never installs
-automatically. If exact local-only package bytes are unavailable, the draft names
-their recorded holder. Registry replication carries records, not cache file trees.
-An imported revision that needs credentials must be configured locally before restore.
+Offline installs saved as drafts remain in the Sessions sidebar until reviewed.
+Review rechecks the destination's identity, pins, and current diff before showing
+a confirmation; reconnect never installs automatically. If exact local-only
+package bytes are unavailable, the draft names their recorded holder. Registry
+replication carries records, not cache file trees.
 
 The browser app can be installed as a PWA. Its API responses are never cached.
 Fit and zoom scale an agent's host terminal grid. A chat shell fits its grid
