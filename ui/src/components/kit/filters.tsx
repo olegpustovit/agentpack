@@ -27,12 +27,19 @@ export function FilterFacet({ label, active, onClear, children }: { label: strin
   )
 }
 
-export function FilterChip({ pressed, count, onClick, children }: { pressed: boolean; count: number | string; onClick: () => void; children: ReactNode }) {
+export function FilterChip({ pressed, count, onClick, disabled, children }: {
+  pressed: boolean
+  count: number | string
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+}) {
   return (
-    <button type="button" aria-pressed={pressed} onClick={onClick}
+    <button type="button" aria-pressed={pressed} disabled={disabled} onClick={onClick}
       className={cn(
         "group/chip inline-flex h-(--ctl-h-sm) items-center gap-(--s2) rounded-(--r-pill) px-(--s4) text-(length:--fs-sm) transition-colors duration-(--dur-1)",
         "bg-(--sunken) hover:bg-(--hover) aria-pressed:bg-(--accent-tint) aria-pressed:text-(--accent) aria-pressed:shadow-[inset_0_0_0_.5px_var(--accent)]",
+        "disabled:pointer-events-none disabled:opacity-50",
         count === 0 && !pressed ? "text-(--fg3)" : "text-(--fg)",
       )}>
       {children}

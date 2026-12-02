@@ -37,36 +37,18 @@ export function saveStartChoices(directory: string, choices: StartChoices) {
 }
 
 const filtersKey = "agentpack.projectFilters"
-type ProjectFilters = { machine: string; agent: string }
+export type ProjectFilters = { machine: string; agent: string; github: boolean }
 
 export function loadProjectFilters(): ProjectFilters {
   const saved = read<ProjectFilters>(filtersKey)
   return {
     machine: typeof saved?.machine === "string" ? saved.machine : "all",
     agent: typeof saved?.agent === "string" ? saved.agent : "all",
+    // Absent means on: GitHub results are the default until the person turns them off.
+    github: saved?.github !== false,
   }
 }
 
 export function saveProjectFilters(filters: ProjectFilters) {
   write(filtersKey, filters)
-}
-
-const sourceKey = "agentpack.newSession.source"
-export type SessionSource = "recent" | "github"
-type SessionSourceChoices = { source?: SessionSource; account?: string }
-
-export function loadSessionSource(): SessionSourceChoices {
-  const saved = read<SessionSourceChoices>(sourceKey) ?? {}
-  return {
-    source: saved.source === "github" || saved.source === "recent" ? saved.source : undefined,
-    account: typeof saved.account === "string" ? saved.account : undefined,
-  }
-}
-
-export function saveSessionSource(choices: SessionSourceChoices) {
-  const current = loadSessionSource()
-  write(sourceKey, {
-    source: choices.source ?? current.source,
-    account: choices.account !== undefined ? choices.account : current.account,
-  })
 }
