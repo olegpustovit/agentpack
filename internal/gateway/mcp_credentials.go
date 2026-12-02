@@ -557,7 +557,8 @@ func (g *Gateway) ownedMCPCredential(w http.ResponseWriter, r *http.Request) (mc
 func agentEnvName(name string) bool {
 	upper := strings.ToUpper(name)
 	return envNamePattern.MatchString(name) && upper != "PATH" && upper != "HOME" && upper != "SHELL" &&
-		!strings.HasPrefix(upper, "LD_") && !strings.HasPrefix(upper, "DYLD_") && !strings.HasPrefix(upper, "AGENTPACK_")
+		!strings.HasPrefix(upper, "LD_") && !strings.HasPrefix(upper, "DYLD_") && !strings.HasPrefix(upper, "AGENTPACK_") &&
+		!strings.HasPrefix(upper, "GIT_")
 }
 
 // reservedForAgents refuses an env credential that is given to agents, or is about to be, while it
@@ -606,6 +607,30 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 		if used {
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
+	}
+	_, identity, err := g.resolveGitIdentity(ctx, owner.User, info, false)
+	if err != nil {
+		return secrets, err
+	}
+	if identity.ID != "" {
+		env, err := gitIdentityEnv(g.options.Home, identity)
+		if err != nil {
+			return secrets, err
+		}
+		if secrets.Env == nil {
+			secrets.Env = make(map[string]string, len(env))
+		}
+		if _, ok := env["GH_TOKEN"]; ok {
+			for name := range secrets.Env {
+				if strings.EqualFold(name, "GH_TOKEN") {
+					delete(secrets.Env, name)
+				}
+			}
+		}
+		for name, value := range env {
+			secrets.Env[name] = value
+		}
+		secrets.Credentials = append(secrets.Credentials, identity.ID)
 	}
 	return secrets, nil
 }

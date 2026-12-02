@@ -81,6 +81,10 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 		writeSessionStart(w, r, info, err)
 		return
 	}
+	if err := g.validateGitIdentityOverride(r.Context(), actor, input.GitIdentity); err != nil {
+		writeSessionStart(w, r, session.SessionInfo{}, err)
+		return
+	}
 	if input.Resume != "" && input.AgentSessionID == "" {
 		input.AgentSessionID = input.Resume
 	}
@@ -100,7 +104,7 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	}
 	info := session.SessionInfo{
 		Directory: input.Directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
-		Transport: input.Transport, AgentSessionID: input.AgentSessionID, ParentID: input.ParentID,
+		Transport: input.Transport, AgentSessionID: input.AgentSessionID, ParentID: input.ParentID, GitIdentity: input.GitIdentity,
 	}
 	if err := g.applyAgentDefaults(r.Context(), &info, input.Tools); err != nil {
 		fail(w, r, err)
@@ -246,9 +250,15 @@ func (g *Gateway) serveUpdateSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) serveRestartSession(w http.ResponseWriter, r *http.Request) {
-	var input network.RestartOperation
+	var input struct {
+		network.RestartOperation
+		GitIdentity *string `json:"git_identity"`
+	}
 	if !network.ReadJSON(w, r, &input) {
 		return
+	}
+	if input.OperationID == "" && input.GitIdentity != nil {
+		input.OperationID = network.RandomToken()[:32]
 	}
 	if !network.ValidOperationID(input.OperationID) {
 		http.Error(w, "restart requires a valid operation_id", http.StatusBadRequest)
@@ -257,7 +267,20 @@ func (g *Gateway) serveRestartSession(w http.ResponseWriter, r *http.Request) {
 	if !g.authorizeACPWriteByID(w, r, r.PathValue("id")) {
 		return
 	}
-	if err := network.RestartWorker(r.Context(), g.options.Home, r.PathValue("id"), input.OperationID); err != nil {
+	id := r.PathValue("id")
+	if input.GitIdentity != nil {
+		lock := &g.gitIdentityRestarts[int(sha256.Sum256([]byte(id))[0])%len(g.gitIdentityRestarts)]
+		lock.Lock()
+		defer lock.Unlock()
+		if err := g.saveGitIdentityRestart(r.Context(), id, input.OperationID, *input.GitIdentity); err != nil {
+			gitIdentityFailure(w, r, err)
+			return
+		}
+	}
+	if err := network.RestartWorker(r.Context(), g.options.Home, id, input.OperationID); err != nil {
+		if event := obs.From(r.Context()); event != nil {
+			event.Fail(err)
+		}
 		if errors.Is(err, network.ErrWorkerControlRejected) {
 			http.Error(w, "session restart was rejected", http.StatusConflict)
 		} else {
@@ -363,6 +386,9 @@ type chatStartRequest struct {
 	Place          string `json:"place,omitempty"`
 	FirstMessage   string `json:"first_message,omitempty"`
 	Tools          *bool  `json:"tools,omitempty"`
+
+	GitIdentity *string `json:"git_identity,omitempty"`
+
 	// Worktree is "new" or an existing worktree of Directory; Carry brings uncommitted changes.
 	Worktree     string `json:"worktree,omitempty"`
 	WorktreeName string `json:"worktree_name,omitempty"`
@@ -448,10 +474,13 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	if info, err := readStartClaim(ctx, g.store.Reader, input.ID, fingerprint[:]); !errors.Is(err, sql.ErrNoRows) {
 		return info, err
 	}
+	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
+		return session.SessionInfo{}, err
+	}
 	info := session.SessionInfo{
 		ID: input.ID, Directory: filepath.Clean(input.Directory), DefinitionRoot: input.definitionRoot, Harness: input.Harness,
 		Mode: input.Mode, Transport: input.Transport, AgentSessionID: network.CmpOr(input.AgentSessionID, input.Resume),
-		ParentID: input.ParentID, StartedBy: &actor,
+		ParentID: input.ParentID, StartedBy: &actor, GitIdentity: input.GitIdentity,
 		ConversationState: "starting", Reachable: true,
 	}
 	if input.forkSessionID != "" {
@@ -625,6 +654,9 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 	if info, err := g.terminalStartClaim(ctx, actor, input.ID, fingerprint[:]); !errors.Is(err, sql.ErrNoRows) {
 		return info, err
 	}
+	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
+		return session.SessionInfo{}, err
+	}
 	resume := network.CmpOr(input.AgentSessionID, input.Resume)
 	if input.Worktree != "" && resume != "" {
 		return session.SessionInfo{}, errResumeOwnFolder
@@ -664,7 +696,7 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 	}
 	launched, err := g.startSession(ctx, actor, session.SessionInfo{
 		ID: input.ID, Directory: directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
-		Transport: input.Transport, AgentSessionID: resume, ParentID: input.ParentID,
+		Transport: input.Transport, AgentSessionID: resume, ParentID: input.ParentID, GitIdentity: input.GitIdentity,
 	}, "")
 	if err != nil {
 		return session.SessionInfo{}, err
