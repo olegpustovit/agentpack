@@ -743,37 +743,56 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	return moveReady{Directory: directory, WorktreeOf: main, DefinitionRoot: g.definitionRootFor(ctx, main), FolderID: folderID, Branch: branch}, nil
 }
 
+// resolveProjectPath returns an existing checkout with the same normalized origin, or the next free
+// projectsRoot path (<workspace>/projects/<slug>, suffixed -2.. on collision).
+func (g *Gateway) resolveProjectPath(ctx context.Context, origin, name string) (path string, reuse bool) {
+	root := projectsRoot(g.workspaceFolder(ctx))
+	if origin != "" {
+		if top, ok := g.projectWithOrigin(ctx, normalizeOrigin(origin), root); ok {
+			return top, true
+		}
+	}
+	slug := worktreeSlug(name)
+	dir := filepath.Join(root, slug)
+	for n := 2; n < 50; n++ {
+		if _, err := os.Lstat(dir); err != nil {
+			break
+		}
+		dir = filepath.Join(root, fmt.Sprintf("%s-%d", slug, n))
+	}
+	return dir, false
+}
+
+// ensureProjectCheckout reuses an existing checkout with the same normalized origin, or creates one
+// under projectsRoot by cloning origin (or initializing an empty repository when origin is empty).
+func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, name string, env, cloneArgs []string) (top string, reuse bool, err error) {
+	dir, reuse := g.resolveProjectPath(ctx, origin, name)
+	if reuse {
+		return dir, true, nil
+	}
+	root := projectsRoot(g.workspaceFolder(ctx))
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", false, err
+	}
+	args := []string{"init", "--quiet", dir}
+	if origin != "" {
+		args = append([]string{"clone", "--quiet"}, cloneArgs...)
+		args = append(args, "--", origin, dir)
+	}
+	if _, err := runGitEnv(ctx, gitSlowTimeout, root, env, args...); err != nil {
+		return "", false, err
+	}
+	top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+	return top, false, err
+}
+
 // moveProject is the repository the chat continues in: one here with the same origin (recent folders,
 // found folders, the workspace's projects), else a clone with this machine's own credentials; a
 // repository with no origin is rebuilt from the full bundle.
 // shortcut: a repository with no origin makes a new copy for every chat moved, as nothing identifies it.
 func (g *Gateway) moveProject(ctx context.Context, offer moveOffer) (string, error) {
-	folder := g.workspaceFolder(ctx)
-	root := projectsRoot(folder)
-	if offer.Origin != "" {
-		if top, ok := g.projectWithOrigin(ctx, normalizeOrigin(offer.Origin), root); ok {
-			return top, nil
-		}
-	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return "", err
-	}
-	name := worktreeSlug(offer.Name)
-	dir := filepath.Join(root, name)
-	for n := 2; n < 50; n++ {
-		if _, err := os.Lstat(dir); err != nil {
-			break
-		}
-		dir = filepath.Join(root, fmt.Sprintf("%s-%d", name, n))
-	}
-	args := []string{"init", "--quiet", dir}
-	if offer.Origin != "" {
-		args = []string{"clone", "--quiet", "--", offer.Origin, dir}
-	}
-	if _, err := runGit(ctx, gitSlowTimeout, root, args...); err != nil {
-		return "", err
-	}
-	return gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+	top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.Name, nil, nil)
+	return top, err
 }
 
 func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) (string, bool) {

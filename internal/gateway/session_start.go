@@ -67,6 +67,10 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 		actor = session.BrowserActor(g.auth.email(r))
 	}
 	if input.Transport == "shell" {
+		if input.GitHub != nil {
+			badRequest(w, "shell sessions cannot start from a GitHub repository")
+			return
+		}
 		g.startShell(w, r, actor, input)
 		return
 	}
@@ -87,6 +91,10 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Resume != "" && input.AgentSessionID == "" {
 		input.AgentSessionID = input.Resume
+	}
+	if err := g.prepareGitHubStart(r.Context(), actor, &input); err != nil {
+		writeSessionStart(w, r, session.SessionInfo{}, err)
+		return
 	}
 	definitionRoot := ""
 	if input.Worktree != "" {
@@ -387,7 +395,8 @@ type chatStartRequest struct {
 	FirstMessage   string `json:"first_message,omitempty"`
 	Tools          *bool  `json:"tools,omitempty"`
 
-	GitIdentity *string `json:"git_identity,omitempty"`
+	GitIdentity *string             `json:"git_identity,omitempty"`
+	GitHub      *gitHubSessionStart `json:"github,omitempty"`
 
 	// Worktree is "new" or an existing worktree of Directory; Carry brings uncommitted changes.
 	Worktree     string `json:"worktree,omitempty"`
@@ -475,6 +484,9 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		return info, err
 	}
 	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
+		return session.SessionInfo{}, err
+	}
+	if err := g.prepareGitHubStart(ctx, actor, &input); err != nil {
 		return session.SessionInfo{}, err
 	}
 	info := session.SessionInfo{
@@ -655,6 +667,9 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 		return info, err
 	}
 	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
+		return session.SessionInfo{}, err
+	}
+	if err := g.prepareGitHubStart(ctx, actor, &input); err != nil {
 		return session.SessionInfo{}, err
 	}
 	resume := network.CmpOr(input.AgentSessionID, input.Resume)

@@ -114,7 +114,10 @@ type Gateway struct {
 	gitIdentityKeyLocks     [16]sync.Mutex
 	gitIdentityImportTarget func(context.Context, string) (*url.URL, error) // tests stand in a mesh peer
 	gitPushPermissions      gitPushPermissions
-	gitIdentityRestarts     [16]sync.Mutex // serializes each session's override and worker restart
+	gitIdentityRestarts     [16]sync.Mutex                  // serializes each session's override and worker restart
+	gitHubAPIBase           string                          // empty: https://api.github.com; tests point at httptest
+	gitHubCloneURL          func(owner, name string) string // nil: https://github.com/<owner>/<name>.git
+	gitHubCache             gitHubCache
 
 	worktreeHistoryMu sync.Mutex
 	worktreeHistory   map[string]worktreeDivergence
@@ -405,6 +408,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerMCPCredentials(mux)
 	g.registerGitIdentities(mux)
 	g.registerGitIdentityTargetBindings(mux)
+	g.registerGitHub(mux)
 	g.registerWorktrees(mux)
 	g.registerMoves(mux)
 	g.registerAgentDefaults(mux)
@@ -540,6 +544,19 @@ func writeSessionStart(w http.ResponseWriter, r *http.Request, info session.Sess
 		gitFailure(w, r, http.StatusUnprocessableEntity, worktree.error, map[string]any{"field": "worktree"})
 		return
 	}
+	var ghCheckout *gitHubCheckoutError
+	if errors.As(err, &ghCheckout) {
+		gitFailure(w, r, http.StatusUnprocessableEntity, ghCheckout.error, map[string]any{"field": "github"})
+		return
+	}
+	if errors.Is(err, errGitHubForbidden) {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if errors.Is(err, errGitHubIdentityMissing) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
 	if errors.Is(err, errTerminalStartUnknown) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -560,7 +577,7 @@ func writeSessionStart(w http.ResponseWriter, r *http.Request, info session.Sess
 		http.Error(w, "could not verify ACP session owner", http.StatusInternalServerError)
 		return
 	}
-	if errors.Is(err, errUnknownFolder) || errors.Is(err, errInvalidChatID) || errors.Is(err, errInvalidTerminalID) || errors.Is(err, errResumeOwnFolder) || errors.Is(err, errGitIdentityInput) {
+	if errors.Is(err, errUnknownFolder) || errors.Is(err, errInvalidChatID) || errors.Is(err, errInvalidTerminalID) || errors.Is(err, errResumeOwnFolder) || errors.Is(err, errGitIdentityInput) || errors.Is(err, errGitHubInput) {
 		badRequest(w, err.Error())
 		return
 	}

@@ -41,7 +41,7 @@ The private key is written by the gateway of the node that starts the session to
 
 ## HTTP API
 
-All routes require an owner browser account or the local CLI (same policy as the Vault's MCP credential routes), honour `?node=` proxying, and record failures through `internal/obs`. JSON field names below are exact; the web UI in `ui/src/features/git-identities/model.ts` reads them.
+All `/api/git-identities*` and `/api/git-identity*` routes require an owner browser account or the local CLI (same policy as the Vault's MCP credential routes), honour `?node=` proxying, and record failures through `internal/obs`. The `/api/github/*` routes use regular session authentication (same as `/api/sessions`), and each account can use only its own identities. JSON field names below are exact; the web UI in `ui/src/features/git-identities/model.ts` reads them.
 
 | Route | Body / query | Response |
 |---|---|---|
@@ -66,7 +66,11 @@ All routes require an owner browser account or the local CLI (same policy as the
 | `DELETE /api/git-identity-bindings/target` (per node) | `{scope, target}` | `{}`; removes that binding |
 | `GET /api/sessions/{id}/git-identity` | | `Resolved` for that session (`via: "session"` when overridden) |
 | `POST /api/sessions/{id}/restart` | adds optional `{git_identity}` | restarts with the new override |
-| `POST /api/sessions` | adds optional `git_identity` | |
+| `POST /api/sessions` | adds optional `git_identity` and `github: {account, owner, name, branch?}` | resolves or clones the repository on the target node before starting |
+| `GET /api/github/accounts` | | `{accounts: [{id, login, name, owners: [string]}]}` — the caller's identities that carry a GitHub token; `owners` is the login plus visible organizations (cached 10 minutes) |
+| `GET /api/github/repos?account=ID&q=TEXT&cursor=C` | | `{repos: [{owner, name, private, default_branch, clone_url, pushed_at}], next}` — newest push first, filtered by `q`, paged, cached 1 minute per account and query |
+| `GET /api/github/branches?account=ID&owner=O&name=N` | | `{branches: [string], default_branch}` |
+| `GET /api/github/checkout?owner=O&name=N` (per node via `?node=`) | | `{path, reuse}` — reuses an existing checkout with the same normalized `origin`, or returns `<workspace>/projects/<slug>` (`-2..` on collision) |
 
 `Identity` = `{id, label, name, email, uses, github?: {login, verified_emails, noreply}, key?: {fingerprint, public_key, on_github}}`. `uses` counts bindings.
 
