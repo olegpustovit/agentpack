@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,14 +30,18 @@ func TestLargePeerTraceUsesBoundedPagesWithoutTruncation(t *testing.T) {
 	}
 	trace := obs.NewTrace().ID
 	events := make([]obs.Event, 1600)
+	detail := strings.Repeat("x", 4096)
 	for i := range events {
 		events[i] = obs.Event{TS: time.Now().Add(-time.Minute).Truncate(time.Microsecond).Add(time.Duration(i) * time.Microsecond), TraceID: trace, SpanID: fmt.Sprintf("%016x", i+1), NodeID: "source", Kind: "http", Level: "info", Attrs: map[string]any{}}
 		for j := range 4 {
-			events[i].Attrs[fmt.Sprintf("detail_%d", j)] = strings.Repeat("x", 4096)
+			events[i].Attrs[fmt.Sprintf("detail_%d", j)] = detail
 		}
 	}
-	if err := source.logs.Import(t.Context(), events); err != nil {
-		t.Fatal(err)
+	// Match the mesh upload size so fixture setup exercises bounded flushes.
+	for batch := range slices.Chunk(events, 16) {
+		if err := source.logs.Import(t.Context(), batch); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mux := http.NewServeMux()
 	source.registerDiagnostics(mux)

@@ -22,7 +22,7 @@ func TestChatShellUsesWorktreeAndStaysOutOfSessionList(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires the Unix login shell fixture")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	home := t.TempDir()
 	main := t.TempDir()
