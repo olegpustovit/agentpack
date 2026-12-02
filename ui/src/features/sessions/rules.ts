@@ -72,6 +72,7 @@ export function startSessionBody(input: {
   worktreeName?: string
   carry?: boolean
   gitIdentity?: string
+  github?: { account: string; owner: string; name: string; branch: string }
 }) {
   // Whether this start carries a first message: its text and its images travel together.
   const sending = input.view === "chat" && (!input.agentSessionId || input.sendOnResume)
@@ -89,6 +90,7 @@ export function startSessionBody(input: {
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(input.gitIdentity !== undefined ? { git_identity: input.gitIdentity } : {}),
+    ...(input.github ? { github: input.github } : {}),
     ...(input.worktree ? { worktree: input.worktree, ...(input.worktreeName ? { worktree_name: input.worktreeName } : {}), ...(input.carry ? { carry: true } : {}) } : {}),
   }
 }

@@ -548,3 +548,105 @@ test("composer loads and caches @ tracked file hints on demand, scopes by machin
   await expect.poll(() => starts).toHaveLength(1)
   expect(starts[0]).toMatchObject({ directory: "/srv/legacy-app", first_message: "Inspect @foobar" })
 })
+
+test.describe("GitHub source", () => {
+  const account = { id: "gh-1", login: "octo-dev", name: "Octo", owners: ["octo-dev", "acme-labs"] }
+  const repos = [
+    { owner: "octo-dev", name: "agentpack", private: true, default_branch: "dev", clone_url: "https://github.com/octo-dev/agentpack.git", pushed_at: "2026-01-02T00:00:00Z" },
+    { owner: "acme-labs", name: "gateway", private: true, default_branch: "main", clone_url: "https://github.com/acme-labs/gateway.git", pushed_at: "2026-01-01T00:00:00Z" },
+  ]
+  test("lists repos, clones when needed, and posts github on start", async ({ page }) => {
+    const starts: unknown[] = []
+    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: [account] } }))
+    await page.route("**/api/github/repos**", (route) => route.fulfill({ json: { repos } }))
+    await page.route("**/api/github/branches**", (route) => route.fulfill({ json: { branches: ["dev", "main"], default_branch: "dev" } }))
+    await page.route("**/api/github/checkout**", (route) => route.fulfill({ json: { path: "/Users/dev/.agentpack/projects/agentpack", reuse: false } }))
+    await page.route("**/api/sessions", async (route) => {
+      if (route.request().method() === "POST") {
+        starts.push(route.request().postDataJSON())
+        return route.fulfill({ json: {
+          id: `gh-session-${starts.length}`,
+          state: { interactive: starts.length === 2, running: true, restarting: false, rows: 24, columns: 80, exit_code: 0 },
+          harness: "claude",
+          mode: "default",
+          directory: "/Users/dev/.agentpack/projects/agentpack",
+          transport: starts.length === 2 ? "terminal" : "acp",
+        } })
+      }
+      return route.fallback()
+    })
+
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
+    const reposNav = sheet.getByRole("navigation", { name: "Repositories" })
+    await expect(reposNav.getByRole("button", { name: /agentpack/ })).toBeVisible()
+    await expect(reposNav.locator("[data-slot=group-header]", { hasText: "acme-labs" })).toBeVisible()
+    await expect(sheet.getByText("github.com/octo-dev/agentpack")).toBeVisible()
+    await expect(sheet.getByText("/Users/dev/.agentpack/projects/agentpack")).toBeVisible()
+    await expect(sheet.getByRole("textbox", { name: "First message" })).toBeVisible()
+    await sheet.getByRole("textbox", { name: "First message" }).fill("Review the clone")
+    const start = sheet.getByRole("button", { name: "Start and send" })
+    await expect(start).toBeEnabled()
+    await start.click()
+    await expect.poll(() => starts).toHaveLength(1)
+    expect(starts[0]).toMatchObject({
+      directory: "/Users/dev/.agentpack/projects/agentpack",
+      transport: "acp",
+      first_message: "Review the clone",
+      github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },
+    })
+  })
+
+  test("GitHub terminal start posts transport terminal with github", async ({ page }) => {
+    const starts: unknown[] = []
+    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: [account] } }))
+    await page.route("**/api/github/repos**", (route) => route.fulfill({ json: { repos } }))
+    await page.route("**/api/github/branches**", (route) => route.fulfill({ json: { branches: ["dev", "main"], default_branch: "dev" } }))
+    await page.route("**/api/github/checkout**", (route) => route.fulfill({ json: { path: "/Users/dev/.agentpack/projects/agentpack", reuse: false } }))
+    await page.route("**/api/sessions", async (route) => {
+      if (route.request().method() === "POST") {
+        starts.push(route.request().postDataJSON())
+        return route.fulfill({ json: {
+          id: "gh-term",
+          state: { interactive: true, running: true, restarting: false, rows: 24, columns: 80, exit_code: 0 },
+          harness: "claude",
+          mode: "default",
+          directory: "/Users/dev/.agentpack/projects/agentpack",
+          transport: "terminal",
+        } })
+      }
+      return route.fallback()
+    })
+
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
+    await expect(sheet.getByRole("navigation", { name: "Repositories" }).getByRole("button", { name: /agentpack/ })).toBeVisible()
+    await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
+    await sheet.getByRole("button", { name: "Open terminal", exact: true }).click()
+    await expect.poll(() => starts).toHaveLength(1)
+    expect(starts[0]).toMatchObject({
+      transport: "terminal",
+      github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },
+    })
+    expect(starts[0]).not.toHaveProperty("first_message")
+  })
+
+  test("empty accounts explain Vault", async ({ page }) => {
+    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: [] } }))
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
+    await expect(sheet.getByText("No GitHub accounts")).toBeVisible()
+    await expect(sheet.getByRole("link", { name: "Settings › Vault" })).toHaveAttribute("href", "/settings/connections")
+  })
+
+  test("an older gateway without GitHub routes needs an update", async ({ page }) => {
+    await page.route("**/api/github/accounts", (route) => route.fulfill({ status: 404, body: "not found" }))
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
+    await expect(sheet.getByText("Needs update", { exact: true })).toBeVisible()
+  })
+})
