@@ -1562,6 +1562,9 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 		if !slices.Equal(launch.Environment, []string{"VAULT_TOKEN=from-the-machine"}) {
 			t.Fatal("the launch itself changed")
 		}
+		if slices.Contains(process.shellEnv, "VAULT_TOKEN=s3cret-value") || !slices.Contains(process.shellEnv, "VAULT_TOKEN=from-the-machine") {
+			t.Fatal("the shell must only receive the ordinary launch environment")
+		}
 		return process.cmd.Env
 	}
 	// The last entry of a name is the one the process sees.

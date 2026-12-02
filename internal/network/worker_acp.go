@@ -348,7 +348,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		cleanup()
 		return nil, nil, explainACPAuthRequired(err, target)
 	}
-	conv.setShell(newChatShell(ctx, client, cmd.Env, launch, launchCtx, target))
+	conv.setShell(newChatShell(ctx, client, process.shellEnv, launch, launchCtx, target))
 	prompter.ready(setup)
 	launch.Session.AgentSessionID = setup.AgentSessionID
 	conv.stderr = stderr
@@ -374,6 +374,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 // acpProcess is an ACP adapter process wired to a client connection.
 type acpProcess struct {
 	cmd                  *exec.Cmd
+	shellEnv             []string
 	conn                 *sdkacp.ClientSideConnection
 	stdin                io.WriteCloser
 	rewriter             *rewriteStdin
@@ -391,8 +392,9 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 	agentOutR, agentOutW := io.Pipe()
 	clientInR, clientInW := io.Pipe()
 	cmd.Stdout, cmd.Stderr, cmd.Dir = agentOutW, stderr, workspace
-	cmd.Env = workerAgentEnvironment(launch.Environment, cmd.Env, workspace)
-	cmd.Env = append(cmd.Env, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
+	shellEnv := workerAgentEnvironment(launch.Environment, cmd.Env, workspace)
+	shellEnv = append(shellEnv, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
+	cmd.Env = shellEnv
 	if launch.secretsHome != "" {
 		cmd.Env = append(cmd.Env, agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)...)
 	}
@@ -407,7 +409,7 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 		}
 		return line
 	}}
-	process := &acpProcess{cmd: cmd, stdin: stdin, rewriter: rewriter, agentOutR: agentOutR, agentOutW: agentOutW,
+	process := &acpProcess{cmd: cmd, shellEnv: shellEnv, stdin: stdin, rewriter: rewriter, agentOutR: agentOutR, agentOutW: agentOutW,
 		clientInR: clientInR, clientInW: clientInW, adapted: make(chan struct{}), finished: acpLaunch.Finished}
 	process.conn = client.NewClientSideConnection(rewriter, clientInR)
 	go func() {
