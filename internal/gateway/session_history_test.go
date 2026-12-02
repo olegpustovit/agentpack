@@ -82,12 +82,82 @@ func TestSessionHistory(t *testing.T) {
 		{"", []any{101}, "SCAN sessions USING INDEX sessions_history"},
 		{sessionHistoryBefore, []any{102, "chat-205", 101}, "SEARCH sessions USING INDEX sessions_history"},
 	} {
-		var id, parent, unused int
-		var detail string
-		err := g.store.Reader.QueryRowContext(ctx, "EXPLAIN QUERY PLAN "+sessionHistorySelect+plan.where+sessionHistoryOrder, plan.args...).Scan(&id, &parent, &unused, &detail)
-		if err != nil || !strings.Contains(detail, plan.want) {
-			t.Fatalf("query plan: %q, %v", detail, err)
+		rows, err := g.store.Reader.QueryContext(ctx, "EXPLAIN QUERY PLAN "+sessionHistorySelect+plan.where+sessionHistoryOrder, plan.args...)
+		if err != nil {
+			t.Fatal(err)
 		}
+		var details []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			details = append(details, detail)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(details) != 1 || !strings.Contains(details[0], plan.want) {
+			t.Fatalf("query plan: %q, want single step containing %q", details, plan.want)
+		}
+	}
+}
+
+func TestSessionHistoryExcludesHelpers(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	const project = "/work/project"
+	if _, err := g.store.DB.ExecContext(ctx, `
+		INSERT INTO sessions(id,node_id,directory,transport,last_used,ended_at,archived_at,parent_id) VALUES
+		('parent-live',`+state.LocalNodeSQL+`,?,'acp',400,0,0,''),
+		('helper-live',`+state.LocalNodeSQL+`,?,'acp',350,0,0,'parent-live'),
+		('helper-archived',`+state.LocalNodeSQL+`,?,'acp',300,300,310,'parent-live'),
+		('parent-archived',`+state.LocalNodeSQL+`,?,'acp',200,200,210,'')
+	`, project, project, project, project); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := g.Handler()
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, origin.String()+path, nil)
+		r.Header.Set("Authorization", "Bearer "+g.local.Secret)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		return w
+	}
+
+	var first sessionHistoryPage
+	if err := json.Unmarshal(get("/api/sessions?history=1&limit=1").Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Sessions) != 1 || first.Sessions[0].ID != "parent-live" || first.Next != "400:parent-live" {
+		t.Fatalf("first page: %+v", first)
+	}
+
+	var second sessionHistoryPage
+	if err := json.Unmarshal(get("/api/sessions?history=1&limit=1&before="+url.QueryEscape(first.Next)).Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Sessions) != 1 || second.Sessions[0].ID != "parent-archived" || second.Sessions[0].ArchivedAt.IsZero() || second.Next != "" {
+		t.Fatalf("second page: %+v", second)
+	}
+
+	var projectRows []struct {
+		ID         string `json:"id"`
+		ArchivedAt string `json:"archived_at"`
+	}
+	if err := json.Unmarshal(get("/api/sessions?directory="+url.QueryEscape(project)).Body.Bytes(), &projectRows); err != nil {
+		t.Fatal(err)
+	}
+	if len(projectRows) != 2 || projectRows[0].ID != "parent-live" || projectRows[1].ID != "parent-archived" || projectRows[1].ArchivedAt == "" {
+		t.Fatalf("project history: %+v", projectRows)
 	}
 }
 

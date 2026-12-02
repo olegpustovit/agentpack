@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { LOCAL } from "@/lib/api"
+import type { SessionInfo } from "@/lib/api-types"
 import { historySection } from "./history"
 import { pastedServer, serverFrom, sourceSpec } from "./project-page"
+import { projectHistoryQuery, sessionHistoryQuery } from "./queries"
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe("historySection", () => {
   const now = new Date(2026, 10, 27, 15, 0).getTime() // Friday 27 November 2026
@@ -12,6 +17,28 @@ describe("historySection", () => {
     expect(historySection(at(10, 2), now)).toBe("Earlier this month")
     expect(historySection(at(9, 6), now)).toBe("October")
     expect(historySection(at(11, 20, 2025), now)).toBe("December 2025")
+  })
+})
+
+describe("history top-level guard", () => {
+  const signal = new AbortController().signal
+  const row = (id: string, extra: Partial<SessionInfo> = {}) => ({ id, ...extra }) as SessionInfo
+
+  it("drops helper chats from paged history while preserving top-level rows and cursor", async () => {
+    const parent = row("parent")
+    const archived = row("archived-parent", { archived_at: "2026-01-01T00:00:00Z" })
+    const helper = row("helper", { parent_id: "parent" })
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ sessions: [parent, helper, archived], next: "100:archived-parent" })))
+    const page = await sessionHistoryQuery(true).queryFn!({ signal, pageParam: "" } as never)
+    expect(page).toEqual({ sessions: [parent, archived], next: "100:archived-parent" })
+  })
+
+  it("drops helper chats from project history from older peers", async () => {
+    const parent = row("parent")
+    const helper = row("helper", { parent_id: "parent" })
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([parent, helper])))
+    const rows = await projectHistoryQuery(LOCAL, "/work/repo", true).queryFn!({ signal } as never)
+    expect(rows).toEqual([parent])
   })
 })
 

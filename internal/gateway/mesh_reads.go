@@ -113,7 +113,7 @@ type sessionHistoryPage struct {
 	Next     string                `json:"next"`
 }
 
-const sessionHistorySelect = "SELECT " + session.SessionColumns + " FROM sessions WHERE hidden=0 AND transport='acp'"
+const sessionHistorySelect = "SELECT " + session.SessionColumns + " FROM sessions WHERE hidden=0 AND transport='acp' AND parent_id=''"
 const sessionHistoryBefore = " AND (last_used,id)<(?,?)"
 const sessionHistoryOrder = " ORDER BY last_used DESC,id DESC LIMIT ?"
 
