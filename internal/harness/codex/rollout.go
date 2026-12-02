@@ -15,11 +15,11 @@ import (
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
-// repairOnLoad lets a session/load or session/resume through after pointing Codex's thread index
-// at the native rollout file, so a chat whose staged home was removed still resumes.
+// repairOnLoad lets a session/load, session/resume or session/fork through after pointing Codex's
+// thread index at the native rollout file, so a chat whose staged home was removed still resumes.
 func repairOnLoad(home string) func([]byte) []byte {
 	return func(line []byte) []byte {
-		if !bytes.Contains(line, []byte(`"session/load"`)) && !bytes.Contains(line, []byte(`"session/resume"`)) {
+		if !bytes.Contains(line, []byte(`"session/load"`)) && !bytes.Contains(line, []byte(`"session/resume"`)) && !bytes.Contains(line, []byte(`"session/fork"`)) {
 			return line
 		}
 		var request struct {
@@ -29,7 +29,7 @@ func repairOnLoad(home string) func([]byte) []byte {
 			} `json:"params"`
 		}
 		if json.Unmarshal(line, &request) != nil || request.Params.SessionID == "" ||
-			request.Method != "session/load" && request.Method != "session/resume" {
+			request.Method != "session/load" && request.Method != "session/resume" && request.Method != "session/fork" {
 			return line
 		}
 		native, ok := nativeHome()

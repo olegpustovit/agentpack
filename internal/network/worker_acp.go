@@ -539,6 +539,23 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 		}
 		setup.ConfigOptions = marshalUnstableConfigOptions(resp.ConfigOptions)
 		setup.Modes = marshalSessionModes(resp.Modes)
+		// session/fork creates and opens the fork without replaying history; load it to populate the transcript.
+		if initialize.AgentCapabilities.LoadSession {
+			loaded, err := conn.LoadSession(initCtx, sdkacp.LoadSessionRequest{
+				SessionId:  resp.SessionId,
+				Cwd:        workspace,
+				McpServers: servers,
+			})
+			if err != nil {
+				return acpSessionSetup{}, fmt.Errorf("acp session/load after fork: %w", err)
+			}
+			if loaded.ConfigOptions != nil {
+				setup.ConfigOptions = marshalConfigOptions(loaded.ConfigOptions)
+			}
+			if loaded.Modes != nil {
+				setup.Modes = marshalSessionModes(loaded.Modes)
+			}
+		}
 		return setup, nil
 	}
 	if loadID != "" {

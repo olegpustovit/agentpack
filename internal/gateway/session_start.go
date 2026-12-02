@@ -123,16 +123,16 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
-	record, err := g.workerRecord(r.Context(), r.PathValue("id"))
+	source, err := g.forkSource(r.Context(), r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
-	if record.Session.Transport != "acp" || record.Session.AgentSessionID == "" {
+	if source.Transport != "acp" || source.AgentSessionID == "" {
 		http.Error(w, "only ACP sessions with a native session ID can be forked", http.StatusBadRequest)
 		return
 	}
-	if !session.AuthorizeWrite(w, r, record.Session) {
+	if !session.AuthorizeWrite(w, r, source) {
 		return
 	}
 	actor, ok := session.ActorFrom(r.Context())
@@ -150,29 +150,48 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.ID != "" {
 		info, err := g.claimChatStart(r.Context(), actor, chatStartRequest{
-			ID: input.ID, Directory: record.Session.Directory, Harness: record.Session.Harness,
-			Mode: record.Session.Mode, Transport: "acp", ParentID: input.ParentID, Tools: &record.Session.Tools,
-			forkSessionID: record.Session.AgentSessionID, definitionRoot: record.Session.DefinitionRoot,
-			forkKeepNativeSubagents: record.Session.KeepNativeSubagents,
-			forkCodeMode:            record.Session.CodeMode,
-			forkReplaceShell:        record.Session.ReplaceShell,
+			ID: input.ID, Directory: source.Directory, Harness: source.Harness,
+			Mode: source.Mode, Transport: "acp", ParentID: input.ParentID, Tools: &source.Tools,
+			forkSessionID: source.AgentSessionID, definitionRoot: source.DefinitionRoot,
+			forkKeepNativeSubagents: source.KeepNativeSubagents,
+			forkCodeMode:            source.CodeMode,
+			forkReplaceShell:        source.ReplaceShell,
 		})
 		writeSessionStart(w, r, info, err)
 		return
 	}
 	info, err := g.startSession(r.Context(), actor, session.SessionInfo{
-		Directory:           record.Session.Directory,
-		DefinitionRoot:      record.Session.DefinitionRoot,
-		Harness:             record.Session.Harness,
-		Mode:                record.Session.Mode,
+		Directory:           source.Directory,
+		DefinitionRoot:      source.DefinitionRoot,
+		Harness:             source.Harness,
+		Mode:                source.Mode,
 		Transport:           "acp",
 		ParentID:            input.ParentID,
-		Tools:               record.Session.Tools,
-		KeepNativeSubagents: record.Session.KeepNativeSubagents,
-		CodeMode:            record.Session.CodeMode,
-		ReplaceShell:        record.Session.ReplaceShell,
-	}, record.Session.AgentSessionID)
+		Tools:               source.Tools,
+		KeepNativeSubagents: source.KeepNativeSubagents,
+		CodeMode:            source.CodeMode,
+		ReplaceShell:        source.ReplaceShell,
+	}, source.AgentSessionID)
 	writeSessionStart(w, r, info, err)
+}
+
+func (g *Gateway) forkSource(ctx context.Context, id string) (session.SessionInfo, error) {
+	info, cached := sessionRow(ctx, id)
+	if !cached {
+		var err error
+		info, err = session.StoredSession(ctx, g.store.Reader, id)
+		if err != nil {
+			return session.SessionInfo{}, err
+		}
+	}
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		return session.SessionInfo{}, err
+	}
+	if info.NodeID != local || !info.ArchivedAt.IsZero() {
+		return session.SessionInfo{}, session.ErrSessionUnavailable
+	}
+	return info, nil
 }
 
 func (g *Gateway) serveSwitchHarness(w http.ResponseWriter, r *http.Request) {

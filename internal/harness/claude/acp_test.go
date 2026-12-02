@@ -33,7 +33,7 @@ func TestRewriteSessionPlugins(t *testing.T) {
 	if got, _ := json.Marshal(options["disallowedTools"]); string(got) != `["WebSearch","Agent","Task"]` {
 		t.Fatalf("disallowedTools=%s", got)
 	}
-	for _, method := range []string{"session/load", "session/resume"} {
+	for _, method := range []string{"session/load", "session/resume", "session/fork"} {
 		line := []byte(`{"method":"` + method + `","params":{"sessionId":"id","cwd":"/tmp"}}`)
 		var resumed struct {
 			Params struct {

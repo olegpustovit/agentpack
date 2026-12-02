@@ -113,7 +113,7 @@ func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed 
 			return line
 		}
 		switch envelope.Method {
-		case "session/new", "session/load", "session/resume":
+		case "session/new", "session/load", "session/resume", "session/fork":
 		default:
 			return line
 		}

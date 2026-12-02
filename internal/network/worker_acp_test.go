@@ -48,13 +48,16 @@ type authReplayAgent struct {
 	configValues      []sdkacp.SetSessionConfigOptionRequest
 	forkRequest       *sdkacp.UnstableForkSessionRequest
 	forkResponse      sdkacp.UnstableForkSessionResponse
+	loadRequest       *sdkacp.LoadSessionRequest
+	loadResponse      sdkacp.LoadSessionResponse
 	newRequest        sdkacp.NewSessionRequest
 	loadError         error
 }
 
-func (agent *authReplayAgent) LoadSession(context.Context, sdkacp.LoadSessionRequest) (sdkacp.LoadSessionResponse, error) {
+func (agent *authReplayAgent) LoadSession(_ context.Context, request sdkacp.LoadSessionRequest) (sdkacp.LoadSessionResponse, error) {
 	agent.calls = append(agent.calls, "load_session")
-	return sdkacp.LoadSessionResponse{}, agent.loadError
+	agent.loadRequest = &request
+	return agent.loadResponse, agent.loadError
 }
 
 func (agent *authReplayAgent) Initialize(context.Context, sdkacp.InitializeRequest) (sdkacp.InitializeResponse, error) {
@@ -681,6 +684,38 @@ func TestInitializeACPSessionForksWhenAdvertised(t *testing.T) {
 	}
 	if setup.AgentSessionID != "forked-session" || setup.AgentSessionID == string(agent.forkRequest.SessionId) ||
 		string(setup.ConfigOptions) != `[{"currentValue":true,"id":"thinking","name":"Thinking","type":"boolean"}]` {
+		t.Fatalf("forked session setup = %+v", setup)
+	}
+}
+
+func TestInitializeACPSessionForkLoadsTranscriptWhenAdvertised(t *testing.T) {
+	agent := &authReplayAgent{
+		ReplayAgent: acptest.NewReplayAgent(nil),
+		agentCapabilities: sdkacp.AgentCapabilities{
+			LoadSession:         true,
+			SessionCapabilities: sdkacp.SessionCapabilities{Fork: &sdkacp.SessionForkCapabilities{}},
+		},
+		forkResponse: sdkacp.UnstableForkSessionResponse{
+			SessionId: sdkacp.SessionId("forked-session"),
+			Modes:     &sdkacp.SessionModeState{CurrentModeId: sdkacp.SessionModeId("ask")},
+		},
+		loadResponse: sdkacp.LoadSessionResponse{
+			Modes: &sdkacp.SessionModeState{CurrentModeId: sdkacp.SessionModeId("code")},
+		},
+	}
+	clientConn, cleanup := authReplayConnection(agent)
+	defer cleanup()
+	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(agent.calls, ",") != "initialize,fork_session,load_session" {
+		t.Fatalf("ACP request order = %v", agent.calls)
+	}
+	if agent.loadRequest == nil || agent.loadRequest.SessionId != sdkacp.SessionId("forked-session") {
+		t.Fatalf("load request after fork = %+v", agent.loadRequest)
+	}
+	if setup.AgentSessionID != "forked-session" || !strings.Contains(string(setup.Modes), `"code"`) {
 		t.Fatalf("forked session setup = %+v", setup)
 	}
 }

@@ -512,6 +512,19 @@ func TestPeerACPForkRequiresSourceOwnerAndRecordsForkedSession(t *testing.T) {
 	if response := request(otherPeer, id); response.Code != http.StatusForbidden || starts != 2 {
 		t.Fatalf("non-owner fork replay: status=%d starts=%d", response.Code, starts)
 	}
+	// A stopped local session has no worker.json, yet still forks from its stored native session ID.
+	if err := os.Remove(filepath.Join(sourceRecordDir, "worker.json")); err != nil {
+		t.Fatal(err)
+	}
+	if response := request(renamedOwner); response.Code != http.StatusOK || starts != 3 {
+		t.Fatalf("stopped session fork: status=%d starts=%d body=%s", response.Code, starts, response.Body.String())
+	}
+	if _, err := store.DB.Exec("UPDATE sessions SET archived_at=1 WHERE id=?", sourceSession.ID); err != nil {
+		t.Fatal(err)
+	}
+	if response := request(renamedOwner); response.Code != http.StatusConflict || starts != 3 {
+		t.Fatalf("archived session fork: status=%d starts=%d", response.Code, starts)
+	}
 }
 
 func TestStartWorkerStampsStartedAtOnlyWhenZero(t *testing.T) {
