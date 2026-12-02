@@ -447,7 +447,8 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 	}
 	g.starting.Wait()
 
-	// 6. Reusing demo-2 on another branch ("feature/login") without a worktree is refused and never switches branch.
+	// 6. Reusing demo-2 on another branch starts in a new worktree by itself: it fetches origin/feature/login,
+	// cuts the worktree at that commit, and leaves the main folder's branch and dirty file untouched.
 	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
 		"id":        "session-" + network.RandomToken()[:32],
 		"harness":   "claude",
@@ -459,30 +460,8 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 			"branch":  "feature/login",
 		},
 	})
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "start in a new worktree") {
-		t.Fatalf("reuse different branch without worktree: got %d %q, want 400 with worktree hint", w.Code, w.Body.String())
-	}
-	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
-		t.Fatalf("main branch changed after refused start: %q (%v)", branch, err)
-	}
-
-	// 7. Reusing demo-2 on another branch with worktree "new" fetches origin/feature/login, cuts the worktree
-	// at that commit, and leaves the main folder's branch and dirty file untouched.
-	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
-		"id":            "session-" + network.RandomToken()[:32],
-		"harness":       "claude",
-		"transport":     "acp",
-		"worktree":      "new",
-		"worktree_name": "login",
-		"github": map[string]string{
-			"account": ghIdent.ID,
-			"owner":   "octo-dev",
-			"name":    "demo",
-			"branch":  "feature/login",
-		},
-	})
 	if w.Code != http.StatusOK {
-		t.Fatalf("reuse different branch with worktree: %d %s", w.Code, w.Body.String())
+		t.Fatalf("reuse different branch: %d %s", w.Code, w.Body.String())
 	}
 	g.starting.Wait()
 	if len(started) != 3 {

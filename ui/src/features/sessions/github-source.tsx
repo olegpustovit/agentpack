@@ -92,7 +92,7 @@ export function githubStartLabel(reuse?: boolean) {
 
 export function githubNote(reuse: boolean, machineName: string, login: string) {
   return reuse
-    ? `Uses the existing checkout on ${machineName}. Nothing is cloned.`
+    ? `Uses the existing checkout on ${machineName}. Nothing is cloned; if it is on another branch, the agent gets its own worktree.`
     : `Clones into the agentpack home on ${machineName} as @${login}. The agent works in its own worktree.`
 }
 

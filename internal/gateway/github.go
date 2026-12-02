@@ -639,6 +639,12 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 		return &gitHubCheckoutError{safeErr}
 	}
 	if reuse && gh.Branch != "" {
+		// An existing checkout on another branch is never switched: the chat gets its own worktree.
+		if input.Worktree == "" {
+			if current, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); current != gh.Branch {
+				input.Worktree, input.WorktreeName = "new", cmp.Or(input.WorktreeName, gh.Branch)
+			}
+		}
 		if input.Worktree == "new" {
 			if err := fetchGitHubBranch(ctx, top, origin, token, gh.Branch); err != nil {
 				safeErr := errors.New(redactToken(err.Error(), token))
@@ -650,9 +656,6 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 			input.worktreeBase = "refs/remotes/origin/" + gh.Branch
 			// The main folder's uncommitted changes belong to its own branch, not this one.
 			input.Carry = false
-		} else if current, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); current != gh.Branch {
-			where := cmp.Or(current, "a detached HEAD")
-			return gitHubInputError(fmt.Sprintf("%s is on %s; start in a new worktree to work on %s", top, where, gh.Branch))
 		}
 	}
 	input.Directory = top
