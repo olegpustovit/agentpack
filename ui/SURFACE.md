@@ -16,6 +16,11 @@ page stays beside the Sessions sidebar on desktop and becomes a full-screen
 detail on phones. Its search covers installed items, the Library and the
 catalog, with installs and server switches applied in place.
 
+Vault holds Git identities and can add one through GitHub device sign-in or
+import identities from machines. Project settings show who agents commit as
+and where that choice applies. New session can override it for one launch, and
+changing it in the chat inspector requires confirming a restart.
+
 FORM: User-pinned reference implementation; code-led reproduction of the supplied HTML/CSS/behavior. No direction roll applies: the user's explicit 1:1 reference fixes the design.
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance

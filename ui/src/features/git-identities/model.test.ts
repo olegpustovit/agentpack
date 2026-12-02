@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { groupScans, identityState, reasonText, type GitIdentity, type Scan } from "./model"
+import { ApiError } from "@/lib/api"
+import {
+  groupScans, identityState, MACHINE, needsGitUpdate, pickerItems, readIdentities,
+  readProfile, readResolved, readScan, reasonText, type GitIdentity, type Scan,
+} from "./model"
 
 const identity = (patch: Partial<GitIdentity>): GitIdentity => ({ id: "w", label: "Work", name: "Me", email: "me@work.example", uses: 0, ...patch })
 
@@ -13,10 +17,71 @@ describe("identityState", () => {
   })
 })
 
+describe("Git identity readers", () => {
+  it("reads public identities and folder bindings using the API field names", () => {
+    expect(readIdentities({
+      default: "work",
+      identities: [{
+        id: "work", label: "Work", name: "Me", email: "me@example.com", uses: 2,
+        github: { login: "me", verified_emails: ["me@example.com"], noreply: "me@users.noreply.github.com" },
+        key: { fingerprint: "SHA256:x", public_key: "ssh-ed25519 AAAA", on_github: true },
+      }],
+      bindings: [{ scope: "folder", target: "/work/app", node_id: "peer", identity: "" }],
+    })).toEqual({
+      defaultId: "work",
+      identities: [{
+        id: "work", label: "Work", name: "Me", email: "me@example.com", uses: 2,
+        github: { login: "me", verified: ["me@example.com"], noreply: "me@users.noreply.github.com" },
+        key: { fingerprint: "SHA256:x", publicKey: "ssh-ed25519 AAAA", onGitHub: true },
+      }],
+      bindings: [{ scope: "folder", target: "/work/app", node: "peer", identity: "" }],
+    })
+  })
+
+  it("normalizes omitted and null fields on older peers", () => {
+    expect(readIdentities({ identities: null, bindings: null })).toEqual({ identities: [], bindings: [] })
+    expect(readIdentities({ identities: [{ id: "w", name: "Me", email: "me@example.com", github: null }] }).identities)
+      .toEqual([identity({ label: "Me", email: "me@example.com" })])
+    expect(readResolved({ identity: null })).toEqual({ via: "machine" })
+    expect(readScan({ keys: null }, "peer", "Build")).toEqual({ machine: "peer", machineName: "Build", name: "", email: "", keys: [] })
+    expect(readProfile({ login: "me", emails: null })).toEqual({ login: "me", name: "", emails: [], noreply: "", private: false })
+  })
+
+  it("preserves false push permission, profile privacy and scan status", () => {
+    expect(readResolved({ identity: "w", via: "repo", target: "github.com/acme/api", remote: "github.com/acme/api", repo_email: "old@example.com", can_push: false }))
+      .toEqual({ identity: "w", via: "repo", target: "github.com/acme/api", remote: "github.com/acme/api", repoEmail: "old@example.com", canPush: false })
+    expect(readResolved({ identity: "", via: "session" })).toEqual({ via: "session" })
+    expect(readProfile({ login: "me", name: "Me", emails: ["me@example.com"], noreply: "private@example.com", private: true }))
+      .toEqual({ login: "me", name: "Me", emails: ["me@example.com"], noreply: "private@example.com", private: true })
+    expect(readScan({ github: "me", keys: [{ path: "/key", state: "passphrase", fingerprint: "f", on_github: false }] }, "peer", "Build"))
+      .toMatchObject({ github: "me", keys: [{ path: "/key", state: "passphrase", fingerprint: "f", onGitHub: false }] })
+  })
+
+  it("shows Needs update for a 404 with any peer response text", () => {
+    expect(needsGitUpdate(new ApiError("the peer has no matching handler", 404))).toBe(true)
+    expect(needsGitUpdate(new ApiError("offline", 502))).toBe(false)
+    expect(needsGitUpdate(new Error("not found"))).toBe(false)
+  })
+})
+
+describe("pickerItems", () => {
+  it("includes each identity and a separate machine-settings option", () => {
+    const machine = { value: MACHINE, label: "Machine's git settings", group: "No identity" }
+    expect(pickerItems({ defaultId: "w", identities: [identity({})], bindings: [] })).toEqual([
+      { value: "w", label: "Work", detail: "me@work.example" }, machine,
+    ])
+    expect(pickerItems({ identities: [], bindings: [] })).toEqual([machine])
+  })
+})
+
 describe("reasonText", () => {
   it("names where the identity comes from", () => {
-    expect(reasonText({ via: "owner", target: "github.com/acme" })).toBe("From All acme repositories")
+    expect(reasonText({ via: "session" })).toBe("Chosen for this session")
+    expect(reasonText({ via: "repo", target: "github.com/acme/api" })).toBe("Set for github.com/acme/api")
+    expect(reasonText({ via: "owner", target: "github.com/acme" })).toBe("From all acme repositories")
+    expect(reasonText({ via: "owner" })).toBe("Set for the repository owner")
     expect(reasonText({ via: "folder" }, "mac-mini")).toBe("Set for this folder on mac-mini")
+    expect(reasonText({ via: "default" })).toBe("Your default")
     expect(reasonText({ via: "machine" })).toMatch(/machine's own git settings/)
   })
 })

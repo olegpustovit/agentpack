@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query"
-import { api, ApiError, LOCAL } from "@/lib/api"
+import { api, ApiError } from "@/lib/api"
 import { array, boolean, number, object, optional, string } from "@/lib/validate"
 
 // A git identity: who agents commit as, with the key they push and sign with and the GitHub login gh uses.
@@ -29,51 +29,54 @@ export type Resolved = {
   canPush?: boolean
 }
 
-export type IdentityState = "ready" | "needsSignIn" | "notVerified" | "noKey"
+export type IdentityState = "ready" | "notVerified" | "noKey"
 
 export function readIdentities(value: unknown): GitIdentities {
   const root = object(value, "git")
   return {
     defaultId: optional(root.default, "default", string) || undefined,
-    identities: array(root.identities, "identities").map((raw, index) => {
-      const path = `identities[${index}]`
+    identities: array(root.identities ?? [], "identities").map((raw, index) => readIdentity(raw, `identities[${index}]`)),
+    bindings: array(root.bindings ?? [], "bindings").map((raw, index): GitBinding | undefined => {
+      const path = `bindings[${index}]`
       const row = object(raw, path)
-      const github = optional(row.github, `${path}.github`, object)
-      const key = optional(row.key, `${path}.key`, object)
+      const scope = string(row.scope, `${path}.scope`)
+      if (scope !== "repo" && scope !== "owner" && scope !== "folder") return undefined
       return {
-        id: string(row.id, `${path}.id`),
-        label: optional(row.label, `${path}.label`, string) || string(row.name, `${path}.name`),
-        name: string(row.name, `${path}.name`),
-        email: string(row.email, `${path}.email`),
-        uses: optional(row.uses, `${path}.uses`, number) ?? 0,
-        github: github && {
-          login: string(github.login, `${path}.github.login`),
-          verified: array(github.verified_emails ?? [], `${path}.github.verified_emails`).map((email, i) => string(email, `${path}.github.verified_emails[${i}]`)),
-          noreply: optional(github.noreply, `${path}.github.noreply`, string) ?? "",
-        },
-        key: key && {
-          fingerprint: string(key.fingerprint, `${path}.key.fingerprint`),
-          publicKey: string(key.public_key, `${path}.key.public_key`),
-          onGitHub: optional(key.on_github, `${path}.key.on_github`, boolean) ?? false,
-        },
+        scope,
+        target: string(row.target, `${path}.target`),
+        node: optional(row.node_id, `${path}.node_id`, string) || undefined,
+        identity: optional(row.identity, `${path}.identity`, string) ?? "",
       }
-    }),
-    bindings: array(root.bindings ?? [], "bindings").map((raw, index) => {
-      const row = object(raw, `bindings[${index}]`)
-      const scope = string(row.scope, `bindings[${index}].scope`)
-      return {
-        scope: scope === "owner" || scope === "folder" ? scope : "repo",
-        target: string(row.target, `bindings[${index}].target`),
-        node: optional(row.node_id, `bindings[${index}].node_id`, string) || undefined,
-        identity: string(row.identity, `bindings[${index}].identity`),
-      }
-    }),
+    }).filter((binding) => binding !== undefined),
+  }
+}
+
+export function readIdentity(raw: unknown, path = "identity"): GitIdentity {
+  const row = object(raw, path)
+  const github = optional(row.github, `${path}.github`, object)
+  const key = optional(row.key, `${path}.key`, object)
+  return {
+    id: string(row.id, `${path}.id`),
+    label: optional(row.label, `${path}.label`, string) || string(row.name, `${path}.name`),
+    name: string(row.name, `${path}.name`),
+    email: string(row.email, `${path}.email`),
+    uses: optional(row.uses, `${path}.uses`, number) ?? 0,
+    github: github && {
+      login: string(github.login, `${path}.github.login`),
+      verified: array(github.verified_emails ?? [], `${path}.github.verified_emails`).map((email, i) => string(email, `${path}.github.verified_emails[${i}]`)),
+      noreply: optional(github.noreply, `${path}.github.noreply`, string) ?? "",
+    },
+    key: key && {
+      fingerprint: string(key.fingerprint, `${path}.key.fingerprint`),
+      publicKey: string(key.public_key, `${path}.key.public_key`),
+      onGitHub: optional(key.on_github, `${path}.key.on_github`, boolean) ?? false,
+    },
   }
 }
 
 export function readResolved(value: unknown): Resolved {
   const row = object(value, "resolved")
-  const via = string(row.via, "via")
+  const via = optional(row.via, "via", string)
   return {
     identity: optional(row.identity, "identity", string) || undefined,
     via: via === "session" || via === "repo" || via === "owner" || via === "folder" || via === "default" ? via : "machine",
@@ -84,19 +87,26 @@ export function readResolved(value: unknown): Resolved {
   }
 }
 
-const notOwner = (count: number, error: unknown) => !(error instanceof ApiError && (error.status === 403 || error.status === 404)) && count < 2
+export const needsGitUpdate = (error: unknown) => error instanceof ApiError && error.status === 404
+const retryRead = (count: number, error: unknown) => !needsGitUpdate(error) && !(error instanceof ApiError && error.status === 403) && count < 2
 
 // Under ["git-identities"], so a git_identities state event refetches every reader.
 export const identitiesQuery = queryOptions({
   queryKey: ["git-identities"],
   queryFn: async () => readIdentities(await api<unknown>("/api/git-identities")),
-  retry: notOwner,
+  retry: retryRead,
 })
 
 export const resolvedQuery = (machine: string, directory: string) => queryOptions({
   queryKey: ["git-identities", "resolved", machine, directory],
   queryFn: async () => readResolved(await api<unknown>(`/api/git-identity?${new URLSearchParams({ path: directory })}`, { machine })),
-  retry: notOwner,
+  retry: retryRead,
+})
+
+export const sessionIdentityQuery = (machine: string, sessionId: string) => queryOptions({
+  queryKey: ["git-identities", "session", machine, sessionId],
+  queryFn: async () => readResolved(await api<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/git-identity`, { machine })),
+  retry: retryRead,
 })
 
 export function identityState(identity: GitIdentity): IdentityState {
@@ -105,7 +115,7 @@ export function identityState(identity: GitIdentity): IdentityState {
   return "ready"
 }
 
-export const stateWord: Record<IdentityState, string> = { ready: "Ready", needsSignIn: "Needs sign-in", notVerified: "Not verified", noKey: "No key" }
+export const stateWord: Record<IdentityState, string> = { ready: "Ready", notVerified: "Not verified", noKey: "No key" }
 
 // "acme" from github.com/acme/api.
 export function ownerOf(remote: string): string {
@@ -123,23 +133,19 @@ export function reasonText(resolved: Resolved, machineName?: string): string {
   switch (resolved.via) {
     case "session": return "Chosen for this session"
     case "repo": return `Set for ${resolved.target ?? "this repository"}`
-    case "owner": return `From ${scopeLabel("owner", resolved.target ?? "")}`
+    case "owner": return resolved.target ? `From all ${ownerOf(resolved.target)} repositories` : "Set for the repository owner"
     case "folder": return `Set for this folder${machineName ? ` on ${machineName}` : ""}`
     case "default": return "Your default"
-    case "machine": return "No identity: the machine's own git settings apply"
+    case "machine": return "Uses the machine's own git settings"
   }
 }
 
 export const MACHINE = "machine"
-export const DEFAULT = "default"
 
 // Picker items shared by the project page, the New session sheet and the chat inspector.
-export function pickerItems(data: GitIdentities, withDefault: boolean): { value: string; label: string; detail?: string; group?: string }[] {
-  const named = data.identities.map((identity) => ({ value: identity.id, label: identity.label, detail: identity.email }))
-  const fallback = data.identities.find((identity) => identity.id === data.defaultId)
+export function pickerItems(data: GitIdentities): { value: string; label: string; detail?: string; group?: string }[] {
   return [
-    ...(withDefault ? [{ value: DEFAULT, label: fallback ? `Default (${fallback.label})` : "Default" }] : []),
-    ...named,
+    ...data.identities.map((identity) => ({ value: identity.id, label: identity.label, detail: identity.email })),
     { value: MACHINE, label: "Machine's git settings", group: "No identity" },
   ]
 }
@@ -202,6 +208,15 @@ export function groupScans(scans: Scan[], known: string[] = []): Candidate[] {
   })).sort((a, b) => Number(b.plausible) - Number(a.plausible) || b.machines.length - a.machines.length)
 }
 
-export function machineArg(machine: string, local?: string) {
-  return machine === local ? LOCAL : machine
+export type Profile = { login: string; name: string; emails: string[]; noreply: string; private: boolean }
+
+export function readProfile(value: unknown): Profile {
+  const row = object(value, "profile")
+  return {
+    login: string(row.login, "login"),
+    name: optional(row.name, "name", string) ?? "",
+    emails: array(row.emails ?? [], "emails").map((email, index) => string(email, `emails[${index}]`)),
+    noreply: optional(row.noreply, "noreply", string) ?? "",
+    private: optional(row.private, "private", boolean) ?? false,
+  }
 }

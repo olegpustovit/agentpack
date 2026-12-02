@@ -796,7 +796,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                         items={modes.map((name) => ({ value: name, label: name === "default" ? "Default mode" : name }))} />
                     )}
                     {!resuming && (
-                      <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => setGitChoice({ key: gitKey, id })}
+                      <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => { setGitChoice({ key: gitKey, id }); start.reset() }}
                         onProject={() => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } })} />
                     )}
                     {showWorkspace && !resuming && (
