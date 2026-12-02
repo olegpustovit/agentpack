@@ -400,6 +400,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerDiagnostics(mux)
 	g.registerMCPCredentials(mux)
 	g.registerGitIdentities(mux)
+	g.registerGitIdentityTargetBindings(mux)
 	g.registerWorktrees(mux)
 	g.registerMoves(mux)
 	g.registerAgentDefaults(mux)

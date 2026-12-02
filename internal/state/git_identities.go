@@ -25,6 +25,13 @@ type GitIdentitySecret struct {
 	Generation       int64    `json:"generation"`
 }
 
+// GitIdentityOption is the account's selection metadata for chat tools.
+type GitIdentityOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Email string `json:"email"`
+}
+
 type GitIdentityBinding struct {
 	Scope      string `json:"scope"`
 	Target     string `json:"target"`
@@ -63,6 +70,25 @@ func (c Credentials) GitIdentities(ctx context.Context, account string) ([]GitId
 		result = append(result, identity)
 	}
 	return result, rows.Err()
+}
+
+// GitIdentityOptions reads selection metadata without loading credential material.
+func (c Credentials) GitIdentityOptions(ctx context.Context, account string) ([]GitIdentityOption, error) {
+	rows, err := c.s.Reader.QueryContext(ctx, `SELECT id,label,email FROM git_identities WHERE account=?1
+		AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	options := []GitIdentityOption{}
+	for rows.Next() {
+		var option GitIdentityOption
+		if err := rows.Scan(&option.ID, &option.Label, &option.Email); err != nil {
+			return nil, err
+		}
+		options = append(options, option)
+	}
+	return options, rows.Err()
 }
 
 func (c Credentials) InsertGitIdentity(ctx context.Context, identity GitIdentity) error {
@@ -171,6 +197,12 @@ func (c Credentials) SetGitIdentityBinding(ctx context.Context, account string, 
 			account, previous.Scope, previous.Target, previous.NodeID, previous.IdentityID)
 		return err
 	})
+}
+
+func (c Credentials) DeleteGitIdentityBinding(ctx context.Context, account string, binding GitIdentityBinding) error {
+	_, err := c.s.DB.ExecContext(ctx, "DELETE FROM git_identity_bindings WHERE account=? AND scope=? AND target=? AND node_id=?",
+		account, binding.Scope, binding.Target, binding.NodeID)
+	return err
 }
 
 func (c Credentials) DeleteGitIdentityBindings(ctx context.Context, account, folder, node, repo string) error {

@@ -28,7 +28,7 @@ GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n:
   credential.https://github.com.helper=""  then  "!gh auth git-credential"            (GitHub login)
 ```
 
-The private key is written by the gateway of the node that starts the session to `$AGENTPACK_HOME/git-identities/<id>/<sha256-of-key>/id_ed25519` (0600, owner-only ACL on Windows) with the `.pub` beside it; ssh needs a path. A user-created env connection may never set a `GIT_*` name (`agentEnvName`). Agents never receive keys or tokens through MCP.
+The private key is written by the gateway of the node that starts the session to `$AGENTPACK_HOME/git-identities/<id>/<sha256-of-key>/id_ed25519` (0600, owner-only ACL on Windows) with the `.pub` beside it; ssh needs a path. Env connections shared with agents reserve `GIT_*` names. Agents never receive keys or tokens through MCP.
 
 ## State
 
@@ -62,6 +62,8 @@ All routes require an owner browser account or the local CLI (same policy as the
 | `GET /api/git-identity?path=DIR` (per node) | | `Resolved`: `{identity?, via: "session"\|"folder"\|"repo"\|"owner"\|"default"\|"machine", target?, remote?, repo_email?, can_push?}` |
 | `PUT /api/git-identity-bindings` (per node) | `{path, scope, identity, replace?: bool}` | `{}`; the node turns `path` into the target (folder path, or `origin`'s repo/owner). `replace` removes the binding that currently applies at a narrower or the owner scope first |
 | `DELETE /api/git-identity-bindings` (per node) | `{path}` | `{}`; removes the folder and repository bindings for `path` |
+| `PUT /api/git-identity-bindings/target` (per node) | `{scope, target, identity}` | `{}`; sets a single binding using its folder path, `host/owner/repo`, or `host/owner` |
+| `DELETE /api/git-identity-bindings/target` (per node) | `{scope, target}` | `{}`; removes that binding |
 | `GET /api/sessions/{id}/git-identity` | | `Resolved` for that session (`via: "session"` when overridden) |
 | `POST /api/sessions/{id}/restart` | adds optional `{git_identity}` | restarts with the new override |
 | `POST /api/sessions` | adds optional `git_identity` | |
@@ -74,8 +76,15 @@ GitHub login runs `gh auth login --hostname github.com --web --git-protocol ssh 
 
 ## CLI and MCP
 
-- `ap git identity list|add|default|delete|import`, `ap git bind TARGET ID` (TARGET is a folder, `host/owner/*` or `host/owner/repo`), `ap git unbind TARGET`, `ap git which [DIR]` printing `Label <email> via <reason>`.
-- MCP `start_session` accepts `git_identity`; `list_chat_options` lists identities as `{id, label, email}` only.
+The CLI uses the local gateway. It uses the bound account or selects the first enabled owner if no account is bound. Use `ap gateway whoami EMAIL` to select an owner account.
+
+- `ap git identity list` shows identity IDs, labels, authors, the account default, SSH key fingerprints and GitHub logins.
+- `ap git identity add LABEL --name NAME --email EMAIL` generates an SSH key and prints its public key. Use `--key FILE` to read an existing private key or `--no-key` to create the identity without a key.
+- `ap git identity default ID` sets the account default. Pass `""` to clear it.
+- `ap git identity delete ID` asks you to type the label. Use `--yes` for non-interactive deletion.
+- `ap git bind TARGET ID` and `ap git unbind TARGET` set and remove one binding. Quote `host/owner/*` to bind an owner. Use `host/owner/repo` for a repository, or use a folder path. Prefix an ambiguous relative folder, such as `team/project/src`, with `./`. Pass `""` as the identity ID to bind the machine's Git settings.
+- `ap git which [DIR]` prints `Label <email> via <reason>` for the supplied directory or the current directory. With machine settings it prints the reason.
+- MCP `start_session` accepts `git_identity`. Omit it to use resolution or pass an empty string to use the machine's Git settings. `list_chat_options` lists the calling account's identities as `{id, label, email}`.
 
 ## Older peers
 

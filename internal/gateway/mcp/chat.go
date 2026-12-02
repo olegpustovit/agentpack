@@ -297,16 +297,17 @@ func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mc
 	}
 	body := struct {
 		network.ChatStartOptions
-		ID           string `json:"id,omitempty"`
-		Directory    string `json:"directory"`
-		Harness      string `json:"harness"`
-		Mode         string `json:"mode"`
-		Transport    string `json:"transport,omitempty"`
-		ParentID     string `json:"parent_id,omitempty"`
-		FirstMessage string `json:"first_message,omitempty"`
+		ID           string  `json:"id,omitempty"`
+		Directory    string  `json:"directory"`
+		Harness      string  `json:"harness"`
+		Mode         string  `json:"mode"`
+		Transport    string  `json:"transport,omitempty"`
+		ParentID     string  `json:"parent_id,omitempty"`
+		FirstMessage string  `json:"first_message,omitempty"`
+		GitIdentity  *string `json:"git_identity,omitempty"`
 	}{
 		ChatStartOptions: in.ChatStartOptions, Directory: in.Directory, Harness: string(in.Agent),
-		Mode: in.Mode, Transport: "acp", ParentID: in.ParentID,
+		Mode: in.Mode, Transport: "acp", ParentID: in.ParentID, GitIdentity: in.GitIdentity,
 	}
 	if in.Terminal {
 		body.Transport = ""

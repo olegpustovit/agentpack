@@ -160,3 +160,86 @@ func (fakeHost) CodeMCPTools(context.Context) ([]*mcp.Tool, error) { return nil,
 func (fakeHost) CallCodeMCPTool(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 	return nil, errors.New("unknown connected MCP tool")
 }
+
+type chatOptionsHost struct {
+	fakeHost
+	start json.RawMessage
+}
+
+func (h *chatOptionsHost) ServeAPI(w http.ResponseWriter, r *http.Request, _ string) {
+	switch {
+	case r.Method == "GET" && r.URL.Path == "/api/agent-snapshot":
+		_, _ = w.Write([]byte(`{"config":{"model":"fixture"}}`))
+	case r.Method == "POST" && r.URL.Path == "/api/sessions":
+		if err := json.NewDecoder(r.Body).Decode(&h.start); err != nil {
+			http.Error(w, "invalid start request", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"session-started"}`))
+	default:
+		h.fakeHost.ServeAPI(w, r, "")
+	}
+}
+
+func TestMCPGitIdentityOptionsAndOverride(t *testing.T) {
+	m := testServer(t)
+	host := &chatOptionsHost{}
+	m.host = host
+	const account = "owner@example.com"
+	const other = "other@example.com"
+	if _, err := m.store.DB.ExecContext(t.Context(), "INSERT INTO users(email) VALUES (?), (?)", account, other); err != nil {
+		t.Fatal(err)
+	}
+	for _, identity := range []state.GitIdentity{
+		{
+			ID: "id-work", Account: account, Label: "Work", Email: "work@example.com", Name: "Work User",
+			Secret: state.GitIdentitySecret{SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: "fixture-token"},
+		},
+		{ID: "id-other", Account: other, Label: "Other", Email: "other@example.com"},
+	} {
+		if err := m.store.Credentials().InsertGitIdentity(t.Context(), identity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := session.WithActor(t.Context(), session.Actor{Kind: "mcp", User: account})
+	options := m.stdCat.entries[m.stdCat.byName["list_chat_options"]]
+	start := m.stdCat.entries[m.stdCat.byName["start_session"]]
+	if start.input.Properties["git_identity"] == nil || slices.Contains(start.input.Required, "git_identity") {
+		t.Fatal("start_session must advertise an optional Git identity")
+	}
+	properties := options.output.Properties["identities"].Items.Properties
+	if len(properties) != 3 || properties["id"] == nil || properties["label"] == nil || properties["email"] == nil {
+		t.Fatalf("unexpected identity schema properties: %v", properties)
+	}
+
+	optionsInput := json.RawMessage(`{"directory":"/project","agent":"codex"}`)
+	got, err := options.call(ctx, optionsInput)
+	const want = `{"config":{"model":"fixture"},"identities":[{"id":"id-work","label":"Work","email":"work@example.com"}]}`
+	if err != nil || string(got) != want {
+		t.Fatalf("list_chat_options = %s (%v), want %s", got, err, want)
+	}
+	if _, err := m.store.DB.ExecContext(ctx, "UPDATE users SET disabled=1 WHERE email=?", account); err != nil {
+		t.Fatal(err)
+	}
+	got, err = options.call(ctx, optionsInput)
+	if err != nil || string(got) != `{"config":{"model":"fixture"},"identities":[]}` {
+		t.Fatalf("list_chat_options with disabled account = %s (%v)", got, err)
+	}
+
+	for _, want := range []string{"", `""`, `"id-work"`} {
+		input := `{"directory":"/project","agent":"codex"`
+		if want != "" {
+			input += `,"git_identity":` + want
+		}
+		if _, err := start.call(ctx, json.RawMessage(input+"}")); err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(host.start, &body); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(body["git_identity"]); got != want {
+			t.Errorf("forwarded git_identity = %q, want %q", got, want)
+		}
+	}
+}
