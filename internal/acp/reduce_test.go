@@ -102,6 +102,11 @@ func TestReduceLogUsageUpdateCurrencyAndLegacyShape(t *testing.T) {
 			payload: `{"contextTokens":10,"contextLimit":40,"costUsd":0.75}`,
 			used:    10, size: 40, costUSD: 0.75,
 		},
+		{
+			name:    "zero initial usage ignored",
+			payload: `{"used":0,"size":1048576}`,
+			used:    0, size: 1048576,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,6 +115,12 @@ func TestReduceLogUsageUpdateCurrencyAndLegacyShape(t *testing.T) {
 				t.Fatalf("usage state = %+v", state)
 			}
 		})
+	}
+	if state := ReduceLog([]LogEntry{
+		{Kind: "usage_update", Payload: json.RawMessage(`{"used":27529,"size":1048576}`)},
+		{Kind: "usage_update", Payload: json.RawMessage(`{"used":0,"size":1048576}`)},
+	}); state.ContextTokens != 27529 {
+		t.Fatalf("zero usage overwrote measured tokens: %+v", state)
 	}
 }
 

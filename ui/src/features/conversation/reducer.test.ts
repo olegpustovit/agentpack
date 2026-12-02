@@ -200,6 +200,10 @@ describe("reduceLog", () => {
     expect(entry.payload).toBe(originalPayload)
     expect(reduceLog([{ seq: 2, ts: 2, kind: "usage_update", payload: { used: 1, size: 2 } }]).cost_usd).toBeUndefined()
     expect(reduceLog([{ seq: 3, ts: 3, kind: "usage_update", payload: { used: 1, size: 2, cost: { amount: 3, currency: "EUR" } } }]).cost_usd).toBeUndefined()
+    // Antigravity reports used: 0 before its first model call; leave context_tokens unset until usage is non-zero.
+    const zeroInitial = reduceLog([{ seq: 1, ts: 1, kind: "usage_update", payload: { used: 0, size: 1_048_576 } }])
+    expect(zeroInitial.context_tokens).toBeUndefined()
+    expect(zeroInitial.context_limit).toBe(1_048_576)
   })
   it("keeps compactions at their original position while appending and replacing summaries", () => {
     const entries: LogEntry[] = [

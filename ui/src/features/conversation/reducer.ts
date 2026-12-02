@@ -311,13 +311,14 @@ class ThreadReducer {
         // origin-stamped usage is the end. Inside a user turn it must not clear "working".
         if (!this.turn && usage._meta?.["_claude/origin"]) state.working = false
         // An update carries only the fields that changed; ACP names win over the flat aliases.
+        // Antigravity emits used: 0 before its first model call; real context always includes system instructions.
         const used = usage.used ?? usage.contextTokens
-        if (used !== undefined) state.context_tokens = used
+        if (used !== undefined && used > 0) state.context_tokens = used
         state.context_limit = usage.size ?? usage.contextLimit ?? state.context_limit
         if (usage.cost) state.cost_usd = usage.cost.currency === "USD" ? usage.cost.amount : undefined
         else if (usage.costUsd !== undefined) state.cost_usd = usage.costUsd
         const compacting = this.compacting
-        if (compacting && used !== undefined) {
+        if (compacting && used !== undefined && used > 0) {
           const item = state.items.find((candidate) => candidate.kind === "compaction" && (candidate.data as CompactionPayload).compactionId === compacting)
           if (item && (item.data as CompactionPayload).status !== "in_progress") {
             patchCompaction(state, compacting, { after: used })

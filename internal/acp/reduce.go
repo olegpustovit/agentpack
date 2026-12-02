@@ -190,9 +190,9 @@ func (reducer *ThreadReducer) Apply(entry LogEntry) ThreadState {
 		if !reducer.inTurn && !child && len(usage.Meta.Origin) > 0 {
 			state.Working = false
 		}
-		if usage.Used != nil {
+		if usage.Used != nil && *usage.Used > 0 {
 			state.ContextTokens = *usage.Used
-		} else if usage.ContextTokens != nil {
+		} else if usage.ContextTokens != nil && *usage.ContextTokens > 0 {
 			state.ContextTokens = *usage.ContextTokens
 		}
 		if usage.Size != nil {
