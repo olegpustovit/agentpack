@@ -20,7 +20,7 @@ import { matchesSession, rowKey, sessionLabel, type ListedSession } from "./grou
 import { useSessionHistory } from "./queries"
 import { sessionRules } from "./rules"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
-import { RowSheet, type SheetState } from "./session-sheets"
+import { InlineRename } from "./inline-rename"
 
 // URL keys, distinct from the sidebar filter's so each view keeps its own: find (text), project (folder name), on (machine id), by (agent).
 export type HistorySearch = { find?: string; project?: string; on?: string; by?: string }
@@ -62,7 +62,7 @@ export function HistoryView({ search, setSearch }: { search: HistorySearch; setS
   const navigate = useNavigate()
   const isPhone = useIsPhone()
   const [text, setText] = useState(search.find ?? "")
-  const [sheet, setSheet] = useState<SheetState | null>(null)
+  const [renamingKey, setRenamingKey] = useState<string | null>(null)
   // SearchField keeps its own ref (it already answers ⌘F), so the input is found through its header.
   const head = useRef<HTMLDivElement>(null)
   const input = () => head.current?.querySelector("input")
@@ -217,7 +217,10 @@ export function HistoryView({ search, setSearch }: { search: HistorySearch; setS
                 <GroupHeader className="sticky top-0 z-1 bg-(--page) px-(--s3)"><h2 tabIndex={-1}>{section.label}</h2></GroupHeader>
                 {section.rows.map((row) => (
                   <HistoryRow key={rowKey(row)} row={row} time={rowTime(historyTime(row), now)}
-                    onReopen={() => void commands.reopen([row])} onRename={() => setSheet({ kind: "rename", row })}
+                    renaming={renamingKey === rowKey(row)}
+                    onReopen={() => void commands.reopen([row])}
+                    onRename={() => setRenamingKey(rowKey(row))}
+                    onRenameEnd={() => setRenamingKey(null)}
                     onOpen={() => void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id } })} />
                 ))}
               </section>
@@ -233,12 +236,14 @@ export function HistoryView({ search, setSearch }: { search: HistorySearch; setS
           </div>}
         </div>
       </div>
-      <RowSheet sheet={sheet} onClose={() => setSheet(null)} />
     </>
   )
 }
 
-function HistoryRow({ row, time, onOpen, onReopen, onRename }: { row: ListedSession; time: string; onOpen: () => void; onReopen: () => void; onRename: () => void }) {
+function HistoryRow({ row, time, renaming, onOpen, onReopen, onRename, onRenameEnd }: {
+  row: ListedSession; time: string; renaming: boolean
+  onOpen: () => void; onReopen: () => void; onRename: () => void; onRenameEnd: () => void
+}) {
   const rules = sessionRules(row)
   const title = sessionLabel(row)
   const word = sessionStatusWord(row, false)
@@ -248,16 +253,23 @@ function HistoryRow({ row, time, onOpen, onReopen, onRename }: { row: ListedSess
   return (
     <RowContextMenu>
       <RowContextMenuTrigger render={<div className="group/row relative" />}>
-        <SourceRow render={<Link to="/sessions/$machine/$sessionId" params={{ machine: row.machine, sessionId: row.id }} />}
-          className="h-auto min-h-(--row-h-2) py-(--s2)">
-          <AgentTile harness={row.harness} state={state} label={word ?? "Open"} />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className={cn("truncate", row.closed_at || row.archived_at ? "text-(--fg2)" : "font-medium")}>{title}</span>
-            <span className="truncate text-(length:--fs-xs) text-(--fg2) sel:text-(--accent-fg)">{detail}</span>
-          </span>
-          <span className={cn("shrink-0 text-(length:--fs-sm) text-(--fg3) tabular-nums sel:text-(--accent-fg)", reopen && "pointer-fine:group-hover/row:invisible pointer-fine:group-focus-within/row:invisible")}>{time}</span>
-        </SourceRow>
-        {reopen && (
+        {renaming ? (
+          <div className="flex min-h-(--row-h-2) items-center gap-(--s3) px-(--s3) py-(--s2)">
+            <AgentTile harness={row.harness} state={state} label={word ?? "Open"} />
+            <InlineRename row={row} onDone={onRenameEnd} onCancel={onRenameEnd} />
+          </div>
+        ) : (
+          <SourceRow render={<Link to="/sessions/$machine/$sessionId" params={{ machine: row.machine, sessionId: row.id }} />}
+            className="h-auto min-h-(--row-h-2) py-(--s2)">
+            <AgentTile harness={row.harness} state={state} label={word ?? "Open"} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className={cn("truncate", row.closed_at || row.archived_at ? "text-(--fg2)" : "font-medium")}>{title}</span>
+              <span className="truncate text-(length:--fs-xs) text-(--fg2) sel:text-(--accent-fg)">{detail}</span>
+            </span>
+            <span className={cn("shrink-0 text-(length:--fs-sm) text-(--fg3) tabular-nums sel:text-(--accent-fg)", reopen && "pointer-fine:group-hover/row:invisible pointer-fine:group-focus-within/row:invisible")}>{time}</span>
+          </SourceRow>
+        )}
+        {reopen && !renaming && (
           // The undo of Close, on the row it applies to. Touch reopens from the long-press menu or the session's banner.
           <Button type="button" size="sm" onClick={onReopen} aria-label={`Reopen ${title}`}
             className="absolute top-1/2 right-(--s3) -translate-y-1/2 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:hidden">

@@ -8,6 +8,9 @@ import { Banner, Spinner } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { Button } from "@/components/ui/button"
 import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
+import { InlineRename } from "@/features/sessions/inline-rename"
+import { sessionRules } from "@/features/sessions/rules"
+import type { ListedSession } from "@/features/sessions/group"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { chatShellsQuery } from "@/features/terminal/chat-shells"
 import { rememberChatTerminal, takeChatTerminalCommand, terminalCommandEvent, type TerminalCommand, type TerminalRequest } from "@/features/terminal/shortcuts"
@@ -321,6 +324,15 @@ export default function ConversationPane({
   }
   const { git, canLoad: canLoadGit, details: gitDetails } = useSessionGit(machine, sessionId, info)
   const branch = branchLine(git)
+  const [renaming, setRenaming] = useState(false)
+  const machineName = machines.find((candidate) => candidate.id === machine)?.name ?? machine
+  const listed: ListedSession | undefined = info && {
+    ...info,
+    machine,
+    machineName,
+    offline: unavailable || info.reachable === false,
+  }
+  const canRename = Boolean(listed && sessionRules(listed).rename && !subagentId)
   const changedFiles = new Set(listDiffChanges(parent.items).map((change) => change.path)).size
   const inspectorOpen = inspectorChoice ?? (window.innerWidth > 1240 && (changedFiles > 0 || Boolean(git?.worktree)))
   function compact() {
@@ -342,7 +354,6 @@ export default function ConversationPane({
     )
   }
   const agentName = harnessName(info?.harness ?? "agent")
-  const machineName = machines.find((candidate) => candidate.id === machine)?.name ?? machine
   const phone = useIsPhone()
   const eventsConnected = useEventsConnected()
   const [terminalOpen, setTerminalOpen] = useState(false)
@@ -409,7 +420,16 @@ export default function ConversationPane({
     <div className="relative flex h-full min-h-0 flex-col bg-(--window)">
       {subagentId ? (
         <ToolbarTitle title={`${title ?? agentName} › ${subagent?.title || "Subagent"}`} subtitle={subagent?.description ?? subtitle} />
-      ) : title && <ToolbarTitle title={title} subtitle={[subtitle, branch].filter(Boolean).join(" · ") || undefined} />}
+      ) : title && (
+        <ToolbarTitle
+          title={title}
+          subtitle={[subtitle, branch].filter(Boolean).join(" · ") || undefined}
+          onRename={canRename ? () => setRenaming(true) : undefined}
+          editing={renaming && listed ? (
+            <InlineRename row={listed} className="h-(--ctl-h) text-(length:--fs-lg) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
+          ) : undefined}
+        />
+      )}
       <ToolbarSlot>
         {!subagentId && <GitToolbarActions machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate} />}
         {subagentId && (

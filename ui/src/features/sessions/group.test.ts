@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { groupSessions, matchesSession, nestHelpers, sessionDetail, sessionLabel, treeSessions, type ListedSession } from "./group"
+import { groupSessions, headerLabel, matchesSession, nestHelpers, sessionLabel, sessionSubtitle, treeSessions, type ListedSession } from "./group"
 
 function session(id: string, machine: string, machineName: string, directory: string, offline = false): ListedSession {
   return {
@@ -132,7 +132,13 @@ describe("nestHelpers", () => {
     const orphan = { ...session("o", laptop, "laptop", "/w"), parent_id: "gone" }
     const nested = nestHelpers([grandchild, helper, session("x", laptop, "laptop", "/w"), session("p", laptop, "laptop", "/w"), orphan])
     expect(nested.map((entry) => `${entry.session.id}${entry.nested ? "+" : ""}`)).toEqual(["x", "p", "h+", "g+", "o"])
-    expect(sessionDetail(helper)).toContain("started by Claude")
+    expect(sessionSubtitle(helper)).toBe("w · laptop")
+    expect(sessionSubtitle({ ...helper, machine: "local" })).toBe("w")
+  })
+
+  it("header labels name the machine only when it is not local", () => {
+    expect(headerLabel("agentpack", "MacBook", "local")).toEqual({ primary: "agentpack" })
+    expect(headerLabel("agentpack", "Build server", "peer-1")).toEqual({ primary: "agentpack", secondary: "Build server" })
   })
 
   it("places a helper with its parent whatever its agent, folder or machine", () => {

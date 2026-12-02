@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ComponentProps, type ReactElement, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode, type KeyboardEvent } from "react";
 import { useRender } from "@base-ui/react/use-render";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -192,5 +192,47 @@ export function SearchField({ className, ...props }: ComponentProps<"input">) {
         ref={ref}
       />
     </div>
+  );
+}
+
+// Truncated text scrolls once on hover or focus to show its end. Measured on demand, never observed.
+// Listeners sit on the row or fold button: the label stays pointer-events-none for Safari.
+export function Marquee({ children, className }: { children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [scrolling, setScrolling] = useState(false);
+
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const host = box.closest<HTMLElement>("[data-source-row], [data-ui='heading.fold'], [data-slot='group-header']") ?? box.parentElement;
+    if (!host) return;
+    const start = () => {
+      const shift = Math.max(0, box.scrollWidth - box.clientWidth);
+      box.style.setProperty("--shift", `${shift}px`);
+      box.style.setProperty("--t", `${Math.max(1.2, shift / 40)}s`);
+      setScrolling(true);
+    };
+    const stop = () => setScrolling(false);
+    host.addEventListener("pointerenter", start);
+    host.addEventListener("pointerleave", stop);
+    host.addEventListener("focus", start);
+    host.addEventListener("blur", stop);
+    return () => {
+      host.removeEventListener("pointerenter", start);
+      host.removeEventListener("pointerleave", stop);
+      host.removeEventListener("focus", start);
+      host.removeEventListener("blur", stop);
+    };
+  }, []);
+
+  return (
+    <span
+      ref={ref}
+      data-slot="marquee"
+      data-scrolling={scrolling || undefined}
+      className={cn("min-w-0", className)}
+    >
+      <span>{children}</span>
+    </span>
   );
 }

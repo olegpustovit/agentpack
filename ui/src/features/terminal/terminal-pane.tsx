@@ -4,6 +4,9 @@ import { Link } from "@tanstack/react-router"
 import { Minus, Plus } from "lucide-react"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
+import { InlineRename } from "@/features/sessions/inline-rename"
+import type { ListedSession } from "@/features/sessions/group"
+import { sessionRules } from "@/features/sessions/rules"
 import { zoomPercent } from "./fit"
 import { terminalPool } from "./pool"
 import { TerminalSession } from "./terminal-session"
@@ -19,6 +22,7 @@ export default function TerminalPane({
   title,
   subtitle,
   listed,
+  row,
 }: {
   machine: string
   sessionId: string
@@ -26,11 +30,14 @@ export default function TerminalPane({
   subtitle?: string
   // False only once the sessions list has loaded without this session.
   listed: boolean
+  row?: ListedSession
 }) {
   const [terminal] = useState(() => terminalPool.get(machine, sessionId, () => new TerminalSession(machine, sessionId)))
+  const [renaming, setRenaming] = useState(false)
   const isPhone = useIsPhone()
   const stageRef = useRef<HTMLDivElement>(null)
   const snapshot = useSyncExternalStore(terminal.subscribe, terminal.getSnapshot)
+  const canRename = Boolean(row && sessionRules(row).rename)
 
   useEffect(() => {
     const stage = stageRef.current
@@ -67,7 +74,16 @@ export default function TerminalPane({
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-(--terminal-bg)">
       {/* The one terminal fact worth a line: mouse capture changes how selection works. */}
-      {title && <ToolbarTitle title={title} subtitle={snapshot.mouseOwned ? [subtitle, `Mouse: app · ${selectionModifier} drag to select`].filter(Boolean).join(" · ") : subtitle} />}
+      {title && (
+        <ToolbarTitle
+          title={title}
+          subtitle={snapshot.mouseOwned ? [subtitle, `Mouse: app · ${selectionModifier} drag to select`].filter(Boolean).join(" · ") : subtitle}
+          onRename={canRename ? () => setRenaming(true) : undefined}
+          editing={renaming && row ? (
+            <InlineRename row={row} className="h-(--ctl-h) text-(length:--fs-lg) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
+          ) : undefined}
+        />
+      )}
       {isPhone ? (
         <div className="flex shrink-0 flex-col gap-(--s2) border-b-[0.5px] border-(--sep) bg-(--chrome) px-(--s3) py-(--s2)">
           <div className="flex flex-wrap items-center gap-(--s2)">

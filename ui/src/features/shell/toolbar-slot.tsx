@@ -1,5 +1,6 @@
-import { createContext, type ReactNode, useContext, useState } from "react"
+import { createContext, type KeyboardEvent, type ReactNode, useContext, useState } from "react"
 import { createPortal } from "react-dom"
+import { cn } from "@/lib/utils"
 
 type SlotElement = HTMLElement | null
 type SlotTarget = { element: SlotElement; setElement: (element: SlotElement) => void; title: SlotElement; setTitle: (element: SlotElement) => void }
@@ -32,13 +33,38 @@ export function ToolbarTitleTarget() {
 }
 
 // Object title and subtitle: the page's one h1. Routes render this instead of an in-pane heading, which would eat pane height.
-export function ToolbarTitle({ title, subtitle }: { title: string; subtitle?: string }) {
+// `onRename` makes the title editable in place (click / Enter / F2); `editing` replaces the h1 while renaming.
+export function ToolbarTitle({ title, subtitle, onRename, editing }: {
+  title: string
+  subtitle?: string
+  onRename?: () => void
+  editing?: ReactNode
+}) {
   const target = useContext(ToolbarSlotContext)
   if (!target?.title) return null
+  function onKeyDown(event: KeyboardEvent<HTMLHeadingElement>) {
+    if (!onRename) return
+    if (event.key === "Enter" || event.key === "F2") {
+      event.preventDefault()
+      onRename()
+    }
+  }
   return createPortal(
     <div className="flex min-w-0 flex-col justify-center leading-tight">
-      <h1 tabIndex={-1} className="truncate text-(length:--fs-lg) font-semibold tracking-[-.01em]">{title}</h1>
-      {subtitle && <span className="truncate text-(length:--fs-xs) text-(--fg2)">{subtitle}</span>}
+      {editing ?? (
+        <h1
+          tabIndex={onRename ? 0 : -1}
+          role={onRename ? "button" : undefined}
+          aria-label={onRename ? "Rename session" : undefined}
+          title={onRename ? "Rename" : undefined}
+          onClick={onRename}
+          onKeyDown={onKeyDown}
+          className={cn("truncate text-(length:--fs-lg) font-semibold tracking-[-.01em]", onRename && "cursor-text")}
+        >
+          {title}
+        </h1>
+      )}
+      {subtitle && !editing && <span className="truncate text-(length:--fs-xs) text-(--fg2)">{subtitle}</span>}
     </div>,
     target.title,
   )

@@ -39,7 +39,6 @@ import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, ses
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
 import { ProjectHistory } from "./project-history"
 import { ProjectSignInStatus, useProjectSignIn } from "./project-sign-in"
-import { RowSheet, type SheetState } from "./session-sheets"
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 const AgentSignIn = lazy(() => import("@/features/agents/sign-in").then((module) => ({ default: module.SignIn })))
@@ -166,7 +165,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const [chosenWorkspace, setWorkspace] = useState<string | null>(null)
   const [carry, setCarry] = useState(true)
   const [history, setHistory] = useState(false)
-  const [renameSheet, setRenameSheet] = useState<SheetState | null>(null)
   const [signInTarget, setSignInTarget] = useState<{ machine: string; name: string; account: AgentAccount }>()
   const [modelPicks, setModelPicks] = useState<Record<string, string>>({})
   const [effortPicks, setEffortPicks] = useState<Record<string, string>>({})
@@ -662,7 +660,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
           {project && history ? (
             <div className="flex min-w-0 flex-col gap-(--s4)">
               <h2 className="truncate text-(length:--fs-lg) font-semibold">{project.name}</h2>
-              <ProjectHistory key={project.key} places={project.places} agent={agentFilter} onRename={(row) => setRenameSheet({ kind: "rename", row })} />
+              <ProjectHistory key={project.key} places={project.places} agent={agentFilter} />
             </div>
           ) : project && place && row ? (
             <>
@@ -979,7 +977,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
         )}
       </footer>
     </form>
-    <RowSheet sheet={renameSheet} onClose={() => setRenameSheet(null)} finalFocus />
     {signInTarget && (
       <Sheet open onOpenChange={(open) => { if (!open) setSignInTarget(undefined) }}>
         <SheetContent>

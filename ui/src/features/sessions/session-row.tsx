@@ -1,9 +1,8 @@
-import type { KeyboardEvent } from "react"
+import type { KeyboardEvent, MouseEvent } from "react"
 import { Link } from "@tanstack/react-router"
 import { Check, createLucideIcon, Copy, GitBranch, MoveRight, Package, Pencil, Plug, RotateCw, Settings, Square, SquareTerminal, X, type LucideIcon } from "lucide-react"
 import { AgentTile } from "@/components/kit/agent-tile"
-import { SourceRow } from "@/components/kit/list"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Marquee, SourceRow } from "@/components/kit/list"
 import type { SubagentSummary } from "@/lib/api-types"
 import { clock, goalElapsedMs, goalStateWords, liveGoal } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
@@ -11,10 +10,11 @@ import { copyText } from "@/lib/hud"
 import { Menu, MenuContent, MenuItem, MenuTrigger, RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { ContextMenuSeparator } from "@/components/ui/context-menu"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { basename, harnessName, shortAge } from "@/lib/format"
+import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { lastActivity, rowKey, sessionDetail, sessionLabel, type ListedSession } from "./group"
+import { rowKey, sessionLabel, type ListedSession } from "./group"
 import { isWorktreePath } from "./git"
+import { InlineRename } from "./inline-rename"
 import { openWaits, sessionGlyphState, sessionStatusWord, useSteadyGlyph, waitingWord, type GlyphState } from "./session-status"
 import { sessionRules } from "./rules"
 
@@ -145,6 +145,8 @@ export function SessionRow({
   marked = false,
   group,
   nested = false,
+  renaming = false,
+  onRenameEnd,
 }: {
   session: ListedSession
   selected: boolean
@@ -157,41 +159,47 @@ export function SessionRow({
   group?: GroupActions
   // A helper chat listed under the chat whose agent started it.
   nested?: boolean
+  renaming?: boolean
+  onRenameEnd?: () => void
 }) {
   const label = sessionLabel(session)
   const chat = session.transport === "acp"
   const state = useSteadyGlyph(sessionGlyphState(session), chat)
-  // Ages and wake-up countdowns tick once a minute.
+  // Wake-up countdowns and goal clocks tick once a minute.
   const minute = useNow(true, 60_000)
   const word = stopping && (state === "running" || state === "idle" || state === "waiting") ? "Stopping…"
     : state === "waiting" ? waitingWord(openWaits(session, minute), minute)
     : state === "running" || state === "idle" ? undefined : sessionStatusWord(session, stopping)
   const entries = group ? groupEntries(group) : menuEntries(session, selected, actions)
-  const since = lastActivity(session)
-  // A working row's spinner already says "now"; only resting rows show their age.
-  const age = state === "starting" || state === "running" ? undefined : since ? shortAge(new Date(since), minute) : undefined
   const goal = liveGoal(session.goal) ? session.goal : undefined
   // Use the minute tick so an active goal does not re-render the row every second.
   const goalClock = goal && clock(goalElapsedMs(goal, minute))
-  const mode = session.mode && session.mode !== "default" ? session.mode : undefined
   // A live terminal whose agent reports no turns: its process runs, with no working dot.
   const stateWord = !chat && !session.conversation_state && state === "idle" ? "Running" : stateWords[state]
-  const detail = [harnessName(session.harness), mode, basename(session.directory), session.machineName, word ?? stateWord, goal && `${goalStateWords[goal.state]} ${goalClock}`].filter(Boolean).join(" · ")
+
+  function onDoubleClick(event: MouseEvent<HTMLElement>) {
+    if (!sessionRules(session).rename) return
+    event.preventDefault()
+    event.stopPropagation()
+    actions.rename()
+  }
 
   return (
     <RowContextMenu>
-      <RowContextMenuTrigger render={<div className="group/row relative" data-selected={selected || marked ? "true" : undefined} onKeyDown={openFromKeyboard} />}>
-        <Tooltip>
+      <RowContextMenuTrigger render={<div className="group/row relative" data-selected={selected || marked ? "true" : undefined} onKeyDown={openFromKeyboard} onDoubleClick={onDoubleClick} />}>
+        {renaming ? (
+          <div className={cn("flex h-(--row-h) w-full min-w-0 items-center gap-(--s3) rounded-(--r-row) px-(--s3)", nested && "ps-(--s7)")}>
+            <AgentTile className="ms-(--s6)" harness={session.harness} state={state} unread={unread} label={unread ? "Finished, unread" : stateWord} title={`${harnessName(session.harness)}, ${unread ? "Finished, unread" : stateWord}`} />
+            <InlineRename row={session} onDone={() => onRenameEnd?.()} onCancel={() => onRenameEnd?.()} />
+          </div>
+        ) : (
           <SourceRow
             render={
-              <TooltipTrigger
-                render={
-                  <Link
-                    to="/sessions/$machine/$sessionId"
-                    params={{ machine: session.machine, sessionId: session.id }}
-                    search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined })}
-                  />
-                }
+              <Link
+                to="/sessions/$machine/$sessionId"
+                params={{ machine: session.machine, sessionId: session.id }}
+                search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined })}
+                onClick={(event) => { if (event.detail > 1) event.preventDefault() }}
               />
             }
             selected={selected || marked}
@@ -203,32 +211,25 @@ export function SessionRow({
             className={cn("pe-(--head-h)", nested && "ps-(--s7)", session.offline && "text-(--fg3)")}
           >
             <AgentTile className="ms-(--s6)" harness={session.harness} state={state} unread={unread} label={unread ? "Finished, unread" : stateWord} title={`${harnessName(session.harness)}, ${unread ? "Finished, unread" : stateWord}`} />
-            {/* Not hit-testable: Safari adds its own tooltip to ellipsized text under the pointer, doubling the row's. */}
-            <span className={cn("pointer-events-none min-w-0 flex-1 truncate", unread && "font-semibold")}>{label}</span>
+            {/* Not hit-testable: Safari adds its own tooltip to ellipsized text under the pointer. */}
+            <Marquee className={cn("pointer-events-none min-w-0 flex-1", unread && "font-semibold")}>{label}</Marquee>
             {isWorktreePath(session.directory) && <GitBranch aria-label="In its own worktree" className="size-3 shrink-0 opacity-60" />}
-            {/* One trailing item. The age is decoration: the tooltip has it. */}
+            {/* Trailing slot: Needs you, Waiting, a paused goal, or Stopping… — never an age. */}
             {word ? (
               <span className={cn(dimWord, state === "needsYou" && "font-medium text-(--warn-word)")}>{word}</span>
             ) : goal && goal.state !== "active" && goal.state !== "met" ? (
-              // A parked goal waits for you: say so where the row's state goes.
               <span className={cn(dimWord, goal.state !== "paused" && "text-(--warn-word)")}>{goalStateWords[goal.state]}</span>
             ) : goal?.state === "active" ? (
-              // The goal's clock ticks in the chat's goal pill; a ticking row only pulls the eye.
               <span className={dimWord} aria-label={`Goal ${goalStateWords[goal.state]}`} title={`Goal ${goalStateWords[goal.state]} · ${goalClock}`}>◎</span>
-            ) : (
-              <span aria-hidden className={dimWord}>{age}</span>
-            )}
+            ) : null}
           </SourceRow>
-          <TooltipContent side="right" className="flex-col items-start gap-0">
-            <strong className="font-semibold">{label}</strong>
-            <span>{detail}</span>
-            <span>{sessionDetail(session).split(" · ").slice(3).join(" · ")}</span>
-          </TooltipContent>
-        </Tooltip>
-        <Menu>
-          <MenuTrigger render={<RowMoreButton className="absolute top-1/2 right-(--s1) -translate-y-1/2" />} />
-          <MenuContent align="end">{renderEntries(entries, false)}</MenuContent>
-        </Menu>
+        )}
+        {!renaming && (
+          <Menu>
+            <MenuTrigger render={<RowMoreButton className="absolute top-1/2 right-(--s1) -translate-y-1/2" />} />
+            <MenuContent align="end">{renderEntries(entries, false)}</MenuContent>
+          </Menu>
+        )}
       </RowContextMenuTrigger>
       <RowContextMenuContent>{renderEntries(entries, true)}</RowContextMenuContent>
     </RowContextMenu>
