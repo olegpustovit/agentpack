@@ -122,9 +122,10 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 	}
 	reply := run(`
 		const results = await Promise.all(["first", "second"].map(message => tools.mcp__in_box__echo_message({message})));
-		return [Object.keys(tools).filter(name => name.startsWith("mcp__")), ...results.map(r => r.structuredContent.echo)];
+		return [ALL_TOOLS.some(tool => tool.name === "mcp__in_box__echo_message"),
+			Object.keys(tools).filter(name => name.startsWith("mcp__")), ...results.map(r => r.structuredContent.echo)];
 	`)
-	if !strings.Contains(reply, `[["mcp__in_box__echo_message"],"first","second"]`) {
+	if !strings.Contains(reply, `[true,["mcp__in_box__echo_message"],"first","second"]`) {
 		t.Fatalf("connected tools: %s", reply)
 	}
 	if rejected.Load() != 1 || auth.refreshes.Load() != 1 {

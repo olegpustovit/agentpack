@@ -3,11 +3,13 @@ package mcp
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
+	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,9 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dop251/goja"
-	"github.com/dop251/goja/parser"
-	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -40,19 +39,21 @@ const (
 var (
 	codeExcluded = map[string]bool{"execute": true, "wait_cell": true, "tool_search": true}
 	pragmaLine   = regexp.MustCompile(`^[ \t]*//[ \t]*@exec:[ \t]*(\{.*\})[ \t\r]*$`)
-	codeLine     = regexp.MustCompile(`cell:(\d+):\d+`)
+	codeLine     = regexp.MustCompile(`cell:(\d+)(?::\d+)?`)
+	tsIdentifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]*$`)
 )
 
 type codeEngine struct {
 	m     *Server
 	mu    sync.Mutex
 	cells map[string]*codeCell // id -> cell
-	// shortcut: per-chat store is gateway memory only; lost on restart
-	store map[string]map[string]json.RawMessage
+	// shortcut: the store is lost on restart, persist it when cells must survive restarts
+	store      map[string]*codeStore
+	storeBytes int
 }
 
 func newCodeEngine(m *Server) *codeEngine {
-	return &codeEngine{m: m, cells: map[string]*codeCell{}, store: map[string]map[string]json.RawMessage{}}
+	return &codeEngine{m: m, cells: map[string]*codeCell{}, store: map[string]*codeStore{}}
 }
 
 type codeExecLimits struct {
@@ -65,15 +66,17 @@ type codeExecuteIn struct {
 }
 
 type codeExecuteOut struct {
-	Message   string `json:"message,omitempty"`
-	Cut       string `json:"cut,omitempty"`
-	Output    string `json:"output,omitempty"`
-	Result    any    `json:"result,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Line      int    `json:"line,omitempty"`
-	Running   bool   `json:"running,omitempty"`
-	CellID    string `json:"cell_id"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Cut         string `json:"cut,omitempty"`
+	Output      string `json:"output,omitempty"`
+	Result      any    `json:"result,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Line        int    `json:"line,omitempty"`
+	Running     bool   `json:"running,omitempty"`
+	CellID      string `json:"cell_id"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	images      []mcp.Content
+	resultBytes int
 }
 
 type codeWaitIn struct {
@@ -123,11 +126,10 @@ func (e *codeEngine) registerTools(m *Server, server *mcp.Server, cat *catalog) 
 func (e *codeEngine) executeDescription(cat *catalog) string {
 	var b strings.Builder
 	b.WriteString("Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. ")
-	b.WriteString("Globals: tools.<name>(input) for each catalog tool (excluding execute, wait_cell, tool_search); tools.wait for sessions; tools.sh(cmd or {cmd, cwd?, timeout_ms?, node?}) for shell; ")
-	b.WriteString("Use tool_search to discover connected tools named tools.mcp__server__tool. ")
-	b.WriteString("text(value), console.log, store(key,value), load(key), yield_control(), exit(), setTimeout, clearTimeout. ")
+	b.WriteString("Call catalog tools as tools.<name>(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. ")
+	b.WriteString("text(value), image({image_url}), notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. ")
 	b.WriteString("When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n")
-	for _, entry := range cat.entries {
+	for _, entry := range codeTools(cat) {
 		if codeExcluded[entry.name] {
 			continue
 		}
@@ -163,7 +165,7 @@ func (e *codeEngine) handleExecute(ctx context.Context, cat *catalog, in codeExe
 		cancel() // The caller never received the cell ID.
 		return nil, codeExecuteOut{}, err
 	}
-	return nil, out, nil
+	return codeImageContent(out), out, nil
 }
 
 func (e *codeEngine) handleWait(ctx context.Context, in codeWaitIn) (*mcp.CallToolResult, codeExecuteOut, error) {
@@ -178,7 +180,7 @@ func (e *codeEngine) handleWait(ctx context.Context, in codeWaitIn) (*mcp.CallTo
 	cell.waiters++
 	cell.mu.Unlock()
 	out, err := cell.wait(ctx, in.codeExecLimits, in.Terminate)
-	return nil, out, err
+	return codeImageContent(out), out, err
 }
 
 func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
@@ -191,19 +193,19 @@ func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSear
 		score int
 		entry toolCatalogEntry
 	}
-	var hits []scored
-	entries := slices.Clone(cat.entries)
 	tools, err := e.m.host.CodeMCPTools(ctx)
 	if err != nil {
 		return nil, codeSearchOut{}, err
 	}
+	entries := codeTools(cat)
 	for _, tool := range tools {
-		var schema *jsonschema.Schema
+		var input *jsonschema.Schema
 		if raw, err := json.Marshal(tool.InputSchema); err == nil {
-			_ = json.Unmarshal(raw, &schema)
+			_ = json.Unmarshal(raw, &input)
 		}
-		entries = append(entries, toolCatalogEntry{name: tool.Name, description: tool.Description, input: schema})
+		entries = append(entries, toolCatalogEntry{name: tool.Name, description: tool.Description, input: input})
 	}
+	var hits []scored
 	for _, entry := range entries {
 		if codeExcluded[entry.name] {
 			continue
@@ -233,9 +235,9 @@ func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSear
 	}
 	var b strings.Builder
 	for _, hit := range hits {
-		ts, truncated := schemaToTS(hit.entry.name, hit.entry.input)
+		ts, truncated := schemaToTS(hit.entry.name, hit.entry.input, hit.entry.output)
 		if truncated {
-			ts += "\n// …declarations truncated to 16 KiB"
+			ts += codeTypeCut
 		}
 		b.WriteString(ts)
 		b.WriteByte('\n')
@@ -282,17 +284,18 @@ type codeCell struct {
 	done            chan struct{}
 	yield           chan struct{}
 
-	mu       sync.Mutex
-	waiters  int
-	resume   chan struct{}
-	output   strings.Builder
-	produced int
-	result   codeExecuteOut
-	expiry   *time.Timer // nil once the final result has been taken
+	mu         sync.Mutex
+	waiters    int
+	resume     chan struct{}
+	output     strings.Builder
+	produced   int
+	images     []codeImage
+	imageBytes int
+	result     codeExecuteOut
+	expiry     *time.Timer // nil once the final result has been taken
 
-	// These counters are only accessed on the event loop, or after it stops.
-	pending int
-	nested  int
+	// Only the VM goroutine updates the nested call count.
+	nested int
 }
 
 func (c *codeCell) finished() bool {
@@ -308,12 +311,69 @@ func (c *codeCell) appendOutput(s string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.produced += len(s)
-	c.output.WriteString(s[:min(len(s), codeOutputBudget-c.output.Len())])
+	c.output.WriteString(s[:min(len(s), codeOutputBudget-c.output.Len()-c.imageBytes)])
+}
+
+type codeImage struct {
+	content *mcp.ImageContent
+	size    int
+}
+
+func (c *codeCell) appendImage(url string) error {
+	header, data, ok := strings.Cut(url, ",")
+	mime, okMime := strings.CutPrefix(header, "data:")
+	mime, okEncoding := strings.CutSuffix(mime, ";base64")
+	if !ok || !okMime || !okEncoding || len(data) > codeOutputBudget {
+		return errors.New("image expects a base64 data URL within the output limit")
+	}
+	switch mime {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	default:
+		return errors.New("unsupported image MIME type")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || http.DetectContentType(decoded) != mime {
+		return errors.New("image data does not match its MIME type")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	size := len(data) + 64 // Include the MCP content envelope.
+	c.produced += size
+	if c.produced <= codeOutputBudget {
+		c.images = append(c.images, codeImage{content: &mcp.ImageContent{Data: decoded, MIMEType: mime}, size: size})
+		c.imageBytes += size
+	}
+	return nil
+}
+
+func codeImageContent(out codeExecuteOut) *mcp.CallToolResult {
+	if len(out.images) == 0 {
+		return nil
+	}
+	data, _ := json.Marshal(out)
+	content := append([]mcp.Content{&mcp.TextContent{Text: string(data)}}, out.images...)
+	return &mcp.CallToolResult{Content: content}
 }
 
 func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 	budget := min(tokens, codeOutputBudget/4) * 4
 	raw, produced := c.output.String(), c.produced
+	if out.resultBytes > budget {
+		produced += out.resultBytes
+		out.Result = nil
+	} else {
+		budget -= out.resultBytes
+	}
+	for _, image := range c.images {
+		if image.size > budget {
+			break
+		}
+		out.images = append(out.images, image.content)
+		budget -= image.size
+		produced -= image.size
+	}
+	c.images = nil
+	c.imageBytes = 0
 	c.output.Reset()
 	c.produced = 0
 
@@ -324,7 +384,10 @@ func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 	out.Truncated = true
 	keep := min(budget, len(raw))
 	for {
-		for keep > 0 && keep < len(raw) && !utf8.RuneStart(raw[keep]) {
+		for keep > 0 {
+			if r, size := utf8.DecodeLastRuneInString(raw[:keep]); r != utf8.RuneError || size > 1 {
+				break
+			}
 			keep--
 		}
 		marker := fmt.Sprintf("[… %d bytes cut]", produced-keep)
@@ -404,6 +467,7 @@ func (c *codeCell) start(cat *catalog, code string) {
 	_, event := obs.Start(c.ctx, "gateway.code_cell", "run")
 	started := time.Now()
 	out := c.run(cat, code)
+	c.cancel()
 	outcome := "ok"
 	if out.Error != "" {
 		outcome = "error"
@@ -421,143 +485,6 @@ func (c *codeCell) start(cat *catalog, code string) {
 	close(c.done)
 }
 
-func (c *codeCell) run(cat *catalog, code string) codeExecuteOut {
-	// shortcut: goja has no per-cell heap cap. Use a memory-limited runtime if cells need heap isolation.
-	loop := eventloop.NewEventLoop(eventloop.EnableConsole(false))
-	ready := make(chan *goja.Runtime, 1)
-	finished := make(chan codeExecuteOut, 1)
-	loop.Start()
-	loop.RunOnLoop(func(vm *goja.Runtime) {
-		ready <- vm
-		complete := func(out codeExecuteOut) {
-			select {
-			case finished <- out:
-			default:
-			}
-		}
-		c.runScript(loop, vm, cat, code, complete)
-	})
-
-	vm := <-ready
-	defer func() {
-		c.cancel()
-		vm.Interrupt("cell finished")
-		loop.Terminate()
-	}()
-	select {
-	case out := <-finished:
-		return out
-	case <-c.ctx.Done():
-		return codeExecuteOut{Error: c.ctx.Err().Error()}
-	}
-}
-
-func (c *codeCell) runScript(loop *eventloop.EventLoop, vm *goja.Runtime, cat *catalog, code string, complete func(codeExecuteOut)) {
-	vm.SetParserOptions(parser.WithDisableSourceMaps)
-	globals := vm.GlobalObject()
-	for _, name := range []string{"require", "setInterval", "clearInterval", "setImmediate", "clearImmediate"} {
-		_ = globals.Delete(name)
-	}
-	// The loop's native clearTimeout expects a Go timer handle. Guard its
-	// argument so goja cannot convert a plain JS object into a zero-value timer.
-	clearTimeout, _ := goja.AssertFunction(vm.Get("clearTimeout"))
-	_ = vm.Set("clearTimeout", func(call goja.FunctionCall) goja.Value {
-		if timer := call.Argument(0); timer.ExportType() == reflect.TypeFor[*eventloop.Timer]() {
-			_, _ = clearTimeout(goja.Undefined(), timer)
-		}
-		return goja.Undefined()
-	})
-	jsonObject := vm.Get("JSON").ToObject(vm)
-	parse, _ := goja.AssertFunction(jsonObject.Get("parse"))
-	stringify, _ := goja.AssertFunction(jsonObject.Get("stringify"))
-
-	// Capture the built-in then before the script can change its prototype.
-	promiseProto := vm.Get("Promise").ToObject(vm).Get("prototype").ToObject(vm)
-	then, _ := goja.AssertFunction(promiseProto.Get("then"))
-	describe, err := vm.RunString(`(string => reason => [string(reason), typeof reason?.stack === "string" ? reason.stack : ""])(String)`)
-	if err != nil {
-		complete(cellError(err.Error(), ""))
-		return
-	}
-	describeError, _ := goja.AssertFunction(describe)
-	rejection := func(reason goja.Value) codeExecuteOut {
-		details, err := describeError(goja.Undefined(), reason)
-		if err != nil {
-			return cellError("Script threw a value that could not be formatted", "")
-		}
-		parts := details.ToObject(vm)
-		return cellError(parts.Get("0").String(), parts.Get("1").String())
-	}
-	fail := func(err error) {
-		if ex, ok := err.(*goja.Exception); ok {
-			out := rejection(ex.Value())
-			for _, frame := range ex.Stack() {
-				if frame.SrcName() == "cell" {
-					out.Line = max(0, frame.Position().Line-1)
-					break
-				}
-			}
-			complete(out)
-			return
-		}
-		complete(cellError(err.Error(), ""))
-	}
-
-	// Let the loop schedule timers, but skip any callback dispatched after
-	// shutdown starts. An interrupt only stops the JS invocation it hits.
-	setTimeout, _ := goja.AssertFunction(vm.Get("setTimeout"))
-	_ = vm.Set("setTimeout", func(call goja.FunctionCall) goja.Value {
-		fn, ok := goja.AssertFunction(call.Argument(0))
-		if !ok {
-			return goja.Undefined()
-		}
-		wrapped := vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if c.ctx.Err() == nil {
-				if _, err := fn(goja.Undefined(), call.Arguments...); err != nil {
-					fail(err)
-				}
-			}
-			return goja.Undefined()
-		})
-		args := append([]goja.Value{wrapped}, call.Arguments[1:]...)
-		val, err := setTimeout(goja.Undefined(), args...)
-		if err != nil {
-			panic(err)
-		}
-		return val
-	})
-	c.bindGlobals(loop, vm, cat, parse, stringify)
-	_ = vm.Set("exit", func() {
-		vm.Interrupt("exit")
-		complete(codeExecuteOut{})
-	})
-
-	root, err := vm.RunScript("cell", "(async () => {\n"+code+"\n})()")
-	if err != nil {
-		fail(err)
-		return
-	}
-	_, err = then(root, vm.ToValue(func(call goja.FunctionCall) goja.Value {
-		value, err := stringify(goja.Undefined(), call.Argument(0))
-		var result any
-		if err == nil && !goja.IsUndefined(value) {
-			err = json.Unmarshal([]byte(value.String()), &result)
-		}
-		if err != nil {
-			fail(err)
-		} else {
-			complete(codeExecuteOut{Result: result})
-		}
-		return goja.Undefined()
-	}), vm.ToValue(func(call goja.FunctionCall) goja.Value {
-		complete(rejection(call.Argument(0)))
-		return goja.Undefined()
-	}))
-	if err != nil {
-		fail(err)
-	}
-}
-
 func cellError(message, stack string) codeExecuteOut {
 	out := codeExecuteOut{Error: message}
 	match := codeLine.FindStringSubmatch(stack)
@@ -570,8 +497,34 @@ func cellError(message, stack string) codeExecuteOut {
 	}
 	if out.Error == "" {
 		out.Error = "Script threw an empty string"
+	} else if len(out.Error) > codeOutputBudget {
+		end := codeOutputBudget - len("…")
+		for end > 0 && !utf8.RuneStart(out.Error[end]) {
+			end--
+		}
+		out.Error = out.Error[:end] + "…"
 	}
 	return out
+}
+
+type codeShellInput struct {
+	Cmd       string `json:"cmd"`
+	Cwd       string `json:"cwd,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	Node      string `json:"node,omitempty"`
+}
+
+const codeShellDescription = "Run a shell command through the chat's worker"
+
+func codeTools(cat *catalog) []toolCatalogEntry {
+	sh := toolCatalogEntry{
+		name: "sh", description: codeShellDescription,
+		input: &jsonschema.Schema{AnyOf: []*jsonschema.Schema{
+			{Type: "string"}, schemaFor[codeShellInput](),
+		}},
+		output: schemaFor[network.ExecResult](),
+	}
+	return slices.Concat(cat.entries, []toolCatalogEntry{sh})
 }
 
 func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.RawMessage, call func(context.Context, json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
@@ -583,256 +536,151 @@ func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.R
 	return out, err
 }
 
-func (c *codeCell) bindGlobals(loop *eventloop.EventLoop, vm *goja.Runtime, cat *catalog, parse, stringify goja.Callable) {
-	encode := func(value goja.Value) json.RawMessage {
-		s, err := stringify(goja.Undefined(), value)
-		if err != nil {
-			panic(vm.NewTypeError("%s", err))
-		}
-		if goja.IsUndefined(s) {
-			return json.RawMessage("null")
-		}
-		return json.RawMessage(s.String())
+func (c *codeCell) callShell(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
+	var input codeShellInput
+	var err error
+	if len(data) > 0 && data[0] == '"' {
+		err = json.Unmarshal(data, &input.Cmd)
+	} else {
+		err = json.Unmarshal(data, &input)
 	}
-	decode := func(data json.RawMessage) (goja.Value, error) {
-		return parse(goja.Undefined(), vm.ToValue(string(data)))
+	if err != nil {
+		if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: "sh", Input: data}); finish != nil {
+			finish(nil, err)
+		}
+		return nil, err
 	}
-	async := func(input goja.Value, call func(context.Context, json.RawMessage) (json.RawMessage, error)) goja.Value {
-		data := json.RawMessage("{}")
-		if !goja.IsUndefined(input) {
-			data = encode(input)
-		}
-		if c.pending >= codeMaxPendingCalls {
-			panic(vm.NewTypeError("too many pending tool calls"))
-		}
-		promise, resolve, reject := vm.NewPromise()
-		c.pending++
-		c.nested++
-		go func() {
-			out, err := call(c.ctx, data)
-			loop.RunOnLoop(func(vm *goja.Runtime) {
-				if c.ctx.Err() != nil {
-					return
-				}
-				c.pending--
-				var value goja.Value
-				if err == nil {
-					value, err = decode(out)
-				}
-				if err != nil {
-					_ = reject(vm.NewTypeError("%s", err))
-				} else {
-					_ = resolve(value)
-				}
-			})
-		}()
-		return vm.ToValue(promise)
+	req := network.ExecRequest{Cmd: input.Cmd, Cwd: input.Cwd, TimeoutMS: input.TimeoutMS, Node: input.Node, Cell: c.id}
+	out, err := c.e.m.host.Exec(ctx, c.chat, req)
+	if err != nil {
+		return nil, err
 	}
-
-	tools := vm.NewObject()
-	_ = tools.SetPrototype(nil)
-	for _, entry := range cat.entries {
-		if !codeExcluded[entry.name] {
-			_ = tools.Set(entry.name, func(call goja.FunctionCall) goja.Value {
-				return async(call.Argument(0), func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-					return c.callLoggedTool(ctx, entry.name, input, entry.call)
-				})
-			})
-		}
-	}
-	_ = tools.Set("sh", func(call goja.FunctionCall) goja.Value {
-		return async(call.Argument(0), func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
-			var req network.ExecRequest
-			var err error
-			if data[0] == '"' {
-				err = json.Unmarshal(data, &req.Cmd)
-			} else {
-				err = json.Unmarshal(data, &req)
-			}
-			if err != nil {
-				if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: "sh", Input: data}); finish != nil {
-					finish(nil, err)
-				}
-				return nil, err
-			}
-			req.Cell = c.id
-			out, err := c.e.m.host.Exec(ctx, c.chat, req)
-			if err != nil {
-				return nil, err
-			}
-			return json.Marshal(out)
-		})
-	})
-	connected := func(name string) goja.Value {
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			return async(call.Argument(0), func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
-				return c.callLoggedTool(ctx, name, data, func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-					return c.e.m.host.CallCodeMCPTool(ctx, name, input)
-				})
-			})
-		})
-	}
-	// A direct call only opens its own server. Enumerating tools explicitly
-	// discovers the connected catalog, just as tool_search does.
-	listed := false
-	ownKeys, _ := goja.AssertFunction(vm.Get("Reflect").ToObject(vm).Get("ownKeys"))
-	_ = vm.Set("tools", vm.NewProxy(tools, &goja.ProxyTrapConfig{
-		Get: func(target *goja.Object, name string, _ goja.Value) goja.Value {
-			if value := target.Get(name); value != nil {
-				return value
-			}
-			if strings.HasPrefix(name, "mcp__") {
-				return connected(name)
-			}
-			return nil
-		},
-		OwnKeys: func(target *goja.Object) *goja.Object {
-			if !listed {
-				discovered, err := c.e.m.host.CodeMCPTools(c.ctx)
-				if err != nil {
-					panic(vm.NewTypeError("%s", err))
-				}
-				for _, tool := range discovered {
-					if target.Get(tool.Name) == nil {
-						_ = target.Set(tool.Name, connected(tool.Name))
-					}
-				}
-				listed = true
-			}
-			keys, err := ownKeys(goja.Undefined(), target)
-			if err != nil {
-				panic(err)
-			}
-			return keys.ToObject(vm)
-		},
-	}))
-	text := func(call goja.FunctionCall) goja.Value {
-		switch value := call.Argument(0).(type) {
-		case goja.String:
-			c.appendOutput(value.String())
-		default:
-			c.appendOutput(string(encode(value)))
-		}
-		return goja.Undefined()
-	}
-	console := vm.NewObject()
-	_ = console.Set("log", text)
-	_ = vm.Set("text", console.Get("log"))
-	_ = vm.Set("console", console)
-	_ = vm.Set("store", func(key string, value goja.Value) {
-		data := encode(value)
-		c.e.mu.Lock()
-		defer c.e.mu.Unlock()
-		if c.e.store[c.chat] == nil {
-			c.e.store[c.chat] = map[string]json.RawMessage{}
-		}
-		c.e.store[c.chat][key] = data
-	})
-	_ = vm.Set("load", func(key string) goja.Value {
-		c.e.mu.Lock()
-		data := c.e.store[c.chat][key]
-		c.e.mu.Unlock()
-		if data == nil {
-			return goja.Null()
-		}
-		value, err := decode(data)
-		if err != nil {
-			panic(vm.NewTypeError("%s", err))
-		}
-		return value
-	})
-	_ = vm.Set("yield_control", func() {
-		c.mu.Lock()
-		if c.waiters == 0 || c.ctx.Err() != nil {
-			c.mu.Unlock()
-			return
-		}
-		// Pause JS at the yield boundary until a waiting request takes its output.
-		resume := make(chan struct{})
-		c.resume = resume
-		c.yield <- struct{}{}
-		c.mu.Unlock()
-		select {
-		case <-resume:
-		case <-c.ctx.Done():
-		}
-	})
+	return json.Marshal(out)
 }
 
-var tsIdentifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]*$`)
-
-// schemaToTS renders JSON Schema as a TypeScript declare for one tool input.
-func schemaToTS(name string, schema *jsonschema.Schema) (string, bool) {
-	body, truncated := renderTSType(schema, 0)
-	decl := fmt.Sprintf("declare function %s(input: %s): unknown;\n", name, body)
-	if len(decl) > codeTSTypeBudget {
-		return decl[:codeTSTypeBudget], true
+func (c *codeCell) yieldOutput() {
+	c.mu.Lock()
+	if c.waiters == 0 || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
 	}
-	return decl, truncated
+	// Pause JS at the yield boundary until a waiting request takes its output.
+	resume := make(chan struct{})
+	c.resume = resume
+	c.yield <- struct{}{}
+	c.mu.Unlock()
+	select {
+	case <-resume:
+	case <-c.ctx.Done():
+	}
+}
+
+const codeTypeCut = "// …declaration truncated to 16 KiB\n"
+
+func schemaToTS(name string, input, output *jsonschema.Schema) (string, bool) {
+	if len(name)+len(codeTypeCut)+64 > codeTSTypeBudget {
+		return "", true
+	}
+	args, argsCut := renderTSType(input, 0)
+	result, resultCut := renderTSType(output, 0)
+	declaration := fmt.Sprintf("declare function %s(input: %s): Promise<%s>;\n", name, args, result)
+	if len(declaration)+len(codeTypeCut) > codeTSTypeBudget {
+		return fmt.Sprintf("declare function %s(input: unknown): Promise<unknown>;\n", name), true
+	}
+	return declaration, argsCut || resultCut
 }
 
 func renderTSType(schema *jsonschema.Schema, depth int) (string, bool) {
 	if schema == nil || depth > 12 {
 		return "unknown", false
 	}
-	types := schema.Types
-	if len(types) == 0 && schema.Type != "" {
-		types = []string{schema.Type}
+	if len(schema.Enum) > 0 {
+		var values strings.Builder
+		for i, value := range schema.Enum {
+			data, err := json.Marshal(value)
+			if err != nil || len(data) == 0 || data[0] == '{' || data[0] == '[' {
+				return "unknown", false
+			}
+			if values.Len()+len(data)+3 > codeTSTypeBudget {
+				return "unknown", true
+			}
+			if i != 0 {
+				values.WriteString(" | ")
+			}
+			values.Write(data)
+		}
+		return values.String(), false
 	}
-	if slices.Contains(types, "object") || (len(types) == 0 && len(schema.Properties) > 0) {
-		req := map[string]bool{}
-		for _, k := range schema.Required {
-			req[k] = true
-		}
-		var fields []string
+	if len(schema.AnyOf) > 0 {
+		var choices strings.Builder
 		truncated := false
-		keys := make([]string, 0, len(schema.Properties))
-		for k := range schema.Properties {
-			keys = append(keys, k)
+		for i, option := range schema.AnyOf {
+			ts, cut := renderTSType(option, depth+1)
+			if choices.Len()+len(ts)+3 > codeTSTypeBudget {
+				return "unknown", true
+			}
+			if i != 0 {
+				choices.WriteString(" | ")
+			}
+			choices.WriteString(ts)
+			truncated = truncated || cut
 		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		return choices.String(), truncated
+	}
+	kind := schema.Type
+	if len(schema.Types) > 0 {
+		if len(schema.Types) != 1 {
+			return "unknown", false
+		}
+		kind = schema.Types[0]
+	}
+	if kind == "" && len(schema.Properties) > 0 {
+		kind = "object"
+	}
+	switch kind {
+	case "object":
+		if len(schema.Properties) == 0 {
+			return "Record<string, unknown>", false
+		}
+		var fields strings.Builder
+		fields.WriteString("{\n")
+		truncated := false
+		for _, k := range slices.Sorted(maps.Keys(schema.Properties)) {
 			prop := schema.Properties[k]
-			ts, tr := renderTSType(prop, depth+1)
-			truncated = truncated || tr
+			ts, cut := renderTSType(prop, depth+1)
+			truncated = truncated || cut
 			opt := ""
-			if !req[k] {
+			if !slices.Contains(schema.Required, k) {
 				opt = "?"
 			}
-			comment := ""
-			if prop != nil && prop.Description != "" {
-				comment = fmt.Sprintf("  /** %s */\n", strings.ReplaceAll(prop.Description, "*/", ""))
+			description := ""
+			if prop != nil {
+				description = prop.Description
+			}
+			if fields.Len()+len(k)+len(ts)+len(description)+20 > codeTSTypeBudget {
+				return "unknown", true
+			}
+			if description != "" {
+				fmt.Fprintf(&fields, "  /** %s */\n", strings.ReplaceAll(description, "*/", ""))
 			}
 			if !tsIdentifier.MatchString(k) {
-				k = strconv.Quote(k)
+				encoded, _ := json.Marshal(k)
+				k = string(encoded)
 			}
-			fields = append(fields, fmt.Sprintf("%s  %s%s: %s;", comment, k, opt, ts))
+			fmt.Fprintf(&fields, "  %s%s: %s;\n", k, opt, ts)
 		}
-		if len(fields) == 0 {
-			return "Record<string, unknown>", truncated
+		fields.WriteByte('}')
+		return fields.String(), truncated
+	case "array":
+		inner, cut := renderTSType(schema.Items, depth+1)
+		if strings.Contains(inner, " | ") {
+			inner = "(" + inner + ")"
 		}
-		return "{\n" + strings.Join(fields, "\n") + "\n}", truncated
-	}
-	if slices.Contains(types, "array") && schema.Items != nil {
-		inner, tr := renderTSType(schema.Items, depth+1)
-		return inner + "[]", tr
-	}
-	if len(schema.Enum) > 0 {
-		var vals []string
-		for _, e := range schema.Enum {
-			vals = append(vals, fmt.Sprintf("%q", e))
-		}
-		return strings.Join(vals, " | "), false
-	}
-	switch {
-	case slices.Contains(types, "string"):
-		return "string", false
-	case slices.Contains(types, "integer"):
+		return inner + "[]", cut
+	case "integer", "number":
 		return "number", false
-	case slices.Contains(types, "number"):
-		return "number", false
-	case slices.Contains(types, "boolean"):
-		return "boolean", false
+	case "string", "boolean", "null":
+		return kind, false
 	default:
 		return "unknown", false
 	}

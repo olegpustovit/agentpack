@@ -54,9 +54,6 @@ type ExecLogResult struct {
 	Truncated bool   `json:"truncated"`
 }
 
-// ExecLoggedOutputLimit leaves room for JSON escaping in the worker's 1 MiB request.
-const ExecLoggedOutputLimit = 64 << 10
-
 func (r ExecResult) ForLog() ExecLogResult {
 	return ExecLogResult{ExitCode: r.ExitCode, Output: r.Output[max(0, len(r.Output)-ExecLoggedOutputLimit):], Truncated: r.Truncated}
 }
