@@ -608,15 +608,19 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
 	}
+	// A git identity that cannot be resolved or written must not cost the agent its other secrets.
 	_, identity, err := g.resolveGitIdentity(ctx, owner.User, info, false)
-	if err != nil {
-		return secrets, err
+	var env map[string]string
+	if err == nil && identity.ID != "" {
+		env, err = gitIdentityEnv(g.options.Home, identity)
 	}
-	if identity.ID != "" {
-		env, err := gitIdentityEnv(g.options.Home, identity)
-		if err != nil {
-			return secrets, err
-		}
+	if err != nil {
+		_, event := obs.Start(ctx, "git_identity", "agent_env")
+		event.Set("session_id", id)
+		event.Fail(err)
+		event.End()
+	}
+	if err == nil && identity.ID != "" {
 		if secrets.Env == nil {
 			secrets.Env = make(map[string]string, len(env))
 		}
