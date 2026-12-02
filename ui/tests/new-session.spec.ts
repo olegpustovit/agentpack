@@ -549,46 +549,92 @@ test("composer loads and caches @ tracked file hints on demand, scopes by machin
   expect(starts[0]).toMatchObject({ directory: "/srv/legacy-app", first_message: "Inspect @foobar" })
 })
 
-test.describe("GitHub source", () => {
+test.describe("unified GitHub search", () => {
   const account = { id: "gh-1", login: "octo-dev", name: "Octo", owners: ["octo-dev", "acme-labs"] }
   const repos = [
     { owner: "octo-dev", name: "agentpack", private: true, default_branch: "dev", clone_url: "https://github.com/octo-dev/agentpack.git", pushed_at: "2026-01-02T00:00:00Z" },
     { owner: "acme-labs", name: "gateway", private: true, default_branch: "main", clone_url: "https://github.com/acme-labs/gateway.git", pushed_at: "2026-01-01T00:00:00Z" },
   ]
-  test("lists repos, clones when needed, and posts github on start", async ({ page }) => {
-    const starts: unknown[] = []
-    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: [account] } }))
+
+  async function mockGithub(page: import("@playwright/test").Page, opts?: { accounts?: unknown[]; found?: ReturnType<typeof projectRow>[] }) {
+    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: opts?.accounts ?? [account] } }))
     await page.route("**/api/github/repos**", (route) => route.fulfill({ json: { repos } }))
     await page.route("**/api/github/branches**", (route) => route.fulfill({ json: { branches: ["dev", "main"], default_branch: "dev" } }))
     await page.route("**/api/github/checkout**", (route) => route.fulfill({ json: { path: "/Users/dev/.agentpack/projects/agentpack", reuse: false } }))
+    if (opts?.found) {
+      await page.route("**/api/folders/found", (route) => route.fulfill({ json: opts.found }))
+    }
+  }
+
+  test("a query shows Found and On GitHub, and dedupes an already-found repo", async ({ page }) => {
+    await mockGithub(page, {
+      found: [projectRow("/srv/agentpack", [{ harness: "claude" }], {
+        git: { branch: "dev", head: "abc", dirty: 0, origin: "https://github.com/octo-dev/agentpack.git" },
+      })],
+    })
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    const search = sheet.getByRole("textbox", { name: "Search projects" })
+    await search.fill("agent")
+    const projects = sheet.getByRole("navigation", { name: "Projects" })
+    await expect(projects.locator("[data-slot=group-header]", { hasText: "Found on machines" })).toBeVisible()
+    await expect(projects.getByRole("button", { name: /agentpack/ }).first()).toBeVisible()
+    await expect(projects.locator("[data-slot=group-header]", { hasText: "On GitHub" })).toBeVisible()
+    await expect(projects.getByRole("button", { name: /gateway/ })).toBeVisible()
+    // agentpack is already Found, so it must not also appear under On GitHub.
+    await expect(projects.getByRole("button", { name: /octo-dev · Private/ })).toHaveCount(0)
+    await expect(projects.getByRole("button", { name: /acme-labs · Private/ })).toBeVisible()
+  })
+
+  test("turning the GitHub chip off hides the group and persists", async ({ page }) => {
+    await mockGithub(page)
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    await expect(sheet.getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toBeVisible()
+    await sheet.getByRole("button", { name: /^Filters/ }).click()
+    const popover = page.getByRole("dialog", { name: "Project filters" })
+    await popover.getByRole("button", { name: /GitHub/ }).click()
+    await expect(sheet.getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "GitHub: Off. Edit filters" })).toBeVisible()
+    await page.reload()
+    await page.goto("/sessions?new=1")
+    await expect(page.getByRole("dialog", { name: "New session" }).getByRole("button", { name: "GitHub: Off. Edit filters" })).toBeVisible()
+    await expect(page.getByRole("dialog", { name: "New session" }).getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toHaveCount(0)
+  })
+
+  test("no accounts disables the GitHub chip and links to Vault", async ({ page }) => {
+    await mockGithub(page, { accounts: [] })
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    await sheet.getByRole("button", { name: /^Filters/ }).click()
+    const popover = page.getByRole("dialog", { name: "Project filters" })
+    await expect(popover.getByRole("button", { name: /GitHub/ })).toBeDisabled()
+    await expect(popover.getByRole("link", { name: "Settings › Vault" })).toHaveAttribute("href", "/settings/connections")
+  })
+
+  test("start posts github plus the prompt", async ({ page }) => {
+    const starts: unknown[] = []
+    await mockGithub(page)
     await page.route("**/api/sessions", async (route) => {
       if (route.request().method() === "POST") {
         starts.push(route.request().postDataJSON())
         return route.fulfill({ json: {
-          id: `gh-session-${starts.length}`,
-          state: { interactive: starts.length === 2, running: true, restarting: false, rows: 24, columns: 80, exit_code: 0 },
+          id: "gh-session",
+          state: { interactive: false, running: true, restarting: false, rows: 24, columns: 80, exit_code: 0 },
           harness: "claude",
           mode: "default",
           directory: "/Users/dev/.agentpack/projects/agentpack",
-          transport: starts.length === 2 ? "terminal" : "acp",
+          transport: "acp",
         } })
       }
       return route.fallback()
     })
-
     await page.goto("/sessions?new=1")
     const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
-    const reposNav = sheet.getByRole("navigation", { name: "Repositories" })
-    await expect(reposNav.getByRole("button", { name: /agentpack/ })).toBeVisible()
-    await expect(reposNav.locator("[data-slot=group-header]", { hasText: "acme-labs" })).toBeVisible()
+    await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /agentpack/ }).click()
     await expect(sheet.getByText("github.com/octo-dev/agentpack")).toBeVisible()
-    await expect(sheet.getByText("/Users/dev/.agentpack/projects/agentpack")).toBeVisible()
-    await expect(sheet.getByRole("textbox", { name: "First message" })).toBeVisible()
     await sheet.getByRole("textbox", { name: "First message" }).fill("Review the clone")
-    const start = sheet.getByRole("button", { name: "Start and send" })
-    await expect(start).toBeEnabled()
-    await start.click()
+    await sheet.getByRole("button", { name: "Start and send" }).click()
     await expect.poll(() => starts).toHaveLength(1)
     expect(starts[0]).toMatchObject({
       directory: "/Users/dev/.agentpack/projects/agentpack",
@@ -598,55 +644,12 @@ test.describe("GitHub source", () => {
     })
   })
 
-  test("GitHub terminal start posts transport terminal with github", async ({ page }) => {
-    const starts: unknown[] = []
-    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: [account] } }))
-    await page.route("**/api/github/repos**", (route) => route.fulfill({ json: { repos } }))
-    await page.route("**/api/github/branches**", (route) => route.fulfill({ json: { branches: ["dev", "main"], default_branch: "dev" } }))
-    await page.route("**/api/github/checkout**", (route) => route.fulfill({ json: { path: "/Users/dev/.agentpack/projects/agentpack", reuse: false } }))
-    await page.route("**/api/sessions", async (route) => {
-      if (route.request().method() === "POST") {
-        starts.push(route.request().postDataJSON())
-        return route.fulfill({ json: {
-          id: "gh-term",
-          state: { interactive: true, running: true, restarting: false, rows: 24, columns: 80, exit_code: 0 },
-          harness: "claude",
-          mode: "default",
-          directory: "/Users/dev/.agentpack/projects/agentpack",
-          transport: "terminal",
-        } })
-      }
-      return route.fallback()
-    })
-
-    await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
-    await expect(sheet.getByRole("navigation", { name: "Repositories" }).getByRole("button", { name: /agentpack/ })).toBeVisible()
-    await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
-    await sheet.getByRole("button", { name: "Open terminal", exact: true }).click()
-    await expect.poll(() => starts).toHaveLength(1)
-    expect(starts[0]).toMatchObject({
-      transport: "terminal",
-      github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },
-    })
-    expect(starts[0]).not.toHaveProperty("first_message")
-  })
-
-  test("empty accounts explain Vault", async ({ page }) => {
-    await page.route("**/api/github/accounts", (route) => route.fulfill({ json: { accounts: [] } }))
-    await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
-    await expect(sheet.getByText("No GitHub accounts")).toBeVisible()
-    await expect(sheet.getByRole("link", { name: "Settings › Vault" })).toHaveAttribute("href", "/settings/connections")
-  })
-
-  test("an older gateway without GitHub routes needs an update", async ({ page }) => {
+  test("an older gateway without GitHub routes marks the chip Needs update", async ({ page }) => {
     await page.route("**/api/github/accounts", (route) => route.fulfill({ status: 404, body: "not found" }))
     await page.goto("/sessions?new=1")
     const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("group", { name: "Source" }).getByRole("button", { name: "GitHub" }).click()
-    await expect(sheet.getByText("Needs update", { exact: true })).toBeVisible()
+    await sheet.getByRole("button", { name: /^Filters/ }).click()
+    await expect(page.getByRole("dialog", { name: "Project filters" }).getByRole("button", { name: /Needs update/ })).toBeVisible()
+    await expect(sheet.getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toHaveCount(0)
   })
 })

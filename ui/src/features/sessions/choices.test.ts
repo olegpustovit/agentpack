@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { loadSessionSource, loadStartChoices, saveSessionSource, saveStartChoices } from "./choices"
+import { loadProjectFilters, loadStartChoices, saveProjectFilters, saveStartChoices } from "./choices"
 
 describe("remembered new-session choices", () => {
   afterEach(() => {
@@ -14,12 +14,11 @@ describe("remembered new-session choices", () => {
     expect(loadStartChoices("/c")).toEqual({ harness: undefined, mode: undefined, view: undefined })
   })
 
-  it("keeps the last source and GitHub account", () => {
-    saveSessionSource({ source: "github", account: "work" })
-    expect(loadSessionSource()).toEqual({ source: "github", account: "work" })
-    saveSessionSource({ source: "recent" })
-    expect(loadSessionSource()).toEqual({ source: "recent", account: "work" })
-    localStorage.setItem("agentpack.newSession.source", JSON.stringify({ source: "ftp", account: 3 }))
-    expect(loadSessionSource()).toEqual({ source: undefined, account: undefined })
+  it("keeps the GitHub filter on by default and persists turning it off", () => {
+    expect(loadProjectFilters()).toEqual({ machine: "all", agent: "all", github: true })
+    saveProjectFilters({ machine: "birch", agent: "claude", github: false })
+    expect(loadProjectFilters()).toEqual({ machine: "birch", agent: "claude", github: false })
+    localStorage.setItem("agentpack.projectFilters", JSON.stringify({ machine: "x" }))
+    expect(loadProjectFilters()).toEqual({ machine: "x", agent: "all", github: true })
   })
 })

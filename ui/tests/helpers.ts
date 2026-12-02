@@ -101,6 +101,7 @@ export async function mockAPI(page: Page, { authenticated = true, unclaimed = fa
     } else if (url.pathname === "/api/projects") data = fleet ? fleetProjects(machine) : [projectRow("/work/previous", [{ harness: "codex" }])]
     else if (url.pathname === "/api/projects/files") data = { files: [], truncated: false }
     else if (url.pathname === "/api/folders/found") data = []
+    else if (url.pathname === "/api/github/accounts") data = { accounts: [] }
     else if (url.pathname === "/api/folders") {
       const path = url.searchParams.get("path")
       const listing = (directory: string, parent: string, entries: unknown[]) => ({
