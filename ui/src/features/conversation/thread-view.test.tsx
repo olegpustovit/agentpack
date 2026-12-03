@@ -292,10 +292,26 @@ describe("script rows", () => {
   const edit = { title: "edit answer.txt", rawInput: { op: "edit", path: "answer.txt" } }
   const wait = { title: "mcp__agentpack__wait_cell", status: "in_progress" }
 
+  // A script sits in the collapsed activity group between messages; open it to reach the script.
   function render(item: ThreadItem) {
     act(() => root.render(createElement(ThreadView, { items: [item], machine: "local", sessionId: "s" })))
+    const group = container.querySelector<HTMLDetailsElement>('[data-slot="tool-group"]')!
+    if (!group.open) act(() => {
+      group.open = true
+      group.dispatchEvent(new Event("toggle"))
+    })
     return container.querySelector<HTMLDetailsElement>('[data-slot="script-card"]')!
   }
+
+  it("folds scripts into one collapsed summary of what they did", () => {
+    const items = [script([shell, write]), { ...script([read, edit, shell]), seq: 10 }]
+    act(() => root.render(createElement(ThreadView, { items, machine: "local", sessionId: "s" })))
+    const groups = container.querySelectorAll<HTMLDetailsElement>('[data-slot="tool-group"]')
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.open).toBe(false)
+    expect(groups[0]!.querySelector("summary")!.textContent).toMatch(/^2 commands · 1 read · 1 file changed/)
+    expect(container.querySelector('[data-slot="script-card"]')).toBeNull()
+  })
 
   it("names short scripts and counts longer scripts in first-seen order", () => {
     const cases: [ToolPayload[], string][] = [

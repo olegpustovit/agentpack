@@ -304,6 +304,7 @@ test.describe("kit styling", () => {
     await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, transport: "acp", state: { ...session.state, running: false } }] }))
     await page.route("**/api/sessions/*/conversation", (route) => route.fulfill({ body, contentType: "application/x-ndjson" }))
     await page.goto("/sessions/local/local-one")
+    await page.locator('[data-slot="tool-group"] > summary').click()
 
     const scripts = page.locator('[data-slot="script-card"] > summary')
     await scripts.filter({ hasText: "Script failed" }).hover()

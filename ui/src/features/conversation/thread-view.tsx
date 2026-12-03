@@ -490,16 +490,21 @@ export function activityCounts(tools: ThreadItem[]): string[] {
   let other = 0
   const changedFiles = new Set<string>()
   const servers = new Map<string, number>()
-  for (const item of tools) {
+  for (const item of tools.flatMap((tool) => tool.script ? scriptCalls(tool.script.rows) : [tool])) {
     const tool = item.data as ToolPayload
     const call = mcpCall(tool)
+    const op = record(tool.rawInput)?.op
     if (call) {
       servers.set(call.server, (servers.get(call.server) ?? 0) + 1)
       continue
     }
-    if (tool.kind === "execute" || tool.kind === "terminal") {
+    if (op === "write" || op === "edit") {
+      const path = toolPath(tool.rawInput)
+      if (path) changedFiles.add(path)
+      else other++
+    } else if (tool.kind === "execute" || tool.kind === "terminal" || typeof record(tool.rawInput)?.command === "string") {
       commands++
-    } else if (tool.kind === "read") {
+    } else if (tool.kind === "read" || op === "read") {
       reads++
     } else if (tool.kind === "search" || tool.kind === "list") {
       searches++
@@ -555,7 +560,7 @@ function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: Threa
 function ActivityGroup({ items, end, fresh, machine, sessionId }: { items: ThreadItem[]; end?: number; fresh: (item: ThreadItem) => boolean; machine: string; sessionId: string }) {
   const tools = items.filter((item) => item.kind === "tool")
   const thoughts = items.filter((item) => item.kind === "agent_thought_chunk")
-  const failed = tools.filter((item) => (item.data as ToolPayload).status === "failed").length
+  const failed = tools.filter((item) => item.script ? item.script.results.at(-1)?.error : (item.data as ToolPayload).status === "failed").length
   // ts is only known for streamed items; omit the time rather than guess.
   const stamps = items.flatMap((item) => item.ts === undefined ? [] : [item.ts, item.endTs ?? item.ts])
   if (end !== undefined && stamps.length) stamps.push(end)
@@ -594,7 +599,7 @@ function ActivityGroup({ items, end, fresh, machine, sessionId }: { items: Threa
           </div>
         )}
       </details>
-      <Attachments slot="tool-attachments" items={tools.flatMap((item) => toolAttachments(item.data as ToolPayload))} machine={machine} sessionId={sessionId} />
+      <Attachments slot="tool-attachments" items={tools.flatMap((item) => toolAttachments(item.data as ToolPayload, item.script?.attachments))} machine={machine} sessionId={sessionId} />
     </>
   )
 }
@@ -829,6 +834,15 @@ type Entry = ThreadItem | ThreadItem[] | { cards: { subagent: Subagent; item: Th
 // One work log per run of thoughts and tool calls; user, agent, permission and compaction items end the
 // run. A tool that spawned a subagent (and a subagent seen before its tool) becomes a card, and
 // cards side by side share one "in parallel" heading.
+// Messages carry the thread, so they get room; consecutive work rows stay close together.
+function spaceAfter(entry: Entry, next?: Entry): string {
+  const kind = (e?: Entry) => !e || Array.isArray(e) || "cards" in e ? "work" : e.kind
+  const a = kind(entry), b = kind(next)
+  if (a === "user_message_chunk" || b === "user_message_chunk") return "pb-(--s8)"
+  if (a === "agent_message_chunk" || b === "agent_message_chunk") return "pb-(--s6)"
+  return "pb-(--s2)"
+}
+
 function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): Entry[] {
   const byTool = new Map<string, Subagent>()
   for (const subagent of Object.values(subagents)) if (subagent.toolCallId) byTool.set(subagent.toolCallId, subagent)
@@ -837,7 +851,7 @@ function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): E
   let batch: ThreadItem[] = []
   const flush = () => {
     if (batch.length === 0) return
-    out.push(batch.length === 1 && batch[0]!.kind === "tool" ? batch[0]! : [...batch])
+    out.push(batch.length === 1 && batch[0]!.kind === "tool" && !batch[0]!.script ? batch[0]! : [...batch])
     batch = []
   }
   const card = (subagent: Subagent, item: ThreadItem) => {
@@ -851,10 +865,7 @@ function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): E
     else if (item.kind === "tool") {
       const spawned = byTool.get((item.data as ToolPayload).toolCallId ?? "")
       if (spawned) card(spawned, item)
-      else if (item.script) {
-        flush()
-        out.push(item)
-      } else batch.push(item)
+      else batch.push(item)
     } else if (item.kind === "subagent") {
       const subagent = subagents[(item.data as { id: string }).id]
       // A linked tool call shows this subagent's card in its place.
@@ -1159,7 +1170,7 @@ export function ThreadView({
     )
   }
   return (
-    <div className="flex flex-col gap-(--s4)">
+    <div className="flex flex-col">
       {virtual ? (
         <div ref={listRef} data-thread-virtual className="relative" style={{ height: layout.height }}>
           {layout.rows.filter((row) => entries[row.index] !== undefined).map((row) => (
@@ -1167,14 +1178,14 @@ export function ThreadView({
               key={row.key}
               data-index={row.index}
               ref={(node) => virtualizer.current?.measureElement(node)}
-              className="absolute inset-x-0 top-0 pb-(--s4)"
+              className={cn("absolute inset-x-0 top-0", spaceAfter(entries[row.index]!, entries[row.index + 1]))}
               style={{ transform: `translateY(${row.start - scrollMargin}px)` }}
             >
               {renderEntry(entries[row.index]!, row.index)}
             </div>
           ))}
         </div>
-      ) : entries.map(renderEntry)}
+      ) : entries.map((entry, index) => <div key={index} className={spaceAfter(entry, entries[index + 1])}>{renderEntry(entry, index)}</div>)}
       {working && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} />}
     </div>
   )
