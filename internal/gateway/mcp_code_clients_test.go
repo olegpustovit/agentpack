@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -146,7 +147,7 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 	if _, err := g.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	bindings, err := json.Marshal(map[string]mcp.RemoteBridge{
+	bindings, err := json.Marshal(map[string]mcp.CodeServer{
 		"in-box":  {Credential: mine, URL: fake.URL, Headers: map[string]string{"X-Toolsets": "messages"}},
 		"private": {Credential: other, URL: fake.URL},
 	})
@@ -169,13 +170,13 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		}
 		return reply
 	}
-	if reply := run(`return Object.getOwnPropertyNames(globalThis).filter(k => /credential|token|authorization/i.test(k));`); !strings.Contains(reply, `"result":[]`) || rejected.Load() != 0 {
+	if reply := run(`return Object.getOwnPropertyNames(globalThis).filter(k => /credential|token|authorization/i.test(k));`); reply != "[]" || rejected.Load() != 0 {
 		t.Fatalf("plain JavaScript opened the bridge or added a credential global: %s", reply)
 	}
 	reply := run(`
 		const results = await Promise.all(["first", "second"].map(message => tools.mcp__in_box__echo_message({message})));
 		return [ALL_TOOLS.some(tool => tool.name === "mcp__in_box__echo_message"),
-			Object.keys(tools).filter(name => name.startsWith("mcp__")), ...results.map(r => r.structuredContent.echo)];
+			Object.keys(tools).filter(name => name.startsWith("mcp__")), ...results.map(r => r.echo)];
 	`)
 	if !strings.Contains(reply, `[true,["mcp__in_box__echo_message"],"first","second"]`) {
 		t.Fatalf("connected tools: %s", reply)
@@ -207,7 +208,7 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 	if closed.Load() != 1 {
 		t.Fatalf("idle client did not close: %d", closed.Load())
 	}
-	if reply := run(`return (await tools.mcp__in_box__echo_message({message: "again"})).structuredContent.echo;`); !strings.Contains(reply, `"result":"again"`) {
+	if reply := run(`return (await tools.mcp__in_box__echo_message({message: "again"})).echo;`); reply != "again" {
 		t.Fatalf("could not reconnect after idle: %s", reply)
 	}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +279,7 @@ func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
 	if _, err := g.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(map[string]mcp.RemoteBridge{
+	data, err := json.Marshal(map[string]mcp.CodeServer{
 		"sse":   {Credential: credential, URL: fake.URL, SSE: true},
 		"other": {Credential: credential, URL: fake.URL + "/foreign", SSE: true},
 	})
@@ -293,8 +294,8 @@ func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
 		!strings.Contains(search, "mcp__sse__ping") || strings.Contains(search, "mcp__other__ping") {
 		t.Fatalf("SSE tool search: %s", search)
 	}
-	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return (await tools.mcp__sse__ping()).content[0].text;`}); result.IsError ||
-		!strings.Contains(reply, `"result":"pong"`) {
+	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return await tools.mcp__sse__ping();`}); result.IsError ||
+		reply != "pong" {
 		t.Fatalf("SSE connection did not outlive tool_search: %s", reply)
 	}
 	if foreignRequests.Load() != 0 {
@@ -303,7 +304,7 @@ func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
 }
 
 func TestCodeMCPServerQualifiedNames(t *testing.T) {
-	bindings := map[string]mcp.RemoteBridge{"x": {}, "x__y": {}, "same-name": {}, "same_name": {}}
+	bindings := map[string]mcp.CodeServer{"x": {}, "x__y": {}, "same-name": {}, "same_name": {}}
 	for _, tc := range []struct{ name, want string }{
 		{"mcp__x__tool", "x"},
 		{"mcp__x__y__tool", "x__y"},
@@ -315,5 +316,67 @@ func TestCodeMCPServerQualifiedNames(t *testing.T) {
 		if ok != (tc.want != "") || ok && server != tc.want {
 			t.Errorf("%s matched %q, %t", tc.name, server, ok)
 		}
+	}
+}
+
+// TestCodeMCPStdioChild is the package MCP server TestCodeModeRunsLocalServers starts.
+func TestCodeMCPStdioChild(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_STDIO_MCP") == "" {
+		t.Skip("helper process")
+	}
+	server := sdk.NewServer(&sdk.Implementation{Name: "stdio-test", Version: "1"}, nil)
+	sdk.AddTool(server, &sdk.Tool{Name: "where"}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		dir, _ := os.Getwd()
+		vault := map[bool]string{true: "vault-ok"}[os.Getenv("VAULT") == "vault-value"]
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: filepath.Base(dir) + " " + os.Getenv("STAGED") + " " + vault}}}, nil, nil
+	})
+	_ = server.Run(context.Background(), &sdk.StdioTransport{})
+	os.Exit(0)
+}
+
+func TestCodeModeRunsLocalServers(t *testing.T) {
+	h := newOAuthHarness(t)
+	g := h.gateway
+	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
+	credential, err := g.saveMCPCredential(t.Context(), mcpCredential{
+		Kind: mcp.CredentialEnv, Label: "Env", Account: testBrowserEmail,
+		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Env: map[string]string{"VAULT": "vault-value"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "session-local-mcp"
+	token := chatFixture(t, h, id, "")
+	if _, err := g.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	child := func(credential string) mcp.CodeServer {
+		return mcp.CodeServer{Credential: credential, Command: os.Args[0], Args: []string{"-test.run=^TestCodeMCPStdioChild$"}, Cwd: cwd,
+			Env: map[string]string{"AGENTPACK_TEST_STDIO_MCP": "1", "STAGED": "${MISSING:-staged}"}}
+	}
+	data, err := json.Marshal(map[string]mcp.CodeServer{"plain": child(""), "secret": child(credential)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.WriteAtomic(codeMCPBridgePath(g.options.Home, id), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := mcpClient(t, h, token)
+	listed, err := client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(listed.Tools, func(tool *sdk.Tool) bool { return tool.Name == "execute" }); i < 0 || !strings.Contains(listed.Tools[i].Description, "- mcp__plain__where({}): ") {
+		t.Fatalf("execute does not list the connected tools: %+v", listed.Tools)
+	}
+	dir := filepath.Base(cwd)
+	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return await tools.mcp__plain__where();`}); result.IsError ||
+		reply != dir+" staged " {
+		t.Fatalf("local server: %s", reply)
+	}
+	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return await tools.mcp__secret__where();`}); result.IsError ||
+		reply != dir+" staged vault-ok" {
+		t.Fatalf("Vault env server: %s", reply)
 	}
 }

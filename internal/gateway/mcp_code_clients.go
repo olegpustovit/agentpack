@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -60,19 +61,22 @@ type codeMCPClient struct {
 }
 
 func (c *codeMCPClient) remember(secret mcpBridgeSecret) {
+	for _, header := range secret.Headers {
+		c.rememberValue(header)
+		c.rememberValue(strings.TrimPrefix(header, "Bearer "))
+	}
+}
+
+func (c *codeMCPClient) rememberValue(value string) {
+	if value == "" {
+		return
+	}
+	encoded, _ := json.Marshal(value)
+	encoded = encoded[1 : len(encoded)-1]
 	c.secretMu.Lock()
 	defer c.secretMu.Unlock()
-	for _, header := range secret.Headers {
-		for _, value := range []string{header, strings.TrimPrefix(header, "Bearer ")} {
-			if value == "" {
-				continue
-			}
-			encoded, _ := json.Marshal(value)
-			encoded = encoded[1 : len(encoded)-1]
-			if !slices.ContainsFunc(c.sent, func(before []byte) bool { return bytes.Equal(before, encoded) }) {
-				c.sent = append(c.sent, encoded)
-			}
-		}
+	if !slices.ContainsFunc(c.sent, func(before []byte) bool { return bytes.Equal(before, encoded) }) {
+		c.sent = append(c.sent, encoded)
 	}
 }
 
@@ -85,12 +89,12 @@ func (c *codeMCPClient) containsSecret(data []byte) bool {
 }
 
 func codeMCPBridgePath(home, id string) string {
-	return filepath.Join(filepath.Dir(network.ChatToolsTokenPath(home, id)), mcp.RemoteBridgesFile)
+	return filepath.Join(filepath.Dir(network.ChatToolsTokenPath(home, id)), mcp.CodeServersFile)
 }
 
 // codeMCPBindings reads the worker's launch snapshot, with the same mode and
 // project login as the harness. A binding is offered only to its owning account.
-func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileInfo, map[string]mcp.RemoteBridge, error) {
+func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileInfo, map[string]mcp.CodeServer, error) {
 	actor, _ := session.ActorFrom(ctx)
 	if !network.ValidSessionID(actor.Chat) || !actor.HasAccount() {
 		return actor, nil, nil, nil
@@ -106,7 +110,7 @@ func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileIn
 	if errors.Is(err, os.ErrNotExist) {
 		return actor, nil, nil, nil
 	}
-	var bindings map[string]mcp.RemoteBridge
+	var bindings map[string]mcp.CodeServer
 	if err != nil || json.Unmarshal(file.data, &bindings) != nil {
 		return actor, nil, nil, errCodeMCPUnavailable
 	}
@@ -116,10 +120,17 @@ func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileIn
 	// The same account check runs again at dispatch, including on 401.
 	owned := make(map[string]bool)
 	for name, binding := range bindings {
+		if binding.Command != "" && !filepath.IsAbs(binding.Cwd) {
+			binding.Cwd = filepath.Join(info.Directory, binding.Cwd)
+			bindings[name] = binding
+		}
+		if binding.Credential == "" {
+			continue
+		}
 		ok, checked := owned[binding.Credential]
 		if !checked {
 			credential, err := g.loadMCPCredential(ctx, binding.Credential)
-			ok = err == nil && credential.Account == actor.User && credential.Kind != mcp.CredentialEnv
+			ok = err == nil && credential.Account == actor.User && (credential.Kind == mcp.CredentialEnv) == (binding.Command != "")
 			owned[binding.Credential] = ok
 		}
 		if !ok {
@@ -140,7 +151,7 @@ func codeMCPPrefix(server string) string {
 
 // shortcut: use the longest matching server prefix and withhold ambiguous aliases;
 // disambiguate names if a project needs both colliding tools.
-func codeMCPServer(bindings map[string]mcp.RemoteBridge, name string) (string, bool) {
+func codeMCPServer(bindings map[string]mcp.CodeServer, name string) (string, bool) {
 	var server string
 	var prefixLen int
 	var unique bool
@@ -246,11 +257,28 @@ func (g *Gateway) CallCodeMCPTool(ctx context.Context, name string, input json.R
 		g.dropCodeMCP(ctx, codeMCPKey{actor.Chat, server}, c, err)
 		return nil, errCodeMCPToolFailed
 	}
-	data, err := json.Marshal(result)
+	data, err := json.Marshal(codeMCPValue(result))
 	if err != nil || len(data) > codeMCPResultSize || c.containsSecret(data) {
 		return nil, errCodeMCPToolFailed
 	}
 	return data, nil
+}
+
+// codeMCPValue is what a script receives: the structured result, else the text of an all-text
+// result as one string, else the whole result.
+func codeMCPValue(result *sdk.CallToolResult) any {
+	if result.StructuredContent != nil {
+		return result.StructuredContent
+	}
+	var texts []string
+	for _, content := range result.Content {
+		text, ok := content.(*sdk.TextContent)
+		if !ok {
+			return result
+		}
+		texts = append(texts, text.Text)
+	}
+	return strings.Join(texts, "\n")
 }
 
 func (g *Gateway) dropCodeMCP(ctx context.Context, key codeMCPKey, c *codeMCPClient, err error) {
@@ -268,7 +296,7 @@ func (g *Gateway) dropCodeMCP(ctx context.Context, key codeMCPKey, c *codeMCPCli
 	}
 }
 
-func (g *Gateway) acquireCodeMCP(ctx context.Context, actor session.Actor, snapshot os.FileInfo, name string, binding mcp.RemoteBridge) (*codeMCPClient, context.Context, func(), error) {
+func (g *Gateway) acquireCodeMCP(ctx context.Context, actor session.Actor, snapshot os.FileInfo, name string, binding mcp.CodeServer) (*codeMCPClient, context.Context, func(), error) {
 	key := codeMCPKey{actor.Chat, name}
 	g.codeMCPMu.Lock()
 	// A stop or reload may have replaced the snapshot since it was read.
@@ -334,23 +362,29 @@ func (g *Gateway) acquireCodeMCP(ctx context.Context, actor session.Actor, snaps
 	return nil, nil, nil, errCodeMCPUnavailable
 }
 
-func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mcp.RemoteBridge, c *codeMCPClient) *sdk.ClientSession {
+func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mcp.CodeServer, c *codeMCPClient) *sdk.ClientSession {
+	var credential *bridgeCredential
+	if binding.Credential != "" {
+		credential = &bridgeCredential{fetch: func(ctx context.Context, rejected int64) (mcpBridgeSecret, error) {
+			row, err := g.loadMCPCredential(ctx, binding.Credential)
+			if err != nil || row.Account != account || (row.Kind == mcp.CredentialEnv) != (binding.Command != "") || !g.codeMCPAccount(ctx, account) {
+				return mcpBridgeSecret{}, errCodeMCPUnavailable
+			}
+			secret, err := g.freshMCPSecret(ctx, binding.Credential, rejected)
+			if err != nil {
+				return mcpBridgeSecret{}, errCodeMCPUnavailable
+			}
+			c.remember(secret)
+			return secret, nil
+		}}
+	}
+	if binding.Command != "" {
+		return g.connectCodeMCPCommand(ctx, binding, credential, c)
+	}
 	endpoint, err := url.Parse(binding.URL)
 	if err != nil || endpoint.User != nil || endpoint.Host == "" || endpoint.Scheme != "https" && endpoint.Scheme != "http" {
 		return nil
 	}
-	credential := &bridgeCredential{fetch: func(ctx context.Context, rejected int64) (mcpBridgeSecret, error) {
-		row, err := g.loadMCPCredential(ctx, binding.Credential)
-		if err != nil || row.Account != account || row.Kind == mcp.CredentialEnv || !g.codeMCPAccount(ctx, account) {
-			return mcpBridgeSecret{}, errCodeMCPUnavailable
-		}
-		secret, err := g.freshMCPSecret(ctx, binding.Credential, rejected)
-		if err != nil {
-			return mcpBridgeSecret{}, errCodeMCPUnavailable
-		}
-		c.remember(secret)
-		return secret, nil
-	}}
 	client := mcpOutboundClient()
 	base := client.Transport.(*http.Transport)
 	client.Transport = &bridgeTransport{
@@ -386,6 +420,48 @@ func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mc
 		cancel()
 		base.CloseIdleConnections()
 	}
+	return conn
+}
+
+// connectCodeMCPCommand starts a local MCP server for one chat, as the agent would have: in the
+// chat folder unless the server names its own, with its staged environment and, for a Vault env
+// connection, that connection's values.
+func (g *Gateway) connectCodeMCPCommand(ctx context.Context, binding mcp.CodeServer, credential *bridgeCredential, c *codeMCPClient) *sdk.ClientSession {
+	expand := func(value string) string {
+		return os.Expand(value, func(name string) string {
+			name, fallback, _ := strings.Cut(name, ":-")
+			if value, ok := os.LookupEnv(name); ok && value != "" {
+				return value
+			}
+			return fallback
+		})
+	}
+	// The process lives with the connection, not with the call that opened it.
+	command := exec.CommandContext(c.ctx, expand(binding.Command))
+	for _, arg := range binding.Args {
+		command.Args = append(command.Args, expand(arg))
+	}
+	command.Dir = binding.Cwd
+	command.Env = os.Environ()
+	for key, value := range binding.Env {
+		command.Env = append(command.Env, key+"="+expand(value))
+	}
+	if credential != nil {
+		secret, err := credential.get(ctx)
+		if err != nil {
+			return nil
+		}
+		for key, value := range secret.Env {
+			command.Env = append(command.Env, key+"="+value)
+			c.rememberValue(value)
+		}
+	}
+	sdkClient := sdk.NewClient(&sdk.Implementation{Name: "agentpack", Version: "1"}, &sdk.ClientOptions{Logger: slog.New(slog.DiscardHandler)})
+	conn, err := sdkClient.Connect(ctx, &sdk.CommandTransport{Command: command}, nil)
+	if err != nil {
+		return nil
+	}
+	c.cleanup = func() {}
 	return conn
 }
 

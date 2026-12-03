@@ -107,12 +107,14 @@ func TestCollectMCPReadsEveryPublishedPluginLocation(t *testing.T) {
 	}
 }
 
-func TestProjectedRemoteBridgesUseTheHarnessLogin(t *testing.T) {
-	endpoint, cmd := "https://inbox.example/mcp", "docker"
+func TestProjectedCodeServersCoverEveryStagedServer(t *testing.T) {
+	endpoint, other, cmd := "https://inbox.example/mcp", "https://open.example/mcp", "docker"
 	entries := mcp.Entries{
 		"inbox":    {Server: mcp.Server{URL: &endpoint}},
 		"shadowed": {Server: mcp.Server{URL: &endpoint}},
-		"local":    {Server: mcp.Server{Command: &cmd, Credential: "env"}},
+		"local":    {Server: mcp.Server{Command: &cmd, Args: []string{"run"}, Credential: "env"}},
+		"plain":    {Server: mcp.Server{Command: &cmd, Args: []string{"plain"}}},
+		"open":     {Server: mcp.Server{URL: &other}},
 	}
 	index := mcp.CredentialIndex{Credentials: []mcp.CredentialRef{
 		{ID: "default", Match: endpoint, Kind: mcp.CredentialOAuth},
@@ -121,18 +123,20 @@ func TestProjectedRemoteBridgesUseTheHarnessLogin(t *testing.T) {
 	}}
 	bridged, _ := mcp.ApplyCredentials(entries, index, mcp.ProjectLogins{URLs: map[string]string{endpoint: "chosen"}}, "/bin/agentpack")
 	projection := base.MCPProjection{Servers: []base.MCPProjectedServer{
-		{Name: "inbox"}, {Name: "shadowed", Winner: "user"}, {Name: "local"},
+		{Name: "inbox"}, {Name: "shadowed", Winner: "user"}, {Name: "local"}, {Name: "plain"}, {Name: "open"},
 	}}
-	got := projectedRemoteBridges(bridged, projection)
-	if len(got) != 1 || got["inbox"].Credential != "chosen" || got["inbox"].URL != endpoint {
-		t.Fatalf("remote bindings %+v", got)
+	got := projectedCodeServers(bridged, projection)
+	if len(got) != 4 || got["inbox"].Credential != "chosen" || got["inbox"].URL != endpoint ||
+		got["local"].Credential != "env" || got["local"].Command != "docker" || got["local"].Args[0] != "run" ||
+		got["plain"].Command != "docker" || got["plain"].Credential != "" || got["open"].URL != other {
+		t.Fatalf("code servers %+v", got)
 	}
 	bundle := filepath.Join(t.TempDir(), "bundle")
-	if err := writeRemoteBridges(bundle, map[base.Target]map[string]mcp.RemoteBridge{base.Claude: got}); err != nil {
+	if err := writeCodeServers(bundle, map[base.Target]map[string]mcp.CodeServer{base.Claude: got}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(bundle, mcp.RemoteBridgesFile)
-	var recorded map[base.Target]map[string]mcp.RemoteBridge
+	path := filepath.Join(bundle, mcp.CodeServersFile)
+	var recorded map[base.Target]map[string]mcp.CodeServer
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +144,7 @@ func TestProjectedRemoteBridgesUseTheHarnessLogin(t *testing.T) {
 	if err := json.Unmarshal(data, &recorded); err != nil || recorded[base.Claude]["inbox"].Credential != "chosen" {
 		t.Fatalf("staged bindings %s, error %v", data, err)
 	}
-	if err := writeRemoteBridges(bundle, nil); err != nil {
+	if err := writeCodeServers(bundle, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

@@ -48,7 +48,7 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 	}
 	// A restart must not offer the previous agent's bindings during its handshake.
 	if launch.Session.CodeMode {
-		if err := os.Remove(filepath.Join(sessionDir, mcp.RemoteBridgesFile)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(filepath.Join(sessionDir, mcp.CodeServersFile)); err != nil && !os.IsNotExist(err) {
 			return nil, nil, err
 		}
 	}
@@ -100,8 +100,8 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 	}
 	launchCtx.AgentpackTools = launch.Session.Tools && launch.tools.token != ""
 	launchCtx.ReplaceSubagents = launchCtx.AgentpackTools && !launch.Session.KeepNativeSubagents
-	// Without agentpack tools there is no code mode, so the agent keeps its own shell.
-	launchCtx.ReplaceShell = launchCtx.AgentpackTools && launch.Session.ReplaceShell
+	// Without agentpack tools there is no code mode, so the agent keeps its own tools.
+	launchCtx.CodeMode = launchCtx.AgentpackTools && launch.Session.ReplaceShell
 	var stageDone <-chan error
 	if launch.StageInWorker {
 		if !harness.ACPStageAtSession {
@@ -223,6 +223,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	defer log.SetReplaying(false)
 	client := acp.NewHarnessClient(workspace, log, broker)
 	client.AutoApprove = conv.BypassingPermissions
+	client.RefuseActing = acpLaunch.RefuseActing
 	client.StoreImage = conv.storeImage
 	client.SuppressUserEcho = prompter.suppressUserEcho
 	process, err := connectACP(ctx, launch, workspace, &acpLaunch, client, io.MultiWriter(os.Stderr, stderr))
@@ -261,7 +262,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		if !launch.Session.CodeMode {
 			return
 		}
-		if err := os.Remove(filepath.Join(sessionDir, mcp.RemoteBridgesFile)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(filepath.Join(sessionDir, mcp.CodeServersFile)); err != nil && !os.IsNotExist(err) {
 			_, event := obs.Start(ctx, "worker", "remove_mcp_bindings")
 			event.Fail(err)
 			event.End()
@@ -333,7 +334,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			rewriter.mu.Unlock()
 		}
 		if launch.Session.CodeMode && launchCtx.AgentpackTools {
-			if err := snapshotRemoteBridges(launchCtx, sessionDir, target); err != nil {
+			if err := snapshotCodeServers(launchCtx, sessionDir, target); err != nil {
 				return err
 			}
 		}
@@ -1457,24 +1458,14 @@ func AgentEntry(name string) (registry.Entry, bool) {
 // Agents are the registry entries the gateway reads, signs in and probes; tests replace them.
 var Agents = registry.All()
 
-func snapshotRemoteBridges(launch base.LaunchContext, sessionDir string, target base.Target) error {
-	plugins, err := paths.StagingPluginsDirForMode(launch.ProjectRoot, launch.Mode.Name())
+func snapshotCodeServers(launch base.LaunchContext, sessionDir string, target base.Target) error {
+	servers, err := base.StagedCodeServers(launch, target)
+	if err != nil || len(servers) == 0 {
+		return err
+	}
+	data, err := json.Marshal(servers)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(plugins, paths.StagedAgentpackBundleName, mcp.RemoteBridgesFile))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var targets map[base.Target]json.RawMessage
-	if err := json.Unmarshal(data, &targets); err != nil {
-		return errors.New("invalid staged MCP bridge bindings")
-	}
-	if data := targets[target]; len(data) != 0 {
-		return paths.WriteAtomic(filepath.Join(sessionDir, mcp.RemoteBridgesFile), data, 0o600)
-	}
-	return nil
+	return paths.WriteAtomic(filepath.Join(sessionDir, mcp.CodeServersFile), data, 0o600)
 }

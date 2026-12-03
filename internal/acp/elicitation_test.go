@@ -431,3 +431,21 @@ func TestURLElicitationShowsTheLinkAndAnswersAcceptOrDecline(t *testing.T) {
 		}
 	}
 }
+
+func TestRefuseActingRejectsCommandsAndEditsEvenUnderBypass(t *testing.T) {
+	client := NewHarnessClient("", NewEventLog(0), nil)
+	client.AutoApprove = func() bool { return true }
+	client.RefuseActing = true
+	options := []sdkacp.PermissionOption{
+		{OptionId: "once", Kind: sdkacp.PermissionOptionKindAllowOnce},
+		{OptionId: "reject", Kind: sdkacp.PermissionOptionKindRejectOnce},
+	}
+	for kind, want := range map[sdkacp.ToolKind]string{sdkacp.ToolKindExecute: "reject", sdkacp.ToolKindEdit: "reject", sdkacp.ToolKindFetch: "once"} {
+		response, err := client.RequestPermission(context.Background(), sdkacp.RequestPermissionRequest{
+			ToolCall: sdkacp.ToolCallUpdate{ToolCallId: "tool-1", Kind: &kind}, Options: options,
+		})
+		if err != nil || response.Outcome.Selected == nil || string(response.Outcome.Selected.OptionId) != want {
+			t.Fatalf("%s: %+v %v, want %s", kind, response, err, want)
+		}
+	}
+}

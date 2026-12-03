@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,10 @@ type HarnessClient struct {
 	// AutoApprove reports that the agent runs in a mode where the user chose never to be asked.
 	// Some agents still request permission then (Claude Code for commands outside the project).
 	AutoApprove func() bool
+
+	// RefuseActing refuses the agent's own requests to run commands or change files, so a code
+	// mode agent that cannot hide those tools acts through scripts instead.
+	RefuseActing bool
 
 	// StoreImage saves images agents and tools send; nil shows them as a short text instead.
 	StoreImage ImageStore
@@ -92,19 +97,36 @@ func (c *HarnessClient) DrainSessionUpdates(ctx context.Context) error {
 }
 
 func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestPermissionRequest) (sdkacp.RequestPermissionResponse, error) {
-	return c.askPermission(ctx, p, false)
+	if c.RefuseActing && p.ToolCall.Kind != nil && slices.Contains(refusedKinds, *p.ToolCall.Kind) {
+		return refusal(p.Options), nil
+	}
+	return c.askPermission(ctx, p)
+}
+
+// refusedKinds are the tool kinds code mode's sh and file tools replace.
+var refusedKinds = []sdkacp.ToolKind{sdkacp.ToolKindExecute, sdkacp.ToolKindEdit, sdkacp.ToolKindDelete, sdkacp.ToolKindMove}
+
+// refusal picks a reject option, or cancels when the agent offers none.
+func refusal(options []sdkacp.PermissionOption) sdkacp.RequestPermissionResponse {
+	for _, kind := range []sdkacp.PermissionOptionKind{sdkacp.PermissionOptionKindRejectOnce, sdkacp.PermissionOptionKindRejectAlways} {
+		for _, option := range options {
+			if option.Kind == kind {
+				return sdkacp.RequestPermissionResponse{Outcome: sdkacp.RequestPermissionOutcome{Selected: &sdkacp.RequestPermissionOutcomeSelected{OptionId: option.OptionId}}}
+			}
+		}
+	}
+	return sdkacp.RequestPermissionResponse{Outcome: sdkacp.RequestPermissionOutcome{Cancelled: &sdkacp.RequestPermissionOutcomeCancelled{}}}
 }
 
 // askPermission is the one permission prompt, for the agent's own requests and for code mode's
 // sh: auto-approve (bypass and helpers), the broker, the permission_request entry and the wait.
-// always asks even where the chat auto-approves, and a later switch to bypass leaves it pending.
-func (c *HarnessClient) askPermission(ctx context.Context, p sdkacp.RequestPermissionRequest, always bool) (sdkacp.RequestPermissionResponse, error) {
+func (c *HarnessClient) askPermission(ctx context.Context, p sdkacp.RequestPermissionRequest) (sdkacp.RequestPermissionResponse, error) {
 	id, err := c.permissionRequestID(p.ToolCall.ToolCallId)
 	if err != nil {
 		return sdkacp.RequestPermissionResponse{}, err
 	}
 	allow, canAllow := allowOnce(p.Options)
-	autoApprove := canAllow && !always && c.AutoApprove != nil
+	autoApprove := canAllow && c.AutoApprove != nil
 	if autoApprove && c.AutoApprove() {
 		return sdkacp.RequestPermissionResponse{
 			Outcome: sdkacp.RequestPermissionOutcome{Selected: &sdkacp.RequestPermissionOutcomeSelected{OptionId: allow}},
@@ -145,7 +167,7 @@ func (c *HarnessClient) askPermission(ctx context.Context, p sdkacp.RequestPermi
 
 // AskCommand asks the chat whether the command named title may run, as the execute tool call
 // toolCallID, which the caller has logged. It reports whether the answer allowed it.
-func (c *HarnessClient) AskCommand(ctx context.Context, toolCallID, title string, always bool) (bool, error) {
+func (c *HarnessClient) AskCommand(ctx context.Context, toolCallID, title string) (bool, error) {
 	kind := sdkacp.ToolKindExecute
 	response, err := c.askPermission(ctx, sdkacp.RequestPermissionRequest{
 		ToolCall: sdkacp.ToolCallUpdate{ToolCallId: sdkacp.ToolCallId(toolCallID), Title: &title, Kind: &kind},
@@ -153,7 +175,7 @@ func (c *HarnessClient) AskCommand(ctx context.Context, toolCallID, title string
 			{OptionId: "allow", Name: "Allow", Kind: sdkacp.PermissionOptionKindAllowOnce},
 			{OptionId: "reject", Name: "Reject", Kind: sdkacp.PermissionOptionKindRejectOnce},
 		},
-	}, always)
+	})
 	return err == nil && response.Outcome.Selected != nil && response.Outcome.Selected.OptionId == "allow", err
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -54,6 +55,16 @@ func prepareSessionPlugins(ctx base.LaunchContext) (func([]byte) []byte, error) 
 		settingsPath = ""
 	}
 	disallowed := disallowedSessionTools(ctx)
+	if ctx.CodeMode {
+		servers, err := base.StagedCodeServers(ctx, base.Claude)
+		if err != nil {
+			return nil, err
+		}
+		for name := range servers {
+			// A server-level rule covers all of the bundle plugin's server's tools; scripts reach them.
+			disallowed = append(disallowed, "mcp__plugin_agentpack-bundle_"+claudeMCPName.ReplaceAllString(name, "_"))
+		}
+	}
 	var rewrite func([]byte) []byte
 	if len(plugins) > 0 || settingsPath != "" || len(disallowed) > 0 {
 		rewrite = rewriteSessionPlugins(plugins, settingsPath, disallowed)
@@ -88,17 +99,21 @@ func stagedPluginDirs(plugins string) ([]string, error) {
 // subagentTools is Claude Code's subagent tool and its older name; agentpack tools start helpers instead.
 var subagentTools = []string{"Agent", "Task"}
 
-// shellTools are the Claude Code tools that run commands (Monitor streams a command's output), verified on
+// codeModeReplaced are the Claude Code tools that code mode scripts replace: the shell tools (Monitor
+// streams a command's output) and the file tools, as Claude Code's own Code Mode hides them. Verified on
 // claude-agent-acp@0.100.0; it offers no mcp__acp__ terminal tools because the client sets terminal=false.
-var shellTools = []string{"Bash", "PowerShell", "Monitor"}
+var codeModeReplaced = []string{"Bash", "PowerShell", "Monitor", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep"}
+
+// claudeMCPName matches what Claude Code replaces in an MCP server name to form its tool names.
+var claudeMCPName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 func disallowedSessionTools(ctx base.LaunchContext) []string {
 	var names []string
 	if ctx.ReplaceSubagents {
 		names = append(names, subagentTools...)
 	}
-	if ctx.ReplaceShell {
-		names = append(names, shellTools...)
+	if ctx.CodeMode {
+		names = append(names, codeModeReplaced...)
 	}
 	return names
 }

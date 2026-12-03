@@ -21,6 +21,9 @@ var minPromptSteerVersion = semver.MustParse("1.5.0")
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	ctx.Arguments = []string{"acp"}
+	if ctx.CodeMode {
+		ctx.Arguments = append(ctx.Arguments, "--agent", codeModeAgent)
+	}
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -52,3 +55,20 @@ func hasAntigravityMeta(meta map[string]any) bool {
 	_, ok := meta["antigravity"]
 	return ok
 }
+
+// codeModeAgent is the staged main agent a code mode chat runs as. Its tools allowlist leaves
+// Antigravity's own file, shell and subagent tools out; read_file stays because Antigravity keeps
+// MCP tool schemas in files and reaches them through call_mcp_tool. Only the agentpack server is
+// allowed, so package MCP servers are reached from scripts (verified on agy with ACP on gigacomp).
+const codeModeAgent = "agentpack-code-mode"
+
+const codeModeAgentFile = `---
+name: ` + codeModeAgent + `
+description: Acts only through agentpack's execute scripts.
+tools: [read_file, search_web, ask_question, update_steps, manage_task]
+mcpServers: [{name: agentpack}]
+mainAgent: true
+subagent: false
+hidden: true
+---
+`

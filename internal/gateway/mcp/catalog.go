@@ -1,9 +1,13 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -34,13 +38,34 @@ func (c *catalog) add(entry toolCatalogEntry) {
 	c.entries = append(c.entries, entry)
 }
 
+// alwaysLoaded tools skip Claude Code's tool search: without it, a chat whose shell code mode
+// replaced spent a turn finding execute before its first command.
+var alwaysLoaded = map[string]bool{"execute": true}
+
+// addTool adds a tool to cat for scripts and, unless server is nil, as a direct MCP tool.
 func addTool[In, Out any](m *Server, server *mcp.Server, cat *catalog, name, description string, hints mcp.ToolAnnotations, handler mcp.ToolHandlerFor[In, Out]) {
-	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &hints, InputSchema: schemaFor[In](), OutputSchema: schemaFor[Out]()}, handler)
+	tool := &mcp.Tool{Name: name, Description: description, Annotations: &hints, InputSchema: schemaFor[In]()}
+	if output := schemaFor[Out](); output.Type != "" {
+		tool.OutputSchema = output // An untyped (any) result is text content only.
+	}
+	if alwaysLoaded[name] {
+		tool.Meta = mcp.Meta{"anthropic/alwaysLoad": true}
+	}
+	if server != nil {
+		mcp.AddTool(server, tool, handler)
+	}
+	inputSchema := schemaFor[In]()
 	cat.add(toolCatalogEntry{
-		name: name, description: description, input: schemaFor[In](), output: schemaFor[Out](),
+		name: name, description: description, input: inputSchema, output: schemaFor[Out](),
 		call: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
 			var in In
-			if err := json.Unmarshal(input, &in); err != nil {
+			// Direct calls reject unknown fields by schema; a script's misnamed field would otherwise vanish.
+			decoder := json.NewDecoder(bytes.NewReader(input))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&in); err != nil {
+				if strings.HasPrefix(err.Error(), "json: unknown field") {
+					return nil, fmt.Errorf("%s: %s; it takes {%s}", name, strings.TrimPrefix(err.Error(), "json: "), strings.Join(slices.Sorted(maps.Keys(inputSchema.Properties)), ", "))
+				}
 				return nil, err
 			}
 			result, out, err := handler(ctx, nil, in)

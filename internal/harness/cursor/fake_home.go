@@ -241,9 +241,7 @@ func mergeHookFiles(pack, user, destination string) error {
 			merged[event] = append(merged[event], entries...)
 		}
 	}
-	if len(merged) == 0 {
-		return nil
-	}
+	merged["preToolUse"] = append(merged["preToolUse"], codeModeHook())
 	return writeJSON(destination, map[string]any{"version": 1, "hooks": merged})
 }
 func patchAttribution(value map[string]any) map[string]any {

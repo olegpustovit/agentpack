@@ -132,21 +132,19 @@ func (s *chatShell) finish(call, cell string, result ExecLogResult, err error) {
 		sdkacp.WithUpdateStatus(status), sdkacp.WithUpdateRawOutput(output)), cell)
 }
 
-// ask logs the row of a command for another machine and asks the chat, always: bypass does not
-// answer for a command that runs on a machine other than this chat's.
-// shortcut: remote commands always ask (the plan's open question); flip always to false to follow bypass.
+// ask logs the row of a command for another machine and asks the chat. Bypass answers it, as it
+// does for a helper the chat could start on that machine; "Commands on other machines" gates it.
 func (s *chatShell) ask(ctx context.Context, req ExecRequest) (string, error) {
 	call := s.begin(req.Machine+": "+req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
-	const always = true
-	if err := s.permit(ctx, call, req.Machine+": "+req.Cmd, always); err != nil {
+	if err := s.permit(ctx, call, req.Machine+": "+req.Cmd); err != nil {
 		s.finish(call, req.Cell, ExecLogResult{}, err)
 		return "", err
 	}
 	return call, nil
 }
 
-func (s *chatShell) permit(ctx context.Context, call, title string, always bool) error {
-	allowed, err := s.client.AskCommand(ctx, call, title, always)
+func (s *chatShell) permit(ctx context.Context, call, title string) error {
+	allowed, err := s.client.AskCommand(ctx, call, title)
 	if err == nil && !allowed {
 		err = errors.New("permission denied")
 	}
@@ -160,14 +158,51 @@ func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult
 	if dir == "" || !filepath.IsAbs(dir) {
 		dir = filepath.Join(s.dir, dir)
 	}
+	if req.File != nil {
+		return s.runFile(ctx, dir, req)
+	}
 	call := s.begin(req.Cmd, req.Cell, "sh-", sdkacp.ToolKindExecute, map[string]string{"command": req.Cmd})
 	defer func() { s.finish(call, req.Cell, result.ForLog(), err) }()
 	// PreToolUse hooks come before the prompt, as in Claude Code, so a guard blocks without asking.
-	if err := s.staged.pre(ctx, dir, req.Cmd); err != nil {
+	if err := s.staged.pre(ctx, dir, req); err != nil {
 		return ExecResult{}, err
 	}
-	if err := s.permit(ctx, call, req.Cmd, false); err != nil {
+	if err := s.permit(ctx, call, req.Cmd); err != nil {
 		return ExecResult{}, err
 	}
 	return s.staged.run(ctx, dir, s.env, req)
+}
+
+// runFile is a code mode file tool on the chat's machine. Changes ask like the agent's own edits
+// (bypass answers them) and log a diff, so the chat shows and reviews them as native edits.
+func (s *chatShell) runFile(ctx context.Context, dir string, req ExecRequest) (result ExecResult, err error) {
+	op := *req.File
+	kind := sdkacp.ToolKindRead
+	if op.Mutates() {
+		kind = sdkacp.ToolKindEdit
+	}
+	call := s.begin(op.Title(), req.Cell, "file-", kind, op)
+	var changes []FileChange
+	defer func() {
+		status := sdkacp.ToolCallStatusCompleted
+		var content []sdkacp.ToolCallContent
+		for _, change := range changes {
+			content = append(content, sdkacp.ToolDiffContent(change.Path, change.New, change.Old))
+		}
+		if err != nil {
+			status = sdkacp.ToolCallStatusFailed
+			content = append(content, sdkacp.ToolContent(sdkacp.TextBlock(err.Error())))
+		}
+		s.client.LogCellUpdate(sdkacp.UpdateToolCall(sdkacp.ToolCallId(call), sdkacp.WithUpdateStatus(status), sdkacp.WithUpdateContent(content)), req.Cell)
+	}()
+	if err := s.staged.pre(ctx, dir, req); err != nil {
+		return ExecResult{}, err
+	}
+	if op.Mutates() {
+		if err := s.permit(ctx, call, op.Title()); err != nil {
+			return ExecResult{}, err
+		}
+	}
+	result, changes, err = s.staged.runWithChanges(ctx, dir, s.env, req)
+	return result, err
 }

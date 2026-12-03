@@ -68,3 +68,14 @@ func TestAdaptAgentLine(t *testing.T) {
 		})
 	}
 }
+
+func TestCodeModePermissionDeniesReplacedToolsOverTheConfiguredAction(t *testing.T) {
+	got, _ := json.Marshal(codeModePermission("allow", []string{"my.srv"}))
+	if string(got) != `{"*":"allow","bash":"deny","edit":"deny","glob":"deny","grep":"deny","list":"deny","my_srv_*":"deny","read":"deny"}` {
+		t.Fatalf("permission = %s", got)
+	}
+	kept := codeModePermission(map[string]any{"webfetch": "ask"}, nil)
+	if kept["webfetch"] != "ask" || kept["bash"] != "deny" {
+		t.Fatalf("permission = %v", kept)
+	}
+}

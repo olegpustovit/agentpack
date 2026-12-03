@@ -2,6 +2,9 @@ package cursor
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +115,25 @@ func TestAdaptAgentLinePayload(t *testing.T) {
 	questions, ok := payload["questions"].([]any)
 	if !ok || len(questions) != 1 {
 		t.Fatalf("payload=%v", payload)
+	}
+}
+
+func TestCodeModeDecisionDeniesOnlyInCodeModeChats(t *testing.T) {
+	t.Setenv(codeModeEnv, "")
+	if got := CodeModeDecision(); len(got) != 0 {
+		t.Fatalf("outside code mode = %v", got)
+	}
+	t.Setenv(codeModeEnv, "1")
+	if got := CodeModeDecision(); got["permission"] != "deny" {
+		t.Fatalf("code mode = %v", got)
+	}
+	dir := t.TempDir()
+	destination := filepath.Join(dir, "hooks.json")
+	if err := mergeHookFiles(filepath.Join(dir, "none"), filepath.Join(dir, "none"), destination); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(destination)
+	if !strings.Contains(string(data), "hook-exec code-mode --target cursor") {
+		t.Fatalf("hooks.json lacks the code mode hook: %s", data)
 	}
 }

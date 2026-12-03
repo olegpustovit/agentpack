@@ -53,7 +53,8 @@ type LaunchContext struct {
 	// AgentpackTools is set when the chat can access agentpack tools.
 	AgentpackTools   bool
 	ReplaceSubagents bool
-	ReplaceShell     bool
+	// CodeMode hides the agent's own shell and file tools; code mode scripts replace them.
+	CodeMode bool
 }
 
 type MCPProjectedFile struct {
@@ -272,6 +273,9 @@ type Harness struct {
 	ACPAdapter        string
 	ACPStageAtSession bool
 	LaunchACP         func(LaunchContext) (ACPLaunch, error)
+	// CodeMode is set when LaunchACP hides the agent's own shell and file tools for
+	// LaunchContext.CodeMode; only such harnesses get code mode.
+	CodeMode bool
 	// Capability names the adapter and capability revisions a probe receipt must match; nil
 	// when the agent cannot be probed.
 	Capability  func() map[string]string

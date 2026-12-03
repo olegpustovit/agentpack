@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -34,7 +35,7 @@ func TestStartRestoresOnlyChangedDefaults(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var calls []string
-			defaults := map[string]bool{"agentpack_tools": true, "bypass_permissions": true, "code_mode": false, "replace_shell": false, "remote_commands": true}
+			defaults := map[string]bool{"agentpack_tools": true, "bypass_permissions": true, "code_mode": false, "remote_commands": true}
 			call := func(ctx context.Context, method, path string, input, output any) error {
 				if ctx.Err() != nil {
 					t.Fatal("canceled context reached a mutation")
@@ -45,7 +46,7 @@ func TestStartRestoresOnlyChangedDefaults(t *testing.T) {
 					*output.(*map[string]bool) = maps.Clone(defaults)
 				case path == defaultsPath && method == "PUT":
 					settings := input.(map[string]bool)
-					if len(settings) != 2 || settings["code_mode"] != settings["replace_shell"] {
+					if _, ok := settings["code_mode"]; len(settings) != 1 || !ok {
 						t.Fatalf("unexpected defaults write %v", settings)
 					}
 					maps.Copy(defaults, settings)
@@ -79,8 +80,8 @@ func TestStartRestoresOnlyChangedDefaults(t *testing.T) {
 				}
 				return nil
 			}
-			err := start(ctx, call, arm{"B", true, true}, startRequest{ID: "parent"}, false, 0)
-			if !errors.Is(err, tc.wantError) || !reflect.DeepEqual(calls, tc.wantCalls) || defaults["code_mode"] || defaults["replace_shell"] || !defaults["bypass_permissions"] {
+			err := start(ctx, call, arm{"B", true}, startRequest{ID: "parent"}, false, 0)
+			if !errors.Is(err, tc.wantError) || !reflect.DeepEqual(calls, tc.wantCalls) || defaults["code_mode"] || !defaults["bypass_permissions"] {
 				t.Fatalf("start returned %v, calls %v, defaults %v", err, calls, defaults)
 			}
 		})
@@ -129,10 +130,14 @@ func TestFinishNeverApproves(t *testing.T) {
 }
 
 func TestStopTreeSkipsEndedAndUnrelatedSessions(t *testing.T) {
-	var stopped []string
+	var stopped, closed []string
 	call := func(_ context.Context, method, path string, _, output any) error {
 		if method == "POST" {
 			stopped = append(stopped, path)
+			return nil
+		}
+		if method == "PATCH" {
+			closed = append(closed, path)
 			return nil
 		}
 		*output.(*[]session.SessionInfo) = []session.SessionInfo{
@@ -144,8 +149,9 @@ func TestStopTreeSkipsEndedAndUnrelatedSessions(t *testing.T) {
 	}
 	err := stopTree(t.Context(), call, "parent", "")
 	want := []string{"/api/sessions/parent/stop", "/api/sessions/child/stop", "/api/sessions/grandchild/stop"}
-	if err != nil || !slices.Equal(stopped, want) {
-		t.Fatalf("stopTree: %v, stopped %v", err, stopped)
+	wantClosed := []string{"/api/sessions/parent", "/api/sessions/child", "/api/sessions/finished", "/api/sessions/grandchild"}
+	if err != nil || !slices.Equal(stopped, want) || !slices.Equal(closed, wantClosed) {
+		t.Fatalf("stopTree: %v, stopped %v, closed %v", err, stopped, closed)
 	}
 }
 
@@ -225,5 +231,40 @@ func TestFinishDetectsAgentErrorWithoutUsage(t *testing.T) {
 	outcome, metrics, err := finish(t.Context(), call, "parent", time.Now(), 0)
 	if err != nil || outcome != "agent_error" || metrics != nil {
 		t.Fatalf("got %q, %v, %v", outcome, metrics, err)
+	}
+}
+
+func TestApproveRemoteShellAnswersOnlyRemoteShellPrompts(t *testing.T) {
+	entry := func(kind, payload string) acp.LogEntry {
+		return acp.LogEntry{Kind: kind, Payload: json.RawMessage(payload)}
+	}
+	for _, tc := range []struct {
+		name    string
+		entries []acp.LogEntry
+		want    []string
+	}{
+		{"remote sh", []acp.LogEntry{
+			entry("permission_request", `{"requestId":"done","toolCallId":"sh-1","summary":"kyiv-grid: ls"}`),
+			entry("permission_result", `{"requestId":"done","optionId":"allow"}`),
+			entry("permission_request", `{"requestId":"p2","toolCallId":"sh-2","summary":"kyiv-grid: hostname"}`),
+		}, []string{"p2"}},
+		{"agent's own prompt", []acp.LogEntry{entry("permission_request", `{"requestId":"p","toolCallId":"toolu_1","summary":"kyiv-grid: rm"}`)}, nil},
+		{"other machine", []acp.LogEntry{entry("permission_request", `{"requestId":"p","toolCallId":"sh-1","summary":"oracle: ls"}`)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var answered []string
+			call := func(_ context.Context, method, _ string, input, output any) error {
+				if method == "POST" {
+					answered = append(answered, input.(map[string]string)["request_id"])
+					return nil
+				}
+				*output.(*[]acp.LogEntry) = tc.entries
+				return nil
+			}
+			ok, err := approveRemoteShell(t.Context(), call, "parent", "kyiv-grid")
+			if err != nil || ok != (tc.want != nil) || !slices.Equal(answered, tc.want) {
+				t.Fatalf("approved %v, %v, answered %v", ok, err, answered)
+			}
+		})
 	}
 }

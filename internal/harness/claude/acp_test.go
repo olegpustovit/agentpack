@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestRewriteSessionPlugins(t *testing.T) {
@@ -54,8 +57,8 @@ func TestRewriteSessionPlugins(t *testing.T) {
 	}
 }
 
-func TestRewriteSessionPluginsShell(t *testing.T) {
-	rewrite := rewriteSessionPlugins(nil, "", disallowedSessionTools(base.LaunchContext{ReplaceShell: true}))
+func TestRewriteSessionPluginsHidesToolsCodeModeReplaces(t *testing.T) {
+	rewrite := rewriteSessionPlugins(nil, "", disallowedSessionTools(base.LaunchContext{CodeMode: true}))
 	line := []byte(`{"method":"session/new","params":{"cwd":"/tmp"}}`)
 	var envelope struct {
 		Params struct {
@@ -67,7 +70,7 @@ func TestRewriteSessionPluginsShell(t *testing.T) {
 	}
 	claudeCode, _ := envelope.Params.Meta["claudeCode"].(map[string]any)
 	options, _ := claudeCode["options"].(map[string]any)
-	if got, _ := json.Marshal(options["disallowedTools"]); string(got) != `["Bash","PowerShell","Monitor"]` {
+	if got, _ := json.Marshal(options["disallowedTools"]); string(got) != `["Bash","PowerShell","Monitor","Read","Write","Edit","MultiEdit","NotebookEdit","Glob","Grep"]` {
 		t.Fatalf("disallowedTools=%s", got)
 	}
 }
@@ -88,5 +91,43 @@ func TestClaudeCodeExecutableOverride(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_EXECUTABLE", "")
 	if got, err := claudeCodeExecutable(); err != nil || got != configuredBinary {
 		t.Fatalf("CLAUDE_CODE_PATH fallback: got %q, %v", got, err)
+	}
+}
+
+func TestPrepareSessionHidesServersScriptsReach(t *testing.T) {
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	ctx := base.LaunchContext{ProjectRoot: t.TempDir(), CodeMode: true}
+	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(plugins, paths.StagedAgentpackBundleName)
+	if err := os.MkdirAll(bundle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged := `{"claude":{"my.server":{"command":"x"}},"codex":{"other":{"command":"y"}}}`
+	if err := os.WriteFile(filepath.Join(bundle, mcp.CodeServersFile), []byte(staged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rewrite, err := prepareSessionPlugins(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Params struct {
+			Meta struct {
+				ClaudeCode struct {
+					Options struct {
+						DisallowedTools []string `json:"disallowedTools"`
+					} `json:"options"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(rewrite([]byte(`{"method":"session/new","params":{"cwd":"/tmp"}}`)), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if got := envelope.Params.Meta.ClaudeCode.Options.DisallowedTools; !slices.Contains(got, "mcp__plugin_agentpack-bundle_my_server") || slices.Contains(got, "mcp__plugin_agentpack-bundle_other") {
+		t.Fatalf("disallowedTools=%v", got)
 	}
 }

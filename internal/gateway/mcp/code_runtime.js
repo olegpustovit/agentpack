@@ -63,8 +63,21 @@
   });
   Object.defineProperty(globalThis, "ALL_TOOLS", { enumerable: true, get: listTools });
   const text = (value) => write(typeof value === "string", encode(value));
+  // answers waits for tasks from run_helper or ask, so a script needs no polling loop of its own.
+  const {tasks: listTasks, wait: awaitTasks} = tools;
+  const answers = async (ids) => {
+    if (!listTasks || !awaitTasks) throw new ScriptTypeError("answers needs the tasks and wait tools");
+    ids = [...ids].map((id) => toString(id?.task_id ?? id));
+    for (;;) {
+      const rows = (await listTasks({})).tasks ?? [];
+      const found = ids.map((id) => rows.find((row) => row.task_id === id));
+      const pending = ids.filter((id, i) => !found[i] || found[i].state === "submitted" || found[i].state === "working");
+      if (pending.length === 0) return found.map(({task_id, state, result}) => ({task_id, state, result}));
+      await awaitTasks({task_ids: pending});
+    }
+  };
   Object.assign(globalThis, {
-    tools: toolProxy, text,
+    tools: toolProxy, text, answers,
     image: (value) => {
       if (typeof value?.image_url !== "string" || value.image_url.includes("\0")) {
         throw new ScriptTypeError("image expects a base64 data URL in image_url");

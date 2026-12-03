@@ -45,6 +45,7 @@ func New() base.Harness {
 		Launch:           launch,
 		ACPAdapter:       codexACPPackage,
 		LaunchACP:        acpLaunch,
+		CodeMode:         true,
 		Capability:       Capability,
 		ResumeArgs:       resumeArgs,
 		Inheritance: base.Inheritance{

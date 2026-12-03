@@ -624,6 +624,7 @@ func (reducer *ThreadReducer) applyWaiting(entry LogEntry) {
 			ID       string `json:"toolCallId"`
 			Title    string `json:"title"`
 			Status   string `json:"status"`
+			Cell     string `json:"_cell"`
 			RawInput struct {
 				DelaySeconds float64 `json:"delaySeconds"`
 				Stop         bool    `json:"stop"`
@@ -642,6 +643,9 @@ func (reducer *ThreadReducer) applyWaiting(entry LogEntry) {
 		name := call.Meta.Claude.ToolName
 		if name == "" {
 			name = call.Title
+		}
+		if call.Cell != "" && name == "ask" {
+			name = "agentpack: ask" // a code-mode script's ask: its row is titled with the bare tool name
 		}
 		if name == "ScheduleWakeup" || isAskTool(name) {
 			if reducer.waitTools == nil {

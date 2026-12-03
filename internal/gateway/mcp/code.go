@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -37,7 +39,7 @@ const (
 )
 
 var (
-	codeExcluded = map[string]bool{"execute": true, "wait_cell": true, "tool_search": true}
+	codeExcluded = map[string]bool{"execute": true, "wait_cell": true}
 	pragmaLine   = regexp.MustCompile(`^[ \t]*//[ \t]*@exec:[ \t]*(\{.*\})[ \t\r]*$`)
 	codeLine     = regexp.MustCompile(`cell:(\d+)(?::\d+)?`)
 	tsIdentifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]*$`)
@@ -51,6 +53,15 @@ type codeEngine struct {
 	store      map[string]*codeStore
 	storeBytes int
 }
+
+// codeInstructions reach the agent's system prompt, so a chat without its own shell knows where it went.
+const codeInstructions = "execute is how you act: it runs JavaScript in which every tool is a function, tools.<name>(input). There is no separate shell or file tool. " +
+	"tools.sh(cmd) runs a shell command and returns {exit_code, stdout, stderr}. tools.read(path) returns a file's text, tools.write({path, content}) replaces a file, " +
+	"tools.edit({path, old, new}) replaces exact text, and tools.apply_patch(patch) applies a patch in apply_patch format. Each takes cwd and node to act in another folder or on another machine. " +
+	"agentpack tools (run_helper, ask, reply, tasks, wait, list_sessions, show and the rest) and connected MCP tools are functions there too. " +
+	"Every execute call is a model round trip, so do a whole step in one script: read the files you need, run independent calls together with Promise.all, " +
+	"chain the next step on their results (for example edit, then run the tests), and return only the lines you need. " +
+	"To delegate, start helpers with Promise.all(prompts.map(p => tools.run_helper({prompt: p}))) and get their replies in the same script with await answers(started)."
 
 func newCodeEngine(m *Server) *codeEngine {
 	return &codeEngine{m: m, cells: map[string]*codeCell{}, store: map[string]*codeStore{}}
@@ -113,11 +124,15 @@ func parseExecPragma(code string) (codeExecLimits, string) {
 
 func (e *codeEngine) registerTools(m *Server, server *mcp.Server, cat *catalog) {
 	desc := e.executeDescription(cat)
-	addTool(m, server, cat, "execute", desc, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in codeExecuteIn) (*mcp.CallToolResult, codeExecuteOut, error) {
-		return e.handleExecute(ctx, cat, in)
+	// Untyped results: Claude Code gives the model structured content over text, and only the
+	// text avoids escaping every command log a second time.
+	addTool(m, server, cat, "execute", desc, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in codeExecuteIn) (*mcp.CallToolResult, any, error) {
+		result, _, err := e.handleExecute(ctx, cat, in)
+		return result, nil, err
 	})
-	addTool(m, server, cat, "wait_cell", "Wait for a script cell by cell_id. Returns new output, an error, or the final result. Set terminate to stop the cell. max_output_tokens defaults to the execute budget.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in codeWaitIn) (*mcp.CallToolResult, codeExecuteOut, error) {
-		return e.handleWait(ctx, in)
+	addTool(m, server, cat, "wait_cell", "Wait for a script cell by cell_id. Returns new output, an error, or the final result. Set terminate to stop the cell. max_output_tokens defaults to the execute budget.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in codeWaitIn) (*mcp.CallToolResult, any, error) {
+		result, _, err := e.handleWait(ctx, in)
+		return result, nil, err
 	})
 	addTool(m, server, cat, "tool_search", "Search agentpack and connected MCP tools by name and description; returns TypeScript declarations.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
 		return e.handleSearch(ctx, cat, in)
@@ -129,15 +144,96 @@ func (e *codeEngine) executeDescription(cat *catalog) string {
 	b.WriteString("Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. ")
 	b.WriteString("Call catalog tools as tools.<name>(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. ")
 	b.WriteString("text(value), image({image_url}), notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. ")
+	b.WriteString("await answers(task_ids) waits for run_helper or ask tasks and returns [{task_id, state, result}]. ")
 	b.WriteString("When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n")
 	for _, entry := range codeTools(cat) {
 		if codeExcluded[entry.name] {
 			continue
 		}
 		sentence, _, _ := strings.Cut(entry.description, ". ")
-		fmt.Fprintf(&b, "- %s: %s.\n", entry.name, sentence)
+		fmt.Fprintf(&b, "- %s(%s): %s.\n", entry.name, inputKeys(entry.input), strings.TrimSuffix(sentence, "."))
 	}
 	return b.String()
+}
+
+// codeListedConnected bounds how many connected tools execute's description lists; tool_search
+// finds the rest.
+const codeListedConnected = 60
+
+// listConnected adds the chat's connected MCP tools to execute's description when the agent
+// lists tools, as the agent would have listed those servers' tools itself, so a script can call
+// one without a tool_search first. The server is shared, so this is per request.
+func (e *codeEngine) listConnected(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, request)
+		list, ok := result.(*mcp.ListToolsResult)
+		if actor, _ := session.ActorFrom(ctx); err != nil || !ok || actor.Chat == "" {
+			return result, err
+		}
+		connected, err := e.m.host.CodeMCPTools(ctx)
+		if err != nil || len(connected) == 0 {
+			return result, nil
+		}
+		slices.SortFunc(connected, func(a, b *mcp.Tool) int { return strings.Compare(a.Name, b.Name) })
+		var b strings.Builder
+		b.WriteString("Connected MCP tools (each returns its structured result, or its text as a string):\n")
+		for i, tool := range connected {
+			if i == codeListedConnected {
+				fmt.Fprintf(&b, "- and %d more; find them with tool_search.\n", len(connected)-i)
+				break
+			}
+			var input *jsonschema.Schema
+			if raw, err := json.Marshal(tool.InputSchema); err == nil {
+				_ = json.Unmarshal(raw, &input)
+			}
+			sentence, _, _ := strings.Cut(strings.TrimSpace(tool.Description), "\n")
+			sentence, _, _ = strings.Cut(sentence, ". ")
+			fmt.Fprintf(&b, "- %s(%s): %s.\n", tool.Name, inputKeys(input), strings.TrimSuffix(sentence, "."))
+		}
+		tools := slices.Clone(list.Tools)
+		for i, tool := range tools {
+			if tool.Name == "execute" {
+				listed := *tool
+				listed.Description += b.String()
+				tools[i] = &listed
+			}
+		}
+		copied := *list
+		copied.Tools = tools
+		return &copied, nil
+	}
+}
+
+// inputKeys renders a tool's input as {required, optional?}, or string | {…} when it also takes a
+// string, so a script can call a tool without first looking up its declaration.
+func inputKeys(schema *jsonschema.Schema) string {
+	text := ""
+	for _, option := range schemaOptions(schema) {
+		if option.Type == "string" {
+			text = "string | "
+			continue
+		}
+		var keys []string
+		for _, name := range slices.Sorted(maps.Keys(option.Properties)) {
+			if slices.Contains(option.Required, name) {
+				keys = append([]string{name}, keys...)
+			} else if !strings.HasPrefix(option.Properties[name].Description, "Alias of") {
+				keys = append(keys, name+"?")
+			}
+		}
+		return text + "{" + strings.Join(keys, ", ") + "}"
+	}
+	return strings.TrimSuffix(text, " | ")
+}
+
+func schemaOptions(schema *jsonschema.Schema) []*jsonschema.Schema {
+	if schema == nil {
+		return nil
+	}
+	if len(schema.AnyOf) > 0 {
+		return schema.AnyOf
+	}
+	return []*jsonschema.Schema{schema}
 }
 
 func (e *codeEngine) handleExecute(ctx context.Context, cat *catalog, in codeExecuteIn) (*mcp.CallToolResult, codeExecuteOut, error) {
@@ -166,7 +262,7 @@ func (e *codeEngine) handleExecute(ctx context.Context, cat *catalog, in codeExe
 		cancel() // The caller never received the cell ID.
 		return nil, codeExecuteOut{}, err
 	}
-	return codeImageContent(out), out, nil
+	return codeContent(out), out, nil
 }
 
 func (e *codeEngine) handleWait(ctx context.Context, in codeWaitIn) (*mcp.CallToolResult, codeExecuteOut, error) {
@@ -181,7 +277,7 @@ func (e *codeEngine) handleWait(ctx context.Context, in codeWaitIn) (*mcp.CallTo
 	cell.waiters++
 	cell.mu.Unlock()
 	out, err := cell.wait(ctx, in.codeExecLimits, in.Terminate)
-	return codeImageContent(out), out, err
+	return codeContent(out), out, err
 }
 
 func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSearchIn) (*mcp.CallToolResult, codeSearchOut, error) {
@@ -347,12 +443,36 @@ func (c *codeCell) appendImage(url string) error {
 	return nil
 }
 
-func codeImageContent(out codeExecuteOut) *mcp.CallToolResult {
-	if len(out.images) == 0 {
-		return nil
+// codeContent is what the agent reads: script output and result as plain text, because a JSON
+// envelope escaped every newline and quote of a command's log once more. Structured content keeps
+// the fields for clients that read it.
+func codeContent(out codeExecuteOut) *mcp.CallToolResult {
+	var parts []string
+	add := func(s string) {
+		if s = strings.TrimRight(s, "\n"); s != "" {
+			parts = append(parts, s)
+		}
 	}
-	data, _ := json.Marshal(out)
-	content := append([]mcp.Content{&mcp.TextContent{Text: string(data)}}, out.images...)
+	add(out.Output)
+	add(out.Cut)
+	if text, ok := out.Result.(string); ok {
+		add(text)
+	} else if out.Result != nil {
+		data, _ := json.Marshal(out.Result)
+		add(string(data))
+	}
+	if out.Error != "" {
+		if out.Line > 0 {
+			add(fmt.Sprintf("Error at line %d: %s", out.Line, out.Error))
+		} else {
+			add("Error: " + out.Error)
+		}
+	}
+	add(out.Message)
+	if len(parts) == 0 {
+		parts = []string{"(no output)"}
+	}
+	content := append([]mcp.Content{&mcp.TextContent{Text: strings.Join(parts, "\n")}}, out.images...)
 	return &mcp.CallToolResult{Content: content}
 }
 
@@ -525,7 +645,16 @@ type codeShellInput struct {
 	Node      string `json:"node,omitempty"`
 }
 
-const codeShellDescription = "Run a shell command through the chat's worker"
+// codeShellOut is sh's result for scripts: network.ExecResult without Output, which repeats
+// stdout and stderr and doubled every command's tokens when a script returned the result.
+type codeShellOut struct {
+	ExitCode  int    `json:"exit_code"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated"`
+}
+
+const codeShellDescription = "Run a shell command through the chat's worker, in the chat folder unless cwd; returns {exit_code, stdout, stderr, truncated}"
 
 func codeTools(cat *catalog) []toolCatalogEntry {
 	sh := toolCatalogEntry{
@@ -533,9 +662,89 @@ func codeTools(cat *catalog) []toolCatalogEntry {
 		input: &jsonschema.Schema{AnyOf: []*jsonschema.Schema{
 			{Type: "string"}, schemaFor[codeShellInput](),
 		}},
-		output: schemaFor[network.ExecResult](),
+		output: schemaFor[codeShellOut](),
 	}
-	return slices.Concat(cat.entries, []toolCatalogEntry{sh})
+	entries := slices.Concat(cat.entries, []toolCatalogEntry{sh})
+	all := schemaFor[codeFileInput]()
+	for _, tool := range codeFileTools {
+		// Each tool lists only its own keys; the decoder also takes the other tools' aliases.
+		input := &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{}, Required: tool.required}
+		for _, key := range slices.Concat(tool.required, tool.optional, []string{"cwd", "node"}) {
+			input.Properties[key] = all.Properties[key]
+		}
+		if tool.op == "read" || tool.op == "patch" {
+			input = &jsonschema.Schema{AnyOf: []*jsonschema.Schema{{Type: "string"}, input}}
+		}
+		entries = append(entries, toolCatalogEntry{name: tool.name, description: tool.description, input: input, output: &jsonschema.Schema{Type: "string"}})
+	}
+	return entries
+}
+
+// codeFileTools replace the agent's own file tools inside scripts, the same in every harness. A
+// string argument is read's path or apply_patch's patch.
+var codeFileTools = []struct {
+	name, op, description string
+	required, optional    []string
+}{
+	{"read", "read", "Read a text file; offset and limit count lines", nil, []string{"path", "offset", "limit"}},
+	{"write", "write", "Create or replace a file", []string{"path", "content"}, nil},
+	{"edit", "edit", "Replace exact text in a file; old must occur once unless replace_all", []string{"path", "old", "new"}, []string{"replace_all"}},
+	{"apply_patch", "patch", `Apply a patch in apply_patch format: "*** Begin Patch\n*** Update File: path\n@@\n-old line\n+new line\n*** End Patch", with Add File and Delete File sections`, nil, []string{"patch"}},
+}
+
+// codeFileInput is every file tool's input; the aliases are the names Claude's and Codex's own
+// tools use, which models reach for first.
+type codeFileInput struct {
+	Path       string `json:"path,omitempty"`
+	Content    string `json:"content,omitempty"`
+	Old        string `json:"old,omitempty"`
+	New        string `json:"new,omitempty"`
+	ReplaceAll bool   `json:"replace_all,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+	Patch      string `json:"patch,omitempty"`
+	Cwd        string `json:"cwd,omitempty"`
+	Node       string `json:"node,omitempty"`
+	FilePath   string `json:"file_path,omitempty" jsonschema:"Alias of path."`
+	OldString  string `json:"old_string,omitempty" jsonschema:"Alias of old."`
+	NewString  string `json:"new_string,omitempty" jsonschema:"Alias of new."`
+	Input      string `json:"input,omitempty" jsonschema:"Alias of patch."`
+}
+
+// callFile runs file tool op through the chat's worker, or on input.node, like sh.
+func (c *codeCell) callFile(op string) func(context.Context, json.RawMessage) (json.RawMessage, error) {
+	return func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
+		var in codeFileInput
+		var err error
+		if len(data) > 0 && data[0] == '"' {
+			var text string
+			err = json.Unmarshal(data, &text)
+			if op == "patch" {
+				in.Patch = text
+			} else {
+				in.Path = text
+			}
+		} else {
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.DisallowUnknownFields()
+			err = decoder.Decode(&in)
+		}
+		file := network.FileOp{
+			Op: op, Path: cmp.Or(in.Path, in.FilePath), Content: in.Content, Old: cmp.Or(in.Old, in.OldString),
+			New: cmp.Or(in.New, in.NewString), ReplaceAll: in.ReplaceAll, Offset: in.Offset, Limit: in.Limit, Patch: cmp.Or(in.Patch, in.Input),
+		}
+		if err != nil {
+			if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: file.Title(), Input: data}); finish != nil {
+				finish(nil, err)
+			}
+			return nil, err
+		}
+		out, err := c.e.m.host.Exec(ctx, c.chat, network.ExecRequest{Cmd: file.Title(), Cwd: in.Cwd, Node: in.Node, Cell: c.id, File: &file})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out.Stdout)
+	}
 }
 
 func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.RawMessage, call func(context.Context, json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
@@ -548,12 +757,25 @@ func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.R
 }
 
 func (c *codeCell) callShell(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
-	var input codeShellInput
+	var input struct {
+		codeShellInput
+		// Command is Bash's name for cmd. Every measured model reached for it first.
+		Command string `json:"command,omitempty"`
+	}
 	var err error
 	if len(data) > 0 && data[0] == '"' {
 		err = json.Unmarshal(data, &input.Cmd)
 	} else {
-		err = json.Unmarshal(data, &input)
+		// Any other misnamed key must fail loudly, not run an empty command.
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		err = decoder.Decode(&input)
+	}
+	if input.Cmd == "" {
+		input.Cmd = input.Command
+	}
+	if err == nil && strings.TrimSpace(input.Cmd) == "" {
+		err = errors.New(`sh needs a command: tools.sh("go test ./...") or tools.sh({cmd: "go test ./..."})`)
 	}
 	if err != nil {
 		if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: "sh", Input: data}); finish != nil {
@@ -566,7 +788,10 @@ func (c *codeCell) callShell(ctx context.Context, data json.RawMessage) (json.Ra
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(out)
+	if out.Stdout == "" && out.Stderr == "" {
+		out.Stdout = out.Output // An older peer answers with the combined output only.
+	}
+	return json.Marshal(codeShellOut{ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr, Truncated: out.Truncated})
 }
 
 func (c *codeCell) yieldOutput() {

@@ -29,7 +29,7 @@ const OverlayTempPrefix = ".agentpack-bundle-"
 const unownedOverlay = "agentpack: " + workspaceOverlay + " is not agentpack's, so Antigravity will not get pack content; move it and launch again"
 
 func New() base.Harness {
-	return base.Harness{Target: base.Agy, Artifacts: &artifactLayout, Root: stagedRoot, Reset: resetPaths, Setup: prepare, ProjectMCP: planMCP, WorkspaceOverlay: finalizeWorkspace, Check: verify, Launch: launch, LaunchACP: acpLaunch, Inheritance: base.Inheritance{
+	return base.Harness{Target: base.Agy, Artifacts: &artifactLayout, Root: stagedRoot, Reset: resetPaths, Setup: prepare, ProjectMCP: planMCP, WorkspaceOverlay: finalizeWorkspace, Check: verify, Launch: launch, LaunchACP: acpLaunch, CodeMode: true, Inheritance: base.Inheritance{
 		Note:    "Antigravity leaves HOME untouched and writes a copy of the pack as a workspace plugin",
 		Paths:   func(string) []string { return base.HomeFiles(".gemini/settings.json", ".gemini/GEMINI.md") },
 		Overlay: []string{".agents/plugins/agentpack-bundle"},
@@ -74,6 +74,12 @@ func prepare(ctx base.StageContext) error {
 	}
 	data, _ := json.MarshalIndent(map[string]string{"name": "agentpack-bundle"}, "", "  ")
 	if err := os.WriteFile(filepath.Join(bundle, "plugin.json"), data, 0o644); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "agents"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "agents", codeModeAgent+".md"), []byte(codeModeAgentFile), 0o644); err != nil {
 		return err
 	}
 	if keepAttribution() {

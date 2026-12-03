@@ -130,7 +130,7 @@ func finishCellTool(ctx context.Context, record network.WorkerRecord, finish net
 // actions; cancelling ctx ends the remote request, which kills the command there.
 func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest, chat session.SessionInfo) (network.ExecResult, error) {
 	var result network.ExecResult
-	body, err := json.Marshal(network.ExecRequest{Cmd: in.Cmd, Cwd: in.Cwd, TimeoutMS: in.TimeoutMS, Project: in.Project})
+	body, err := json.Marshal(network.ExecRequest{Cmd: in.Cmd, Cwd: in.Cwd, TimeoutMS: in.TimeoutMS, Project: in.Project, File: in.File})
 	if err != nil {
 		return result, err
 	}

@@ -15,7 +15,6 @@ export type AgentDefaults = {
   bypass_permissions?: boolean
   auto_approve_helpers?: boolean
   code_mode?: boolean
-  replace_shell?: boolean
   remote_commands?: boolean
 }
 export const agentDefaultsQuery = queryOptions({

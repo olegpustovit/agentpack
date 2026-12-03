@@ -3,8 +3,13 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
@@ -33,8 +38,26 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	}
 	command := base.ACPAdapterCommand(binary)
 	command.Env = append(os.Environ(), "CODEX_HOME="+home)
+	overrides := map[string]any{}
 	if ctx.ReplaceSubagents {
-		config, err := withoutSubagents(os.Getenv("CODEX_CONFIG"))
+		overrides["agents.enabled"] = false // wins over the subagent version a model selects
+	}
+	if ctx.CodeMode {
+		catalog, err := codeModeCatalog(command, home)
+		if err != nil {
+			return base.ACPLaunch{}, err
+		}
+		overrides["model_catalog_json"] = catalog
+		servers, err := base.StagedCodeServers(ctx, base.Codex)
+		if err != nil {
+			return base.ACPLaunch{}, err
+		}
+		for name := range servers {
+			overrides["mcp_servers."+name+".enabled"] = false // scripts reach it as mcp__<name>__*
+		}
+	}
+	if len(overrides) > 0 {
+		config, err := sessionConfig(os.Getenv("CODEX_CONFIG"), overrides)
 		if err != nil {
 			return base.ACPLaunch{}, err
 		}
@@ -45,16 +68,67 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	return base.ACPLaunch{Cmd: command, Rewrite: repairOnLoad(home), AdaptAgent: adaptAgentLine(home), Steers: true, Finish: func() error { return finishLaunch(ctx, home, "", release) }}, nil
 }
 
-// withoutSubagents adds to codex-acp's session config (CODEX_CONFIG, JSON of dotted keys) the
-// switches that remove Codex's own subagent tools; agentpack tools start helpers instead.
-func withoutSubagents(existing string) (string, error) {
+// sessionConfig adds overrides to codex-acp's session config (CODEX_CONFIG, JSON of dotted keys).
+func sessionConfig(existing string, overrides map[string]any) (string, error) {
 	config := map[string]any{}
 	if existing != "" {
 		if err := json.Unmarshal([]byte(existing), &config); err != nil {
 			return "", fmt.Errorf("CODEX_CONFIG is not a JSON object: %w", err)
 		}
 	}
-	config["agents.enabled"] = false // wins over the subagent version a model selects
+	maps.Copy(config, overrides)
 	data, err := json.Marshal(config)
 	return string(data), err
+}
+
+// codeModeCatalogFile is Codex's model catalog with its own tools removed, cached in its home.
+const codeModeCatalogFile = "agentpack-code-mode-catalog.json"
+
+// codeModeCatalog writes the model catalog of the Codex that adapter runs with every model's shell,
+// apply_patch and own code mode removed and responses-lite off, so agentpack's code mode is its only way to act. Codex
+// picks these per model from the catalog (tool_mode is code_mode_only for every current model),
+// and model_catalog_json replaces the whole catalog. It returns the catalog's path.
+// shortcut: a catalog is reused for a day; a model published since then is missing until it ages out.
+func codeModeCatalog(adapter *exec.Cmd, home string) (string, error) {
+	path := filepath.Join(home, codeModeCatalogFile)
+	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
+		return path, nil
+	}
+	codex := exec.Command(os.Getenv("CODEX_PATH"))
+	if codex.Path == "" {
+		// codex-acp starts the Codex package it depends on with node, as here.
+		script := filepath.Join(filepath.Dir(adapter.Args[len(adapter.Args)-1]), "..", "..", "..", "@openai", "codex", "bin", "codex.js")
+		codex = exec.Command(adapter.Path, script)
+	}
+	codex.Args = append(codex.Args, "debug", "models")
+	codex.Env = append(os.Environ(), "CODEX_HOME="+home)
+	out, err := codex.Output()
+	if err != nil {
+		return "", fmt.Errorf("read Codex model catalog for code mode: %w", err)
+	}
+	data, err := withoutNativeTools(out)
+	if err != nil {
+		return "", err
+	}
+	return path, os.WriteFile(path, data, 0o600)
+}
+
+func withoutNativeTools(catalog []byte) ([]byte, error) {
+	var root map[string]any
+	if err := json.Unmarshal(catalog, &root); err != nil {
+		return nil, fmt.Errorf("invalid Codex model catalog: %w", err)
+	}
+	models, _ := root["models"].([]any)
+	if len(models) == 0 {
+		return nil, errors.New("Codex model catalog lists no models")
+	}
+	for _, item := range models {
+		if model, ok := item.(map[string]any); ok {
+			model["shell_type"], model["apply_patch_tool_type"], model["tool_mode"] = "disabled", nil, "direct"
+			// Responses-lite's web.run is accepted only from Codex's own code mode; without lite,
+			// web search is the hosted tool and works in direct mode (verified on codex 0.169).
+			model["use_responses_lite"] = false
+		}
+	}
+	return json.Marshal(root)
 }

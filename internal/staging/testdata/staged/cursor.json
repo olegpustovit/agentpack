@@ -14,7 +14,7 @@
     "cursor-home/.cursor/cli-config.json": "{\n  \"attribution\": {\n    \"attributeCommitsToAgent\": false,\n    \"attributePRsToAgent\": false\n  }\n}",
     "cursor-home/.cursor/commands -\u003e": "$ROOT/commands",
     "cursor-home/.cursor/hooks -\u003e": "$ROOT/hooks",
-    "cursor-home/.cursor/hooks.json": "{\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"command\": \"agentpack hook-exec dispatch --target cursor --event PreToolUse --specs-dir $ROOT/hooks/_packages\",\n        \"failClosed\": true,\n        \"type\": \"command\"\n      }\n    ]\n  },\n  \"version\": 1\n}",
+    "cursor-home/.cursor/hooks.json": "{\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"command\": \"agentpack hook-exec dispatch --target cursor --event PreToolUse --specs-dir $ROOT/hooks/_packages\",\n        \"failClosed\": true,\n        \"type\": \"command\"\n      },\n      {\n        \"command\": \"agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    ]\n  },\n  \"version\": 1\n}",
     "cursor-home/.cursor/ide_state.json -\u003e": "$HOME/.cursor/ide_state.json",
     "cursor-home/.cursor/machineid -\u003e": "$HOME/.cursor/machineid",
     "cursor-home/.cursor/rules -\u003e": "$ROOT/rules",

@@ -211,21 +211,41 @@ func applyMCPCredentials(projectRoot string, entries mcp.Entries) (mcp.Entries, 
 	return applied, nil
 }
 
-func projectedRemoteBridges(entries mcp.Entries, projection base.MCPProjection) map[string]mcp.RemoteBridge {
-	var bridges map[string]mcp.RemoteBridge
-	for _, server := range projection.Servers {
-		if bridge := entries[server.Name].Bridge; bridge != nil && server.Winner != "user" {
-			if bridges == nil {
-				bridges = make(map[string]mcp.RemoteBridge)
-			}
-			bridges[server.Name] = *bridge
+// projectedCodeServers are the servers projection gave a harness, as code mode runs them: Vault
+// HTTP servers through their bridge, other HTTP servers directly, and local servers by command.
+// A remote server that signs in with OAuth stays with the agent, which holds that login.
+func projectedCodeServers(entries mcp.Entries, projection base.MCPProjection) map[string]mcp.CodeServer {
+	var servers map[string]mcp.CodeServer
+	for _, projected := range projection.Servers {
+		entry := entries[projected.Name]
+		server := entry.Server
+		if projected.Winner == "user" || server.Disabled != nil && *server.Disabled {
+			continue
 		}
+		var code mcp.CodeServer
+		switch {
+		case entry.Bridge != nil:
+			code = *entry.Bridge
+		case server.IsRemote() && server.OAuth == nil:
+			code = mcp.CodeServer{URL: *server.URL, Headers: server.Headers, SSE: server.Type != nil && strings.EqualFold(*server.Type, "sse")}
+		case server.Command != nil:
+			code = mcp.CodeServer{Command: *server.Command, Args: server.Args, Env: server.Env}
+			if server.Cwd != nil {
+				code.Cwd = *server.Cwd
+			}
+		default:
+			continue
+		}
+		if servers == nil {
+			servers = make(map[string]mcp.CodeServer)
+		}
+		servers[projected.Name] = code
 	}
-	return bridges
+	return servers
 }
 
-func writeRemoteBridges(bundle string, bridges map[base.Target]map[string]mcp.RemoteBridge) error {
-	path := filepath.Join(bundle, mcp.RemoteBridgesFile)
+func writeCodeServers(bundle string, bridges map[base.Target]map[string]mcp.CodeServer) error {
+	path := filepath.Join(bundle, mcp.CodeServersFile)
 	if len(bridges) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err

@@ -626,11 +626,8 @@ test("code mode switches stay off when the gateway omits code_mode", async ({ pa
   await page.route("**/api/agents/defaults", (route) => answer(route, { agentpack_tools: true, replace_subagents: true, remote_commands: true }))
   await page.goto("/settings/agents")
   await expect(page.getByText("Update this gateway to change code mode.")).toBeVisible()
-  const shell = page.getByRole("switch", { name: "Replace built-in shell" })
   const remote = page.getByRole("switch", { name: "Commands on other machines" })
-  await expect(shell).toBeDisabled()
   await expect(remote).toBeDisabled()
-  await expect(shell).not.toBeChecked()
   await expect(remote).not.toBeChecked()
 })
 

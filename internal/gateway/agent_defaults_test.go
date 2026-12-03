@@ -16,10 +16,10 @@ import (
 
 func TestApplyAgentDefaultsSnapshots(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)
-	if _, err := g.store.DB.Exec(`INSERT INTO agent_defaults(key,value) VALUES ('code_mode',1),('replace_shell',1)`); err != nil {
+	if _, err := g.store.DB.Exec(`INSERT INTO agent_defaults(key,value) VALUES ('code_mode',1)`); err != nil {
 		t.Fatal(err)
 	}
-	trueValue := true
+	trueValue, falseValue := true, false
 	for _, tc := range []struct {
 		harness   string
 		tools     *bool
@@ -28,8 +28,10 @@ func TestApplyAgentDefaultsSnapshots(t *testing.T) {
 	}{
 		{"claude", nil, true, true},
 		{"claude", &trueValue, true, true},
-		{"codex", nil, false, false},
-		{"opencode", nil, true, false},
+		{"codex", nil, true, true},
+		{"opencode", nil, true, true},
+		{"cursor", nil, true, true},
+		{"claude", &falseValue, false, false},
 	} {
 		info := session.SessionInfo{Harness: tc.harness, Transport: "acp"}
 		if err := g.applyAgentDefaults(t.Context(), &info, tc.tools); err != nil {
@@ -56,8 +58,8 @@ func TestAgentDefaultsRoutes(t *testing.T) {
 	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
 	testBrowserSession(t, g.auth, "member@example.com", "member")
 	handler := g.Handler()
-	original := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, RemoteCommands: true}
-	unattended := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, RemoteCommands: true}
+	original := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, CodeMode: true, RemoteCommands: true}
+	unattended := state.AgentDefaults{AgentpackTools: true, ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, CodeMode: true, RemoteCommands: true}
 	for _, tc := range []struct {
 		method, token, body string
 		status              int
@@ -68,10 +70,11 @@ func TestAgentDefaultsRoutes(t *testing.T) {
 		{"PUT", "owner", `{"agentpack_tools":false,"unknown":false}`, 400, state.AgentDefaults{}},
 		{"PUT", "owner", `{"auto_approve_helpers":null}`, 400, state.AgentDefaults{}},
 		{"PUT", "owner", `{"bypass_permissions":true,"auto_approve_helpers":true}`, 200, unattended},
-		{"PUT", "owner", `{"agentpack_tools":false}`, 200, state.AgentDefaults{ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, RemoteCommands: true}},
-		{"PUT", "owner", `{"replace_subagents":false,"bypass_permissions":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true, RemoteCommands: true}},
-		{"PUT", "owner", `{"code_mode":true,"replace_shell":true,"remote_commands":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true, ReplaceShell: true}},
-		{"GET", "member", "", 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true, ReplaceShell: true}},
+		{"PUT", "owner", `{"agentpack_tools":false}`, 200, state.AgentDefaults{ReplaceSubagents: true, BypassPermissions: true, AutoApproveHelpers: true, CodeMode: true, RemoteCommands: true}},
+		{"PUT", "owner", `{"replace_subagents":false,"bypass_permissions":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true, RemoteCommands: true}},
+		{"PUT", "owner", `{"replace_shell":true}`, 400, state.AgentDefaults{}},
+		{"PUT", "owner", `{"code_mode":true,"remote_commands":false}`, 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true}},
+		{"GET", "member", "", 200, state.AgentDefaults{AutoApproveHelpers: true, CodeMode: true}},
 	} {
 		r := httptest.NewRequest(tc.method, origin.String()+"/api/agents/defaults", strings.NewReader(tc.body))
 		r.Header.Set("Origin", origin.String())

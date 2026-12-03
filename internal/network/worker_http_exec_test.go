@@ -228,6 +228,27 @@ func TestExecRunsPreAndPostToolUseHooksAndADenyBlocks(t *testing.T) {
 	if _, err := os.Stat(victim); err != nil {
 		t.Fatal("a hook deny did not block the command")
 	}
+
+	// Code mode's file tools run the hooks of the agent's own file tools.
+	edited := filepath.Join(f.dir, "edit-input")
+	write("pre-edit.json", hooks.ExecutionSpec{Target: harness.Claude, Event: hooks.PreToolUse, Matcher: "Edit", WorkingDir: specs, Handler: hooks.Handler{Kind: hooks.CommandHandler,
+		Command: `if grep -q locked ; then printf '{"decision":"deny","message":"locked"}'; exit 2; fi`}})
+	write("post-edit.json", hooks.ExecutionSpec{Target: harness.Claude, Event: hooks.PostToolUse, Matcher: "Edit|Write", WorkingDir: specs, Handler: hooks.Handler{Kind: hooks.CommandHandler, Command: "cat > " + edited}})
+	if err := os.WriteFile(filepath.Join(f.dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := f.exec(t, ExecRequest{File: &FileOp{Op: "edit", Path: "a.txt", Old: "one", New: "two"}}); status != http.StatusOK {
+		t.Fatalf("edit: %d %q", status, body)
+	}
+	if input, err := os.ReadFile(edited); err != nil || !strings.Contains(string(input), `"tool_name":"Edit"`) || !strings.Contains(string(input), `"file_path":"`+filepath.Join(f.dir, "a.txt")+`"`) {
+		t.Fatalf("PostToolUse Edit input = %s, %v", input, err)
+	}
+	if status, _, body := f.exec(t, ExecRequest{File: &FileOp{Op: "edit", Path: "a.txt", Old: "two", New: "locked"}}); status != http.StatusConflict || body != "locked" {
+		t.Fatalf("denied edit: %d %q", status, body)
+	}
+	if data, _ := os.ReadFile(filepath.Join(f.dir, "a.txt")); string(data) != "two\n" {
+		t.Fatalf("a hook deny did not block the edit: %q", data)
+	}
 }
 
 func TestExecCancelledRequestKillsTheCommandAndFailsTheRow(t *testing.T) {
@@ -275,7 +296,8 @@ func TestExecWithoutARunningAgentIsRefused(t *testing.T) {
 
 // A command for another machine asks even where the chat bypasses permissions, and its one row
 // is finished by the gateway once the machine answered.
-func TestExecAskForAnotherMachineAlwaysAsksAndDoneFinishesTheRow(t *testing.T) {
+// Bypass answers a command for another machine, as it would for a helper started there.
+func TestExecAskForAnotherMachineFollowsBypassAndDoneFinishesTheRow(t *testing.T) {
 	f := newShellFixture(t)
 	f.client.AutoApprove = func() bool { return true }
 	f.answer(t, "allow")
@@ -288,7 +310,7 @@ func TestExecAskForAnotherMachineAlwaysAsksAndDoneFinishesTheRow(t *testing.T) {
 		t.Fatalf("ask answer = %+v %v", asked, err)
 	}
 	rows, asks := f.entries("tool_call"), f.entries("permission_request")
-	if len(rows) != 1 || rows[0]["title"] != "kyiv-grid: make test" || rows[0]["_cell"] != "cell-2" || len(asks) != 1 || asks[0]["summary"] != "kyiv-grid: make test" {
+	if len(rows) != 1 || rows[0]["title"] != "kyiv-grid: make test" || rows[0]["_cell"] != "cell-2" || len(asks) != 0 {
 		t.Fatalf("rows=%v asks=%v", rows, asks)
 	}
 	done, err := f.post(t.Context(), "/exec/done", ExecFinish{Call: asked.Call, Cell: "cell-2", Result: ExecLogResult{Output: "ok\n"}})

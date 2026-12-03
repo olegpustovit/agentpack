@@ -12,6 +12,7 @@ import (
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/cursor"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -79,6 +80,9 @@ func (runner Runner) runHook(ctx context.Context, invocation Invocation) (int, e
 			return 1, err
 		}
 		return outcome.ExitCode, nil
+	}
+	if kind == "code-mode" && target == base.Cursor {
+		return 0, writeJSON(runner.Stdout, cursor.CodeModeDecision())
 	}
 	if kind == "inject-guidance" {
 		eventText, err := required("event")

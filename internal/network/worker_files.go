@@ -9,7 +9,7 @@ import (
 
 func removeWorkerEndpoint(directory string) error {
 	var result error
-	for _, name := range []string{"worker.json", "worker.tmp", ChatToolsTokenFile, mcp.RemoteBridgesFile} {
+	for _, name := range []string{"worker.json", "worker.tmp", ChatToolsTokenFile, mcp.CodeServersFile} {
 		if err := os.Remove(filepath.Join(directory, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			result = errors.Join(result, err)
 		}

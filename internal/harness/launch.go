@@ -1,11 +1,16 @@
 package harness
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // Resolve locates the target's native CLI, honoring its environment override.
@@ -63,4 +68,25 @@ func PrependOnce(arguments []string, flag string, aliases ...string) []string {
 		return arguments
 	}
 	return append([]string{flag}, arguments...)
+}
+
+// StagedCodeServers are the MCP servers staging gave target, which a code mode chat reaches from
+// scripts instead.
+func StagedCodeServers(ctx LaunchContext, target Target) (map[string]mcp.CodeServer, error) {
+	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(plugins, paths.StagedAgentpackBundleName, mcp.CodeServersFile))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var targets map[Target]map[string]mcp.CodeServer
+	if err := json.Unmarshal(data, &targets); err != nil {
+		return nil, errors.New("invalid staged code mode MCP servers")
+	}
+	return targets[target], nil
 }

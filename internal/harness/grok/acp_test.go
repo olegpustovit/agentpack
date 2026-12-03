@@ -142,3 +142,20 @@ func TestACPLaunchAuthenticatesWithExistingCredentials(t *testing.T) {
 		t.Fatalf("staged Grok credentials: info=%v err=%v", info, err)
 	}
 }
+
+func TestCodeModeProfileJoinsSessionRequests(t *testing.T) {
+	out := withCodeModeProfile([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","_meta":{"modelId":"m"}}}`))
+	var envelope struct {
+		Params struct {
+			Meta map[string]json.RawMessage `json:"_meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(out, &envelope); err != nil || string(envelope.Params.Meta["modelId"]) != `"m"` ||
+		!strings.Contains(string(envelope.Params.Meta["agentProfile"]), `"disallowedTools":["bash"`) {
+		t.Fatalf("rewritten %s: %v", out, err)
+	}
+	prompt := []byte(`{"method":"session/prompt","params":{}}`)
+	if got := withCodeModeProfile(prompt); string(got) != string(prompt) {
+		t.Fatalf("prompt rewritten: %s", got)
+	}
+}

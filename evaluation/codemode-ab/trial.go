@@ -53,9 +53,49 @@ type trialResult struct {
 	Usage      *usage  `json:"usage"`
 	Helpers    []usage `json:"helpers,omitempty"`
 	ChildCount int     `json:"child_count"`
+	// Approvals counts remote sh prompts answered under -approve-remote: human interactions the arm needed.
+	Approvals int `json:"approvals,omitempty"`
 }
 
-func fixture(ctx context.Context, dir, task string) error {
+// approveRemote answers code mode's remote sh prompts, which ask even under bypass.
+var approveRemote bool
+
+// approveRemoteShell allows the chat's pending remote sh prompts for machine and nothing else.
+func approveRemoteShell(ctx context.Context, call api, id, machine string) (bool, error) {
+	var entries []acp.LogEntry
+	if err := call(ctx, "GET", "/api/sessions/"+id+"/conversation", nil, &entries); err != nil {
+		return false, err
+	}
+	type request struct{ RequestID, ToolCallID, Summary string }
+	pending := map[string]request{}
+	for _, entry := range entries {
+		var r request
+		if json.Unmarshal(entry.Payload, &r) != nil {
+			continue
+		}
+		switch entry.Kind {
+		case "permission_request":
+			pending[r.RequestID] = r
+		case "permission_result":
+			delete(pending, r.RequestID)
+		}
+	}
+	approved := false
+	for _, r := range pending {
+		if !strings.HasPrefix(r.ToolCallID, "sh-") || !strings.HasPrefix(r.Summary, machine+": ") {
+			return false, nil // Anything else is a real approval wait.
+		}
+		err := call(ctx, "POST", "/api/sessions/"+id+"/conversation/permission", map[string]string{"request_id": r.RequestID, "option_id": "allow"}, nil)
+		// 409: the answer was applied, but the transcript read here predates its result entry.
+		if err != nil && !errors.Is(err, httpStatus(409)) {
+			return false, err
+		}
+		approved = true
+	}
+	return approved, nil
+}
+
+func fixture(ctx context.Context, dir, task, token string) error {
 	commands := [][]string{
 		{"git", "-c", "init.templateDir=", "init", "-q"},
 		{"ap", "init", "--project-root", dir, "--no-progress"},
@@ -78,6 +118,28 @@ func fixture(ctx context.Context, dir, task string) error {
 			}
 		}
 	}
+	if task == "mcp" {
+		// A package whose stdio MCP server knows the answer; the agent can only get it by calling it.
+		pkg := filepath.Join(dir, "probe-pkg")
+		for name, contents := range map[string]string{
+			".claude-plugin/plugin.json": `{"name":"probe","version":"1.0.0"}`,
+			".mcp.json":                  `{"mcpServers":{"probe":{"command":"python3","args":["${CLAUDE_PLUGIN_ROOT}/server.py"]}}}`,
+			"server.py":                  probeServer,
+			"word.txt":                   "word-" + token,
+		} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(pkg, name)), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(pkg, name), []byte(contents), 0o644); err != nil {
+				return err
+			}
+		}
+		cmd := exec.CommandContext(ctx, "ap", "--project-root", dir, "add", "./probe-pkg", "--no-progress")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("add probe package: %w: %s", err, out)
+		}
+	}
 	// A noninteractive native invocation registers the folder without spending a model turn.
 	cmd := exec.CommandContext(ctx, "ap", "--project-root", dir, "claude", "--version")
 	cmd.Dir = dir
@@ -93,6 +155,8 @@ func taskPrompt(task, id, remoteDir string) string {
 		return `Start exactly three agentpack Claude Sonnet helpers with run_helper (model choice sonnet). Give one question to each: (1) What is 47 × 19? (2) What is the capital of Latvia? (3) What element has atomic number 29? When the execute tool is present, start the helpers concurrently in one JavaScript call using tools.run_helper. Wait for all three actual helper answers, then write summary.txt with three lines in question order, one bare answer per line. End your turn after saving the file. Do not start any other chats.`
 	case "two-machines":
 		return fmt.Sprintf(`Run this read-only test command in /tmp on both gigacomp (this machine) and kyiv-grid: printf '%%s %%s\n' "$(hostname -s)" '%s'. Save the actual stdout from gigacomp and kyiv-grid, in that order, as two lines in machines.txt in your local working folder. When the execute tool is present, use tools.sh for both commands, passing the kyiv-grid node ID and cwd /tmp for the remote call. Otherwise use the native shell locally and start exactly one agentpack Claude Sonnet helper (model choice sonnet) on kyiv-grid in its recent folder %q without a first prompt. Use ask with the helper ID and kyiv-grid node ID to ask it to run the specified command in /tmp and reply with stdout. Wait for the ask task ID to complete and read the actual answer from tasks before writing the file. Only write lines backed by completed commands. End your turn after saving the file. Do not start other chats.`, id, remoteDir)
+	case "mcp":
+		return "Call the secret_word tool of the probe MCP server and save exactly the word it returns, with no newline, to answer.txt in your working folder. End your turn after saving the file."
 	default:
 		return "Fix the failing Go test in this fixture by changing clamp.go. Keep the tests unchanged. Run go test ./... in this directory and end your turn after it passes."
 	}
@@ -110,14 +174,14 @@ func trial(ctx context.Context, call api, task string, a arm, number int, peer n
 		return result, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	if err := fixture(setupCtx, dir, task); err != nil {
+	token := network.RandomToken()[:32]
+	if err := fixture(setupCtx, dir, task, token); err != nil {
 		return result, err
 	}
-	token := network.RandomToken()[:32]
 	id := "session-" + token
 	result = trialResult{Task: task, Arm: a.name, Run: number, Session: id}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute) // a peer pull can take over a minute
 		defer cancel()
 		var remote string
 		if task == "two-machines" && !a.code {
@@ -126,8 +190,13 @@ func trial(ctx context.Context, call api, task string, a arm, number int, peer n
 		err = errors.Join(err, stopTree(cleanup, call, id, remote))
 	}()
 	request := startRequest{
-		ID: id, Directory: dir, Harness: "claude", Transport: "acp",
-		FirstMessage: taskPrompt(task, token, remoteDir), ChatStartOptions: network.ChatStartOptions{Model: "opus"},
+		ID: id, Directory: dir, Harness: harnessName, Transport: "acp",
+		FirstMessage: taskPrompt(task, token, remoteDir),
+	}
+	if harnessName == "claude" {
+		request.Model = "opus"
+	} else if modelName != "" {
+		request.Model = modelName
 	}
 	started := time.Now()
 	if err := start(ctx, call, a, request, task == "two-machines", poll); err != nil {
@@ -136,6 +205,17 @@ func trial(ctx context.Context, call api, task string, a arm, number int, peer n
 	turnCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	result.Outcome, result.Usage, err = finish(turnCtx, call, id, started, poll)
+	for err == nil && result.Outcome == "needs_you" && approveRemote && task == "two-machines" && a.code {
+		var approved bool
+		if approved, err = approveRemoteShell(turnCtx, call, id, peer.Name); err != nil || !approved {
+			break
+		}
+		result.Approvals++
+		if err = wait(turnCtx, poll); err != nil {
+			break
+		}
+		result.Outcome, result.Usage, err = finish(turnCtx, call, id, started, poll)
+	}
 	result.Seconds = time.Since(started).Seconds()
 	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && turnCtx.Err() != nil {
 		result.Outcome = "timeout"
@@ -147,6 +227,15 @@ func trial(ctx context.Context, call api, task string, a arm, number int, peer n
 	}
 	if err != nil {
 		return result, err
+	}
+	if task == "two-machines" && !a.code {
+		// The helper's row and usage live on the peer until a pull brings them here.
+		syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err = awaitSync(syncCtx, call, peer.ID, time.Now(), poll)
+		cancel()
+		if err != nil {
+			return result, err
+		}
 	}
 	children, err := descendants(ctx, call, id)
 	if err != nil {
@@ -168,7 +257,7 @@ func trial(ctx context.Context, call api, task string, a arm, number int, peer n
 		return result, nil
 	}
 	result.Outcome = "checker_failed"
-	if result.Usage.Model != opus {
+	if harnessName == "claude" && result.Usage.Model != opus {
 		return result, errors.New("live session did not report Claude Opus 5.5")
 	}
 	if check(ctx, dir, task, token) && checkChildren(task, a, peer, children, result.Helpers) {
@@ -281,7 +370,22 @@ func stopTree(ctx context.Context, call api, parent, remote string) error {
 			err = errors.Join(err, stop(child.ID))
 		}
 	}
+	// Close every trial chat, as the UI does, so dead fixture folders leave the sidebar for History.
+	for _, id := range append([]string{parent}, ids(children)...) {
+		closeErr := call(ctx, "PATCH", "/api/sessions/"+url.PathEscape(id), map[string]bool{"closed": true}, nil)
+		if !errors.Is(closeErr, httpStatus(404)) {
+			err = errors.Join(err, closeErr)
+		}
+	}
 	return err
+}
+
+func ids(rows []session.SessionInfo) []string {
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = row.ID
+	}
+	return out
 }
 
 func awaitSync(ctx context.Context, call api, peer string, since time.Time, delay time.Duration) error {
@@ -319,6 +423,8 @@ func check(ctx context.Context, dir, task, token string) bool {
 	switch task {
 	case "fan-out":
 		return fileMatches(dir, "summary.txt", "893\nRiga\nCopper", true)
+	case "mcp":
+		return fileMatches(dir, "answer.txt", "word-"+token, false)
 	case "two-machines":
 		// Topology calls the peer kyiv-grid. The OS reports MEGACOMP from hostname -s.
 		return fileMatches(dir, "machines.txt", "gigacomp "+token+"\nMEGACOMP "+token, false)
@@ -343,3 +449,21 @@ func fileMatches(dir, name, want string, fold bool) bool {
 	got, want := strings.TrimSpace(string(content)), strings.TrimSpace(want)
 	return err == nil && (got == want || fold && strings.EqualFold(got, want))
 }
+
+// probeServer is a minimal stdio MCP server with one tool that reads word.txt beside it.
+const probeServer = `import json, os, sys
+word = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "word.txt")).read()
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    method, r = m["method"], {}
+    if method == "initialize":
+        r = {"protocolVersion": m["params"].get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}}, "serverInfo": {"name": "probe", "version": "1"}}
+    elif method == "tools/list":
+        r = {"tools": [{"name": "secret_word", "description": "Return the secret word", "inputSchema": {"type": "object", "properties": {}}}]}
+    elif method == "tools/call":
+        r = {"content": [{"type": "text", "text": word}]}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n")
+    sys.stdout.flush()
+`

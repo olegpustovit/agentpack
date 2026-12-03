@@ -290,7 +290,7 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 	m.stdMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
 	m.buildMCPServer(m.stdMCP, m.stdCat, false)
 	m.codeCat = newCatalog()
-	m.codeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
+	m.codeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: codeInstructions})
 	m.buildMCPServer(m.codeMCP, m.codeCat, true)
 	getServer := m.mcpForRequest
 	chatStream := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -340,11 +340,16 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 }
 
 func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode bool) {
-	m.tools(server, cat)
-	m.chatTools(server, cat)
-	m.taskTools(server, cat)
+	direct := server
+	if withCode {
+		direct = nil // Code mode reaches agentpack tools only from execute's scripts.
+	}
+	m.tools(direct, cat)
+	m.chatTools(direct, cat)
+	m.taskTools(direct, cat)
 	if withCode {
 		m.codeMode.registerTools(m, server, cat)
+		server.AddReceivingMiddleware(m.codeMode.listConnected)
 	}
 	server.AddReceivingMiddleware(m.guardToolCalls)
 }
@@ -358,7 +363,7 @@ func (m *Server) mcpForRequest(r *http.Request) *mcp.Server {
 		return m.stdMCP
 	}
 	info, err := session.StoredSession(r.Context(), m.store.Reader, actor.Chat)
-	if err != nil || !info.CodeMode || info.Harness == "codex" {
+	if err != nil || !info.CodeMode {
 		return m.stdMCP
 	}
 	return m.codeMCP

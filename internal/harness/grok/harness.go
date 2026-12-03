@@ -23,7 +23,7 @@ var artifactLayout = artifacts.Layout{
 }
 
 func New() base.Harness {
-	return base.Harness{Target: base.Grok, Artifacts: &artifactLayout, PlannedSettings: planSettings, UserRoots: nativeUserRoots, Root: stagedRoot, Reset: resetPaths, Setup: prepare, ProjectMCP: planMCP, ProjectLSP: planLSP, Guidance: injectGuidance, Check: verify, Launch: launch, LaunchACP: acpLaunch, Inheritance: base.Inheritance{
+	return base.Harness{Target: base.Grok, Artifacts: &artifactLayout, PlannedSettings: planSettings, UserRoots: nativeUserRoots, Root: stagedRoot, Reset: resetPaths, Setup: prepare, ProjectMCP: planMCP, ProjectLSP: planLSP, Guidance: injectGuidance, Check: verify, Launch: launch, LaunchACP: acpLaunch, CodeMode: true, Inheritance: base.Inheritance{
 		Note: "Grok reads real ~/.grok and ~/.claude in addition to GROK_HOME",
 		Paths: func(string) []string {
 			return base.HomeFiles(".grok/config.toml", ".grok/hooks", ".claude/settings.json")

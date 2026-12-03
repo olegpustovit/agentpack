@@ -12,9 +12,8 @@ type AgentDefaults struct {
 	ReplaceSubagents   bool `json:"replace_subagents"`
 	BypassPermissions  bool `json:"bypass_permissions"`
 	AutoApproveHelpers bool `json:"auto_approve_helpers"`
-	// CodeMode and ReplaceShell are snapshotted per chat at start; RemoteCommands is read on every call.
+	// CodeMode is snapshotted per chat at start; RemoteCommands is read on every call.
 	CodeMode       bool `json:"code_mode"`
-	ReplaceShell   bool `json:"replace_shell"`
 	RemoteCommands bool `json:"remote_commands"`
 }
 
@@ -27,8 +26,7 @@ var agentDefaultFields = []struct {
 	{"replace_subagents", true, func(d *AgentDefaults) *bool { return &d.ReplaceSubagents }},
 	{"bypass_permissions", false, func(d *AgentDefaults) *bool { return &d.BypassPermissions }},
 	{"auto_approve_helpers", false, func(d *AgentDefaults) *bool { return &d.AutoApproveHelpers }},
-	{"code_mode", false, func(d *AgentDefaults) *bool { return &d.CodeMode }},
-	{"replace_shell", false, func(d *AgentDefaults) *bool { return &d.ReplaceShell }},
+	{"code_mode", true, func(d *AgentDefaults) *bool { return &d.CodeMode }},
 	{"remote_commands", true, func(d *AgentDefaults) *bool { return &d.RemoteCommands }},
 }
 

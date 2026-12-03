@@ -2,9 +2,11 @@ package cursor
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/hooks"
 )
 
 var cursorExtensionKinds = map[string]struct{}{
@@ -21,7 +23,30 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true}, nil
+	// Cursor's server defines its tools and nothing hides them. Code mode refuses the commands it
+	// asks permission for, and codeModeHook denies writes, deletes and MCP tools, which it never
+	// asks for (verified on cursor-agent 2026.12.01).
+	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true, RefuseActing: ctx.CodeMode}, nil
+}
+
+// codeModeEnv marks a code mode chat's Cursor process; the shared fake home's hook reads it.
+const codeModeEnv = "AGENTPACK_CODE_MODE"
+
+// codeModeHook runs before Cursor's acting tools and every MCP tool except agentpack's own.
+func codeModeHook() map[string]any {
+	return map[string]any{
+		"type":    "command",
+		"command": hooks.ExecutableCommand() + " hook-exec code-mode --target cursor",
+		"matcher": `^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$`,
+	}
+}
+
+// CodeModeDecision is codeModeHook's answer: deny in a code mode chat, otherwise no opinion.
+func CodeModeDecision() map[string]any {
+	if os.Getenv(codeModeEnv) == "" {
+		return map[string]any{}
+	}
+	return map[string]any{"permission": "deny", "user_message": "Code mode: do this inside an agentpack execute script (sh, write, edit, apply_patch, MCP tools)."}
 }
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {

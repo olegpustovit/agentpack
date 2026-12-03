@@ -221,7 +221,7 @@ export function AgentsPane() {
   }
   if (settings.error) return <LoadError what="gateway settings" error={settings.error} retry={() => void settings.refetch()} />
   if (!defaults.data || !settings.data) return <RowSkeleton lines={2} />
-  const { agentpack_tools: tools, replace_subagents: replace, bypass_permissions: bypass, auto_approve_helpers: helpers, code_mode: code, replace_shell: shell, remote_commands: remote } = defaults.data
+  const { agentpack_tools: tools, replace_subagents: replace, bypass_permissions: bypass, auto_approve_helpers: helpers, code_mode: code, remote_commands: remote } = defaults.data
   const scripts = tools && (code ?? false)
   const readOnly = settings.data.can_manage === false
   const disabled = save.isPending || readOnly
@@ -252,12 +252,9 @@ export function AgentsPane() {
           <Switch id="replace-subagents" checked={tools && replace} disabled={disabled || !tools} onCheckedChange={(on) => save.mutate({ replace_subagents: on })} />
         </FormRow>
       </FormGroup>
-      <FormGroup title="Code mode" footer={code === undefined ? "Update this gateway to change code mode." : "Applies to new chats. Codex keeps its own shell."}>
-        <FormRow label="Code mode" htmlFor="code-mode" description={tools ? "Agents run scripts that chain tools and commands in one step." : "Needs agentpack tools."}>
+      <FormGroup title="Code mode" footer={code === undefined ? "Update this gateway to change code mode." : "Applies to new chats."}>
+        <FormRow label="Code mode" htmlFor="code-mode" description={tools ? "Agents act only through scripts that chain commands, file edits and tools in one step." : "Needs agentpack tools."}>
           <Switch id="code-mode" checked={scripts} disabled={disabled || !tools || code === undefined} onCheckedChange={(on) => save.mutate({ code_mode: on })} />
-        </FormRow>
-        <FormRow label="Replace built-in shell" htmlFor="replace-shell" description={scripts ? "Claude runs every command through code mode." : "Needs code mode."}>
-          <Switch id="replace-shell" checked={scripts && (shell ?? false)} disabled={disabled || !scripts} onCheckedChange={(on) => save.mutate({ replace_shell: on })} />
         </FormRow>
         <FormRow label="Commands on other machines" htmlFor="remote-commands" description={scripts ? "Scripts can run commands on any machine in this mesh." : "Needs code mode."}>
           <Switch id="remote-commands" checked={scripts && (remote ?? false)} disabled={disabled || !scripts} onCheckedChange={(on) => save.mutate({ remote_commands: on })} />

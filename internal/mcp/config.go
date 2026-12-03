@@ -50,16 +50,24 @@ const (
 	DotAgents Source = ".agents"
 )
 
-// RemoteBridge is a resolved HTTP bridge binding. It carries configuration and a
-// Vault reference, never the Vault value.
-type RemoteBridge struct {
-	Credential string            `json:"credential"`
-	URL        string            `json:"url"`
+// CodeServer is a staged MCP server as code mode scripts reach it from the gateway: an HTTP
+// server (URL, with a Vault reference in Credential, never the Vault value) or a local one
+// (Command). Env and Headers are the staged configuration and may hold credentials, as the
+// agent's own MCP config does.
+type CodeServer struct {
+	Credential string            `json:"credential,omitempty"`
+	URL        string            `json:"url,omitempty"`
 	SSE        bool              `json:"sse,omitempty"`
 	Headers    map[string]string `json:"headers,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Cwd        string            `json:"cwd,omitempty"`
 }
 
-const RemoteBridgesFile = "mcp-http-bridges.json"
+// CodeServersFile lists, per harness, the MCP servers staging gave it; a code mode chat gets
+// them in scripts instead.
+const CodeServersFile = "mcp-code-servers.json"
 
 type Entry struct {
 	Server Server
@@ -67,7 +75,7 @@ type Entry struct {
 	// Module and CacheKey name the package a plugin's server came from.
 	Module   string
 	CacheKey string
-	Bridge   *RemoteBridge `json:"-"`
+	Bridge   *CodeServer `json:"-"`
 }
 
 type Entries map[string]Entry

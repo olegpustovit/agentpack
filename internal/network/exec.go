@@ -21,6 +21,8 @@ type ExecRequest struct {
 	Cell      string `json:"cell,omitempty"`
 	Machine   string `json:"machine,omitempty"`
 	Project   string `json:"project,omitempty"`
+	// File runs a file tool in place of Cmd, which then only titles the row.
+	File *FileOp `json:"file,omitempty"`
 }
 
 // ExecResult keeps a bounded tail of each stream and a legacy combined tail.

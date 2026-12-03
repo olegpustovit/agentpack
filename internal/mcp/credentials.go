@@ -290,7 +290,7 @@ func ApplyCredentials(entries Entries, index CredentialIndex, logins ProjectLogi
 		bridged := Server{Command: &executable, Disabled: server.Disabled}
 		switch {
 		case server.IsRemote() && ref.Kind != CredentialEnv:
-			entry.Bridge = &RemoteBridge{
+			entry.Bridge = &CodeServer{
 				Credential: ref.ID, URL: *server.URL, Headers: server.Headers,
 				SSE: server.Type != nil && strings.EqualFold(*server.Type, "sse"),
 			}
@@ -304,6 +304,10 @@ func ApplyCredentials(entries Entries, index CredentialIndex, logins ProjectLogi
 		case server.Command != nil && ref.Kind == CredentialEnv:
 			bridged.Args = append([]string{"mcp-bridge", ref.ID, "--", *server.Command}, server.Args...)
 			bridged.Env, bridged.Cwd = server.Env, server.Cwd
+			entry.Bridge = &CodeServer{Credential: ref.ID, Command: *server.Command, Args: server.Args, Env: server.Env}
+			if server.Cwd != nil {
+				entry.Bridge.Cwd = *server.Cwd
+			}
 		default:
 			notes = append(notes, fmt.Sprintf("MCP server %s: credential %q (%s) does not apply to this kind of server", name, ref.Label, ref.Kind))
 			continue

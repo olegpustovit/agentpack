@@ -440,6 +440,11 @@ func TestThreadReducerWaitsForAskedChatReply(t *testing.T) {
 	if state = apply("prompt", `{"text":{"text":"x"},"from":{"session":"session-b","kind":"reply","task":"t1"}}`); len(state.Waiting) != 0 {
 		t.Fatalf("reply did not close the wait: %+v", state.Waiting)
 	}
+	// A code-mode script's ask waits the same way.
+	if state = apply("tool_call", `{"toolCallId":"cell-1","title":"ask","_cell":"c1","rawInput":{"session_id":"session-d"}}`); len(state.Waiting) != 1 || state.Waiting[0].Peer != "session-d" {
+		t.Fatalf("script ask: %+v", state.Waiting)
+	}
+	apply("prompt", `{"text":{"text":"x"},"from":{"session":"session-d","kind":"reply"}}`)
 	apply("async_task_spawned", `{"asyncTaskId":"b1","taskType":"shell"}`)
 	if state = apply("agent_exit", `{}`); len(state.Waiting) != 0 {
 		t.Fatal("agent exit kept background work", state.Waiting)

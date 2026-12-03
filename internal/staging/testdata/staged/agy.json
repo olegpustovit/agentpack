@@ -3,6 +3,7 @@
     "agy/": "",
     "agy/agentpack-bundle/": "",
     "agy/agentpack-bundle/agents/": "",
+    "agy/agentpack-bundle/agents/agentpack-code-mode.md": "---\nname: agentpack-code-mode\ndescription: Acts only through agentpack's execute scripts.\ntools: [read_file, search_web, ask_question, update_steps, manage_task]\nmcpServers: [{name: agentpack}]\nmainAgent: true\nsubagent: false\nhidden: true\n---\n",
     "agy/agentpack-bundle/agents/check.md": "---\nname: check\ndescription: Check work\n---\n\nCheck it.\n",
     "agy/agentpack-bundle/agents/team/": "",
     "agy/agentpack-bundle/agents/team/check.md": "---\ndescription: Check work\ncolor: blue\nmodel: sonnet\ntools: Read, Grep\ndisallowedTools: Write\nthinkingLevel: high\n---\nCheck it.\n",

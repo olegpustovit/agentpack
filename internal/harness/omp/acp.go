@@ -2,6 +2,7 @@ package omp
 
 import (
 	"encoding/json"
+	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
@@ -10,6 +11,9 @@ const sessionSteeringMethod = "_session/steering"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	ctx.Arguments = []string{"acp"}
+	if ctx.CodeMode {
+		ctx.Arguments = append(ctx.Arguments, "--tools="+strings.Join(codeModeTools(ctx), ","))
+	}
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -122,4 +126,16 @@ func mergeSteeringMetaPrompt(envelope, params map[string]any) ([]byte, bool) {
 		return nil, false
 	}
 	return encoded, true
+}
+
+// codeModeTools are the OMP built-ins a code mode chat keeps: those that do not act on the machine.
+// --tools leaves MCP tools, agentpack's execute among them, enabled (verified on omp 18.20.2).
+// shortcut: MCP servers staged for OMP stay direct tools beside execute; hide them when OMP can
+// disable one server per session.
+func codeModeTools(ctx base.LaunchContext) []string {
+	tools := []string{"todo", "web_search"}
+	if !ctx.ReplaceSubagents {
+		tools = append(tools, "task")
+	}
+	return tools
 }

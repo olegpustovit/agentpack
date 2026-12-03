@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +25,7 @@ import (
 const instructionsFile = "agentpack-no-attribution.md"
 
 func New() base.Harness {
-	return base.Harness{Target: base.OpenCode, Artifacts: &artifactLayout, ProjectSkillRoot: ".opencode/skills", Root: stagedRoot, Setup: prepare, ProjectMCP: planMCP, ProjectLSP: planLSP, Guidance: injectGuidance, AfterStage: finalizeSources, Check: verify, Launch: launch, LaunchACP: acpLaunch, Capability: Capability, LaunchInputs: launchInputs, Inheritance: base.Inheritance{
+	return base.Harness{Target: base.OpenCode, Artifacts: &artifactLayout, ProjectSkillRoot: ".opencode/skills", Root: stagedRoot, Setup: prepare, ProjectMCP: planMCP, ProjectLSP: planLSP, Guidance: injectGuidance, AfterStage: finalizeSources, Check: verify, Launch: launch, LaunchACP: acpLaunch, CodeMode: true, Capability: Capability, LaunchInputs: launchInputs, Inheritance: base.Inheritance{
 		Note:  "OpenCode keeps its native config root; agentpack composes pack assets with native config and plugins",
 		Paths: inheritedConfigPaths,
 		Seed:  inheritedConfigSeed,
@@ -47,7 +50,7 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if major != 1 && major != 2 {
 		command.Env = append(command.Env, "OPENCODE_CONFIG_DIR="+root)
 	}
-	if ctx.Yolo || major == 1 || packConfigPath(root) != filepath.Join(root, "opencode.json") {
+	if ctx.Yolo || ctx.CodeMode || major == 1 || packConfigPath(root) != filepath.Join(root, "opencode.json") {
 		value := make(map[string]any)
 		if major == 1 || packConfigPath(root) != filepath.Join(root, "opencode.json") {
 			data, err := os.ReadFile(packConfigPath(root))
@@ -111,6 +114,13 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 			if _, present := value["permissions"]; present {
 				value["permissions"] = []map[string]string{{"action": "*", "resource": "*", "effect": "allow"}}
 			}
+		}
+		if ctx.CodeMode {
+			servers, err := base.StagedCodeServers(ctx, base.OpenCode)
+			if err != nil {
+				return nil, nil, err
+			}
+			value["permission"] = codeModePermission(value["permission"], slices.Collect(maps.Keys(servers)))
 		}
 		content, err := json.Marshal(value)
 		if err != nil {
@@ -532,4 +542,29 @@ func protectInlineVariables(input, reserved string) (string, map[string]string) 
 
 func StagingDir(projectRoot, modeName string) (string, error) {
 	return paths.StagingSubdir(projectRoot, modeName, "opencode")
+}
+
+// codeModeReplaced are the OpenCode tools code mode scripts replace; edit also covers write and
+// apply_patch. OpenCode leaves a tool its permission denies out of the model's tool list.
+var codeModeReplaced = []string{"bash", "read", "glob", "grep", "list", "edit"}
+
+var openCodeMCPName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// codeModePermission denies the replaced tools and the MCP servers scripts reach, on top of the
+// configured permission (a single action or an object of rules, where the last match wins).
+func codeModePermission(configured any, servers []string) map[string]any {
+	permission, ok := configured.(map[string]any)
+	if !ok {
+		permission = map[string]any{}
+		if action, ok := configured.(string); ok {
+			permission["*"] = action
+		}
+	}
+	for _, tool := range codeModeReplaced {
+		permission[tool] = "deny"
+	}
+	for _, server := range servers {
+		permission[openCodeMCPName.ReplaceAllString(server, "_")+"_*"] = "deny"
+	}
+	return permission
 }

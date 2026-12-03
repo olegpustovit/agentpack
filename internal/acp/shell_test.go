@@ -30,7 +30,7 @@ func TestAskCommandLogsTheRequestAndReturnsTheAnswer(t *testing.T) {
 	}{{"allow", true}, {"reject", false}} {
 		client := NewHarnessClient("", nil, nil)
 		asked := answering(client, test.answer)
-		allowed, err := client.AskCommand(context.Background(), "sh-1", "make test", false)
+		allowed, err := client.AskCommand(context.Background(), "sh-1", "make test")
 		if err != nil || allowed != test.want || *asked != 1 {
 			t.Fatalf("answer %q: allowed=%v err=%v asked=%d", test.answer, allowed, err, *asked)
 		}
@@ -42,34 +42,15 @@ func TestAskCommandLogsTheRequestAndReturnsTheAnswer(t *testing.T) {
 	}
 }
 
-// Bypass answers a command for the chat's own machine, never one for another machine.
-func TestAskCommandAlwaysAsksUnderBypass(t *testing.T) {
+// Bypass answers a command for another machine as it does one for the chat's own.
+func TestAskCommandFollowsBypass(t *testing.T) {
 	client := NewHarnessClient("", nil, nil)
 	client.AutoApprove = func() bool { return true }
-	asked := answering(client, "allow")
-	if allowed, err := client.AskCommand(context.Background(), "sh-1", "make test", false); err != nil || !allowed || *asked != 0 {
-		t.Fatalf("bypass: allowed=%v err=%v asked=%d", allowed, err, *asked)
-	}
-	if allowed, err := client.AskCommand(context.Background(), "sh-2", "kyiv-grid: make test", true); err != nil || !allowed || *asked != 1 {
-		t.Fatalf("always: allowed=%v err=%v asked=%d", allowed, err, *asked)
-	}
-}
-
-// A request that always asks stays pending when the chat switches to bypass.
-func TestAlwaysAskedCommandIsNotApprovedBySwitchingToBypass(t *testing.T) {
-	client := NewHarnessClient("", nil, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	pending := client.Log.Changed()
-	done := make(chan error, 1)
-	go func() {
-		_, err := client.AskCommand(ctx, "sh-1", "kyiv-grid: make test", true)
-		done <- err
-	}()
-	<-pending
-	client.Broker.ApprovePendingPermissions(ctx, client.Log)
-	cancel()
-	if err := <-done; err == nil {
-		t.Fatal("switching to bypass answered a command for another machine")
+	asked := answering(client, "reject")
+	for _, title := range []string{"make test", "kyiv-grid: make test"} {
+		if allowed, err := client.AskCommand(context.Background(), "sh-"+title, title); err != nil || !allowed || *asked != 0 {
+			t.Fatalf("%s: allowed=%v err=%v asked=%d", title, allowed, err, *asked)
+		}
 	}
 }
 

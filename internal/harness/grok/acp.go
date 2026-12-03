@@ -29,7 +29,53 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: "grok.com"}, nil
+	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: "grok.com"}
+	if ctx.CodeMode {
+		launch.Rewrite = withCodeModeProfile
+	}
+	return launch, nil
+}
+
+// codeModeProfile is the agent a code mode session runs as: Grok's default agent without the
+// tools code mode's scripts replace. Grok Build takes a whole agent definition in
+// _meta.agentProfile and falls back to its default agent when it cannot parse one
+// (xai-org/grok-build, xai-grok-shell upload/turn.rs); disallowedTools matches tool ids or
+// their short names (xai-grok-agent config.rs), and an id Grok lacks is ignored.
+var codeModeProfile = map[string]any{
+	"name":        "grok-build-plan",
+	"description": "Grok Build agent with plan mode support.",
+	"disallowedTools": []string{
+		"bash", "run_terminal_command", "run_terminal_cmd", "read_file", "search_replace", "write", "edit", "apply_patch",
+		"list_dir", "grep", "monitor", "hashline_read", "hashline_edit", "hashline_grep",
+	},
+}
+
+// withCodeModeProfile adds codeModeProfile to the requests that pick a session's agent.
+func withCodeModeProfile(line []byte) []byte {
+	var envelope map[string]any
+	if json.Unmarshal(line, &envelope) != nil {
+		return line
+	}
+	switch envelope["method"] {
+	case "session/new", "session/load", "session/resume":
+	default:
+		return line
+	}
+	params, _ := envelope["params"].(map[string]any)
+	if params == nil {
+		return line
+	}
+	meta, _ := params["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["agentProfile"] = codeModeProfile
+	params["_meta"] = meta
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		return line
+	}
+	return data
 }
 
 func grokACPCredentialsAvailable(home string) (bool, error) {

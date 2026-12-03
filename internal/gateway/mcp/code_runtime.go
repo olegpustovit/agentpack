@@ -81,6 +81,10 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 	}
 	calls["sh"] = c.callShell
 	names["sh"] = codeShellDescription
+	for _, tool := range codeFileTools {
+		calls[tool.name] = c.callFile(tool.op)
+		names[tool.name] = tool.description
+	}
 	catalogJSON, _ := json.Marshal(names)
 
 	finished := false
@@ -128,7 +132,7 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 			var result json.RawMessage
 			err := c.e.m.chatToolsOn(ctx, c.chat)
 			if err == nil {
-				if name == "sh" {
+				if workerLogged(name) {
 					result, err = call(ctx, json.RawMessage(data))
 				} else {
 					result, err = c.callLoggedTool(ctx, name, json.RawMessage(data), call)
@@ -364,4 +368,14 @@ func (c *codeCell) storeValue(key, value string) error {
 	c.e.storeBytes += delta
 	c.e.store[c.chat] = store
 	return nil
+}
+
+// workerLogged tools open their own rows on the chat's worker.
+func workerLogged(name string) bool {
+	for _, tool := range codeFileTools {
+		if tool.name == name {
+			return true
+		}
+	}
+	return name == "sh"
 }

@@ -29,6 +29,13 @@ import (
 )
 
 const opus = "claude-opus-5-5"
+
+// harnessName is the parent chat's harness; helpers stay Claude Sonnet.
+var harnessName = "claude"
+
+// modelName overrides the harness default model when set.
+var modelName string
+
 const minimum = "0.14.5-dev.410"
 const defaultsPath = "/api/agents/defaults"
 
@@ -146,8 +153,8 @@ func requireVersion(name, version string) error {
 }
 
 type arm struct {
-	name        string
-	code, shell bool
+	name string
+	code bool
 }
 
 type startRequest struct {
@@ -164,7 +171,7 @@ func start(ctx context.Context, call api, a arm, request startRequest, remote bo
 	if err := call(ctx, "GET", defaultsPath, nil, &defaults); err != nil {
 		return err
 	}
-	for _, key := range []string{"agentpack_tools", "code_mode", "replace_shell", "remote_commands"} {
+	for _, key := range []string{"agentpack_tools", "code_mode", "remote_commands"} {
 		if _, ok := defaults[key]; !ok {
 			return fmt.Errorf("agent defaults lack %s", key)
 		}
@@ -178,23 +185,23 @@ func start(ctx context.Context, call api, a arm, request startRequest, remote bo
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	original := map[string]bool{"code_mode": defaults["code_mode"], "replace_shell": defaults["replace_shell"]}
+	original := map[string]bool{"code_mode": defaults["code_mode"]}
 	defer func() {
 		restoreCtx, cancel := context.WithTimeout(mutation, 20*time.Second)
 		defer cancel()
 		for {
 			var restored map[string]bool
 			restoreErr := call(restoreCtx, "PUT", defaultsPath, original, &restored)
-			if restoreErr == nil && restored["code_mode"] == original["code_mode"] && restored["replace_shell"] == original["replace_shell"] {
+			if restoreErr == nil && restored["code_mode"] == original["code_mode"] {
 				return
 			}
 			if wait(restoreCtx, delay) != nil {
-				err = errors.Join(err, fmt.Errorf("restore agent defaults failed (original code_mode=%t, replace_shell=%t)", original["code_mode"], original["replace_shell"]))
+				err = errors.Join(err, fmt.Errorf("restore agent defaults failed (original code_mode=%t)", original["code_mode"]))
 				return
 			}
 		}
 	}()
-	if err := call(mutation, "PUT", defaultsPath, map[string]bool{"code_mode": a.code, "replace_shell": a.shell}, nil); err != nil {
+	if err := call(mutation, "PUT", defaultsPath, map[string]bool{"code_mode": a.code}, nil); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -204,7 +211,7 @@ func start(ctx context.Context, call api, a arm, request startRequest, remote bo
 	if err := call(mutation, "POST", "/api/sessions", request, &row); err != nil {
 		return err
 	}
-	if row.ID != request.ID || !row.Tools || row.CodeMode != a.code || row.ReplaceShell != a.shell {
+	if row.ID != request.ID || !row.Tools || row.CodeMode != a.code || row.ReplaceShell != a.code {
 		return errors.New("session did not snapshot the requested arm")
 	}
 	return nil
@@ -223,7 +230,10 @@ func wait(ctx context.Context, delay time.Duration) error {
 
 func main() {
 	dry := flag.Bool("dry-run", false, "run one real chat and verify the arm, model, checker, and usage")
-	task := flag.String("task", "", "repeat just one task (fan-out, two-machines, or coding)")
+	task := flag.String("task", "", "repeat just one task (fan-out, two-machines, coding, or mcp)")
+	flag.StringVar(&harnessName, "harness", "claude", "parent chat harness: claude (Opus), or codex, omp, opencode, agent, agy or grok (their default model)")
+	flag.StringVar(&modelName, "model", "", "chat model for a non-Claude harness, such as openai/gpt-5.6-sol for opencode")
+	flag.BoolVar(&approveRemote, "approve-remote", false, "answer code mode's remote sh prompts in two-machines and count them")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -244,10 +254,10 @@ func main() {
 }
 
 func run(ctx context.Context, home string, dry bool, task string, out *json.Encoder) error {
-	tasks := []string{"fan-out", "two-machines", "coding"}
+	tasks := []string{"fan-out", "two-machines", "coding", "mcp"}
 	if task != "" {
 		switch task {
-		case "fan-out", "two-machines", "coding":
+		case "fan-out", "two-machines", "coding", "mcp":
 			tasks = []string{task}
 		default:
 			return errors.New("unknown benchmark task")
@@ -285,24 +295,22 @@ func run(ctx context.Context, home string, dry bool, task string, out *json.Enco
 		return errors.New("no recent Claude folder on kyiv-grid for the control arm")
 	}
 	if dry {
-		result, err := trial(ctx, call, "coding", arm{"B", true, true}, 1, peer, remoteDir)
+		result, err := trial(ctx, call, "coding", arm{"B", true}, 1, peer, remoteDir)
 		if err != nil {
 			return err
 		}
 		if err := out.Encode(result); err != nil {
 			return err
 		}
-		if result.Outcome != "pass" || result.Usage == nil || result.Usage.CostMicros < 0 {
-			return errors.New("live dry run requires a pass with reported cost")
+		// Codex reports tokens but no cost.
+		if result.Outcome != "pass" || result.Usage == nil || harnessName == "claude" && result.Usage.CostMicros < 0 {
+			return errors.New("live dry run requires a pass with reported usage")
 		}
 		return nil
 	}
 
 	for _, task := range tasks {
-		arms := []arm{{"A", false, false}, {"B", true, task == "coding"}}
-		if task == "coding" {
-			arms = append(arms, arm{"C", true, false})
-		}
+		arms := []arm{{"A", false}, {"B", true}}
 		for run := 1; run <= 3; run++ {
 			// Rotate starting arms to distribute warmup and time-of-day effects.
 			for i := range arms {

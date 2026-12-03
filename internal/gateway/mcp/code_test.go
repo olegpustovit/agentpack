@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,13 +22,17 @@ import (
 
 type recordingHost struct {
 	fakeHost
-	execs []network.ExecRequest
-	start func(string, network.CellToolStart) func(json.RawMessage, error)
+	execs        []network.ExecRequest
+	legacyOutput bool
+	start        func(string, network.CellToolStart) func(json.RawMessage, error)
 }
 
 func (h *recordingHost) Exec(_ context.Context, _ string, in network.ExecRequest) (network.ExecResult, error) {
 	h.execs = append(h.execs, in)
-	return network.ExecResult{ExitCode: 0, Output: "ok"}, nil
+	if h.legacyOutput {
+		return network.ExecResult{Output: "ok"}, nil
+	}
+	return network.ExecResult{ExitCode: 0, Output: "ok", Stdout: "ok"}, nil
 }
 
 func (h *recordingHost) ServeAPI(w http.ResponseWriter, r *http.Request, node string) {
@@ -138,6 +145,20 @@ func TestToolCatalogMatchesList(t *testing.T) {
 			names := map[string]bool{}
 			for _, tool := range listed.Tools {
 				names[tool.Name] = true
+				// Only execute skips Claude Code's tool search.
+				if loaded := tool.Meta["anthropic/alwaysLoad"] == true; loaded != (tool.Name == "execute") {
+					t.Fatalf("%s alwaysLoad=%v", tool.Name, loaded)
+				}
+			}
+			if hasGuide := strings.Contains(sess.InitializeResult().Instructions, "tools.sh("); hasGuide != (pair.name == "code") {
+				t.Fatalf("instructions: %q", sess.InitializeResult().Instructions)
+			}
+			if pair.name == "code" {
+				// Code mode lists only its own tools; every other tool is reached from scripts.
+				if !maps.Equal(names, map[string]bool{"execute": true, "wait_cell": true, "tool_search": true}) || len(pair.cat.entries) != len(m.stdCat.entries)+3 {
+					t.Fatalf("code tools/list %v, catalog %d", names, len(pair.cat.entries))
+				}
+				return
 			}
 			if len(names) != len(pair.cat.entries) {
 				t.Fatalf("catalog: %d names, tools/list: %d", len(pair.cat.entries), len(names))
@@ -512,11 +533,40 @@ func TestToolsShPassesCellID(t *testing.T) {
 	m, h := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-sh")
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.sh("echo hi");`})
-	if err != nil || out.Error != "" {
+	// The combined output is not repeated beside stdout and stderr.
+	if result, _ := out.Result.(map[string]any); err != nil || out.Error != "" || result["stdout"] != "ok" || result["output"] != nil {
 		t.Fatalf("%+v %v", out, err)
 	}
 	if len(h.execs) != 1 || h.execs[0].Cell == "" {
 		t.Fatalf("execs=%v", h.execs)
+	}
+}
+
+func TestFileToolsReachTheWorkerAsFileOps(t *testing.T) {
+	m, h := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-files")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
+		const text = await tools.read("go.mod");
+		await tools.edit({file_path: "a.go", old_string: "x", new_string: "y", node: "peer"});
+		await tools.apply_patch("*** Begin Patch\n*** End Patch");
+		return text;`})
+	if err != nil || out.Error != "" || out.Result != "ok" || len(h.execs) != 3 {
+		t.Fatalf("out=%+v err=%v execs=%+v", out, err, h.execs)
+	}
+	read, edit, patch := h.execs[0], h.execs[1], h.execs[2]
+	if read.File == nil || *read.File != (network.FileOp{Op: "read", Path: "go.mod"}) || read.Cmd != "read go.mod" || read.Cell == "" {
+		t.Fatalf("read = %+v", read)
+	}
+	// Claude's argument names reach the same operation, and node routes it like sh.
+	if edit.File == nil || *edit.File != (network.FileOp{Op: "edit", Path: "a.go", Old: "x", New: "y"}) || edit.Node != "peer" {
+		t.Fatalf("edit = %+v", edit)
+	}
+	if patch.File == nil || patch.File.Op != "patch" || patch.File.Patch != "*** Begin Patch\n*** End Patch" {
+		t.Fatalf("patch = %+v", patch)
+	}
+	_, out, _ = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.edit({path: "a.go", before: "x"});`})
+	if !strings.Contains(out.Error, "unknown field") || len(h.execs) != 3 {
+		t.Fatalf("misnamed field: %+v", out)
 	}
 }
 
@@ -573,31 +623,23 @@ func TestWaitCellOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	call := func(name string, args map[string]any) codeExecuteOut {
+	call := func(name string, args map[string]any) string {
 		t.Helper()
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil || res.IsError {
+		if err != nil || res.IsError || res.StructuredContent != nil || len(res.Content) != 1 {
 			t.Fatalf("%s: %+v, %v", name, res, err)
 		}
-		raw, err := json.Marshal(res.StructuredContent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out codeExecuteOut
-		if err := json.Unmarshal(raw, &out); err != nil {
-			t.Fatal(err)
-		}
-		return out
+		return res.Content[0].(*mcp.TextContent).Text
 	}
 	first := call("execute", map[string]any{
 		"code": `text("first"); yield_control(); text("abcdefghijklmnop"); return "ok";`,
 	})
-	if !first.Running || first.Output != "first" {
-		t.Fatalf("execute: %+v", first)
+	match := regexp.MustCompile(`^first\nScript running with cell ID ([0-9a-f]+)\. Call wait_cell with this cell_id\.$`).FindStringSubmatch(first)
+	if match == nil {
+		t.Fatalf("execute: %q", first)
 	}
-	last := call("wait_cell", map[string]any{"cell_id": first.CellID, "max_output_tokens": 1})
-	if last.Running || last.CellID != first.CellID || last.Result != "ok" || last.Output != "" || last.Cut != "[… 16 bytes cut]" {
-		t.Fatalf("wait_cell: %+v", last)
+	if last := call("wait_cell", map[string]any{"cell_id": match[1], "max_output_tokens": 1}); last != "[… 16 bytes cut]\nok" {
+		t.Fatalf("wait_cell: %q", last)
 	}
 }
 
@@ -722,5 +764,94 @@ func TestCodeCellTerminationCancelsNestedTool(t *testing.T) {
 	case <-stopped:
 	case <-ctx.Done():
 		t.Fatal("tool did not observe cancellation")
+	}
+}
+
+func TestToolsShRejectsMisnamedOrEmptyCommand(t *testing.T) {
+	m, h := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-sh-misnamed")
+	for script, want := range map[string]string{
+		`return await tools.sh({comand: "go test ./..."});`: `unknown field "comand"`,
+		`return await tools.sh({cwd: "/tmp"});`:             "sh needs a command",
+		`return await tools.sh("  ");`:                      "sh needs a command",
+	} {
+		_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: script})
+		if err != nil || !strings.Contains(out.Error, want) || len(h.execs) != 0 {
+			t.Fatalf("%s: out=%+v err=%v execs=%v", script, out, err, h.execs)
+		}
+	}
+	// Bash's key is accepted, because models reach for it first.
+	h.legacyOutput = true // and an older peer's combined output arrives as stdout
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return (await tools.sh({command: "go test ./..."})).stdout;`})
+	if err != nil || out.Error != "" || out.Result != "ok" || len(h.execs) != 1 || h.execs[0].Cmd != "go test ./..." {
+		t.Fatalf("command alias: out=%+v err=%v execs=%v", out, err, h.execs)
+	}
+}
+
+func TestCodeContentIsPlainText(t *testing.T) {
+	for _, tc := range []struct {
+		out  codeExecuteOut
+		want string
+	}{
+		{codeExecuteOut{Output: "ok \"pkg\"\n", Result: map[string]any{"exit_code": 0}}, "ok \"pkg\"\n{\"exit_code\":0}"},
+		{codeExecuteOut{Result: "line 1\nline 2"}, "line 1\nline 2"},
+		{codeExecuteOut{Error: "boom", Line: 3}, "Error at line 3: boom"},
+		{codeExecuteOut{Running: true, Message: "Script running with cell ID c1. Call wait_cell with this cell_id."}, "Script running with cell ID c1. Call wait_cell with this cell_id."},
+		{codeExecuteOut{}, "(no output)"},
+	} {
+		got := codeContent(tc.out).Content[0].(*mcp.TextContent).Text
+		if got != tc.want {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// Agents call tool_search from scripts too; it used to be a bare "not a function".
+func TestToolSearchFromScript(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-search")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return (await tools.tool_search({query: "sh"})).declarations;`})
+	if text, _ := out.Result.(string); err != nil || out.Error != "" || !strings.Contains(text, "declare function sh(") {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+// answers waits only on pending tasks and returns their bare answers.
+func TestAnswersWaitsForPendingTasks(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-answers")
+	cat := newCatalog()
+	var reads int
+	var waited []string
+	cat.add(toolCatalogEntry{name: "tasks", call: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		reads++
+		second := "working"
+		if reads > 1 {
+			second = "completed"
+		}
+		return json.Marshal(map[string]any{"tasks": []map[string]any{
+			{"task_id": "t1", "state": "completed", "result": "893", "request": "long"},
+			{"task_id": "t2", "state": second, "result": "Riga"},
+		}})
+	}})
+	cat.add(toolCatalogEntry{name: "wait", call: func(_ context.Context, in json.RawMessage) (json.RawMessage, error) {
+		waited = append(waited, string(in))
+		return json.RawMessage(`{"reached":true}`), nil
+	}})
+	cell := &codeCell{e: m.codeMode, chat: "chat-answers", ctx: ctx, cancel: func() {}}
+	out := cell.run(cat, `return JSON.stringify(await answers([{task_id: "t1"}, "t2"]));`)
+	want := `[{"task_id":"t1","state":"completed","result":"893"},{"task_id":"t2","state":"completed","result":"Riga"}]`
+	if out.Error != "" || out.Result != want || !slices.Equal(waited, []string{`{"task_ids":["t2"]}`}) {
+		t.Fatalf("out=%+v waited=%v", out, waited)
+	}
+}
+
+// A script's misnamed field fails with the tool's real fields instead of being dropped.
+func TestScriptToolCallRejectsUnknownFields(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-fields")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.reply({task_id: "t1", message: "Copper"});`})
+	if err != nil || !strings.Contains(out.Error, `reply: unknown field "message"; it takes {`) || !strings.Contains(out.Error, "text") {
+		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -86,7 +86,17 @@ func (g *Gateway) applyAgentDefaults(ctx context.Context, info *session.SessionI
 		info.Tools = *tools
 	}
 	info.KeepNativeSubagents = !defaults.ReplaceSubagents
-	info.CodeMode = info.Tools && defaults.CodeMode && info.Harness != string(harness.Codex)
-	info.ReplaceShell = info.CodeMode && defaults.ReplaceShell && info.Harness == string(harness.Claude)
+	// Code mode replaces the agent's own shell and file tools, so only harnesses that can hide them get it.
+	info.CodeMode = info.Tools && defaults.CodeMode && harnessHasCodeMode(info.Harness)
+	info.ReplaceShell = info.CodeMode
 	return nil
+}
+
+func harnessHasCodeMode(name string) bool {
+	target, err := network.HarnessTarget(name)
+	if err != nil {
+		return false
+	}
+	h, err := registry.ByTarget(target)
+	return err == nil && h.CodeMode
 }

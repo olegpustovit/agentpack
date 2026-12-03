@@ -1682,12 +1682,12 @@ func TestSnapshotRemoteBridgesUsesTheSelectedHarness(t *testing.T) {
 	if err := os.MkdirAll(staged, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(sessionDir, mcp.RemoteBridgesFile)
-	snapshot := func(target base.Target) error { return snapshotRemoteBridges(launch, sessionDir, target) }
+	dest := filepath.Join(sessionDir, mcp.CodeServersFile)
+	snapshot := func(target base.Target) error { return snapshotCodeServers(launch, sessionDir, target) }
 	if err := snapshot(base.Claude); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(staged, mcp.RemoteBridgesFile)
+	path := filepath.Join(staged, mcp.CodeServersFile)
 	if err := os.WriteFile(path, []byte(`{"claude":{"test":{"credential":"picked"}},"opencode":{"other":{"credential":"hidden"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
