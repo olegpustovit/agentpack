@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -25,9 +24,9 @@ type HarnessClient struct {
 	// Some agents still request permission then (Claude Code for commands outside the project).
 	AutoApprove func() bool
 
-	// RefuseActing refuses the agent's own requests to run commands or change files, so a code
-	// mode agent that cannot hide those tools acts through scripts instead.
-	RefuseActing bool
+	// Refuse refuses a permission request before anyone is asked, given the tool's kind and raw
+	// input, so a code mode agent that cannot hide a tool acts through scripts instead.
+	Refuse func(kind string, rawInput any) bool
 
 	// StoreImage saves images agents and tools send; nil shows them as a short text instead.
 	StoreImage ImageStore
@@ -97,14 +96,17 @@ func (c *HarnessClient) DrainSessionUpdates(ctx context.Context) error {
 }
 
 func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestPermissionRequest) (sdkacp.RequestPermissionResponse, error) {
-	if c.RefuseActing && p.ToolCall.Kind != nil && slices.Contains(refusedKinds, *p.ToolCall.Kind) {
-		return refusal(p.Options), nil
+	if c.Refuse != nil {
+		var kind string
+		if p.ToolCall.Kind != nil {
+			kind = string(*p.ToolCall.Kind)
+		}
+		if c.Refuse(kind, p.ToolCall.RawInput) {
+			return refusal(p.Options), nil
+		}
 	}
 	return c.askPermission(ctx, p)
 }
-
-// refusedKinds are the tool kinds code mode's sh and file tools replace.
-var refusedKinds = []sdkacp.ToolKind{sdkacp.ToolKindExecute, sdkacp.ToolKindEdit, sdkacp.ToolKindDelete, sdkacp.ToolKindMove}
 
 // refusal picks a reject option, or cancels when the agent offers none.
 func refusal(options []sdkacp.PermissionOption) sdkacp.RequestPermissionResponse {

@@ -432,10 +432,10 @@ func TestURLElicitationShowsTheLinkAndAnswersAcceptOrDecline(t *testing.T) {
 	}
 }
 
-func TestRefuseActingRejectsCommandsAndEditsEvenUnderBypass(t *testing.T) {
+func TestRefuseRejectsEvenUnderBypass(t *testing.T) {
 	client := NewHarnessClient("", NewEventLog(0), nil)
 	client.AutoApprove = func() bool { return true }
-	client.RefuseActing = true
+	client.Refuse = func(kind string, _ any) bool { return kind != string(sdkacp.ToolKindFetch) }
 	options := []sdkacp.PermissionOption{
 		{OptionId: "once", Kind: sdkacp.PermissionOptionKindAllowOnce},
 		{OptionId: "reject", Kind: sdkacp.PermissionOptionKindRejectOnce},

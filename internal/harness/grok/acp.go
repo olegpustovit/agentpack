@@ -31,7 +31,7 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	}
 	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: "grok.com"}
 	if ctx.CodeMode {
-		launch.Rewrite = withCodeModeProfile
+		launch.Rewrite, launch.Refuse = withCodeModeProfile, refuseOtherMCP
 	}
 	return launch, nil
 }
@@ -48,6 +48,15 @@ var codeModeProfile = map[string]any{
 		"bash", "run_terminal_command", "run_terminal_cmd", "read_file", "search_replace", "write", "edit", "apply_patch",
 		"list_dir", "grep", "monitor", "hashline_read", "hashline_edit", "hashline_grep",
 	},
+}
+
+// refuseOtherMCP refuses Grok's MCP calls to servers other than agentpack's: the profile's
+// disallowedTools does not reach MCP tools, which Grok calls through use_tool as <server>__<tool>
+// and asks permission for (verified on grok 1.0.100).
+func refuseOtherMCP(_ string, rawInput any) bool {
+	input, _ := rawInput.(map[string]any)
+	name, _ := input["tool_name"].(string)
+	return strings.Contains(name, "__") && !strings.HasPrefix(name, "agentpack__")
 }
 
 // withCodeModeProfile adds codeModeProfile to the requests that pick a session's agent.

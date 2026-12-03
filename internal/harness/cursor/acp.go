@@ -3,6 +3,7 @@ package cursor
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -26,7 +27,15 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	// Cursor's server defines its tools and nothing hides them. Code mode refuses the commands it
 	// asks permission for, and codeModeHook denies writes, deletes and MCP tools, which it never
 	// asks for (verified on cursor-agent 2026.12.01).
-	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true, RefuseActing: ctx.CodeMode}, nil
+	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true, Refuse: refuseActing(ctx.CodeMode)}, nil
+}
+
+// refuseActing refuses, in code mode, the commands and edits Cursor asks permission for.
+func refuseActing(codeMode bool) func(string, any) bool {
+	if !codeMode {
+		return nil
+	}
+	return func(kind string, _ any) bool { return slices.Contains([]string{"execute", "edit", "delete", "move"}, kind) }
 }
 
 // codeModeEnv marks a code mode chat's Cursor process; the shared fake home's hook reads it.

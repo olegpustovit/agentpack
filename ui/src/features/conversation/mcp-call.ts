@@ -35,7 +35,12 @@ function parseMcpUnderscore(name: string): { server: string; tool: string } | un
 // - Claude: `_meta.jetbrains.air.mcp`, else `_meta.claudeCode.toolName` or title `mcp__<server>__<tool>`
 // - OMP: `rawInput = { path: "xd://mcp__<server>_<tool>", content: "<JSON>" }` or title `mcp__<server>_<tool>`
 // - Codex: `rawInput = { server, tool, arguments }` and/or title `mcp.<server>.<tool>`
-// - Antigravity: title `Run mcp_<server>_<tool>`, args = rawInput minus `toolSummary`
+// - Antigravity: title `Run mcp_<server>_<tool>`, args = rawInput minus `toolSummary`;
+//   or `rawInput = { ServerName, ToolName, Arguments }`
+// - Cursor: `rawInput = { providerIdentifier, toolName, args }`
+// - Grok: `rawInput = { tool_name: "<server>__<tool>", tool_input }` through its use_tool
+// - OpenCode: title `agentpack_<tool>`, args = rawInput (its MCP titles are `<server>_<tool>`,
+//   ambiguous with its own tools, so only agentpack's are recognized)
 export function mcpCall(tool: ToolPayload): McpCall | undefined {
   const meta = tool._meta
   const input = record(tool.rawInput)
@@ -76,6 +81,17 @@ export function mcpCall(tool: ToolPayload): McpCall | undefined {
   if (codex) {
     return makeCall(codex[1]!, codex[2]!, input && "arguments" in input ? input.arguments : tool.rawInput)
   }
+
+  if (typeof input?.ServerName === "string" && typeof input?.ToolName === "string" && MCP_NAME.test(input.ServerName) && MCP_NAME.test(input.ToolName)) {
+    return makeCall(input.ServerName, input.ToolName, input.Arguments)
+  }
+  if (typeof input?.providerIdentifier === "string" && typeof input?.toolName === "string" && MCP_NAME.test(input.providerIdentifier) && MCP_NAME.test(input.toolName)) {
+    return makeCall(input.providerIdentifier, input.toolName, input.args)
+  }
+  const grok = typeof input?.tool_name === "string" ? input.tool_name.match(/^([\w.-]+?)__([\w.-]+)$/) : null
+  if (grok) return makeCall(grok[1]!, grok[2]!, input?.tool_input)
+  const opencode = title.match(/^agentpack_([\w.-]+)$/)
+  if (opencode) return makeCall("agentpack", opencode[1]!, tool.rawInput)
 
   const fromTitle = parseMcpUnderscore(title)
   if (fromTitle) return makeCall(fromTitle.server, fromTitle.tool, tool.rawInput)

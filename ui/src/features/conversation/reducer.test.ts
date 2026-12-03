@@ -57,6 +57,26 @@ describe("script cells", () => {
     expect(ids(pending.items[1])).toEqual(["a1", "b1"])
   })
 
+  it("recognizes execute as every harness reports it", () => {
+    const code = { code: "return 1" }
+    const shapes = [
+      { title: "agentpack: execute", rawInput: { args: code, providerIdentifier: "agentpack", toolName: "execute" } }, // Cursor
+      { title: "agentpack_execute", rawInput: code }, // OpenCode
+      { title: "use_tool", rawInput: { tool_input: code, tool_name: "agentpack__execute" } }, // Grok
+      { title: "MCP Tool execute", rawInput: { Arguments: code, ServerName: "agentpack", ToolName: "execute" } }, // Antigravity
+      { title: "mcp__agentpack__execute", rawInput: code }, // Claude, OMP
+      { title: "mcp.agentpack.execute", rawInput: { server: "agentpack", tool: "execute", arguments: code } }, // Codex
+    ]
+    for (const shape of shapes) {
+      const state = reduceLog([
+        { seq: 1, ts: 1, kind: "tool_call", payload: { toolCallId: "x", status: "in_progress", ...shape } },
+        start(2, "nested", "write answer.txt", "cell-a"),
+      ])
+      expect(state.items, shape.title).toHaveLength(1)
+      expect(ids(state.items[0]), shape.title).toEqual(["nested"])
+    }
+  })
+
   it("keeps rows, output, and attachments from wait_cell under the original execute", () => {
     const attachment = { type: "content", content: { type: "image", blob: "image-sha", mimeType: "image/png" } }
     const state = reduceLog([

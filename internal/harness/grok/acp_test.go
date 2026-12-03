@@ -159,3 +159,11 @@ func TestCodeModeProfileJoinsSessionRequests(t *testing.T) {
 		t.Fatalf("prompt rewritten: %s", got)
 	}
 }
+
+func TestRefuseOtherMCPKeepsAgentpack(t *testing.T) {
+	for name, refused := range map[string]bool{"probe__secret_word": true, "agentpack__execute": false, "": false} {
+		if got := refuseOtherMCP("other", map[string]any{"tool_name": name, "variant": "UseTool"}); got != refused {
+			t.Fatalf("%q refused = %v", name, got)
+		}
+	}
+}

@@ -17,10 +17,10 @@ type ACPLaunch struct {
 	AdaptAgent           func([]byte) AgentAdaptResult
 	// ClientPermissionBypass lets Agentpack offer Bypass Permissions and answer ACP approval requests.
 	ClientPermissionBypass bool
-	// RefuseActing answers the agent's own requests to run commands or change files with a
-	// refusal, for an agent that asks for every such call but cannot hide its tools (Cursor in
-	// code mode). It needs ClientPermissionBypass.
-	RefuseActing bool
+	// Refuse answers a permission request with a refusal before anyone is asked, even under
+	// bypass, given the tool's ACP kind and raw input. Code mode sets it for an agent that asks
+	// before the tools it cannot hide (Cursor's commands and edits, Grok's MCP tools).
+	Refuse func(kind string, rawInput any) bool
 	// UnpromptedUsageSettle closes an unprompted cycle with a synthetic turn_end after a
 	// parent usage_update stays quiet for this long (Antigravity's background-task wakeups
 	// stream session/update notifications with no session/prompt RPC or idle signal).
