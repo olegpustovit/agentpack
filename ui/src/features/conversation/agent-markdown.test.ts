@@ -20,6 +20,18 @@ describe("renderAgentMarkdown", () => {
     expect(html).not.toContain("mailto:")
     expect(html).toContain('href="https://example.test"')
   })
+
+  it("scopes text-file links to the chat and keeps unsupported destinations as text", () => {
+    const source = "[Full results](/tmp/full%20report.md) [Unsafe](file://host/report.md) [HTML](/tmp/report.html)"
+    const route = "/api/sessions/session-1/conversation/file?node=mini&path="
+    const html = renderAgentBlocks(source, false, undefined, route).join("")
+    const doc = new DOMParser().parseFromString(html, "text/html")
+    const links = [...doc.querySelectorAll("a")]
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([route + "%2Ftmp%2Ffull%20report.md"])
+    expect(links[0]?.target).toBe("_blank")
+    expect(doc.body.textContent).toContain("Unsafe HTML")
+    expect(renderAgentMarkdown(source)).not.toContain("<a")
+  })
 })
 
 describe("renderAgentBlocks", () => {

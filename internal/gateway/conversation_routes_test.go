@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,4 +173,51 @@ func readNDJSON(r io.Reader) ([]acp.LogEntry, error) {
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func TestConversationFileOpensAsPlainTextForBrowserOwner(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner-token")
+	testBrowserSession(t, g.auth, "member@example.com", "member-token")
+	dir := t.TempDir()
+	id := "session-report"
+	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Transport: "acp", Directory: dir}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "full report.md")
+	const body = "# Results\n<em>File contents stay plain text.</em>"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	get := func(token, filename string) *httptest.ResponseRecorder {
+		t.Helper()
+		return browserRequest(t, g.Handler(), origin.String(), token, http.MethodGet,
+			"/api/sessions/"+id+"/conversation/file?path="+url.QueryEscape(filename), nil)
+	}
+	w := get("owner-token", path)
+	if w.Code != http.StatusOK || w.Body.String() != body ||
+		w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("report: %d %v %q", w.Code, w.Header(), w.Body.String())
+	}
+	if w := get("member-token", path); w.Code != http.StatusForbidden {
+		t.Fatalf("member read: %d", w.Code)
+	}
+	// A temporary report can be outside the chat's workspace.
+	report := filepath.Join(t.TempDir(), "temp.md")
+	if err := os.WriteFile(report, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := get("owner-token", report); w.Code != http.StatusOK {
+		t.Fatalf("temporary report: %d %q", w.Code, w.Body.String())
+	}
+	link := filepath.Join(dir, "link.md")
+	if err := os.Symlink(report, link); err == nil {
+		if w := get("owner-token", link); w.Code != http.StatusNotFound {
+			t.Fatalf("symlink read: %d", w.Code)
+		}
+	}
+	traversal := dir + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "report.md"
+	if w := get("owner-token", traversal); w.Code != http.StatusBadRequest {
+		t.Fatalf("traversal: %d", w.Code)
+	}
 }

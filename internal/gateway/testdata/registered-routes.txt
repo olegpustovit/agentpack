@@ -76,6 +76,7 @@ GET /api/sessions/{id}/agent-env
 GET /api/sessions/{id}/blobs/{sha}
 GET /api/sessions/{id}/blobs/{sha}/held
 GET /api/sessions/{id}/conversation
+GET /api/sessions/{id}/conversation/file
 GET /api/sessions/{id}/git
 GET /api/sessions/{id}/git-identity
 GET /api/sessions/{id}/output

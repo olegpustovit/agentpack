@@ -253,6 +253,7 @@ var routeTable = []route{
 	{pattern: "POST /api/sessions/{id}/git/pr", peer: peerWrite, session: true},
 	{pattern: "POST /api/sessions/{id}/git/merge", peer: peerWrite, session: true},
 	{pattern: "GET /api/sessions/{id}/conversation", peer: peerRead, session: true},
+	{pattern: "GET /api/sessions/{id}/conversation/file", peer: peerWrite, session: true, noETag: true},
 	{pattern: "POST /api/sessions/{id}/conversation/prompt", peer: peerWrite, session: true, timeout: timeoutLong},
 	{pattern: "POST /api/sessions/{id}/conversation/prompt/images", peer: peerWrite, session: true},
 	{pattern: "POST /api/sessions/{id}/conversation/message", peer: peerWrite, session: true, timeout: timeoutLong},

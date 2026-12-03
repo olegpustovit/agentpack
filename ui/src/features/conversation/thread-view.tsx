@@ -579,6 +579,8 @@ function MessageContextMenu({
 
 function AgentBlock({
   text,
+  machine,
+  sessionId,
   last,
   streaming,
   meta,
@@ -587,6 +589,8 @@ function AgentBlock({
   onRetry,
 }: {
   text: string
+  machine: string
+  sessionId: string
   last?: boolean
   streaming?: boolean
   meta?: string
@@ -594,12 +598,14 @@ function AgentBlock({
   onFork?: () => void
   onRetry?: () => void
 }) {
+  const node = machine === LOCAL ? "" : `node=${encodeURIComponent(machine)}&`
+  const filePrefix = `/api/sessions/${encodeURIComponent(sessionId)}/conversation/file?${node}path=`
   const actions = text && !streaming
   const [copied, copy] = useCopied()
   return (
     <div data-slot="agent-message" className="group relative">
       <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork} onRetry={onRetry}>
-        <AgentMessageBody text={text} streaming={streaming} />
+        <AgentMessageBody text={text} streaming={streaming} filePrefix={filePrefix} />
       </MessageContextMenu>
       {actions && (
         // Always shown under the last answer; on hover or focus for older ones.
@@ -688,10 +694,10 @@ function ThreadItemView({
     case "agent_message_chunk": {
       const attachments = chunkAttachments(item.data as TextChunkPayload)
       const text = chunkText(item.data)
-      if (!attachments.length) return <AgentBlock text={text} last={last} streaming={streaming} meta={meta} onQuote={onQuote} onFork={onFork} onRetry={onRetry} />
+      if (!attachments.length) return <AgentBlock text={text} machine={machine} sessionId={sessionId} last={last} streaming={streaming} meta={meta} onQuote={onQuote} onFork={onFork} onRetry={onRetry} />
       return (
         <div className="flex flex-col gap-(--s2)">
-          {text && <AgentBlock text={text} last={last} streaming={streaming} meta={meta} onQuote={onQuote} onFork={onFork} onRetry={onRetry} />}
+          {text && <AgentBlock text={text} machine={machine} sessionId={sessionId} last={last} streaming={streaming} meta={meta} onQuote={onQuote} onFork={onFork} onRetry={onRetry} />}
           <Attachments slot="agent-attachments" items={attachments} machine={machine} sessionId={sessionId} />
         </div>
       )

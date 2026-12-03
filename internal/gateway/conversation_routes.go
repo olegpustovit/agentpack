@@ -30,6 +30,7 @@ func (g *Gateway) registerSessionStreams(mux routeRegistrar) {
 		g.terminalData(w, r)
 	})
 	mux.HandleFunc("GET /api/sessions/{id}/conversation", g.ServeConversation)
+	mux.HandleFunc("GET /api/sessions/{id}/conversation/file", g.serveConversationFile)
 	mux.HandleFunc("POST /api/sessions/{id}/conversation/prompt", g.ServePrompt)
 	mux.HandleFunc("POST /api/sessions/{id}/conversation/prompt/images", g.ServePrompt)
 	mux.HandleFunc("POST /api/sessions/{id}/conversation/blobs", g.uploadConversationBlob)

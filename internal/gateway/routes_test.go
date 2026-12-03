@@ -100,9 +100,11 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"PUT /api/git-identity-bindings/target", "DELETE /api/git-identity-bindings/target",
 	}
 	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
+	// These reads require a forwarded account because they touch a live stream or an on-machine file.
+	accountReads := []string{"GET /api/sessions/{id}/terminal", "GET /api/projects/mcp-command", "GET /api/sessions/{id}/conversation/file"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
 	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release"}
-	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle"}
+	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle", "GET /api/sessions/{id}/conversation/file"}
 	for _, row := range routeTable {
 		want := account
 		switch {
@@ -118,7 +120,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		}
 		if row.peer != peerNone {
 			wantPeer := peerWrite
-			if strings.HasPrefix(row.pattern, "GET ") && row.pattern != "GET /api/sessions/{id}/terminal" && row.pattern != "GET /api/projects/mcp-command" && !row.meshOnly || slices.Contains(identityOnly, row.pattern) {
+			if strings.HasPrefix(row.pattern, "GET ") && !slices.Contains(accountReads, row.pattern) && !row.meshOnly || slices.Contains(identityOnly, row.pattern) {
 				wantPeer = peerRead
 			}
 			if row.peer != wantPeer {
@@ -176,7 +178,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"DELETE /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/logout", "GET /api/agents/defaults", "GET /api/omp/settings", "GET /api/omp/models",
 		"GET /api/node/update", "POST /api/node/update", "POST /api/exec", "POST /api/mcp/credentials/{id}/refresh",
 		"GET /api/sessions", "POST /api/sessions", "PATCH /api/sessions/{id}", "GET /api/sessions/{id}", "GET /api/sessions/{id}/shells",
-		"POST /api/sessions/{id}/detach-shell", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/conversation",
+		"POST /api/sessions/{id}/detach-shell", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/conversation", "GET /api/sessions/{id}/conversation/file",
 		"GET /api/sessions/{id}/blobs/{sha}", "POST /api/sessions/{id}/restart", "POST /api/sessions/{id}/resume", "POST /api/sessions/{id}/stop",
 		"POST /api/sessions/{id}/input", "POST /api/sessions/{id}/fork", "POST /api/sessions/{id}/harness", "POST /api/sessions/{id}/tools",
 		"POST /api/sessions/{id}/move", "POST /api/mesh/moves", "GET /api/mesh/moves/{id}/bundle", "POST /api/mesh/moves/{id}/ready", "POST /api/mesh/moves/{id}/failed",

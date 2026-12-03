@@ -88,6 +88,27 @@ test("the Codex context meter leaves usage outside the loaded history unattribut
   await expect(meter).toHaveAccessibleDescription("Estimates cover loaded chat history only. The agent reports total usage.")
 })
 
+test("a reply’s report link opens from the chat instead of navigating away", async ({ page, context }) => {
+  const path = "/tmp/pxui-results/REPORT.md"
+  await page.route("**/api/sessions/*/conversation**", (route) =>
+    route.fulfill({
+      contentType: "application/x-ndjson",
+      body: JSON.stringify({ seq: 1, ts: Date.now(), kind: "agent_message_chunk", payload: {
+        text: { text: `[Full results and pin commits](${path})` },
+      } }),
+    }),
+  )
+  await context.route((url) => url.pathname === "/api/sessions/chat-one/conversation/file", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("path")).toBe(path)
+    return route.fulfill({ contentType: "text/plain", body: "# Full results" })
+  })
+  await page.goto("/sessions/local/chat-one")
+  const popup = page.waitForEvent("popup")
+  await page.getByRole("link", { name: "Full results and pin commits" }).click()
+  await expect((await popup).locator("body")).toHaveText("# Full results")
+  await expect(page).toHaveURL(/\/sessions\/local\/chat-one$/)
+})
+
 test("agent images, tool screenshots and shown cards render from the blob store", async ({ page }) => {
   const rich = readFileSync(join(dirname(fixturePath), "rich.jsonl"), "utf8")
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: rich, contentType: "application/x-ndjson" }))
