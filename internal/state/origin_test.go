@@ -72,7 +72,10 @@ func TestOriginLogOwnershipFieldsAndHandoff(t *testing.T) {
 	if rejected := pullLog(t, b, a, bs); len(rejected) != 2 {
 		t.Fatalf("owned-field rejections %v", rejected)
 	}
-	executeSQL(t, b, "UPDATE sessions SET node_id='a',state='live' WHERE id='chat'")
+	// Undo the fixture's unauthorized local edit without logging a competing handoff.
+	executeSQL(t, b, `UPDATE sync_meta SET applying=1 WHERE id=1;
+	  UPDATE sessions SET node_id='a',state='live' WHERE id='chat';
+	  UPDATE sync_meta SET applying=0 WHERE id=1`)
 	executeSQL(t, a, "UPDATE sessions SET node_id='b',state='moved' WHERE id='chat'")
 	if rejected := pullLog(t, a, b, as); len(rejected) != 0 {
 		t.Fatalf("handoff rejections %v", rejected)

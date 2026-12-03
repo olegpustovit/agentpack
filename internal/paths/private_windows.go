@@ -50,18 +50,18 @@ func createOwnedPrivateDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	absol, err := filepath.Abs(path)
+	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	if len(absol) >= 248 && !strings.HasPrefix(absol, `\\?\`) && !strings.HasPrefix(absol, `\\.\`) && !strings.HasPrefix(absol, `\??\`) {
-		if remote, ok := strings.CutPrefix(absol, `\\`); ok {
-			absol = `\\?\UNC\` + remote
+	if len(absolute) >= 248 && !strings.HasPrefix(absolute, `\\?\`) && !strings.HasPrefix(absolute, `\\.\`) && !strings.HasPrefix(absolute, `\??\`) {
+		if remote, ok := strings.CutPrefix(absolute, `\\`); ok {
+			absolute = `\\?\UNC\` + remote
 		} else {
-			absol = `\\?\` + absol
+			absolute = `\\?\` + absolute
 		}
 	}
-	name, err := windows.UTF16PtrFromString(absol)
+	name, err := windows.UTF16PtrFromString(absolute)
 	if err != nil {
 		return err
 	}
@@ -69,13 +69,11 @@ func createOwnedPrivateDirectory(path string) error {
 		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 		SecurityDescriptor: security,
 	}
-	if err := windows.CreateDirectory(name, &attributes); err != nil {
-		if err == windows.ERROR_ALREADY_EXISTS {
-			return checkStagingRoot(path)
-		}
+	if err := windows.CreateDirectory(name, &attributes); err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
-	return nil
+	// Filesystems without persistent ACLs can ignore the security descriptor.
+	return checkStagingRoot(path)
 }
 
 func checkStagingOwnership(path string, _ os.FileInfo) error {

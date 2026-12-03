@@ -8,7 +8,7 @@ Install the native app on macOS or use the standalone CLI on macOS, Linux and Wi
 2. Open the DMG, drag **Agentpack** to **Applications**, eject the image, and open the installed app.
 3. Click **Start Gateway** if the app asks. If prompted, allow Agentpack to run in the background in System Settings. Claim the gateway with your email and a password, or sign in to your existing account.
 
-The app bundles the same gateway and uses the same default state directory as the CLI. The gateway runs in your macOS user session and stays available after you quit the window. Use **Agentpack → Check for Updates** to install a new stable version and relaunch. The update replaces the signed app and its bundled gateway together. See [Gateway user services](../guides/gateway-services.md) for background service controls.
+The app bundles the same gateway and uses the same default state directory as the CLI. The gateway runs in your macOS user session and stays available after you quit the window. The desktop app checks for stable updates while it runs. You can also use **Agentpack → Check for Updates** to check immediately. Installing an update replaces the signed app and its bundled gateway together and relaunches the app. See [Gateway user services](../guides/gateway-services.md) for background service controls.
 
 ## Installer scripts
 

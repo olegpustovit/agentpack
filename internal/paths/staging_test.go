@@ -19,7 +19,8 @@ func TestStagingGenerationPublishesOnlyOnSuccessAndPinsReaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.Abort()
+	// Close the process-retained lease before Windows removes the test directory.
+	defer first.Generation.Abort()
 	if published, err := stagingGenerations(legacy).Current(); err != nil || published != "" {
 		t.Fatalf("unverified generation was published: %s, %v", published, err)
 	}
@@ -37,6 +38,7 @@ func TestStagingGenerationPublishesOnlyOnSuccessAndPinsReaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer second.Generation.Abort()
 	second.Abort()
 	if selected, err := StagingRootForMode(project, "default"); err != nil || selected != first.Root() {
 		t.Fatalf("failed rebuild changed selected root: %s, %v", selected, err)
@@ -128,6 +130,7 @@ func TestReclaimKeepsLeasedRecordedAndUnfinishedGenerations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer published.Generation.Abort()
 	if err := published.Commit(); err != nil {
 		t.Fatal(err)
 	}

@@ -26,6 +26,8 @@
     <string>https://github.com/olegpustovit/agentpack/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>q1spUfIwm+OZs2kWVkHRdGk/ieeYILSjWhHeifyPxhs=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
     <key>SUVerifyUpdateBeforeExtraction</key>
     <true/>
     <key>SURequireSignedFeed</key>

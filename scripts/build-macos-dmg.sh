@@ -68,6 +68,7 @@ plutil -lint "$plist" "$app/Contents/Library/LaunchAgents/$launch_agent"
 sips -s format icns "$root/ui/public/icon-512.png" --out "$app/Contents/Resources/Agentpack.icns" >/dev/null
 framework=$app/Contents/Frameworks/Sparkle.framework
 ditto "$sparkle/Sparkle.framework" "$framework"
+cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 "$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
 
 for arch in amd64 arm64; do
@@ -119,6 +120,7 @@ app=$mount/Agentpack.app
 [[ $(readlink "$mount/Applications") == /Applications ]]
 [[ -f $app/Contents/Library/LaunchAgents/$launch_agent ]]
 [[ -s $app/Contents/Resources/Agentpack.icns ]]
+[[ -s $app/Contents/Resources/Sparkle-LICENSE.txt ]]
 framework=$app/Contents/Frameworks/Sparkle.framework
 [[ -L $framework/Versions/Current && -x $framework/Versions/B/Autoupdate ]]
 for arch in x86_64 arm64; do
