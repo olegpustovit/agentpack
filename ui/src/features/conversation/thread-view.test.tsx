@@ -2,8 +2,8 @@ import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ThreadItem } from "./model"
-import { latestUserPrompt, noticeText, quoteMessage, retryPhase, ThreadView } from "./thread-view"
+import type { CellResult, ThreadItem, ToolPayload } from "./model"
+import { latestUserPrompt, livePhase, noticeText, quoteMessage, retryPhase, ThreadView } from "./thread-view"
 
 const items: ThreadItem[] = [
   { kind: "user_message_chunk", data: { text: { text: "Run the tests" } } },
@@ -275,6 +275,71 @@ describe("tool row titles (P1.34)", () => {
       expect(container.textContent).toContain(name)
       expect(container.textContent).not.toMatch(/\bTool\b/)
     }
+  })
+})
+
+describe("script rows", () => {
+  const tool = (data: ToolPayload): ThreadItem => ({ kind: "tool", seq: 1, ts: 100, data })
+  const script = (rows: ToolPayload[], results: CellResult[] = [], status = "completed"): ThreadItem => ({
+    ...tool({ title: "mcp__agentpack__execute", rawInput: { code: "return 42" }, status }),
+    endTs: 2_100,
+    script: { rows: rows.map((row, i) => ({ ...tool(row), seq: i + 2, ts: 200 + i })), results },
+  })
+  const mcp = { title: "mcp__probe__secret_word" }
+  const write = { title: "write answer.txt", kind: "edit", rawInput: { op: "write", path: "answer.txt", content: "42" } }
+  const shell = { title: "od -c answer.txt | tail -3", rawInput: { command: "/bin/bash -lc 'od -c answer.txt | tail -3'" } }
+  const read = { title: "read answer.txt", rawInput: { op: "read", path: "answer.txt" } }
+  const edit = { title: "edit answer.txt", rawInput: { op: "edit", path: "answer.txt" } }
+  const wait = { title: "mcp__agentpack__wait_cell", status: "in_progress" }
+
+  function render(item: ThreadItem) {
+    act(() => root.render(createElement(ThreadView, { items: [item], machine: "local", sessionId: "s" })))
+    return container.querySelector<HTMLDetailsElement>('[data-slot="script-card"]')!
+  }
+
+  it("names short scripts and counts longer scripts in first-seen order", () => {
+    const cases: [ToolPayload[], string][] = [
+      [[mcp, write, shell], "Called probe.secret_word, Wrote answer.txt, Ran od -c answer.txt | tail -3"],
+      [[read, edit, { title: "list_nodes" }], "Read answer.txt, Edited answer.txt, list_nodes"],
+      [[shell, read, edit, shell, read, edit, read, edit, mcp, mcp, write], "Ran 2 commands, Read 3 files, Edited 3 files, Called 2 tools, Wrote 1 file"],
+      [[], "Ran script"],
+    ]
+    for (const [rows, expected] of cases) {
+      expect(render(script(rows)).querySelector("summary")!.textContent).toBe(expected)
+    }
+  })
+
+  it("shows the last result's error on the collapsed row", () => {
+    const failed = script([shell], [{ cell_id: "c", running: true }, { cell_id: "c", error: "Unexpected end of input" }], "in_progress")
+    const row = render(failed)
+    expect(row.open).toBe(false)
+    expect(row.querySelector("summary")!.textContent).toBe("Script failed: Unexpected end of input")
+    expect(row.querySelector('[role="status"]')).toBeNull()
+    expect(livePhase([failed], {}).label).toBe("Working")
+  })
+
+  it("names the current call in the script summary and live label", () => {
+    const active = script([mcp, { ...shell, status: "in_progress" }, wait], [{ cell_id: "c", running: true }])
+    const summary = render(active).querySelector("summary")!
+    expect(summary.textContent).toBe("Called probe.secret_word, Running od -c answer.txt | tail -3")
+    expect(summary.querySelector('[role="status"]')).toBeTruthy()
+    expect(livePhase([active, tool(wait)], {})).toEqual({ label: "Running od -c answer.txt | tail -3", since: 201 })
+
+    const starting = script([], [], "in_progress")
+    expect(render(starting).querySelector("summary")!.textContent).toBe("Running script")
+    expect(livePhase([starting], {})).toEqual({ label: "Running script", since: 100 })
+  })
+
+  it("keeps output and result available for scripts without calls", () => {
+    const row = render(script([{ ...wait, status: "completed" }], [{ cell_id: "c", output: "script log", result: 42 }]))
+    act(() => {
+      row.open = true
+      row.dispatchEvent(new Event("toggle"))
+    })
+    expect(row.querySelector('[data-slot="script-output"]')!.textContent).toBe("script log")
+    expect(row.querySelector('[data-slot="script-result"]')!.textContent).toBe("42")
+    expect(row.querySelector("[data-tool-row]")).toBeNull()
+    expect(row.querySelector('[data-slot="script-source"]')).toBeNull()
   })
 })
 

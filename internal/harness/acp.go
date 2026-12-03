@@ -21,6 +21,8 @@ type ACPLaunch struct {
 	// bypass, given the tool's ACP kind and raw input. Code mode sets it for an agent that asks
 	// before the tools it cannot hide (Cursor's commands and edits, Grok's MCP tools).
 	Refuse func(kind string, rawInput any) bool
+	// CodeModeDenied identifies a native result denied by the harness's code mode hook.
+	CodeModeDenied func(rawOutput any) bool
 	// UnpromptedUsageSettle closes an unprompted cycle with a synthetic turn_end after a
 	// parent usage_update stays quiet for this long (Antigravity's background-task wakeups
 	// stream session/update notifications with no session/prompt RPC or idle signal).

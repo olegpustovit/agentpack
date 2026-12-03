@@ -137,3 +137,14 @@ func TestCodeModeDecisionDeniesOnlyInCodeModeChats(t *testing.T) {
 		t.Fatalf("hooks.json lacks the code mode hook: %s", data)
 	}
 }
+
+func TestCodeModeDenied(t *testing.T) {
+	if !codeModeDenied(map[string]any{"permissionDenied": true}) {
+		t.Fatal("Cursor's hook denial was missed")
+	}
+	for _, output := range []any{nil, "Permission denied", map[string]any{"rejected": true}, map[string]any{"error": "failed"}} {
+		if codeModeDenied(output) {
+			t.Fatalf("ordinary failure or rejection classified as a hook denial: %v", output)
+		}
+	}
+}

@@ -40,14 +40,15 @@ type WaitItem struct {
 // ThreadReducer applies conversation entries and retains only outstanding requests.
 // ReduceLog also keeps the transcript items needed for full replay.
 type ThreadReducer struct {
-	keepItems   bool
-	state       ThreadState
-	tools       map[toolInputKey]int
-	compactions map[string]int
-	afterPrompt bool
-	inTurn      bool
-	turnTask    string            // the async task of a turn the agent started itself
-	waitTools   map[string]string // ScheduleWakeup and ask tool calls by ID, named only on their first update
+	keepItems    bool
+	state        ThreadState
+	tools        map[toolInputKey]int
+	workingTools map[string]bool // calls that account for Working until the turn shows other activity
+	compactions  map[string]int
+	afterPrompt  bool
+	inTurn       bool
+	turnTask     string            // the async task of a turn the agent started itself
+	waitTools    map[string]string // ScheduleWakeup and ask tool calls by ID, named only on their first update
 }
 
 const (
@@ -71,28 +72,40 @@ func (reducer *ThreadReducer) Apply(entry LogEntry) ThreadState {
 			state.appendChunk(entry)
 		}
 		if entry.Kind != "user_message_chunk" && !state.NeedsYou && !child {
-			state.Working = true
+			reducer.setWorking(true)
 		}
-	case "tool_call":
-		if reducer.keepItems {
-			id := toolKey(entry.Payload)
-			state.Items = append(state.Items, ThreadItem{Kind: "tool", Data: expandToolDiffs(entry.Payload)})
-			if id.call != "" {
-				if reducer.tools == nil {
-					reducer.tools = map[toolInputKey]int{}
+	case "tool_call", "tool_call_update":
+		if !reducer.keepItems && entry.Kind == "tool_call_update" && len(reducer.workingTools) == 0 &&
+			!bytes.Contains(entry.Payload, []byte(`"_codeModeRefused"`)) {
+			break
+		}
+		id, status, refused := toolEvent(entry.Payload)
+		idx, known := reducer.tools[id]
+		if refused && id.call != "" {
+			reducer.hideTool(id, idx, known)
+			break
+		}
+		if known && idx < 0 {
+			return reducer.state
+		}
+		if entry.Kind == "tool_call" && !state.NeedsYou && !child {
+			if id.call == "" {
+				reducer.setWorking(true)
+			} else if !state.Working || len(reducer.workingTools) > 0 {
+				if reducer.workingTools == nil {
+					reducer.workingTools = make(map[string]bool)
 				}
-				reducer.tools[id] = len(state.Items) - 1
+				reducer.workingTools[id.call] = true
+				state.Working = true
 			}
 		}
-		if !state.NeedsYou && !child {
-			state.Working = true
+		if !child && reducer.workingTools[id.call] && (status == "completed" || status == "failed") {
+			reducer.setWorking(true)
 		}
-	case "tool_call_update":
 		if !reducer.keepItems {
 			break
 		}
-		id := toolKey(entry.Payload)
-		if idx, ok := reducer.tools[id]; ok {
+		if known && entry.Kind == "tool_call_update" {
 			state.Items[idx].Data = mergeToolUpdate(state.Items[idx].Data, entry.Payload)
 		} else {
 			// An update whose call is outside the window gets one row that later updates merge into.
@@ -188,7 +201,7 @@ func (reducer *ThreadReducer) Apply(entry LogEntry) ThreadState {
 		// Claude's own follow-up cycles (after a background task) have no prompt or turn_end;
 		// their origin-stamped usage is the end. Inside a user turn it must not clear "working".
 		if !reducer.inTurn && !child && len(usage.Meta.Origin) > 0 {
-			state.Working = false
+			reducer.setWorking(false)
 		}
 		if usage.Used != nil && *usage.Used > 0 {
 			state.ContextTokens = *usage.Used
@@ -223,16 +236,16 @@ func (reducer *ThreadReducer) Apply(entry LogEntry) ThreadState {
 			if json.Unmarshal(entry.Payload, &update) == nil {
 				switch update.Meta.Codex.ThreadStatus.Type {
 				case "active":
-					state.Working = !state.NeedsYou
+					reducer.setWorking(!state.NeedsYou)
 				case "idle":
-					state.Working = false
+					reducer.setWorking(false)
 				}
 			}
 		}
 	case "turn_end", "agent_exit":
 		// A failed or cancelled turn leaves its permissions and questions unanswerable; only a URL
 		// elicitation (an MCP sign-in) can outlive a turn, and it ends with the agent.
-		state.Working = false
+		reducer.setWorking(false)
 		reducer.inTurn = false
 		failed := entry.Kind == "turn_end" && turnFailed(entry.Payload)
 		for i := range state.Items {
@@ -243,7 +256,10 @@ func (reducer *ThreadReducer) Apply(entry LogEntry) ThreadState {
 		state.NeedsYou = hasOutstandingRequests(state.Items)
 	case "prompt":
 		if !entry.SteeredPrompt() {
-			state.Working = true
+			if !reducer.keepItems {
+				reducer.tools = nil
+			}
+			reducer.setWorking(true)
 			reducer.inTurn = true
 		}
 		if reducer.keepItems {
@@ -266,6 +282,36 @@ func ReduceLog(entries []LogEntry) ThreadState {
 		reducer.Apply(entry)
 	}
 	return reducer.state
+}
+
+func (reducer *ThreadReducer) setWorking(working bool) {
+	reducer.state.Working = working
+	reducer.workingTools = nil
+}
+
+func (reducer *ThreadReducer) hideTool(id toolInputKey, index int, known bool) {
+	if id.child == "" && reducer.workingTools[id.call] {
+		delete(reducer.workingTools, id.call)
+		reducer.state.Working = len(reducer.workingTools) > 0
+	}
+	if reducer.tools == nil {
+		reducer.tools = make(map[toolInputKey]int)
+	}
+	reducer.tools[id] = -1
+	if !reducer.keepItems || !known || index < 0 {
+		return
+	}
+	reducer.state.Items = slices.Delete(reducer.state.Items, index, index+1)
+	for id, position := range reducer.tools {
+		if position > index {
+			reducer.tools[id] = position - 1
+		}
+	}
+	for id, position := range reducer.compactions {
+		if position > index {
+			reducer.compactions[id] = position - 1
+		}
+	}
 }
 
 type compactionView struct {
@@ -567,13 +613,15 @@ func toolDiffInput(fields map[string]json.RawMessage) (json.RawMessage, []map[st
 	return input.Content, blocks
 }
 
-func toolKey(payload json.RawMessage) toolInputKey {
+func toolEvent(payload json.RawMessage) (toolInputKey, string, bool) {
 	var body struct {
 		ToolCallID string `json:"toolCallId"`
 		Subagent   string `json:"_subagent"`
+		Status     string `json:"status"`
+		Refused    bool   `json:"_codeModeRefused"`
 	}
 	_ = json.Unmarshal(payload, &body)
-	return toolInputKey{call: body.ToolCallID, child: body.Subagent}
+	return toolInputKey{call: body.ToolCallID, child: body.Subagent}, body.Status, body.Refused
 }
 
 func turnFailed(payload json.RawMessage) bool {
@@ -600,7 +648,7 @@ func (reducer *ThreadReducer) applyWaiting(entry LogEntry) {
 		if task.TaskType == "turn" {
 			// The agent woke itself (a task finished, a timer fired): it is working, and due wakes are spent.
 			reducer.turnTask = task.ID
-			state.Working = !state.NeedsYou
+			reducer.setWorking(!state.NeedsYou)
 			state.Waiting = slices.DeleteFunc(state.Waiting, func(w WaitItem) bool { return w.Kind == "wake" && w.Until-wakeGrace <= entry.TS+60_000 })
 			return
 		}
@@ -615,7 +663,7 @@ func (reducer *ThreadReducer) applyWaiting(entry LogEntry) {
 		}
 		if task.ID == reducer.turnTask {
 			reducer.turnTask = ""
-			state.Working = false
+			reducer.setWorking(false)
 			return
 		}
 		reducer.closeWait("task:" + task.ID)
@@ -723,17 +771,18 @@ func taskKind(taskType string) string {
 // from it continues exactly where the saved one stopped. Only the worker's reducer (no transcript
 // items) is checkpointed.
 type reducerCheckpoint struct {
-	State       ThreadState       `json:"state"`
-	WaitKeys    []string          `json:"wait_keys,omitempty"` // State.Waiting's keys, in order
-	AfterPrompt bool              `json:"after_prompt,omitempty"`
-	InTurn      bool              `json:"in_turn,omitempty"`
-	TurnTask    string            `json:"turn_task,omitempty"`
-	WaitTools   map[string]string `json:"wait_tools,omitempty"`
+	State        ThreadState       `json:"state"`
+	WaitKeys     []string          `json:"wait_keys,omitempty"` // State.Waiting's keys, in order
+	AfterPrompt  bool              `json:"after_prompt,omitempty"`
+	InTurn       bool              `json:"in_turn,omitempty"`
+	TurnTask     string            `json:"turn_task,omitempty"`
+	WaitTools    map[string]string `json:"wait_tools,omitempty"`
+	WorkingTools map[string]bool   `json:"working_tools,omitempty"`
 }
 
 func (reducer *ThreadReducer) MarshalJSON() ([]byte, error) {
 	checkpoint := reducerCheckpoint{State: reducer.state, AfterPrompt: reducer.afterPrompt, InTurn: reducer.inTurn,
-		TurnTask: reducer.turnTask, WaitTools: reducer.waitTools}
+		TurnTask: reducer.turnTask, WaitTools: reducer.waitTools, WorkingTools: reducer.workingTools}
 	for _, wait := range reducer.state.Waiting {
 		checkpoint.WaitKeys = append(checkpoint.WaitKeys, wait.key)
 	}
@@ -752,7 +801,7 @@ func (reducer *ThreadReducer) UnmarshalJSON(data []byte) error {
 		checkpoint.State.Waiting[i].key = checkpoint.WaitKeys[i]
 	}
 	*reducer = ThreadReducer{state: checkpoint.State, afterPrompt: checkpoint.AfterPrompt, inTurn: checkpoint.InTurn,
-		turnTask: checkpoint.TurnTask, waitTools: checkpoint.WaitTools}
+		turnTask: checkpoint.TurnTask, waitTools: checkpoint.WaitTools, workingTools: checkpoint.WorkingTools}
 	return nil
 }
 

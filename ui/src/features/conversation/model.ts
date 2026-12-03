@@ -123,6 +123,7 @@ export type CellResult = {
 
 export type ToolPayload = {
   _cell?: string
+  _codeModeRefused?: boolean
   _meta?: { claudeCode?: { toolName?: unknown }; jetbrains?: { air?: { mcp?: { server?: unknown; tool?: unknown } } } }
   toolCallId?: string
   title?: string

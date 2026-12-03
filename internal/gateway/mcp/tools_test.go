@@ -43,6 +43,7 @@ func (fakeHost) BrowserLogin(*http.Request) (string, bool) { return "", false }
 func (fakeHost) BeginCellTool(context.Context, string, network.CellToolStart) func(json.RawMessage, error) {
 	return nil
 }
+func (fakeHost) LogCellScript(context.Context, string, network.CellScriptUpdate) bool { return false }
 
 func (fakeHost) Exec(context.Context, string, network.ExecRequest) (network.ExecResult, error) {
 	return network.ExecResult{}, errors.New("no exec in tests")

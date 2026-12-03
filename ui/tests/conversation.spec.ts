@@ -455,13 +455,19 @@ test("history keeps diff and terminal output collapsed until opened", async ({ p
   await expect(page.locator('[data-slot="tool-terminal"]')).toContainText("ok")
 })
 
-test("the script card expands by keyboard without shifting focus or overflowing", async ({ page }) => {
-  const code = `const nodes = await tools.list_nodes(); // ${"long".repeat(90)}`
+test("the script summary truncates and opens nested output by keyboard", async ({ page }) => {
+  const command = `cat ${"long".repeat(90)}.txt`
+  const code = "return 42 // script source"
+  const cellId = "0123456789abcdef"
+  const scriptId = `script-cell-${cellId}`
   const entries = [
-    { kind: "tool_call", payload: { toolCallId: "script", title: "mcp__agentpack__execute", rawInput: { code }, status: "in_progress" } },
-    { kind: "tool_call", payload: { toolCallId: "nested", title: "list_nodes", _cell: "cell-1", status: "in_progress" } },
-    { kind: "tool_call_update", payload: { toolCallId: "nested", _cell: "cell-1", rawOutput: '{"nodes":[]}', status: "completed" } },
-    { kind: "tool_call_update", payload: { toolCallId: "script", rawOutput: '{"cell_id":"cell-1","result":42}', status: "completed" } },
+    { kind: "tool_call", payload: { toolCallId: scriptId, title: "execute", rawInput: { code }, status: "in_progress" } },
+    { kind: "tool_call", payload: { toolCallId: "nested", title: command, kind: "execute", rawInput: { command }, _cell: scriptId, status: "in_progress" } },
+    { kind: "tool_call_update", payload: { toolCallId: "nested", _cell: scriptId, rawOutput: "nested output", status: "completed" } },
+    { kind: "tool_call_update", payload: { toolCallId: scriptId, rawOutput: { cell_id: cellId, running: true }, status: "in_progress" } },
+    { kind: "tool_call", payload: { toolCallId: "wait", title: "mcp__agentpack__wait_cell", rawInput: { cell_id: cellId }, status: "in_progress" } },
+    { kind: "tool_call_update", payload: { toolCallId: scriptId, rawOutput: { cell_id: cellId, output: "script log", result: 42 }, status: "completed", content: [{ type: "content", content: { type: "image", blob: "a".repeat(64), mimeType: "image/png" } }] } },
+    { kind: "tool_call_update", payload: { toolCallId: "wait", rawOutput: "42", status: "completed" } },
     { kind: "turn_end", payload: { stopReason: "end_turn" } },
   ]
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({
@@ -471,20 +477,23 @@ test("the script card expands by keyboard without shifting focus or overflowing"
   await page.goto("/sessions/local/chat-one")
   const card = page.locator('[data-slot="script-card"]')
   const summary = card.locator(":scope > summary")
-  const script = card.locator('[data-slot="script-source"]')
-  await expect(script).toBeHidden()
+  const nested = card.locator('[data-slot="tool-terminal-block"] > summary')
+  const image = page.locator('[data-slot="tool-attachments"] img')
+  await expect(summary).toHaveText(`Ran ${command}`)
+  await expect(nested).toBeHidden()
+  await expect(image).toBeVisible()
+  expect(await summary.locator("span").evaluate((text) => (
+    getComputedStyle(text).textOverflow === "ellipsis" && text.scrollWidth > text.clientWidth
+  ))).toBe(true)
   await summary.press("Enter")
   await expect(summary).toBeFocused()
-  await expect(script).toBeVisible()
-  await expect(card.locator("[data-tool-row] > summary").getByText("list_nodes", { exact: true })).toBeVisible()
-  await expect(card.locator('[data-slot="script-result"]')).toHaveText("42")
-  expect(await script.evaluate((element) => {
-    const frame = element.getBoundingClientRect()
-    const card = element.closest('[data-slot="script-card"]')!.getBoundingClientRect()
-    return frame.right <= card.right && element.scrollWidth > element.clientWidth
-  })).toBe(true)
+  await expect(nested).toBeVisible()
+  await expect(card.locator("[data-tool-row]")).toHaveCount(1)
+  await expect(card.locator('[data-slot="script-source"], [data-slot="script-output"], [data-slot="script-result"]')).toHaveCount(0)
+  await nested.press("Space")
+  await expect(card.locator('[data-slot="tool-terminal"]')).toContainText("nested output")
   await summary.press("Space")
-  await expect(script).toBeHidden()
+  await expect(nested).toBeHidden()
   await expect(summary).toBeFocused()
 })
 

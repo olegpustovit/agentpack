@@ -335,6 +335,62 @@ func TestExecAskRejectedEndsTheRowAndRunsNothing(t *testing.T) {
 	}
 }
 
+func TestWorkerRecordsScriptFailureAsAnExecuteRow(t *testing.T) {
+	f := newShellFixture(t)
+	const cell = "1234567890abcdef"
+	code := "const message = 'boom'\nthrow Error(message)"
+	for _, update := range []CellScriptUpdate{
+		{CellID: cell, Code: &code},
+		{CellID: cell, Result: json.RawMessage("{\"cell_id\":\"" + cell + "\",\"error\":\"boom\",\"line\":2}")},
+	} {
+		response, err := f.post(t.Context(), "/exec/script", update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("script update returned %s", response.Status)
+		}
+	}
+	entries := f.log.Snapshot()
+	state := acp.ReduceLog(entries)
+	if len(state.Items) != 1 || len(state.Waiting) != 0 {
+		t.Fatalf("script thread: %+v", state)
+	}
+	var row struct {
+		Call   string                `json:"toolCallId"`
+		Title  string                `json:"title"`
+		Cell   string                `json:"_cell"`
+		Status string                `json:"status"`
+		Input  struct{ Code string } `json:"rawInput"`
+		Output struct {
+			Error string
+			Line  int
+		} `json:"rawOutput"`
+	}
+	if err := json.Unmarshal(state.Items[0].Data, &row); err != nil || row.Call != acp.ScriptCallPrefix+cell ||
+		row.Title != "execute" || row.Cell != "" || row.Status != "failed" || row.Input.Code != code || row.Output.Error != "boom" || row.Output.Line != 2 {
+		t.Fatalf("script row: %s (%v)", state.Items[0].Data, err)
+	}
+	if items, _ := Transcript(entries); len(items) != 0 {
+		t.Fatalf("gateway rows appeared in the agent transcript: %+v", items)
+	}
+}
+
+func TestWorkerKeepsScriptIdentityWithLargeSource(t *testing.T) {
+	log := acp.NewEventLog(0)
+	shell := chatShell{client: &acp.HarnessClient{Log: log}}
+	code := strings.Repeat("<", 768<<10)
+	const cell = "1234567890abcdef"
+	if err := shell.logScript(CellScriptUpdate{CellID: cell, Code: &code}); err != nil {
+		t.Fatal(err)
+	}
+	entries := log.Snapshot()
+	if len(entries) != 1 || !bytes.Contains(entries[0].Payload, []byte(acp.ScriptCallPrefix+cell)) || len(entries[0].Payload) > 1024 {
+		t.Fatalf("expected a bounded execute row for %s, got %d entries", cell, len(entries))
+	}
+}
+
 func TestCatalogToolWorkerRows(t *testing.T) {
 	log := acp.NewEventLog(0)
 	broker := acp.NewBroker(nil, nil, nil, nil)

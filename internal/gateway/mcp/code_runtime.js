@@ -19,6 +19,7 @@
   const addCall = pending.set.bind(pending), getCall = pending.get.bind(pending), delCall = pending.delete.bind(pending);
   const addTimer = timers.set.bind(timers), getTimer = timers.get.bind(timers), delTimer = timers.delete.bind(timers);
   const encode = (value) => stringify(value) ?? "null";
+  const encodeOutput = (value) => stringify(value, (_, item) => item instanceof ScriptError ? toString(item) : item);
   const fail = (error) => {
     try {
       finish(true, toString(error), typeof error?.stack === "string" ? error.stack : "");
@@ -62,7 +63,10 @@
     },
   });
   Object.defineProperty(globalThis, "ALL_TOOLS", { enumerable: true, get: listTools });
-  const text = (value) => write(typeof value === "string", encode(value));
+  const text = (value) => {
+    if (value instanceof ScriptError) value = toString(value);
+    write(typeof value === "string", encodeOutput(value) ?? "null");
+  };
   // answers waits for tasks from run_helper or ask, so a script needs no polling loop of its own.
   const {tasks: listTasks, wait: awaitTasks} = tools;
   const answers = async (ids) => {
@@ -102,7 +106,7 @@
   return {
     start: async (main) => {
       try {
-        finish(false, stringify(await main()) ?? "");
+        finish(false, encodeOutput(await main()) ?? "");
       } catch (error) {
         fail(error);
       }

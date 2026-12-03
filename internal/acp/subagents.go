@@ -95,6 +95,9 @@ func stampSubagent(payload json.RawMessage, id string) json.RawMessage {
 // CellKey names the code-mode cell a nested call belongs to, on its entry's payload.
 const CellKey = "_cell"
 
+// ScriptCallPrefix identifies gateway-recorded execute rows and their nested calls.
+const ScriptCallPrefix = "script-cell-"
+
 // stampField adds a top-level string field to an object payload, ahead of the others.
 func stampField(payload json.RawMessage, field, value string) json.RawMessage {
 	if value == "" || len(payload) < 2 || payload[0] != '{' {

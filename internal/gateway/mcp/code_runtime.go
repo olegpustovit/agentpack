@@ -222,7 +222,7 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 			}
 			data = plain
 		}
-		c.appendOutput(data)
+		c.appendText(data)
 		return nil, nil
 	})
 	bind("__cell_image", func(args []*qjs.Value) (*qjs.Value, error) {

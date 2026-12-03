@@ -77,6 +77,97 @@ describe("script cells", () => {
     }
   })
 
+  const recorded = (seq: number, cell: string, code: string): LogEntry => ({
+    ...start(seq, "script-cell-" + cell, "execute"),
+    payload: { toolCallId: "script-cell-" + cell, title: "execute", status: "in_progress", rawInput: { code } },
+  })
+  const nativeShapes = [
+    { agent: "Cursor", title: "agentpack: execute", args: (code: string) => ({ args: { code }, providerIdentifier: "agentpack", toolName: "execute" }), output: { success: true } },
+    { agent: "OpenCode", title: "agentpack_execute", args: (code: string) => ({ code }), output: { output: "(no output)", metadata: {} } },
+    { agent: "Grok", title: "use_tool", args: (code: string) => ({ tool_input: { code }, tool_name: "agentpack__execute" }), output: { output: { OkayOutput: "42" } } },
+  ]
+
+  it.each(nativeShapes)("keeps concurrent identical $agent scripts separate by cell ID", ({ title, args, output }) => {
+    const code = "return tools.list_nodes({})"
+    const native = (seq: number, toolCallId: string): LogEntry => ({
+      ...start(seq, toolCallId, title), payload: { toolCallId, title, status: "in_progress", rawInput: args(code) },
+    })
+    const entries = [
+      native(1, "native-a"),
+      native(2, "native-b"),
+      recorded(3, "b", code),
+      recorded(4, "a", code),
+      start(5, "b1", "list_nodes", "script-cell-b"),
+      start(6, "a1", "list_nodes", "script-cell-a"),
+    ]
+    const live = reduceLog(entries)
+    expect(live.items.map(ids)).toEqual([["b1"], ["a1"]])
+    expect(live.items.map((row) => row.data)).toMatchObject([{ status: "in_progress" }, { status: "in_progress" }])
+    const completed = reduceLog([...entries,
+      finish(7, "native-a", { rawOutput: output }),
+      finish(8, "script-cell-a", { rawOutput: { cell_id: "a", result: "a done" } }),
+      finish(9, "native-b", { rawOutput: output }),
+      finish(10, "script-cell-b", { rawOutput: { cell_id: "b", result: "b done" } }),
+    ])
+    expect(completed.items.map(ids)).toEqual([["b1"], ["a1"]])
+    expect(completed.items.map((row) => row.script?.results.at(-1)?.result)).toEqual(["b done", "a done"])
+  })
+
+  it("attaches a wait and its continued calls to the original cell across turns", () => {
+    const image = { type: "content", content: { type: "image", blob: "first-image" } }
+    const lastImage = { type: "content", content: { type: "image", blob: "last-image" } }
+    const state = reduceLog([
+      recorded(1, "first", "text('before')"),
+      finish(2, "script-cell-first", { status: "in_progress", rawOutput: { cell_id: "first", running: true, output: "before" }, content: [image] }),
+      { seq: 3, ts: 3, kind: "turn_end", payload: { stopReason: "end_turn" } },
+      recorded(4, "second", "return 2"),
+      { ...start(5, "wait", "agentpack_wait_cell"), payload: { title: "agentpack_wait_cell", toolCallId: "wait", rawInput: { cell_id: "first" } } },
+      start(6, "continued", "list_nodes", "script-cell-first"),
+      finish(7, "wait", { rawOutput: { success: true } }),
+      finish(8, "script-cell-first", { rawOutput: { cell_id: "first", output: "after", result: 42 }, content: [lastImage] }),
+    ])
+    expect(state.items.map(ids)).toEqual([["wait", "continued"], []])
+    expect(state.items[0]?.script?.attachments).toEqual([image, lastImage])
+    expect(state.items[0]?.data).not.toMatchObject({ content: [lastImage] })
+    expect(state.items[0]?.script?.results).toMatchObject([{ running: true, output: "before" }, { running: false, output: "after", result: 42 }])
+  })
+
+  it("shows a zero-call error from the gateway and keeps an unrelated native failure", () => {
+    const code = "const message = 'boom'\nthrow Error(message)"
+    const state = reduceLog([
+      { ...start(1, "native", "agentpack_execute"), payload: { title: "agentpack_execute", toolCallId: "native", rawInput: { code } } },
+      recorded(2, "failed", code),
+      finish(3, "script-cell-failed", { status: "failed", rawOutput: { cell_id: "failed", error: "boom", line: 2 } }),
+      finish(4, "native", { rawOutput: { success: true } }),
+      { seq: 5, ts: 5, kind: "turn_end", payload: { stopReason: "end_turn" } },
+      { ...start(6, "unreached", "agentpack_execute"), payload: { title: "agentpack_execute", toolCallId: "unreached", rawInput: { code } } },
+      finish(7, "unreached", { status: "failed", rawOutput: "unavailable" }),
+    ])
+    expect(state.items).toHaveLength(2)
+    expect(ids(state.items[0])).toEqual([])
+    expect(state.items[0]?.script?.results.at(-1)).toMatchObject({ error: "boom", line: 2, running: false })
+    expect(state.items[1]?.data).toMatchObject({ toolCallId: "unreached", status: "failed" })
+  })
+
+  it("keeps a recorded cell's calls standalone when its execute row is outside the window", () => {
+    const state = reduceLog([start(1, "unrelated", "execute"), start(2, "orphan", "list_nodes", "script-cell-missing")])
+    expect(state.items).toHaveLength(2)
+    expect(ids(state.items[0])).toEqual([])
+  })
+
+  it("removes a refused execute from the duplicate-row count", () => {
+    const state = reduceLog([
+      start(1, "refused", "agentpack_execute"),
+      start(2, "native", "agentpack_execute"),
+      recorded(3, "cell-a", "return 42"),
+      finish(4, "refused", { status: "failed", _codeModeRefused: true }),
+      finish(5, "native", { rawOutput: { success: true } }),
+      finish(6, "script-cell-cell-a", { rawOutput: { cell_id: "cell-a", result: 42 } }),
+    ])
+    expect(state.items.map((row) => row.seq)).toEqual([3])
+    expect(state.items[0]?.script?.results.at(-1)?.result).toBe(42)
+  })
+
   it("keeps rows, output, and attachments from wait_cell under the original execute", () => {
     const attachment = { type: "content", content: { type: "image", blob: "image-sha", mimeType: "image/png" } }
     const state = reduceLog([
@@ -566,6 +657,48 @@ describe("tool calls outside the loaded window (P1.34)", () => {
     expect(tools).toHaveLength(1)
     expect(tools[0]!.data).toMatchObject({ title: "Read config.go", kind: "read", status: "completed" })
   })
+})
+
+it("removes code-mode refusals from live and saved threads while keeping other failures and approvals", () => {
+  const tool = (seq: number, toolCallId: string): LogEntry => ({
+    seq, ts: seq, kind: "tool_call", payload: { toolCallId, status: "pending" },
+  })
+  const fail = (seq: number, toolCallId: string, fields: object = {}): LogEntry => ({
+    seq, ts: seq, kind: "tool_call_update", payload: { toolCallId, status: "failed", ...fields },
+  })
+  const refuse = (seq: number, id: string) => fail(seq, id, { _codeModeRefused: true })
+  const entries = [tool(1, "worker"), tool(2, "hook")]
+  expect(reduceThread("code-mode-refusals", entries)).toMatchObject({ working: true })
+  entries.push(refuse(3, "worker"), refuse(4, "hook"), fail(5, "worker"))
+  expect(reduceThread("code-mode-refusals", entries)).toMatchObject({ items: [], working: false, needs_you: false })
+  expect(reduceLog(entries.slice(2))).toMatchObject({ items: [], working: false, needs_you: false })
+  const late = [refuse(1, "late"), tool(2, "late")]
+  expect(reduceLog(late)).toMatchObject({ items: [], working: false, needs_you: false })
+  const child = late.map((entry) => ({ ...entry, payload: { ...entry.payload as object, _subagent: "child" } }))
+  expect(reduceLog(child).items).toEqual([])
+
+  entries.push(
+    { seq: 6, ts: 6, kind: "prompt", payload: {} },
+    tool(7, "hidden"),
+    tool(8, "person"),
+    { seq: 9, ts: 9, kind: "permission_request", payload: { requestId: "p", toolCallId: "person" } },
+    refuse(10, "hidden"),
+  )
+  expect(reduceThread("code-mode-refusals", entries)).toMatchObject({ working: true, needs_you: true })
+  entries.push(
+    { seq: 11, ts: 11, kind: "permission_result", payload: { requestId: "p", optionId: "deny" } },
+    fail(12, "person", { rawOutput: { permissionDenied: true } }),
+    tool(13, "failure"),
+    fail(14, "failure"),
+    { seq: 15, ts: 15, kind: "turn_end", payload: {} },
+  )
+  const state = reduceThread("code-mode-refusals", entries)
+  expect(state).toEqual(reduceLog(entries))
+  expect(state).toMatchObject({ working: false, needs_you: false })
+  expect(state.items.filter((item) => item.kind === "tool").map((item) => item.data)).toMatchObject([
+    { toolCallId: "person", status: "failed" },
+    { toolCallId: "failure", status: "failed" },
+  ])
 })
 
 describe("helperSubagents", () => {

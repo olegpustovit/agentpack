@@ -20,6 +20,22 @@ func TestReduceLogWorkingDuringAgentStream(t *testing.T) {
 	}
 }
 
+func TestRefusalBeforeToolCallKeepsThreadIdle(t *testing.T) {
+	entries := []LogEntry{
+		{Kind: "tool_call_update", Payload: json.RawMessage(`{"toolCallId":"late","status":"failed","_codeModeRefused":true}`)},
+		{Kind: "tool_call", Payload: json.RawMessage(`{"toolCallId":"late","status":"pending"}`)},
+	}
+	for _, keepItems := range []bool{false, true} {
+		reducer := ThreadReducer{keepItems: keepItems}
+		for _, entry := range entries {
+			reducer.Apply(entry)
+		}
+		if state := reducer.State(); state.Working || state.NeedsYou || len(state.Items) != 0 {
+			t.Fatalf("keepItems=%v: late refused call changed thread state: %+v", keepItems, state)
+		}
+	}
+}
+
 func TestReduceLogElicitationResult(t *testing.T) {
 	entries := []LogEntry{
 		{Kind: "elicitation", Payload: json.RawMessage(`{"elicitationId":"e1","choices":["Direct"]}`)},
@@ -441,7 +457,7 @@ func TestThreadReducerWaitsForAskedChatReply(t *testing.T) {
 		t.Fatalf("reply did not close the wait: %+v", state.Waiting)
 	}
 	// A code-mode script's ask waits the same way.
-	if state = apply("tool_call", `{"toolCallId":"cell-1","title":"ask","_cell":"c1","rawInput":{"session_id":"session-d"}}`); len(state.Waiting) != 1 || state.Waiting[0].Peer != "session-d" {
+	if state = apply("tool_call", `{"toolCallId":"cell-1","title":"ask","_cell":"`+ScriptCallPrefix+`1234567890abcdef","rawInput":{"session_id":"session-d"}}`); len(state.Waiting) != 1 || state.Waiting[0].Peer != "session-d" {
 		t.Fatalf("script ask: %+v", state.Waiting)
 	}
 	apply("prompt", `{"text":{"text":"x"},"from":{"session":"session-d","kind":"reply"}}`)

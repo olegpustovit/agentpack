@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,8 @@ type HarnessClient struct {
 	// Refuse refuses a permission request before anyone is asked, given the tool's kind and raw
 	// input, so a code mode agent that cannot hide a tool acts through scripts instead.
 	Refuse func(kind string, rawInput any) bool
+	// CodeModeDenied identifies a native result denied by the harness's code mode hook.
+	CodeModeDenied func(rawOutput any) bool
 
 	// StoreImage saves images agents and tools send; nil shows them as a short text instead.
 	StoreImage ImageStore
@@ -38,6 +41,8 @@ type HarnessClient struct {
 	requestPrefix   string
 	requestSequence atomic.Uint64
 	updates         *notificationGate
+	toolMu          sync.Mutex
+	toolPermissions map[toolInputKey]bool // true if refused, false if sent to the broker; retained until the result
 }
 
 var _ sdkacp.Client = (*HarnessClient)(nil)
@@ -102,6 +107,11 @@ func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestP
 			kind = string(*p.ToolCall.Kind)
 		}
 		if c.Refuse(kind, p.ToolCall.RawInput) {
+			sub := subagentID(c.Log.subagentSession(string(p.SessionId)), p.ToolCall.Meta)
+			c.toolMu.Lock()
+			c.rememberToolPermission(p.ToolCall.ToolCallId, sub, true)
+			c.logCodeModeRefusal(p.ToolCall.ToolCallId, sub)
+			c.toolMu.Unlock()
 			return refusal(p.Options), nil
 		}
 	}
@@ -139,6 +149,11 @@ func (c *HarnessClient) askPermission(ctx context.Context, p sdkacp.RequestPermi
 	}
 	defer c.Broker.End(id)
 	subagent := subagentID(c.Log.subagentSession(string(p.SessionId)), p.ToolCall.Meta)
+	if c.CodeModeDenied != nil && p.SessionId != "" {
+		c.toolMu.Lock()
+		c.rememberToolPermission(p.ToolCall.ToolCallId, subagent, false)
+		c.toolMu.Unlock()
+	}
 	c.Log.Append("permission_request", time.Now().UnixMilli(), stampSubagent(permissionRequestPayload(id, p), subagent))
 	if autoApprove {
 		c.Broker.markPermissionReady(id, string(allow))
@@ -195,12 +210,63 @@ func (c *HarnessClient) SessionUpdate(ctx context.Context, n sdkacp.SessionNotif
 		c.SuppressUserEcho(n.Update.UserMessageChunk.Content) {
 		return nil
 	}
+	if c.Refuse != nil || c.CodeModeDenied != nil {
+		var id sdkacp.ToolCallId
+		var status sdkacp.ToolCallStatus
+		var output any
+		if call := n.Update.ToolCall; call != nil {
+			id, status, output = call.ToolCallId, call.Status, call.RawOutput
+		} else if update := n.Update.ToolCallUpdate; update != nil {
+			id, output = update.ToolCallId, update.RawOutput
+			if update.Status != nil {
+				status = *update.Status
+			}
+		}
+		if id != "" {
+			c.toolMu.Lock()
+			defer c.toolMu.Unlock()
+			key := toolInputKey{call: string(id), child: subagent}
+			refused, handled := c.toolPermissions[key]
+			if status == sdkacp.ToolCallStatusCompleted || status == sdkacp.ToolCallStatusFailed {
+				delete(c.toolPermissions, key)
+			}
+			if refused {
+				return nil // the refusal was already recorded before the agent could send this update
+			}
+			if !handled && c.CodeModeDenied != nil && c.CodeModeDenied(output) {
+				c.logCodeModeRefusal(id, subagent)
+				return nil
+			}
+		}
+	}
 	kind, payload := sessionUpdateLogEntry(n.Update, c.StoreImage)
 	if kind == "" {
 		return nil
 	}
 	c.Log.Append(kind, time.Now().UnixMilli(), stampSubagent(payload, subagent))
 	return nil
+}
+
+func (c *HarnessClient) rememberToolPermission(id sdkacp.ToolCallId, subagent string, refused bool) {
+	if id == "" {
+		return
+	}
+	if c.toolPermissions == nil {
+		c.toolPermissions = make(map[toolInputKey]bool)
+	}
+	c.toolPermissions[toolInputKey{call: string(id), child: subagent}] = refused
+}
+
+func (c *HarnessClient) logCodeModeRefusal(id sdkacp.ToolCallId, subagent string) {
+	if id == "" {
+		return
+	}
+	payload := mustJSON(struct {
+		ToolCallID sdkacp.ToolCallId `json:"toolCallId"`
+		Status     string            `json:"status"`
+		Refused    bool              `json:"_codeModeRefused"`
+	}{ToolCallID: id, Status: "failed", Refused: true})
+	c.Log.Append("tool_call_update", time.Now().UnixMilli(), stampSubagent(payload, subagent))
 }
 
 func (c *HarnessClient) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {

@@ -224,6 +224,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	client := acp.NewHarnessClient(workspace, log, broker)
 	client.AutoApprove = conv.BypassingPermissions
 	client.Refuse = acpLaunch.Refuse
+	client.CodeModeDenied = acpLaunch.CodeModeDenied
 	client.StoreImage = conv.storeImage
 	client.SuppressUserEcho = prompter.suppressUserEcho
 	process, err := connectACP(ctx, launch, workspace, &acpLaunch, client, io.MultiWriter(os.Stderr, stderr))

@@ -24,6 +24,8 @@ import (
 // shortcut: stream the answer's header first to lift this to the 30 minutes of a local command.
 const remoteShellLimit = 4 * time.Minute
 
+var errOldExecWorker = errors.New("the chat needs a restart to run sh")
+
 // Headers keep /api/exec's strict JSON contract compatible with older peers.
 const (
 	execHarnessHeader = "X-Agentpack-Exec-Harness"
@@ -80,6 +82,24 @@ func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest)
 	result, err = g.execOn(ctx, in, record.Session)
 	finishCellTool(ctx, record, network.ExecFinish{Call: asked.Call, Cell: in.Cell, Result: result.ForLog()}, err)
 	return result, err
+}
+
+// LogCellScript writes the execute row to the chat's own worker. Only workers without the route
+// use legacy cell IDs. A failed write must never make a new cell eligible for guessed ownership.
+func (g *Gateway) LogCellScript(ctx context.Context, chat string, in network.CellScriptUpdate) bool {
+	ctx, event := obs.Start(context.WithoutCancel(ctx), "gateway.code_cell", "script_row")
+	defer event.End()
+	event.Set("session_id", chat)
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	record, err := g.workerRecord(ctx, chat)
+	if err == nil {
+		err = workerExec(ctx, record, "/exec/script", in, new(any))
+	}
+	if err != nil {
+		event.Fail(errors.New("could not record script row"))
+	}
+	return !errors.Is(err, errOldExecWorker)
 }
 
 // BeginCellTool logs the start of a catalog tool and returns its best-effort finish function.
@@ -246,7 +266,7 @@ func workerExec(ctx context.Context, record network.WorkerRecord, path string, b
 	case http.StatusOK:
 		return json.NewDecoder(response.Body).Decode(out)
 	case http.StatusNotFound:
-		return errors.New("the chat needs a restart to run sh")
+		return errOldExecWorker
 	}
 	message, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
 	return errors.New(strings.TrimSpace(string(message)))

@@ -27,7 +27,19 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	// Cursor's server defines its tools and nothing hides them. Code mode refuses the commands it
 	// asks permission for, and codeModeHook denies writes, deletes and MCP tools, which it never
 	// asks for (verified on cursor-agent 2026.12.01).
-	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true, Refuse: refuseActing(ctx.CodeMode)}, nil
+	result := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true, Refuse: refuseActing(ctx.CodeMode)}
+	if ctx.CodeMode {
+		result.CodeModeDenied = codeModeDenied
+	}
+	return result, nil
+}
+
+// shortcut: Cursor exposes a shared permissionDenied flag for hook and policy denials. Use
+// the hook reason if Cursor includes it in ACP output.
+func codeModeDenied(rawOutput any) bool {
+	output, _ := rawOutput.(map[string]any)
+	denied, _ := output["permissionDenied"].(bool)
+	return denied
 }
 
 // refuseActing refuses, in code mode, the commands and edits Cursor asks permission for.
@@ -35,7 +47,9 @@ func refuseActing(codeMode bool) func(string, any) bool {
 	if !codeMode {
 		return nil
 	}
-	return func(kind string, _ any) bool { return slices.Contains([]string{"execute", "edit", "delete", "move"}, kind) }
+	return func(kind string, _ any) bool {
+		return slices.Contains([]string{"execute", "edit", "delete", "move"}, kind)
+	}
 }
 
 // codeModeEnv marks a code mode chat's Cursor process; the shared fake home's hook reads it.

@@ -3,6 +3,9 @@ package network
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -93,6 +96,14 @@ func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 		call := shell.begin(req.Title, req.Cell, "cell-", sdkacp.ToolKindOther, req.Input)
 		return map[string]string{"call": call}, nil
 	})
+	serve("/exec/script", func(_ context.Context, shell *chatShell, r *http.Request, w http.ResponseWriter) (any, error) {
+		var update CellScriptUpdate
+		// The MCP request allows 1 MiB. JSON may re-encode each source byte as six bytes.
+		if !ReadJSONLimit(w, r, &update, 7<<20) {
+			return nil, errBadExec
+		}
+		return map[string]bool{"done": true}, shell.logScript(update)
+	})
 	serve("/exec/done", func(_ context.Context, shell *chatShell, r *http.Request, w http.ResponseWriter) (any, error) {
 		var req ExecFinish
 		if !ReadJSON(w, r, &req) {
@@ -109,6 +120,46 @@ func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 
 // errBadExec marks a request ReadJSON already answered.
 var errBadExec = errors.New("invalid exec request")
+
+func (s *chatShell) logScript(update CellScriptUpdate) error {
+	if id, err := hex.DecodeString(update.CellID); err != nil || len(id) != 8 {
+		return errors.New("invalid script cell ID")
+	}
+	call := sdkacp.ToolCallId(acp.ScriptCallPrefix + update.CellID)
+	if update.Code != nil {
+		// shortcut: keep very large source on the harness row until both rows can share it.
+		// Sixfold JSON escaping must still fit the conversation's replay buffer.
+		var input map[string]string
+		if len(*update.Code) <= 512<<10 {
+			input = map[string]string{"code": *update.Code}
+		}
+		s.client.LogCellUpdate(sdkacp.StartToolCall(call, "execute",
+			sdkacp.WithStartKind(sdkacp.ToolKindOther), sdkacp.WithStartStatus(sdkacp.ToolCallStatusInProgress),
+			sdkacp.WithStartRawInput(input)), "")
+		return nil
+	}
+	var result struct {
+		CellID  string `json:"cell_id"`
+		Running bool   `json:"running"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(update.Result, &result); err != nil || result.CellID != update.CellID {
+		return errors.New("invalid script cell result")
+	}
+	status := sdkacp.ToolCallStatusCompleted
+	if result.Running {
+		status = sdkacp.ToolCallStatusInProgress
+	} else if result.Error != "" {
+		status = sdkacp.ToolCallStatusFailed
+	}
+	var content []sdkacp.ToolCallContent
+	for _, image := range update.Images {
+		content = append(content, sdkacp.ToolContent(sdkacp.ImageBlock(base64.StdEncoding.EncodeToString(image.Data), image.MIMEType)))
+	}
+	s.client.LogCellUpdate(sdkacp.UpdateToolCall(call, sdkacp.WithUpdateTitle("execute"),
+		sdkacp.WithUpdateStatus(status), sdkacp.WithUpdateRawOutput(update.Result), sdkacp.WithUpdateContent(content)), "")
+	return nil
+}
 
 // begin logs a tool call of cell, as the agent's own calls are.
 func (s *chatShell) begin(title, cell, prefix string, kind sdkacp.ToolKind, input any) string {

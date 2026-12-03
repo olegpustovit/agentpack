@@ -167,6 +167,9 @@ func TranscriptItem(entry acp.LogEntry) (McpTranscriptItem, bool) {
 	case "agent_thought_chunk":
 		item.Kind, item.Text = "thought", body.Text.Text
 	case "tool_call", "tool_call_update":
+		if strings.HasPrefix(body.ToolCallID, acp.ScriptCallPrefix) {
+			return item, false // The harness's MCP row already appears in the agent-facing transcript.
+		}
 		item.Kind, item.ID, item.Text, item.Status = "tool", body.ToolCallID, body.Title, body.Status
 	case "permission_request":
 		item.Kind, item.ID, item.Text = "permission", body.RequestID, body.Summary

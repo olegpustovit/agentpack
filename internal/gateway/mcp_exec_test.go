@@ -71,6 +71,31 @@ func okWorker(path string) (int, string) {
 	return http.StatusOK, `{"exit_code":0,"output":"here\n","truncated":false}`
 }
 
+func TestLogCellScriptToleratesAnOlderWorker(t *testing.T) {
+	h := newOAuthHarness(t)
+	chatFixture(t, h, "session-a", "")
+	code := "// @exec: {}\nreturn 42"
+	update := network.CellScriptUpdate{CellID: "1234567890abcdef", Code: &code}
+	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusInternalServerError} {
+		calls := execWorker(t, h, "session-a", func(string) (int, string) {
+			return status, `{"done":true}`
+		})
+		if supportsScriptRows := h.gateway.LogCellScript(execCtx(t), "session-a", update); supportsScriptRows != (status != http.StatusNotFound) {
+			t.Fatalf("worker status %d: supports script rows=%t", status, supportsScriptRows)
+		}
+		got := calls.list()
+		if len(got) != 1 {
+			t.Fatalf("worker calls: %v", got)
+		}
+		path, body, _ := strings.Cut(got[0], " ")
+		var logged network.CellScriptUpdate
+		if path != "/exec/script" || json.Unmarshal([]byte(body), &logged) != nil ||
+			logged.CellID != update.CellID || logged.Code == nil || *logged.Code != code {
+			t.Fatalf("script update: %v", got)
+		}
+	}
+}
+
 func TestExecOnTheChatsMachineGoesToItsWorker(t *testing.T) {
 	h := newOAuthHarness(t)
 	chatFixture(t, h, "session-a", "")

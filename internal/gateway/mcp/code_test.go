@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -25,6 +26,7 @@ type recordingHost struct {
 	execs        []network.ExecRequest
 	legacyOutput bool
 	start        func(string, network.CellToolStart) func(json.RawMessage, error)
+	script       func(network.CellScriptUpdate)
 }
 
 func (h *recordingHost) Exec(_ context.Context, _ string, in network.ExecRequest) (network.ExecResult, error) {
@@ -50,6 +52,14 @@ func (h *recordingHost) BeginCellTool(_ context.Context, chat string, in network
 	return nil
 }
 
+func (h *recordingHost) LogCellScript(_ context.Context, _ string, update network.CellScriptUpdate) bool {
+	if h.script == nil {
+		return false
+	}
+	h.script(update)
+	return true
+}
+
 func TestCatalogToolRowsAreBestEffort(t *testing.T) {
 	m, h := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-rows")
@@ -66,7 +76,7 @@ func TestCatalogToolRowsAreBestEffort(t *testing.T) {
 			return func(out json.RawMessage, err error) { output, toolErr = out, err }
 		}
 		_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
-			Code: `return (await tools.list_nodes({})).nodes[0].id;`,
+			Code: "// @exec: {\"yield_time_ms\":60000}\n" + `return (await tools.list_nodes({})).nodes[0].id;`,
 		})
 		if err != nil || out.Error != "" || out.Result != "local" {
 			t.Fatalf("unavailable=%v: %+v, %v", unavailable, out, err)
@@ -234,7 +244,14 @@ func withChatActor(t *testing.T, m *Server, chat string) context.Context {
 }
 
 func TestNestedToolCallSurvivesYield(t *testing.T) {
-	m, _ := testCodeServer(t)
+	m, h := testCodeServer(t)
+	var updates []network.CellScriptUpdate
+	h.script = func(update network.CellScriptUpdate) { updates = append(updates, update) }
+	var nested network.CellToolStart
+	h.start = func(_ string, in network.CellToolStart) func(json.RawMessage, error) {
+		nested = in
+		return nil
+	}
 	release := make(chan struct{})
 	m.codeCat.add(toolCatalogEntry{
 		name: "echo", description: "echo", call: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
@@ -253,17 +270,33 @@ func TestNestedToolCallSurvivesYield(t *testing.T) {
 	ctx := withChatActor(t, m, "chat-1")
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	_, first, err := m.codeMode.handleExecute(callCtx, m.codeCat, codeExecuteIn{
-		Code: `const response = tools.echo({x:1}); text('before'); yield_control(); const result = await response; text('after'); return result.x;`,
-	})
+	code := "// @exec: {\"yield_time_ms\":60000}\n" + `const response = tools.echo({x:1}); text('before'); yield_control(); const result = await response; text('after'); return result.x;`
+	reply, first, err := m.codeMode.handleExecute(callCtx, m.codeCat, codeExecuteIn{Code: code})
 	if err != nil || !first.Running || first.CellID == "" || first.Output != "before" || !strings.Contains(first.Message, "wait_cell") {
 		t.Fatalf("execute: %+v, %v", first, err)
+	}
+	if reply.StructuredContent != nil || reply.Meta != nil {
+		t.Fatalf("execute added transcript fields to its MCP response: %+v", reply)
 	}
 	cancel()
 	close(release)
 	_, last, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID})
 	if err != nil || last.Running || last.Error != "" || last.Result != float64(1) || last.Output != "after" {
 		t.Fatalf("execute: %+v; wait: %+v, %v", first, last, err)
+	}
+	if nested.Cell != acp.ScriptCallPrefix+first.CellID || nested.Title != "echo" {
+		t.Fatalf("nested: %+v", nested)
+	}
+	if len(updates) != 3 || updates[0].CellID != first.CellID || updates[0].Code == nil || *updates[0].Code != code {
+		t.Fatalf("script updates: %+v", updates)
+	}
+	for i, want := range []codeExecuteOut{first, last} {
+		var got codeExecuteOut
+		update := updates[i+1]
+		if err := json.Unmarshal(update.Result, &got); err != nil || update.CellID != first.CellID ||
+			got.CellID != first.CellID || got.Running != want.Running || got.Output != want.Output || got.Result != want.Result {
+			t.Fatalf("script update %d: %+v, %v", i, got, err)
+		}
 	}
 	if _, _, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID}); err == nil || err.Error() != "unknown cell" {
 		t.Fatalf("wait after consuming final result: %v", err)
@@ -318,7 +351,7 @@ func TestTerminateStopsCell(t *testing.T) {
 		t.Fatalf("execute: %+v, %v", first, err)
 	}
 	_, out, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID, Terminate: true})
-	if err != nil || out.Running || out.Error != context.Canceled.Error() {
+	if err != nil || out.Running || out.Error != "Stopped by wait_cell terminate" {
 		t.Fatalf("terminate: %+v, %v", out, err)
 	}
 }
@@ -339,7 +372,7 @@ func TestWaitCellRejectsOtherChats(t *testing.T) {
 		}
 	}
 	_, last, err := m.codeMode.handleWait(owner, codeWaitIn{CellID: first.CellID, Terminate: true})
-	if err != nil || last.Error != context.Canceled.Error() {
+	if err != nil || last.Error != "Stopped by wait_cell terminate" {
 		t.Fatalf("owner wait: %+v, %v", last, err)
 	}
 }
@@ -433,8 +466,16 @@ func TestCodeCellTimersAndExit(t *testing.T) {
 }
 
 func TestCodeErrorLine(t *testing.T) {
-	m, _ := testCodeServer(t)
+	m, h := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-error")
+	var recorded codeExecuteOut
+	h.script = func(update network.CellScriptUpdate) {
+		if update.Result != nil {
+			if err := json.Unmarshal(update.Result, &recorded); err != nil {
+				t.Errorf("recorded script result: %v", err)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		code, message string
 		line          int
@@ -446,6 +487,9 @@ func TestCodeErrorLine(t *testing.T) {
 		_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: tc.code})
 		if err != nil || !strings.Contains(out.Error, tc.message) || out.Line != tc.line {
 			t.Fatalf("got %+v, %v, want %q at line %d", out, err, tc.message, tc.line)
+		}
+		if recorded.CellID != out.CellID || recorded.Error != out.Error || recorded.Line != out.Line || recorded.Running {
+			t.Fatalf("recorded failed script: %+v, execute returned %+v", recorded, out)
 		}
 	}
 }
@@ -634,7 +678,7 @@ func TestWaitCellOverMCP(t *testing.T) {
 	first := call("execute", map[string]any{
 		"code": `text("first"); yield_control(); text("abcdefghijklmnop"); return "ok";`,
 	})
-	match := regexp.MustCompile(`^first\nScript running with cell ID ([0-9a-f]+)\. Call wait_cell with this cell_id\.$`).FindStringSubmatch(first)
+	match := regexp.MustCompile(`^first\nScript running for \d+s with cell ID ([0-9a-f]+)\. Call wait_cell with this cell_id\.$`).FindStringSubmatch(first)
 	if match == nil {
 		t.Fatalf("execute: %q", first)
 	}
@@ -704,7 +748,8 @@ func TestOversizedCodeResultIsCut(t *testing.T) {
 
 func TestCodeToolSearchShellTypes(t *testing.T) {
 	m, _ := testCodeServer(t)
-	_, out, err := m.codeMode.handleSearch(t.Context(), m.codeCat, codeSearchIn{Query: "sh", Limit: 1})
+	m.codeCat.add(toolCatalogEntry{name: "mcp__test__sh_history", description: "Read shell history."})
+	_, out, err := m.codeMode.handleSearch(t.Context(), m.codeCat, codeSearchIn{Query: "tools.sh", Limit: 1})
 	for _, want := range []string{"declare function sh(input: string | {", "cmd: string;", "node?: string;", "Promise<{", "exit_code: number;", "stdout: string;", "stderr: string;"} {
 		if err != nil || !strings.Contains(out.Declarations, want) {
 			t.Fatalf("want %q in %q, err=%v", want, out.Declarations, err)
@@ -757,7 +802,7 @@ func TestCodeCellTerminationCancelsNestedTool(t *testing.T) {
 		t.Fatal("tool never started")
 	}
 	_, last, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID, Terminate: true})
-	if err != nil || last.Error != context.Canceled.Error() {
+	if err != nil || last.Error != "Stopped by wait_cell terminate" {
 		t.Fatalf("terminate: %+v, %v", last, err)
 	}
 	select {
@@ -788,6 +833,18 @@ func TestToolsShRejectsMisnamedOrEmptyCommand(t *testing.T) {
 	}
 }
 
+func TestCodeOutputPreservesCaughtToolErrors(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-print-errors")
+	code := `const results = await Promise.allSettled([tools.sh("")]); text(new Error("top-level")); text(results); return results;`
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: code})
+	const reason = `"reason":"Error: sh needs a command`
+	result, marshalErr := json.Marshal(out.Result)
+	if err != nil || marshalErr != nil || out.Error != "" || !strings.HasPrefix(out.Output, "Error: top-level") || !strings.Contains(out.Output, reason) || !strings.Contains(string(result), reason) {
+		t.Fatalf("expected the tool error in printed output and result: %+v, %v", out, err)
+	}
+}
+
 func TestCodeContentIsPlainText(t *testing.T) {
 	for _, tc := range []struct {
 		out  codeExecuteOut
@@ -796,6 +853,7 @@ func TestCodeContentIsPlainText(t *testing.T) {
 		{codeExecuteOut{Output: "ok \"pkg\"\n", Result: map[string]any{"exit_code": 0}}, "ok \"pkg\"\n{\"exit_code\":0}"},
 		{codeExecuteOut{Result: "line 1\nline 2"}, "line 1\nline 2"},
 		{codeExecuteOut{Error: "boom", Line: 3}, "Error at line 3: boom"},
+		{codeExecuteOut{Error: "Error: command timed out"}, "Error: command timed out"},
 		{codeExecuteOut{Running: true, Message: "Script running with cell ID c1. Call wait_cell with this cell_id."}, "Script running with cell ID c1. Call wait_cell with this cell_id."},
 		{codeExecuteOut{}, "(no output)"},
 	} {
@@ -853,5 +911,35 @@ func TestScriptToolCallRejectsUnknownFields(t *testing.T) {
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `return await tools.reply({task_id: "t1", message: "Copper"});`})
 	if err != nil || !strings.Contains(out.Error, `reply: unknown field "message"; it takes {`) || !strings.Contains(out.Error, "text") {
 		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+func TestTextValuesStartOnTheirOwnLine(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctx := withChatActor(t, m, "chat-text-lines")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `text("a"); text({b: 1}); text("c\n"); text("d");`})
+	if err != nil || out.Output != "a\n{\"b\":1}\nc\nd" {
+		t.Fatalf("text: %q, %v", out.Output, err)
+	}
+}
+
+func TestRunningCellNamesTheCallItWaitsOn(t *testing.T) {
+	now := time.Now()
+	c := &codeCell{id: "abc", started: now.Add(-42 * time.Second)}
+	if got := c.progress(now); got != "Script running for 42s with cell ID abc. Call wait_cell with this cell_id." {
+		t.Fatalf("idle: %q", got)
+	}
+	done := c.track("sh go test ./...")
+	c.inflight[1] = codeInflight{title: "sh go test ./...", started: now.Add(-40 * time.Second)}
+	c.track("read a.go")
+	if got := c.progress(now); got != "Script running for 42s with cell ID abc. Waiting on sh go test ./... (40s) and 1 more. Call wait_cell with this cell_id." {
+		t.Fatalf("busy: %q", got)
+	}
+	done()
+	if len(c.inflight) != 1 {
+		t.Fatalf("inflight after done: %v", c.inflight)
+	}
+	if got := ansiEscape.ReplaceAllString("\x1b[32m✓\x1b[39m ok \x1b[2K", ""); got != "✓ ok " {
+		t.Fatalf("ansi: %q", got)
 	}
 }

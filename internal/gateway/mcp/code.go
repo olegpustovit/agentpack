@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -248,12 +249,15 @@ func (e *codeEngine) handleExecute(ctx context.Context, cat *catalog, in codeExe
 	}
 	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), codeMaxCellLife)
 	cell := &codeCell{
-		e: e, id: id, chat: actor.Chat, ctx: runCtx, cancel: cancel,
-		maxOutputTokens: limits.MaxOutputTokens, done: make(chan struct{}), yield: make(chan struct{}, 1), waiters: 1,
+		e: e, id: id, logID: id, chat: actor.Chat, ctx: runCtx, cancel: cancel,
+		maxOutputTokens: limits.MaxOutputTokens, done: make(chan struct{}), yield: make(chan struct{}, 1), waiters: 1, started: time.Now(),
 	}
 	if err := e.reserveCell(cell); err != nil {
 		cancel()
 		return nil, codeExecuteOut{}, err
+	}
+	if e.m.host.LogCellScript(ctx, cell.chat, network.CellScriptUpdate{CellID: id, Code: &in.Code}) {
+		cell.logID = acp.ScriptCallPrefix + id
 	}
 	go cell.start(cat, code)
 
@@ -286,6 +290,10 @@ func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSear
 		limit = 10
 	}
 	terms := strings.Fields(strings.ToLower(in.Query))
+	for i, term := range terms {
+		terms[i] = strings.TrimPrefix(term, "tools.")
+	}
+	query := strings.Join(terms, " ")
 	type scored struct {
 		score int
 		entry toolCatalogEntry
@@ -307,10 +315,14 @@ func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSear
 		if codeExcluded[entry.name] {
 			continue
 		}
-		text := strings.ToLower(entry.name + " " + entry.description)
+		name := strings.ToLower(entry.name)
+		text := name + " " + strings.ToLower(entry.description)
 		score := 0
+		if name == query {
+			score++
+		}
 		for _, term := range terms {
-			if strings.Contains(entry.name, term) {
+			if strings.Contains(name, term) {
 				score += 4
 			}
 			if strings.Contains(text, term) {
@@ -374,7 +386,7 @@ func (e *codeEngine) forgetCell(id string) {
 
 type codeCell struct {
 	e               *codeEngine
-	id, chat        string
+	id, logID, chat string
 	ctx             context.Context
 	cancel          context.CancelFunc
 	maxOutputTokens int
@@ -393,6 +405,56 @@ type codeCell struct {
 
 	// Only the VM goroutine updates the nested call count.
 	nested int
+
+	// started and inflight give a running cell's progress: how long it has run and what it waits on.
+	started  time.Time
+	inflight map[int]codeInflight
+	lastCall int
+}
+
+type codeInflight struct {
+	title   string
+	started time.Time
+}
+
+// track records a nested call as in flight until the returned func runs.
+func (c *codeCell) track(title string) func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastCall++
+	id := c.lastCall
+	if c.inflight == nil {
+		c.inflight = map[int]codeInflight{}
+	}
+	c.inflight[id] = codeInflight{title: title, started: time.Now()}
+	return func() {
+		c.mu.Lock()
+		delete(c.inflight, id)
+		c.mu.Unlock()
+	}
+}
+
+// progress is the running reply: elapsed time and the oldest call still in flight. Callers hold c.mu.
+func (c *codeCell) progress(now time.Time) string {
+	msg := fmt.Sprintf("Script running for %s with cell ID %s.", now.Sub(c.started).Round(time.Second), c.id)
+	var oldest *codeInflight
+	for _, call := range c.inflight {
+		if oldest == nil || call.started.Before(oldest.started) {
+			oldest = &call
+		}
+	}
+	if oldest != nil {
+		title := oldest.title
+		if len(title) > 120 {
+			title = title[:120] + "…"
+		}
+		more := ""
+		if n := len(c.inflight) - 1; n > 0 {
+			more = fmt.Sprintf(" and %d more", n)
+		}
+		msg += fmt.Sprintf(" Waiting on %s (%s)%s.", title, now.Sub(oldest.started).Round(time.Second), more)
+	}
+	return msg + " Call wait_cell with this cell_id."
 }
 
 func (c *codeCell) finished() bool {
@@ -402,6 +464,16 @@ func (c *codeCell) finished() bool {
 	default:
 		return false
 	}
+}
+
+// appendText starts a text() value on its own line when the output so far ends mid-line.
+func (c *codeCell) appendText(s string) {
+	c.mu.Lock()
+	if out := c.output.String(); out != "" && s != "" && !strings.HasSuffix(out, "\n") && !strings.HasPrefix(s, "\n") {
+		s = "\n" + s
+	}
+	c.mu.Unlock()
+	c.appendOutput(s)
 }
 
 func (c *codeCell) appendOutput(s string) {
@@ -444,8 +516,7 @@ func (c *codeCell) appendImage(url string) error {
 }
 
 // codeContent is what the agent reads: script output and result as plain text, because a JSON
-// envelope escaped every newline and quote of a command's log once more. Structured content keeps
-// the fields for clients that read it.
+// envelope escaped every newline and quote of a command's log once more.
 func codeContent(out codeExecuteOut) *mcp.CallToolResult {
 	var parts []string
 	add := func(s string) {
@@ -462,10 +533,12 @@ func codeContent(out codeExecuteOut) *mcp.CallToolResult {
 		add(string(data))
 	}
 	if out.Error != "" {
+		// A thrown Error already reads "Error: …"; one prefix is enough.
+		message := strings.TrimPrefix(out.Error, "Error: ")
 		if out.Line > 0 {
-			add(fmt.Sprintf("Error at line %d: %s", out.Line, out.Error))
+			add(fmt.Sprintf("Error at line %d: %s", out.Line, message))
 		} else {
-			add("Error: " + out.Error)
+			add("Error: " + message)
 		}
 	}
 	add(out.Message)
@@ -476,7 +549,7 @@ func codeContent(out codeExecuteOut) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: content}
 }
 
-func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
+func (c *codeCell) readOutput(out *codeExecuteOut, tokens int) {
 	budget := min(tokens, codeOutputBudget/4) * 4
 	raw, produced := c.output.String(), c.produced+out.errorCutBytes
 	if out.Error != "" {
@@ -499,11 +572,6 @@ func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 		budget -= image.size
 		produced -= image.size
 	}
-	c.images = nil
-	c.imageBytes = 0
-	c.output.Reset()
-	c.produced = 0
-
 	if produced <= budget {
 		out.Output = raw
 		return
@@ -523,6 +591,31 @@ func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
 		}
 		keep = max(0, budget-len(marker))
 	}
+}
+
+func (c *codeCell) takeOutput(out *codeExecuteOut, tokens int) {
+	c.readOutput(out, tokens)
+	c.images, c.imageBytes, c.produced = nil, 0, 0
+	c.output.Reset()
+}
+
+// logResult snapshots the unread output for the conversation without consuming the MCP response.
+func (c *codeCell) logResult(out codeExecuteOut) {
+	if !strings.HasPrefix(c.logID, acp.ScriptCallPrefix) {
+		return
+	}
+	out.CellID, out.Message = c.id, ""
+	c.readOutput(&out, codeOutputBudget/4)
+	result, err := json.Marshal(out)
+	if err != nil {
+		return // Script returns are already JSON from the VM.
+	}
+	update := network.CellScriptUpdate{CellID: c.id, Result: result}
+	for _, content := range out.images {
+		image := content.(*mcp.ImageContent)
+		update.Images = append(update.Images, network.CellScriptImage{Data: image.Data, MIMEType: image.MIMEType})
+	}
+	c.e.m.host.LogCellScript(c.ctx, c.chat, update)
 }
 
 func codeTextPrefix(s string, budget int) int {
@@ -582,10 +675,16 @@ func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bo
 		}
 		c.expiry = nil
 		out = c.result
+		if terminate && strings.Contains(out.Error, context.Canceled.Error()) {
+			out.Error, out.Line = "Stopped by wait_cell terminate", 0
+		}
 		c.e.forgetCell(c.id)
 	} else {
 		out.Running = true
-		out.Message = fmt.Sprintf("Script running with cell ID %s. Call wait_cell with this cell_id.", c.id)
+		out.Message = c.progress(time.Now())
+		if c.produced > 0 {
+			c.logResult(out)
+		}
 	}
 	out.CellID = c.id
 	tokens := limits.MaxOutputTokens
@@ -614,6 +713,7 @@ func (c *codeCell) start(cat *catalog, code string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.result = out
+	c.logResult(out)
 	c.expiry = time.AfterFunc(codeCellRetention, func() { c.e.forgetCell(c.id) })
 	close(c.done)
 }
@@ -734,12 +834,14 @@ func (c *codeCell) callFile(op string) func(context.Context, json.RawMessage) (j
 			New: cmp.Or(in.New, in.NewString), ReplaceAll: in.ReplaceAll, Offset: in.Offset, Limit: in.Limit, Patch: cmp.Or(in.Patch, in.Input),
 		}
 		if err != nil {
-			if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: file.Title(), Input: data}); finish != nil {
+			if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.logID, Title: file.Title(), Input: data}); finish != nil {
 				finish(nil, err)
 			}
 			return nil, err
 		}
-		out, err := c.e.m.host.Exec(ctx, c.chat, network.ExecRequest{Cmd: file.Title(), Cwd: in.Cwd, Node: in.Node, Cell: c.id, File: &file})
+		done := c.track(file.Title())
+		out, err := c.e.m.host.Exec(ctx, c.chat, network.ExecRequest{Cmd: file.Title(), Cwd: in.Cwd, Node: in.Node, Cell: c.logID, File: &file})
+		done()
 		if err != nil {
 			return nil, err
 		}
@@ -748,8 +850,10 @@ func (c *codeCell) callFile(op string) func(context.Context, json.RawMessage) (j
 }
 
 func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.RawMessage, call func(context.Context, json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
-	finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: name, Input: input})
+	finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.logID, Title: name, Input: input})
+	done := c.track(name)
 	out, err := call(ctx, input)
+	done()
 	if finish != nil {
 		finish(out, err)
 	}
@@ -778,21 +882,26 @@ func (c *codeCell) callShell(ctx context.Context, data json.RawMessage) (json.Ra
 		err = errors.New(`sh needs a command: tools.sh("go test ./...") or tools.sh({cmd: "go test ./..."})`)
 	}
 	if err != nil {
-		if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.id, Title: "sh", Input: data}); finish != nil {
+		if finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.logID, Title: "sh", Input: data}); finish != nil {
 			finish(nil, err)
 		}
 		return nil, err
 	}
-	req := network.ExecRequest{Cmd: input.Cmd, Cwd: input.Cwd, TimeoutMS: input.TimeoutMS, Node: input.Node, Cell: c.id}
+	req := network.ExecRequest{Cmd: input.Cmd, Cwd: input.Cwd, TimeoutMS: input.TimeoutMS, Node: input.Node, Cell: c.logID}
+	done := c.track("sh " + input.Cmd)
 	out, err := c.e.m.host.Exec(ctx, c.chat, req)
+	done()
 	if err != nil {
 		return nil, err
 	}
 	if out.Stdout == "" && out.Stderr == "" {
 		out.Stdout = out.Output // An older peer answers with the combined output only.
 	}
-	return json.Marshal(codeShellOut{ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr, Truncated: out.Truncated})
+	// Color codes only cost the agent tokens.
+	return json.Marshal(codeShellOut{ExitCode: out.ExitCode, Stdout: ansiEscape.ReplaceAllString(out.Stdout, ""), Stderr: ansiEscape.ReplaceAllString(out.Stderr, ""), Truncated: out.Truncated})
 }
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 func (c *codeCell) yieldOutput() {
 	c.mu.Lock()

@@ -294,6 +294,38 @@ test.describe("kit styling", () => {
     expect(await style(dock, "backdrop-filter")).not.toBe("none")
     await expect(page.locator('[data-slot="plan-pill"]')).toContainText("Publish the branch")
   })
+
+  test("script kit styling uses secondary text, danger text and the row hover", async ({ page }) => {
+    await desktop(page)
+    const body = [
+      { seq: 1, ts: 1, kind: "tool_call", payload: { toolCallId: "script-ok", title: "mcp__agentpack__execute", status: "completed", rawOutput: { cell_id: "ok", result: 42 } } },
+      { seq: 2, ts: 2, kind: "tool_call", payload: { toolCallId: "script-error", title: "mcp__agentpack__execute", status: "completed", rawOutput: { cell_id: "bad", error: "Missing file" } } },
+    ].map((entry) => `${JSON.stringify(entry)}\n`).join("")
+    await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, transport: "acp", state: { ...session.state, running: false } }] }))
+    await page.route("**/api/sessions/*/conversation", (route) => route.fulfill({ body, contentType: "application/x-ndjson" }))
+    await page.goto("/sessions/local/local-one")
+
+    const scripts = page.locator('[data-slot="script-card"] > summary')
+    await scripts.filter({ hasText: "Script failed" }).hover()
+    const { actual, expected, icons } = await scripts.evaluateAll(([success, failure]) => {
+      const probe = document.createElement("span")
+      success!.append(probe)
+      const token = (name: string) => {
+        probe.style.backgroundColor = `var(${name})`
+        return getComputedStyle(probe).backgroundColor
+      }
+      const actual = {
+        secondary: getComputedStyle(success!).color,
+        danger: getComputedStyle(failure!).color,
+        hover: getComputedStyle(failure!).backgroundColor,
+      }
+      const expected = { secondary: token("--text-2"), danger: token("--danger-word"), hover: token("--hover") }
+      probe.remove()
+      return { actual, expected, icons: [success, failure].flatMap((row) => [...row!.querySelectorAll("svg, [role=img]")]).length }
+    })
+    expect(actual).toEqual(expected)
+    expect(icons).toBe(0)
+  })
 })
 
 // Behaviour of the conversation pane: Chromium only, it cannot differ by engine.

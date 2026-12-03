@@ -12,17 +12,17 @@ import { cn } from "@/lib/utils"
 import type { GoalState } from "@/lib/api-types"
 import { clock, goalStateWords } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
-import { promptSender, promptText, type CompactionPayload, type NoticePayload, type PromptFrom, type RetryStatus, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
+import { promptSender, promptText, type CellResult, type CompactionPayload, type NoticePayload, type PromptFrom, type RetryStatus, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
 import { compactCount, SubagentCard, subagentRunning } from "./subagent-card"
 import { AgentMessageBody } from "./agent-message"
 import { ToolOutput } from "./tool-output"
-import { scriptSource } from "./script-cells"
+import { scriptTool } from "./script-cells"
 import { chunkAttachments, isOpenRequest } from "./reducer"
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { QuickLook } from "./quick-look"
 import { listDiffChanges } from "./diff-summary"
 import { failureReason, mcpIcon, McpTitle, rawOutputText } from "./tool-title"
-import { mcpCall } from "./mcp-call"
+import { mcpCall, record } from "./mcp-call"
 
 // The diff library loads with the first opened diff, not with the chat.
 const ToolDiffBody = lazy(() => import("./tool-diff").then((module) => ({ default: module.ToolDiffBody })))
@@ -271,29 +271,90 @@ export function unwrapShell(command: string): string {
   return single ? single[1]! : command
 }
 
+function scriptCall(tool: ToolPayload): { verb: string; noun: string; target: string; title?: string } {
+  const mcp = mcpCall(tool)
+  if (mcp) return { verb: "Called", noun: "tool", target: `${mcp.server}.${mcp.tool}` }
+  const input = record(tool.rawInput)
+  const op = input?.op ?? tool.kind
+  const title = toolTitle(tool)
+  const path = toolPath(input)
+  if (op === "read") return { verb: "Read", noun: "file", target: path ?? title, title: path ? undefined : title }
+  if (op === "write") return { verb: "Wrote", noun: "file", target: path ?? title, title: path ? undefined : title }
+  if (op === "edit") return { verb: "Edited", noun: "file", target: path ?? title, title: path ? undefined : title }
+  const command = tool.command ?? (typeof input?.command === "string" ? input.command : undefined)
+  if (command || op === "execute" || op === "terminal") {
+    return { verb: "Ran", noun: "command", target: unwrapShell(command || title) }
+  }
+  return { verb: "Called", noun: "tool", target: title, title }
+}
+
+function scriptRunning(tool: ToolPayload, result?: CellResult) {
+  return !result?.error && (result?.running === true || tool.status === "in_progress")
+}
+
+function scriptCalls(rows: ThreadItem[]) {
+  return rows.filter((row) => scriptTool(row.data as ToolPayload) !== "wait_cell")
+}
+
+function runningScriptCall(rows: ThreadItem[]) {
+  return rows.findLast((row) => (row.data as ToolPayload).status === "in_progress")
+}
+
+function runningCallLabel(row?: ThreadItem) {
+  return `Running ${row ? scriptCall(row.data as ToolPayload).target : "script"}`
+}
+
+function scriptSummary(rows: ThreadItem[], running: boolean, error?: string) {
+  if (error) return `Script failed: ${error}`
+  const current = running ? runningScriptCall(rows) : undefined
+  if (running && !current) return runningCallLabel()
+  if (rows.length === 0) return "Ran script"
+  if (rows.length <= 3) return rows.map((row) => {
+    if (row === current) return runningCallLabel(row)
+    const { verb, target, title } = scriptCall(row.data as ToolPayload)
+    return title ?? `${verb} ${target}`
+  }).join(", ")
+  const counts = new Map<string, { noun: string; count: number }>()
+  for (const row of rows) {
+    if (row === current) continue
+    const { verb, noun } = scriptCall(row.data as ToolPayload)
+    counts.set(verb, { noun, count: (counts.get(verb)?.count ?? 0) + 1 })
+  }
+  const labels = [...counts].map(([verb, { noun, count }]) => `${verb} ${plural(count, noun)}`)
+  if (current) labels.push(runningCallLabel(current))
+  return labels.join(", ")
+}
+
+const toolSummaryClass = "-mx-(--s2) flex min-h-(--row-h) cursor-default list-none items-center gap-(--s3) rounded-(--r-row) px-(--s2) marker:content-none hover:bg-(--hover) [&::-webkit-details-marker]:hidden"
+
 // Inside a group, the group shows the images instead, so they stay visible while it is closed.
 function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?: boolean; machine?: string; sessionId?: string }) {
   const tool = item.data as ToolPayload
   const script = item.script
+  const calls = script ? scriptCalls(script.rows) : []
   const lastResult = script?.results.at(-1)
+  const running = Boolean(script && scriptRunning(tool, lastResult))
   const mcp = script ? undefined : mcpCall(tool)
   const shell = !script && !mcp && (tool.kind === "execute" || tool.kind === "terminal")
   const command = shell ? (tool.command ?? (tool.rawInput as { command?: string } | undefined)?.command) : undefined
-  const title = script ? "Run script" : command ? unwrapShell(command) : toolTitle(tool)
-  const status = lastResult ? lastResult.error ? "failed" : lastResult.running ? "in_progress" : "completed" : tool.status ?? "pending"
+  const title = command ? unwrapShell(command) : toolTitle(tool)
+  const status = tool.status ?? "pending"
   const Icon = mcp ? mcpIcon(mcp) : toolIcon(tool.kind)
   const hasDiff = (tool.content ?? []).some((block) => block.type === "diff" && (block.oldText || block.newText))
-  const output = toolOutput(tool)
+  const output = script ? "" : toolOutput(tool)
   const reason = mcp && status === "failed" ? failureReason(output, tool.rawOutput) : ""
   const terminalBody = shell ? output || (tool.kind === "terminal" ? command ?? "" : "") : ""
   const took = !script && item.ts !== undefined && item.endTs !== undefined && item.endTs - item.ts >= 1000 ? formatDuration(item.endTs - item.ts) : ""
   const { open, onToggle } = useOpen(Boolean(!script && fresh && (hasDiff || terminalBody)))
   const input = open && !script && !hasDiff && !terminalBody ? shortInput(mcp ? mcp.args : tool.rawInput) : ""
-  const source = open && script ? scriptSource(tool) : undefined
-  const scriptOutput = open && script?.results.map(({ output, cut }) => (output ?? "") + (cut ?? "")).join("")
-  const scriptResult = open && lastResult && (lastResult.error
+  const showScriptOutput = open && script && calls.length === 0
+  const scriptOutput = showScriptOutput && (lastResult
+    ? script.results.map(({ output, cut }) => (output ?? "") + (cut ?? "")).join("")
+    : toolOutput(tool))
+  const scriptResult = showScriptOutput && lastResult && (lastResult.error
     ? (lastResult.line ? `Line ${lastResult.line}: ${lastResult.error}` : lastResult.error)
     : JSON.stringify(lastResult.result, null, 2))
+  const scriptLabel = script ? scriptSummary(calls, running, lastResult?.error) : undefined
   const row = (
     <details
       open={open}
@@ -302,22 +363,24 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       data-tool-row=""
       className="text-(length:--fs-sm)"
     >
-      <summary className="-mx-(--s2) flex min-h-(--row-h) cursor-default list-none items-center gap-(--s3) rounded-(--r-row) px-(--s2) marker:content-none hover:bg-(--hover) [&::-webkit-details-marker]:hidden">
-        <Icon aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
-        {mcp ? <McpTitle call={mcp} /> : <span className={`min-w-0 flex-1 truncate text-(--fg) ${shell ? "font-(family-name:--mono) text-(length:--fs-xs)" : ""}`}>{title}</span>}
-        {script && script.rows.length > 0 && <span className="shrink-0 text-(--fg3)">{plural(script.rows.length, "call")}</span>}
-        {reason && <span className="max-w-[40%] shrink-0 truncate text-(--danger-word)">{reason}</span>}
-        {took && <span className="shrink-0 tabular-nums text-(length:--fs-xs) text-(--fg3)">{took}</span>}
-        {statusGlyph(status)}
-        <ChevronRight aria-hidden className="size-3.5 shrink-0 text-(--fg3) in-open:rotate-90" />
+      <summary title={scriptLabel} className={cn(toolSummaryClass, script && (lastResult?.error ? "text-(--danger-word)" : "text-(--text-2)"))}>
+        {script ? <>
+          {running && <Spinner aria-hidden className="shrink-0 [&>span]:size-(--t-caption)" />}
+          <span className="min-w-0 flex-1 truncate">{scriptLabel}</span>
+        </> : <>
+          <Icon aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
+          {mcp ? <McpTitle call={mcp} /> : <span className={`min-w-0 flex-1 truncate text-(--fg) ${shell ? "font-(family-name:--mono) text-(length:--fs-xs)" : ""}`}>{title}</span>}
+          {reason && <span className="max-w-[40%] shrink-0 truncate text-(--danger-word)">{reason}</span>}
+          {took && <span className="shrink-0 tabular-nums text-(length:--fs-xs) text-(--fg3)">{took}</span>}
+          {statusGlyph(status)}
+          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-(--fg3) in-open:rotate-90" />
+        </>}
       </summary>
       {!open ? null : script ? (
         <div className="min-w-0 pb-(--s2) pl-(--s5)">
-          {source !== undefined && <ToolOutput slot="script-source" text={source} path="script.js" />}
-          {script.rows.map((nested) => <ToolRow key={nested.seq} item={nested} machine={machine} sessionId={sessionId} />)}
+          {calls.map((nested) => <ToolRow key={nested.seq} item={nested} machine={machine} sessionId={sessionId} />)}
           {scriptOutput && <ToolOutput slot="script-output" text={scriptOutput} />}
           {scriptResult && <ToolOutput slot="script-result" text={scriptResult} />}
-          {!lastResult && output && <ToolOutput slot="script-output" text={output} />}
         </div>
       ) : hasDiff ? (
         <Suspense><ToolDiffBody content={tool.content} toolId={tool.toolCallId} /></Suspense>
@@ -476,7 +539,7 @@ function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: Threa
   }))]
   return (
     <details data-slot="explore-row" open={open} onToggle={onToggle} className="text-(length:--fs-sm)">
-      <summary className="-mx-(--s2) flex min-h-(--row-h) cursor-default list-none items-center gap-(--s3) rounded-(--r-row) px-(--s2) marker:content-none hover:bg-(--hover) [&::-webkit-details-marker]:hidden">
+      <summary className={toolSummaryClass}>
         <BookOpen aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
         <span className="shrink-0 text-(--fg)">Explored</span>
         <span className="min-w-0 flex-1 truncate text-(--fg2)"><span className="sr-only"> </span>{names.join(", ")}</span>
@@ -807,13 +870,19 @@ function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): E
 
 // What the agent is doing right now, with how long it has been at it.
 export function livePhase(items: ThreadItem[], subagents: Record<string, Subagent>): { label: string; since?: number } {
+  const activeScript = items.findLast((item) => item.script && scriptRunning(item.data as ToolPayload, item.script.results.at(-1)))
+  if (activeScript?.script) {
+    const call = runningScriptCall(scriptCalls(activeScript.script.rows))
+    return { label: runningCallLabel(call), since: call?.ts ?? activeScript.ts }
+  }
   const running = Object.values(subagents).filter(subagentRunning).length
   if (running > 0) return { label: `${running} ${running === 1 ? "subagent" : "subagents"} running` }
   const last = items.findLast((item) => item.kind !== "plan" && item.kind !== "goal")
   if (last?.kind === "agent_thought_chunk") return { label: "Thinking", since: last.ts }
-  const tool = items.findLast((item) => item.kind === "tool" && (item.data as ToolPayload).status === "in_progress")
+  const tool = items.findLast((item) => item.kind === "tool" && !item.script && (item.data as ToolPayload).status === "in_progress")
   if (tool) {
     const data = tool.data as ToolPayload
+    if (scriptTool(data)) return { label: runningCallLabel(), since: tool.ts }
     const command = data.command ?? (data.rawInput as { command?: string } | undefined)?.command
     return { label: `Running ${command ?? toolTitle(data, "a tool")}`, since: tool.ts }
   }

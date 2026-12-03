@@ -41,6 +41,19 @@ type CellToolStart struct {
 	Input json.RawMessage `json:"input"`
 }
 
+// CellScriptUpdate records the execute call itself, outside the harness's MCP response.
+type CellScriptUpdate struct {
+	CellID string            `json:"cell_id"`
+	Code   *string           `json:"code,omitempty"`
+	Result json.RawMessage   `json:"result,omitempty"`
+	Images []CellScriptImage `json:"images,omitempty"`
+}
+
+type CellScriptImage struct {
+	Data     []byte `json:"data"`
+	MIMEType string `json:"mime_type"`
+}
+
 // ExecFinish ends a script's row with its result or the error that stopped it.
 type ExecFinish struct {
 	Call   string        `json:"call"`

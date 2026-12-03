@@ -2,7 +2,7 @@ import type { GoalState, SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
 import type { CompactionPayload, LogEntry, QueuedPrompt, RetryStatus, Subagent, ThreadItem, ThreadState, ToolPayload, UserAttachmentPayload, UserMessagePayload } from "./model"
 import { onSignOut } from "@/lib/persist"
-import { groupScriptCells, scriptResult, scriptSource, scriptTool, type ScriptEvent } from "./script-cells"
+import { groupScriptCells, recordedCell, scriptAttachments, scriptResult, scriptSource, scriptTool, type ScriptEvent } from "./script-cells"
 
 // Entries from a subagent carry its session id (or "tool:<id>" for agents that only tag the parent tool call).
 function subagentOf(payload: unknown): string | undefined {
@@ -141,7 +141,9 @@ const EMPTY_THREAD: ThreadState = { items: [], needs_you: false, working: false 
 class ThreadReducer {
   private state: ThreadState = { items: [], needs_you: false, working: false }
   private tools = new Map<string, number>()
+  private workingTools = new Set<string>()
   private scriptEvents = new Map<number, ScriptEvent>()
+  private scriptTurn = 0
   private runningScripts = new Set<number>()
   private cellGuesses = new Map<number, number[]>()
   private children = new Map<string, ThreadReducer>()
@@ -183,7 +185,8 @@ class ThreadReducer {
       let reducer = this.children.get(sub)
       if (!reducer) this.children.set(sub, (reducer = new ThreadReducer(true)))
       reducer.apply(entry)
-      this.child(sub, entry)
+      const tool = entry.kind === "tool_call" || entry.kind === "tool_call_update" ? entry.payload as ToolPayload : undefined
+      if (!tool?.toolCallId || reducer.tools.get(tool.toolCallId) !== -1) this.child(sub, entry)
       return
     }
     // Some agents (Antigravity) echo the prompt back as a user chunk; the prompt entry already shows it.
@@ -203,13 +206,21 @@ class ThreadReducer {
       case "user_message_chunk":
       case "agent_thought_chunk":
         appendChunk(state, entry)
-        if (entry.kind !== "user_message_chunk" && !state.needs_you) state.working = true
+        if (entry.kind !== "user_message_chunk" && !state.needs_you) this.setWorking(true)
         break
       case "tool_call":
       case "tool_call_update": {
         const tool = entry.payload as ToolPayload
         const id = tool.toolCallId
-        const index = entry.kind === "tool_call_update" && id ? tools.get(id) : undefined
+        const row = id ? tools.get(id) : undefined
+        if (id && tool._codeModeRefused === true) {
+          if (row !== undefined && row >= 0) this.removeItem(row)
+          tools.set(id, -1)
+          if (this.workingTools.delete(id)) state.working = this.workingTools.size > 0
+          break
+        }
+        if (row === -1) break
+        const index = entry.kind === "tool_call_update" ? row : undefined
         let item: ThreadItem
         if (index !== undefined) {
           const prev = state.items[index]!
@@ -223,8 +234,15 @@ class ThreadReducer {
           if (id) tools.set(id, state.items.length)
           state.items.push(item)
         }
-        if (entry.kind === "tool_call" && !state.needs_you) state.working = true
-        this.trackScript(item, entry.seq)
+        if (entry.kind === "tool_call" && !state.needs_you) {
+          if (!id) this.setWorking(true)
+          else if (!state.working || this.workingTools.size) {
+            this.workingTools.add(id)
+            state.working = true
+          }
+        }
+        if (id && this.workingTools.has(id) && (tool.status === "completed" || tool.status === "failed")) this.setWorking(true)
+        this.trackScript(item, entry.seq, tool)
         const linked = linkedSession(tool)
         if (linked && id) this.child(linked, entry).toolCallId = id
         break
@@ -309,7 +327,7 @@ class ThreadReducer {
         }
         // Claude's own follow-up cycles (after a background task) have no prompt or turn_end; their
         // origin-stamped usage is the end. Inside a user turn it must not clear "working".
-        if (!this.turn && usage._meta?.["_claude/origin"]) state.working = false
+        if (!this.turn && usage._meta?.["_claude/origin"]) this.setWorking(false)
         // An update carries only the fields that changed; ACP names win over the flat aliases.
         // Antigravity emits used: 0 before its first model call; real context always includes system instructions.
         const used = usage.used ?? usage.contextTokens
@@ -390,13 +408,14 @@ class ThreadReducer {
         // Codex keeps working on a goal with no prompt or turn_end; its thread status is the only edge.
         const status = (entry.payload as { _meta?: { codex?: { threadStatus?: { type?: string } } } })._meta?.codex?.threadStatus?.type
         if (this.turn) break
-        if (status === "active") state.working = !state.needs_you
-        if (status === "idle") state.working = false
+        if (status === "active") this.setWorking(!state.needs_you)
+        if (status === "idle") this.setWorking(false)
         break
       }
       case "turn_end": {
-        state.working = false
+        this.setWorking(false)
         this.runningScripts.clear()
+        this.scriptTurn++
         // A flattened subagent (Claude's tool:<id>) gets no end update of its own; the parent's turn
         // waits for it, so the turn's end is its end.
         if (!nested) for (const child of meta.values()) if (child.id.startsWith("tool:") && child.state === "running") Object.assign(child, { state: "idle", endTs: entry.ts })
@@ -413,8 +432,9 @@ class ThreadReducer {
         break
       }
       case "agent_exit":
-        state.working = false
+        this.setWorking(false)
         this.runningScripts.clear()
+        this.scriptTurn++
         this.turn = undefined
         this.turnTask = undefined
         this.deactivate((item, data) => item.kind === "permission" ? !!data?.requestId : item.kind === "elicitation" && !!data?.elicitationId)
@@ -424,21 +444,21 @@ class ThreadReducer {
         const task = entry.payload as { asyncTaskId?: string; taskType?: string }
         if (task.taskType !== "turn" || !task.asyncTaskId) break
         this.turnTask = task.asyncTaskId
-        state.working = !state.needs_you
+        this.setWorking(!state.needs_you)
         break
       }
       case "async_task_state_update": {
         const task = entry.payload as { asyncTaskId?: string; state?: string }
         if (task.asyncTaskId !== this.turnTask || !["completed", "failed", "stopped"].includes(task.state ?? "")) break
         this.turnTask = undefined
-        state.working = false
+        this.setWorking(false)
         break
       }
       case "prompt": {
         const prompt = entry.payload as { queueId?: string; steered?: boolean; goal?: boolean }
         queue.delete(prompt.queueId ?? "")
         if (!prompt.steered) {
-          state.working = true
+          this.setWorking(true)
           this.turn = { ts: entry.ts, tokens: state.context_tokens, cost: state.cost_usd }
         }
         // A goal command the gateway sent for a button or /goal is not your message: the goal line records it.
@@ -452,28 +472,47 @@ class ThreadReducer {
     }
   }
 
-  // Removing a transient line shifts the following tool rows and their update indexes.
+  private setWorking(working: boolean) {
+    this.state.working = working
+    this.workingTools.clear()
+  }
+
+  // Removing a line shifts the following tool rows and their update indexes.
   private removeItem(index: number) {
+    const seq = this.state.items[index]?.seq
+    if (seq !== undefined) {
+      this.scriptEvents.delete(seq)
+      this.runningScripts.delete(seq)
+      this.cellGuesses.delete(seq)
+    }
     this.state.items.splice(index, 1)
     for (const [id, position] of this.tools) {
       if (position > index) this.tools.set(id, position - 1)
     }
   }
 
-  private trackScript(item: ThreadItem, updateSeq: number) {
+  private trackScript(item: ThreadItem, updateSeq: number, patch: ToolPayload) {
     if (item.seq === undefined) return
     const { seq } = item
     const tool = item.data as ToolPayload
-    if (tool._cell && !this.cellGuesses.has(seq)) {
+    if (tool._cell && recordedCell(tool._cell) === undefined && !this.cellGuesses.has(seq)) {
       this.cellGuesses.set(seq, [...this.runningScripts])
     }
     const name = scriptTool(tool)
     if (!name) return
+    const previous = this.scriptEvents.get(seq)
+    const cell = recordedCell(tool.toolCallId)
     const result = scriptResult(tool)
-    const active = name === "execute" && !result && (!tool.status || tool.status === "in_progress" || tool.status === "pending")
+    const active = name === "execute" && !cell && !result && (!tool.status || tool.status === "in_progress" || tool.status === "pending")
     if (active) this.runningScripts.add(seq)
     else this.runningScripts.delete(seq)
-    this.scriptEvents.set(seq, { name, result, pending: active && scriptSource(tool) !== undefined, updateSeq })
+    const source = name === "execute" ? scriptSource(tool) : undefined
+    let responses = previous?.responses
+    if (cell && patch.rawOutput !== undefined && result?.cell_id === cell) {
+      responses ??= []
+      responses.push({ result, attachments: scriptAttachments(patch) })
+    }
+    this.scriptEvents.set(seq, { name, result, pending: active && source !== undefined, updateSeq, turn: previous?.turn ?? this.scriptTurn, source, cell, responses })
   }
 
   // The parent's turn ending also ends its subagents' open requests: nothing can answer them any more.

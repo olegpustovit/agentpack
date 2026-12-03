@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -447,5 +448,84 @@ func TestRefuseRejectsEvenUnderBypass(t *testing.T) {
 		if err != nil || response.Outcome.Selected == nil || string(response.Outcome.Selected.OptionId) != want {
 			t.Fatalf("%s: %+v %v, want %s", kind, response, err, want)
 		}
+	}
+}
+
+func TestReduceLogHidesCodeModeRefusals(t *testing.T) {
+	client := NewHarnessClient("", nil, nil)
+	client.Refuse = func(kind string, _ any) bool { return kind == string(sdkacp.ToolKindExecute) }
+	denied := map[string]any{"permissionDenied": true}
+	client.CodeModeDenied = func(output any) bool {
+		fields, _ := output.(map[string]any)
+		return fields["permissionDenied"] == true
+	}
+	ctx := context.Background()
+	asked := answering(client, "reject")
+	update := func(update sdkacp.SessionUpdate) {
+		t.Helper()
+		if err := client.SessionUpdate(ctx, sdkacp.SessionNotification{SessionId: "chat", Update: update}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(id sdkacp.ToolCallId, kind sdkacp.ToolKind) {
+		t.Helper()
+		response, err := client.RequestPermission(ctx, sdkacp.RequestPermissionRequest{
+			SessionId: "chat",
+			ToolCall:  sdkacp.ToolCallUpdate{ToolCallId: id, Kind: &kind},
+			Options:   []sdkacp.PermissionOption{{OptionId: "reject", Kind: sdkacp.PermissionOptionKindRejectOnce}},
+		})
+		if err != nil || response.Outcome.Selected == nil || response.Outcome.Selected.OptionId != "reject" {
+			t.Fatalf("permission for %s: %+v, %v", id, response, err)
+		}
+	}
+	update(sdkacp.StartToolCall("worker", "Shell"))
+	update(sdkacp.StartToolCall("hook", "MCP"))
+	ask("worker", sdkacp.ToolKindExecute)
+	update(sdkacp.UpdateToolCall("worker", sdkacp.WithUpdateStatus(sdkacp.ToolCallStatusFailed), sdkacp.WithUpdateRawOutput(denied)))
+	update(sdkacp.UpdateToolCall("hook", sdkacp.WithUpdateStatus(sdkacp.ToolCallStatusCompleted), sdkacp.WithUpdateRawOutput(denied)))
+	entries := client.Log.Snapshot()
+	var refusals []string
+	for _, entry := range entries {
+		if id, _, refused := toolEvent(entry.Payload); refused {
+			refusals = append(refusals, id.call)
+		}
+	}
+	if !slices.Equal(refusals, []string{"worker", "hook"}) {
+		t.Fatalf("expected one refusal marker per call, got %v", refusals)
+	}
+	state := ReduceLog(entries)
+	if len(state.Items) != 0 || state.Working || state.NeedsYou || *asked != 0 {
+		t.Fatalf("automatic refusals should leave an idle, empty thread: %+v (asked %d)", state, *asked)
+	}
+	var lean ThreadReducer
+	for _, entry := range entries {
+		lean.Apply(entry)
+	}
+	if lean.State().Working || lean.State().NeedsYou {
+		t.Fatalf("state-only reduction after automatic refusals: %+v", lean.State())
+	}
+
+	client.Log.Append("prompt", 10, json.RawMessage(`{}`))
+	update(sdkacp.StartToolCall("later-hook", "MCP"))
+	update(sdkacp.StartToolCall("person", "Fetch"))
+	ask("person", sdkacp.ToolKindFetch)
+	update(sdkacp.UpdateToolCall("later-hook", sdkacp.WithUpdateStatus(sdkacp.ToolCallStatusFailed), sdkacp.WithUpdateRawOutput(denied)))
+	if state = ReduceLog(client.Log.Snapshot()); !state.Working || !state.NeedsYou || *asked != 1 {
+		t.Fatalf("the active turn and the person's request should remain: %+v (asked %d)", state, *asked)
+	}
+	update(sdkacp.UpdateToolCall("person", sdkacp.WithUpdateStatus(sdkacp.ToolCallStatusFailed), sdkacp.WithUpdateRawOutput(denied)))
+	update(sdkacp.StartToolCall("failure", "Read"))
+	update(sdkacp.UpdateToolCall("failure", sdkacp.WithUpdateStatus(sdkacp.ToolCallStatusFailed)))
+	client.Log.Append("turn_end", 11, json.RawMessage(`{"stopReason":"cancelled"}`))
+	state = ReduceLog(client.Log.Snapshot())
+	var tools []string
+	for _, item := range state.Items {
+		if item.Kind == "tool" {
+			id, _, _ := toolEvent(item.Data)
+			tools = append(tools, id.call)
+		}
+	}
+	if !slices.Equal(tools, []string{"person", "failure"}) || state.Working || state.NeedsYou {
+		t.Fatalf("tool rows = %v, state = %+v", tools, state)
 	}
 }
