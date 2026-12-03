@@ -30,7 +30,7 @@ func stagingModePath(projectRoot, modeName string, create bool) (string, error) 
 	if create {
 		err = EnsureOwnedPrivateDirectory(root)
 	} else {
-		err = checkStagingRoot(root, true)
+		err = checkStagingRoot(root)
 	}
 	if err != nil {
 		return "", err
@@ -40,20 +40,14 @@ func stagingModePath(projectRoot, modeName string, create bool) (string, error) 
 
 // EnsureOwnedPrivateDirectory refuses an unsafe existing directory before using it.
 func EnsureOwnedPrivateDirectory(root string) error {
-	err := checkStagingRoot(root, true)
+	err := checkStagingRoot(root)
 	if !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
-	}
-	if err := checkStagingRoot(root, false); err != nil {
-		return err
-	}
-	return EnsurePrivateDirectory(root)
+	return createOwnedPrivateDirectory(root)
 }
 
-func checkStagingRoot(root string, existing bool) error {
+func checkStagingRoot(root string) error {
 	info, err := os.Lstat(root)
 	if err != nil {
 		return err
@@ -61,7 +55,7 @@ func checkStagingRoot(root string, existing bool) error {
 	if !info.IsDir() {
 		return fmt.Errorf("staging root must be a directory: %s", root)
 	}
-	return checkStagingOwnership(root, info, existing)
+	return checkStagingOwnership(root, info)
 }
 
 func stagingGenerations(legacy string) GenerationSet {

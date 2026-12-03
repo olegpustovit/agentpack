@@ -27,7 +27,10 @@ func TestServiceInstallStopAndUninstallWithNativeCommand(t *testing.T) {
 	}
 	var output bytes.Buffer
 	runner := Runner{Stdout: &output, Stderr: &output}
-	for _, action := range []string{"install", "stop", "start", "uninstall"} {
+	if err := gateway.SetGatewayEnabled(home, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"install", "stop", "start", "uninstall", "uninstall"} {
 		code, err := runner.runNetworkService(context.Background(), []string{action})
 		if err != nil || code != 0 {
 			t.Fatalf("%s: %d %v %s", action, code, err, output.String())
@@ -47,10 +50,10 @@ func TestServiceInstallStopAndUninstallWithNativeCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"--user daemon-reload", "--user enable agentpack-gateway.service", "--user restart agentpack-gateway.service", "--user disable --now agentpack-gateway.service"} {
-		if !strings.Contains(string(data), expected) {
-			t.Fatalf("missing %s", expected)
-		}
+	start := "--user daemon-reload\n--user enable agentpack-gateway.service\n--user restart agentpack-gateway.service\n"
+	stop := "--user disable --now agentpack-gateway.service\n"
+	if want := start + stop + start + stop + "--user daemon-reload\n"; string(data) != want {
+		t.Fatalf("commands = %q, want %q", data, want)
 	}
 }
 
@@ -61,8 +64,17 @@ func TestGatewayServiceFallbackWhenUserManagerIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Join(directory, "data")
+	t.Setenv("AGENTPACK_HOME", home)
 	var output bytes.Buffer
 	runner := Runner{Stdout: &output, Stderr: &output}
+	code, err := runner.Execute(t.Context(), []string{"gateway", "install"})
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "systemd user manager unavailable") {
+		t.Fatalf("install: %d %v", code, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "network")); !os.IsNotExist(err) {
+		t.Fatalf("unavailable install changed gateway state: %v", err)
+	}
+	output.Reset()
 	// A missing executable shows that the detached launcher was selected without actually spawning.
 	executable := filepath.Join(directory, "missing-agentpack")
 	if err := runner.startGateway(t.Context(), home, executable); !os.IsNotExist(err) {

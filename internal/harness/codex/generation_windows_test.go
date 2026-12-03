@@ -20,6 +20,9 @@ func TestWindowsGenerationSurvivesTempDirectoryChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := paths.EnsureOwnedPrivateDirectory(firstSet.Directory); err != nil {
+		t.Fatal(err)
+	}
 	first, err := firstSet.Begin()
 	if err != nil {
 		t.Fatal(err)

@@ -52,6 +52,7 @@ func TestRefreshCredentialRenewsADayBeforeCodex(t *testing.T) {
 func TestCredentialFileIsNativeAuthWithoutOne(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	if got, want := CredentialFile(), filepath.Join(home, ".codex", "auth.json"); got != want {
 		t.Fatalf("CredentialFile() = %q, want %q", got, want)

@@ -57,7 +57,7 @@ func TestRootHelpRemainsAvailableInsideAgentSession(t *testing.T) {
 func TestOnlyGatewayExposesServiceControls(t *testing.T) {
 	runner := Runner{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}
 	root := runner.rootCommand(nil, new(int))
-	for _, action := range []string{"start", "stop", "status"} {
+	for _, action := range []string{"install", "uninstall", "start", "stop", "status"} {
 		command, _, err := root.Find([]string{"gateway", action})
 		if err != nil || command.Name() != action || command.Hidden {
 			t.Fatalf("gateway %s missing: %v", action, err)
