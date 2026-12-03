@@ -475,6 +475,8 @@ test("the script summary truncates and opens nested output by keyboard", async (
     contentType: "application/x-ndjson",
   }))
   await page.goto("/sessions/local/chat-one")
+  // Scripts sit in the collapsed activity group between messages.
+  await page.locator('[data-slot="tool-group"] > summary').press("Enter")
   const card = page.locator('[data-slot="script-card"]')
   const summary = card.locator(":scope > summary")
   const nested = card.locator('[data-slot="tool-terminal-block"] > summary')
