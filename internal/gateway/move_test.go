@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -411,16 +412,17 @@ func TestNormalizeOrigin(t *testing.T) {
 	same := []string{
 		"https://github.com/Acme/Tool.git", "https://user:token@github.com/acme/tool", "git@github.com:acme/tool.git",
 		"ssh://git@github.com:22/acme/tool.git/", "HTTPS://GitHub.com/acme/tool/",
+		"ssh://git@ssh.github.com:443/Acme/Tool.GIT",
 	}
 	for _, raw := range same {
-		if got := normalizeOrigin(raw); got != "github.com/acme/tool" {
+		if got := network.NormalizeProjectOrigin(raw); got != "github.com/acme/tool" {
 			t.Errorf("%q -> %q", raw, got)
 		}
 	}
 	for raw, want := range map[string]string{
-		"file:///srv/git/tool.git": "file:///srv/git/tool", "/srv/git/tool.git": "file:///srv/git/tool", "": "", "../tool.git": "",
+		"file:///srv/git/tool.git": "file:///srv/git/tool", "/srv/git/tool.git": "file:///srv/git/tool", "": "", "../tool.git": "", "https://user:token@github.com:invalid/acme/tool": "",
 	} {
-		if got := normalizeOrigin(raw); got != want {
+		if got := network.NormalizeProjectOrigin(raw); got != want {
 			t.Errorf("%q -> %q, want %q", raw, got, want)
 		}
 	}

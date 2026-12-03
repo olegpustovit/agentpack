@@ -232,21 +232,27 @@ func TestFoundFoldersUseBoundedDiscoveryAndLiveRecents(t *testing.T) {
 	}
 }
 
-func TestFoundFoldersOmitGit(t *testing.T) {
+func TestFoundFoldersReadOriginWithoutCheckoutStatus(t *testing.T) {
 	home := folderTestHome(t)
 	g, _ := identityGateway(t, folderFixture(t, home, "data"), nil)
 	repo := folderFixture(t, home, "projects", "repo")
 	if err := os.WriteFile(filepath.Join(repo, "agentpack.toml"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if gitAvailable() {
-		if out, err := exec.Command("git", "init", "-q", "-b", "main", repo).CombinedOutput(); err != nil {
-			t.Fatalf("git init: %v: %s", err, out)
+	if !gitAvailable() {
+		t.Skip("git is not installed")
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
+	runGit("init", "-q", "-b", "main")
+	runGit("remote", "add", "origin", "https://user:secret@github.com/Octo/Tool.git")
 	rows, err := g.foundFolders(t.Context())
-	if err != nil || len(rows) != 1 || rows[0].Directory != repo || rows[0].Git != nil {
-		t.Fatalf("found must skip git: %+v %v", rows, err)
+	if err != nil || len(rows) != 1 || rows[0].Directory != repo || rows[0].Git != nil || rows[0].ProjectOrigin != "github.com/octo/tool" {
+		t.Fatalf("found should include only the normalized origin: %+v %v", rows, err)
 	}
 	listing, err := g.listFolders(t.Context(), filepath.Dir(repo))
 	if err != nil {
@@ -254,6 +260,13 @@ func TestFoundFoldersOmitGit(t *testing.T) {
 	}
 	if gitAvailable() && !slices.ContainsFunc(listing.Entries, func(entry folderEntry) bool { return entry.Name == "repo" && entry.Git == "main" }) {
 		t.Fatalf("opened folder still needs child git: %+v", listing.Entries)
+	}
+	if err := remember(g.options.Home, session.SessionInfo{Directory: repo, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = g.projects(t.Context(), "")
+	if err != nil || len(rows) != 1 || rows[0].ProjectOrigin != "github.com/octo/tool" {
+		t.Fatalf("recent checkout should have the same origin: %+v %v", rows, err)
 	}
 }
 

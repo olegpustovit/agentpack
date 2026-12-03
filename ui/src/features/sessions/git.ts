@@ -1,3 +1,4 @@
+import type { ProjectRow } from "@/lib/api-types"
 import { queryOptions } from "@tanstack/react-query"
 import { ApiError, api } from "@/lib/api"
 import { array, boolean, number, object, optional, string } from "@/lib/validate"
@@ -193,4 +194,19 @@ export function branchSlug(prompt: string): string {
   let slug = words.join("-").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
   if (slug.length > 40) slug = slug.slice(0, 40).replace(/-+$/, "")
   return slug || "session-…"
+}
+
+// Older peers return an origin inside git, in either normalized or remote URL form.
+export function projectOrigin(row: Pick<ProjectRow, "project_origin" | "git">): string {
+  if (row.project_origin) return row.project_origin
+  const raw = row.git?.origin?.trim()
+  if (!raw) return ""
+  try {
+    const address = raw.includes("://") ? raw : `https://${raw.replace(/^(?:[^@/:]+@)?([^/:]+):/, "$1/")}`
+    const { hostname, pathname } = new URL(address)
+    if (!hostname || !pathname || pathname === "/") return ""
+    return `${hostname === "ssh.github.com" ? "github.com" : hostname}/${pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "")}`.toLowerCase()
+  } catch {
+    return ""
+  }
 }

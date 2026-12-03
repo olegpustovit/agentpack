@@ -167,6 +167,21 @@ describe("new session projects", () => {
     expect(merged[0]!.places.map((place) => place.machineName)).toEqual(["macbook", "gigacomp", "lab-pi", "gigacomp"])
   })
 
+  it("groups recent and discovered clones by origin and keeps same-name forks apart", () => {
+    const projects = mergeProjects(machines, {
+      local: [{ ...row("/work/alias", "2026-01-10T10:00:00Z"), project_origin: "github.com/octo/app" }],
+      mac: [
+        { ...row("/Users/o/app", ""), git: { origin: "git@github.com:Octo/App.git", head: "", dirty: 0 } },
+        { ...row("/Users/o/fork/app", ""), project_origin: "github.com/other/app" },
+      ],
+    })
+    expect(projects.map((project) => [project.key, project.places.length])).toEqual([
+      ["github.com/octo/app", 2], ["github.com/other/app", 1],
+    ])
+    const now = Date.parse("2026-01-10T12:00:00Z")
+    expect(projectGroups(projects, "all", "all", "app", now).map(({ rows }) => rows.length)).toEqual([1, 0, 0, 1])
+  })
+
   it("filters machine and agent on the same place, groups by local recency, and omits found under an agent filter", () => {
     const now = Date.parse("2026-01-10T12:00:00Z")
     const codex = { harness: "codex", mode: "default", last_used: "2026-01-10T10:00:00Z" }
@@ -178,20 +193,20 @@ describe("new session projects", () => {
       mac: [row("/Users/o/agentpack", "2026-01-07T00:00:00Z"), row("/Users/o/kit", "2026-01-08T00:00:00Z")],
       pi: [row("/srv/agentpack", "2026-01-09T00:00:00Z")],
     })
-    const found = mergeProjects(machines, { local: [row("/work/fresh", "")] })
+    projects.push(...mergeProjects(machines, { local: [row("/work/fresh", "")] }))
     const names = (groups: ReturnType<typeof projectGroups>) => groups.map(({ rows }) => rows.map((item) => item.name))
-    expect(names(projectGroups(projects, found, "all", "all", "", now))).toEqual([["agentpack"], ["kit"], ["site"], ["fresh"]])
-    expect(names(projectGroups(projects, found, "mac", "all", "", now))).toEqual([[], ["kit", "agentpack"], [], []])
-    expect(names(projectGroups(projects, found, "mac", "codex", "", now))).toEqual([[], [], [], []])
-    expect(names(projectGroups(projects, found, "all", "codex", "", now))).toEqual([["agentpack"], [], [], []])
-    expect(names(projectGroups(projects, found, "all", "all", "fresh", now))).toEqual([[], [], [], ["fresh"]])
+    expect(names(projectGroups(projects, "all", "all", "", now))).toEqual([["agentpack"], ["kit"], ["site"], ["fresh"]])
+    expect(names(projectGroups(projects, "mac", "all", "", now))).toEqual([[], ["kit", "agentpack"], [], []])
+    expect(names(projectGroups(projects, "mac", "codex", "", now))).toEqual([[], [], [], []])
+    expect(names(projectGroups(projects, "all", "codex", "", now))).toEqual([["agentpack"], [], [], []])
+    expect(names(projectGroups(projects, "all", "all", "fresh", now))).toEqual([[], [], [], ["fresh"]])
     expect(projectLocation(projects[0]!, "all")).toBe("gigacomp · macbook · +1")
-    expect(projectLocation(projectGroups(projects, found, "mac", "all", "agentpack", now)[1]!.rows[0]!, "mac")).toBe("/Users/o/agentpack")
+    expect(projectLocation(projectGroups(projects, "mac", "all", "agentpack", now)[1]!.rows[0]!, "mac")).toBe("/Users/o/agentpack")
   })
 
   it("puts places that can start first and explains the rest", () => {
     const places = merged[0]!.places
     expect(places.map(canStart)).toEqual([true, true, false, false])
-    expect(places.map((place) => placeLabel(place, places))).toEqual(["macbook", "gigacomp · o", "lab-pi · offline", "gigacomp · old · Folder no longer exists"])
+    expect(places.map((place) => placeLabel(place, places))).toEqual(["macbook", "gigacomp · /home/o/agentpack/", "lab-pi · offline", "gigacomp · /home/o/old/agentpack · Folder no longer exists"])
   })
 })

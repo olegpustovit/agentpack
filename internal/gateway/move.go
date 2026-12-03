@@ -748,7 +748,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 func (g *Gateway) resolveProjectPath(ctx context.Context, origin, name string) (path string, reuse bool) {
 	root := projectsRoot(g.workspaceFolder(ctx))
 	if origin != "" {
-		if top, ok := g.projectWithOrigin(ctx, normalizeOrigin(origin), root); ok {
+		if top, ok := g.projectWithOrigin(ctx, network.NormalizeProjectOrigin(origin), root); ok {
 			return top, true
 		}
 	}
@@ -804,7 +804,7 @@ func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) 
 		}
 		seen[dir] = true
 		remote, err := gitLine(ctx, dir, "remote", "get-url", "origin")
-		if err != nil || normalizeOrigin(remote) != want {
+		if err != nil || network.NormalizeProjectOrigin(remote) != want {
 			return "", false
 		}
 		top, err := gitLine(ctx, dir, "rev-parse", "--show-toplevel")
@@ -952,38 +952,10 @@ func writeMoveIncludes(ctx context.Context, top string, w io.Writer) error {
 	return archive.Close()
 }
 
-var scpLike = regexp.MustCompile(`^(?:[^@/:]+@)?([^/:]+):(.+)$`)
-
-// normalizeOrigin is a remote's address as one key: no credentials, scheme, port or ".git", lower case,
-// so https, ssh and scp-style spellings of a remote match. A file:// URL or an absolute path keeps its
-// path; a relative path names nothing another machine could clone, and gives "".
-func normalizeOrigin(raw string) string {
-	raw = strings.TrimSpace(raw)
-	local := func(path string) string {
-		return "file://" + filepath.ToSlash(strings.TrimSuffix(filepath.Clean(path), ".git"))
-	}
-	u, err := url.Parse(raw)
-	switch {
-	case raw == "":
-		return ""
-	case err == nil && u.Scheme == "file":
-		return local(u.Path)
-	case err == nil && u.Host != "":
-		return strings.ToLower(u.Hostname() + "/" + strings.Trim(strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git"), "/"))
-	case filepath.IsAbs(raw):
-		return local(raw)
-	}
-	match := scpLike.FindStringSubmatch(raw)
-	if match == nil || len(match[1]) == 1 { // a relative path, or a Windows drive
-		return ""
-	}
-	return strings.ToLower(match[1] + "/" + strings.Trim(strings.TrimSuffix(strings.TrimRight(match[2], "/"), ".git"), "/"))
-}
-
-// cloneURL is raw without the credentials in it (an ssh user name stays), or "" when normalizeOrigin names nothing.
+// cloneURL is raw without the credentials in it (an ssh user name stays), or "" when the remote has no origin key.
 func cloneURL(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if normalizeOrigin(raw) == "" {
+	if network.NormalizeProjectOrigin(raw) == "" {
 		return ""
 	}
 	if u, err := url.Parse(raw); err == nil && u.Host != "" && u.User != nil {

@@ -165,6 +165,7 @@ type ProjectLaunch struct {
 type ProjectRow struct {
 	Directory         string                   `json:"directory"`
 	Name              string                   `json:"name"`
+	ProjectOrigin     string                   `json:"project_origin,omitempty"`
 	FolderID          string                   `json:"folder_id"`
 	Available         bool                     `json:"available"`
 	UnavailableReason string                   `json:"unavailable_reason"`
@@ -183,9 +184,6 @@ type ProjectGit struct {
 	Branch string `json:"branch,omitempty"`
 	Head   string `json:"head"`
 	Dirty  int    `json:"dirty"`
-	// Origin is the remote's address without credentials, scheme or ".git", so one project matches
-	// across machines whichever way each cloned it. Only read for a project row, not while browsing.
-	Origin string `json:"origin,omitempty"`
 }
 
 // projectGit caches a folder’s checkout metadata for 30 seconds.
@@ -200,9 +198,6 @@ func projectGit(ctx context.Context, directory string, full bool) *ProjectGit {
 	if full {
 		if status, err := readStatus(ctx, directory); err == nil && status.Head != "" {
 			git = &ProjectGit{Branch: status.Branch, Head: status.Head, Dirty: status.Dirty}
-			if remote, err := gitLine(ctx, directory, "remote", "get-url", "origin"); err == nil {
-				git.Origin = normalizeOrigin(remote)
-			}
 		}
 	} else {
 		// Status can execute commands configured by a checkout. Browsing a folder
@@ -326,6 +321,7 @@ func projectRows(ctx context.Context, folders []network.RecentFolder, contents f
 				Directory:         directory,
 				Name:              filepath.Base(directory),
 				FolderID:          folder.FolderID,
+				ProjectOrigin:     folder.ProjectOrigin,
 				Available:         folder.Available,
 				UnavailableReason: folder.UnavailableReason,
 				DetailsDeferred:   folder.DetailsDeferred,
@@ -344,10 +340,11 @@ func projectRows(ctx context.Context, folders []network.RecentFolder, contents f
 		}
 	}
 
+	git, _ := paths.LookPathForBackground("git")
 	slots := make(chan struct{}, projectReadConcurrency)
 	var wg sync.WaitGroup
 	for i := range rows {
-		if !rows[i].Available || rows[i].DetailsDeferred || contents == nil {
+		if !rows[i].Available || rows[i].DetailsDeferred || contents == nil && git == "" {
 			continue
 		}
 		wg.Add(1)
@@ -359,6 +356,12 @@ func projectRows(ctx context.Context, folders []network.RecentFolder, contents f
 				return
 			}
 			defer func() { <-slots }()
+			if git != "" {
+				row.ProjectOrigin = network.ProjectOrigin(ctx, git, row.Directory)
+			}
+			if contents == nil {
+				return
+			}
 			read, err := contents(ctx, row.Directory)
 			if err != nil {
 				row.Error = err.Error()

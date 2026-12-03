@@ -136,6 +136,7 @@ func (g *Gateway) servePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info.ID = record.ID
+	info.ProjectOrigin = record.Session.ProjectOrigin
 	info.LastUsed = time.Now().UTC()
 	if info.StartedAt.IsZero() {
 		info.StartedAt = info.LastUsed

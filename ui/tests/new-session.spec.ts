@@ -569,7 +569,8 @@ test.describe("unified GitHub search", () => {
   test("a query shows Found and On GitHub, and dedupes an already-found repo", async ({ page }) => {
     await mockGithub(page, {
       found: [projectRow("/srv/agentpack", [{ harness: "claude" }], {
-        git: { branch: "dev", head: "abc", dirty: 0, origin: "https://github.com/octo-dev/agentpack.git" },
+        last_used: "",
+        project_origin: "github.com/octo-dev/agentpack",
       })],
     })
     await page.goto("/sessions?new=1")
@@ -584,6 +585,51 @@ test.describe("unified GitHub search", () => {
     // agentpack is already Found, so it must not also appear under On GitHub.
     await expect(projects.getByRole("button", { name: /octo-dev · Private/ })).toHaveCount(0)
     await expect(projects.getByRole("button", { name: /acme-labs · Private/ })).toBeVisible()
+  })
+
+  test("one repository can use either checkout or clone on another machine", async ({ page }) => {
+    const origin = "github.com/octo-dev/agentpack"
+    await mockGithub(page)
+    await page.route("**/api/nodes", (route) => route.fulfill({ json: [
+      { id: "birch", name: "Birch", online: true },
+      { id: "cedar", name: "Cedar", online: true },
+    ] }))
+    await page.route((url) => url.pathname === "/api/projects", (route) => route.fulfill({
+      json: new URL(route.request().url()).searchParams.has("node") ? [] : [
+        projectRow("/work/alias", [{ harness: "codex" }], { project_origin: origin }),
+      ],
+    }))
+    await page.route((url) => url.pathname === "/api/folders/found", (route) => route.fulfill({
+      json: new URL(route.request().url()).searchParams.get("node") === "birch" ? [
+        projectRow("/srv/checkout", [], { last_used: "", project_origin: origin }),
+      ] : [],
+    }))
+    await page.route("**/api/github/checkout**", (route) => route.fulfill({
+      json: { path: "/opt/projects/agentpack", reuse: false },
+    }))
+
+    await page.goto("/sessions?new=1")
+    const sheet = page.getByRole("dialog", { name: "New session" })
+    const projects = sheet.getByRole("navigation", { name: "Projects" })
+    const repo = projects.getByRole("button", { name: /agentpack/ })
+    await expect(repo).toHaveCount(1)
+    await expect(repo).toContainText("Birch")
+    await repo.click()
+    const machine = sheet.getByRole("combobox", { name: "Machine" })
+    await machine.click()
+    await page.getByRole("option", { name: "Birch", exact: true }).click()
+    await expect(sheet.getByText("/srv/checkout", { exact: true })).toBeVisible()
+    await machine.click()
+    await page.getByRole("option", { name: /Cedar/ }).click()
+    await expect(sheet.getByText("/opt/projects/agentpack", { exact: true })).toBeVisible()
+    const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/sessions")
+    await sheet.getByRole("button", { name: "Clone and start chat" }).click()
+    const launch = await posted
+    expect(new URL(launch.url()).searchParams.get("node")).toBe("cedar")
+    expect(launch.postDataJSON()).toMatchObject({
+      directory: "/opt/projects/agentpack",
+      github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },
+    })
   })
 
   test("turning the GitHub chip off hides the group and persists", async ({ page }) => {

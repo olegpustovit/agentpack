@@ -66,7 +66,7 @@ func TestSessionsMigrationDefaultsAndEventIdentity(t *testing.T) {
 		"conversation_truncated": false, "archived_at": false, "archived_seq": false, "title": false, "goal": false, "subagents": false, "waiting": false, "parent_id": false, "tools": false, "worktree_of": false,
 		"model": false, "turns": false, "output_tokens": false, "input_tokens": false,
 		"cache_read_tokens": false, "cache_write_tokens": false, "cost_micros": false,
-		"wanted_config": false, "keep_native_subagents": false, "code_mode": false, "replace_shell": false, "closed_at": false, "git_identity": false,
+		"wanted_config": false, "keep_native_subagents": false, "code_mode": false, "replace_shell": false, "closed_at": false, "git_identity": false, "project_origin": false,
 	}
 	rows, err := store.Reader.Query("PRAGMA table_info(sessions)")
 	if err != nil {

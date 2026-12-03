@@ -400,6 +400,11 @@ func (worker *workerRuntime) sessionRecord(ctx context.Context) (WorkerRecord, e
 	if launch.Transport == "acp" {
 		launch.Session.Transport = "acp"
 	}
+	if launch.Session.Directory != "" && launch.Transport != "shell" {
+		if git, err := paths.LookPathForBackground("git"); err == nil {
+			launch.Session.ProjectOrigin = ProjectOrigin(ctx, git, launch.Session.Directory)
+		}
+	}
 	pending := launch.Session
 	// A new claim on an agent session is recorded only once its owner is verified; a resumed chat's
 	// row already holds it, and keeps it so a failed start can be resumed again.

@@ -1,9 +1,9 @@
-import { useDeferredValue, useState } from "react"
+import { useDeferredValue, useState, type ReactNode } from "react"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Spinner } from "@/components/kit/feedback"
 import { PopupSelect } from "@/components/kit/forms"
 import type { Machine } from "@/features/machines/queries"
-import { api, LOCAL, routeMissing } from "@/lib/api"
+import { api, routeMissing } from "@/lib/api"
 import { array, boolean, object, optional, string } from "@/lib/validate"
 
 export type GithubAccount = { id: string; login: string; name: string; owners: string[] }
@@ -70,20 +70,7 @@ export function readGithubCheckout(body: unknown): { path: string; reuse: boolea
 }
 
 export function repoKey(repo: Pick<GithubRepo, "owner" | "name">) {
-  return `${repo.owner}/${repo.name}`
-}
-
-// Mirrors gateway normalizeOrigin for https/ssh remotes used to dedupe Found vs On GitHub.
-export function normalizeGithubOrigin(raw: string) {
-  const value = raw.trim()
-  if (!value) return ""
-  try {
-    const url = new URL(value.replace(/^git@([^:]+):/, "https://$1/"))
-    if (!url.hostname) return ""
-    return `${url.hostname.toLowerCase()}/${url.pathname.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "").toLowerCase()}`
-  } catch {
-    return ""
-  }
+  return `${repo.owner}/${repo.name}`.toLowerCase()
 }
 
 export function githubStartLabel(reuse?: boolean) {
@@ -92,8 +79,8 @@ export function githubStartLabel(reuse?: boolean) {
 
 export function githubNote(reuse: boolean, machineName: string, login: string) {
   return reuse
-    ? `Uses the existing checkout on ${machineName}. Nothing is cloned; if it is on another branch, the agent gets its own worktree.`
-    : `Clones into the agentpack home on ${machineName} as @${login}. The agent works in its own worktree.`
+    ? `Uses the existing checkout on ${machineName}. Choosing a different branch opens a worktree.`
+    : `Clones on ${machineName} as @${login}.`
 }
 
 export function mergeGithubRepos(pages: { account: string; repos: GithubRepo[]; next?: string }[]) {
@@ -121,7 +108,7 @@ export function filterGithubRepos(
   repos: GithubListedRepo[],
   opts: { query: string; excludeOrigins: Set<string>; emptyLimit?: number },
 ) {
-  const visible = repos.filter((repo) => !opts.excludeOrigins.has(normalizeGithubOrigin(repo.clone_url)))
+  const visible = repos.filter((repo) => !opts.excludeOrigins.has(`github.com/${repoKey(repo)}`))
   if (!opts.query.trim()) return visible.slice(0, opts.emptyLimit ?? 5)
   return visible
 }
@@ -175,6 +162,7 @@ export function useGithubRepoSearch(opts: {
   const repos = deferredQuery ? matched : matched.slice(0, 5)
   return {
     repos,
+    byOrigin: new Map(merged.repos.map((repo) => [`github.com/${repoKey(repo)}`, repo])),
     matched: matched.length,
     next: Boolean(deferredQuery && merged.next),
     pending: pages.some((page) => page.isPending),
@@ -183,40 +171,17 @@ export function useGithubRepoSearch(opts: {
   }
 }
 
-/** Machine names that already have this origin, for the On GitHub row subtitle. */
-export function githubCloneMachines(
-  repo: GithubListedRepo,
-  places: { machineName: string; row: { git?: { origin?: string } } }[],
-) {
-  const origin = normalizeGithubOrigin(repo.clone_url)
-  if (!origin) return []
-  return [...new Set(
-    places
-      .filter((place) => normalizeGithubOrigin(place.row.git?.origin ?? "") === origin)
-      .map((place) => place.machineName),
-  )]
-}
+type GithubTarget = Pick<GithubListedRepo, "owner" | "name" | "accounts"> & Partial<Pick<GithubListedRepo, "default_branch">>
 
 export function useGithubSelection(opts: {
-  enabled: boolean
-  repo: GithubListedRepo | null
-  accountId: string | null
-  machines: Machine[]
+  repo: GithubTarget | null
+  machine: Machine | undefined
 }) {
-  const [machineId, setMachineId] = useState(
-    () => opts.machines.find((machine) => machine.id === LOCAL && machine.online)?.id
-      ?? opts.machines.find((machine) => machine.online)?.id
-      ?? LOCAL,
-  )
   const [branch, setBranch] = useState<string | null>(null)
   const [accountOverride, setAccountOverride] = useState<string | null>(null)
 
-  const online = opts.machines.filter((machine) => machine.online)
-  const machine = opts.machines.find((item) => item.id === machineId && item.online)
-    ?? online.find((item) => item.id === LOCAL)
-    ?? online[0]
+  const machine = opts.machine
   const accountId = (accountOverride && opts.repo?.accounts.includes(accountOverride) ? accountOverride : null)
-    ?? opts.accountId
     ?? opts.repo?.accounts[0]
     ?? null
 
@@ -225,11 +190,11 @@ export function useGithubSelection(opts: {
     queryFn: async () => readGithubBranches(await api<unknown>("/api/github/branches", {
       query: { account: accountId!, owner: opts.repo!.owner, name: opts.repo!.name },
     })),
-    enabled: opts.enabled && Boolean(accountId && opts.repo),
+    enabled: Boolean(accountId && opts.repo),
     staleTime: 60 * 1000,
     retry: false,
   })
-  const branchChoices = branchesQuery.data?.branches ?? (opts.repo ? [opts.repo.default_branch] : [])
+  const branchChoices = branchesQuery.data?.branches ?? (opts.repo?.default_branch ? [opts.repo.default_branch] : [])
   const defaultBranch = branchesQuery.data?.default_branch ?? opts.repo?.default_branch
   const chosenBranch = branch && branchChoices.includes(branch) ? branch : defaultBranch ?? null
 
@@ -239,7 +204,7 @@ export function useGithubSelection(opts: {
       machine: machine!.id,
       query: { owner: opts.repo!.owner, name: opts.repo!.name },
     })),
-    enabled: opts.enabled && Boolean(machine?.online && opts.repo),
+    enabled: Boolean(machine?.online && opts.repo),
     staleTime: 30 * 1000,
     retry: false,
   })
@@ -251,9 +216,7 @@ export function useGithubSelection(opts: {
 
   return {
     machine,
-    machineId: machine?.id ?? machineId,
-    setMachineId: (id: string) => { setMachineId(id); setBranch(null) },
-    machines: online,
+    resetBranch: () => setBranch(null),
     accountId,
     setAccountId: (id: string) => { setAccountOverride(id); setBranch(null) },
     branch: chosenBranch,
@@ -262,9 +225,9 @@ export function useGithubSelection(opts: {
     defaultBranch,
     checkout,
     checkoutPending: checkoutQuery.isFetching,
+    error: branchesQuery.error ?? checkoutQuery.error,
     start,
-    startLabel: githubStartLabel(checkout?.reuse),
-    ready: Boolean(start && checkout && machine?.online),
+    ready: Boolean(start && checkout && machine?.online && branchesQuery.isSuccess),
     needsUpdate: routeMissing(branchesQuery.error) || routeMissing(checkoutQuery.error),
   }
 }
@@ -274,15 +237,16 @@ export function GithubSourceDetail({
   accounts,
   selection,
   disabled,
+  machineControl,
 }: {
-  repo: GithubListedRepo
+  repo: GithubTarget
   accounts: GithubAccount[]
   selection: ReturnType<typeof useGithubSelection>
   disabled?: boolean
+  machineControl: ReactNode
 }) {
   const accountChoices = accounts.filter((account) => repo.accounts.includes(account.id))
   const account = accountChoices.find((item) => item.id === selection.accountId) ?? accountChoices[0]
-  if (!selection.machine) return <p className="text-(--fg2)">Choose a repository.</p>
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-(--s6)">
       <header className="flex min-w-0 flex-wrap items-start gap-(--s4)">
@@ -299,17 +263,7 @@ export function GithubSourceDetail({
             items={accountChoices.map((item) => ({ value: item.id, label: `@${item.login}` }))}
           />
         )}
-        <PopupSelect
-          label="Machine"
-          value={selection.machineId}
-          disabled={disabled || selection.machines.length === 0}
-          onValueChange={selection.setMachineId}
-          items={selection.machines.map((machine) => ({
-            value: machine.id,
-            label: machine.name,
-            detail: selection.checkout?.reuse && machine.id === selection.machineId ? "Already cloned" : "Will clone",
-          }))}
-        />
+        {machineControl}
       </header>
       <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-(--s4) gap-y-(--s3) text-(length:--fs-sm)">
         <dt className="text-(--fg2)">Branch</dt>
@@ -337,7 +291,11 @@ export function GithubSourceDetail({
           )}
         </dd>
       </dl>
-      {account && selection.checkout && (
+      {selection.needsUpdate ? (
+        <p role="status" className="text-(length:--fs-sm) text-(--fg2)">Update Agentpack to load this repository.</p>
+      ) : selection.error ? (
+        <p role="status" className="text-(length:--fs-sm) text-(--fg2)">{selection.error.message}</p>
+      ) : account && selection.checkout && selection.machine && (
         <p className="text-(length:--fs-sm) text-(--fg2)">
           {githubNote(selection.checkout.reuse, selection.machine.name, account.login)}
         </p>

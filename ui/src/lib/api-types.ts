@@ -61,6 +61,7 @@ export type SessionInfo = {
   definition_root?: string
   // Main folder of the agentpack worktree the session runs in. Older peers omit it.
   worktree_of?: string
+  project_origin?: string
   folder_id?: string
   harness: string
   mode: string
@@ -180,6 +181,7 @@ export type ProjectMode = {
 export type ProjectRow = {
   directory: string
   name: string
+  project_origin?: string
   folder_id: string
   available: boolean
   unavailable_reason: string

@@ -26,7 +26,7 @@ func TestMeshReadsSurviveOwnerShutdownAndRefuseWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := session.BrowserActor(testBrowserEmail)
-	info := session.SessionInfo{ID: "session-remote", Name: "Saved chat", Directory: "/remote/project", Harness: "codex", Transport: "acp", AgentSessionID: "native-remote", StartedBy: &owner, LastUsed: time.Now()}
+	info := session.SessionInfo{ID: "session-remote", Name: "Saved chat", Directory: "/remote/project", ProjectOrigin: "github.com/octo/project", Harness: "codex", Transport: "acp", AgentSessionID: "native-remote", StartedBy: &owner, LastUsed: time.Now()}
 	if err := session.UpsertSession(t.Context(), source.auth.store.DB, info); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestMeshReadsSurviveOwnerShutdownAndRefuseWrites(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &entries); err != nil {
 			t.Fatal(err)
 		}
-		if len(entries) != 1 || entries[0].NodeID != "remote" || entries[0].Reachable {
+		if len(entries) != 1 || entries[0].NodeID != "remote" || entries[0].Reachable || entries[0].ProjectOrigin != info.ProjectOrigin {
 			t.Fatalf("offline sessions: %+v", entries)
 		}
 	}

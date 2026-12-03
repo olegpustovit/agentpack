@@ -3,7 +3,7 @@ import { basename } from "@/lib/format"
 import { ApiError, routeMissing } from "@/lib/api"
 import type { ListedSession } from "./group"
 import type { StartChoices } from "./choices"
-import { projectDirectory } from "./git"
+import { projectDirectory, projectOrigin } from "./git"
 
 export const agentIds = ["claude", "codex", "grok", "omp", "opencode", "agent", "agy"]
 
@@ -125,7 +125,7 @@ export function offlineProjects(sessions: SessionInfo[]): ProjectRow[] {
     if (!session.directory || !session.harness) continue
     const directory = projectDirectory(session)
     const lastUsed = session.last_used ?? session.started_at ?? ""
-    const row = rows.get(directory) ?? { ...stubRow(directory), available: false, details_deferred: true, last_used: lastUsed }
+    const row = rows.get(directory) ?? { ...stubRow(directory), available: false, details_deferred: true, last_used: lastUsed, project_origin: session.project_origin }
     if (!row.launches.some((launch) => launch.harness === session.harness && launch.mode === session.mode)) {
       row.launches.push({ harness: session.harness, mode: session.mode, last_used: lastUsed })
     }
@@ -136,8 +136,8 @@ export function offlineProjects(sessions: SessionInfo[]): ProjectRow[] {
 
 // One folder on one machine. The key matches the sidebar's machine + folder subheads.
 export type ProjectPlace = { key: string; machine: string; machineName: string; online: boolean; row: ProjectRow }
-// Folders merge by name across machines, as the sidebar's Project grouping does.
-export type MergedProject = { key: string; name: string; lastUsed: number; places: ProjectPlace[] }
+// A remote identifies a project. Paths identify its individual checkouts.
+export type MergedProject = { key: string; name: string; lastUsed: number; origin: string; places: ProjectPlace[] }
 
 export function placeKey(machine: string, directory: string): string {
   return `${machine}\0${directory.replace(/[\\/]+$/, "")}`
@@ -152,9 +152,11 @@ export function mergeProjects(machines: { id: string; name: string; online: bool
   const merged = new Map<string, MergedProject>()
   for (const machine of machines) {
     for (const row of rows[machine.id] ?? []) {
-      const name = basename(row.directory) || row.directory
-      const project = merged.get(name) ?? { key: name, name, lastUsed: 0, places: [] }
-      merged.set(name, project)
+      const origin = projectOrigin(row)
+      const name = origin.split("/").pop() || basename(row.directory) || row.directory
+      const projectKey = origin || `folder:${name}`
+      const project = merged.get(projectKey) ?? { key: projectKey, name, origin, lastUsed: 0, places: [] }
+      merged.set(projectKey, project)
       const key = placeKey(machine.id, row.directory)
       if (project.places.some((place) => place.key === key)) continue
       project.places.push({ key, machine: machine.id, machineName: machine.name, online: machine.online, row })
@@ -171,8 +173,7 @@ export function mergeProjects(machines: { id: string; name: string; online: bool
 // Dropdown label: the machine, its parent folder when that machine has two folders of this name, and why it cannot start.
 export function placeLabel(place: ProjectPlace, places: ProjectPlace[]): string {
   const twins = places.filter((other) => other.machine === place.machine).length > 1
-  const parent = place.row.directory.replace(/[\\/]+$/, "").split(/[\\/]/).slice(-2, -1)[0]
-  return [place.machineName, twins && parent, placeProblem(place)].filter(Boolean).join(" · ")
+  return [place.machineName, twins && place.row.directory, placeProblem(place)].filter(Boolean).join(" · ")
 }
 
 // Why a session cannot start there; empty when it can.
@@ -183,24 +184,23 @@ export function placeProblem(place: ProjectPlace): string {
 
 const DAY = 24 * 60 * 60 * 1000
 
-export function projectGroups(projects: MergedProject[], found: MergedProject[], machine: string, agent: string, query: string, now: number) {
+export function projectGroups(projects: MergedProject[], machine: string, agent: string, query: string, now: number) {
   const needle = query.trim().toLowerCase()
-  const scoped = (rows: MergedProject[], agent: string) => rows.flatMap((item) => {
+  const shown = projects.flatMap((item) => {
     const places = item.places.filter((place) =>
       (machine === "all" || machine === place.machine) &&
       (agent === "all" || place.row.launches.some((launch) => launch.harness === agent)) &&
-      [item.name, place.row.directory, place.machineName].some((part) => part.toLowerCase().includes(needle)),
+      [item.name, item.origin, place.row.directory, place.machineName].some((part) => part.toLowerCase().includes(needle)),
     )
     if (!places.length) return []
     const lastUsed = Math.max(0, ...places.map((place) => Date.parse(place.row.last_used) || 0))
     return [{ ...item, places, lastUsed }]
   }).sort((a, b) => b.lastUsed - a.lastUsed || a.name.localeCompare(b.name))
-  const shown = scoped(projects, agent)
   return [
-    { label: "Today", rows: shown.filter((item) => now - item.lastUsed < DAY) },
-    { label: "This week", rows: shown.filter((item) => now - item.lastUsed >= DAY && now - item.lastUsed < 7 * DAY) },
-    { label: "Older", rows: shown.filter((item) => now - item.lastUsed >= 7 * DAY) },
-    { label: "Found on machines", rows: agent === "all" ? scoped(found, agent) : [] },
+    { label: "Today", rows: shown.filter((item) => item.lastUsed && now - item.lastUsed < DAY) },
+    { label: "This week", rows: shown.filter((item) => item.lastUsed && now - item.lastUsed >= DAY && now - item.lastUsed < 7 * DAY) },
+    { label: "Older", rows: shown.filter((item) => item.lastUsed && now - item.lastUsed >= 7 * DAY) },
+    { label: "Found on machines", rows: shown.filter((item) => !item.lastUsed) },
   ]
 }
 

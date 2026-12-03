@@ -3,9 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { loadProjectFilters, loadStartChoices, saveProjectFilters } from "./choices"
 import {
   GithubSourceDetail,
-  githubCloneMachines,
   githubStartLabel,
-  normalizeGithubOrigin,
   repoKey,
   useGithubAccounts,
   useGithubRepoSearch,
@@ -207,7 +205,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     if (machine.online && !needsFoldersUpdate(machine.id)) {
       const used = new Set(rows[machine.id]?.map((row) => placeKey(machine.id, row.directory)))
       foundRows[machine.id] = foundQueries.byMachine[machine.id]?.data?.filter((row) => !used.has(placeKey(machine.id, row.directory)))
-    } else if (history && !machine.online && !rows[machine.id]?.length) {
+    } else if (!machine.online && !rows[machine.id]?.length) {
       rows[machine.id] = offlineProjects(sessionQueries[machine.id]?.data ?? [])
     }
   }
@@ -218,57 +216,66 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     folderPath,
     rows[browserMachine?.id ?? ""] ?? [],
   )
-  const projects = mergeProjects(machines, rows)
-  const found = mergeProjects(machines, foundRows)
-  const groups = projectGroups(projects, found, machineFilter, agentFilter, query, now)
+  const projectRows = Object.fromEntries(machines.map(({ id }) => [id, [...rows[id] ?? [], ...foundRows[id] ?? []]]))
+  const projects = mergeProjects(machines, projectRows)
+  const groups = projectGroups(projects, machineFilter, agentFilter, query, now)
   const shown = groups.flatMap((group) => group.rows)
-  const total = projects.length + found.length
   const githubAccounts = useGithubAccounts(!history)
-  const foundOrigins = new Set(
-    found.flatMap((item) => item.places.map((place) => normalizeGithubOrigin(place.row.git?.origin ?? "")).filter(Boolean)),
-  )
   const githubSearchEnabled = !history && filters.github && !githubAccounts.needsUpdate && githubAccounts.accounts.length > 0
   const githubSearch = useGithubRepoSearch({
     enabled: githubSearchEnabled,
     accounts: githubAccounts.accounts,
     query,
-    excludeOrigins: foundOrigins,
+    excludeOrigins: new Set(shown.map((item) => item.origin)),
   })
   const githubRepos = githubSearchEnabled ? githubSearch.repos : []
   const githubMatched = githubSearchEnabled ? githubSearch.matched : 0
   const listShown = shown.length + githubRepos.length
-  const listTotal = total + githubMatched
-  const fromGithub = Boolean(pickedGithub) && !history
-  const githubSelection = useGithubSelection({
-    enabled: fromGithub,
-    repo: pickedGithub,
-    accountId: pickedGithub?.accounts[0] ?? null,
-    machines,
-  })
+  const listTotal = projects.length + githubMatched
+
   const requested = picked && placeKey(picked.machine, picked.row.directory)
   const pickedRow = picked && (picked.browsed
     ? picked.row
-    : rows[picked.machine]?.find((row) => placeKey(picked.machine, row.directory) === requested) ?? picked.row)
+    : projectRows[picked.machine]?.find((row) => placeKey(picked.machine, row.directory) === requested) ?? picked.row)
   const pickedProject = picked && pickedRow ? mergeProjects(machines, { [picked.machine]: [pickedRow] })[0] : undefined
-  const listKey = (item: MergedProject) => `${item.lastUsed ? "recent" : "found"}\0${item.key}`
-  const project = fromGithub
-    ? undefined
-    : pickedProject ?? shown.find((item) => listKey(item) === selectedProject) ?? shown.find((item) => item.places.some(canStart)) ?? shown[0]
+  const shownProject = shown.find((item) => item.places.some(canStart)) ?? shown[0]
+  const selected = pickedProject ?? shown.find((item) => item.key === selectedProject)
+    ?? projects.find((item) => item.key === selectedProject) ?? shownProject
+  const listedProject = projects.find((item) => item.key === selected?.key)
+  const project = pickedGithub ? undefined : pickedProject && !listedProject?.places.some((entry) => entry.key === requested)
+    ? pickedProject
+    : listedProject
   const recentPlace =
     project?.places.find((item) => item.key === chosenPlace) ??
-    project?.places.find(canStart) ??
-    project?.places[0]
+    project?.places.find((item) => item.key === requested) ??
+    selected?.places.find(canStart) ??
+    selected?.places[0]
+  const origin = project?.origin ?? ""
+  const githubOrigin = /^github\.com\/([^/]+)\/([^/]+)$/.exec(origin)
+  const cloneRepo = githubOrigin && githubSearchEnabled ? githubSearch.byOrigin.get(origin) ?? {
+    owner: githubOrigin[1]!,
+    name: githubOrigin[2]!,
+    accounts: [...githubAccounts.accounts].sort((a, b) =>
+      Number(b.owners.some((owner) => owner.toLowerCase() === githubOrigin[1])) -
+      Number(a.owners.some((owner) => owner.toLowerCase() === githubOrigin[1])),
+    ).map((account) => account.id),
+  } : null
+  const targetMachine = chosenPlace?.startsWith("clone:") ? chosenPlace.slice("clone:".length) : null
+  const githubRepo = pickedGithub ?? (targetMachine ? cloneRepo : null)
+  const fromGithub = Boolean(githubRepo) && !history
+  const githubMachine = targetMachine
+    ? machines.find((machine) => machine.id === targetMachine)
+    : online.find((machine) => machine.id === machineFilter) ?? online.find((machine) => machine.id === LOCAL) ?? online[0]
+  const githubSelection = useGithubSelection({ repo: fromGithub ? githubRepo : null, machine: githubMachine })
   // GitHub reuses the same place/row plumbing as Recent, pointed at the checkout path.
-  const githubPlace = fromGithub && githubSelection.checkout && githubSelection.machine
-    ? {
-        key: placeKey(githubSelection.machine.id, githubSelection.checkout.path),
-        machine: githubSelection.machine.id,
-        machineName: githubSelection.machine.name,
-        online: githubSelection.machine.online,
-        row: rows[githubSelection.machine.id]?.find((entry) => placeKey(githubSelection.machine!.id, entry.directory) === placeKey(githubSelection.machine!.id, githubSelection.checkout!.path))
-          ?? stubRow(githubSelection.checkout.path),
-      }
-    : undefined
+  const checkoutPath = githubSelection.checkout?.path
+  const githubPlace = fromGithub && checkoutPath && githubMachine ? {
+    key: placeKey(githubMachine.id, checkoutPath),
+    machine: githubMachine.id,
+    machineName: githubMachine.name,
+    online: githubMachine.online,
+    row: projectRows[githubMachine.id]?.find((entry) => entry.directory === checkoutPath) ?? stubRow(checkoutPath),
+  } : undefined
   const place = fromGithub ? githubPlace : recentPlace
   const summary = place?.row
   // A not-yet-cloned GitHub repo has no folder on disk yet — skip queries that need one.
@@ -277,7 +284,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   // choice before asking a Mac to inspect that particular project on disk.
   const explicit = fromGithub
     ? Boolean(githubPlace)
-    : Boolean(project && (project === pickedProject || listKey(project) === selectedProject || chosenPlace === place?.key))
+    : Boolean(project && (requested === place?.key || project.key === selectedProject || chosenPlace === place?.key))
   const projectDetails = useQuery({
     ...selectedProjectQuery(place?.machine ?? "", summary?.directory ?? ""),
     enabled: !history && folderReady && Boolean((fromGithub || explicit) && place?.online && summary?.details_deferred),
@@ -296,7 +303,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const modes = row ? modeChoices(row) : ["default"]
   const modeValue = mode && modes.includes(mode) ? mode : remembered.mode && modes.includes(remembered.mode) && (!harness || harness === remembered.harness) ? remembered.mode : newest?.mode || "default"
   const view = chosenView ?? remembered.view ?? "chat"
-  const resuming = view === "chat" && resume
+  const resuming = !fromGithub && view === "chat" && resume
   const branchName = `ap/${branchSlug(view === "chat" ? prompt : "")}`
   const machineName = place?.machineName ?? "this machine"
   const gitKey = place && row ? `${place.machine}:${row.directory}` : ""
@@ -315,7 +322,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       })
       return body.sessions ?? []
     },
-    enabled: !history && folderReady && view === "chat" && startable && account?.installed !== false && (registered || Boolean(row?.launches.length)),
+    enabled: !history && !fromGithub && folderReady && view === "chat" && startable && account?.installed !== false && (registered || Boolean(row?.launches.length)),
     refetchOnWindowFocus: !explicit,
     refetchOnReconnect: !explicit,
     retry: false,
@@ -343,7 +350,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   useEffect(() => {
     if (worktreeError) worktreeControl.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus()
   }, [worktreeError])
-  const showProjectPicker = isPhone && !history && !fromGithub && (chooseProjectOnPhone || !row)
+  const showProjectPicker = isPhone && !history && (chooseProjectOnPhone || (!row && !fromGithub))
   const unavailable = account?.installed === false
   const mutable = !start.isPending && !start.outcomeUnknown
   const chatUnavailableHint = chatUnavailableReason(pastSessions.error, machineName)
@@ -386,7 +393,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   function chooseProject(next: MergedProject) {
     setPickedGithub(null)
     setPicked(undefined)
-    setSelectedProject(listKey(next))
+    setSelectedProject(next.key)
     resetProject()
     setChooseProjectOnPhone(false)
   }
@@ -402,6 +409,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   function pickFolder(machine: string, row: ProjectRow) {
     setPickedGithub(null)
     resetProject()
+    setSelectedProject(null)
     setPicked({ machine, row, browsed: true })
     setChooseProjectOnPhone(false)
   }
@@ -421,6 +429,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   }
 
   function resetProject() {
+    githubSelection.resetBranch()
     setWorkspace(null)
     setChosenPlace(null)
     setHarness(null)
@@ -431,7 +440,21 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
   // The agent stays as chosen; mode and conversation belong to the folder on that machine.
   function choosePlace(next: string) {
+    if (next.startsWith("browse:")) {
+      setBrowseOn(next.slice("browse:".length))
+      setFolderPath("~/")
+      setBrowseFolders(true)
+      setChooseProjectOnPhone(true)
+      setSelectedProject(project?.key ?? null)
+      setPicked(undefined)
+      resetProject()
+      return
+    }
+    if (project && !picked) setSelectedProject(project.key)
+    setBrowseFolders(false)
+    setChooseProjectOnPhone(false)
     setChosenPlace(next)
+    githubSelection.resetBranch()
     setWorkspace(null)
     setMode(null)
     setResumeId("")
@@ -546,10 +569,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   else if (view === "chat" && pastSessions.error && !signInError(pastSessions.error)) hint = `Couldn't load conversations: ${(pastSessions.error as Error).message}`
   const hasMessage = prompt.trim() !== "" || images.length > 0
   const blocked = !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
-    (fromGithub ? false : showProjectPicker || (browsing && !picked?.browsed)) ||
+    showProjectPicker || (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
   const failedMachines = machines.filter((machine) => machine.online && projectQueries.byMachine[machine.id]?.error)
-  const allPlaces = [...projects, ...found].flatMap((item) => item.places)
   const filtered = machineFilter !== "all" || agentFilter !== "all" || !filters.github
   const showFilterTokens = filtered || Boolean(query.trim())
 
@@ -571,7 +593,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     }
   })
   // Faceted counts: what each choice would list alongside the other filter and the search.
-  const countOf = (machine: string, agent: string) => projectGroups(projects, found, machine, agent, query, now).reduce((sum, group) => sum + group.rows.length, 0)
+  const countOf = (machine: string, agent: string) => projectGroups(projects, machine, agent, query, now).reduce((sum, group) => sum + group.rows.length, 0)
   const machineCount = (machine: string) => countOf(machine, agentFilter)
   const agentCount = (agent: string) => countOf(machineFilter, agent)
   const projectRow = (item: MergedProject) => {
@@ -583,7 +605,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       <SourceRow
         key={item.key}
         type="button"
-        selected={item === project || Boolean(requested && item.places.some((entry) => entry.key === requested))}
+        selected={item.key === project?.key || Boolean(requested && item.places.some((entry) => entry.key === requested))}
         title={item.places.map((entry) => `${entry.machineName}: ${entry.row.directory}`).join("\n")}
         onClick={() => chooseProject(item)}
         className={cn("h-auto flex-col items-stretch gap-0 px-(--s5) py-(--s3) max-[760px]:h-auto", !best && "opacity-50")}
@@ -592,7 +614,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
           <span className="min-w-0 flex-1 truncate font-semibold">{item.name}</span>
           {item.lastUsed > 0 && <span className="shrink-0 text-(length:--fs-xs) opacity-70">{shortAge(new Date(item.lastUsed), now)}</span>}
         </span>
-        <span className="truncate text-(length:--fs-xs) opacity-70">{projectLocation(item, machineFilter)}</span>
+        <span className="truncate text-(length:--fs-xs) opacity-70">
+          {[item.origin.startsWith("github.com/") && item.origin.split("/")[1], projectLocation(item, machineFilter)].filter(Boolean).join(" · ")}
+        </span>
         <span className="truncate text-(length:--fs-xs) opacity-70">
           {[...agents, ...packages].join(" · ")}
         </span>
@@ -600,7 +624,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     )
   }
   const githubRow = (repo: GithubListedRepo) => {
-    const cloned = githubCloneMachines(repo, allPlaces)
     return (
       <SourceRow
         key={repoKey(repo)}
@@ -613,12 +636,31 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
           <span className="min-w-0 flex-1 truncate font-semibold">{repo.name}</span>
         </span>
         <span className="truncate text-(length:--fs-xs) opacity-70">{`${repo.owner} · ${repo.private ? "Private" : "Public"}`}</span>
-        <span className="truncate text-(length:--fs-xs) opacity-70">
-          {cloned.length ? cloned.join(", ") : "Not cloned yet"}
-        </span>
       </SourceRow>
     )
   }
+
+  const projectPlaces = project?.places ?? []
+  const destinations = [
+    ...projectPlaces.map((entry) => ({
+      value: entry.key, label: placeLabel(entry, projectPlaces), disabled: !canStart(entry),
+    })),
+    ...machines.filter((machine) =>
+      machine.id === targetMachine || (machine.online &&
+        (pickedGithub || !projectPlaces.some((entry) => entry.machine === machine.id && canStart(entry)))),
+    ).map((machine) => ({
+      value: `${pickedGithub || cloneRepo ? "clone" : "browse"}:${machine.id}`,
+      label: machine.name,
+      detail: !machine.online ? "Offline" : pickedGithub ? undefined : cloneRepo ? "Clone from GitHub" : "Browse for a folder",
+      disabled: !machine.online,
+    })),
+  ]
+  const machineControl = destinations.length > 1 || fromGithub ? (
+    <PopupSelect label="Machine" value={fromGithub ? `clone:${githubMachine?.id ?? ""}` : place?.key ?? ""}
+      disabled={!mutable || !destinations.length} onValueChange={choosePlace} items={destinations} />
+  ) : (
+    <span className="flex h-(--ctl-h) shrink-0 items-center text-(length:--fs-sm) text-(--fg2)">{machineName}</span>
+  )
 
   return <>
     <form
@@ -640,7 +682,10 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
         <SegmentedControl aria-label="Project sessions" disabled={!mutable || browser.creation.isPending} value={[history ? "history" : "start"]} onValueChange={([value]) => {
           if (!value) return
           setHistory(value === "history")
-          if (value === "history") setPickedGithub(null)
+          if (value === "history") {
+            setPickedGithub(null)
+            if (targetMachine) setChosenPlace(null)
+          }
         }}>
           <SegmentedControlItem value="start">Launch</SegmentedControlItem>
           <SegmentedControlItem value="history" className="flex-1">History</SegmentedControlItem>
@@ -783,29 +828,32 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
         </FolderBrowser>
 
         <div className={cn("flex min-h-0 min-w-0 flex-col gap-(--s6) overflow-y-auto px-(--dlg-pad) py-(--s5)", showProjectPicker && "hidden")}>
+          {fromGithub && githubRepo && (
+            <GithubSourceDetail repo={githubRepo} accounts={githubAccounts.accounts} selection={githubSelection}
+              disabled={!mutable} machineControl={(
+                <>
+                  <Button type="button" size="sm" className="min-[761px]:hidden" onClick={() => setChooseProjectOnPhone(true)}>Change…</Button>
+                  {machineControl}
+                </>
+              )} />
+          )}
           {project && history ? (
             <div className="flex min-w-0 flex-col gap-(--s4)">
               <h2 className="truncate text-(length:--fs-lg) font-semibold">{project.name}</h2>
               <ProjectHistory key={project.key} places={project.places} agent={agentFilter} />
             </div>
-          ) : place && row && (fromGithub ? Boolean(pickedGithub) : Boolean(project)) ? (
+          ) : place && row && (fromGithub || project) ? (
             <>
-              {/* GitHub replaces only the project header; the composer below is the same as Recent. */}
-              {fromGithub && pickedGithub ? (
-                <GithubSourceDetail repo={pickedGithub} accounts={githubAccounts.accounts} selection={githubSelection} disabled={!mutable} />
-              ) : (
-                <header className="flex min-w-0 items-start gap-(--s4)">
+              {!fromGithub && project && (
+                <header className="flex min-w-0 flex-wrap items-start gap-(--s4)">
                   <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
-                    <h2 className="truncate text-(length:--fs-lg) font-semibold">{project!.name}</h2>
+                    <h2 className="truncate text-(length:--fs-lg) font-semibold">{project.name}</h2>
                     <p className="truncate text-(length:--fs-sm) text-(--fg2)" title={row.directory}>
                       {row.directory}{row.git?.branch && <span className="text-(--fg3)">{` · ${row.git.branch}`}{dirty > 0 && ` · ${plural(dirty, "change")}`}</span>}
                     </p>
                   </div>
                   <Button type="button" size="sm" className="min-[761px]:hidden" onClick={() => setChooseProjectOnPhone(true)}>Change…</Button>
-                  {project!.places.length > 1 ? (
-                    <PopupSelect label="Machine" value={place.key} onValueChange={choosePlace}
-                      items={project!.places.map((entry) => ({ value: entry.key, label: placeLabel(entry, project!.places), disabled: !canStart(entry) }))} />
-                  ) : <span className="flex h-(--ctl-h) shrink-0 items-center text-(length:--fs-sm) text-(--fg2)">{machineName}</span>}
+                  {machineControl}
                 </header>
               )}
 
@@ -1054,8 +1102,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                 <LoadedContents key={place.key} project={row} mode={modeValue} machine={place.machine} machineName={machineName} />
               ))}
             </>
-          ) : (
-            <p className="text-(--fg2)">{history ? "Choose a project." : fromGithub ? "Choose a repository." : hint ?? "Choose a project."}</p>
+          ) : !fromGithub && (
+            <p className="text-(--fg2)">{history ? "Choose a project." : hint ?? "Choose a project."}</p>
           )}
         </div>
       </fieldset>

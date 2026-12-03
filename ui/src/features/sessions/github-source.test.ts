@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest"
 import {
   filterGithubRepos,
-  githubCloneMachines,
   githubNote,
   githubStartLabel,
   mergeGithubRepos,
-  normalizeGithubOrigin,
   readGithubAccounts,
   readGithubBranches,
   readGithubCheckout,
@@ -38,11 +36,6 @@ describe("github source readers", () => {
 })
 
 describe("github source helpers", () => {
-  it("normalizes origins the way Found vs On GitHub dedupe needs", () => {
-    expect(normalizeGithubOrigin("https://github.com/Octo/App.git")).toBe("github.com/octo/app")
-    expect(normalizeGithubOrigin("git@github.com:octo/app.git")).toBe("github.com/octo/app")
-  })
-
   it("merges accounts, sorts by push time, filters exclusions and empty-query limit", () => {
     const merged = mergeGithubRepos([
       { account: "a", repos: [
@@ -56,7 +49,7 @@ describe("github source helpers", () => {
     expect(merged.next).toBe(true)
     expect(merged.repos.map((repo) => repo.name)).toEqual(["new", "old"])
     expect(merged.repos[0]?.accounts).toEqual(["a", "b"])
-    const exclude = new Set([normalizeGithubOrigin("https://github.com/octo/old.git")])
+    const exclude = new Set(["github.com/octo/old"])
     expect(filterGithubRepos(merged.repos, { query: "", excludeOrigins: exclude, emptyLimit: 5 }).map((repo) => repo.name)).toEqual(["new"])
     expect(filterGithubRepos(merged.repos, { query: "x", excludeOrigins: exclude }).map((repo) => repo.name)).toEqual(["new"])
   })
@@ -68,11 +61,4 @@ describe("github source helpers", () => {
     expect(githubNote(false, "Birch", "octo")).toContain("@octo")
   })
 
-  it("names machines that already have the repo origin", () => {
-    expect(githubCloneMachines(listed("octo", "app", ["a"]), [
-      { machineName: "Birch", row: { git: { origin: "https://github.com/octo/app.git" } } },
-      { machineName: "Birch", row: { git: { origin: "git@github.com:octo/app.git" } } },
-      { machineName: "Air", row: { git: { origin: "https://github.com/other/app.git" } } },
-    ])).toEqual(["Birch"])
-  })
 })

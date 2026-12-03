@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -414,6 +415,35 @@ func TestWorkerRestartFailureEndsWithoutOverlap(t *testing.T) {
 	}
 	if err := worker.Restart(ctx, rand.Text()); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("restart of ended worker: %v", err)
+	}
+}
+
+func TestWorkerStoresProjectOrigin(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	directory := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@github.com:Owner/Project.git"}} {
+		if output, err := exec.Command(git, append([]string{"-C", directory}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("setup git: %v: %s", err, output)
+		}
+	}
+	store := statetest.Open(t, t.TempDir())
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	worker := workerRuntime{store: store, listener: listener, directory: directory, launch: WorkerLaunch{
+		Directory: directory, Session: session.SessionInfo{ID: "session-origin", Directory: directory},
+	}}
+	if _, err := worker.sessionRecord(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := session.StoredSession(t.Context(), store.Reader, "session-origin")
+	if err != nil || info.ProjectOrigin != "github.com/owner/project" {
+		t.Fatalf("persisted origin %q, err %v", info.ProjectOrigin, err)
 	}
 }
 
