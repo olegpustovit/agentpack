@@ -101,6 +101,40 @@ func (g *Gateway) syncAgentCredentials(ctx context.Context, signedIn string) {
 			})
 		}
 	}
+	g.borrowAgentCredentials(ctx)
+}
+
+// borrowAgentCredentials lets each agent use the providers another agent is signed in to, after the
+// round above installed or renewed every shared sign-in.
+func (g *Gateway) borrowAgentCredentials(ctx context.Context) {
+	tokens := make(map[string]harness.BorrowedToken)
+	for _, agent := range network.Agents {
+		if agent.Login == nil || agent.Login.Lend == nil || agent.Login.Credential == nil || agent.Login.Credential() == "" {
+			continue
+		}
+		local, modified, err := readAgentCredential(agent.Login.Credential())
+		if err != nil || modified < 0 || local == nil || agent.Login.ValidCredential != nil && !agent.Login.ValidCredential(local) {
+			continue
+		}
+		if provider, token, ok := agent.Login.Lend(local); ok {
+			tokens[provider] = token
+		}
+	}
+	for _, agent := range network.Agents {
+		if agent.Login == nil || agent.Login.Borrow == nil {
+			continue
+		}
+		wrote, err := agent.Login.Borrow(ctx, tokens)
+		if err != nil && ctx.Err() == nil {
+			_, event := obs.Start(ctx, "gateway", "agent_borrow")
+			event.Set("harness", string(agent.Target))
+			event.Fail(err)
+			event.End()
+		}
+		if wrote {
+			g.agents.forget()
+		}
+	}
 }
 
 // syncAgentCredential publishes the local file when it changed since this machine last installed or

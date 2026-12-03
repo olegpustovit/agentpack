@@ -2,14 +2,12 @@ package cursor
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -116,16 +114,10 @@ func (auth fileLogin) usable() bool {
 
 // expires is the lifetime the access token declares, zero when it declares none.
 func (auth fileLogin) expires() time.Time {
-	_, payload, ok := strings.Cut(auth.AccessToken, ".")
-	payload, _, jwt := strings.Cut(payload, ".")
-	if !ok || !jwt {
-		return time.Time{}
-	}
-	body, err := base64.RawURLEncoding.DecodeString(payload)
 	var claims struct {
 		Expires int64 `json:"exp"`
 	}
-	if err != nil || json.Unmarshal(body, &claims) != nil || claims.Expires == 0 {
+	if !base.JWTClaims(auth.AccessToken, &claims) || claims.Expires == 0 {
 		return time.Time{}
 	}
 	return time.Unix(claims.Expires, 0)

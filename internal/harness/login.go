@@ -3,6 +3,7 @@ package harness
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,4 +138,28 @@ type LoginSpec struct {
 	// Refresh renews a rotating sign-in ahead of the agent once it has been due for at least late,
 	// returning nil before. The renewer passes 0; every other holder passes its turn to take over.
 	Refresh func(ctx context.Context, data []byte, late time.Duration) ([]byte, error)
+	// Lend is the provider sign-in this agent's valid credential file can lend other agents
+	// (Codex: "openai", Grok: "xai").
+	Lend func(data []byte) (provider string, token BorrowedToken, ok bool)
+	// Borrow signs this agent in to the providers other agents lend, after every sign-in round.
+	// It never replaces a sign-in of the agent's own that still works, and reports whether it wrote.
+	Borrow func(ctx context.Context, tokens map[string]BorrowedToken) (bool, error)
+}
+
+// BorrowedToken is an access token one agent lends another. It carries no refresh token, so the
+// lender's renewer stays the only one spending it; the borrower uses it until Expires.
+type BorrowedToken struct {
+	Access           string
+	Expires          time.Time
+	AccountID, Email string
+}
+
+// JWTClaims decodes a JWT's payload into claims without verifying it; false for any other token.
+func JWTClaims(token string, claims any) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	return err == nil && json.Unmarshal(payload, claims) == nil
 }

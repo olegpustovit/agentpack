@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -59,19 +58,31 @@ func authEmail(data []byte) string {
 	if json.Unmarshal(data, &auth) != nil {
 		return ""
 	}
-	parts := strings.Split(auth.Tokens.IDToken, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
 	var claims struct {
 		Email string `json:"email"`
 	}
-	_ = json.Unmarshal(payload, &claims)
+	base.JWTClaims(auth.Tokens.IDToken, &claims)
 	return claims.Email
+}
+
+// Lend lends the ChatGPT sign-in to other agents as "openai"; an API key is not lent.
+func Lend(data []byte) (string, base.BorrowedToken, bool) {
+	var auth struct {
+		Tokens struct {
+			AccessToken string `json:"access_token"`
+			AccountID   string `json:"account_id"`
+		} `json:"tokens"`
+	}
+	var claims struct {
+		Exp     int64 `json:"exp"`
+		Profile struct {
+			Email string `json:"email"`
+		} `json:"https://api.openai.com/profile"`
+	}
+	if json.Unmarshal(data, &auth) != nil || !base.JWTClaims(auth.Tokens.AccessToken, &claims) || claims.Exp == 0 {
+		return "", base.BorrowedToken{}, false
+	}
+	return "openai", base.BorrowedToken{Access: auth.Tokens.AccessToken, Expires: time.Unix(claims.Exp, 0), AccountID: auth.Tokens.AccountID, Email: strings.ToLower(strings.TrimSpace(claims.Profile.Email))}, true
 }
 
 // Logout signs Codex out of every project, as `agentpack codex logout` does.

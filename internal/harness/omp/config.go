@@ -11,21 +11,9 @@ func ConfigInputs(workspace string) []string {
 	if workspace == "" {
 		workspace, _ = os.Getwd()
 	}
-	home, err := os.UserHomeDir()
+	home, root, profile, err := configRoot()
 	if err != nil {
 		return nil
-	}
-	config := os.Getenv("PI_CONFIG_DIR")
-	if config == "" {
-		config = ".omp"
-	}
-	root := filepath.Join(home, config)
-	profile, present := os.LookupEnv("OMP_PROFILE")
-	if !present {
-		profile = os.Getenv("PI_PROFILE")
-	}
-	if profile != "" && filepath.Base(profile) == profile {
-		root = filepath.Join(root, "profiles", profile)
 	}
 	userRoots := []string{filepath.Join(root, "agent")}
 	if profile == "" {
@@ -59,4 +47,37 @@ func ConfigInputs(workspace string) []string {
 		inputs = append(inputs, path)
 	}
 	return inputs
+}
+
+// configRoot is OMP's config root (~/.omp, or its profile directory) and the selected profile.
+func configRoot() (home, root, profile string, err error) {
+	home, err = os.UserHomeDir()
+	if err != nil {
+		return "", "", "", err
+	}
+	config := os.Getenv("PI_CONFIG_DIR")
+	if config == "" {
+		config = ".omp"
+	}
+	root = filepath.Join(home, config)
+	profile, present := os.LookupEnv("OMP_PROFILE")
+	if !present {
+		profile = os.Getenv("PI_PROFILE")
+	}
+	if profile != "" && filepath.Base(profile) == profile {
+		root = filepath.Join(root, "profiles", profile)
+	}
+	return home, root, profile, nil
+}
+
+// agentDir is where OMP keeps agent.db: PI_CODING_AGENT_DIR applies only without a profile.
+func agentDir() (string, error) {
+	_, root, profile, err := configRoot()
+	if err != nil {
+		return "", err
+	}
+	if explicit := os.Getenv("PI_CODING_AGENT_DIR"); profile == "" && explicit != "" {
+		return filepath.Abs(explicit)
+	}
+	return filepath.Join(root, "agent"), nil
 }
