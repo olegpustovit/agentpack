@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -127,7 +128,7 @@ func TestSaveProjectLoginRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(logins.URLs, map[string]string{"https://mcp.linear.app/mcp": "b", "https://x.example/mcp": "c"}) {
 		t.Fatalf("logins = %v, %v", logins, err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, %v", info, err)
 	}
 	if err := SaveProjectLogin(path, "https://mcp.linear.app/mcp", ""); err != nil {

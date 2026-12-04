@@ -31,6 +31,15 @@ func newMovePair(t *testing.T) *movePair {
 	p := &movePair{}
 	p.a, p.aHome = startCredentialGateway(t)
 	p.b, p.bHome = startCredentialGateway(t)
+	// Git reports canonical paths, including the long form of Windows temp paths.
+	for _, home := range []*string{&p.aHome, &p.bHome} {
+		canonical, err := filepath.EvalSymlinks(*home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*home = canonical
+	}
+	p.a.options.Home, p.b.options.Home = p.aHome, p.bHome
 	var err error
 	if p.aID, err = p.a.store.NodeID(t.Context()); err != nil {
 		t.Fatal(err)

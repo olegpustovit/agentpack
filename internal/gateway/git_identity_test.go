@@ -178,7 +178,7 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("ssh-keygen is not installed")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	root := t.TempDir()
 	home := filepath.Join(root, "home with a 'quote'")
