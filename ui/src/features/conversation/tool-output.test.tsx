@@ -1,10 +1,21 @@
 import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { beforeAll, describe, expect, it } from "vitest"
-import { classifyOutput, languageForPath, PREVIEW_LINES, ToolOutput } from "./tool-output"
+import { classifyOutput, jsonSections, languageForPath, PREVIEW_LINES, ToolOutput } from "./tool-output"
 import { markdownReady } from "./agent-markdown"
 
 beforeAll(() => markdownReady)
+
+describe("jsonSections", () => {
+  it("turns record lists into tables and other fields into key/value rows", () => {
+    expect(jsonSections('{"nodes":[{"id":"a","online":true},{"id":"b","name":"x"}],"next_cursor":"c","meta":{"n":2}}')).toEqual([
+      { rows: [["next_cursor", "c"], ["meta.n", "2"]] },
+      { title: "nodes", columns: ["id", "online", "name"], rows: [["a", "true", ""], ["b", "", "x"]] },
+    ])
+    expect(jsonSections('["a", 1]')).toEqual([{ rows: [["a"], ["1"]] }])
+    expect([jsonSections("plain text"), jsonSections("{bad"), jsonSections("[]"), jsonSections("{}")]).toEqual([undefined, undefined, undefined, undefined])
+  })
+})
 
 describe("classifyOutput", () => {
   it("moves Read and cat -n line numbers into a gutter and takes the language from the path", () => {

@@ -355,7 +355,7 @@ describe("script rows", () => {
     expect(row.querySelector('[data-slot="script-output"]')!.textContent).toBe("script log")
     expect(row.querySelector('[data-slot="script-result"]')!.textContent).toBe("42")
     expect(row.querySelector("[data-tool-row]")).toBeNull()
-    expect(row.querySelector('[data-slot="script-source"]')).toBeNull()
+    expect(row.querySelector('[data-slot="script-source"]')!.textContent).toBe("return 42")
   })
 })
 

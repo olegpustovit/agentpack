@@ -15,8 +15,8 @@ import { useNow } from "@/lib/use-now"
 import { promptSender, promptText, type CellResult, type CompactionPayload, type NoticePayload, type PromptFrom, type RetryStatus, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
 import { compactCount, SubagentCard, subagentRunning } from "./subagent-card"
 import { AgentMessageBody } from "./agent-message"
-import { ToolOutput } from "./tool-output"
-import { scriptTool } from "./script-cells"
+import { JsonTables, jsonSections, ToolOutput } from "./tool-output"
+import { scriptSource, scriptTool } from "./script-cells"
 import { chunkAttachments, isOpenRequest } from "./reducer"
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { QuickLook } from "./quick-look"
@@ -347,6 +347,8 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
   const took = !script && item.ts !== undefined && item.endTs !== undefined && item.endTs - item.ts >= 1000 ? formatDuration(item.endTs - item.ts) : ""
   const { open, onToggle } = useOpen(Boolean(!script && fresh && (hasDiff || terminalBody)))
   const input = open && !script && !hasDiff && !terminalBody ? shortInput(mcp ? mcp.args : tool.rawInput) : ""
+  const tables = open && mcp && output ? jsonSections(output) : undefined
+  const source = open && script ? scriptSource(tool) : undefined
   const showScriptOutput = open && script && calls.length === 0
   const scriptOutput = showScriptOutput && (lastResult
     ? script.results.map(({ output, cut }) => (output ?? "") + (cut ?? "")).join("")
@@ -378,6 +380,7 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       </summary>
       {!open ? null : script ? (
         <div className="min-w-0 pb-(--s2) pl-(--s5)">
+          {source && <ToolOutput slot="script-source" text={source} path="script.js" />}
           {calls.map((nested) => <ToolRow key={nested.seq} item={nested} machine={machine} sessionId={sessionId} />)}
           {scriptOutput && <ToolOutput slot="script-output" text={scriptOutput} />}
           {scriptResult && <ToolOutput slot="script-result" text={scriptResult} />}
@@ -389,7 +392,7 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       ) : (
         <div className="pl-(--s7)">
           {input && <p data-slot="tool-input" className="truncate font-(family-name:--mono) text-(length:--fs-xs) text-(--fg2)">{input}</p>}
-          {output && <ToolOutput text={output} path={toolPath(tool.rawInput)} />}
+          {tables ? <JsonTables sections={tables} /> : output && <ToolOutput text={output} path={toolPath(tool.rawInput)} />}
         </div>
       )}
     </details>
