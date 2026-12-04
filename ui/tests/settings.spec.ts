@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test"
-import { mockAPI } from "./helpers"
+import { mockAPI, projectRow } from "./helpers"
 
 const identity = {
   node: { id: "n1", name: "host-a", os: "linux", version: "0.9.0" },
@@ -428,6 +428,24 @@ test("connections group logins by server and a second login needs its own name",
   await dialog.getByRole("button", { name: "Sign in…" }).click()
   await expect(page.getByText("A login named Work exists. Choose another name.")).toBeVisible()
   expect(calls).toEqual([])
+})
+
+test("Vault offers sign-in for an installed server with no login and approves its plugin", async ({ page }) => {
+  await mockGateway(page)
+  await page.route((url) => url.pathname === "/api/projects", (route) => answer(route, [projectRow("/p/admin", [], { name: "admin", mcp: [
+    { name: "cloudflare", source: "plugin", module: "github.com/cloudflare/skills", url: "https://mcp.cloudflare.com/mcp", launcher: "remote" },
+  ] })]))
+  await page.route("**/api/mcp/credentials", (route) => answer(route, { callback_url: "", credentials: [] }))
+  let login: unknown
+  await page.route("**/api/mcp/logins", (route) => {
+    login = route.request().postDataJSON()
+    return answer(route, { login: "l1", authorize_url: "/settings/connections?oauth_login=l1" })
+  })
+  await page.goto("/settings/connections")
+  const row = page.getByRole("listitem").filter({ hasText: "cloudflare" })
+  await expect(row).toContainText("mcp.cloudflare.com · in admin")
+  await row.getByRole("button", { name: "Sign in…" }).click()
+  await expect.poll(() => login).toMatchObject({ url: "https://mcp.cloudflare.com/mcp", label: "cloudflare", modules: ["github.com/cloudflare/skills"] })
 })
 
 test("phone Vault shows visible actions and the OAuth return state on its row", async ({ page }) => {

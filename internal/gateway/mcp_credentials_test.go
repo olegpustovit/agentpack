@@ -217,7 +217,7 @@ func TestMCPCredentialOAuthLoginBridgeAndSingleRefresh(t *testing.T) {
 		Login        string `json:"login"`
 		AuthorizeURL string `json:"authorize_url"`
 	}
-	localCall(t, home, http.MethodPost, "/api/mcp/logins", map[string]string{"url": fake.URL + "/mcp", "label": "Fake"}, &started)
+	localCall(t, home, http.MethodPost, "/api/mcp/logins", map[string]any{"url": fake.URL + "/mcp", "label": "Fake", "modules": []string{"github.com/acme/plugin"}}, &started)
 	browser, err := http.Get(started.AuthorizeURL) // consent, gateway callback, then the Vault page
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,8 @@ func TestMCPCredentialOAuthLoginBridgeAndSingleRefresh(t *testing.T) {
 		Credentials []MCPCredentialInfo `json:"credentials"`
 	}
 	localCall(t, home, http.MethodGet, "/api/mcp/credentials", nil, &list)
-	if len(list.Credentials) != 1 || list.Credentials[0].Match != fake.URL+"/mcp" || list.Credentials[0].Status != mcpStatusConnected || list.Credentials[0].Account != testBrowserEmail {
+	if len(list.Credentials) != 1 || list.Credentials[0].Match != fake.URL+"/mcp" || list.Credentials[0].Status != mcpStatusConnected || list.Credentials[0].Account != testBrowserEmail ||
+		!slices.Equal(list.Credentials[0].Plugins, []string{"github.com/acme/plugin"}) {
 		t.Fatalf("credentials %+v", list.Credentials)
 	}
 	id := list.Credentials[0].ID

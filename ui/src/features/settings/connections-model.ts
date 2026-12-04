@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query"
 import { api } from "@/lib/api"
+import type { ProjectRow } from "@/lib/api-types"
 import { array, object, optional, string, type Fields } from "@/lib/validate"
 
 export type Connection = {
@@ -44,7 +45,7 @@ export const connectionsQuery = (live: boolean) => queryOptions({
 })
 
 // Sign-in leaves for the authorization server and comes back through the gateway to return_to (Settings → Vault by default).
-type SignInInput = { url: string; label?: string; client_id?: string; client_secret?: string; return_to?: string }
+type SignInInput = { url: string; label?: string; client_id?: string; client_secret?: string; return_to?: string; modules?: string[] }
 type SignInOutcome = { status: "pending" | "connected" | "failed"; credential_id?: string; error?: string }
 
 export async function startSignIn(input: SignInInput) {
@@ -91,4 +92,23 @@ export function serverName(match: string): string {
   } catch {
     return match
   }
+}
+
+export type InstalledServer = { url: string; name: string; modules: string[]; projects: string[] }
+
+// Remote servers installed in any project, one per login URL, with the plugins that install them:
+// signing in from Vault approves those plugins, as picking a login on the project page does.
+export function installedServers(rows: Pick<ProjectRow, "name" | "directory" | "mcp">[]): InstalledServer[] {
+  const byURL = new Map<string, InstalledServer>()
+  for (const row of rows) {
+    for (const server of row.mcp ?? []) {
+      if (!server.url) continue
+      let entry = byURL.get(server.url)
+      if (!entry) byURL.set(server.url, (entry = { url: server.url, name: server.name, modules: [], projects: [] }))
+      if (server.source === "plugin" && server.module && !entry.modules.includes(server.module)) entry.modules.push(server.module)
+      const project = row.name || row.directory.split("/").pop() || row.directory
+      if (!entry.projects.includes(project)) entry.projects.push(project)
+    }
+  }
+  return [...byURL.values()]
 }

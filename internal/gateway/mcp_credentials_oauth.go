@@ -46,6 +46,8 @@ type mcpLoginInput struct {
 	Scopes       []string `json:"scopes"`
 	// ReturnTo is the gateway page the browser comes back to; Settings → Vault by default.
 	ReturnTo string `json:"return_to"`
+	// Modules are the plugins that install this server: signing in from their row approves them to use the login.
+	Modules []string `json:"modules"`
 }
 
 func (g *Gateway) mcpCallbackURL() string {
@@ -107,6 +109,11 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 	// Only a path on this gateway: "//host" and "/\host" would leave it.
 	if strings.HasPrefix(input.ReturnTo, "/") && !strings.HasPrefix(input.ReturnTo, "//") && !strings.HasPrefix(input.ReturnTo, "/\\") {
 		returnTo = input.ReturnTo
+	}
+	for _, module := range input.Modules {
+		if module == "" || module == mcp.AgentsModule || strings.ContainsAny(module, " \t\r\n") || obs.CredentialShaped(module) {
+			return nil, "", errors.New("a package module ID is required")
+		}
 	}
 	login := &mcpLogin{id: network.RandomToken()[:24], account: account, returnTo: returnTo, authorize: make(chan string, 1), result: make(chan *auth.AuthorizationResult, 1), done: make(chan struct{}), expires: time.Now().Add(mcpLoginLifetime)}
 	var granted struct {
@@ -179,6 +186,14 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 					RefreshToken: granted.token.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: granted.token.Expiry.UTC()}}}
 			credential.Client.Issuer, credential.Client.RevocationURL = revocationEndpoint(ctx, client, credential.Client.TokenURL, credential.Client.AuthURL)
 			login.credentialID, login.err = g.saveMCPCredential(ctx, credential)
+			for _, module := range input.Modules {
+				if login.err == nil {
+					login.err = g.store.Credentials().Approve(ctx, login.credentialID, module)
+				}
+			}
+			if login.err == nil && len(input.Modules) > 0 {
+				g.credentialsChanged()
+			}
 		}
 		if login.err != nil {
 			event.Fail(login.err)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { loginsFor, readConnections, serverLogin, serverName } from "./connections-model"
+import type { ProjectMCP } from "@/lib/api-types"
+import { installedServers, loginsFor, readConnections, serverLogin, serverName } from "./connections-model"
 
 describe("readConnections", () => {
   it("reads the gateway list, an older shape without optional fields, and rejects a bad row", () => {
@@ -35,5 +36,16 @@ describe("loginsFor", () => {
     expect(loginsFor("", credentials)).toEqual([])
     expect(serverName("https://mcp.linear.app/mcp")).toBe("Linear")
     expect(serverName("https://api.githubcopilot.com/mcp")).toBe("GitHub")
+  })
+})
+
+describe("installedServers", () => {
+  it("groups remote servers by URL with the plugins that install them, skipping command servers", () => {
+    const server = (fields: Partial<ProjectMCP>) => ({ name: "cloudflare", source: "plugin", launcher: "remote", status: "", package: "", version: "", integrity: "", host: "", reason: "", ...fields })
+    const url = "https://mcp.cloudflare.com/mcp"
+    expect(installedServers([
+      { name: "admin", directory: "/p/admin", mcp: [server({ url, module: "github.com/cloudflare/skills" }), server({ name: "local", launcher: "command" })] },
+      { name: "", directory: "/p/site", mcp: [server({ url, source: "manifest" })] },
+    ])).toEqual([{ url, name: "cloudflare", modules: ["github.com/cloudflare/skills"], projects: ["admin", "site"] }])
   })
 })

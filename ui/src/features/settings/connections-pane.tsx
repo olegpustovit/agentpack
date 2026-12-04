@@ -14,7 +14,9 @@ import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"
 import { api, ApiError, errorText } from "@/lib/api"
 import { hud } from "@/lib/hud"
-import { connectionsQuery, loginsFor, serverName, signInOutcome, startSignIn, type Connection } from "./connections-model"
+import { useMachineQueries, useMachines } from "@/features/machines/queries"
+import { projectsQuery } from "@/features/sessions/queries"
+import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
 import { LoadError, Pane } from "./panes"
 import { VaultAgents } from "./vault-agents"
 import { GitIdentities } from "@/features/git-identities/vault"
@@ -69,6 +71,9 @@ function MCPConnections() {
   const navigate = route.useNavigate()
   const queryClient = useQueryClient()
   const connections = useQuery(connectionsQuery(useEventsConnected()))
+  const machines = useMachines()
+  const projects = useMachineQueries(projectsQuery)
+  const installed = installedServers(machines.flatMap((machine) => projects.byMachine[machine.id]?.data ?? []))
   const outcome = useQuery({
     queryKey: ["mcp-credential-login", login],
     queryFn: ({ signal }) => signInOutcome(login ?? "", signal),
@@ -87,6 +92,7 @@ function MCPConnections() {
   const remote = connections.data.credentials.filter((connection) => connection.match)
   const servers = [...new Set(remote.map((connection) => connection.match))]
   const local = connections.data.credentials.filter((connection) => !connection.match)
+  const unsigned = installed.filter((server) => !servers.includes(server.url))
   const targetID = outcome.data?.credential_id ?? connection ?? (reported === "expired" ? returning : undefined)
   const target = remote.find((credential) => credential.id === targetID && credential.kind === "oauth")
   const reason = reported ?? (outcome.error instanceof ApiError && outcome.error.status === 404 ? "expired" : undefined)
@@ -112,13 +118,18 @@ function MCPConnections() {
             <Button size="sm" variant="ghost" onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Button>
           </div>
         }>{feedback.message}</Banner>}
-        {remote.length === 0 && (
+        {remote.length === 0 && unsigned.length === 0 && (
           <Empty title="No connections">Add a server below, or run <code>agentpack mcp login</code>.</Empty>
+        )}
+        {unsigned.length > 0 && (
+          <FormGroup title="Installed, not signed in" footer="Signing in shares the login with every machine and lets the plugin that adds the server use it.">
+            <ul>{unsigned.map((server) => <InstalledRow key={server.url} server={server} />)}</ul>
+          </FormGroup>
         )}
         {servers.map((match) => <ServerGroup key={match} match={match} logins={loginsFor(match, remote)} onAdd={() => setAdding(match)} targetID={target?.id} feedback={feedback} dismissFeedback={dismissFeedback} />)}
         <div><Button onClick={() => setAdding("")}><Plus aria-hidden className="size-3.5" />Add connection…</Button></div>
         <Sheet open={adding !== undefined} onOpenChange={(open) => !open && setAdding(undefined)}>
-          {adding !== undefined && <AddConnection key={adding} initialURL={adding} remote={remote} callbackURL={connections.data.callbackURL} onDone={() => setAdding(undefined)} />}
+          {adding !== undefined && <AddConnection key={adding} initialURL={adding} remote={remote} installed={installed} callbackURL={connections.data.callbackURL} onDone={() => setAdding(undefined)} />}
         </Sheet>
         {connections.data.credentials.some((connection) => connection.kind === "oauth") && <RevokeAll />}
       </div>)}
@@ -243,6 +254,24 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
   )
 }
 
+// A remote server a project installed that has no login yet: agents cannot sign in from a chat, so Vault offers it.
+function InstalledRow({ server }: { server: InstalledServer }) {
+  const signIn = useMutation<void, Error, void>({
+    mutationFn: () => openConnectionsLogin({ url: server.url, label: server.name, modules: server.modules }),
+    onError: (error) => hud.error(`Couldn't sign in to ${server.name}: ${errorText(error)}`, () => signIn.mutate()),
+  })
+  return (
+    <li className="flex min-w-0 items-center gap-(--s4) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) first:border-t-0">
+      <LoginGlyph login="none" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-medium">{server.name}</p>
+        <p className="truncate text-(length:--fs-xs) text-(--fg2)">{`${new URL(server.url).host} · in ${server.projects.join(", ")}`}</p>
+      </div>
+      <Button size="sm" variant="primary" disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in…</Button>
+    </li>
+  )
+}
+
 function Tag({ children }: { children: ReactNode }) {
   return <span className="shrink-0 rounded-(--r-row) border-[0.5px] border-(--sep) px-(--s2) text-(length:--fs-xs) whitespace-nowrap text-(--fg2)">{children}</span>
 }
@@ -278,7 +307,7 @@ function RevokeAll() {
 
 type Method = "oauth" | "header" | "env"
 
-function AddConnection({ callbackURL, initialURL, remote, onDone }: { callbackURL: string; initialURL: string; remote: Connection[]; onDone: () => void }) {
+function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: { callbackURL: string; initialURL: string; remote: Connection[]; installed: InstalledServer[]; onDone: () => void }) {
   const queryClient = useQueryClient()
   const [method, setMethod] = useState<Method>("oauth")
   const [url, setURL] = useState(initialURL)
@@ -291,7 +320,8 @@ function AddConnection({ callbackURL, initialURL, remote, onDone }: { callbackUR
   const [variable, setVariable] = useState("")
   const add = useMutation<void, Error, void>({
     mutationFn: async () => {
-      if (method === "oauth") return openConnectionsLogin({ url, label, client_id: clientID, client_secret: clientSecret })
+      const modules = installed.find((server) => server.url === url.trim().replace(/\/+$/, ""))?.modules
+      if (method === "oauth") return openConnectionsLogin({ url, label, client_id: clientID, client_secret: clientSecret, modules })
       if (method === "env") await api("/api/mcp/credentials", { body: { kind: "env", label, values: { [variable]: value } } })
       else await api("/api/mcp/credentials", { body: { kind: "header", url, label, values: { [header]: value } } })
     },
@@ -334,7 +364,8 @@ function AddConnection({ callbackURL, initialURL, remote, onDone }: { callbackUR
           {method !== "env" && (
             <Field>
               <FieldLabel htmlFor="mcp-url">Server URL</FieldLabel>
-              <Input id="mcp-url" type="url" required readOnly={Boolean(initialURL)} placeholder="https://api.githubcopilot.com/mcp/" value={url} onChange={(event) => setURL(event.target.value)} />
+              <Input id="mcp-url" type="url" required readOnly={Boolean(initialURL)} list="mcp-installed" placeholder={installed.length > 0 ? "Pick an installed server or paste a URL" : "https://api.githubcopilot.com/mcp/"} value={url} onChange={(event) => setURL(event.target.value)} />
+              <datalist id="mcp-installed">{installed.map((server) => <option key={server.url} value={server.url}>{`${server.name} · in ${server.projects.join(", ")}`}</option>)}</datalist>
             </Field>
           )}
           {method === "env" ? (
