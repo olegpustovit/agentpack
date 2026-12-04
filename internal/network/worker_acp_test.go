@@ -276,6 +276,46 @@ func TestStartACPRequiresHarness(t *testing.T) {
 	}
 }
 
+func TestACPLaunchReleaseFollowsAdapterExit(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_RELEASE_ADAPTER") == "1" {
+		agent := acptest.NewReplayAgent(nil)
+		conn := sdkacp.NewAgentSideConnection(agent, os.Stdout, os.Stdin)
+		agent.SetConnection(conn)
+		<-conn.Done()
+		os.Exit(0)
+	}
+	dir := t.TempDir()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(program, "-test.run=^TestACPLaunchReleaseFollowsAdapterExit$")
+	cmd.Env = append(os.Environ(), "AGENTPACK_TEST_RELEASE_ADAPTER=1")
+	released := make(chan struct{})
+	launch := base.ACPLaunch{Cmd: cmd, Release: func() error {
+		close(released)
+		return nil
+	}}
+	_, cleanup, err := startACPAgentProcess(t.Context(), WorkerLaunch{Session: session.SessionInfo{Harness: "codex"}},
+		base.LaunchContext{WorkspaceRoot: dir}, base.Codex, launch, dir, NewConversationSession(acp.NewEventLog(0), nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup()
+		select {
+		case <-released:
+		default:
+			t.Error("adapter exit did not release its launch resources")
+		}
+	}()
+	select {
+	case <-released:
+		t.Fatal("launch resources were released while the adapter was running")
+	default:
+	}
+}
+
 func TestStartACPReplayAgent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("replay agent integration")

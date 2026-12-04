@@ -192,6 +192,8 @@ func startACPReplayAgent(ctx context.Context, launch WorkerLaunch, sessionDir st
 
 func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx base.LaunchContext, target base.Target, acpLaunch base.ACPLaunch, sessionDir string, conv *ConversationSession, stageDone <-chan error) (*ConversationSession, func(), error) {
 	log := conv.Log
+	release := acpLaunch.Release
+	defer func() { releaseACP(ctx, launch.Session.ID, release) }()
 	cmd := acpLaunch.Cmd
 	if cmd == nil {
 		return nil, nil, errors.New("harness ACP launch returned nil command")
@@ -288,6 +290,8 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		_ = clientInR.Close()
 		finishACPConversation(ctx, conv, client, clientConn)
 	}
+	releaseOnExit := release
+	release = nil
 	obs.Go("worker.acp_agent", func() {
 		err := cmd.Wait()
 		if cmd.ProcessState != nil {
@@ -295,6 +299,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		}
 		_ = agentOutW.Close()
 		<-adaptDone
+		releaseACP(ctx, launch.Session.ID, releaseOnExit)
 		if !stopping.Load() {
 			name := "exit"
 			if err != nil {
@@ -372,7 +377,18 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	return conv, cleanup, nil
 }
 
-// startStep records how long one session start step took, so a slow start names its cause.
+func releaseACP(ctx context.Context, sessionID string, release func() error) {
+	if release == nil {
+		return
+	}
+	if err := release(); err != nil {
+		_, event := obs.Start(ctx, "worker", "release_acp_launch")
+		event.Set("session_id", sessionID)
+		event.Fail(err)
+		event.End()
+	}
+}
+
 // acpProcess is an ACP adapter process wired to a client connection.
 type acpProcess struct {
 	cmd                  *exec.Cmd
@@ -435,6 +451,7 @@ func (p *acpProcess) start() error {
 	return nil
 }
 
+// startStep records how long one session start step took, so a slow start names its cause.
 func startStep(ctx context.Context, name string) func(error) {
 	_, event := obs.Start(ctx, "worker", name)
 	return func(err error) {
@@ -975,6 +992,7 @@ func probeHarnessAgentSessions(ctx context.Context, launch WorkerLaunch) ([]Agen
 }
 
 func listACPAgentSessions(ctx context.Context, launch WorkerLaunch, launchCtx base.LaunchContext, acpLaunch base.ACPLaunch) ([]AgentSession, error) {
+	defer releaseACP(ctx, "", acpLaunch.Release)
 	cmd := acpLaunch.Cmd
 	if cmd == nil {
 		return nil, errors.New("harness ACP launch returned nil command")
