@@ -82,7 +82,10 @@ func (m *Server) serveChatTools(w http.ResponseWriter, r *http.Request, stream h
 		oauthError(w, http.StatusUnauthorized, "invalid_token")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if messageRequestTooLarge(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, messageRequestLimit)
 	stream.ServeHTTP(w, r.WithContext(session.WithActor(r.Context(), actor)))
 }
 
@@ -254,7 +257,14 @@ type mcpPromptResult struct {
 }
 
 // sendPrompt queues behind a running turn (the worker's queue) and waits out a chat still starting.
-func (m *Server) sendPrompt(ctx context.Context, node, id, text string, steer bool, wait time.Duration) (mcpPromptResult, error) {
+func (m *Server) sendPrompt(ctx context.Context, node, id, text string, steer bool, wait time.Duration, images []messageImage) (mcpPromptResult, error) {
+	if len(images) > 0 {
+		refs, err := m.uploadPromptImages(ctx, node, id, images)
+		if err != nil {
+			return mcpPromptResult{}, err
+		}
+		return m.postWhileStarting(ctx, node, id, "/conversation/prompt/images", imagePrompt{Text: text, Images: refs, Steer: steer}, wait)
+	}
 	return m.postWhileStarting(ctx, node, id, "/conversation/prompt", map[string]any{"text": text, "steer": steer}, wait)
 }
 
@@ -286,7 +296,7 @@ func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mc
 	if _, in.Node, err = m.localNode(ctx, in.Node); err != nil {
 		return nil, mcpSession{}, err
 	}
-	if in.Terminal && in.Prompt != "" {
+	if in.Terminal && (in.Prompt != "" || len(in.Images) > 0) {
 		return nil, mcpSession{}, errors.New("a terminal session takes no prompt")
 	}
 	if in.TopLevel && (in.ParentID != "" || in.Terminal) {
@@ -295,16 +305,21 @@ func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mc
 	if in.ChatStartOptions != (network.ChatStartOptions{}) && (in.Terminal || !in.ChatStartOptions.Valid()) {
 		return nil, mcpSession{}, errors.New("model and effort must be valid ACP choice IDs for a chat")
 	}
+	images, err := m.messageImages(ctx, in.Images)
+	if err != nil {
+		return nil, mcpSession{}, err
+	}
 	body := struct {
 		network.ChatStartOptions
-		ID           string  `json:"id,omitempty"`
-		Directory    string  `json:"directory"`
-		Harness      string  `json:"harness"`
-		Mode         string  `json:"mode"`
-		Transport    string  `json:"transport,omitempty"`
-		ParentID     string  `json:"parent_id,omitempty"`
-		FirstMessage string  `json:"first_message,omitempty"`
-		GitIdentity  *string `json:"git_identity,omitempty"`
+		ID           string         `json:"id,omitempty"`
+		Directory    string         `json:"directory"`
+		Harness      string         `json:"harness"`
+		Mode         string         `json:"mode"`
+		Transport    string         `json:"transport,omitempty"`
+		ParentID     string         `json:"parent_id,omitempty"`
+		FirstMessage string         `json:"first_message,omitempty"`
+		FirstImages  []messageImage `json:"first_images,omitempty"`
+		GitIdentity  *string        `json:"git_identity,omitempty"`
 	}{
 		ChatStartOptions: in.ChatStartOptions, Directory: in.Directory, Harness: string(in.Agent),
 		Mode: in.Mode, Transport: "acp", ParentID: in.ParentID, GitIdentity: in.GitIdentity,
@@ -314,7 +329,7 @@ func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mc
 	} else if actor.Chat == "" || in.TopLevel && in.Node == "" {
 		// An agent's first message to another machine goes through ask, which names this chat.
 		body.ID = "session-" + network.RandomToken()[:32]
-		body.FirstMessage = in.Prompt
+		body.FirstMessage, body.FirstImages = in.Prompt, images
 	}
 	start := func() (session.SessionInfo, error) {
 		return callAPI[session.SessionInfo](ctx, m, in.Node, "POST", "/api/sessions", body)
@@ -340,12 +355,12 @@ func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mc
 	if err != nil {
 		return nil, mcpSession{}, err
 	}
-	if in.Prompt != "" && body.FirstMessage == "" {
+	if (in.Prompt != "" || len(images) > 0) && body.ID == "" {
 		background := context.WithoutCancel(ctx)
 		obs.Go("mcp.first_prompt", func() {
 			ctx, event := obs.Start(background, "mcp", "first_prompt")
 			event.Set("session_id", info.ID)
-			_, err := m.ask(ctx, in.Node, info.ID, in.Prompt, "", false) // an agent's helper answers it
+			_, err := m.ask(ctx, in.Node, info.ID, in.Prompt, "", false, images) // an agent's helper answers it
 			event.Fail(err)
 			event.End()
 		})
@@ -650,18 +665,23 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		out.Truncated = truncated
 		return nil, out, nil
 	})
-	addTool(m, server, cat, "send_prompt", "Send a message as the person. Normal delivery waits if the agent is busy. Set steer for Send now when the current work needs to change. Waits up to 25 seconds for a chat that is still starting.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "send_prompt", "Send a message as the person. Normal delivery waits if the agent is busy. Set steer for Send now when the current work needs to change. Waits up to 25 seconds for a chat that is still starting."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
-		Text  string `json:"text" jsonschema:"The message."`
+		messageImageInput
+		Text  string `json:"text,omitempty" jsonschema:"The message."`
 		Steer bool   `json:"steer,omitempty" jsonschema:"Send now. Steer the running turn where supported, or interrupt it and send this first."`
 	}) (*mcp.CallToolResult, mcpPromptResult, error) {
-		if strings.TrimSpace(in.Text) == "" {
+		if strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 {
 			return nil, mcpPromptResult{}, network.ErrEmptyPrompt
 		}
 		if actor, _ := session.ActorFrom(ctx); actor.Chat != "" {
 			return nil, mcpPromptResult{}, errAgentSend
 		}
-		out, err := m.sendPrompt(ctx, in.Node, in.SessionID, in.Text, in.Steer, mcpWaitMax)
+		images, err := m.messageImages(ctx, in.Images)
+		if err != nil {
+			return nil, mcpPromptResult{}, err
+		}
+		out, err := m.sendPrompt(ctx, in.Node, in.SessionID, in.Text, in.Steer, mcpWaitMax, images)
 		return nil, out, err
 	})
 	addTool(m, server, cat, "respond_permission", "Approve or deny a chat's permission request, by decision kind or option_id from get_attention or read_conversation. Repeating an applied answer succeeds without a change. Agents cannot use this.", idempotent, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
@@ -740,9 +760,10 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		}
 		return nil, sessionView(info), nil
 	})
-	addTool(m, server, cat, "run_helper", "Delegate a task to a new helper chat. Use this instead of a built-in subagent tool whose work this chat cannot show, such as Antigravity's invoke_subagent. The person can watch, open and stop the helper. It uses the gateway's chat permission defaults and runs in this chat's folder and mode. It returns at once; the helper's answer arrives in this chat as a reply that wakes it, so you may start several helpers and end your turn.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "run_helper", "Delegate a task to a new helper chat. Use this instead of a built-in subagent tool whose work this chat cannot show, such as Antigravity's invoke_subagent. The person can watch, open and stop the helper. It uses the gateway's chat permission defaults and runs in this chat's folder and mode. It returns at once; the helper's answer arrives in this chat as a reply that wakes it, so you may start several helpers and end your turn."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		network.ChatStartOptions
-		Prompt string   `json:"prompt" jsonschema:"The whole task; the helper sees nothing else of this chat."`
+		messageImageInput
+		Prompt string   `json:"prompt,omitempty" jsonschema:"The whole task; the helper sees nothing else of this chat."`
 		Agent  mcpAgent `json:"agent,omitempty" jsonschema:"Agent for the helper; defaults to this chat's agent."`
 	}) (*mcp.CallToolResult, mcpHelperResult, error) {
 		var out mcpHelperResult
@@ -750,17 +771,21 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		if actor.Chat == "" {
 			return nil, out, errors.New("run_helper is for a chat's agent; use start_session")
 		}
-		if strings.TrimSpace(in.Prompt) == "" {
+		if strings.TrimSpace(in.Prompt) == "" && len(in.Images) == 0 {
 			return nil, out, network.ErrEmptyPrompt
 		}
 		self, err := session.StoredSession(ctx, m.store.Reader, actor.Chat)
 		if err != nil {
 			return nil, out, err
 		}
+		images, err := m.messageImages(ctx, in.Images)
+		if err != nil {
+			return nil, out, err
+		}
 		if _, out.Session, err = m.startSession(ctx, nil, mcpStartInput{ChatStartOptions: in.ChatStartOptions, Directory: self.Directory, Agent: mcpAgent(network.CmpOr(string(in.Agent), self.Harness)), Mode: self.Mode}); err != nil {
 			return nil, out, err
 		}
-		asked, err := m.ask(ctx, "", out.Session.ID, in.Prompt, "", false)
+		asked, err := m.ask(ctx, "", out.Session.ID, in.Prompt, "", false, images)
 		out.TaskID = asked.TaskID
 		return nil, out, err
 	})

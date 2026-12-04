@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -941,5 +942,26 @@ func TestRunningCellNamesTheCallItWaitsOn(t *testing.T) {
 	}
 	if got := ansiEscape.ReplaceAllString("\x1b[32m✓\x1b[39m ok \x1b[2K", ""); got != "✓ ok " {
 		t.Fatalf("ansi: %q", got)
+	}
+}
+
+func TestCodeImageHasSeparateOutputBudget(t *testing.T) {
+	cell := &codeCell{}
+	cell.appendText("visible text")
+	png := "\x89PNG\r\n\x1a\n" + strings.Repeat("x", 256<<10)
+	url := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(png))
+	if err := cell.appendImage(url); err != nil {
+		t.Fatal(err)
+	}
+	if err := cell.appendImage(url); err != nil {
+		t.Fatal(err)
+	}
+	if err := cell.appendImage(url); err == nil || !strings.Contains(err.Error(), "640 KiB") {
+		t.Fatalf("expected cumulative image limit, got %v", err)
+	}
+	var out codeExecuteOut
+	cell.takeOutput(&out, 10)
+	if out.Output != "visible text" || out.Truncated || len(out.images) != 2 || string(out.images[0].(*mcp.ImageContent).Data) != png {
+		t.Fatalf("output text=%q truncated=%v images=%d", out.Output, out.Truncated, len(out.images))
 	}
 }

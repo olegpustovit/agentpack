@@ -34,6 +34,7 @@ const (
 	codeDefaultYield    = 10 * time.Second
 	codeMaxCellLife     = 30 * time.Minute
 	codeOutputBudget    = 40 << 10
+	codeImageBudget     = 640 << 10 // Leaves room for base64, text and JSON below the MCP result limit.
 	codeMaxCellsPerChat = 4
 	codeMaxPendingCalls = 1024
 	codeTSTypeBudget    = 16 << 10
@@ -144,7 +145,7 @@ func (e *codeEngine) executeDescription(cat *catalog) string {
 	var b strings.Builder
 	b.WriteString("Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. ")
 	b.WriteString("Call catalog tools as tools.<name>(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. ")
-	b.WriteString("text(value), image({image_url}), notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. ")
+	b.WriteString("text(value), image({image_url}) with up to 640 KiB of image bytes per response, notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. ")
 	b.WriteString("await answers(task_ids) waits for run_helper or ask tasks and returns [{task_id, state, result}]. ")
 	b.WriteString("When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n")
 	for _, entry := range codeTools(cat) {
@@ -398,7 +399,7 @@ type codeCell struct {
 	resume     chan struct{}
 	output     strings.Builder
 	produced   int
-	images     []codeImage
+	images     []mcp.Content
 	imageBytes int
 	result     codeExecuteOut
 	expiry     *time.Timer // nil once the final result has been taken
@@ -480,20 +481,18 @@ func (c *codeCell) appendOutput(s string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.produced += len(s)
-	c.output.WriteString(s[:min(len(s), codeOutputBudget-c.output.Len()-c.imageBytes)])
-}
-
-type codeImage struct {
-	content *mcp.ImageContent
-	size    int
+	c.output.WriteString(s[:min(len(s), codeOutputBudget-c.output.Len())])
 }
 
 func (c *codeCell) appendImage(url string) error {
 	header, data, ok := strings.Cut(url, ",")
 	mime, okMime := strings.CutPrefix(header, "data:")
 	mime, okEncoding := strings.CutSuffix(mime, ";base64")
-	if !ok || !okMime || !okEncoding || len(data) > codeOutputBudget {
-		return errors.New("image expects a base64 data URL within the output limit")
+	if !ok || !okMime || !okEncoding {
+		return errors.New("image expects a base64 data URL")
+	}
+	if len(data) > base64.StdEncoding.EncodedLen(codeImageBudget) {
+		return errors.New("image output exceeds 640 KiB per response")
 	}
 	switch mime {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
@@ -506,12 +505,12 @@ func (c *codeCell) appendImage(url string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	size := len(data) + 64 // Include the MCP content envelope.
-	c.produced += size
-	if c.produced <= codeOutputBudget {
-		c.images = append(c.images, codeImage{content: &mcp.ImageContent{Data: decoded, MIMEType: mime}, size: size})
-		c.imageBytes += size
+	size := len(decoded) + 64 // Bound overhead from many small images, too.
+	if size > codeImageBudget-c.imageBytes {
+		return errors.New("image output exceeds 640 KiB per response")
 	}
+	c.images = append(c.images, &mcp.ImageContent{Data: decoded, MIMEType: mime})
+	c.imageBytes += size
 	return nil
 }
 
@@ -564,14 +563,7 @@ func (c *codeCell) readOutput(out *codeExecuteOut, tokens int) {
 	} else {
 		budget -= out.resultBytes
 	}
-	for _, image := range c.images {
-		if image.size > budget {
-			break
-		}
-		out.images = append(out.images, image.content)
-		budget -= image.size
-		produced -= image.size
-	}
+	out.images = append(out.images, c.images...)
 	if produced <= budget {
 		out.Output = raw
 		return
@@ -682,7 +674,7 @@ func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bo
 	} else {
 		out.Running = true
 		out.Message = c.progress(time.Now())
-		if c.produced > 0 {
+		if c.produced > 0 || len(c.images) > 0 {
 			c.logResult(out)
 		}
 	}

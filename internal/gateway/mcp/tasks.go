@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,18 +87,19 @@ func newTaskID() string { return "t_" + network.RandomToken()[:16] }
 
 // agentMessage is the body of POST /api/sessions/{id}/conversation/message on the node that runs {id}.
 type agentMessage struct {
-	Task        string    `json:"task"`
-	Context     string    `json:"context,omitempty"`
-	Kind        string    `json:"kind"` // ask, reply, status (the asked chat started) or cancel
-	FromSession string    `json:"from_session"`
-	FromNode    string    `json:"from_node,omitempty"`
-	FromName    string    `json:"from_name,omitempty"`
-	FromAgent   string    `json:"from_agent,omitempty"`
-	State       taskState `json:"state,omitempty"`
-	Text        string    `json:"text,omitempty"`
-	Hops        int       `json:"hops,omitempty"`
-	SendNow     bool      `json:"send_now,omitempty"`
-	Operation   string    `json:"operation,omitempty"` // the prompt's idempotency key, so a retried delivery queues once
+	Task        string         `json:"task"`
+	Context     string         `json:"context,omitempty"`
+	Kind        string         `json:"kind"` // ask, reply, status (the asked chat started) or cancel
+	FromSession string         `json:"from_session"`
+	FromNode    string         `json:"from_node,omitempty"`
+	FromName    string         `json:"from_name,omitempty"`
+	FromAgent   string         `json:"from_agent,omitempty"`
+	State       taskState      `json:"state,omitempty"`
+	Text        string         `json:"text,omitempty"`
+	Images      []messageImage `json:"images,omitempty"`
+	Hops        int            `json:"hops,omitempty"`
+	SendNow     bool           `json:"send_now,omitempty"`
+	Operation   string         `json:"operation,omitempty"` // the prompt's idempotency key, so a retried delivery queues once
 }
 
 func envelope(m agentMessage) string {
@@ -118,15 +120,23 @@ func envelope(m agentMessage) string {
 func (m *Server) ServeAgentMessage(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
 	var in agentMessage
-	if !network.ReadJSON(w, r, &in) {
+	if messageRequestTooLarge(w, r) || !network.ReadJSONLimit(w, r, &in, messageRequestLimit) {
 		return
 	}
 	in.Text = strings.TrimSpace(in.Text)
 	text := in.Kind == "ask" || in.Kind == "reply"
 	if !validTaskID(in.Task) || !network.ValidSessionID(in.FromSession) || !validRef(in.Context, true) || !validRef(in.FromNode, true) ||
-		text && (!network.ValidOperationID(in.Operation) || in.Text == "" || len(in.Text) > taskTextMax) ||
+		text && (!network.ValidOperationID(in.Operation) || (in.Text == "" && len(in.Images) == 0) || len(in.Text) > taskTextMax) ||
 		len(in.Text) > taskTextMax || !slices.Contains([]string{"ask", "reply", "status", "cancel"}, in.Kind) || in.Kind == "reply" && !slices.Contains(replyStates, in.State) {
 		http.Error(w, "invalid message", http.StatusBadRequest)
+		return
+	}
+	if !text && len(in.Images) > 0 {
+		http.Error(w, "only asks and replies may attach images", http.StatusBadRequest)
+		return
+	}
+	if err := validateMessageImages(in.Images); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	info, err := session.StoredSession(ctx, m.store.Reader, id)
@@ -180,7 +190,7 @@ func (m *Server) applyAgentMessage(r *http.Request, id string, info session.Sess
 			return status, body, nil
 		}
 		_, err = db.ExecContext(ctx, `INSERT INTO agent_tasks(id,role,context_id,from_session,from_node,to_session,state,request,hops,since_seq,operation,delivered,created_at,updated_at)
- VALUES (?,'in',?,?,?,?,?,?,?,?,?,1,?,?) ON CONFLICT(id,role) DO UPDATE SET state=excluded.state,request=excluded.request,result='',
+ VALUES (?,'in',?,?,?,?,?,?,?,?,?,1,?,?) ON CONFLICT(id,role) DO UPDATE SET state=excluded.state,request=excluded.request,result='',result_images=NULL,
  since_seq=excluded.since_seq,operation=excluded.operation,delivered=1,updated_at=excluded.updated_at`,
 			in.Task, network.CmpOr(in.Context, in.Task), in.FromSession, in.FromNode, id, taskSubmitted, in.Text, in.Hops, since, in.Operation, now, now)
 		return http.StatusOK, acceptedBody, err
@@ -238,7 +248,28 @@ func (m *Server) queueTaskPrompt(r *http.Request, id string, in agentMessage) (i
 	prompt.URL.Path = "/api/sessions/" + url.PathEscape(id) + "/conversation/prompt"
 	prompt.SetPathValue("id", id)
 	prompt.Header.Set("Idempotency-Key", in.Operation)
-	body := network.MustRawJSON(map[string]any{"text": envelope(in), "steer": in.SendNow && in.Kind == "ask"})
+	var payload any = map[string]any{"text": envelope(in), "steer": in.SendNow && in.Kind == "ask"}
+	if len(in.Images) > 0 {
+		dir := filepath.Join(m.home, "network", "sessions", id)
+		images := make([]promptImageRef, 0, len(in.Images))
+		for _, image := range in.Images {
+			sha, err := network.StoreSessionBlob(dir, image.Data)
+			if errors.Is(err, network.ErrSessionBlobQuota) {
+				return http.StatusInsufficientStorage, []byte(err.Error())
+			}
+			if err == nil {
+				err = network.AdvertiseBlob(r.Context(), m.store, id, sha, int64(len(image.Data)))
+			}
+			if err != nil {
+				obs.From(r.Context()).Fail(err)
+				return http.StatusInternalServerError, []byte("could not store message image")
+			}
+			images = append(images, promptImageRef{SHA: sha, Name: image.Name})
+		}
+		prompt.URL.Path += "/images"
+		payload = imagePrompt{Text: envelope(in), Images: images, Steer: in.SendNow && in.Kind == "ask"}
+	}
+	body := network.MustRawJSON(payload)
 	prompt.Body, prompt.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	queued := &mcpResponse{header: make(http.Header)}
 	m.host.ServePrompt(queued, prompt)
@@ -308,9 +339,9 @@ func (m *Server) caller(ctx context.Context) (session.SessionInfo, string, error
 	return self, local, err
 }
 
-func taskText(text string) (string, error) {
+func taskText(text string, hasImages bool) (string, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && !hasImages {
 		return "", network.ErrEmptyPrompt
 	}
 	if len(text) > taskTextMax {
@@ -325,13 +356,13 @@ type mcpAsked struct {
 	State     taskState `json:"state"`
 }
 
-// ask sends text to a chat of the same account on any machine and records the task.
-func (m *Server) ask(ctx context.Context, node, to, text, contextID string, sendNow bool) (mcpAsked, error) {
+// ask sends a message to a chat of the same account on any machine and records the task.
+func (m *Server) ask(ctx context.Context, node, to, text, contextID string, sendNow bool, images []messageImage) (mcpAsked, error) {
 	self, local, err := m.caller(ctx)
 	if err != nil {
 		return mcpAsked{}, err
 	}
-	if text, err = taskText(text); err != nil {
+	if text, err = taskText(text, len(images) > 0); err != nil {
 		return mcpAsked{}, err
 	}
 	if _, node, err = m.localNode(ctx, node); err != nil {
@@ -372,7 +403,7 @@ func (m *Server) ask(ctx context.Context, node, to, text, contextID string, send
 		return mcpAsked{}, err
 	}
 	message := agentMessage{Task: task, Context: contextID, Kind: "ask", FromSession: self.ID, FromNode: local, FromName: network.CmpOr(self.Name, self.Title), FromAgent: self.Harness,
-		Text: text, Hops: hops, SendNow: sendNow, Operation: task + "-a-" + strconv.FormatInt(now, 10)}
+		Text: text, Images: images, Hops: hops, SendNow: sendNow, Operation: task + "-a-" + strconv.FormatInt(now, 10)}
 	if err := m.deliver(ctx, node, to, message, mcpWaitMax); err != nil {
 		_, _ = db.ExecContext(context.WithoutCancel(ctx), "DELETE FROM agent_tasks WHERE id=? AND role='out'", task)
 		return mcpAsked{}, err
@@ -403,12 +434,12 @@ func (m *Server) outTask(ctx context.Context, task, from string) (outTask, error
 }
 
 // reply answers a task this chat was asked, or answers the question of a chat this chat asked.
-func (m *Server) reply(ctx context.Context, task, text string, state taskState) (mcpReplied, error) {
+func (m *Server) reply(ctx context.Context, task, text string, state taskState, images []messageImage) (mcpReplied, error) {
 	self, local, err := m.caller(ctx)
 	if err != nil {
 		return mcpReplied{}, err
 	}
-	if text, err = taskText(text); err != nil {
+	if text, err = taskText(text, len(images) > 0); err != nil {
 		return mcpReplied{}, err
 	}
 	state = taskState(network.CmpOr(string(state), string(taskCompleted)))
@@ -416,7 +447,11 @@ func (m *Server) reply(ctx context.Context, task, text string, state taskState) 
 		return mcpReplied{}, errors.New("state is completed, input_required, failed or rejected")
 	}
 	db, now := m.store.DB, time.Now().UnixNano()
-	result, err := db.ExecContext(ctx, "UPDATE agent_tasks SET state=?,result=?,delivered=0,updated_at=? WHERE id=? AND role='in' AND to_session=? AND state IN ('submitted','working')", state, text, now, task, self.ID)
+	var imageData []byte
+	if len(images) > 0 {
+		imageData = network.MustRawJSON(images)
+	}
+	result, err := db.ExecContext(ctx, "UPDATE agent_tasks SET state=?,result=?,result_images=?,delivered=0,updated_at=? WHERE id=? AND role='in' AND to_session=? AND state IN ('submitted','working')", state, text, imageData, now, task, self.ID)
 	if err != nil {
 		return mcpReplied{}, err
 	}
@@ -449,7 +484,7 @@ func (m *Server) reply(ctx context.Context, task, text string, state taskState) 
 		return mcpReplied{}, err
 	}
 	message := agentMessage{Task: task, Context: row.context, Kind: "ask", FromSession: self.ID, FromNode: local, FromName: network.CmpOr(self.Name, self.Title), FromAgent: self.Harness,
-		Text: text, Hops: row.hops, Operation: task + "-a-" + strconv.FormatInt(now, 10)}
+		Text: text, Images: images, Hops: row.hops, Operation: task + "-a-" + strconv.FormatInt(now, 10)}
 	if err := m.deliver(ctx, row.node, row.to, message, mcpWaitMax); err != nil {
 		return mcpReplied{}, err
 	}
@@ -548,21 +583,37 @@ func (m *Server) tasks(ctx context.Context, contextID string, ids []string) ([]m
 }
 
 func (m *Server) taskTools(server *mcp.Server, cat *catalog) {
-	addTool(m, server, cat, "ask", "Send a message to another chat of this account, on any machine, and get its answer later: it returns a task_id at once, and the answer arrives in this chat as a new message that wakes it, so you may end your turn. Use normal delivery for routine messages. If the chat is busy, it takes the message when its agent can accept it without interrupting the turn. For urgent corrections or changes of course, set send_now. It steers the current turn when supported or interrupts it and puts the message first, as in Cursor. Use cancel_task to withdraw a task you sent. Use list_sessions to find chats; run_helper starts a new helper and asks it.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "ask", "Send a message to another chat of this account, on any machine, and get its answer later: it returns a task_id at once, and the answer arrives in this chat as a new message that wakes it, so you may end your turn. Use normal delivery for routine messages. If the chat is busy, it takes the message when its agent can accept it without interrupting the turn. For urgent corrections or changes of course, set send_now. It steers the current turn when supported or interrupts it and puts the message first, as in Cursor. Use cancel_task to withdraw a task you sent. Use list_sessions to find chats; run_helper starts a new helper and asks it."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
-		Text      string `json:"text" jsonschema:"The whole request; the other agent sees nothing else of this chat."`
+		messageImageInput
+		Text      string `json:"text,omitempty" jsonschema:"The whole request; the other agent sees nothing else of this chat."`
 		ContextID string `json:"context_id,omitempty" jsonschema:"Groups related tasks; defaults to the task this chat is answering, else a new one."`
 		SendNow   bool   `json:"send_now,omitempty" jsonschema:"For urgent changes of course. Steer the current turn or interrupt it and send this first. Defaults to false for normal delivery."`
 	}) (*mcp.CallToolResult, mcpAsked, error) {
-		out, err := m.ask(ctx, in.Node, in.SessionID, in.Text, in.ContextID, in.SendNow)
+		if actor, _ := session.ActorFrom(ctx); actor.Chat == "" {
+			return nil, mcpAsked{}, errNotAChat
+		}
+		images, err := m.messageImages(ctx, in.Images)
+		if err != nil {
+			return nil, mcpAsked{}, err
+		}
+		out, err := m.ask(ctx, in.Node, in.SessionID, in.Text, in.ContextID, in.SendNow, images)
 		return nil, out, err
 	})
-	addTool(m, server, cat, "reply", "Answer a message another agent sent this chat (completed; failed; rejected to decline; input_required to ask it a question first), or answer the question of a chat this chat asked. The answer wakes the other chat.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "reply", "Answer a message another agent sent this chat (completed; failed; rejected to decline; input_required to ask it a question first), or answer the question of a chat this chat asked. The answer wakes the other chat."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		messageImageInput
 		TaskID string    `json:"task_id" jsonschema:"From the message header or tasks."`
-		Text   string    `json:"text" jsonschema:"The answer or question."`
+		Text   string    `json:"text,omitempty" jsonschema:"The answer or question."`
 		State  taskState `json:"state,omitempty" jsonschema:"completed (default), input_required, failed or rejected. Ignored when answering a question."`
 	}) (*mcp.CallToolResult, mcpReplied, error) {
-		out, err := m.reply(ctx, in.TaskID, in.Text, in.State)
+		if actor, _ := session.ActorFrom(ctx); actor.Chat == "" {
+			return nil, mcpReplied{}, errNotAChat
+		}
+		images, err := m.messageImages(ctx, in.Images)
+		if err != nil {
+			return nil, mcpReplied{}, err
+		}
+		out, err := m.reply(ctx, in.TaskID, in.Text, in.State, images)
 		return nil, out, err
 	})
 	addTool(m, server, cat, "cancel_task", "Cancel a task this chat sent with ask or run_helper: the other agent stops working on it and its answer is refused.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
@@ -637,10 +688,24 @@ func (m *Server) deliverReplies(ctx context.Context, only string) error {
 func (m *Server) deliverReply(ctx context.Context, message agentMessage, node, to, answering string, updated int64) error {
 	ctx, cancel := context.WithTimeout(ctx, agentTaskDeliveryTimeout)
 	defer cancel()
+	// Load only the reply being sent, so a backlog of offline chats stays bounded in memory.
+	var data []byte
+	err := m.store.Reader.QueryRowContext(ctx, "SELECT result_images FROM agent_tasks WHERE id=? AND role='in' AND updated_at=? AND delivered=0", message.Task, updated).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &message.Images); err != nil {
+			return errors.New("could not decode stored reply images")
+		}
+	}
 	if err := m.sendFromAnswerer(ctx, message, node, to, answering, updated); err != nil {
 		return err
 	}
-	_, err := m.store.DB.ExecContext(context.WithoutCancel(ctx), "UPDATE agent_tasks SET delivered=1 WHERE id=? AND role='in' AND updated_at=?", message.Task, updated)
+	_, err = m.store.DB.ExecContext(context.WithoutCancel(ctx), "UPDATE agent_tasks SET delivered=1,result_images=NULL WHERE id=? AND role='in' AND updated_at=?", message.Task, updated)
 	return err
 }
 

@@ -104,6 +104,7 @@ type mcpRestartInput struct {
 }
 type mcpStartInput struct {
 	mcpNodeInput
+	messageImageInput
 	network.ChatStartOptions
 	Directory   string   `json:"directory" jsonschema:"Exact absolute folder from list_recent_folders on the selected node."`
 	Agent       mcpAgent `json:"agent" jsonschema:"Agent to start."`
@@ -308,7 +309,13 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 			oauthError(w, 401, "invalid_token")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if messageRequestTooLarge(w, r) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, messageRequestLimit)
+		if _, local := m.host.ClientKey(r); local && m.host.Origin(r) == m.loopback {
+			verified = verified.WithContext(context.WithValue(verified.Context(), localImagePathsKey{}, true))
+		}
 		oauthStream.ServeHTTP(w, verified)
 	}))
 	m.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -476,7 +483,7 @@ func (m *Server) tools(server *mcp.Server, cat *catalog) {
 		}
 		return nil, out, nil
 	})
-	addTool(m, server, cat, "start_session", "Start a chat (or a terminal session) in a previously used folder. Set top_level for a standalone chat. Use list_chat_options for model, effort and Git identity IDs. Returns while the chat starts; the first prompt waits for the agent and any selected options.", mutating, m.startSession)
+	addTool(m, server, cat, "start_session", "Start a chat (or a terminal session) in a previously used folder. Set top_level for a standalone chat. Use list_chat_options for model, effort and Git identity IDs. Returns while the chat starts; the first prompt waits for the agent and any selected options."+messageImageDescription, mutating, m.startSession)
 	addTool(m, server, cat, "stop_session", "Terminate an agent session. Native-stdio sessions stop only their directly owned process. Unsaved conversation state may be lost.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionInput) (*mcp.CallToolResult, struct {
 		Stopped bool `json:"stopped"`
 	}, error) {

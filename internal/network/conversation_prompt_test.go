@@ -263,3 +263,14 @@ func TestPromptDocumentsUseEmbeddedContentOrFileLinks(t *testing.T) {
 		})
 	}
 }
+
+func TestTranscriptKeepsForwardableImageReferences(t *testing.T) {
+	body := PromptLogPayload(acp.PromptInput{Text: "screenshots", Images: []acp.PromptImage{
+		{Sha: "first", Name: "one.png", Kind: "image"}, {Sha: "second", Name: "two.png", Kind: "resource_link"},
+		{Sha: "doc", Name: "doc.pdf", Kind: "file"},
+	}})
+	item, ok := TranscriptItem(acp.LogEntry{Kind: "prompt", Payload: body})
+	if !ok || len(item.Images) != 2 || item.Images[0].Blob != "sha256:first" || item.Images[1].Name != "two.png" {
+		t.Fatalf("forwardable images = %+v", item.Images)
+	}
+}

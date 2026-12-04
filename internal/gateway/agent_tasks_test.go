@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,7 @@ type receivedPrompt struct {
 	method, path, text, key string
 	from                    *acp.PromptFrom
 	steer                   bool
+	images                  []struct{ Sha, Name string }
 }
 
 // fakeChatWorker points a chat fixture at a worker that records each request it is sent.
@@ -64,12 +67,13 @@ func fakeChatWorker(t *testing.T, h *oauthHarness, id string) func() []receivedP
 	var got []receivedPrompt
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Text  string `json:"text"`
-			Steer bool   `json:"steer"`
+			Text   string                       `json:"text"`
+			Steer  bool                         `json:"steer"`
+			Images []struct{ Sha, Name string } `json:"images"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
-		got = append(got, receivedPrompt{r.Method, r.URL.Path, body.Text, r.Header.Get("Idempotency-Key"), network.PromptFromHeader(r), body.Steer})
+		got = append(got, receivedPrompt{r.Method, r.URL.Path, body.Text, r.Header.Get("Idempotency-Key"), network.PromptFromHeader(r), body.Steer, body.Images})
 		mu.Unlock()
 		network.WritePromptAccepted(w, "")
 	}))
@@ -83,7 +87,7 @@ func fakeChatWorker(t *testing.T, h *oauthHarness, id string) func() []receivedP
 		defer mu.Unlock()
 		var prompts []receivedPrompt
 		for _, request := range got {
-			if request.path == "/conversation/prompt" {
+			if request.path == "/conversation/prompt" || request.path == "/conversation/prompt/images" {
 				prompts = append(prompts, request)
 			}
 		}
@@ -717,6 +721,105 @@ func TestAgentsMessageAcrossMachines(t *testing.T) {
 	one.gateway.mcpNodes = func(string) http.Handler { return http.NotFoundHandler() }
 	if _, text, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{"session_id": "session-b", "node": idTwo, "text": "hi"}); !failed || !strings.Contains(text, "update it") {
 		t.Fatal("old peer:", text)
+	}
+}
+
+func TestSendPromptQueuesInlineImageWhileChatStarts(t *testing.T) {
+	h := newOAuthHarness(t)
+	chatFixture(t, h, "session-a", "")
+	dir := filepath.Join(h.gateway.options.Home, "network", "sessions", "session-a")
+	if err := os.Remove(filepath.Join(dir, "worker.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET conversation_state='starting' WHERE id='session-a'"); err != nil {
+		t.Fatal(err)
+	}
+	token := h.exchange(t, h.codeForm(h.code(t)), 200).Access
+	data := []byte("\x89PNG\r\n\x1a\nimage bytes")
+	if result, message := callTool(t, mcpClient(t, h, token), "send_prompt", map[string]any{
+		"session_id": "session-a", "images": []map[string]string{{"data": base64.StdEncoding.EncodeToString(data)}},
+	}); result.IsError {
+		t.Fatal(message)
+	}
+	var sha string
+	if err := h.gateway.store.DB.QueryRow(`SELECT substr(json_extract(body,'$.payload.images[0].blob'),8)
+  FROM conversation_events WHERE session_id='session-a' AND kind='queued_prompt'`).Scan(&sha); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := network.ReadSessionBlob(dir, sha); err != nil || !bytes.Equal(stored, data) {
+		t.Fatal("first queued prompt lost its image", err)
+	}
+}
+
+func TestAgentImagesAcrossMachinesAndReplyAfterRestart(t *testing.T) {
+	one, two, _, idTwo := meshPair(t)
+	tokenA, tokenB := chatFixture(t, one, "session-a", ""), chatFixture(t, two, "session-b", "")
+	toB := fakeChatWorker(t, two, "session-b")
+	dirA := filepath.Join(one.gateway.options.Home, "network", "sessions", "session-a")
+	dirB := filepath.Join(two.gateway.options.Home, "network", "sessions", "session-b")
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte("ask"), 350_000)...)
+	source := filepath.Join(t.TempDir(), "from-a.png")
+	if err := os.WriteFile(source, png, 0600); err != nil {
+		t.Fatal(err)
+	}
+	oversize := filepath.Join(t.TempDir(), "too-large.png")
+	if err := os.WriteFile(oversize, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(oversize, (8<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{
+		"session_id": "session-b", "node": idTwo, "images": []map[string]string{{"path": oversize}},
+	}); !failed || !strings.Contains(msg, "8 MiB") {
+		t.Fatalf("oversize image error = %q", msg)
+	}
+	sha, err := network.StoreSessionBlob(dirA, png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, message, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{
+		"session_id": "session-b", "node": idTwo, "images": []map[string]string{{"path": source}, {"blob": "sha256:" + sha}},
+	})
+	if failed {
+		t.Fatal(message)
+	}
+	received := lastPrompt(t, toB)
+	if received.path != "/conversation/prompt/images" || received.from == nil || received.from.Task != asked.TaskID ||
+		len(received.images) != 2 || received.images[0].Name != "from-a.png" || received.images[0].Sha != sha || received.images[1].Sha != sha {
+		t.Fatalf("unexpected ask prompt: %+v", received)
+	}
+	if data, err := network.ReadSessionBlob(dirB, sha); err != nil || !bytes.Equal(data, png) {
+		t.Fatal("receiving node did not store the image", err)
+	}
+
+	if err := session.EndSession(t.Context(), one.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
+		t.Fatal(err)
+	}
+	jpeg := append([]byte("\xff\xd8\xff"), bytes.Repeat([]byte("reply"), 175_000)...)
+	replied, message, failed := structured[taskReplied](t, two, tokenB, "reply", map[string]any{
+		"task_id": asked.TaskID, "images": []map[string]string{{"data": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}},
+	})
+	if failed || replied.Delivered {
+		t.Fatalf("reply should wait for the stopped chat: %+v %s", replied, message)
+	}
+	if _, err := one.gateway.store.DB.Exec("UPDATE sessions SET ended_at=0 WHERE id='session-a'"); err != nil {
+		t.Fatal(err)
+	}
+	toA := fakeChatWorker(t, one, "session-a")
+	if err := two.gateway.mcp.TaskPass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	received = lastPrompt(t, toA)
+	if received.from == nil || received.from.Kind != "reply" || len(received.images) != 1 {
+		t.Fatalf("unexpected reply prompt: %+v", received)
+	}
+	if data, err := network.ReadSessionBlob(dirA, received.images[0].Sha); err != nil || !bytes.Equal(data, jpeg) {
+		t.Fatal("retried reply did not store the image", err)
+	}
+	var pending []byte
+	if err := two.gateway.store.DB.QueryRow("SELECT result_images FROM agent_tasks WHERE id=? AND role='in'", asked.TaskID).Scan(&pending); err != nil || len(pending) > 0 {
+		t.Fatal("delivered images should be cleared from the outbox", err)
 	}
 }
 
