@@ -4,9 +4,34 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+func TestAuthStatusFallsBackToSyncedCredential(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh")
+	}
+	cli := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\ncase \x22$TEST_CLAUDE_AUTH\x22 in\n  native|synced) echo '{\x22loggedIn\x22:true}' ;;\n  *) echo '{\x22loggedIn\x22:false}'; exit 1 ;;\nesac\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fallback := append(os.Environ(), "TEST_CLAUDE_AUTH=synced")
+	t.Setenv("TEST_CLAUDE_AUTH", "native")
+	if status, env, err := authStatusWithFallback(t.Context(), cli, fallback); err != nil || !*status.LoggedIn || env != nil {
+		t.Fatalf("working native login must win: %v", err)
+	}
+	t.Setenv("TEST_CLAUDE_AUTH", "expired")
+	if status, env, err := authStatusWithFallback(t.Context(), cli, fallback); err != nil || !*status.LoggedIn || env == nil {
+		t.Fatalf("expired native login must use the working fallback: %v", err)
+	}
+	if status, env, err := authStatusWithFallback(t.Context(), cli, os.Environ()); err != nil || *status.LoggedIn || env != nil {
+		t.Fatalf("an expired fallback must still report signed out: %v", err)
+	}
+}
 
 func TestRefreshCredentialRenewsAnHourAhead(t *testing.T) {
 	var grant map[string]string

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -21,22 +23,58 @@ func Account(ctx context.Context) base.Account {
 	if !account.Installed {
 		return account
 	}
-	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: []string{"auth", "status", "--json"}, Timeout: 15 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
+	status, _, err := authStatusWithFallback(ctx, exe, macSyncedCredentialEnv())
 	if err != nil {
 		account.Error = err.Error()
 		return account
 	}
-	var status struct {
-		LoggedIn         bool   `json:"loggedIn"`
-		Email            string `json:"email"`
-		SubscriptionType string `json:"subscriptionType"`
-	}
-	if json.Unmarshal([]byte(result.Stdout), &status) != nil {
-		account.Error = "claude auth status printed no status"
-		return account
-	}
-	account.SignedIn, account.Label = status.LoggedIn, status.Email
+	account.SignedIn, account.Label = *status.LoggedIn, status.Email
 	return account
+}
+
+type authStatus struct {
+	LoggedIn *bool  `json:"loggedIn"`
+	Email    string `json:"email"`
+}
+
+func authStatusWithFallback(ctx context.Context, exe string, fallback []string) (authStatus, []string, error) {
+	probe := func(env []string) (authStatus, error) {
+		result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: []string{"auth", "status", "--json"}, Env: env, Timeout: 3 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
+		var status authStatus
+		if (result.ExitCode == 0 || result.ExitCode == 1) && json.Unmarshal([]byte(result.Stdout), &status) == nil && status.LoggedIn != nil {
+			return status, nil
+		}
+		return status, errors.Join(err, errors.New("claude auth status printed no status"))
+	}
+	status, err := probe(nil)
+	if err == nil && !*status.LoggedIn && fallback != nil {
+		if synced, err := probe(fallback); err == nil && *synced.LoggedIn {
+			return synced, fallback, nil
+		}
+	}
+	return status, nil, err
+}
+
+func macSyncedCredentialEnv() []string {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"} {
+		if _, set := os.LookupEnv(key); set {
+			return nil
+		}
+	}
+	path := CredentialFile()
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !ValidCredential(data) || time.Until(Freshness(data)) <= 0 {
+		return nil
+	}
+	// The trailing /. selects a separate Keychain entry while resolving to the same credential file.
+	return append(os.Environ(), "CLAUDE_SECURESTORAGE_CONFIG_DIR="+filepath.Dir(path)+"/.")
 }
 
 // Logout runs `claude auth logout`.

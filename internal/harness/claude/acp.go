@@ -25,7 +25,13 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	command.Env = append(os.Environ(), "CLAUDE_CODE_EXECUTABLE="+claudeBinary)
+	env := os.Environ()
+	if fallback := macSyncedCredentialEnv(); fallback != nil {
+		if _, selected, _ := authStatusWithFallback(context.Background(), claudeBinary, fallback); selected != nil {
+			env = selected
+		}
+	}
+	command.Env = append(env, "CLAUDE_CODE_EXECUTABLE="+claudeBinary)
 	// claude-agent-acp advertises promptQueueing: startTurn pushes a prompt sent during a turn
 	// onto Claude Code's input, which takes it in when the current model cycle ends. Its
 	// _session/steering injects into the running turn; session/cancel would stop background agents.

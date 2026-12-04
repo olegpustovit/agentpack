@@ -726,3 +726,19 @@ Build each revision's `./internal/sync` test binary and use the two separate
 benchmark commands above with `-test.cpu=2`. Build the baseline using its
 pinned cr-sqlite library and `CGO_ENABLED=1`. Build the combined revision using
 `CGO_ENABLED=0`. Run each sample on the target architecture.
+
+## macOS Claude credential fallback (2026-12-04)
+
+Linux amd64, Intel i9-12900K, Go 1.27.3. Compared `131f15a1` with the patch
+using `go test ./internal/sync -run '^$' -bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -cpu=2 -benchtime=20x -count=5`.
+
+| Benchmark | Before (ms/op) | After (ms/op) |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.394 | 0.386 |
+| `BenchmarkCodexSetup/cold` | 9.229 | 8.473 |
+| `BenchmarkCodexSetup/warm` | 0.137 | 0.139 |
+| `BenchmarkCodexSetup/warm-packages` | 6.134 | 5.999 |
+
+On the affected Mac mini, the gateway's `acp_adapter` span was 344 ms before
+and 350 ms after for new Claude chats in the same workspace. These are single
+live observations. The patched chat received a Claude reply.
