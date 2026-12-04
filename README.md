@@ -1,26 +1,30 @@
 <h1><img src="ui/public/icon.svg" width="36" height="36" alt=""> Agentpack</h1>
 
-Pin skills, plugins and MCP servers for your coding agents in one project. Agentpack records the resolved packages in `pack.lock` and stages them for Claude Code, Cursor, OpenCode, Codex, Grok and Antigravity.
+Pin skills, plugins, and MCP servers for your coding agents. Agentpack stages the same packages for your team from `pack.lock`. Its gateway lets you manage projects and run agent sessions across your machines.
 
 [![Agentpack control plane showing a pinned skill in the library](docs/demo/control-plane-poster.png)](docs/demo/control-plane.png)
 
 ## Install
 
-**macOS 13 or later.** Download the universal DMG from [GitHub Releases](https://github.com/olegpustovit/agentpack/releases), drag Agentpack into Applications, and open it to set up the background gateway.
+### macOS app
 
-**CLI on macOS and Linux**
+[Download Agentpack for macOS](https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack_0.14.5_darwin_universal.dmg). The universal DMG supports Apple silicon and Intel Macs running macOS 13 or later. Drag **Agentpack** into **Applications**, open it, and click **Start Gateway**.
+
+### Command line
+
+**macOS and Linux**
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.sh | sh
 ```
 
-Windows PowerShell:
+**Windows PowerShell**
 
 ```powershell
 irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
 ```
 
-macOS Homebrew:
+**macOS Homebrew**
 
 ```sh
 brew install --cask olegpustovit/tap/agentpack
