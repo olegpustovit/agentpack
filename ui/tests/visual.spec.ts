@@ -325,7 +325,7 @@ test.describe("kit styling", () => {
       return { actual, expected, icons: [success, failure].flatMap((row) => [...row!.querySelectorAll("svg, [role=img]")]).length }
     })
     expect(actual).toEqual(expected)
-    expect(icons).toBe(0)
+    expect(icons).toBe(2)
   })
 })
 

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 // virtual-core is pinned exactly: React Compiler refuses @tanstack/react-virtual, so this drives its private _didMount/_willUpdate (virtualizer.test.ts).
 import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, type VirtualItem } from "@tanstack/virtual-core"
-import { BookOpen, Check, ChevronRight, Copy, ExternalLink, Flag, Folder, GitFork, Globe, Pencil, Lock, Quote, RotateCcw, Search, Sparkles, SquareTerminal, Wrench } from "lucide-react"
+import { BookOpen, Braces, Check, ChevronRight, Copy, ExternalLink, Flag, Folder, GitFork, Globe, Pencil, Lock, Quote, RotateCcw, Search, Sparkles, SquareTerminal, Wrench } from "lucide-react"
 import { RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/kit/feedback"
@@ -367,7 +367,8 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
     >
       <summary title={scriptLabel} className={cn(toolSummaryClass, script && (lastResult?.error ? "text-(--danger-word)" : "text-(--text-2)"))}>
         {script ? <>
-          {running && <Spinner aria-hidden className="shrink-0 [&>span]:size-(--t-caption)" />}
+          {/* The braces tell a code-mode script from a native shell row with the same command. */}
+          {running ? <Spinner aria-hidden className="shrink-0 [&>span]:size-(--t-caption)" /> : <Braces aria-hidden className="size-3.5 shrink-0" />}
           <span className="min-w-0 flex-1 truncate">{scriptLabel}</span>
         </> : <>
           <Icon aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
