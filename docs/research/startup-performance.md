@@ -1,5 +1,26 @@
 # Home-workspace startup performance
 
+## Codex ACP generation lease (2026-12-04)
+
+The ACP worker now releases the Codex home after the adapter exits. Five runs
+per revision on an Apple M1 with the 32 MiB history fixture gave these local
+medians against `101d5268`. Other builds ran concurrently. These measurements
+do not validate the Linux ARM64 release budgets.
+
+| Benchmark | Before | After |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 3.25 ms | 2.68 ms |
+| `BenchmarkCodexSetup/cold` | 224.32 ms | 226.58 ms |
+| `BenchmarkCodexSetup/warm` | 2.36 ms | 6.30 ms |
+
+From `internal/sync`, run the commands below for each revision.
+
+```sh
+go test -run '^$' -bench '^BenchmarkMaterializationHome$' -cpu=2 -benchtime=50x -count=5
+go test -run '^$' -bench '^BenchmarkCodexSetup$/^(cold|warm)$' -cpu=2 -benchtime=20x -count=5
+```
+
+
 ## Antigravity overlay copy (2026-11-26)
 
 `agy` ignores symlinks, so its launch now copies the staged bundle into

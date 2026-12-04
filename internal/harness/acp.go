@@ -39,6 +39,8 @@ type ACPLaunch struct {
 	PromptSteers func(ACPInitializeInfo) bool
 	// Finish runs once the adapter has started or failed to start; nil when there is nothing to do.
 	Finish func() error
+	// Release runs after the adapter exits, or after a failed start.
+	Release func() error
 }
 
 // ACPInitializeInfo holds agent identity and capability metadata from ACP initialize.

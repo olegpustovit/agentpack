@@ -65,7 +65,7 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	}
 	keepLease = true
 	// codex-acp serializes session/prompt behind the turn, but its _session/steering joins it.
-	return base.ACPLaunch{Cmd: command, Rewrite: repairOnLoad(home), AdaptAgent: adaptAgentLine(home), Steers: true, Finish: func() error { return finishLaunch(ctx, home, "", release) }}, nil
+	return base.ACPLaunch{Cmd: command, Rewrite: repairOnLoad(home), AdaptAgent: adaptAgentLine(home), Steers: true, Release: func() error { return finishLaunch(ctx, home, "", release) }}, nil
 }
 
 // sessionConfig adds overrides to codex-acp's session config (CODEX_CONFIG, JSON of dotted keys).
