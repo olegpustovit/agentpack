@@ -205,6 +205,12 @@ jobs:
           security set-keychain-settings -l -u -t 2700 "$MACOS_SIGNING_KEYCHAIN"
           security unlock-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
           security import "$private/signing.p12" -f pkcs12 -k "$MACOS_SIGNING_KEYCHAIN" -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
+          # The Developer ID Application certificate chains to Apple's G2 intermediate.
+          curl --proto '=https' --tlsv1.2 -fsSLo "$private/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          printf '%s  %s\n' f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a "$private/DeveloperIDG2CA.cer" | shasum -a 256 -c -
+          security import "$private/DeveloperIDG2CA.cer" -k "$MACOS_SIGNING_KEYCHAIN"
+          security list-keychains -d user -s "$MACOS_SIGNING_KEYCHAIN"
+          security find-identity -v -p codesigning "$MACOS_SIGNING_KEYCHAIN" | grep -Eq '^[[:space:]]*[1-9][0-9]*\)'
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
           xcrun notarytool store-credentials "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_NOTARY_KEYCHAIN" \
             --apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_PASSWORD" --team-id "$MACOS_NOTARY_TEAM_ID"
