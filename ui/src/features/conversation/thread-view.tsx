@@ -381,7 +381,7 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       </summary>
       {!open ? null : script ? (
         <div className="min-w-0 pb-(--s2) pl-(--s5)">
-          {source && <ToolOutput slot="script-source" text={source} path="script.js" />}
+          {source && <ToolOutput slot="script-source" text={source} path="script.js" wrap />}
           {calls.map((nested) => <ToolRow key={nested.seq} item={nested} machine={machine} sessionId={sessionId} />)}
           {scriptOutput && <ToolOutput slot="script-output" text={scriptOutput} />}
           {scriptResult && <ToolOutput slot="script-result" text={scriptResult} />}

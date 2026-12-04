@@ -134,7 +134,7 @@ const frame =
 
 // Tool output: highlighted code with a line gutter, or toned shell output. Long output shows the
 // first PREVIEW_LINES until asked; code past HIGHLIGHT_LIMIT stays plain to keep the thread responsive.
-export function ToolOutput({ text, path, command, slot = "tool-output" }: { text: string; path?: string; command?: string; slot?: string }) {
+export function ToolOutput({ text, path, command, slot = "tool-output", wrap = false }: { text: string; path?: string; command?: string; slot?: string; wrap?: boolean }) {
   const [all, setAll] = useState(false)
   const highlighter = useHighlighter()
   const { language, lines } = classifyOutput(text, { path })
@@ -151,14 +151,14 @@ export function ToolOutput({ text, path, command, slot = "tool-output" }: { text
           {highlighter ? <code dangerouslySetInnerHTML={{ __html: highlighter.highlightCode(command, "bash") }} /> : <code>{command}</code>}
         </pre>
       )}
-      <div className={gutter || html !== undefined ? "flex min-w-max" : undefined}>
+      <div className={gutter || (html !== undefined && !wrap) ? "flex min-w-max" : undefined}>
         {gutter && (
           <pre aria-hidden className="sticky left-0 shrink-0 border-r-[0.5px] border-(--sep) bg-(--window) px-(--s3) py-(--s3) text-right text-(--fg3) tabular-nums select-none">
             {shown.map((line) => line.n ?? "").join("\n")}
           </pre>
         )}
         {html !== undefined ? (
-          <pre className="px-(--s4) py-(--s3)"><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
+          <pre className={wrap ? "px-(--s4) py-(--s3) whitespace-pre-wrap break-words" : "px-(--s4) py-(--s3)"}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
         ) : (
           <pre className={gutter ? "px-(--s4) py-(--s3)" : "px-(--s4) py-(--s3) whitespace-pre-wrap break-words"}>
             {shown.map((line, index) => (
