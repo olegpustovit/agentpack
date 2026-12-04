@@ -27,6 +27,7 @@ func TestReleaseDescriptionIncludesInstallCommandsAndAssets(t *testing.T) {
 		"glob: ./.release-assets/installers/agentpack-installer.ps1",
 		"https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/agentpack_{{ .Version }}_darwin_universal.dmg",
 		"name_template: checksums.txt",
+		`template: "https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/{{ .ArtifactName }}"`,
 		"write only to `$HOME/.local/bin`",
 		"do not modify shell profiles or `PATH`",
 	}

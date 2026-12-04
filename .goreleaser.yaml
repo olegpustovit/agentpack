@@ -114,6 +114,8 @@ release:
 homebrew_casks:
   - name: agentpack
     skip_upload: '{{ eq (envOrDefault "AGENTPACK_STAGE_ONLY" "") "1" }}'
+    url:
+      template: "https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
     ids:
       - agentpack
     binaries:
