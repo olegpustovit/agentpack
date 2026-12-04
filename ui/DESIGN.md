@@ -144,7 +144,7 @@ Each situation has one surface. Never float toasts over content, and never use `
 
 | Situation | Surface | Example copy |
 |---|---|---|
-| Action finished and result is on screen | Nothing: the row, switch, or list shows it | Row reads `Stopped` |
+| Action finished and result is on screen | Nothing: the row, switch, or list shows it | The row’s agent icon indicates `Stopped` |
 | Action finished out of sight | `ActivityViewer` in the toolbar (4 s, then folds into history icon) | `Updating mac-mini to 0.14.2` |
 | Copied | The control shows a check or `Copied` for 1.5 s (`useCopied`) | `Copy` → `Copied` |
 | Action failed with nothing open | `ActivityViewer` in the toolbar, stays until dismissed, with `Retry` | `Couldn't stop claude on oracle-vm: worker failed` |

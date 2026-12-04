@@ -521,6 +521,7 @@ test("a restarted process that exits immediately still replays its final output"
   await expect.poll(() => gwBuffer(page)).toContain("REPLACEMENT FAILED: invalid configuration")
   await gwRefresh(page)
   await expect(gwRow(page, "local:local-one").getByRole("img", { name: "Stopped" })).toBeVisible()
+  await expect(gwRow(page, "local:local-one")).not.toContainText("Stopped")
   await expect(page.getByRole("button", { name: /Take control|Release control/ })).toHaveCount(0)
 })
 

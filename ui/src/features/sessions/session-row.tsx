@@ -215,7 +215,7 @@ export function SessionRow({
             <Marquee className={cn("pointer-events-none min-w-0 flex-1", unread && "font-semibold")}>{label}</Marquee>
             {isWorktreePath(session.directory) && <GitBranch aria-label="In its own worktree" className="size-3 shrink-0 opacity-60" />}
             {/* Trailing slot: Needs you, Waiting, a paused goal, or Stopping… — never an age. */}
-            {word ? (
+            {word && word !== "Stopped" ? (
               <span className={cn(dimWord, state === "needsYou" && "font-medium text-(--warn-word)")}>{word}</span>
             ) : goal && goal.state !== "active" && goal.state !== "met" ? (
               <span className={cn(dimWord, goal.state !== "paused" && "text-(--warn-word)")}>{goalStateWords[goal.state]}</span>
