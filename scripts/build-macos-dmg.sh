@@ -154,6 +154,7 @@ fi
 kill "$gateway_pid"
 wait "$gateway_pid"
 gateway_pid=
-hdiutil detach "$mount"
+# The read-only volume can still be busy briefly after the gateway exits.
+hdiutil detach "$mount" || hdiutil detach -force "$mount"
 mounted=false
 mv -f "$dmg" "$output/"
