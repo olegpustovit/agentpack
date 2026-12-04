@@ -33,7 +33,7 @@ func peerPatterns() []string {
 func TestRouteTableCoversMux(t *testing.T) {
 	home := t.TempDir()
 	g, _ := identityGateway(t, home, nil)
-	store, err := registry.New(home)
+	store, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestRouteTableCoversMux(t *testing.T) {
 			t.Fatal(err)
 		}
 		slices.Sort(patterns)
-		if got := strings.Join(patterns, "\n") + "\n"; got != string(want) {
+		if got := strings.Join(patterns, "\n") + "\n"; got != strings.ReplaceAll(string(want), "\r\n", "\n") {
 			t.Errorf("registered routes changed:\ngot:\n%swant:\n%s", got, want)
 		}
 	})

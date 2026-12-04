@@ -7,8 +7,8 @@
   "target": "claude",
   "policy": "ci",
   "strict_external": false,
-  "workspace_digest": "sha256:fc1128d0fbd34b795aab0053d64496984e976a8919b8c7b95062a56dfc3b0f12",
-  "generation_id": "sha256:a142cd166810d10a0f824567469ed1f25d56796b75b603c7d68412779b8d9ed3",
+  "workspace_digest": "sha256:f7ea4c90532a8f0d48328912c5cb0fc61d8c0768db6e5e269d78484dafa5bce5",
+  "generation_id": "sha256:9e1307af0bee5015b5f43e07b885d6921cad4b0a95a7dee93dc79a6400a90068",
   "policy_digest": "sha256:409739949c42f6d34a4bb4e91d8e71802334fede50c3b630aeac7c6a6754d9fc",
   "expected_target": {
     "adapter": "claude",

@@ -10,6 +10,8 @@ import (
 	"github.com/gofrs/flock"
 )
 
+const stagedRecordName = ".staged.json"
+
 // A command keeps its staging selection and shared leases through child
 // exit and credential recovery, even after another process publishes.
 var stagingSelections, stagingLeases sync.Map
@@ -20,6 +22,34 @@ func retainStagingLease(root string, lease *flock.Flock) {
 			_ = lease.Unlock()
 		}
 	}
+}
+
+// ReleaseStagingSelections drops the process's selections and leases below
+// directory. Call it when all in-process users of that directory have stopped.
+func ReleaseStagingSelections(directory string) error {
+	base, err := filepath.Abs(directory)
+	if err != nil {
+		return err
+	}
+	within := func(path string) bool {
+		relative, err := filepath.Rel(base, path)
+		return err == nil && filepath.IsLocal(relative)
+	}
+	stagingSelections.Range(func(key, _ any) bool {
+		if within(key.(string)) {
+			stagingSelections.Delete(key)
+		}
+		return true
+	})
+	stagingLeases.Range(func(key, _ any) bool {
+		if within(key.(string)) {
+			if lease, ok := stagingLeases.LoadAndDelete(key); ok {
+				err = errors.Join(err, lease.(*flock.Flock).Unlock())
+			}
+		}
+		return true
+	})
+	return err
 }
 
 func stagingModePath(projectRoot, modeName string, create bool) (string, error) {
@@ -167,15 +197,28 @@ func BeginStagingGeneration(projectRoot, modeName string) (*StagingGeneration, e
 	if err != nil {
 		return nil, err
 	}
-	retainStagingLease(generation.root, generation.lease)
 	stagingSelections.Store(legacy, generation.root)
 	return &StagingGeneration{Generation: generation, previous: previous, legacy: legacy}, nil
+}
+
+func (generation *StagingGeneration) Commit() error {
+	if err := generation.Generation.Commit(); err != nil {
+		return err
+	}
+	retainStagingLease(generation.root, generation.lease)
+	return nil
 }
 
 func (generation *StagingGeneration) Abort() {
 	if !generation.published {
 		stagingSelections.CompareAndSwap(generation.legacy, generation.root, generation.previous)
-		// Failed trees can contain credentials or recovery files.
+		// Keep the failed tree for recovery even if verification already wrote a record.
+		if err := os.Remove(filepath.Join(generation.root, stagedRecordName)); err != nil && !os.IsNotExist(err) {
+			retainStagingLease(generation.root, generation.lease)
+			return
+		}
+		stagingLeases.CompareAndDelete(generation.root, generation.lease)
+		_ = generation.lease.Unlock()
 	}
 }
 
@@ -187,7 +230,7 @@ func ReclaimStagingGenerations(projectRoot, modeName string, canRetire func(stri
 		return
 	}
 	stagingGenerations(legacy).Reclaim(func(root string) bool {
-		_, err := os.Lstat(filepath.Join(root, ".staged.json"))
+		_, err := os.Lstat(filepath.Join(root, stagedRecordName))
 		return err == nil && (canRetire == nil || canRetire(root))
 	})
 }

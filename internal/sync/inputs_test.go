@@ -29,7 +29,7 @@ func TestEachInputFlipsExactlyItsIdentities(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	for _, name := range []string{"PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CODING_AGENT_DIR", "PI_CONFIG_FILES", "OPENCODE_PATH", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"} {
 		t.Setenv(name, "")
 	}
@@ -329,7 +329,7 @@ func TestHomeWorkspaceIgnoresRuntimeState(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	digest := func() string {
 		t.Helper()
 		value, err := computeMaterializationDigest(home, home, mode.ImplicitEffective(), nil, fileDigestOrMissing(paths.LockPath(home)))

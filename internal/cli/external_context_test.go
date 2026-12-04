@@ -19,7 +19,7 @@ func TestExternalCommandsPreserveSelectorAndMode(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	definition, workspace := t.TempDir(), t.TempDir()
 	if err := manifest.WriteStub(definition, "external", "0.1.0"); err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestPreflightExitCodesSeparateInvalidInputsFromOperationalFailures(t *testi
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 
 	run := func(t *testing.T, setup func(string)) (int, error) {
 		t.Helper()
@@ -167,7 +167,7 @@ func TestStrictLaunchRefusesUnknownObservationWithoutRunningAgent(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	definition, workspace := t.TempDir(), t.TempDir()
 	if err := manifest.WriteStub(definition, "strict", "0.1.0"); err != nil {
 		t.Fatal(err)

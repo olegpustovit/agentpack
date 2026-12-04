@@ -8,9 +8,20 @@ import (
 	"github.com/gofrs/flock"
 )
 
+func setTestStagingRoot(t testing.TB, root string) {
+	t.Helper()
+	t.Setenv("AGENTPACK_STAGING_ROOT", root)
+	t.Cleanup(func() {
+		if err := ReleaseStagingSelections(root); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestStagingGenerationPublishesOnlyOnSuccessAndPinsReaders(t *testing.T) {
 	project := t.TempDir()
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	staging := t.TempDir()
+	setTestStagingRoot(t, staging)
 	legacy, err := StagingRootForMode(project, "default")
 	if err != nil {
 		t.Fatal(err)
@@ -19,8 +30,7 @@ func TestStagingGenerationPublishesOnlyOnSuccessAndPinsReaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Close the process-retained lease before Windows removes the test directory.
-	defer first.Generation.Abort()
+	defer first.Abort()
 	if published, err := stagingGenerations(legacy).Current(); err != nil || published != "" {
 		t.Fatalf("unverified generation was published: %s, %v", published, err)
 	}
@@ -38,8 +48,18 @@ func TestStagingGenerationPublishesOnlyOnSuccessAndPinsReaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer second.Generation.Abort()
+	defer second.Abort()
+	if err := os.WriteFile(filepath.Join(second.Root(), stagedRecordName), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	second.Abort()
+	if second.lease.RLocked() || !first.lease.RLocked() {
+		t.Fatal("rollback must release only the failed generation's lease")
+	}
+	ReclaimStagingGenerations(project, "default", nil)
+	if _, err := os.Stat(second.Root()); err != nil {
+		t.Fatalf("failed generation must be kept for recovery: %v", err)
+	}
 	if selected, err := StagingRootForMode(project, "default"); err != nil || selected != first.Root() {
 		t.Fatalf("failed rebuild changed selected root: %s, %v", selected, err)
 	}
@@ -53,11 +73,20 @@ func TestStagingGenerationPublishesOnlyOnSuccessAndPinsReaders(t *testing.T) {
 	if selected, _ := StagingRootForMode(project, "default"); selected != first.Root() {
 		t.Fatalf("reader switched under a running session: %s", selected)
 	}
+	if err := ReleaseStagingSelections(staging); err != nil {
+		t.Fatal(err)
+	}
+	if first.lease.RLocked() {
+		t.Fatal("finished staging scope kept its generation lease")
+	}
+	if selected, err := StagingRootForMode(project, "default"); err != nil || selected != second.Root() {
+		t.Fatalf("new staging scope did not select the current publication: %s, %v", selected, err)
+	}
 }
 
 func TestStagingGenerationRefusesEscapingPointer(t *testing.T) {
 	project := t.TempDir()
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	legacy, err := stagingModePath(project, "default", true)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +103,7 @@ func TestStagingGenerationRefusesEscapingPointer(t *testing.T) {
 }
 
 func TestStagingSelectionSurvivesPublishAndReclaimBeforeLease(t *testing.T) {
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	project := t.TempDir()
 	legacy, err := stagingModePath(project, "default", true)
 	if err != nil {
@@ -124,13 +153,13 @@ func TestStagingSelectionSurvivesPublishAndReclaimBeforeLease(t *testing.T) {
 }
 
 func TestReclaimKeepsLeasedRecordedAndUnfinishedGenerations(t *testing.T) {
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	project := t.TempDir()
 	published, err := BeginStagingGeneration(project, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer published.Generation.Abort()
+	defer published.Abort()
 	if err := published.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +258,7 @@ func TestReclaimDoesNotRecreateLeaseDuringProjectRemoval(t *testing.T) {
 
 func TestStagingGenerationRefusesSymlinkRoot(t *testing.T) {
 	project := t.TempDir()
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	root, err := stagingRootBase(project)
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +287,7 @@ func TestStagingGenerationRefusesPublicRoot(t *testing.T) {
 		{0o775, false},
 	} {
 		project := t.TempDir()
-		t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+		setTestStagingRoot(t, t.TempDir())
 		root, err := stagingRootBase(project)
 		if err != nil {
 			t.Fatal(err)
@@ -269,7 +298,10 @@ func TestStagingGenerationRefusesPublicRoot(t *testing.T) {
 		if err := os.Chmod(root, test.mode); err != nil {
 			t.Fatal(err)
 		}
-		_, err = BeginStagingGeneration(project, "default")
+		generation, err := BeginStagingGeneration(project, "default")
+		if generation != nil {
+			generation.Abort()
+		}
 		if test.accept != (err == nil) {
 			t.Fatalf("mode %o: err = %v, want accept=%v", test.mode, err, test.accept)
 		}

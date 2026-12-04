@@ -28,7 +28,7 @@ func TestGatewayLibrarySaveCaptureRestore(t *testing.T) {
 	home, root, workspace := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(root, "review", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}

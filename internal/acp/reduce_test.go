@@ -520,7 +520,7 @@ func TestReducedTraces(t *testing.T) {
 			continue
 		}
 		got, err := os.ReadFile(golden)
-		if err != nil || string(got) != string(want) {
+		if err != nil || strings.ReplaceAll(string(got), "\r\n", "\n") != string(want) {
 			t.Errorf("%s is stale (err %v); rerun with -update", golden, err)
 		}
 	}

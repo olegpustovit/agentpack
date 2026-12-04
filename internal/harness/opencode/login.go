@@ -166,7 +166,7 @@ func Borrow(_ context.Context, tokens map[string]base.BorrowedToken) (bool, erro
 	}
 	data, err = json.MarshalIndent(stored, "", "  ")
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(path), 0o700)
+		err = paths.EnsurePrivateDirectory(filepath.Dir(path))
 	}
 	if err == nil {
 		err = paths.WriteAtomic(path, data, 0o600)

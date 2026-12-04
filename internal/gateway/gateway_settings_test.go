@@ -241,7 +241,7 @@ func TestRemovedPeerCannotMutate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := registry.New(home)
+	store, err := registry.NewWithStore(auth.store, filepath.Join(home, "registry"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestRemovedPeerCannotMutate(t *testing.T) {
 func TestReplicationSyncOnlyWakesEnrolledWorker(t *testing.T) {
 	home := t.TempDir()
 	g, origin := identityGateway(t, home, nil)
-	store, err := registry.New(home)
+	store, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
 	if err != nil {
 		t.Fatal(err)
 	}

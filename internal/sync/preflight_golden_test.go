@@ -25,8 +25,8 @@ func TestPreflightPerTargetGolden(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("AGENTPACK_HOME", filepath.Join(home, "state"))
-	t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(home, "staging"))
-	for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+	setTestStagingRoot(t, filepath.Join(home, "staging"))
+	for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_FILES"} {
 		t.Setenv(key, "")
 	}
 	for name, body := range map[string]string{
@@ -43,12 +43,16 @@ func TestPreflightPerTargetGolden(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		// Match the mode Windows reports for writable files, regardless of umask.
+		if err := os.Chmod(path, 0o666); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, env := range []string{"CLAUDE_CODE_PATH", "OPENCODE_PATH", "CODEX_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "OMP_PATH"} {
-		t.Setenv(env, filepath.Join(home, "missing-binary"))
+		t.Setenv(env, filepath.ToSlash(filepath.Join(home, "missing-binary")))
 	}
 	definition := filepath.Join(home, "definition")
 	workspace := filepath.Join(home, "workspace")
@@ -69,15 +73,29 @@ func TestPreflightPerTargetGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			report.DefinitionRoot = filepath.ToSlash(report.DefinitionRoot)
+			report.WorkspaceRoot = filepath.ToSlash(report.WorkspaceRoot)
+			for i, path := range report.PlannedWrites {
+				report.PlannedWrites[i] = filepath.ToSlash(path)
+			}
+			for i := range report.Findings {
+				report.Findings[i].Source = filepath.ToSlash(report.Findings[i].Source)
+			}
+			for i := range report.Artifacts {
+				artifact := &report.Artifacts[i]
+				artifact.Name = filepath.ToSlash(artifact.Name)
+				if source, ok := artifact.Properties["source"].(string); ok {
+					artifact.Properties["source"] = filepath.ToSlash(source)
+				}
+			}
 			data, err := json.MarshalIndent(report, "", "  ")
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := strings.ReplaceAll(string(data), filepath.ToSlash(home), "$HOME")
-			got = strings.ReplaceAll(got, home, "$HOME")
+			got := strings.ReplaceAll(string(data), filepath.ToSlash(home), "$HOME") + "\n"
 			path := filepath.Join("testdata", "preflight", string(target)+".json")
 			if *updatePreflightGolden {
-				if err := os.WriteFile(path, []byte(got+"\n"), 0o644); err != nil {
+				if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -86,7 +104,7 @@ func TestPreflightPerTargetGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got+"\n" != string(want) {
+			if got != strings.ReplaceAll(string(want), "\r\n", "\n") {
 				t.Fatalf("preflight report for %s changed; rerun with -update-preflight and review the diff:\n%s", target, got)
 			}
 		})

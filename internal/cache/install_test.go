@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
@@ -91,23 +90,33 @@ func TestConcurrentInstallsOfOneKeyBothSucceedIdentically(t *testing.T) {
 }
 
 func TestUnchangedPathDependencyKeepsItsEntry(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("inode numbers")
-	}
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	source := t.TempDir()
 	writeTestFile(t, filepath.Join(source, "SKILL.md"), "# Demo")
+	statSkill := func(root string) os.FileInfo {
+		// Stat the open file so Windows captures its identity before another install.
+		file, err := os.Open(filepath.Join(root, "SKILL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
 	_, _, first, digest, err := CopyPackageDirToCache(source, "path:"+source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, _ := os.Stat(filepath.Join(first, "SKILL.md"))
+	before := statSkill(first)
 	_, _, second, again, err := CopyPackageDirToCache(source, "path:"+source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, _ := os.Stat(filepath.Join(second, "SKILL.md"))
-	if first != second || digest != again || before.Sys().(*syscall.Stat_t).Ino != after.Sys().(*syscall.Stat_t).Ino || !before.ModTime().Equal(after.ModTime()) {
+	after := statSkill(second)
+	if first != second || digest != again || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
 		t.Fatalf("unchanged path dependency was rewritten: %s %s", first, second)
 	}
 }

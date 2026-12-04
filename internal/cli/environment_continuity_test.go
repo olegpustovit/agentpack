@@ -29,7 +29,7 @@ func TestRestoredExternalDefinitionsKeepNativeStateAndIsolateModes(t *testing.T)
 	t.Setenv("HOME", userHome)
 	t.Setenv("USERPROFILE", userHome)
 	t.Setenv("AGENTPACK_HOME", agentpackHome)
-	t.Setenv("AGENTPACK_STAGING_ROOT", stagingRoot)
+	setTestStagingRoot(t, stagingRoot)
 	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
 	nativeCodex := filepath.Join(userHome, ".codex")
 	if err := os.MkdirAll(nativeCodex, 0o700); err != nil {
@@ -211,7 +211,7 @@ func TestRestoreDuringLiveLaunchKeepsOriginalGeneration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	definition, workspace := t.TempDir(), t.TempDir()
 	if err := manifest.WriteStub(definition, "launch-snapshot", "1.0.0"); err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
@@ -28,7 +29,13 @@ func TestPackageChangesRestartOnlyAffectedRunningModes(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	staging := t.TempDir()
+	t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+	t.Cleanup(func() {
+		if err := paths.ReleaseStagingSelections(staging); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := manifest.WriteStub(root, "test", "0.1.0"); err != nil {
 		t.Fatal(err)
 	}

@@ -419,8 +419,9 @@ func TestNormalizeOrigin(t *testing.T) {
 			t.Errorf("%q -> %q", raw, got)
 		}
 	}
+	local := filepath.Join(t.TempDir(), "tool.git")
 	for raw, want := range map[string]string{
-		"file:///srv/git/tool.git": "file:///srv/git/tool", "/srv/git/tool.git": "file:///srv/git/tool", "": "", "../tool.git": "", "https://user:token@github.com:invalid/acme/tool": "",
+		"file:///srv/git/tool.git": "file:///srv/git/tool", local: "file://" + strings.TrimSuffix(filepath.ToSlash(local), ".git"), "": "", "../tool.git": "", "https://user:token@github.com:invalid/acme/tool": "",
 	} {
 		if got := network.NormalizeProjectOrigin(raw); got != want {
 			t.Errorf("%q -> %q, want %q", raw, got, want)
@@ -430,7 +431,7 @@ func TestNormalizeOrigin(t *testing.T) {
 		"https://user:token@github.com/acme/tool.git": "https://github.com/acme/tool.git",
 		"ssh://git:secret@host/acme/tool.git":         "ssh://git@host/acme/tool.git",
 		"git@github.com:acme/tool.git":                "git@github.com:acme/tool.git",
-		"/srv/git/tool.git":                           "/srv/git/tool.git",
+		local:                                         local,
 		"../tool.git":                                 "",
 	} {
 		if got := cloneURL(raw); got != want {

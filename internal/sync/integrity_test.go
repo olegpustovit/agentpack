@@ -876,7 +876,7 @@ func newIntegrityFixture(t *testing.T) *integrityFixture {
 	t.Setenv("OPENCODE_CONFIG_CONTENT", "")
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.test")

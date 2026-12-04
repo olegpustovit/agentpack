@@ -147,15 +147,21 @@ func materializeSinglePluginMarketplace(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer opened.Close()
-	for _, source := range sources {
-		relative, err := filepath.Rel(canonicalRoot, source.path)
-		if err != nil {
-			return false, err
+	copyErr := func() error {
+		for _, source := range sources {
+			relative, err := filepath.Rel(canonicalRoot, source.path)
+			if err != nil {
+				return err
+			}
+			if err := copyInside(opened, filepath.ToSlash(relative), normalized, nil); err != nil {
+				return err
+			}
 		}
-		if err := copyInside(opened, filepath.ToSlash(relative), normalized, nil); err != nil {
-			return false, err
-		}
+		return nil
+	}()
+	// An open root prevents renaming the directory on Windows.
+	if err := errors.Join(copyErr, opened.Close()); err != nil {
+		return false, err
 	}
 	if !hasAnyRelativeFile(normalized, pluginManifestPaths) {
 		return false, fmt.Errorf("marketplace at %s did not resolve to a plugin manifest", root)
