@@ -1058,7 +1058,7 @@ func TestPreflightMCPUsesHarnessProjectionWithoutExposingValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", stagingRoot)
+	setTestStagingRoot(t, stagingRoot)
 	cacheKey := strings.Repeat("b", 64)
 	pluginRoot, err := cache.EntryDir(cacheKey)
 	if err != nil {
@@ -1357,7 +1357,7 @@ func TestPreflightDetectsMaterializationInputsChangedAfterSync(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("AGENTPACK_HOME", filepath.Join(home, "state"))
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	definition, workspace := t.TempDir(), t.TempDir()
 	if err := manifest.WriteStub(definition, "materialized", "1.0.0"); err != nil {
 		t.Fatal(err)

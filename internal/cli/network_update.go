@@ -26,6 +26,9 @@ func (runner Runner) updateGateway(ctx context.Context, version string, progress
 	if err != nil {
 		return err
 	}
+	if runtime.GOOS == "darwin" && inMacApp(executable) {
+		return errors.New("open Agentpack for macOS and choose Agentpack > Check for Updates")
+	}
 	installerURL := "https://github.com/olegpustovit/agentpack/releases/download/" + tag + "/agentpack-installer.sh"
 	if runtime.GOOS == "windows" {
 		installerURL = "https://github.com/olegpustovit/agentpack/releases/download/" + tag + "/agentpack-installer.ps1"
@@ -82,6 +85,12 @@ func (runner Runner) updateGateway(ctx context.Context, version string, progress
 		}
 	})
 	return nil
+}
+
+func inMacApp(executable string) bool {
+	macOS := filepath.Dir(executable)
+	contents := filepath.Dir(macOS)
+	return filepath.Base(macOS) == "MacOS" && filepath.Base(contents) == "Contents" && filepath.Ext(filepath.Dir(contents)) == ".app"
 }
 
 func copyExecutable(source, destination string) error {

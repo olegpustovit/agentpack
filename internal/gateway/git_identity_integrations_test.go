@@ -29,6 +29,16 @@ import (
 
 const gitIdentitiesAPI = "/api/git-identities"
 
+func finishedLogin(t *testing.T, attempt *loginAttempt) loginStep {
+	t.Helper()
+	select {
+	case <-attempt.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sign-in did not end")
+	}
+	return attempt.current()
+}
+
 func requestGitIdentity(t *testing.T, g *Gateway, token, method, path string, input any, want int) []byte {
 	t.Helper()
 	var body io.Reader

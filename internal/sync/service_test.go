@@ -23,7 +23,7 @@ func TestPlainFolderLaunchLeavesProjectFilesAbsent(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 
 	service := NewService()
 	if _, _, err := service.SyncForLaunchOptions(t.Context(), project, SyncOptions{Target: new(base.Claude)}); err != nil {
@@ -41,7 +41,7 @@ func TestServiceAddsPathDependencyAndStagesIt(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	source := filepath.Join(project, "demo")
 	if err := os.Mkdir(source, 0o755); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestAgyOverlayIsARealCopyThatOtherLaunchesKeep(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	source := filepath.Join(project, "demo", "SKILL.md")
 	write := func(path, content string) {
 		t.Helper()
@@ -158,7 +158,7 @@ func TestSyncForLaunchUsesVerifiedFastPath(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(project, "demo", "0.0.1"); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestSyncForLaunchOfAnotherAgentWhileOneIsRunning(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(project, "demo", "0.0.1"); err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestChangedInputsRebuildAlongsideRunningSessionWithoutChangingItsFiles(t *t
 func TestServiceDryRunDoesNotBuildStaging(t *testing.T) {
 	project := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(project, "demo", "0.0.1"); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestServiceDryRunDoesNotBuildStaging(t *testing.T) {
 func TestServiceRejectsModeSelectorsMissingFromCapabilityCatalog(t *testing.T) {
 	project := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	contents := "name = \"demo\"\nversion = \"0.0.1\"\n\n[dependencies]\n\n[modes.default]\nbase = \"all\"\ndisable = [\"package:github.com/example/missing\"]\n"
 	if err := os.WriteFile(filepath.Join(project, "agentpack.toml"), []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
@@ -331,7 +331,7 @@ func TestServiceRejectsModeSelectorsMissingFromCapabilityCatalog(t *testing.T) {
 func TestModeSelectorsResolveAgainstTheWorkspace(t *testing.T) {
 	definition, workspace := t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	contents := "name = \"demo\"\nversion = \"0.0.1\"\n\n[dependencies]\n\n[modes.default]\nbase = \"all\"\ndisable = [\".agents:rules/a.mdc\"]\n"
 	if err := os.WriteFile(filepath.Join(definition, "agentpack.toml"), []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
@@ -359,7 +359,7 @@ func TestCursorUserSkillsRefreshOnLaunch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(project, "demo", "0.0.1"); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestLaunchDoesNotWaitForOrphanRemoval(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	project := t.TempDir()
 	if err := manifest.WriteStub(project, "demo", "0.0.1"); err != nil {
 		t.Fatal(err)
@@ -439,7 +439,7 @@ func TestSwitchingAgentsKeepsEachGeneration(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	project := t.TempDir()
 	if err := manifest.WriteStub(project, "demo", "0.0.1"); err != nil {
 		t.Fatal(err)

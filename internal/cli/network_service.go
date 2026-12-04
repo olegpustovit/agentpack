@@ -25,6 +25,7 @@ import (
 
 const gatewayServiceName = "agentpack-gateway.service"
 const gatewayLaunchLabel = "space.microapps.agentpack.gateway"
+const desktopGatewayLaunchLabel = "space.microapps.agentpack.desktop.gateway"
 
 type networkServicePlan struct {
 	path     string
@@ -40,12 +41,20 @@ func gatewayServiceAvailable(ctx context.Context, goos string) bool {
 	case "linux":
 		return exec.CommandContext(ctx, "systemctl", "--user", "show-environment").Run() == nil && userManagerSharesNetwork(ctx)
 	case "darwin":
-		return exec.CommandContext(ctx, "launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())).Run() == nil
+		return launchdJobLoaded(ctx, gatewayLaunchDomain())
 	case "windows":
 		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "if ((Get-Service Schedule).Status -ne 'Running') { exit 1 }").Run() == nil
 	default:
 		return false
 	}
+}
+
+func gatewayLaunchDomain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
+
+func launchdJobLoaded(ctx context.Context, target string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "launchctl", "print", target).Run() == nil
 }
 
 // userManagerSharesNetwork reports whether the systemd user manager runs in this process's network
@@ -75,7 +84,26 @@ func (runner Runner) startGateway(ctx context.Context, home, executable string) 
 		}
 		return gateway.EnsureNode(ctx, home, executable)
 	}
-	if _, err := runner.runNetworkService(ctx, []string{"start"}); err != nil {
+	if runtime.GOOS == "darwin" {
+		target := gatewayLaunchDomain() + "/" + desktopGatewayLaunchLabel
+		if launchdJobLoaded(ctx, target) {
+			if _, err := gateway.NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
+				return nil
+			}
+			if err := gateway.SetGatewayEnabled(home, true); err != nil {
+				return err
+			}
+			if err := runner.runServiceCommand(ctx, "kickstart", "launchctl", "kickstart", target); err != nil {
+				return err
+			}
+			return gateway.WaitForGateway(ctx, home)
+		}
+	}
+	return runner.startGatewayService(ctx, home, "start")
+}
+
+func (runner Runner) startGatewayService(ctx context.Context, home, action string) error {
+	if _, err := runner.runNetworkService(ctx, []string{action}); err != nil {
 		return err
 	}
 	if err := gateway.WaitForGateway(ctx, home); err != nil {
@@ -84,7 +112,7 @@ func (runner Runner) startGateway(ctx context.Context, home, executable string) 
 	if runtime.GOOS == "linux" {
 		if username, err := osuser.Current(); err == nil {
 			linger, cancel := context.WithTimeout(ctx, 3*time.Second)
-			err := exec.CommandContext(linger, "loginctl", "enable-linger", username.Username).Run()
+			err := exec.CommandContext(linger, "loginctl", "--no-ask-password", "enable-linger", username.Username).Run()
 			cancel()
 			if err != nil {
 				fmt.Fprintf(runner.Stderr, "To start the gateway at boot and keep it running after logout, run loginctl enable-linger %s\n", username.Username)
@@ -97,7 +125,7 @@ func (runner Runner) startGateway(ctx context.Context, home, executable string) 
 
 func (runner Runner) runNetworkService(ctx context.Context, args []string) (int, error) {
 	if len(args) != 1 {
-		return 2, errors.New("expected service start, stop, status, or uninstall")
+		return 2, errors.New("expected service install, start, stop, status, or uninstall")
 	}
 	action := args[0]
 	home, err := paths.UserAgentpackHome()
@@ -118,6 +146,13 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		}
 		return runner.serveGateway(ctx, home, executable, "127.0.0.1:0")
 	}
+	install := action == "install" || action == "start"
+	if install {
+		home, err = filepath.Abs(home)
+		if err != nil {
+			return 1, err
+		}
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return 1, err
@@ -127,19 +162,48 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		return 1, err
 	}
 	configHome := os.Getenv("XDG_CONFIG_HOME")
-	if configHome == "" {
+	if !filepath.IsAbs(configHome) {
 		configHome = filepath.Join(userHome, ".config")
 	}
 	plan, err := makeNetworkServicePlan(runtime.GOOS, action, executable, home, configHome, userHome, strconv.Itoa(os.Getuid()))
 	if err != nil {
 		return 2, err
 	}
-	if action == "stop" || action == "uninstall" {
+	preserveDesktop := false
+	if runtime.GOOS == "darwin" && (action == "install" || action == "uninstall") {
+		preserveDesktop = launchdJobLoaded(ctx, gatewayLaunchDomain()+"/"+desktopGatewayLaunchLabel)
+		if preserveDesktop && install {
+			return 1, errors.New("Agentpack for macOS manages gateway login startup; use its menu to change the login service")
+		}
+	}
+	missing := false
+	if (action == "stop" && plan.path != "") || plan.remove {
+		if _, err := os.Lstat(plan.path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return 1, err
+			}
+			missing = true
+		}
+	}
+	launchTarget := gatewayLaunchDomain() + "/" + gatewayLaunchLabel
+	legacyLoaded := runtime.GOOS == "darwin" && action != "status" && launchdJobLoaded(ctx, launchTarget)
+	if preserveDesktop && missing && !legacyLoaded {
+		return 1, errors.New("Agentpack for macOS manages gateway login startup; use its menu to remove the login service")
+	}
+	if plan.content != "" {
+		if err = os.MkdirAll(filepath.Dir(plan.path), 0700); err != nil {
+			return 1, err
+		}
+		if err = paths.WriteAtomic(plan.path, []byte(plan.content), 0600); err != nil {
+			return 1, err
+		}
+	}
+	if !preserveDesktop && (action == "stop" || action == "uninstall") {
 		if err = gateway.SetGatewayEnabled(home, false); err != nil {
 			return 1, err
 		}
 	}
-	if action != "status" {
+	if action != "status" && !preserveDesktop {
 		// Graceful IPC leaves independent session workers alive on every platform.
 		if _, err := gateway.NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
 			if err = gateway.StopGateway(ctx, home); err != nil {
@@ -147,37 +211,22 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 			}
 		}
 	}
-	if action == "start" {
+	if install {
 		if err = gateway.SetGatewayEnabled(home, true); err != nil {
 			return 1, err
 		}
 	}
-	if runtime.GOOS == "darwin" && (action == "start" || action == "stop" || action == "uninstall") {
-		target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + gatewayLaunchLabel
-		if exec.CommandContext(ctx, "launchctl", "print", target).Run() == nil {
-			if err := exec.CommandContext(ctx, "launchctl", "bootout", target).Run(); err != nil {
-				return 1, err
-			}
-		}
-	}
-	if action == "stop" && runtime.GOOS == "linux" {
-		if _, err := os.Stat(plan.path); errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
-	}
-	if plan.content != "" {
-		if err = os.MkdirAll(filepath.Dir(plan.path), 0700); err != nil {
+	if legacyLoaded {
+		if err := runner.runServiceCommand(ctx, "bootout", "launchctl", "bootout", launchTarget); err != nil {
 			return 1, err
 		}
-		if err = os.WriteFile(plan.path, []byte(plan.content), 0600); err != nil {
-			return 1, err
-		}
+	}
+	if missing && !legacyLoaded {
+		return 0, nil
 	}
 	for _, arguments := range plan.commands {
-		command := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
-		command.Stdin, command.Stdout, command.Stderr = runner.Stdin, runner.Stdout, runner.Stderr
-		if err = command.Run(); err != nil {
-			return 1, fmt.Errorf("%s %s: %w", arguments[0], action, err)
+		if err = runner.runServiceCommand(ctx, action, arguments[0], arguments[1:]...); err != nil {
+			return 1, err
 		}
 	}
 	if plan.remove && plan.path != "" {
@@ -186,7 +235,7 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		}
 	}
 	if plan.remove && runtime.GOOS == "linux" {
-		if err := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run(); err != nil {
+		if err := runner.runServiceCommand(ctx, "daemon-reload", "systemctl", "--user", "daemon-reload"); err != nil {
 			return 1, err
 		}
 	}
@@ -201,10 +250,19 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		}
 		fmt.Fprintln(runner.Stdout, string(data))
 	}
-	if action != "status" && action != "start" {
+	if action == "stop" || action == "uninstall" {
 		fmt.Fprintln(runner.Stdout, "Gateway service "+action+" complete. Existing CLI sessions keep running.")
 	}
 	return 0, nil
+}
+
+func (runner Runner) runServiceCommand(ctx context.Context, action, name string, args ...string) error {
+	command := exec.CommandContext(ctx, name, args...)
+	command.Stdin, command.Stdout, command.Stderr = runner.Stdin, runner.Stdout, runner.Stderr
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", name, action, err)
+	}
+	return nil
 }
 
 func makeNetworkServicePlan(goos, action, executable, home, configHome, userHome, uid string) (networkServicePlan, error) {
@@ -212,7 +270,7 @@ func makeNetworkServicePlan(goos, action, executable, home, configHome, userHome
 	if action == "start" {
 		action = "install"
 	}
-	if action != "install" && action != "start" && action != "stop" && action != "status" && action != "uninstall" {
+	if action != "install" && action != "stop" && action != "status" && action != "uninstall" {
 		return plan, fmt.Errorf("unknown service action %q", action)
 	}
 	for _, value := range []string{executable, home, configHome, userHome} {
@@ -225,7 +283,7 @@ func makeNetworkServicePlan(goos, action, executable, home, configHome, userHome
 		plan.path = filepath.Join(configHome, "systemd", "user", gatewayServiceName)
 		switch action {
 		case "install":
-			plan.content = "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=" + systemdWord(strings.ReplaceAll(executable, "$", "$$")) + " service run\nEnvironment=" + systemdWord("AGENTPACK_HOME="+home) + "\nRestart=on-failure\nRestartSec=3\nKillMode=process\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
+			plan.content = "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=:" + systemdWord(executable) + " service run\nEnvironment=" + systemdWord("AGENTPACK_HOME="+home) + "\nRestart=on-failure\nRestartSec=3\nKillMode=process\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
 			plan.commands = [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", gatewayServiceName}, {"systemctl", "--user", "restart", gatewayServiceName}}
 		case "stop":
 			plan.commands = [][]string{{"systemctl", "--user", "disable", "--now", gatewayServiceName}}
@@ -241,7 +299,7 @@ func makeNetworkServicePlan(goos, action, executable, home, configHome, userHome
 		switch action {
 		case "install":
 			plan.content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>" + gatewayLaunchLabel + "</string><key>ProgramArguments</key><array><string>" + xmlText(executable) + "</string><string>service</string><string>run</string></array><key>EnvironmentVariables</key><dict><key>AGENTPACK_HOME</key><string>" + xmlText(home) + "</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>AbandonProcessGroup</key><true/><key>ThrottleInterval</key><integer>3</integer><key>StandardOutPath</key><string>" + xmlText(filepath.Join(home, "network", "gateway-service.log")) + "</string><key>StandardErrorPath</key><string>" + xmlText(filepath.Join(home, "network", "gateway-service.log")) + "</string></dict></plist>\n"
-			plan.commands = [][]string{{"launchctl", "enable", domain + "/" + gatewayLaunchLabel}, {"launchctl", "bootstrap", domain, plan.path}, {"launchctl", "kickstart", "-k", domain + "/" + gatewayLaunchLabel}}
+			plan.commands = [][]string{{"launchctl", "enable", domain + "/" + gatewayLaunchLabel}, {"launchctl", "bootstrap", domain, plan.path}}
 		case "stop":
 			plan.commands = [][]string{{"launchctl", "disable", domain + "/" + gatewayLaunchLabel}}
 		case "status":
@@ -264,7 +322,7 @@ func makeNetworkServicePlan(goos, action, executable, home, configHome, userHome
 		case "status":
 			script += "Get-ScheduledTask -TaskName $name | Format-List TaskName,State\nGet-ScheduledTaskInfo -TaskName $name | Format-List LastRunTime,LastTaskResult,NextRunTime\n"
 		case "uninstall":
-			script += "Unregister-ScheduledTask -TaskName $name -Confirm:$false\n"
+			script += "if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $name -Confirm:$false }\n"
 		}
 		plan.commands = [][]string{{"powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedPowerShell(script)}}
 	default:

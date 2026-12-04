@@ -5,6 +5,7 @@ project_name: agentpack
 before:
   hooks:
     - make ui-stage
+    - ./scripts/verify-release-dmg.sh {{ .IsSnapshot }} {{ .Version }} {{ .Tag }}
     - go mod verify
     - go test ./...
     - ./scripts/render-installers.sh {{ .Version }} ./.release-assets/installers
@@ -65,6 +66,11 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  extra_files:
+    - &notarized_macos_dmg
+      glob: '{{ if and (not .IsSnapshot) (ne (envOrDefault "AGENTPACK_STAGE_ONLY" "") "1") }}./.release-assets/macos/agentpack_{{ .Version }}_darwin_universal.dmg{{ end }}'
+    - &sparkle_appcast
+      glob: '{{ if and (not .IsSnapshot) (eq .Tag (print "v" .RawVersion)) (ne (envOrDefault "AGENTPACK_STAGE_ONLY" "") "1") }}./.release-assets/macos/appcast.xml{{ end }}'
 
 changelog:
   sort: asc
@@ -75,7 +81,9 @@ changelog:
       - '^chore:'
 
 release:
+  disable: '{{ eq (envOrDefault "AGENTPACK_STAGE_ONLY" "") "1" }}'
   prerelease: auto
+  make_latest: '{{ eq .Tag (print "v" .RawVersion) }}'
   github:
     owner: olegpustovit
     name: agentpack
@@ -95,12 +103,17 @@ release:
     ```
 
     The installers detect the host architecture, verify the archive against `checksums.txt`, and write only to `$HOME/.local/bin`. They do not modify shell profiles or `PATH`.
+
+    [Download Agentpack for macOS (Intel and Apple silicon)](https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/agentpack_{{ .Version }}_darwin_universal.dmg)
   extra_files:
     - glob: ./.release-assets/installers/agentpack-installer.sh
     - glob: ./.release-assets/installers/agentpack-installer.ps1
+    - *notarized_macos_dmg
+    - *sparkle_appcast
 
 homebrew_casks:
   - name: agentpack
+    skip_upload: '{{ eq (envOrDefault "AGENTPACK_STAGE_ONLY" "") "1" }}'
     ids:
       - agentpack
     binaries:

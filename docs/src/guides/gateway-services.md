@@ -1,18 +1,19 @@
 # Gateway user services
 
 Run `ap` in an interactive terminal to start the gateway and open its browser UI.
-Use these commands to control the gateway from a terminal or script:
+Use the gateway commands to install and manage a user service from a terminal or script.
 
 ```text
-ap gateway start
+ap gateway install
 ap gateway status
 ap gateway stop
+ap gateway uninstall
 ```
 
-Both start commands install or refresh the login service for the current OS
-user. The service uses the current executable and `AGENTPACK_HOME`. When a
-service manager is unavailable, the gateway runs in a detached process and
-starts again the next time you run `ap` after reboot.
+`ap gateway install` installs or refreshes the login service for the current OS
+user and waits for it to start. The service uses the current executable and
+`AGENTPACK_HOME`. If a service manager is unavailable, `ap gateway start` can
+still start the gateway as a detached process for the current boot.
 
 - Linux uses `systemctl --user` and writes the unit under
   `$XDG_CONFIG_HOME/systemd/user` (default `~/.config/systemd/user`).
@@ -23,10 +24,21 @@ starts again the next time you run `ap` after reboot.
 - Windows uses an interactive Scheduled Task named `Agentpack Gateway-<your SID>`.
   The task checks at login and every minute while you are logged in.
 
-`ap gateway stop` disables login startup and leaves existing sessions running.
-Use `ap gateway stop-agents` to end those sessions. Linux service logs are in the
-user journal. macOS and Windows service logs are in
+`ap gateway stop` disables login startup. `ap gateway uninstall` also removes the
+service definition. Gateway data and session workers remain in place. Use
+`ap gateway stop-agents` before stopping the gateway if you also want to end the
+sessions. Linux service logs are in the user journal. macOS CLI and Windows service logs are in
 `$AGENTPACK_HOME/network/gateway-service.log`.
+
+## macOS desktop background gateway
+
+The app uses a bundled LaunchAgent under your macOS login. Closing the window
+or quitting the app leaves the gateway available. If macOS asks for approval,
+allow Agentpack in Login Items, then return to the app. Before moving it to the
+Trash, use **Gateway → Remove Gateway Login Service**. The app can
+also open an existing CLI-managed gateway. To hand login startup over to the
+app, run `ap gateway uninstall` first, then open Agentpack and enable the
+background gateway. Data remains in the same default state directory.
 
 ## Update the mesh
 
@@ -34,8 +46,10 @@ The machine list can show **Needs update** while a machine is reachable.
 Topology shows the last known version and indicates where the state schema
 differs from the local gateway. Use **Update** on a machine or **Update all**
 in Topology to bring older machines up to the newest version in the mesh.
-The gateway selects the newer of that mesh version and the latest stable
-GitHub release. It refuses updates to an equal or older version.
+CLI gateways select the newer of that mesh version and the latest stable
+GitHub release. They refuse updates to an equal or older version. For a gateway
+bundled with the macOS app, use **Agentpack → Check for Updates** to update the
+app and its gateway together.
 
 Use `make ship-patch` for a stable patch or `make ship-dev` to publish a
 development build with pinned installers and checksums. A development build

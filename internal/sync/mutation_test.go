@@ -16,7 +16,7 @@ func pathDependencyProject(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	source := filepath.Join(project, "demo")
 	if err := os.Mkdir(source, 0o755); err != nil {
 		t.Fatal(err)

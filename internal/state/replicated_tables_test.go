@@ -30,7 +30,7 @@ func TestReplicatedTablesMatchUIList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) {
+	if !bytes.Equal(bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n")), want) {
 		t.Fatalf("%s is stale; run UPDATE_REPLICATED_TABLES=1 go test ./internal/state -run TestReplicatedTablesMatchUIList and map new tables in use-events.tsx\ngot:\n%s\nwant:\n%s", replicatedTablesFile, got, want)
 	}
 }

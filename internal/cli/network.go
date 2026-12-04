@@ -63,7 +63,7 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 		return runner.runSharing(ctx, arguments[1:])
 	}
 	if len(arguments) == 0 {
-		return 2, errors.New("expected gateway serve, start, stop, status, stop-agents, passwd, user, or reset-owner")
+		return 2, errors.New("expected gateway serve, install, uninstall, start, stop, status, stop-agents, passwd, user, or reset-owner")
 	}
 	home, err := paths.UserAgentpackHome()
 	if err != nil {
@@ -74,6 +74,9 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 	}
 	if arguments[0] == "join" {
 		return runner.runGatewayJoin(ctx, home, arguments[1:])
+	}
+	if arguments[0] == "desktop-url" || arguments[0] == "desktop-enable" {
+		return runner.runDesktopGateway(ctx, home, arguments[0], arguments[1:])
 	}
 	if arguments[0] == "whoami" || arguments[0] == "passwd" || arguments[0] == "user" || arguments[0] == "reset-owner" {
 		return runner.runGatewayAccounts(ctx, home, arguments)
@@ -93,6 +96,29 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 	switch action {
 	case "serve":
 		return runner.serveGateway(ctx, home, executable, address)
+	case "install", "uninstall":
+		if action == "uninstall" {
+			return runner.runNetworkService(ctx, []string{action})
+		}
+		if !gatewayServiceAvailable(ctx, runtime.GOOS) {
+			if err := ctx.Err(); err != nil {
+				return 1, err
+			}
+			switch runtime.GOOS {
+			case "darwin":
+				return 1, errors.New("launchd GUI session unavailable; log in to macOS as this user before installing the gateway service")
+			case "linux":
+				return 1, errors.New("systemd user manager unavailable in this network namespace; run gateway start for a detached gateway")
+			case "windows":
+				return 1, errors.New("Windows Task Scheduler unavailable; run gateway start for a detached gateway")
+			default:
+				return 1, fmt.Errorf("gateway user services are unsupported on %s", runtime.GOOS)
+			}
+		}
+		if err := runner.startGatewayService(ctx, home, action); err != nil {
+			return 1, err
+		}
+		return 0, runner.printGatewayClaim(ctx, home)
 	case "restart-after-update":
 		// The public deployment owns its fixed listener and service environment.
 		if runtime.GOOS == "linux" && os.Getenv("AGENTPACK_PUBLIC_URL") != "" {

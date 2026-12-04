@@ -37,7 +37,7 @@ func TestUserServiceDefinitionsProtectSessionLifetimeAndPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"KillMode=process", "service run", `"AGENTPACK_HOME=/data/雪 & quote' $%%"`, `ExecStart="/apps/my agent'$$%%/agentpack"`, "WantedBy=default.target"} {
+	for _, fragment := range []string{"KillMode=process", "service run", `"AGENTPACK_HOME=/data/雪 & quote' $%%"`, `ExecStart=:"/apps/my agent'$%%/agentpack"`, "WantedBy=default.target"} {
 		if !strings.Contains(linux.content, fragment) {
 			t.Fatalf("missing %q in %s", fragment, linux.content)
 		}
@@ -104,6 +104,12 @@ func TestServiceLifecycleCommandsAndInvalidPaths(t *testing.T) {
 				script := decodeServiceScript(t, plan.commands[0][4])
 				if strings.Contains(script, "Stop-ScheduledTask") || !strings.Contains(script, "Disable-ScheduledTask") {
 					t.Fatal("task stop would terminate live workers")
+				}
+			}
+			if platform == "windows" && action == "uninstall" {
+				script := decodeServiceScript(t, plan.commands[0][4])
+				if !strings.Contains(script, "if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $name -Confirm:$false }") {
+					t.Fatal("task uninstall should succeed when the task is already absent")
 				}
 			}
 		}

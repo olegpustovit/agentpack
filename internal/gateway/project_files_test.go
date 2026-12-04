@@ -184,7 +184,7 @@ func TestProjectFilesPeerRouting(t *testing.T) {
 	repo := gitRepo(t)
 	home := t.TempDir()
 	g, _ := identityGateway(t, home, nil)
-	store, err := registry.New(home)
+	store, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
 	if err != nil {
 		t.Fatal(err)
 	}

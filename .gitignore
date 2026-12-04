@@ -17,3 +17,4 @@ internal/gateway/webdist/*
 !internal/gateway/webdist/placeholder.html
 
 /.build/
+.apple

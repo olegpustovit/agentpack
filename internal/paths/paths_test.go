@@ -31,7 +31,7 @@ func TestFindProjectRootWalksAncestors(t *testing.T) {
 
 func TestStagingRootsAreModeSpecific(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(root, "stage"))
+	setTestStagingRoot(t, filepath.Join(root, "stage"))
 	defaultRoot, err := StagingRootForMode(root, "default")
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestModePathComponentIsStable(t *testing.T) {
 }
 
 func TestSharedStagingOverrideSeparatesProjects(t *testing.T) {
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	first, second := t.TempDir(), t.TempDir()
 	a, err := StagingRootForMode(first, "default")
 	if err != nil {

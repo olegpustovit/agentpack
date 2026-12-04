@@ -2,6 +2,8 @@ package sync
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -9,6 +11,16 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+func setTestStagingRoot(t testing.TB, root string) {
+	t.Helper()
+	t.Setenv("AGENTPACK_STAGING_ROOT", root)
+	t.Cleanup(func() {
+		if err := paths.ReleaseStagingSelections(root); err != nil {
+			t.Error(err)
+		}
+	})
+}
 
 // TestMain gives the tests that do not choose a staging root one of their
 // own, at a path short enough to hold Codex homes too, and removes it. Without
@@ -30,6 +42,9 @@ func TestMain(m *testing.M) {
 		return nil, "", mcp.ErrNoNPM
 	}
 	code := m.Run()
-	_ = os.RemoveAll(root)
+	if err := errors.Join(paths.ReleaseStagingSelections(root), os.RemoveAll(root)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
 	os.Exit(code)
 }

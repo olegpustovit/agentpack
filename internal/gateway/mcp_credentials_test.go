@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -954,8 +955,9 @@ func TestListSecretsNamesOnly(t *testing.T) {
 	// The owner's chat and the owner's own MCP client see the same names.
 	for _, token := range []string{mine, h.exchange(t, h.codeForm(h.code(t)), 200).Access} {
 		got, text := list(token)
-		if len(got.Connections) != 2 || len(got.Agents) == 0 || !strings.Contains(text, "VAULT_TOKEN") ||
-			got.Connections[0]["id"] != id || got.Connections[0]["given_to_agents"] != true || got.Connections[1]["given_to_agents"] != false {
+		env := slices.IndexFunc(got.Connections, func(connection map[string]any) bool { return connection["id"] == id })
+		if len(got.Connections) != 2 || len(got.Agents) == 0 || !strings.Contains(text, "VAULT_TOKEN") || env < 0 ||
+			got.Connections[env]["given_to_agents"] != true || got.Connections[1-env]["given_to_agents"] != false {
 			t.Fatalf("list_secrets: %s", text)
 		}
 	}

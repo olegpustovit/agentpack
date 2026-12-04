@@ -7,8 +7,8 @@
   "target": "codex",
   "policy": "ci",
   "strict_external": false,
-  "workspace_digest": "sha256:3b7ea34e3ee57f8766d96a1e3071ae138695852d32e946030d4e2515ab1005bf",
-  "generation_id": "sha256:a5275beec64eb7c7084105d74a223f5459e1a2d15baecc0fd51c29ad6c7abd68",
+  "workspace_digest": "sha256:9765adbb5bca5303886543209bd1be41ed240074147af2e6e1498c206828f7dc",
+  "generation_id": "sha256:e399af21c064ab53ee755df3b338dcc9d4f32c9c78a1e94c566a0506a2ea4750",
   "policy_digest": "sha256:409739949c42f6d34a4bb4e91d8e71802334fede50c3b630aeac7c6a6754d9fc",
   "expected_target": {
     "adapter": "codex",

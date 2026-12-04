@@ -11,6 +11,7 @@ on:
       - cmd/**
       - internal/**
       - integration/**
+      - macos/**
       - scripts/**
       - ui/**
   push:
@@ -18,7 +19,7 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CGO_ENABLED: '0'
@@ -82,6 +83,8 @@ jobs:
       - name: Stage tagged release without publishing
         if: github.event_name == 'push'
         uses: goreleaser/goreleaser-action@v7
+        env:
+          AGENTPACK_STAGE_ONLY: '1'
         with:
           distribution: goreleaser
           version: '~> v2'
@@ -152,12 +155,100 @@ jobs:
             *) result=$(smoke/ap state-selfcheck) ;;
           esac
           test "$result" = ok
+  macos-dmg:
+    needs: [goreleaser]
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sha256: ${{ steps.signed.outputs.sha256 }}
+      appcast-sha256: ${{ steps.appcast.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-snapshot
+          path: dist
+      - name: Check native shell and loopback origin policy
+        run: ./macos/check.sh
+      - name: Smoke-test an unsigned macOS disk image
+        if: github.event_name == 'pull_request'
+        run: |
+          version=$(jq -er .version dist/metadata.json)
+          ./scripts/build-macos-dmg.sh --unsigned "$version" dist .release-assets/macos
+      - name: Sign, notarize and smoke-test the release disk image
+        id: signed
+        if: github.event_name == 'push'
+        env:
+          MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+        run: |
+          : "${MACOS_SIGNING_CERTIFICATE:?Missing MACOS_SIGNING_CERTIFICATE secret}" "${MACOS_SIGNING_PASSWORD:?Missing MACOS_SIGNING_PASSWORD secret}" "${MACOS_SIGNING_IDENTITY:?Missing MACOS_SIGNING_IDENTITY secret}"
+          : "${MACOS_NOTARY_APPLE_ID:?Missing MACOS_NOTARY_APPLE_ID secret}" "${MACOS_NOTARY_PASSWORD:?Missing MACOS_NOTARY_PASSWORD secret}" "${MACOS_NOTARY_TEAM_ID:?Missing MACOS_NOTARY_TEAM_ID secret}"
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/agentpack-signing.XXXXXX")
+          export MACOS_SIGNING_KEYCHAIN="$private/signing.keychain-db"
+          export MACOS_NOTARY_KEYCHAIN="$MACOS_SIGNING_KEYCHAIN"
+          export MACOS_NOTARY_PROFILE=agentpack-release
+          trap 'security delete-keychain "$MACOS_SIGNING_KEYCHAIN" 2>/dev/null || true; rm -rf "$private"' EXIT
+          printf '%s' "$MACOS_SIGNING_CERTIFICATE" | base64 --decode > "$private/signing.p12"
+          keychain_password=$(openssl rand -hex 32)
+          security create-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
+          security set-keychain-settings -l -u -t 2700 "$MACOS_SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
+          security import "$private/signing.p12" -f pkcs12 -k "$MACOS_SIGNING_KEYCHAIN" -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
+          xcrun notarytool store-credentials "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_NOTARY_KEYCHAIN" \
+            --apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_PASSWORD" --team-id "$MACOS_NOTARY_TEAM_ID"
+          unset MACOS_SIGNING_CERTIFICATE MACOS_SIGNING_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID
+          umask 022
+          version=${GITHUB_REF_NAME#v}
+          test "$(jq -er .version dist/metadata.json)" = "$version"
+          ./scripts/build-macos-dmg.sh --release "$GITHUB_REF_NAME" dist .release-assets/macos
+          hash=$(shasum -a 256 ".release-assets/macos/agentpack_${version}_darwin_universal.dmg")
+          printf 'sha256=%s\n' "${hash%% *}" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_REF_NAME =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo 'stable=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate and verify the signed Sparkle appcast
+        id: appcast
+        if: steps.signed.outputs.stable == 'true'
+        env:
+          MACOS_SPARKLE_PRIVATE_KEY: ${{ secrets.MACOS_SPARKLE_PRIVATE_KEY }}
+        run: |
+          : "${MACOS_SPARKLE_PRIVATE_KEY:?Missing MACOS_SPARKLE_PRIVATE_KEY secret}"
+          version=${GITHUB_REF_NAME#v}
+          printf '%s\n' "$MACOS_SPARKLE_PRIVATE_KEY" | env -u MACOS_SPARKLE_PRIVATE_KEY \
+            ./scripts/build-sparkle-appcast.sh "$GITHUB_REF_NAME" ".release-assets/macos/agentpack_${version}_darwin_universal.dmg"
+          hash=$(shasum -a 256 .release-assets/macos/appcast.xml)
+          printf 'sha256=%s\n' "${hash%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: notarized-macos-dmg
+          path: |
+            .release-assets/macos/*.dmg
+            .release-assets/macos/appcast.xml
+          if-no-files-found: error
+          include-hidden-files: true
   publish:
-    needs: [smoke, codex-windows]
+    needs: [smoke, codex-windows, macos-dmg]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       AGENTPACK_SMOKED_DIR: ${{ github.workspace }}/.release-assets/approved
+      AGENTPACK_MACOS_DMG_SHA256: ${{ needs.macos-dmg.outputs.sha256 }}
+      AGENTPACK_MACOS_APPCAST_SHA256: ${{ needs.macos-dmg.outputs.appcast-sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -193,7 +284,11 @@ jobs:
         with:
           name: release-snapshot
           path: .release-assets/approved
-      - name: Publish only after all five smoke queries pass
+      - uses: actions/download-artifact@v4
+        with:
+          name: notarized-macos-dmg
+          path: .release-assets/macos
+      - name: Publish the verified release assets
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser

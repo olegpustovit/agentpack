@@ -543,15 +543,29 @@ func TestPublishDeadlineDoesNotPoisonClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer canonical.Close()
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	logs, err := Open(home, StoreOptions{
-		State: canonical, StateContext: ctx, FlushInterval: time.Hour,
+	paused, pause := context.WithCancel(t.Context())
+	pause()
+	options := StoreOptions{
+		State: canonical, StateContext: paused, FlushInterval: time.Hour,
 		Metadata: Metadata{NodeID: "test-node"},
-	})
+	}
+	logs, err := Open(home, options)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Persist the event before applying the short budget to issue publication.
+	logs.Write(issueEvent(time.Now(), "v1.0.0"))
+	if err := logs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	options.StateContext = ctx
+	logs, err = Open(home, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logs.Close()
 	logs.flushBudget = 50 * time.Millisecond
 	hold, err := canonical.DB.Begin()
 	if err != nil {
@@ -561,11 +575,10 @@ func TestPublishDeadlineDoesNotPoisonClose(t *testing.T) {
 		hold.Rollback()
 		t.Fatal(err)
 	}
-	logs.Write(issueEvent(time.Now(), "v1.0.0"))
 	flushErr := logs.Flush(context.Background())
-	if !errors.Is(flushErr, context.DeadlineExceeded) {
+	if !errors.Is(flushErr, context.DeadlineExceeded) || !strings.Contains(flushErr.Error(), "publish diagnostic issues to state.db") {
 		hold.Rollback()
-		t.Fatalf("flush error=%v, want deadline exceeded", flushErr)
+		t.Fatalf("flush error=%v, want an issue publication deadline", flushErr)
 	}
 	if err := hold.Rollback(); err != nil {
 		t.Fatal(err)

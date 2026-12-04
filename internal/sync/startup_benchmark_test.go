@@ -80,7 +80,7 @@ func benchmarkMaterializationHome(b *testing.B, packages bool) {
 	b.Setenv("HOME", home)
 	b.Setenv("USERPROFILE", home)
 	b.Setenv("AGENTPACK_HOME", b.TempDir())
-	b.Setenv("AGENTPACK_STAGING_ROOT", b.TempDir())
+	setTestStagingRoot(b, b.TempDir())
 	b.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	data := make([]byte, 64<<10)
 	for i := range 512 {
@@ -120,7 +120,7 @@ func BenchmarkCodexSetup(b *testing.B) {
 			b.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 			b.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 			b.Setenv("AGENTPACK_HOME", b.TempDir())
-			b.Setenv("AGENTPACK_STAGING_ROOT", b.TempDir())
+			setTestStagingRoot(b, b.TempDir())
 			if err := manifest.WriteStub(home, "demo", "0.0.1"); err != nil {
 				b.Fatal(err)
 			}
@@ -168,7 +168,7 @@ func BenchmarkMaterializationRealHome(b *testing.B) {
 		b.Skip("set AGENTPACK_BENCH_HOME for a read-only real-profile benchmark")
 	}
 	b.Setenv("AGENTPACK_HOME", b.TempDir())
-	b.Setenv("AGENTPACK_STAGING_ROOT", b.TempDir())
+	setTestStagingRoot(b, b.TempDir())
 	b.ResetTimer()
 	for range b.N {
 		if _, err := computeMaterializationDigest(home, home, mode.ImplicitEffective(), nil, fileDigestOrMissing(paths.LockPath(home))); err != nil {

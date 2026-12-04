@@ -296,7 +296,7 @@ func TestSaveNetworkProjectLetsTheWorkerRestage(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(root, "test", "0.1.0"); err != nil {
 		t.Fatal(err)
 	}

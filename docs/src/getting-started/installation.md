@@ -1,6 +1,14 @@
 # Installation
 
-agentpack ships as a single binary. The recommended path is Homebrew; source builds use the Go toolchain.
+Install the native app on macOS or use the standalone CLI on macOS, Linux and Windows.
+
+## macOS desktop app
+
+1. Download the universal macOS DMG from [GitHub Releases](https://github.com/olegpustovit/agentpack/releases). It supports Apple silicon and Intel Macs running macOS 13 or later.
+2. Open the DMG, drag **Agentpack** to **Applications**, eject the image, and open the installed app.
+3. Click **Start Gateway** if the app asks. If prompted, allow Agentpack to run in the background in System Settings. Claim the gateway with your email and a password, or sign in to your existing account.
+
+The app bundles the same gateway and uses the same default state directory as the CLI. The gateway runs in your macOS user session and stays available after you quit the window. The desktop app checks for stable updates while it runs. You can also use **Agentpack → Check for Updates** to check immediately. Installing an update replaces the signed app and its bundled gateway together and relaunches the app. See [Gateway user services](../guides/gateway-services.md) for background service controls.
 
 ## Installer scripts
 
@@ -20,6 +28,9 @@ Both installers write only the executable to `$HOME/.local/bin` by default and
 accept `AGENTPACK_INSTALL_DIR` to choose another userspace destination. They do
 not edit shell profiles or the user `PATH`. Downloads are verified against the
 release's `checksums.txt` before installation.
+The release command is `ap`. Use it in place of `agentpack` in examples if you installed from a release.
+
+For a persistent gateway after installing the CLI, run `~/.local/bin/ap gateway install` on macOS or Linux. Open the URL printed for the initial claim. On Windows, use `& "$HOME/.local/bin/ap.exe" gateway install`. See [Gateway user services](../guides/gateway-services.md) for boot behavior and removal.
 
 If this machine already runs an Agentpack gateway from that same install
 directory, you can also update its existing `agentpack` executable and restart
@@ -64,7 +75,7 @@ brew upgrade --cask agentpack
 
 ## Prebuilt binaries
 
-Each release publishes GoReleaser archives for macOS (arm64, x86_64), Linux (x86_64, arm64), and Windows (x86_64), plus a SHA-256 `checksums.txt` file.
+Each release publishes the macOS universal DMG, CLI archives for macOS (arm64, x86_64), Linux (x86_64, arm64), and Windows (x86_64), and a SHA-256 `checksums.txt` file.
 
 Pick a specific version from the [releases page](https://github.com/olegpustovit/agentpack/releases) if you don't want `latest`.
 

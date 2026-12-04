@@ -220,11 +220,20 @@ func ParseProject(projectRoot string, data []byte) (PackLock, error) {
 // LoadFromPath reads a lock. Save replaces it in one rename, so a reader sees
 // a whole file; writers are serialized by the project's mutation lock.
 func LoadFromPath(path string) (PackLock, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadBytes(path)
 	if err != nil {
-		return PackLock{}, fmt.Errorf("read lockfile %s: %w", path, err)
+		return PackLock{}, err
 	}
 	return parse(data, path, true)
+}
+
+// ReadBytes reads a lockfile for callers that also need to digest or copy its exact bytes.
+func ReadBytes(path string) ([]byte, error) {
+	data, err := readLockFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read lockfile %s: %w", path, err)
+	}
+	return data, nil
 }
 
 // Parse validates an in-memory lockfile, such as a Library snapshot. Those
@@ -372,7 +381,7 @@ func (lock PackLock) SaveBytes(projectRoot string) ([]byte, error) {
 		return nil, fmt.Errorf("encode lockfile: %w", err)
 	}
 	path := paths.LockPath(projectRoot)
-	if err := paths.WriteAtomic(path, output.Bytes(), 0o644); err != nil {
+	if err := writeLockFile(path, output.Bytes()); err != nil {
 		return nil, fmt.Errorf("write lockfile %s: %w", path, err)
 	}
 	return output.Bytes(), nil

@@ -5,6 +5,8 @@ package paths
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -34,12 +36,48 @@ func EnsurePrivateDirectory(path string) error {
 	return nil
 }
 
-func checkStagingOwnership(path string, _ os.FileInfo, existing bool) error {
-	flags := windows.SECURITY_INFORMATION(windows.OWNER_SECURITY_INFORMATION)
-	if existing {
-		flags |= windows.DACL_SECURITY_INFORMATION
+func createOwnedPrivateDirectory(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
 	}
-	security, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, flags)
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	// An elevated token can default to Administrators ownership. Set the user owner and DACL at creation.
+	sid := user.User.Sid.String()
+	security, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")")
+	if err != nil {
+		return err
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if len(absolute) >= 248 && !strings.HasPrefix(absolute, `\\?\`) && !strings.HasPrefix(absolute, `\\.\`) && !strings.HasPrefix(absolute, `\??\`) {
+		if remote, ok := strings.CutPrefix(absolute, `\\`); ok {
+			absolute = `\\?\UNC\` + remote
+		} else {
+			absolute = `\\?\` + absolute
+		}
+	}
+	name, err := windows.UTF16PtrFromString(absolute)
+	if err != nil {
+		return err
+	}
+	attributes := windows.SecurityAttributes{
+		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		SecurityDescriptor: security,
+	}
+	if err := windows.CreateDirectory(name, &attributes); err != nil && err != windows.ERROR_ALREADY_EXISTS {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	// Filesystems without persistent ACLs can ignore the security descriptor.
+	return checkStagingRoot(path)
+}
+
+func checkStagingOwnership(path string, _ os.FileInfo) error {
+	security, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
@@ -53,9 +91,6 @@ func checkStagingOwnership(path string, _ os.FileInfo, existing bool) error {
 	}
 	if !owner.Equals(user.User.Sid) {
 		return fmt.Errorf("staging root must be owned by the current user: %s", path)
-	}
-	if !existing {
-		return nil
 	}
 	control, _, err := security.Control()
 	if err != nil {

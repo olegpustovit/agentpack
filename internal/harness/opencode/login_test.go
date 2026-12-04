@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -51,8 +52,8 @@ func TestBorrowCopiesAccessTokensAndKeepsOwnSignIns(t *testing.T) {
 	if openai["access"] != jwt || openai["refresh"] != "" || openai["accountId"] != "acct" || int64(openai["expires"].(float64)) != expiry*1000 {
 		t.Fatalf("openai = %v", openai)
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v", info.Mode())
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("stat credential file = %v, %v", info, err)
 	}
 
 	// Unchanged sources write nothing.

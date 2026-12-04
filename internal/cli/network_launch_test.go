@@ -64,7 +64,7 @@ func TestRemoteTerminalLaunchAcceptsGatewayVerifiedFolder(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Runner{}.startRemoteSession(t.Context(), home, filepath.Join(home, "missing-worker"), info, "")
+	_, err = Runner{}.startRemoteSession(t.Context(), home, filepath.Join(home, "missing-worker.exe"), info, "")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected to reach the worker launch, got %v", err)
 	}
@@ -74,7 +74,7 @@ func TestRemoteChatInheritsDefinitionFromParent(t *testing.T) {
 	home, project := t.TempDir(), t.TempDir()
 	child := filepath.Join(project, "checkout")
 	t.Setenv("AGENTPACK_HOME", home)
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	t.Setenv("AGENTPACK_TEST_ACP", "1")
 	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestRemoteChatInheritsDefinitionFromParent(t *testing.T) {
 	}
 	info := session.SessionInfo{Harness: "codex", Mode: "review", Directory: child, Transport: "acp", FolderID: identity, StartedBy: &session.Actor{Kind: "browser"}}
 	runner := NewRunner()
-	_, err = runner.startRemoteSession(t.Context(), home, filepath.Join(home, "missing-worker"), info, "")
+	_, err = runner.startRemoteSession(t.Context(), home, filepath.Join(home, "missing-worker.exe"), info, "")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected to stage the parent's mode and reach the worker launch, got %v", err)
 	}
@@ -172,7 +172,7 @@ func TestRemoteChatStagesFolderWithoutDefinitionRoot(t *testing.T) {
 	home, directory := t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	if err := manifest.WriteStub(directory, "test", "0.1.0"); err != nil {
 		t.Fatal(err)
 	}

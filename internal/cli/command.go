@@ -241,6 +241,15 @@ func addGatewayCommands(root *cobra.Command, leaf func(use, short string) *cobra
 	restart := leaf("restart-after-update", "Restart the gateway after installing an update")
 	restart.Hidden = true
 	gateway.AddCommand(restart)
+	gateway.AddCommand(
+		leaf("install", "Install and start the gateway as a login service"),
+		leaf("uninstall", "Stop and remove the gateway login service"),
+	)
+	for _, action := range []string{"desktop-url", "desktop-enable"} {
+		command := leaf(action, "Connect Agentpack for macOS to its gateway")
+		command.Hidden = true
+		gateway.AddCommand(command)
+	}
 	for _, action := range []string{"start", "stop", "status", "stop-agents", "serve", "passwd EMAIL", "whoami EMAIL", "join NODE", "reset-owner"} {
 		command := leaf(action, "Gateway "+action)
 		if action == "serve" {

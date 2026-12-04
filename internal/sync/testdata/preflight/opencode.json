@@ -7,8 +7,8 @@
   "target": "opencode",
   "policy": "ci",
   "strict_external": false,
-  "workspace_digest": "sha256:5a3113d2a4569b5b7f29cd7f5a9d5586ce9ab36dabbd87509aa43affe04ae595",
-  "generation_id": "sha256:73f238d6b05e2edba95f73f1781f988dc6ac82c28afb2d32ebd05ada5c681de6",
+  "workspace_digest": "sha256:b0732aa9fc0d8c7eb656eff986f82b61943c06cf212939d413baffb58cfa8ae4",
+  "generation_id": "sha256:2709e09b152d2afedc428fa131a6f068f820bc946e8b6d640119f7d3ffca4a12",
   "policy_digest": "sha256:409739949c42f6d34a4bb4e91d8e71802334fede50c3b630aeac7c6a6754d9fc",
   "expected_target": {
     "adapter": "opencode",

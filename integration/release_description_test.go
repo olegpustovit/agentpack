@@ -25,6 +25,7 @@ func TestReleaseDescriptionIncludesInstallCommandsAndAssets(t *testing.T) {
 		"./scripts/render-installers.sh {{ .Version }} ./.release-assets/installers",
 		"glob: ./.release-assets/installers/agentpack-installer.sh",
 		"glob: ./.release-assets/installers/agentpack-installer.ps1",
+		"https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/agentpack_{{ .Version }}_darwin_universal.dmg",
 		"name_template: checksums.txt",
 		"write only to `$HOME/.local/bin`",
 		"do not modify shell profiles or `PATH`",
@@ -32,6 +33,29 @@ func TestReleaseDescriptionIncludesInstallCommandsAndAssets(t *testing.T) {
 	for _, expected := range required {
 		if !strings.Contains(configuration, expected) {
 			t.Errorf("GoReleaser configuration is missing release requirement %q", expected)
+		}
+	}
+}
+
+func TestReleaseChecksumsAndPublishesMacAssets(t *testing.T) {
+	contents, err := os.ReadFile("../.goreleaser.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type assets struct {
+		ExtraFiles []struct{ Glob string } `yaml:"extra_files"`
+	}
+	var config struct{ Release, Checksum assets }
+	if err := yaml.Unmarshal(contents, &config); err != nil {
+		t.Fatal(err)
+	}
+	for name, section := range map[string]assets{"release": config.Release, "checksum": config.Checksum} {
+		for _, suffix := range []string{"/agentpack_{{ .Version }}_darwin_universal.dmg", "/appcast.xml"} {
+			if !slices.ContainsFunc(section.ExtraFiles, func(file struct{ Glob string }) bool {
+				return strings.Contains(file.Glob, suffix)
+			}) {
+				t.Errorf("the GoReleaser %s must include the macOS asset %s", name, suffix)
+			}
 		}
 	}
 }
@@ -66,7 +90,8 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 		"codex-windows": nil,
 		"goreleaser":    nil,
 		"smoke":         {"goreleaser"},
-		"publish":       {"smoke", "codex-windows"},
+		"macos-dmg":     {"goreleaser"},
+		"publish":       {"smoke", "codex-windows", "macos-dmg"},
 	} {
 		config, ok := workflow.Jobs[job]
 		if !ok || !slices.Equal(config.Needs, dependencies) || strings.Contains(config.If, "always()") {

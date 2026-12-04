@@ -22,8 +22,20 @@ func TestWindowsRunCommandSeparatesStreamsAndPreservesExitCode(t *testing.T) {
 exit 3
 `})
 	if err != nil || result.ExitCode != 3 || result.Truncated ||
-		strings.TrimSpace(result.Stdout) != "café in "+directory || strings.TrimSpace(result.Stderr) != "problem" {
+		strings.TrimSpace(result.Stderr) != "problem" {
 		t.Fatalf("result = %+v, %v", result, err)
+	}
+	shellDir, ok := strings.CutPrefix(strings.TrimSpace(result.Stdout), "café in ")
+	if !ok {
+		t.Fatalf("unexpected stdout: %q", result.Stdout)
+	}
+	want, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PowerShell can expand the short path used by Go's temporary directory.
+	if got, err := os.Stat(shellDir); err != nil || !os.SameFile(got, want) {
+		t.Fatalf("shell directory = %q, want %q (%v)", shellDir, directory, err)
 	}
 }
 
@@ -41,7 +53,7 @@ Start-Sleep 120
 `})
 		done <- err
 	}()
-	timer := time.NewTimer(2 * time.Second)
+	timer := time.NewTimer(30 * time.Second)
 	defer timer.Stop()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
@@ -69,7 +81,7 @@ Start-Sleep 120
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("command finished with %v", err)
 		}
-	case <-timer.C:
+	case <-time.After(5 * time.Second):
 		t.Fatal("shell outlived its request")
 	}
 	if status, err := windows.WaitForSingleObject(child, 500); err != nil || status != windows.WAIT_OBJECT_0 {

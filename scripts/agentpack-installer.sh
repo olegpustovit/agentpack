@@ -158,3 +158,6 @@ if [ "${AGENTPACK_RESTART_SERVICE:-0}" = "1" ]; then
 fi
 
 say "Installed agentpack ${APP_VERSION} to $install_dir/$binary_name"
+if [ "${AGENTPACK_RESTART_SERVICE:-0}" != "1" ]; then
+    say "To install and start the gateway user service, run: \"$install_dir/$binary_name\" gateway install"
+fi

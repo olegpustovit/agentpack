@@ -10,6 +10,16 @@ import (
 	"tailscale.com/client/local"
 )
 
+func setTestStagingRoot(t testing.TB, root string) {
+	t.Helper()
+	t.Setenv("AGENTPACK_STAGING_ROOT", root)
+	t.Cleanup(func() {
+		if err := paths.ReleaseStagingSelections(root); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 // TestMain restores the user environment variables some Windows shells drop,
 // which the tests read the user home through, and gives the package its own
 // AGENTPACK_HOME so a test that runs a failing command never writes

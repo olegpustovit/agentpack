@@ -197,7 +197,7 @@ func StagedManifestPath(projectRoot, modeName string) (string, error) {
 		return "", err
 	}
 	if root != legacy {
-		return filepath.Join(root, ".staged.json"), nil
+		return filepath.Join(root, stagedRecordName), nil
 	}
 	return ProjectStateFile(projectRoot, "staged-"+ModePathComponent(modeName)+".json")
 }

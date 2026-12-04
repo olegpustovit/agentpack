@@ -27,7 +27,7 @@ func TestNativeRestoredPackConformance(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	definition, workspace, source := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := manifest.WriteStub(definition, "native-restored-pack", "1.0.0"); err != nil {
 		t.Fatal(err)
