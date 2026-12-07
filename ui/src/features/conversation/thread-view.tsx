@@ -1020,6 +1020,8 @@ export function ThreadView({
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
   const compacted = items.some((item) => item.kind === "compaction")
   const signIn = signInNotice(items)
+  // Pinned requests leave one marker in the thread, at the first one; the dock above the composer holds them all.
+  const firstOpenRequest = pinRequests ? items.find(isOpenRequest) : undefined
   const fresh = (item: ThreadItem) => animateAfter !== undefined && item.seq !== undefined && item.seq > animateAfter
   const permission = (item: ThreadItem) => (
     <fieldset disabled={readOnly} className="min-w-0">
@@ -1147,10 +1149,11 @@ export function ThreadView({
     // The compaction block is the one divider for a compaction; the notice would repeat it.
     if (compacted && entry.kind === "divider" && (entry.data as NoticePayload).title === "Context compacted") return null
     if (pinRequests && isOpenRequest(entry)) {
+      if (entry !== firstOpenRequest) return null
       return (
         <p key={entry.seq ?? index} data-slot="pinned-request-marker" className="thread-item flex min-h-(--row-h) items-center gap-(--s3) text-(length:--fs-sm) text-(--warn-word)">
           <Lock aria-hidden className="size-3.5 shrink-0" />
-          <span>Waiting for you · answer above the message box</span>
+          <span>Waiting for you</span>
         </p>
       )
     }

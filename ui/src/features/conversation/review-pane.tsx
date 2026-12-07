@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react"
 import { ChevronRight } from "lucide-react"
-import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { Button } from "@/components/ui/button"
 import type { SessionInfo } from "@/lib/api-types"
 import { harnessName, plural } from "@/lib/format"
@@ -40,12 +39,6 @@ export function ReviewPane({
   sendingComments?: boolean
 }) {
   const all = listDiffChanges(thread.items)
-  const lastTurn = Math.max(0, ...all.map((change) => change.turn))
-  const [scope, setScope] = useState<"turn" | "all">(() =>
-    initialFile && !all.some((change) => change.turn === lastTurn && change.path === initialFile) && all.some((change) => change.path === initialFile)
-      ? "all"
-      : "turn",
-  )
   const [selected, setSelected] = useState<string | undefined>(initialFile)
   const [syncedFile, setSyncedFile] = useState<string | undefined>(initialFile)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
@@ -58,14 +51,10 @@ export function ReviewPane({
     if (initialFile) {
       setSelected(initialFile)
       setCollapsed((current) => (current[initialFile] ? { ...current, [initialFile]: false } : current))
-      if (scope === "turn" && !all.some((change) => change.turn === lastTurn && change.path === initialFile) && all.some((change) => change.path === initialFile)) {
-        setScope("all")
-      }
     }
   }
 
-  const scoped = scope === "turn" ? all.filter((change) => change.turn === lastTurn) : all
-  const files = groupByPath(scoped)
+  const files = groupByPath(all)
   const activeFile = files.some((file) => file.path === selected) ? selected : files[0]?.path
   const totalAdd = files.reduce((sum, file) => sum + file.add, 0)
   const totalDel = files.reduce((sum, file) => sum + file.del, 0)
@@ -147,7 +136,6 @@ export function ReviewPane({
             }}
           />
           <div className="flex items-center justify-end gap-(--s2)">
-            <span className="mr-auto text-(length:--fs-xs) text-(--fg2)">Comments go to {agentName} together.</span>
             <Button type="button" size="sm" onClick={() => setEditing(undefined)}>
               Cancel
             </Button>
@@ -184,12 +172,6 @@ export function ReviewPane({
             </span>
           )}
         </h2>
-        {all.length > 0 && (
-          <SegmentedControl data-ui="review.scope" aria-label="Changes scope" value={[scope]} onValueChange={(value) => value[0] && setScope(value[0] as "turn" | "all")}>
-            <SegmentedControlItem value="turn">Last turn</SegmentedControlItem>
-            <SegmentedControlItem value="all">All turns</SegmentedControlItem>
-          </SegmentedControl>
-        )}
         {comments.length > 0 && (
           <Button
             type="button"
@@ -232,11 +214,11 @@ export function ReviewPane({
         </nav>
         <div ref={diffsRef} tabIndex={0} data-slot="review-diffs" aria-label="File diffs" className="min-h-0 overflow-auto px-(--s6) py-(--s5) pb-10 outline-none">
           {files.length === 0 ? (
-            <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No changes in this scope.</p>
+            <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No changes.</p>
           ) : files.map((file) => {
             const { name, folder } = fileLabel(file.path, info?.directory)
             const open = !collapsed[file.path]
-            const blocks = scoped.filter((change) => change.path === file.path).map((change) => change.block)
+            const blocks = all.filter((change) => change.path === file.path).map((change) => change.block)
             return (
               <details
                 key={file.path}
@@ -269,10 +251,10 @@ export function ReviewPane({
                     content={blocks}
                     review={{
                       onComment: (key, target) => {
-                        const full = `${scope}:${file.path}#${key}`
+                        const full = `${file.path}#${key}`
                         setEditing({ key: full, ...target, text: comments.find((comment) => comment.key === full)?.text ?? "" })
                       },
-                      after: (key) => draftFor(`${scope}:${file.path}#${key}`),
+                      after: (key) => draftFor(`${file.path}#${key}`),
                     }}
                   />
                 )}

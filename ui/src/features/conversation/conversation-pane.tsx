@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, FileDiff, PanelRight, RotateCcw, Square, SquareTerminal } from "lucide-react"
+import { ArrowLeft, ChevronLeft, ChevronRight, FileDiff, PanelRight, RotateCcw, Square, SquareTerminal } from "lucide-react"
 import { Section } from "@/components/kit/data"
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
+import { MenuItem } from "@/components/kit/overlays"
 import { Banner, Spinner } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { Button } from "@/components/ui/button"
@@ -40,7 +40,7 @@ import { subagentRunning } from "./subagent-card"
 import { ConversationInspector } from "./conversation-inspector"
 import { useConversationStream, useHistoryPaging, type DerivedState } from "./conversation-log"
 import { useChatConfig } from "./chat-config"
-import { GitInspectorSections, GitToolbarActions, branchLine, useSessionGit } from "./session-git"
+import { ChatActionsMenu, GitInspectorSections, branchLine, useSessionGit } from "./session-git"
 import { advertises, agentCommands } from "./composer-hints"
 import { listDiffChanges } from "./diff-summary"
 import { retryPromptInput } from "./composer-attach"
@@ -462,22 +462,11 @@ export default function ConversationPane({
         />
       )}
       <ToolbarSlot>
-        {!subagentId && <GitToolbarActions machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate} />}
         {subagentId && (
           <Button type="button" variant="ghost" size="sm" aria-label="Back to the conversation" title="Back (Esc)" onClick={closeSubagent}>
             <ArrowLeft aria-hidden /> Back
           </Button>
         )}
-        {terminalAvailable && (phone ? (
-          <Menu>
-            <MenuTrigger render={<Button type="button" variant="ghost" size="icon" aria-label="Chat actions"><Ellipsis aria-hidden /></Button>} />
-            <MenuContent align="end"><MenuItem icon={<SquareTerminal />} onClick={toggleTerminal}>Terminal</MenuItem></MenuContent>
-          </Menu>
-        ) : (
-          <Button type="button" variant="ghost" size="icon" aria-label="Terminal" title="Terminal (⌘J)" aria-pressed={terminalOpen} onClick={toggleTerminal} className="aria-pressed:text-(--accent)">
-            <SquareTerminal aria-hidden />
-          </Button>
-        ))}
         {!subagentId && (changedFiles > 0 || reviewOpen) && (
           <Button
             ref={reviewButtonRef}
@@ -510,6 +499,9 @@ export default function ConversationPane({
         >
           <PanelRight aria-hidden />
         </Button>
+        <ChatActionsMenu machine={machine} sessionId={sessionId} info={info} git={subagentId ? undefined : git} readOnly={readOnly || needsUpdate}>
+          {terminalAvailable && <MenuItem icon={<SquareTerminal />} shortcut={phone ? undefined : "⌘J"} onClick={toggleTerminal}>{terminalOpen ? "Hide terminal" : "Terminal"}</MenuItem>}
+        </ChatActionsMenu>
       </ToolbarSlot>
       {readOnly && (
         <Banner action={!info?.archived_at && (
@@ -647,7 +639,7 @@ export default function ConversationPane({
         >
           <GoalPill
             goal={goal}
-            plan={plan}
+            plan={parent.items.some(isOpenRequest) ? [] : plan}
             readOnly={readOnly || needsUpdate}
             signInOpen={signInOpen}
             onEdit={() => setGoalSheet({ objective: goal?.objective ?? "" })}

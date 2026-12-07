@@ -50,27 +50,6 @@ test.describe("projects on two machines", () => {
     await expect(projects.getByRole("button", { name: "Browse folders on Gateway machine…" })).toBeVisible()
   })
 
-  test("chips update faceted counts and tokens can be removed individually or cleared", async ({ page }) => {
-    await page.goto("/sessions?new=1")
-    const filters = page.getByRole("button", { name: /^Filters/ })
-    await filters.click()
-    const popover = page.getByRole("dialog", { name: "Project filters" })
-    const chip = (name: string) => popover.getByRole("button", { name, exact: true })
-    await expect(chip("Birch 2")).toBeVisible()
-    await expect(chip("Codex 2")).toBeVisible()
-    await chip("Birch 2").click()
-    await expect(chip("Codex 1")).toBeVisible()
-    await chip("Codex 1").click()
-    await expect(chip("Birch 1")).toHaveAttribute("aria-pressed", "true")
-    await filters.click()
-    const tokens = page.getByRole("group", { name: "Active filters" })
-    await expect(tokens).toContainText("1 of 3")
-    await tokens.getByRole("button", { name: "Remove machine filter" }).click()
-    await expect(tokens).toContainText("2 of 3")
-    await expect(tokens.getByRole("button", { name: "Remove used with filter" })).toBeVisible()
-    await tokens.getByRole("button", { name: "Clear", exact: true }).click()
-    await expect(tokens).toHaveCount(0)
-  })
 })
 
 test("launch names follow the task, terminal and in-place resume states", async ({ page }) => {
@@ -101,20 +80,6 @@ test("launch names follow the task, terminal and in-place resume states", async 
   await action("New conversation").click()
   await expect(first).toHaveValue("Keep the draft")
   await expect(action("Start and send")).toBeEnabled()
-})
-
-test("the shared-folder offer switches the workspace to a new worktree", async ({ page }) => {
-  await page.route("**/api/projects", (route) => route.fulfill({
-    json: [projectRow(session.directory, [], { git: { branch: "main", head: "abc", dirty: 0 } })],
-  }))
-  await page.route("**/api/worktrees", (route) => route.fulfill({ json: { git: true, worktrees: [] } }))
-  await page.goto("/sessions?new=1")
-  const worktree = page.getByRole("button", { name: "New worktree", exact: true })
-  await expect(worktree).toHaveAttribute("aria-pressed", "false")
-  await expect(page.getByText("1 other agent is working in this folder.")).toBeVisible()
-  await page.getByRole("button", { name: "Use a new worktree" }).click()
-  await expect(worktree).toHaveAttribute("aria-pressed", "true")
-  await expect(page.getByText(/^New branch from main/)).toBeVisible()
 })
 
 for (const broken of [false, true]) {
@@ -435,31 +400,6 @@ test("model and reasoning options stay scoped to machine, project, agent, and mo
   expect(starts[0]).not.toHaveProperty("effort")
 })
 
-test("missing snapshot shows an honest cue without inventing model options", async ({ page }) => {
-  const starts: unknown[] = []
-  await page.route("**/api/agent-snapshot**", (route) => route.fulfill({ json: null }))
-  await page.route(/\/api\/sessions(\?.*)?$/, (route) => {
-    if (route.request().method() !== "POST") return route.fallback()
-    starts.push(route.request().postDataJSON())
-    return route.fulfill({ json: { ...session, id: "created-empty", transport: "acp" } })
-  })
-  await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
-  const cue = sheet.getByText("Model options aren't saved for Codex on Gateway machine yet. You can choose a model in chat before sending.")
-  await expect(cue).toBeVisible()
-  await expect(sheet.getByRole("combobox", { name: "Model" })).toHaveCount(0)
-  await expect(sheet.getByRole("combobox", { name: "Reasoning" })).toHaveCount(0)
-  await expect(sheet.getByRole("button", { name: "Commands", exact: true })).toHaveCount(0)
-  await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
-  await expect(cue).toHaveCount(0)
-  await sheet.getByRole("button", { name: "Chat", exact: true }).click()
-  await expect(cue).toBeVisible()
-  await sheet.getByRole("button", { name: "Start chat", exact: true }).click()
-  await expect.poll(() => starts).toHaveLength(1)
-  expect(starts[0]).not.toHaveProperty("model")
-  expect(starts[0]).not.toHaveProperty("effort")
-})
-
 test("composer loads and caches @ tracked file hints on demand, scopes by machine/project, and tolerates old peers", async ({ page }) => {
   const fileRequests: { node: string | null; directory: string | null }[] = []
   const starts: unknown[] = []
@@ -630,32 +570,6 @@ test.describe("unified GitHub search", () => {
     })
   })
 
-  test("turning the GitHub chip off hides the group and persists", async ({ page }) => {
-    await mockGithub(page)
-    await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    await expect(sheet.getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toBeVisible()
-    await sheet.getByRole("button", { name: /^Filters/ }).click()
-    const popover = page.getByRole("dialog", { name: "Project filters" })
-    await popover.getByRole("button", { name: /GitHub/ }).click()
-    await expect(sheet.getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toHaveCount(0)
-    await expect(sheet.getByRole("button", { name: "GitHub: Off. Edit filters" })).toBeVisible()
-    await page.reload()
-    await page.goto("/sessions?new=1")
-    await expect(page.getByRole("dialog", { name: "New session" }).getByRole("button", { name: "GitHub: Off. Edit filters" })).toBeVisible()
-    await expect(page.getByRole("dialog", { name: "New session" }).getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toHaveCount(0)
-  })
-
-  test("no accounts disables the GitHub chip and links to Vault", async ({ page }) => {
-    await mockGithub(page, { accounts: [] })
-    await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("button", { name: /^Filters/ }).click()
-    const popover = page.getByRole("dialog", { name: "Project filters" })
-    await expect(popover.getByRole("button", { name: /GitHub/ })).toBeDisabled()
-    await expect(popover.getByRole("link", { name: "Settings › Vault" })).toHaveAttribute("href", "/settings/connections")
-  })
-
   test("start posts github plus the prompt", async ({ page }) => {
     const starts: unknown[] = []
     await mockGithub(page)
@@ -688,12 +602,4 @@ test.describe("unified GitHub search", () => {
     })
   })
 
-  test("an older gateway without GitHub routes marks the chip Needs update", async ({ page }) => {
-    await page.route("**/api/github/accounts", (route) => route.fulfill({ status: 404, body: "not found" }))
-    await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("button", { name: /^Filters/ }).click()
-    await expect(page.getByRole("dialog", { name: "Project filters" }).getByRole("button", { name: /Needs update/ })).toBeVisible()
-    await expect(sheet.getByRole("navigation", { name: "Projects" }).locator("[data-slot=group-header]", { hasText: "On GitHub" })).toHaveCount(0)
-  })
 })

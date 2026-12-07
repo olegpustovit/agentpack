@@ -34,20 +34,3 @@ export function loadStartChoices(directory: string): StartChoices {
 export function saveStartChoices(directory: string, choices: StartChoices) {
   write(startKey(directory), choices)
 }
-
-const filtersKey = "agentpack.projectFilters"
-export type ProjectFilters = { machine: string; agent: string; github: boolean }
-
-export function loadProjectFilters(): ProjectFilters {
-  const saved = read<ProjectFilters>(filtersKey)
-  return {
-    machine: typeof saved?.machine === "string" ? saved.machine : "all",
-    agent: typeof saved?.agent === "string" ? saved.agent : "all",
-    // Absent means on: GitHub results are the default until the person turns them off.
-    github: saved?.github !== false,
-  }
-}
-
-export function saveProjectFilters(filters: ProjectFilters) {
-  write(filtersKey, filters)
-}

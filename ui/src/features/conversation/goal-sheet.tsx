@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Check, ChevronRight, Circle, CircleDot, Flag, Pause, Pencil, Play, X } from "lucide-react"
+import { Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { api, LOCAL } from "@/lib/api"
 import type { GoalLimits, GoalState } from "@/lib/api-types"
@@ -64,7 +65,7 @@ function minutes(ms: number) {
 }
 
 // The goal takes the plan pill's slot and absorbs it: plan steps open from the bar.
-// The one action the state calls for, and Clear, are always on the bar; details open below it.
+// Resume is on the bar when the goal is parked; Pause, Edit and Clear sit in its ⋯ menu; details open below it.
 export function GoalPill({
   goal,
   plan,
@@ -88,10 +89,8 @@ export function GoalPill({
   const step = plan.find((entry) => entry.status === "in_progress") ?? plan.find((entry) => entry.status === "pending") ?? plan.at(-1)
   const parked = goal && goal.state !== "active"
   const tone = !goal ? "" : goal.state === "active" ? "text-(--accent)" : goal.state === "met" ? "text-(--ok-word)" : goal.state === "paused" ? "text-(--fg3)" : "text-(--warn-word)"
-  const primary = !goal || readOnly ? null
-    : goal.state === "active" ? <Button type="button" size="sm" variant="ghost" data-ui="goal.pause" onClick={() => onAction("pause")}><Pause aria-hidden /> Pause</Button>
-    : goal.state === "paused" || goal.state === "blocked" ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}><Play aria-hidden /> Resume</Button>
-    : goal.state === "limited" ? <Button type="button" size="sm" variant="ghost" data-ui="goal.raise-limit" onClick={onEdit}>Raise limit…</Button>
+  const primary = goal && !readOnly && (goal.state === "paused" || goal.state === "blocked")
+    ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}><Play aria-hidden /> Resume</Button>
     : null
   return (
     <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden rounded-(--r-sheet) bg-(--glass) shadow-(--shadow-composer) backdrop-blur-xl backdrop-saturate-[1.8]">
@@ -115,9 +114,14 @@ export function GoalPill({
         </button>
         {primary}
         {goal && !readOnly && (
-          <Button type="button" size="icon" variant="ghost" data-ui="goal.clear" aria-label="Clear goal" title="Clear goal (undo in the activity viewer)" onClick={() => onAction("clear")}>
-            <X aria-hidden />
-          </Button>
+          <Menu>
+            <MenuTrigger render={<RowMoreButton aria-label="Goal actions" className="opacity-100" />} />
+            <MenuContent align="end">
+              {goal.state === "active" && <MenuItem icon={<Pause />} data-ui="goal.pause" onClick={() => onAction("pause")}>Pause</MenuItem>}
+              <MenuItem icon={<Pencil />} data-ui={goal.state === "limited" ? "goal.raise-limit" : "goal.edit"} onClick={onEdit}>{goal.state === "limited" ? "Raise limit…" : "Edit…"}</MenuItem>
+              <MenuItem icon={<X />} data-ui="goal.clear" onClick={() => onAction("clear")}>Clear</MenuItem>
+            </MenuContent>
+          </Menu>
         )}
       </div>
       {open && goal && (
@@ -126,7 +130,6 @@ export function GoalPill({
           {goal.checks && <p className="text-(--fg2)"><span className="text-(--fg3)">Done when: </span>{goal.checks}</p>}
           {goal.last_reason && <p className="text-(--fg2)"><span className="text-(--fg3)">Last check: </span>{goal.last_reason}</p>}
           <p className="text-(--fg3)">{[minutes(goalElapsedMs(goal, now)) + " active", goal.turns && `${goal.turns} turns`, ...Object.entries(goal.limits ?? {}).filter(([, value]) => value).map(([key, value]) => `limit ${key === "cost_usd" ? `$${value}` : `${value} ${key}`}`)].filter(Boolean).join(" · ")}</p>
-          {!readOnly && <Button type="button" size="sm" className="self-start" data-ui="goal.edit" onClick={onEdit}><Pencil aria-hidden /> Edit…</Button>}
         </div>
       )}
       {open && plan.length > 0 && (

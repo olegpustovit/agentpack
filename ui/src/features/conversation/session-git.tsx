@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { GitPullRequest } from "lucide-react"
+import { Ellipsis, GitCommitHorizontal, GitPullRequest } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { FieldError } from "@/components/kit/forms"
-import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
+import { Button } from "@/components/ui/button"
 import { api, ApiError, errorText, routeMissing } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
 import { plural } from "@/lib/format"
@@ -114,42 +114,51 @@ function useGitActions(machine: string, sessionId: string) {
   return { commit, merge }
 }
 
-// Commit… and Create pull request, for sessions in their own worktree.
-export function GitToolbarActions({ machine, sessionId, info, git, readOnly }: { machine: string; sessionId: string; info?: SessionInfo; git?: SessionGit; readOnly?: boolean }) {
+// The chat's ⋯ menu: the caller's items (Terminal), then Commit… and the pull request for a worktree session.
+export function ChatActionsMenu({ machine, sessionId, info, git, readOnly, children }: { machine: string; sessionId: string; info?: SessionInfo; git?: SessionGit; readOnly?: boolean; children?: ReactNode }) {
   const [committing, setCommitting] = useState(false)
   const [confirmPR, setConfirmPR] = useState(false)
   const actions = useGitActions(machine, sessionId)
   const pr = usePullRequest(machine, sessionId, git?.branch)
-  if (!git?.worktree || !git.available) return null
-  const changed = git.dirty + git.untracked
-  const openPR = git.pr?.state === "OPEN" ? git.pr : undefined
+  const worktree = git?.worktree && git.available ? git : undefined
+  if (!worktree && !children) return null
+  const changed = worktree ? worktree.dirty + worktree.untracked : 0
+  const openPR = worktree?.pr?.state === "OPEN" ? worktree.pr : undefined
   const link = openPR?.url ?? pr.link?.url
   return (
     <>
-      <Button type="button" size="sm" data-ui="toolbar.commit" disabled={readOnly || changed === 0} title={changed === 0 ? "Nothing to commit" : `Commit ${plural(changed, "changed file")}`} onClick={() => setCommitting(true)}>
-        Commit…
-      </Button>
-      {link ? (
-        <a href={link} target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm" })} data-ui="toolbar.pull-request">
-          <GitPullRequest aria-hidden />
-          {openPR ? `Pull request #${openPR.number}` : pr.link?.created ? "Open pull request" : "Open GitHub compare"}
-        </a>
-      ) : (
-        <Button type="button" size="sm" variant="primary" data-ui="toolbar.pull-request"
-          disabled={readOnly || pr.isPending || !git.branch || git.ahead === 0}
-          title={git.ahead === 0 ? "Commit something first" : "Review push before creating a pull request"}
-          onClick={() => setConfirmPR(true)}
-        >
-          <GitPullRequest aria-hidden />
-          {pr.isPending ? "Pushing…" : "Create pull request"}
-        </Button>
+      <Menu>
+        <MenuTrigger render={<Button type="button" variant="ghost" size="icon" aria-label="Chat actions"><Ellipsis aria-hidden /></Button>} />
+        <MenuContent align="end">
+          {children}
+          {worktree && (
+            <>
+              <MenuItem icon={<GitCommitHorizontal />} data-ui="toolbar.commit" disabled={readOnly || changed === 0} onClick={() => setCommitting(true)}>
+                {changed === 0 ? "Nothing to commit" : "Commit…"}
+              </MenuItem>
+              {link ? (
+                <MenuItem icon={<GitPullRequest />} data-ui="toolbar.pull-request" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}>
+                  {openPR ? `Pull request #${openPR.number}` : pr.link?.created ? "Open pull request" : "Open GitHub compare"}
+                </MenuItem>
+              ) : (
+                <MenuItem icon={<GitPullRequest />} data-ui="toolbar.pull-request" disabled={readOnly || pr.isPending || !worktree.branch || worktree.ahead === 0} onClick={() => setConfirmPR(true)}>
+                  {pr.isPending ? "Pushing…" : "Create pull request…"}
+                </MenuItem>
+              )}
+            </>
+          )}
+        </MenuContent>
+      </Menu>
+      {worktree && (
+        <>
+          <ConfirmAlert open={confirmPR} onOpenChange={setConfirmPR}>
+            {confirmPR && <PullRequestConfirmation branch={worktree.branch} onConfirm={() => { setConfirmPR(false); pr.mutate() }} />}
+          </ConfirmAlert>
+          <Sheet open={committing} onOpenChange={setCommitting}>
+            {committing && <CommitSheet initial={info?.name || info?.title || ""} changed={changed} branch={worktree.branch} commit={actions.commit} onDone={() => setCommitting(false)} />}
+          </Sheet>
+        </>
       )}
-      <ConfirmAlert open={confirmPR} onOpenChange={setConfirmPR}>
-        {confirmPR && <PullRequestConfirmation branch={git.branch} onConfirm={() => { setConfirmPR(false); pr.mutate() }} />}
-      </ConfirmAlert>
-      <Sheet open={committing} onOpenChange={setCommitting}>
-        {committing && <CommitSheet initial={info?.name || info?.title || ""} changed={changed} branch={git.branch} commit={actions.commit} onDone={() => setCommitting(false)} />}
-      </Sheet>
     </>
   )
 }
@@ -230,10 +239,17 @@ export function GitInspectorSections({
   ) : pr.link ? (
     <a href={pr.link.url} target="_blank" rel="noreferrer" className="text-(--accent) hover:underline" aria-label="Open saved branch review link">{pr.link.created ? "Open pull request" : "Open GitHub compare"}</a>
   ) : "No pull request"
-  // One section: where the work lives and the one write the toolbar lacks (merge). Commit and pull request stay in the toolbar.
+  // Copy path and Merge are rare, so they sit in the section's ⋯ menu; Commit and the pull request are in the chat's.
+  const live = git.worktree && git.path && !git.removed && !git.parked
   return (
-    <Section title="Branch" action={git.worktree && git.path && !git.removed && !git.parked ? (
-      <Button type="button" size="sm" variant="ghost" data-ui="panel.copy-path" title={git.path} onClick={() => copyPath(git.path ?? "")}>{pathCopied ? "Copied" : "Copy path"}</Button>
+    <Section title="Branch" action={live ? (
+      <Menu>
+        <MenuTrigger render={<RowMoreButton aria-label="Branch actions" className="opacity-100" />} />
+        <MenuContent align="end">
+          <MenuItem data-ui="panel.copy-path" closeOnClick={false} onClick={() => copyPath(git.path ?? "")}>{pathCopied ? "Copied" : "Copy path"}</MenuItem>
+          <MenuItem data-ui="panel.merge" disabled={readOnly || git.ahead === 0 || actions.merge.isPending} onClick={() => setMerging(true)}>Merge into {git.base || "main"}…</MenuItem>
+        </MenuContent>
+      </Menu>
     ) : undefined}>
       {git.removed ? (
         <p className="text-(--fg2)">Worktree removed. The chat stays readable.</p>
@@ -252,11 +268,6 @@ export function GitInspectorSections({
             <Row label="State">{[git.ahead > 0 && `${git.ahead} ahead`, git.behind > 0 && `${git.behind} behind`, changed > 0 ? plural(changed, "changed file") : "clean", git.merged && git.ahead === 0 && "merged"].filter(Boolean).join(" · ")}</Row>
             {git.branch && <Row label="Review">{prState}</Row>}
           </dl>
-          {git.worktree && (
-            <Button type="button" size="sm" className="mt-(--s3)" data-ui="panel.merge" disabled={readOnly || git.ahead === 0 || actions.merge.isPending} title="Merge with --no-ff into the main folder's branch. Packages load from the main folder until then." onClick={() => setMerging(true)}>
-              Merge into {git.base || "main"}…
-            </Button>
-          )}
           {actions.merge.error && (
             <div className="mt-(--s2) flex flex-col gap-(--s2)">
               <FieldError>{errorText(actions.merge.error, "Couldn't merge.")}</FieldError>

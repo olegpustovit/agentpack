@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { loadProjectFilters, loadStartChoices, saveProjectFilters, saveStartChoices } from "./choices"
+import { loadStartChoices, saveStartChoices } from "./choices"
 
 describe("remembered new-session choices", () => {
   afterEach(() => {
@@ -14,11 +14,4 @@ describe("remembered new-session choices", () => {
     expect(loadStartChoices("/c")).toEqual({ harness: undefined, mode: undefined, view: undefined })
   })
 
-  it("keeps the GitHub filter on by default and persists turning it off", () => {
-    expect(loadProjectFilters()).toEqual({ machine: "all", agent: "all", github: true })
-    saveProjectFilters({ machine: "birch", agent: "claude", github: false })
-    expect(loadProjectFilters()).toEqual({ machine: "birch", agent: "claude", github: false })
-    localStorage.setItem("agentpack.projectFilters", JSON.stringify({ machine: "x" }))
-    expect(loadProjectFilters()).toEqual({ machine: "x", agent: "all", github: true })
-  })
 })

@@ -1,13 +1,11 @@
 import { useState, type ReactNode } from "react"
 import { FileCode2 } from "lucide-react"
 import { Section } from "@/components/kit/data"
-import { Button } from "@/components/ui/button"
-import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { api, errorText } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
 import { hud } from "@/lib/hud"
-import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { cn } from "@/lib/utils"
 import type { ThreadState } from "./model"
 import { groupByPath, listDiffChanges } from "./diff-summary"
@@ -37,12 +35,11 @@ export function ConversationInspector({
   git?: ReactNode
 }) {
   const all = listDiffChanges(thread.items)
-  const [scope, setScope] = useState<"turn" | "all">("turn")
   const [confirming, setConfirming] = useState<{ turn: number; paths: string[] }>()
   const [revertError, setRevertError] = useState<{ turn: number; message: string }>()
   const lastTurn = Math.max(0, ...all.map((change) => change.turn))
-  const scoped = scope === "turn" ? all.filter((change) => change.turn === lastTurn) : all
-  const changes = groupByPath(scoped)
+  const changes = groupByPath(all)
+  const lastTurnPaths = groupByPath(all.filter((change) => change.turn === lastTurn)).map((change) => change.path)
   const agentName = info ? harnessName(info.harness) : "the agent"
   return (
     <aside
@@ -59,12 +56,14 @@ export function ConversationInspector({
           and every section carries the same inset, so the column reads as one ruled list. */}
       <div id="conversation-inspector-content" className="flex min-w-0 flex-col text-(length:--fs-sm) [&>*]:px-(--s5) [&>section]:py-(--s5) [&>section:first-of-type]:border-t-0 [&>section:first-of-type]:pt-(--s6)">
         {all.length > 0 && (
-          <Section title={`Changes · ${changes.length}`} action={(
-            <SegmentedControl data-ui="panel.scope" aria-label="Changes scope" value={[scope]} onValueChange={(v) => v[0] && setScope(v[0] as "turn" | "all")}>
-              <SegmentedControlItem value="turn">{lastTurn > 0 ? `Turn ${lastTurn}` : "Latest"}</SegmentedControlItem>
-              <SegmentedControlItem value="all">All</SegmentedControlItem>
-            </SegmentedControl>
-          )}>
+          <Section title={`Changes · ${changes.length}`} action={lastTurn > 0 && sessionId && !readOnly ? (
+            <Menu>
+              <MenuTrigger render={<RowMoreButton aria-label="Changes actions" className="opacity-100" />} />
+              <MenuContent align="end">
+                <MenuItem data-ui="panel.revert" onClick={() => setConfirming({ turn: lastTurn, paths: lastTurnPaths })}>Revert turn {lastTurn}…</MenuItem>
+              </MenuContent>
+            </Menu>
+          ) : undefined}>
             <div className="flex flex-col gap-(--s3)">
               <ul className="-mx-(--s2) flex flex-col">
                 {changes.map((change) => (
@@ -89,11 +88,8 @@ export function ConversationInspector({
                   </li>
                 ))}
               </ul>
-              {scope === "turn" && lastTurn > 0 && sessionId && (
+              {lastTurn > 0 && sessionId && (
                 <>
-                  <Button type="button" size="sm" variant="ghost" className="self-start" data-ui="panel.revert" disabled={readOnly} onClick={() => setConfirming({ turn: lastTurn, paths: changes.map((change) => change.path) })}>
-                    Revert turn {lastTurn}…
-                  </Button>
                   {revertError?.turn === lastTurn && <p role="alert" className="text-(length:--fs-sm) text-(--danger-word)">{revertError.message} Open the file diff to review the changes.</p>}
                   <ConfirmAlert open={!!confirming} onOpenChange={(open) => !open && setConfirming(undefined)}>
                     {confirming && (

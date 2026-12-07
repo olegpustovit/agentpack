@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
-import { ArrowUp, CornerDownLeft, Plus, Square } from "lucide-react"
+import { ArrowUp, Plus, Square } from "lucide-react"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Spinner } from "@/components/kit/feedback"
 import { Button } from "@/components/ui/button"
@@ -463,7 +463,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held ? "Queue for after your answer (⌘↵ dismisses it and sends)" : nextQueued ? (matchMedia("(pointer: coarse)").matches ? "Queue another message" : "Queue a message, or ↵ to send the queued one") : working ? `Queue a message for ${agentName} (⌘↵ ${steering ? "steers" : "interrupts to steer"})` : `Message ${agentName}`}
+                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Queue a message" : `Message ${agentName}`}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -554,7 +554,8 @@ export function Composer({
               title="Attach files"
               disabled={uploadingFiles.length > 0 || needsUpdate}
               onClick={() => fileInputRef.current?.click()}
-              className="text-(--fg2)"
+              // Desktop attaches by paste or drop; phones keep the button.
+              className="hidden text-(--fg2) max-[760px]:inline-flex"
             >
               <Plus aria-hidden />
             </Button>
@@ -623,18 +624,13 @@ export function Composer({
                 {stopping ? <Spinner /> : <Square aria-hidden className="fill-current" />}
               </Button>
             )}
-            {(working || held) && canSend && (
-              <Button type="button" size="sm" variant="ghost" data-ui="composer.steer" title={held ? sendNowDismisses : steering ? "Send this into the agent's current turn now (⌘↵)" : "Interrupt the agent and send this now (⌘↵)"} onClick={() => submit(true)}>
-                <CornerDownLeft aria-hidden /><span className="max-[760px]:sr-only">Steer</span>
-              </Button>
-            )}
             {(!working || canSend) && (
               <button
                 type="button"
                 disabled={!canSend}
                 data-ui="composer.send"
                 aria-label={starting || working || held ? "Queue" : resumable ? "Send and resume" : "Send"}
-                title={starting ? "Send when the agent connects (↵)" : held ? "Queue for after your answer (↵)" : working ? "Queue for after this turn (↵)" : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
+                title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : nextQueued ? "Queue (↵ on an empty box sends the queued one)" : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
                 className="ml-(--s2) grid size-6 shrink-0 place-items-center rounded-full bg-(--accent-fill) text-(--accent-fg) disabled:bg-(--track) disabled:text-(--fg3) [&_svg]:size-(--s4)"
                 onClick={() => submit()}
               >

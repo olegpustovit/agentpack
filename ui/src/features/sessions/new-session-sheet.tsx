@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { loadProjectFilters, loadStartChoices, saveProjectFilters } from "./choices"
+import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
   githubStartLabel,
@@ -16,9 +16,8 @@ import { MACHINE } from "@/features/git-identities/model"
 import { FieldError, PopupSelect } from "@/components/kit/forms"
 import { StatusGlyph } from "@/components/kit/status-dot"
 import { Kbd, Spinner } from "@/components/kit/feedback"
-import { FilterButton, FilterChip, FilterFacet, FilterToken } from "@/components/kit/filters"
+import { FilterToken } from "@/components/kit/filters"
 import { GroupHeader, SegmentedControl, SegmentedControlItem, SourceList, SourceRow } from "@/components/kit/list"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ChevronRight, FolderSearch, History, Plus, SquareSlash } from "lucide-react"
 import { isFolderPath } from "./folder-path"
 import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -46,7 +45,6 @@ import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, ses
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { loginPatch, putSettings } from "./project-settings"
-import { ProjectHistory } from "./project-history"
 import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
@@ -137,10 +135,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const sessionQueries = useReplicatedQueries(sessionsQuery).byMachine
   const online = machines.filter((machine) => machine.online)
   // Default to the requested folder or the newest startable project.
-  const [filters, setFilters] = useState(() => {
-    const saved = loadProjectFilters()
-    return { ...saved, machine: initialMachine ?? saved.machine }
-  })
+  // A sheet opened from a machine lists that machine's projects until the token is removed.
+  const [filters, setFilters] = useState({ machine: initialMachine ?? "all" })
   const [picked, setPicked] = useState<{ machine: string; row: ProjectRow; browsed?: boolean } | undefined>(() =>
     initialMachine && initialDirectory ? { machine: initialMachine, row: stubRow(initialDirectory) } : undefined,
   )
@@ -168,14 +164,12 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const [browseFolders, setBrowseFolders] = useState(false)
   // An explicit browsing choice overrides the machine suggested by the project filter.
   const [browseOn, setBrowseOn] = useState<string | null>(null)
-  const [filtersOpen, setFiltersOpen] = useState(false)
   const [chooseProjectOnPhone, setChooseProjectOnPhone] = useState(false)
   const isPhone = useIsPhone()
   const [newWorktree, setNewWorktree] = useState(false)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const removal = useCheckoutRemoval()
   const [carry, setCarry] = useState(true)
-  const [history, setHistory] = useState(false)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
   const [signInTarget, setSignInTarget] = useState<{ machine: string; name: string; account: AgentAccount }>()
   const [modelPicks, setModelPicks] = useState<Record<string, string>>({})
@@ -192,7 +186,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
   const now = Date.now()
   const machineFilter = machines.some((machine) => machine.id === filters.machine) ? filters.machine : "all"
-  const agentFilter = agentIds.includes(filters.agent) ? filters.agent : "all"
+  const agentFilter = "all"
   const filteredMachine = machines.find((machine) => machine.id === machineFilter)
   const browserMachine = machines.find((machine) => machine.id === browseOn && machine.online)
     ?? filteredMachine
@@ -222,8 +216,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const projects = mergeProjects(machines, projectRows)
   const groups = projectGroups(projects, machineFilter, agentFilter, query, now)
   const shown = groups.flatMap((group) => group.rows)
-  const githubAccounts = useGithubAccounts(!history)
-  const githubSearchEnabled = !history && filters.github && !githubAccounts.needsUpdate && githubAccounts.accounts.length > 0
+  const githubAccounts = useGithubAccounts(true)
+  const githubSearchEnabled = !githubAccounts.needsUpdate && githubAccounts.accounts.length > 0
   const githubSearch = useGithubRepoSearch({
     enabled: githubSearchEnabled,
     accounts: githubAccounts.accounts,
@@ -266,7 +260,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   } : null
   const targetMachine = chosenPlace?.startsWith("clone:") ? chosenPlace.slice("clone:".length) : null
   const githubRepo = pickedGithub ?? (targetMachine ? cloneRepo : null)
-  const fromGithub = Boolean(githubRepo) && !history
+  const fromGithub = Boolean(githubRepo)
   const githubMachine = targetMachine
     ? machines.find((machine) => machine.id === targetMachine)
     : online.find((machine) => machine.id === machineFilter) ?? online.find((machine) => machine.id === LOCAL) ?? online[0]
@@ -291,7 +285,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     : Boolean(project && (requested === place?.key || project.key === selectedProject || chosenPlace === place?.key))
   const projectDetails = useQuery({
     ...selectedProjectQuery(place?.machine ?? "", summary?.directory ?? ""),
-    enabled: !history && folderReady && Boolean((fromGithub || explicit) && place?.online && summary?.details_deferred),
+    enabled: folderReady && Boolean((fromGithub || explicit) && place?.online && summary?.details_deferred),
   })
   const row = projectDetails.data ?? summary
   const registered = Boolean(place && (place.checkout || rows[place.machine]?.some((entry) => entry.available && placeKey(place.machine, entry.directory) === place.key && entry.folder_id === place.row.folder_id)))
@@ -300,7 +294,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const newest = row?.launches[0]
   // What this browser last started here wins over the folder's newest launch.
   const remembered = row ? loadStartChoices(row.directory) : {}
-  const accounts = useQuery({ ...agentsQuery(place?.machine ?? ""), enabled: !history && Boolean(place?.online) })
+  const accounts = useQuery({ ...agentsQuery(place?.machine ?? ""), enabled: Boolean(place?.online) })
   const usual = defaultAgent(remembered, row?.launches ?? []).harness
   const harnessId = harness ?? (accounts.data?.find((item) => item.harness === usual)?.installed === false
     ? accounts.data.find((item) => item.installed && agentIds.includes(item.harness))?.harness ?? usual : usual)
@@ -326,7 +320,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       })
       return body.sessions ?? []
     },
-    enabled: !history && !fromGithub && folderReady && view === "chat" && startable && account?.installed !== false && (registered || Boolean(row?.launches.length)),
+    enabled: !fromGithub && folderReady && view === "chat" && startable && account?.installed !== false && (registered || Boolean(row?.launches.length)),
     refetchOnWindowFocus: !explicit,
     refetchOnReconnect: !explicit,
     retry: false,
@@ -337,11 +331,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   // The legacy endpoint supplies worktrees for gateways that predate project checkouts.
   const worktrees = useQuery({
     ...worktreesQuery(place?.machine ?? "", explicit && summary?.details_deferred ? row?.directory : undefined),
-    enabled: !history && folderReady && Boolean(place?.online && row?.available && !place.checkout && row.git),
+    enabled: folderReady && Boolean(place?.online && row?.available && !place.checkout && row.git),
   })
   const worktreesNeedUpdate = routeMissing(worktrees.error)
-  const machineSessions = sessionQueries[place?.machine ?? ""]?.data ?? []
-  const othersHere = machineSessions.filter((item) => item.state?.running && !item.ended_at && placeKey(place?.machine ?? "", item.directory) === place?.key)
   const legacyWorktrees = row && place && !place.checkout ? (worktrees.data?.worktrees ?? [])
     .filter((item) => !item.orphaned && item.branch && worktreeFolderInProject(item, row.directory)).map((item): ProjectPlace => ({
       ...place, key: placeKey(place.machine, item.path), row: stubRow(item.path),
@@ -357,11 +349,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   useEffect(() => {
     if (worktreeError) worktreeControl.current?.focus()
   }, [worktreeError])
-  const showProjectPicker = isPhone && !history && (chooseProjectOnPhone || (!row && !fromGithub))
+  const showProjectPicker = isPhone && (chooseProjectOnPhone || (!row && !fromGithub))
   const unavailable = account?.installed === false
   const mutable = !start.isPending && !start.outcomeUnknown
   const chatUnavailableHint = chatUnavailableReason(pastSessions.error, machineName)
-  const snapshotEnabled = !history && folderReady && view === "chat" && startable && !unavailable && !chatUnavailableHint && Boolean(place?.machine && row?.directory && harnessId)
+  const snapshotEnabled = folderReady && view === "chat" && startable && !unavailable && !chatUnavailableHint && Boolean(place?.machine && row?.directory && harnessId)
   const snapshotQuery = useQuery({
     ...agentSnapshotQuery(
       place?.machine ?? "",
@@ -388,14 +380,13 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const atActive = view === "chat" && atQuery(beforeCaret) !== undefined && slashHints.length === 0
   const projectFiles = useQuery({
     ...projectFilesQuery(place?.machine ?? "", fileDirectory),
-    enabled: !history && folderReady && startable && atActive && !hintsClosed && Boolean(place?.machine && fileDirectory),
+    enabled: folderReady && startable && atActive && !hintsClosed && Boolean(place?.machine && fileDirectory),
   })
   const atHints = atActive ? filterAtHints(beforeCaret, projectFiles.data?.files ?? []) : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const hintTitle = slashHints.length > 0 ? "Commands" : "Project files"
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))
   const spans = view === "chat" && prompt.includes("/") ? commandSpans(prompt, rawCommands, { includeGateway: false }) : []
-  const showModelAbsenceCue = snapshotEnabled && !snapshotQuery.isPending && !modelOption
 
   function chooseProject(next: MergedProject) {
     setPickedGithub(null)
@@ -422,13 +413,12 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   }
 
   function changeFilters(next: typeof filters) {
-    if (isPhone && !history) setChooseProjectOnPhone(true)
+    if (isPhone) setChooseProjectOnPhone(true)
     if (filters.machine !== next.machine) {
       setBrowseOn(null)
       setFolderPath("~/")
     }
     setFilters(next)
-    saveProjectFilters(next)
     resetProject()
     setPicked(undefined)
     setPickedGithub(null)
@@ -503,7 +493,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   }
 
   async function attachFiles(files: File[]) {
-    if (history || view !== "chat" || showProjectPicker || !row || !mutable || reading || files.length === 0) return
+    if (view !== "chat" || showProjectPicker || !row || !mutable || reading || files.length === 0) return
     start.reset()
     setImageError(undefined)
     const bytes = [...images, ...files].reduce((sum, item) => sum + item.size, 0)
@@ -529,7 +519,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   }
 
   function launch(sendOnResume = false) {
-    if (history || blocked || (sendOnResume && !(resumeConversation && hasMessage)) || !place || !row) return
+    if (blocked || (sendOnResume && !(resumeConversation && hasMessage)) || !place || !row) return
     if (fromGithub && !githubSelection.start) return
     start.mutate({
       machine: place.machine,
@@ -558,7 +548,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
   function submitShortcut(event: KeyboardEvent<HTMLFormElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (!history && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault()
       event.currentTarget.requestSubmit()
     }
@@ -582,7 +572,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     showProjectPicker || (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
   const failedMachines = machines.filter((machine) => machine.online && projectQueries.byMachine[machine.id]?.error)
-  const filtered = machineFilter !== "all" || agentFilter !== "all" || !filters.github
+  const filtered = machineFilter !== "all"
   const showFilterTokens = filtered || Boolean(query.trim())
 
   const machineItems = [...machines].sort((a, b) =>
@@ -602,10 +592,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       offline: !machine.online,
     }
   })
-  // Faceted counts: what each choice would list alongside the other filter and the search.
-  const countOf = (machine: string, agent: string) => projectGroups(projects, machine, agent, query, now).reduce((sum, group) => sum + group.rows.length, 0)
-  const machineCount = (machine: string) => countOf(machine, agentFilter)
-  const agentCount = (agent: string) => countOf(machineFilter, agent)
   function chooseCheckout(item: MergedProject, entry: ProjectPlace) {
     if (item.key !== project?.key) chooseProject(item)
     else setSelectedProject(item.key)
@@ -617,7 +603,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
   const projectRow = (item: MergedProject) => {
     const best = item.places.find((entry) => canStart(entry) && !removal.hidden.has(entry.key))
-    const source = best ?? item.places[0]!
     const isCurrent = item.key === project?.key
     const allCheckouts = (projects.find((entry) => entry.key === item.key)?.places ?? item.places)
       .filter((entry) => machineFilter === "all" || entry.machine === machineFilter)
@@ -627,7 +612,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     const worktreeBase = allCheckouts.find((entry) => canStart(entry) && !removal.hidden.has(entry.key) &&
       entry.checkout?.kind !== "worktree" && (entry.checkout?.branch || entry.row.git?.head))
     const agents = [...new Set(item.places.flatMap((entry) => entry.row.launches.map((launch) => harnessName(launch.harness))))]
-    const packages = source.row.details_deferred ? [] : [source.row.error ? "Packages unavailable" : plural(source.row.packages.length, "package")]
     return (
       <div key={item.key}>
         <div className="flex items-center">
@@ -652,17 +636,14 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
               {item.lastUsed > 0 && <span className="shrink-0 text-(length:--fs-xs) opacity-70">{shortAge(new Date(item.lastUsed), now)}</span>}
             </span>
             <span className="truncate text-(length:--fs-xs) opacity-70">
-              {[item.origin && item.origin.split("/").slice(1, -1).join("/"), projectLocation(item, machineFilter)].filter(Boolean).join(" · ")}
-            </span>
-            <span className="truncate text-(length:--fs-xs) opacity-70">
-              {[...agents, ...packages].join(" · ")}
+              {[projectLocation(item, machineFilter), ...agents].filter(Boolean).join(" · ")}
             </span>
           </SourceRow>
         </div>
         {open && <CheckoutList label={item.name + " checkouts"} rows={checkouts} active={isCurrent && !newWorktree ? continued?.key ?? place?.key : undefined}
           showMachine={machineFilter === "all" && new Set(checkouts.map((entry) => entry.machine)).size > 1} removal={removal}
           onSelect={(entry) => chooseCheckout(item, entry)} onNewSession={(entry) => chooseCheckout(item, entry)}>
-          {!history && worktreeBase && <SourceRow type="button" selected={Boolean(isCurrent && newWorktree)}
+          {worktreeBase && <SourceRow type="button" selected={Boolean(isCurrent && newWorktree)}
             disabled={Boolean(isCurrent && resuming)} onClick={() => {
               chooseCheckout(item, worktreeBase)
               setResume(false)
@@ -731,32 +712,21 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     >
       <header className="flex min-w-0 items-center justify-between gap-(--s3) border-b-[0.5px] border-(--sep) px-(--dlg-pad) py-(--s5)">
         <div className="min-w-0 flex-1">
-          <SheetTitle>{history ? "Project history" : "New session"}</SheetTitle>
-          <SheetDescription className="sr-only">{history ? "Open or rename saved sessions." : "Choose where to run the session and what to start."}</SheetDescription>
+          <SheetTitle>New session</SheetTitle>
+          <SheetDescription className="sr-only">Choose where to run the session and what to start.</SheetDescription>
         </div>
-        <SegmentedControl aria-label="Project sessions" disabled={!mutable || browser.creation.isPending} value={[history ? "history" : "start"]} onValueChange={([value]) => {
-          if (!value) return
-          setHistory(value === "history")
-          if (value === "history") {
-            setPickedGithub(null)
-            if (targetMachine) setChosenPlace(null)
-          }
-        }}>
-          <SegmentedControlItem value="start">Launch</SegmentedControlItem>
-          <SegmentedControlItem value="history" className="flex-1">History</SegmentedControlItem>
-        </SegmentedControl>
       </header>
 
-      <fieldset disabled={!mutable} className={cn("grid min-h-0 min-w-0 grid-cols-[280px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] max-[760px]:grid-cols-1", history && "max-[760px]:grid-rows-[34dvh_auto] max-[760px]:overflow-y-auto")}>
+      <fieldset disabled={!mutable} className={cn("grid min-h-0 min-w-0 grid-cols-[280px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] max-[760px]:grid-cols-1")}>
         <FolderBrowser
           query={browsing ? folderPath : query}
           setQuery={browsing ? (path) => {
             setFolderPath(path)
             if (picked?.browsed) setPicked(undefined)
           } : (value) => {
-            if (isPhone && !history) setChooseProjectOnPhone(true)
+            if (isPhone) setChooseProjectOnPhone(true)
             // A path switches the same field to folder browsing.
-            if (browserMachine && !history && isFolderPath(value)) {
+            if (browserMachine && isFolderPath(value)) {
               setFolderPath(value)
               setBrowseFolders(true)
               return
@@ -766,57 +736,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
           setBrowsing={setBrowseFolders}
           browser={browser}
           pick={pickFolder}
-          className={cn(!history && !showProjectPicker && "max-[760px]:hidden")}
-          done={row && !history ? () => {
+          className={cn(!showProjectPicker && "max-[760px]:hidden")}
+          done={row ? () => {
             if (!picked?.browsed) setBrowseFolders(false)
             setChooseProjectOnPhone(false)
           } : undefined}
-          tools={!browsing && (
-            <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
-              <PopoverTrigger render={<FilterButton active={filtered} data-ui="sidebar.new-filters" />} aria-label={filtered ? "Filters, on" : "Filters"} title="Filter by machine, agent, or GitHub" />
-              <PopoverContent align="end" sideOffset={6} aria-label="Project filters"
-                className="w-80 gap-(--s5) rounded-(--r-pop) bg-(--raised) p-(--s5) text-(length:--fs) shadow-(--e-pop) ring-0">
-                {machines.length > 1 && (
-                  <FilterFacet label="Machine" active={machineFilter !== "all"} onClear={() => changeFilters({ ...filters, machine: "all" })}>
-                    {machineItems.map((item) => (
-                      <FilterChip key={item.value} pressed={machineFilter === item.value} count={machineCount(item.value)}
-                        onClick={() => changeFilters({ ...filters, machine: machineFilter === item.value ? "all" : item.value })}>
-                        {item.offline && <span aria-hidden className="size-1.5 rounded-full border border-dashed border-(--fg3)" />}
-                        {item.label}
-                      </FilterChip>
-                    ))}
-                  </FilterFacet>
-                )}
-                <FilterFacet label="Used with" active={agentFilter !== "all"} onClear={() => changeFilters({ ...filters, agent: "all" })}>
-                  {agentIds.filter((agent) => agent === agentFilter || agentCount(agent) > 0).map((agent) => (
-                    <FilterChip key={agent} pressed={agentFilter === agent} count={agentCount(agent)}
-                      onClick={() => changeFilters({ ...filters, agent: agentFilter === agent ? "all" : agent })}>
-                      {harnessName(agent)}
-                    </FilterChip>
-                  ))}
-                </FilterFacet>
-                <FilterFacet label="GitHub" active={!filters.github} onClear={() => changeFilters({ ...filters, github: true })}>
-                  <FilterChip
-                    pressed={filters.github && !githubAccounts.needsUpdate && !githubAccounts.empty}
-                    disabled={githubAccounts.empty}
-                    count={githubAccounts.needsUpdate ? "—" : githubMatched}
-                    onClick={() => {
-                      if (githubAccounts.needsUpdate) return
-                      changeFilters({ ...filters, github: !filters.github })
-                    }}
-                  >
-                    {githubAccounts.needsUpdate ? "Needs update" : "GitHub"}
-                  </FilterChip>
-                  {githubAccounts.empty && (
-                    <p className="col-span-full w-full text-(length:--fs-xs) text-(--fg2)">
-                      Add a Git identity with GitHub sign-in in{" "}
-                      <Link to="/settings/$pane" params={{ pane: "connections" }} className="text-(--accent) hover:underline">Settings › Vault</Link>
-                    </p>
-                  )}
-                </FilterFacet>
-              </PopoverContent>
-            </Popover>
-          )}
           filters={browsing ? (
             <div className="flex min-w-0 items-center gap-(--s3) px-(--s5) text-(length:--fs-sm) text-(--fg2)">
               <span className="shrink-0">Browsing on</span>
@@ -831,15 +755,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
             </div>
           ) : showFilterTokens ? (
             <div role="group" aria-label="Active filters" className="flex min-w-0 flex-wrap items-center gap-(--s2) px-(--s5)">
-              {machineFilter !== "all" && <FilterToken label="Machine" value={filteredMachine?.name ?? machineFilter} onOpen={() => setFiltersOpen(true)} onRemove={() => changeFilters({ ...filters, machine: "all" })} />}
-              {agentFilter !== "all" && <FilterToken label="Used with" value={harnessName(agentFilter)} onOpen={() => setFiltersOpen(true)} onRemove={() => changeFilters({ ...filters, agent: "all" })} />}
-              {!filters.github && (
-                <FilterToken label="GitHub" value="Off" onOpen={() => setFiltersOpen(true)} onRemove={() => changeFilters({ ...filters, github: true })} />
-              )}
+              {machineFilter !== "all" && <FilterToken label="Machine" value={filteredMachine?.name ?? machineFilter} onOpen={() => changeFilters({ machine: "all" })} onRemove={() => changeFilters({ machine: "all" })} />}
               <span className="ms-auto flex items-center gap-(--s2) text-(length:--fs-xs) text-(--fg2) tabular-nums">
                 {`${listShown} of ${listTotal}`}
                 {filtered && (
-                  <button type="button" onClick={() => changeFilters({ ...filters, machine: "all", agent: "all", github: true })} className="rounded-(--r-xs) font-medium text-(--accent) hover:underline">Clear</button>
+                  <button type="button" onClick={() => changeFilters({ machine: "all" })} className="rounded-(--r-xs) font-medium text-(--accent) hover:underline">Clear</button>
                 )}
               </span>
             </div>
@@ -861,7 +781,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                 )}
               </Fragment>
             )}
-            {!history && browserMachine && (
+            {browserMachine && (
               <SourceRow type="button" onClick={() => setBrowseFolders(true)} className="mt-(--s3) text-(--fg2)">
                 <FolderSearch aria-hidden className="size-4" />
                 <span className="min-w-0 flex-1 truncate">{`Browse folders on ${browserMachine.name}…`}</span>
@@ -892,12 +812,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                 </>
               )} />
           )}
-          {project && history ? (
-            <div className="flex min-w-0 flex-col gap-(--s4)">
-              <h2 className="truncate text-(length:--fs-lg) font-semibold">{project.name}</h2>
-              <ProjectHistory key={project.key} places={project.places} agent={agentFilter} />
-            </div>
-          ) : place && row && (fromGithub || project) ? (
+          {place && row && (fromGithub || project) ? (
             <>
               {!fromGithub && project && (
                 <header className="flex min-w-0 flex-wrap items-start gap-(--s4)">
@@ -1093,9 +1008,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                       {`Resume a past ${harnessName(harnessId)} conversation (${pastSessions.data!.length})`}
                     </button>
                   )}
-                  {showModelAbsenceCue && (
-                    <p>{`Model options aren't saved for ${harnessName(harnessId)} on ${machineName} yet. You can choose a model in chat before sending.`}</p>
-                  )}
                   {createsWorktree && (
                     <p className="flex flex-wrap items-center gap-x-(--s3) gap-y-(--s1)">
                       <span>{view === "chat" && prompt.trim() ? `New branch ${branchName} from ${row.git?.branch || "the current commit"}.` : view === "chat" ? `New branch from ${row.git?.branch || "the current commit"}, named after the first message.` : `New branch from ${row.git?.branch || "the current commit"}.`}</span>
@@ -1108,12 +1020,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                     </p>
                   )}
                   {continued && <p>{"Shares " + continued.checkout?.branch + " with " + plural(continued.checkout?.sessions ?? 0, "other session") + "."}</p>}
-                  {!createsWorktree && !continued && othersHere.length > 0 && (
-                    <p className="flex flex-wrap items-center gap-x-(--s3)">
-                      <span>{`${plural(othersHere.length, "other agent")} ${othersHere.length === 1 ? "is" : "are"} working in this folder.`}</span>
-                      {canWorktree && <button type="button" onClick={() => { setNewWorktree(true); start.reset() }} className="text-(--accent) hover:underline">Use a new worktree</button>}
-                    </p>
-                  )}
                   {account?.installed && !account.signedIn && !account.checkRequired && (
                     <p className="flex flex-wrap items-center gap-x-(--s3)">
                       <span>{`${harnessName(harnessId)} isn't signed in on ${machineName}.`}{view === "chat" && !resuming && " You can also sign in from the chat."}</span>
@@ -1148,20 +1054,18 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
               {folderReady && (contentsLoading ? (
                 <p className="text-(length:--fs-sm) text-(--fg2)">{`Loading what this folder loads on ${machineName}…`}</p>
-              ) : row?.details_deferred ? null : (
+              ) : row?.details_deferred || (!row?.error && !row?.packages.length && !row?.mcp.length) ? null : (
                 <LoadedContents key={place.key} project={row} mode={modeValue} machine={place.machine} />
               ))}
             </>
           ) : !fromGithub && (
-            <p className="text-(--fg2)">{history ? "Choose a project." : hint ?? "Choose a project."}</p>
+            <p className="text-(--fg2)">{hint ?? "Choose a project."}</p>
           )}
         </div>
       </fieldset>
 
       <footer className="flex min-w-0 flex-col gap-(--s2) border-t-[0.5px] border-(--sep) bg-(--sidebar) px-(--dlg-pad) py-(--s4) max-[760px]:pb-[calc(var(--s4)+var(--safe-b))] max-[760px]:[&_[data-slot=sheet-actions]]:flex-row max-[760px]:[&_[data-slot=sheet-actions]]:flex-wrap">
-        {history ? (
-          <SheetActions pinned={false} cancelLabel="Done">{null}</SheetActions>
-        ) : start.isPending ? (
+        {start.isPending ? (
           <p role="status" className="flex items-center gap-(--s3)"><Spinner /> Starting session on {launchMachineName}…</p>
         ) : start.outcomeUnknown ? (
           <div className="flex flex-col gap-(--s2)">
@@ -1262,7 +1166,8 @@ function LoadedContents({ project, mode, machine }: { project: ProjectRow; mode:
     <details aria-label="Loaded in this session" open={hasLogins || Boolean(project.error) || undefined} className="group/loads flex min-w-0 flex-col gap-(--s3) open:[&>summary]:mb-(--s3)">
       <summary className="flex cursor-default list-none items-center gap-(--s2) rounded-(--r-xs) text-(length:--fs-sm) text-(--fg2) hover:text-(--fg) [&::-webkit-details-marker]:hidden">
         <ChevronRight aria-hidden className="size-3.5 transition-transform duration-(--dur-1) ease-(--ease) group-open/loads:rotate-90" />
-        {total ? `Session tools · ${total - off} active${off ? `, ${off} off in ${mode}` : ""}` : "Loads only the agent's own skills"}
+        {total === 0 ? "Loads only the agent's own skills" : `Loads ${[project.packages.length && plural(project.packages.length, "package"), project.mcp.length && plural(project.mcp.length, "MCP server")].filter(Boolean).join(" and ")}`}
+        {off > 0 && <span className="text-(--fg3)">{` · ${off} off in ${mode}`}</span>}
       </summary>
       {project.error ? (
         <p className="text-(length:--fs-sm) text-(--danger)">Couldn't read this project's pack.lock: {project.error}</p>

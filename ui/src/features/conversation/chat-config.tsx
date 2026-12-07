@@ -189,7 +189,6 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
   const { configValues, setConfigValue, modelOption, effortOption, extraOptions, roles } = config
   const fast = extraOptions.find((option) => option.type === "boolean" && /fast/i.test(`${option.id} ${option.name}`))
   const fastOn = fast ? (configValues[fast.id] ?? fast.value) === true : false
-  const otherOptions = extraOptions.filter((option) => option !== fast)
   // Not locked while a change saves: values show at once, and the slider takes key presses in a row.
   const locked = (!starting && needsYou) || needsUpdate
   const model = modelOption?.items.find((item) => item.value === valueOf(config, modelOption))
@@ -203,7 +202,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
   const resettable = effortOption?.items.some((item) => item.value === "default") && effortValue !== "default"
   if (!modelOption && !effortOption && extraOptions.length === 0 && !continueWith) return null
   const title = needsUpdate ? "Model and effort are unavailable for this chat." : !starting && needsYou ? "Answer the pending request before changing model or effort." : config.provisionalConfig ? "Provisional until the agent starts" : undefined
-  const hasMenu = !!modelOption || otherOptions.length > 0 || !!continueWith || harness === "omp"
+  const hasMenu = !!modelOption || extraOptions.length > 0 || !!continueWith || harness === "omp" || !!resettable
 
   return (
     <Popover>
@@ -228,24 +227,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
         }
       />
       <PopoverContent side="top" align="end" sideOffset={6} className="w-68 gap-(--s4) rounded-(--r-pop) bg-(--raised) p-(--s4) text-(length:--fs) text-(--fg) shadow-(--e-pop) ring-0">
-        <div className="grid grid-cols-[var(--ctl-h)_minmax(0,1fr)_var(--ctl-h)] items-center gap-(--s2)">
-          {fast ? (
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label={fast.name}
-              data-ui="composer.fast"
-              aria-pressed={fastOn}
-              title={fast.name}
-              disabled={locked}
-              onClick={() => setConfigValue(fast.id, !fastOn)}
-              className="text-(--fg3) aria-pressed:text-(--accent)"
-            >
-              <Zap aria-hidden className={cn("size-4", fastOn && "fill-current")} />
-            </Button>
-          ) : <span />}
-          <div className="flex min-w-0 flex-col items-center">
+        <div className="flex min-w-0 flex-col items-center">
             {effortOption && <span className="text-(length:--fs-lg) leading-tight font-semibold text-(--accent)">{effortLabel}</span>}
             {hasMenu && (
               <Menu onOpenChange={(open) => !open && continueWith?.onOpenChange(false)}>
@@ -295,7 +277,13 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
                       ))}
                     </>
                   )}
-                  {otherOptions.map((option, index) => {
+                  {resettable && (
+                    <>
+                      {modelOption && menuSeparator}
+                      <MenuItem icon={<RotateCcw aria-hidden />} data-ui="composer.effort-default" onClick={() => setConfigValue(effortOption!.id, "default")}>Default effort</MenuItem>
+                    </>
+                  )}
+                  {extraOptions.map((option, index) => {
                     const current = configValues[option.id] ?? option.value
                     return (
                       <Fragment key={option.id}>
@@ -363,12 +351,6 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
                 </MenuContent>
               </Menu>
             )}
-          </div>
-          {resettable ? (
-            <Button type="button" size="icon" variant="ghost" aria-label="Default effort" data-ui="composer.effort-default" title="Default effort" disabled={locked} onClick={() => setConfigValue(effortOption!.id, "default")} className="text-(--fg3)">
-              <RotateCcw aria-hidden className="size-4" />
-            </Button>
-          ) : <span />}
         </div>
         {effortOption && levels.length > 1 && (
           <LevelSlider
