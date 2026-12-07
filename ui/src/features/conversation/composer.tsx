@@ -453,7 +453,7 @@ export function Composer({
               <p key={index} role="status" className="truncate px-(--s2) text-(length:--fs-xs) text-(--fg2)">Attaching {file.name}…</p>
             ))}
             <ComposerHintsMenu id="composer-hints-list" activeIndex={activeHint} title={hintTitle} hints={composerHints} onPick={pickHint} query={slashQuery(beforeCaret)?.query ?? ""} agentName={agentName} />
-            <div className="flex items-end gap-(--s4) border-b-2 border-transparent bg-(--surface) py-(--s1) pr-(--s1) pl-(--s4) focus-within:border-(--edge)">
+            <div className="flex items-end gap-(--s4) border-b-2 border-(--edge) py-(--s1)">
             <div className="relative min-w-0 flex-1">
               {spans.some((span) => span.command) && (
                 // Marks commands behind the transparent textarea, which cannot style its own text.
@@ -542,8 +542,8 @@ export function Composer({
               data-ui="composer.send"
               aria-disabled={!canSend}
               title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
-              // The fill is the field; no outline. Send is a word, so Send is text that darkens when there is something to send.
-              className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s4) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
+              // A rule, not a box: Galley marks things with rules. Text starts on the transcript's edge; Send is a word, so Send is text that darkens when there is something to send.
+              className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
               onClick={() => submit()}
             >
               Send
