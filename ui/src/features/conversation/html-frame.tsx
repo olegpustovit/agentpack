@@ -32,12 +32,17 @@ export function HtmlFrame({ src, title, heightHint, children }: { src: string; t
         const value = message.params?.height
         if (typeof value === "number" && Number.isFinite(value) && value > 0) setHeight(clampHeight(value))
       }
+      if (message.method === "agentpack/close-render" && document.activeElement === target) {
+        if (document.fullscreenElement === surface.current) void document.exitFullscreen().catch(() => {})
+        setDialog(false)
+      }
       if (message.method !== "ui/open-link" || !document.hasFocus() || document.activeElement !== target || !navigator.userActivation?.isActive) return
       const { id } = message
       if (id !== null && typeof id !== "string" && !Number.isFinite(id)) return
       if (typeof message.params?.url !== "string") return
-      const url = URL.parse(message.params.url)
-      if (url?.protocol !== "http:" && url?.protocol !== "https:") return
+      let url: URL
+      try { url = new URL(message.params.url) } catch { return }
+      if (url.protocol !== "http:" && url.protocol !== "https:") return
       window.open(url.href, "_blank", "noopener,noreferrer")
       target.contentWindow.postMessage({ jsonrpc: "2.0", id, result: {} }, "*")
     }

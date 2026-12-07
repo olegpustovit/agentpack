@@ -23,12 +23,19 @@
     }).observe(body, { box: "border-box" });
   }, { once: true });
 
+  addEventListener("keydown", (event) => {
+    if (event.isTrusted && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !document.querySelector(":modal")) {
+      send("agentpack/close-render");
+    }
+  });
+
   let linkID = 0;
   const openLink = (event) => {
     if (event.button > 1) return;
     const anchor = event.composedPath().find(node => node instanceof Element && node.matches("a[href], area[href]"));
     if (!anchor) return;
-    const url = URL.parse(anchor.getAttribute("href"), location.href);
+    let url;
+    try { url = new URL(anchor.getAttribute("href"), location.href); } catch { event.preventDefault(); return; }
     if (url?.href.includes("#") && url.href.split("#")[0] === location.href.split("#")[0]) return;
     event.preventDefault();
     if (event.isTrusted && (url?.protocol === "https:" || url?.protocol === "http:")) {
