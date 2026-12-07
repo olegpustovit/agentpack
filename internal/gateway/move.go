@@ -748,7 +748,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 func (g *Gateway) resolveProjectPath(ctx context.Context, origin, name string) (path string, reuse bool) {
 	root := projectsRoot(g.workspaceFolder(ctx))
 	if origin != "" {
-		if top, ok := g.projectWithOrigin(ctx, network.NormalizeProjectOrigin(origin), root); ok {
+		if top, ok := g.projectWithOrigin(ctx, network.ResolveProjectOrigin(ctx, origin), root); ok {
 			return top, true
 		}
 	}
@@ -796,6 +796,9 @@ func (g *Gateway) moveProject(ctx context.Context, offer moveOffer) (string, err
 }
 
 func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) (string, bool) {
+	if want == "" {
+		return "", false
+	}
 	seen := map[string]bool{}
 	match := func(dir string) (string, bool) {
 		dir = filepath.Clean(dir)
@@ -804,7 +807,7 @@ func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) 
 		}
 		seen[dir] = true
 		remote, err := gitLine(ctx, dir, "remote", "get-url", "origin")
-		if err != nil || network.NormalizeProjectOrigin(remote) != want {
+		if err != nil || network.ResolveProjectOrigin(ctx, remote) != want {
 			return "", false
 		}
 		top, err := gitLine(ctx, dir, "rev-parse", "--show-toplevel")

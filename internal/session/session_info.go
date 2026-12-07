@@ -33,6 +33,7 @@ type SessionInfo struct {
 	LastUsed          time.Time          `json:"last_used,omitzero"`
 	LastEventAt       time.Time          `json:"last_event_at,omitzero"`
 	ProjectOrigin     string             `json:"project_origin,omitempty"`
+	ProjectKey        string             `json:"project_key,omitempty"`
 	FolderID          string             `json:"folder_id,omitempty"`
 	ID                string             `json:"id"`
 	Name              string             `json:"name,omitempty"`
