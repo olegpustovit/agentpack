@@ -49,14 +49,13 @@ function TooltipContent({
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
           className={cn(
-            "z-50 inline-flex w-fit max-w-xs origin-(--transform-origin) items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 duration-(--dur-1) ease-(--ease) text-xs text-background has-data-[slot=kbd]:pr-1.5 data-[side=bottom]:[--tw-enter-translate-y:calc(-1*var(--enter-shift))] data-[side=inline-end]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=inline-start]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=left]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=right]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=top]:[--tw-enter-translate-y:var(--enter-shift)] **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-[var(--enter-scale)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[var(--enter-scale)] data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-[var(--enter-scale)]",
+            "z-50 inline-flex w-fit max-w-xs origin-(--transform-origin) items-center gap-1.5 bg-foreground px-3 py-1.5 duration-(--dur-1) ease-(--ease) text-(length:--t-meta) text-background has-data-[slot=kbd]:pr-1.5 data-[side=bottom]:[--tw-enter-translate-y:calc(-1*var(--enter-shift))] data-[side=inline-end]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=inline-start]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=left]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=right]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=top]:[--tw-enter-translate-y:var(--enter-shift)] **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **: data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-[var(--enter-scale)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[var(--enter-scale)] data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-[var(--enter-scale)]",
             className
           )}
           {...props}
         >
           {children}
-          <TooltipPrimitive.Arrow className="z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-[2px] bg-foreground fill-foreground data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5" />
-        </TooltipPrimitive.Popup>
+                  </TooltipPrimitive.Popup>
       </TooltipPrimitive.Positioner>
     </TooltipPrimitive.Portal>
   )

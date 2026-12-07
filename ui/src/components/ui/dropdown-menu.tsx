@@ -38,7 +38,7 @@ function DropdownMenuContent({
       >
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
-          className={cn("z-50 max-h-(--available-height) w-(--anchor-width) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-(--dur-1) ease-(--ease) outline-none data-[side=bottom]:[--tw-enter-translate-y:calc(-1*var(--enter-shift))] data-[side=inline-end]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=inline-start]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=left]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=right]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=top]:[--tw-enter-translate-y:var(--enter-shift)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[var(--enter-scale)] data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-[var(--enter-scale)]", className )}
+          className={cn("z-50 max-h-(--available-height) w-(--anchor-width) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto bg-popover p-1 text-popover-foreground shadow-(--e-pop) duration-(--dur-1) ease-(--ease) outline-none data-[side=bottom]:[--tw-enter-translate-y:calc(-1*var(--enter-shift))] data-[side=inline-end]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=inline-start]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=left]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=right]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=top]:[--tw-enter-translate-y:var(--enter-shift)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[var(--enter-scale)] data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-[var(--enter-scale)]", className )}
           {...props}
         />
       </MenuPrimitive.Positioner>
@@ -62,7 +62,7 @@ function DropdownMenuLabel({
       data-slot="dropdown-menu-label"
       data-inset={inset}
       className={cn(
-        "px-1.5 py-1 text-xs font-medium text-muted-foreground data-inset:pl-7",
+        "px-1.5 min-h-(--ctl-h) py-1 text-(length:--t-meta) font-medium text-muted-foreground data-inset:pl-7",
         className
       )}
       {...props}
@@ -85,7 +85,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 px-1.5 min-h-(--ctl-h) py-1 text-(length:--fs) outline-hidden select-none focus:bg-(--text) focus:text-(--bg) not-data-[variant=destructive]:focus:**:text-(--bg) data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
         className
       )}
       {...props}
@@ -110,7 +110,7 @@ function DropdownMenuSubTrigger({
       data-slot="dropdown-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-popup-open:bg-accent data-popup-open:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex cursor-default items-center gap-1.5 px-1.5 min-h-(--ctl-h) py-1 text-(length:--fs) outline-hidden select-none focus:bg-(--text) focus:text-(--bg) not-data-[variant=destructive]:focus:**:text-(--bg) data-inset:pl-7 data-popup-open:bg-(--press) data-popup-open:text-(--text) data-open:bg-(--press) data-open:text-(--text) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}
@@ -132,7 +132,7 @@ function DropdownMenuSubContent({
   return (
     <DropdownMenuContent
       data-slot="dropdown-menu-sub-content"
-      className={cn("w-auto min-w-[96px] rounded-lg bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-foreground/10 duration-(--dur-1) ease-(--ease) data-[side=bottom]:[--tw-enter-translate-y:calc(-1*var(--enter-shift))] data-[side=left]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=right]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=top]:[--tw-enter-translate-y:var(--enter-shift)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[var(--enter-scale)] data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-[var(--enter-scale)]", className )}
+      className={cn("w-auto min-w-[96px] bg-popover p-1 text-popover-foreground shadow-(--e-pop) duration-(--dur-1) ease-(--ease) data-[side=bottom]:[--tw-enter-translate-y:calc(-1*var(--enter-shift))] data-[side=left]:[--tw-enter-translate-x:var(--enter-shift)] data-[side=right]:[--tw-enter-translate-x:calc(-1*var(--enter-shift))] data-[side=top]:[--tw-enter-translate-y:var(--enter-shift)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[var(--enter-scale)] data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-[var(--enter-scale)]", className )}
       align={align}
       alignOffset={alignOffset}
       side={side}
@@ -156,7 +156,7 @@ function DropdownMenuCheckboxItem({
       data-slot="dropdown-menu-checkbox-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 min-h-(--ctl-h) py-1 pr-8 pl-1.5 text-(length:--fs) outline-hidden select-none focus:bg-(--text) focus:text-(--bg) focus:**:text-(--bg) data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       checked={checked}
@@ -198,7 +198,7 @@ function DropdownMenuRadioItem({
       data-slot="dropdown-menu-radio-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 min-h-(--ctl-h) py-1 pr-8 pl-1.5 text-(length:--fs) outline-hidden select-none focus:bg-(--text) focus:text-(--bg) focus:**:text-(--bg) data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}
@@ -238,7 +238,7 @@ function DropdownMenuShortcut({
     <span
       data-slot="dropdown-menu-shortcut"
       className={cn(
-        "ml-auto text-xs tracking-widest text-muted-foreground group-focus/dropdown-menu-item:text-accent-foreground",
+        "ml-auto text-(length:--t-meta) tracking-widest text-muted-foreground group-focus/dropdown-menu-item:text-accent-foreground",
         className
       )}
       {...props}

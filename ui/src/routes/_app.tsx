@@ -1,12 +1,10 @@
 import { lazy, Suspense } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Outlet, redirect, useRouterState } from "@tanstack/react-router"
-import { RowSkeleton } from "@/components/kit/feedback"
 import { safeReturnTo } from "@/features/auth/return-to"
 import { EventsProvider } from "@/features/events/use-events"
 import { draftsQuery } from "@/features/sessions/package-queries"
 import { AppShell } from "@/features/shell/shell"
-import { SidebarProvider } from "@/features/shell/sidebar"
 import { routePosition } from "@/features/shell/views"
 
 // Usage, machines and settings share one sidebar, kept mounted so its scroll and search survive.
@@ -26,11 +24,9 @@ function AppLayout() {
   useQuery(draftsQuery)
   return (
     <EventsProvider>
-      <SidebarProvider>
-        <AppShell>
-          <View />
-        </AppShell>
-      </SidebarProvider>
+      <AppShell>
+        <View />
+      </AppShell>
     </EventsProvider>
   )
 }
@@ -40,7 +36,7 @@ function View() {
   const system = useRouterState({ select: (state) => routePosition(state.matches.at(-1)?.pathname ?? "").view === "system" })
   if (!system) return <Outlet />
   return (
-    <Suspense fallback={<RowSkeleton lines={2} />}>
+    <Suspense fallback={null}>
       <SystemLayout><Outlet /></SystemLayout>
     </Suspense>
   )

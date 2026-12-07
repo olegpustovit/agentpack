@@ -3,12 +3,9 @@ import { MonitorCog, Terminal } from "lucide-react"
 import { onSignOut } from "@/lib/persist"
 
 export const views = [
-  { id: "sessions", label: "Sessions", to: "/sessions", icon: Terminal },
+  { id: "sessions", label: "Chats", to: "/sessions", icon: Terminal },
   { id: "system", label: "System", to: "/usage", icon: MonitorCog },
 ] as const
-
-// Views with a source list beside a detail pane, and so get the sidebar toggle.
-export const listDetailViews = ["sessions"] // System has a fixed rail on desktop: nothing to collapse
 
 export type LastSession = { machine: string; sessionId: string; search: { q?: string; group?: string } }
 
