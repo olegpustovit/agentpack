@@ -45,7 +45,7 @@ func ProjectOriginFromConfig(checkout string) string {
 	if origin := cfg.Remotes["origin"]; origin != nil && len(origin.URLs) > 0 {
 		key := NormalizeProjectOrigin(origin.URLs[0])
 		if !strings.HasPrefix(key, "file://") {
-			return key
+			return CanonicalOrigin(key)
 		}
 	}
 	return ""

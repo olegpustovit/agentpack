@@ -48,6 +48,32 @@ func (s *Store) ProjectPacks(ctx context.Context) ([]ProjectPack, error) {
 	return packs, rows.Err()
 }
 
+// OwnGitHubProjectKeys lists the GitHub project keys of this node's sessions.
+func (s *Store) OwnGitHubProjectKeys(ctx context.Context) ([]string, error) {
+	rows, err := s.Reader.QueryContext(ctx, "SELECT DISTINCT project_key FROM sessions WHERE node_id="+LocalNodeSQL+" AND project_key LIKE 'github.com/%'")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+// RekeySessions moves this node's sessions from a repository's old origin to its current one.
+func (s *Store) RekeySessions(ctx context.Context, old, current string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE sessions SET project_key=?2,
+ project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END
+ WHERE node_id=`+LocalNodeSQL+` AND project_key=?1`, old, current)
+	return err
+}
+
 // PromoteProjectPack publishes the origin as the canonical key and retires the local key.
 func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack ProjectPack) error {
 	tx, err := s.DB.BeginTx(ctx, nil)

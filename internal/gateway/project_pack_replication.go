@@ -3,12 +3,14 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -193,7 +195,19 @@ func (g *Gateway) promoteLocalPack(ctx context.Context, key, directory string) e
 	if common == "" {
 		return nil
 	}
-	oldKey := "local:" + node + ":" + common
+	// A pack recorded before its key was known: under the local repository, or under an origin GitHub has since renamed.
+	for _, oldKey := range []string{"local:" + node + ":" + common, network.RemoteOrigin(ctx, git, directory)} {
+		if oldKey == "" || oldKey == key {
+			continue
+		}
+		if err := g.promotePack(ctx, node, oldKey, key, directory); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) promotePack(ctx context.Context, node, oldKey, key, directory string) error {
 	previous, err := g.store.ProjectPack(ctx, oldKey)
 	if err != nil || previous.Location == "" {
 		return err
@@ -241,4 +255,40 @@ func (g *Gateway) promoteLocalPack(ctx context.Context, key, directory string) e
 		return err
 	}
 	return g.bindPackCheckouts(ctx, key, directory)
+}
+
+// runProjectOrigins follows GitHub renames and transfers: it asks GitHub for the names CanonicalOrigin
+// queued and moves this node's sessions to the current key, which replication carries to peers.
+func (g *Gateway) runProjectOrigins(ctx context.Context, interval time.Duration) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	g.rekeyMovedOrigins(ctx)
+	for {
+		// The first lookup waits an interval, so a short-lived gateway never contacts GitHub.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+		if network.ResolvePendingOrigins(ctx, client) {
+			projectGitMu.Lock()
+			clear(projectIdentityCache)
+			projectGitMu.Unlock()
+			g.found.mu.Lock()
+			g.found.at = time.Time{}
+			g.found.mu.Unlock()
+		}
+		g.rekeyMovedOrigins(ctx)
+	}
+}
+
+func (g *Gateway) rekeyMovedOrigins(ctx context.Context) {
+	keys, err := g.store.OwnGitHubProjectKeys(ctx)
+	for _, key := range keys {
+		if moved := network.CanonicalOrigin(key); moved != key && err == nil {
+			err = g.store.RekeySessions(ctx, key, moved)
+		}
+	}
+	if err != nil {
+		obs.From(ctx).Fail(fmt.Errorf("rekey moved project origins: %w", err))
+	}
 }
