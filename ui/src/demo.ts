@@ -3,6 +3,7 @@
 import type { Page } from "@playwright/test"
 import blobImage from "../tests/fixtures/blank-terminal.png?inline"
 import transcript from "../../testdata/acp/full.jsonl?raw"
+import { seedCrew } from "./features/crew/store"
 import { fleetNodes, fleetSessions, mockAPI, session } from "../tests/helpers"
 
 function memoryStorage(): Storage {
@@ -55,6 +56,13 @@ const chats = [session, ...["local", ...fleetNodes.map((node) => node.id)].flatM
     conversation_state: row.id === "local-one" || row.id.endsWith("alpha-claude") && index < 2 ? "needs_you" : index % 11 === 2 ? "working" : "idle",
     last_used: new Date(Date.now() - index * index * 600_000).toISOString(),
   }))
+
+// Personal agents (crew lane): three seeded, some chats started with them.
+seedCrew([
+  { id: "pip", name: "Pip", seed: 7, traits: { color: "tomato", body: "puff", eyes: "big", mouth: "smile", motion: "stable" }, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.", project: "alpha" },
+  { id: "honey", name: "Honey", seed: 12, traits: { color: "sun", body: "bear", eyes: "wide", mouth: "smile", motion: "stable" }, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.", project: "" },
+  { id: "orbie", name: "Orbie", seed: 64, traits: { color: "violet", body: "orbit", eyes: "sleepy", mouth: "smile", motion: "floaty" }, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.", project: "" },
+], Object.fromEntries(chats.flatMap((row, index) => index % 4 === 0 ? [[row.id, ["pip", "honey", "orbie"][(index / 4) % 3]!]] : [])))
 
 const select = (id: string, name: string, currentValue: string, options: string[][]) =>
   ({ type: "select", id, name, currentValue, options: options.map(([value, label]) => ({ value, name: label })) })

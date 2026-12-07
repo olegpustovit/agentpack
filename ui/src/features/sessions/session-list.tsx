@@ -31,7 +31,7 @@ export function SessionList() {
   const params = useParams({ strict: false })
   const navigate = useNavigate()
   const router = useRouter()
-  const search = useSearch({ from: "/_app/sessions" })
+  const search = useSearch({ strict: false }) as { q?: string }
   const [find, setFind] = useState<string | null>(search.q ?? null)
   const findRef = useRef<HTMLInputElement>(null)
   const [sheet, setSheet] = useState<SheetState | null>(null)
