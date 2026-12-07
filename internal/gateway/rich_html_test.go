@@ -80,9 +80,8 @@ func TestGatewayRichHTMLBlob(t *testing.T) {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	csp := strings.Split(w.Header().Get("Content-Security-Policy"), "; ")
 	wantCSP := "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-	if strings.Join(csp, "; ") != wantCSP {
+	if csp := w.Header().Get("Content-Security-Policy"); csp != wantCSP {
 		t.Errorf("HTML CSP = %q", csp)
 	}
 	for _, tt := range []struct{ caller, query string }{{"browser", ""}, {"cli", "?view=html"}, {"mesh-peer", "?view=html"}} {

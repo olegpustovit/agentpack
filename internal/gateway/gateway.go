@@ -490,9 +490,7 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 				return
 			}
 		}
-		// Render here even before the peer's session row replicates. Peers serve raw bytes.
 		if node := r.URL.Query().Get("node"); node != "" && strings.HasPrefix(r.URL.Path, "/api/") &&
-			!(r.Pattern == "GET /api/sessions/{id}/blobs/{sha}" && wantsRichHTML(r)) &&
 			!(r.Method == http.MethodGet && meshListRoute(r.URL.Path) && (isSessionHistory(r) || g.peer(node).Mesh)) {
 			w.Header().Del("Cache-Control") // the peer's Cache-Control passes through unchanged
 			g.tailnet.Proxy(w, r, g.store, g, node)

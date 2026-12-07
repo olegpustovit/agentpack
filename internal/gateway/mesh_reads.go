@@ -262,6 +262,11 @@ func (g *Gateway) routeMeshRequest(w http.ResponseWriter, r *http.Request) (*htt
 	node := r.URL.Query().Get("node")
 	info, err := session.StoredSession(r.Context(), g.store.Reader, r.PathValue("id"))
 	if errors.Is(err, session.ErrSessionNotFound) {
+		// Render here even before the peer's session row replicates. Peers serve raw bytes.
+		if r.Pattern == "GET /api/sessions/{id}/blobs/{sha}" && wantsRichHTML(r) {
+			g.serveBlob(w, r)
+			return r, true, nil
+		}
 		return r, false, nil
 	}
 	if err != nil {
