@@ -41,7 +41,6 @@ import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, modeEffec
 import { useStartSession, type StartInput } from "./start"
 import { useEventsConnected } from "@/features/events/use-events"
 import { connectionsQuery } from "@/features/settings/connections-model"
-import { hud } from "@/lib/hud"
 import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
