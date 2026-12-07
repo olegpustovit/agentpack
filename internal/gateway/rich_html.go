@@ -34,7 +34,7 @@ func writeRichHTML(w http.ResponseWriter, data []byte) {
 func richHTMLBootstrapOffset(data []byte) int {
 	offset := len(data) - len(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	z := html.NewTokenizer(bytes.NewReader(data[offset:]))
-	// Stop as soon as the parser opens an implicit head or the real head is found.
+	// The first substantive token opens an implicit head unless it is the explicit head.
 	fallback := offset
 	for {
 		kind := z.Next()
@@ -47,7 +47,6 @@ func richHTMLBootstrapOffset(data []byte) int {
 			if strings.Trim(string(z.Raw()), " \t\n\r\f") != "" {
 				return offset
 			}
-			fallback = end
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, _ := z.TagName()
 			switch string(name) {
@@ -58,14 +57,10 @@ func richHTMLBootstrapOffset(data []byte) int {
 			default:
 				return offset
 			}
-		case html.EndTagToken:
-			name, _ := z.TagName()
-			switch string(name) {
-			case "head", "body", "html", "br":
-				return offset
-			}
 		case html.ErrorToken:
 			return fallback
+		default:
+			return offset
 		}
 		offset = end
 	}
