@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -187,13 +188,18 @@ func toolError(err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
 }
 
-// guardToolCalls applies a chat's tools switch to each call and bounds every result.
+// guardToolCalls scopes chat cards, applies the chat's tools switch, and bounds call results.
 func (m *Server) guardToolCalls(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		actor, _ := session.ActorFrom(ctx)
 		if method != "tools/call" {
-			return next(ctx, method, request)
+			result, err := next(ctx, method, request)
+			if list, ok := result.(*mcp.ListToolsResult); ok && err == nil && actor.Kind == "mcp" && actor.Chat == "" {
+				list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == "show" })
+			}
+			return result, err
 		}
-		if actor, _ := session.ActorFrom(ctx); actor.Chat != "" {
+		if actor.Chat != "" {
 			if err := m.chatToolsOn(ctx, actor.Chat); err != nil {
 				return toolError(err), nil
 			}

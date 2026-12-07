@@ -152,10 +152,15 @@ func (e *codeEngine) executeDescription(cat *catalog) string {
 		if codeExcluded[entry.name] {
 			continue
 		}
-		sentence, _, _ := strings.Cut(entry.description, ". ")
-		fmt.Fprintf(&b, "- %s(%s): %s.\n", entry.name, inputKeys(entry.input), strings.TrimSuffix(sentence, "."))
+		fmt.Fprintf(&b, "- %s(%s): %s.\n", entry.name, inputKeys(entry.input), toolSummary(entry.description))
 	}
 	return b.String()
+}
+
+func toolSummary(description string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(description), "\n")
+	sentence, _, _ := strings.Cut(line, ". ")
+	return strings.TrimSuffix(sentence, ".")
 }
 
 // codeListedConnected bounds how many connected tools execute's description lists; tool_search
@@ -188,9 +193,7 @@ func (e *codeEngine) listConnected(next mcp.MethodHandler) mcp.MethodHandler {
 			if raw, err := json.Marshal(tool.InputSchema); err == nil {
 				_ = json.Unmarshal(raw, &input)
 			}
-			sentence, _, _ := strings.Cut(strings.TrimSpace(tool.Description), "\n")
-			sentence, _, _ = strings.Cut(sentence, ". ")
-			fmt.Fprintf(&b, "- %s(%s): %s.\n", tool.Name, inputKeys(input), strings.TrimSuffix(sentence, "."))
+			fmt.Fprintf(&b, "- %s(%s): %s.\n", tool.Name, inputKeys(input), toolSummary(tool.Description))
 		}
 		tools := slices.Clone(list.Tools)
 		for i, tool := range tools {
@@ -345,7 +348,7 @@ func (e *codeEngine) handleSearch(ctx context.Context, cat *catalog, in codeSear
 	}
 	var b strings.Builder
 	for _, hit := range hits {
-		ts, truncated := schemaToTS(hit.entry.name, hit.entry.input, hit.entry.output)
+		ts, truncated := schemaToTS(hit.entry.name, hit.entry.description, hit.entry.input, hit.entry.output)
 		if truncated {
 			ts += codeTypeCut
 		}
@@ -923,7 +926,7 @@ func (c *codeCell) yieldOutput() {
 
 const codeTypeCut = "// …declaration truncated to 16 KiB\n"
 
-func schemaToTS(name string, input, output *jsonschema.Schema) (string, bool) {
+func schemaToTS(name, description string, input, output *jsonschema.Schema) (string, bool) {
 	if len(name)+len(codeTypeCut)+64 > codeTSTypeBudget {
 		return "", true
 	}
@@ -932,6 +935,13 @@ func schemaToTS(name string, input, output *jsonschema.Schema) (string, bool) {
 	declaration := fmt.Sprintf("declare function %s(input: %s): Promise<%s>;\n", name, args, result)
 	if len(declaration)+len(codeTypeCut) > codeTSTypeBudget {
 		return fmt.Sprintf("declare function %s(input: unknown): Promise<unknown>;\n", name), true
+	}
+	if summary := toolSummary(description); summary != "" {
+		comment := "/** " + strings.ReplaceAll(summary, "*/", "") + ". */\n"
+		if len(comment)+len(declaration)+len(codeTypeCut) > codeTSTypeBudget {
+			return declaration, true
+		}
+		declaration = comment + declaration
 	}
 	return declaration, argsCut || resultCut
 }
@@ -973,13 +983,26 @@ func renderTSType(schema *jsonschema.Schema, depth int) (string, bool) {
 		}
 		return choices.String(), truncated
 	}
-	kind := schema.Type
-	if len(schema.Types) > 0 {
-		if len(schema.Types) != 1 {
-			return "unknown", false
-		}
-		kind = schema.Types[0]
+	if len(schema.Types) == 0 {
+		return renderTSKind(schema.Type, schema, depth)
 	}
+	var choices strings.Builder
+	truncated := false
+	for i, kind := range schema.Types {
+		ts, cut := renderTSKind(kind, schema, depth)
+		if choices.Len()+len(ts)+3 > codeTSTypeBudget {
+			return "unknown", true
+		}
+		if i != 0 {
+			choices.WriteString(" | ")
+		}
+		choices.WriteString(ts)
+		truncated = truncated || cut
+	}
+	return choices.String(), truncated
+}
+
+func renderTSKind(kind string, schema *jsonschema.Schema, depth int) (string, bool) {
 	if kind == "" && len(schema.Properties) > 0 {
 		kind = "object"
 	}

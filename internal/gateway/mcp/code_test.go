@@ -835,7 +835,7 @@ func TestCodeToolSearchShellTypes(t *testing.T) {
 			"result": {Type: "string", Description: strings.Repeat("x", codeTSTypeBudget)},
 		},
 	}
-	declaration, cut := schemaToTS("large", nil, large)
+	declaration, cut := schemaToTS("large", "", nil, large)
 	if !cut || len(declaration)+len(codeTypeCut) > codeTSTypeBudget || !strings.Contains(declaration, "Promise<unknown>") {
 		t.Fatalf("oversized schema cut=%v, declaration bytes=%d", cut, len(declaration))
 	}
