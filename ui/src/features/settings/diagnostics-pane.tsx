@@ -103,7 +103,7 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
     <div className="flex min-w-0 flex-col gap-(--s5)">
       <div><Button variant="ghost" autoFocus onClick={back}>Back to issues</Button></div>
       {result.error ? <LoadError what="the issue" error={result.error} retry={() => void result.refetch()} /> : !issue ? <RowSkeleton lines={2} /> : <>
-        <h2 className="break-words font-semibold">{issue.title}</h2>
+        <h2 className="break-words text-(length:--t-head) font-[650]">{issue.title}</h2>
         <dl className="flex min-w-0 flex-col gap-(--s3)">
           <KeyValue label="Status">{issueStatus(issue)}</KeyValue>
           <KeyValue label="Occurrences">{issue.count.toLocaleString()}</KeyValue>
@@ -138,10 +138,10 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
             </FieldGrid>
           </form>
         ) : (
-          <div className="flex flex-col gap-(--s3)">
-            {issue.status !== "resolved" && <div className="flex flex-wrap items-center gap-(--s3)"><Button aria-describedby="resolve-effect" disabled={update.isPending} onClick={() => { update.reset(); setResolving(true) }}>Resolve…</Button><span id="resolve-effect" className="text-(length:--fs-sm) text-(--fg2)">Record the version that contains the fix.</span></div>}
-            {issue.status !== "open" && <div className="flex flex-wrap items-center gap-(--s3)"><Button aria-describedby="reopen-effect" disabled={update.isPending} onClick={() => update.mutate({ action: "reopen" })}>Reopen</Button><span id="reopen-effect" className="text-(length:--fs-sm) text-(--fg2)">Put this issue back in the Open list.</span></div>}
-            {issue.status !== "ignored" && <div className="flex flex-wrap items-center gap-(--s3)"><Button aria-describedby="ignore-effect" variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ action: "ignore" })}>Ignore</Button><span id="ignore-effect" className="text-(length:--fs-sm) text-(--fg2)">Move it to Ignored. You can reopen it later.</span></div>}
+          <div className="flex flex-wrap gap-(--s5)">
+            {issue.status !== "resolved" && <Button disabled={update.isPending} onClick={() => { update.reset(); setResolving(true) }}>Resolve…</Button>}
+            {issue.status !== "open" && <Button disabled={update.isPending} onClick={() => update.mutate({ action: "reopen" })}>Reopen</Button>}
+            {issue.status !== "ignored" && <Button variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ action: "ignore" })}>Ignore</Button>}
           </div>
         )}
         <Section title="Machines">
@@ -149,7 +149,7 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
             {issue.counts.map((count) => <KeyValue key={count.node_id} label={machineName(count.node_id) ?? "Machine"}><code className="break-all">{count.node_id}</code> · {plural(count.count, "occurrence")} · {count.last_version || "Version unknown"}</KeyValue>)}
           </dl>
         </Section>
-        {issue.sample && <details className="min-w-0 border-[0.5px] border-(--sep) p-(--s4)">
+        {issue.sample && <details className="min-w-0">
           <summary className="cursor-pointer font-medium">Sample event</summary>
           <p className="mt-(--s3) break-all text-(length:--fs-sm) text-(--fg2)">Fingerprint <code>{issue.fingerprint}</code></p>
           <pre className="mt-(--s3) max-w-full overflow-auto whitespace-pre-wrap break-words text-(length:--fs-sm)">{JSON.stringify(issue.sample, null, 2)}</pre>

@@ -351,7 +351,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)">
-      <div data-motion="pane" className={cn(pane, "gap-[4rem] min-[761px]:pt-[8vh] max-[760px]:pt-(--s5)")}>
+      <div data-motion="pane" className={cn(pane, "gap-(--s9) pt-(--s8) max-[760px]:pt-(--s5)")}>
         <header className="flex flex-col gap-(--s3)">
           <h1 className={cn(hero, "pt-(--s3)")}>{name}</h1>
           <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>

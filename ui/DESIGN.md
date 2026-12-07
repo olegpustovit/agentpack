@@ -1,4 +1,6 @@
-# Signal kit
+# Galley kit
+
+A galley is a typeset column before page layout: type first, columns, nothing else.
 
 Type is the interface. Content over chrome. Flat and square. Nothing without a job.
 
@@ -12,7 +14,7 @@ Type is the interface. Content over chrome. Flat and square. Nothing without a j
 7. Nothing empty, dead or disabled: hide it.
 8. Say it once.
 9. Content is at least 85% of a chat.
-10. 44px touch targets, 4.5:1 text, one left edge.
+10. 44px touch targets (28px controls on desktop), 4.5:1 text, one left edge.
 
 ## Tokens (`src/index.css`)
 | Token | Use |
@@ -30,14 +32,26 @@ The other names in that block are aliases for older call sites. Do not add uses.
 
 Radius is 0 everywhere, enforced by a global `!important` rule (radio inputs excepted). No shadows, blur or dividers.
 
-## Type
-Source Sans 3. `--t-hero` 64px (phone 44), weight 650, tracking -0.035em. `--t-head` 28px, 600. `--t-body` 18px. `--t-meta` 14px in `--text2`. Sentence case, tabular numbers, mono only for literal code.
+## Metrics
+Desktop (fine pointer, wider than 760px) is the default. Phone and coarse pointers get touch sizes. Use the tokens, never px in a component.
 
-## Space and motion
-`--margin` 48px (phone 20) is the left edge of everything. `--measure` 720px. 120/200/320ms, `--ease`, at most 8px of travel. The only loop is `.progress-line`, a 2px line shown after 400ms.
+| Token | Desktop | Touch |
+|---|---|---|
+| `--t-hero` (one per screen, 700, -.03em) | 32px | 44px |
+| `--t-head` (650, -.015em) | 20px | 28px |
+| `--t-body` / `--t-chat` / `--t-meta` | 14 / 15 / 12px | 17 / 17 / 14px |
+| `--list-w` | 288px | full (360px on a wide tablet) |
+| `--row-list` | 44px | 64px |
+| `--ctl` | 28px | 44px |
+| `--margin` / `--measure` | 24 / 760px | 20px / full |
+
+Source Sans 3, sentence case, tabular numbers, mono only for literal code. `--id-*` identity colours are for characters and per-agent data, never controls.
+
+## Motion
+120/200/320ms, `--ease`, at most 8px of travel (`src/motion.css`). The only loops are progress and visible character states.
 
 ## Frame (`features/shell/list-detail.tsx`)
-Desktop: a 360px column and the work. Phone: one of them, with "‹ Chats" on the way back. The frame draws "offline · retry" at the top, the activity line, and "System" or "‹ Chats" at the column foot. ⌥⌘1/2 switch views, ⌘K opens the palette.
+Desktop: the `--list-w` column and the work. Phone: one of them, with "‹ Chats" on the way back. The frame draws "offline · retry" at the top, the activity line, and "System" or "‹ Chats" at the column foot. ⌥⌘1/2 switch views, ⌘K opens the palette.
 
 ## Components
 - **Button:** primary is an ink fill, default a 2px edge, ghost a plain word, destructive red.

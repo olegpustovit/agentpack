@@ -97,7 +97,7 @@ export function SheetContent({ className, children, onKeyDown, ...props }: Compo
 }
 
 export function SheetTitle({ className, ...props }: ComponentProps<typeof DialogTitle>) {
-  return <DialogTitle className={cn("text-(length:--t-head) leading-tight font-semibold tracking-[-.02em]", className)} {...props} />;
+  return <DialogTitle className={cn("text-(length:--t-head) leading-tight font-[650] tracking-[-.015em]", className)} {...props} />;
 }
 
 export function SheetDescription({ className, ...props }: ComponentProps<typeof DialogDescription>) {
@@ -137,7 +137,7 @@ export function ConfirmAlertContent({
   const cancelRef = useRef<HTMLButtonElement>(null);
   return (
     <AlertDialogContent className="w-110 max-w-[calc(100vw-var(--s6)*2)] gap-(--s3) bg-(--raised) p-(--dlg-pad) shadow-(--e-sheet) ring-0" ref={guardOpeningTab} initialFocus={cancelRef} onKeyDown={wrapDialogTab}>
-      <AlertDialogTitle className="line-clamp-2 text-(length:--t-head) leading-tight font-semibold tracking-[-.02em]">{title}</AlertDialogTitle>
+      <AlertDialogTitle className="line-clamp-2 text-(length:--t-head) leading-tight font-[650] tracking-[-.015em]">{title}</AlertDialogTitle>
       <AlertDialogDescription className="text-(length:--fs) text-pretty text-(--fg2)">{description}</AlertDialogDescription>
       <AlertDialogFooter className="mt-(--s5) flex flex-row flex-wrap justify-end gap-(--s5) [&_button]:h-(--ctl)">
         <AlertDialogCancel ref={cancelRef} >

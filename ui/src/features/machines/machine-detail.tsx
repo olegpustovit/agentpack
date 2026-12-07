@@ -120,8 +120,8 @@ function MachineView({ machine }: { machine: Machine }) {
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-(--s5) pb-(--s6)">
-        <h1 tabIndex={-1} className="text-(length:--t-hero) leading-none font-[650] tracking-[-.015em] wrap-anywhere">{machine.name}</h1>
+      <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-(--s8) pb-(--s6)">
+        <h1 tabIndex={-1} className="text-(length:--t-hero) leading-[1.15] font-bold tracking-[-.03em] wrap-anywhere">{machine.name}</h1>
         <p className="mt-(--s3) flex flex-wrap items-center gap-x-(--s3) text-(length:--t-body)">
           {running > 0 && <Link to="/sessions" search={{ on: machine.id }} className="inline-flex min-h-(--ctl) items-center font-semibold underline decoration-2 underline-offset-4">{`${running} running`}</Link>}
           {state && <span className="text-(--text2)">{state}</span>}
@@ -184,15 +184,15 @@ function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] 
   const signingInAccount = accounts?.find((account) => account.harness === signingIn)
   return (
     <>
-      <ul aria-label="Agents" className="mt-8">
+      <ul aria-label="Agents" className="mt-(--s6)">
         {agents.filter((agent) => agent.installed).map((agent) => {
           const account = accounts?.find((item) => item.harness === agent.harness)
           const signedOut = account?.installed && !account.signedIn && !account.checkRequired
           const name = harnessName(agent.harness)
           return (
-            <li key={agent.harness} className="flex min-h-20 min-w-0 items-center gap-(--s4)">
+            <li key={agent.harness} className="flex min-h-(--row-list) min-w-0 items-center gap-(--s4)">
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{name}</span>
+                <span className="block truncate text-(length:--t-body) font-semibold">{name}</span>
                 <span className="block truncate text-(length:--t-meta) text-(--text2)">{[agent.version, account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : signedOut ? "signed out" : undefined].filter(Boolean).join(" · ")}</span>
               </span>
               {signedOut && account.methods.length > 0 && <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`Sign in to ${name}`} onClick={() => setSigningIn(agent.harness)}>Sign in</Word>}

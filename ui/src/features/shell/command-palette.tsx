@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react"
 import { Autocomplete } from "@base-ui/react/autocomplete"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ChartColumn, GitFork, GitPullRequest, History, Package, Plus, Server, Settings, Square, Minimize2, X } from "lucide-react"
+import { ChartColumn, GitFork, GitPullRequest, Package, Plus, Server, Settings, Square, Minimize2, X } from "lucide-react"
 import { Kbd } from "@/components/kit/feedback"
 import { ConfirmAlert, menuRow, menuSurface } from "@/components/kit/overlays"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -145,8 +145,7 @@ export default function CommandPalette({
   const entries: PaletteEntry[] = waiting.map((session) => sessionEntry(session, "Needs you"))
   if (open) entries.push(...sessionCommands(open))
   entries.push(
-    { id: "new", group: "Go to", label: "New session…", icon: <Plus aria-hidden />, run: () => void navigate({ to: "/sessions", search: { new: "1" } }) },
-    { id: "history", group: "Go to", label: "History", icon: <History aria-hidden />, run: () => void navigate({ to: "/sessions", search: { view: "history" } }) },
+    { id: "new", group: "Go to", label: "New chat", icon: <Plus aria-hidden />, run: () => void navigate({ to: "/sessions", search: { new: "1" } }) },
     ...views.map((view, index) => ({ id: `view:${view.id}`, group: "Go to", label: view.label, icon: <view.icon aria-hidden />, shortcut: `${mod}${index + 1}`, run: () => void navigate({ to: view.to }) })),
     { id: "usage", group: "Go to", label: "Usage", icon: <ChartColumn aria-hidden />, run: () => void navigate({ to: "/usage" }) },
     { id: "machines", group: "Go to", label: "Machines", icon: <Server aria-hidden />, run: () => void navigate({ to: "/machines/topology" }) },

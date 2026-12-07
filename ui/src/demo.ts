@@ -113,6 +113,9 @@ function override(url: URL, method: string): Reply | undefined {
   }
   if (path === "/api/usage") return { json: usage(Number(url.searchParams.get("from")), Number(url.searchParams.get("to"))) }
   if (path === "/api/limits") return { json: { limits: limits() } }
+  const issue = { fingerprint: "f1", title: "Peer pull timed out", status: "open", count: 14, first_seen: new Date(Date.now() - 864e5 * 3).toISOString(), last_seen: new Date(Date.now() - 36e5).toISOString(), counts: [{ node_id: "gateway", count: 14, last_version: "0.14.6" }] }
+  if (path === "/api/logs/issues") return { json: [issue] }
+  if (path === "/api/logs/issues/f1") return { json: issue }
   if (path === "/api/agents/shared") return { json: { agents: [{ harness: "cursor", state: "expired" }] } }
   if (path.endsWith("/conversation/config-options")) return { json: [
     select("mode", "Permissions", "manual", [["manual", "Manual"], ["acceptEdits", "Accept edits"], ["plan", "Plan"], ["bypass", "Bypass"]]),
