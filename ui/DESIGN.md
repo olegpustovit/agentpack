@@ -37,15 +37,19 @@ Desktop (fine pointer, wider than 760px) is the default. Phone and coarse pointe
 
 | Token | Desktop | Touch |
 |---|---|---|
-| `--t-hero` (one per screen, 700, -.03em) | 32px | 44px |
+| `--t-hero` (one per screen, 700, -.03em) | 24px | 44px |
 | `--t-head` (650, -.015em) | 20px | 28px |
 | `--t-body` / `--t-chat` / `--t-meta` | 14 / 15 / 12px | 17 / 17 / 14px |
 | `--list-w` | 288px | full (360px on a wide tablet) |
-| `--row-list` | 44px | 64px |
+| `--row-list` | 40px | 64px |
 | `--ctl` | 28px | 44px |
 | `--margin` / `--measure` | 24 / 760px | 20px / full |
 
 Source Sans 3, sentence case, tabular numbers, mono only for literal code. `--id-*` identity colours are for characters and per-agent data, never controls.
+
+## Page and actions
+Every work-pane page uses `.page` (left edge `--origin` 48px, 20px on touch; `--measure` 760px, tables to 1100px) and `.page-title` (24px/700, top 24px); section heads use `.section-title` (16px/650).
+Actions are a button (ink fill or 2px outline) or a bold ink word. Underline means a changeable value. Selection is weight plus a 3px ink bar. Grey is metadata only.
 
 ## Motion
 120/200/320ms, `--ease`, at most 8px of travel (`src/motion.css`). The only loops are progress and visible character states.

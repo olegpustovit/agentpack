@@ -566,7 +566,7 @@ function ActivityGroup({ items, end, fresh, machine, sessionId }: { items: Threa
   }
   return (
     <>
-      <details data-slot="tool-group" open={open} onToggle={onToggle} className="text-(length:--t-meta) text-(--text2)">
+      <details data-slot="tool-group" open={open} onToggle={onToggle} className="text-(length:--t-small) text-(--text2)">
         <summary aria-expanded={open} className={toolSummaryClass}>
           <span className="min-w-0 truncate tabular-nums">{detail || title}</span>
           {failed > 0 && <span className="shrink-0 font-semibold text-(--danger)">{failed} failed</span>}
@@ -626,7 +626,7 @@ function MessageContextMenu({
   )
 }
 
-const wordAction = "h-full font-semibold text-(--text) hover:underline"
+const wordAction = "h-full font-bold text-(--text) hover:bg-(--press)"
 
 function AgentBlock({
   text,
@@ -659,7 +659,7 @@ function AgentBlock({
         <AgentMessageBody text={text} streaming={streaming} filePrefix={filePrefix} />
       </MessageContextMenu>
       {actions && (
-        <div data-slot="answer-actions" className="flex h-8 items-center gap-5 text-(length:--t-meta) text-(--text2) opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden">
+        <div data-slot="answer-actions" className="flex h-5 items-center gap-5 text-(length:--t-meta) text-(--text2) opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden">
           <button type="button" className={wordAction} onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>
           {onQuote && <button type="button" className={wordAction} aria-label="Quote in reply" onClick={() => onQuote(text)}>Quote</button>}
           {onRetry && <button type="button" className={wordAction} aria-label="Retry last message" onClick={onRetry}>Retry</button>}
@@ -789,9 +789,9 @@ type Entry = ThreadItem | ThreadItem[] | { cards: { subagent: Subagent; item: Th
 function spaceAfter(entry: Entry, next?: Entry): string {
   const kind = (e?: Entry) => !e || Array.isArray(e) || "cards" in e ? "work" : e.kind
   const a = kind(entry), b = kind(next)
-  if (b === "user_message_chunk") return "pb-12"
+  if (b === "user_message_chunk") return "pb-8"
   if (a === "work" || b === "work") return "pb-2"
-  return "pb-6"
+  return "pb-3"
 }
 
 function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): Entry[] {
@@ -799,34 +799,32 @@ function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): E
   for (const subagent of Object.values(subagents)) if (subagent.toolCallId) byTool.set(subagent.toolCallId, subagent)
   const toolCallIds = new Set(items.flatMap((item) => item.kind === "tool" ? [(item.data as ToolPayload).toolCallId] : []))
   const out: Entry[] = []
-  let batch: ThreadItem[] = []
-  const flush = () => {
-    if (batch.length === 0) return
-    out.push([...batch])
-    batch = []
+  // The turn's one work line sits where its first step happened and collects the rest.
+  let work: ThreadItem[] | undefined
+  const step = (item: ThreadItem) => {
+    if (work) work.push(item)
+    else out.push(work = [item])
   }
   const card = (subagent: Subagent, item: ThreadItem) => {
-    flush()
     const previous = out.at(-1)
     if (previous && "cards" in previous) previous.cards.push({ subagent, item })
     else out.push({ cards: [{ subagent, item }] })
   }
   for (const item of items) {
-    if (item.kind === "agent_thought_chunk") batch.push(item)
+    if (item.kind === "agent_thought_chunk") step(item)
     else if (item.kind === "tool") {
       const spawned = byTool.get((item.data as ToolPayload).toolCallId ?? "")
       if (spawned) card(spawned, item)
-      else batch.push(item)
+      else step(item)
     } else if (item.kind === "subagent") {
       const subagent = subagents[(item.data as { id: string }).id]
       // A linked tool call shows this subagent's card in its place.
       if (subagent && !(subagent.toolCallId && toolCallIds.has(subagent.toolCallId))) card(subagent, item)
     } else if (item.kind !== "plan") {
-      flush()
+      if (item.kind === "user_message_chunk") work = undefined
       out.push(item)
     }
   }
-  flush()
   return out
 }
 

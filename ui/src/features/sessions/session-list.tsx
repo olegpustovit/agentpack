@@ -1,4 +1,3 @@
-import { CrewRow } from "@/features/crew/avatar"
 import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { rememberSession } from "@/features/shell/views"
@@ -19,7 +18,7 @@ import { sessionGlyphState } from "./session-status"
 type Confirm = { kind: "stop" | "restart" | "close"; rows: ListedSession[] }
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
-const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-semibold text-(--text) hover:underline underline-offset-4"
+const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-bold text-(--text) hover:bg-(--press)"
 
 // Needs you, then working, then by last activity: the app sorts, so nobody has to.
 function rank(session: ListedSession): number {
@@ -143,9 +142,8 @@ export function SessionList() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
-      <CrewRow />
-      <header className="flex shrink-0 flex-wrap items-baseline gap-x-(--s6) px-(--s5) pb-(--s3) max-[760px]:px-(--margin)">
-        <h1 className="me-auto text-(length:--t-hero) leading-[1.15] font-bold tracking-[-.03em]">Chats</h1>
+      <header className="mt-[20px] mb-(--s3) flex min-h-10 shrink-0 flex-wrap items-center gap-x-(--s6) px-(--s5) max-[760px]:mt-(--s3) max-[760px]:px-(--margin)">
+        <h1 className="page-title me-auto">Chats</h1>
         <Link to="." search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} replace data-ui="sidebar.new-session" className={word}>New</Link>
           {find === null ? (
             <button type="button" data-ui="sidebar.view-options" className={word} onClick={() => { setFind(""); requestAnimationFrame(() => findRef.current?.focus()) }}>Find</button>
@@ -158,7 +156,7 @@ export function SessionList() {
           )}
       </header>
 
-      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s4)" onKeyDown={onKeyDown}>
+      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto [--av-row:24px]" onKeyDown={onKeyDown}>
         <PendingInstalls />
         {rows.map((session) => {
           const key = rowKey(session)

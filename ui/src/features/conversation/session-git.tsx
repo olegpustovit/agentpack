@@ -127,7 +127,7 @@ export function ChatActionsMenu({ machine, sessionId, info, git, readOnly, child
   return (
     <>
       <Menu>
-        <MenuTrigger render={<button type="button" aria-label="Chat actions" className="min-h-(--ctl) font-semibold text-(--text) hover:underline underline-offset-4">More</button>} />
+        <MenuTrigger render={<button type="button" aria-label="Chat actions" className="min-h-(--ctl) shrink-0 cursor-pointer text-(length:--t-small) font-bold text-(--text) hover:bg-(--press)">More</button>} />
         <MenuContent align="end">
           {children}
           {worktree && (

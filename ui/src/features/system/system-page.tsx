@@ -32,7 +32,7 @@ export function Chapter({ id, title, action, children }: { id: string; title: st
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="min-w-0 scroll-mt-6 pt-12 first-of-type:pt-0">
       <div className="flex items-baseline gap-(--s4)">
-        <h2 id={`${id}-title`} className="min-w-0 flex-1 text-(length:--t-head) leading-tight font-[650] tracking-[-.015em]">{title}</h2>
+        <h2 id={`${id}-title`} className="section-title min-w-0 flex-1">{title}</h2>
         {action}
       </div>
       {children}
@@ -46,7 +46,8 @@ export function SystemPage() {
   const expired = useQuery(sharedSignInsQuery).data?.some((row) => row.state === "expired") ?? false
   return (
     <div ref={ref} className="h-full min-h-0 overflow-y-auto">
-      <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-(--s8) pb-[40vh] max-[760px]:pt-3">
+      <div className="page pb-[75vh]! max-[760px]:pt-3!">
+        {/* The column carries the visible "System" title on desktop. */}
         <h1 tabIndex={-1} className="sr-only">System</h1>
         <Attention />
         {/* One lime region: an expired sign-in outranks a low limit. */}

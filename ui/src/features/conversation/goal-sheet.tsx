@@ -92,8 +92,8 @@ export function GoalPill({
     ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}>Resume</Button>
     : null
   return (
-    <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden px-(--margin) text-(length:--t-meta) text-(--text2)">
-      <div className="mx-auto flex min-h-(--ctl) w-full max-w-(--measure) items-center gap-3">
+    <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden px-(--origin) text-(length:--t-meta) text-(--text2)">
+      <div className="flex min-h-(--ctl) w-full max-w-(--measure) items-center gap-3">
         <button type="button" aria-expanded={open} data-ui="goal.details" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-(--s3) self-stretch text-start outline-none focus-visible:ring-2 focus-visible:ring-(--accent)">
           {goal ? (
             <>
@@ -126,7 +126,7 @@ export function GoalPill({
         )}
       </div>
       {open && goal && (
-        <div className="mx-auto flex w-full max-w-(--measure) flex-col gap-(--s2) py-(--s3)">
+        <div className="flex w-full max-w-(--measure) flex-col gap-(--s2) py-(--s3)">
           <p className="whitespace-pre-wrap text-(--fg) [overflow-wrap:anywhere]">{goal.objective}</p>
           {goal.checks && <p className="text-(--fg2)"><span className="text-(--fg3)">Done when: </span>{goal.checks}</p>}
           {goal.last_reason && <p className="text-(--fg2)"><span className="text-(--fg3)">Last check: </span>{goal.last_reason}</p>}
@@ -134,7 +134,7 @@ export function GoalPill({
         </div>
       )}
       {open && plan.length > 0 && (
-        <ol className="mx-auto flex w-full max-w-(--measure) flex-col py-(--s2)">
+        <ol className="flex w-full max-w-(--measure) flex-col py-(--s2)">
           {plan.map((entry, index) => {
             const completed = entry.status === "completed"
             const active = entry.status === "in_progress"

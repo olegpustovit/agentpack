@@ -81,7 +81,7 @@ export function Vault() {
   }, [connected, queryClient])
   const add = (
     <Menu>
-      <MenuTrigger render={<Word className="font-semibold underline decoration-2 underline-offset-4">Add</Word>} />
+      <MenuTrigger render={<Word>Add</Word>} />
       <MenuContent align="end" className="w-max">
         <MenuItem onClick={() => setAdding("")}>Connection…</MenuItem>
         <MenuItem onClick={() => setAddingSecret(true)}>Secret…</MenuItem>
@@ -94,8 +94,8 @@ export function Vault() {
   )
   const frame = (children: ReactNode, secrets: string[] = []) => (
     <section aria-label="Vault" className="min-w-0 pt-(--s5)">
-      <div className="flex items-end gap-(--s4)">
-        <h3 className="min-w-0 flex-1 pb-(--s2) text-(length:--t-meta) text-(--text2)">Vault</h3>
+      <div className="flex max-w-[560px] items-center gap-(--s4)">
+        <h3 className="section-title min-w-0 flex-1">Vault</h3>
         {add}
       </div>
       <VaultAgents onSignIn={setSigningIn} />
@@ -204,7 +204,7 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
         </div>}
       </div>
       {problem && connection.kind === "oauth" && !feedback && (
-        <Word className="font-semibold underline decoration-2 underline-offset-4" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Reconnect</Word>
+        <Word disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Reconnect</Word>
       )}
       <Menu>
         <MenuTrigger render={<RowMoreButton aria-label={`${connection.label} actions`} className="opacity-100 data-popup-open:opacity-100" />} />
@@ -260,7 +260,7 @@ function InstalledRow({ server }: { server: InstalledServer }) {
         <p className="truncate text-(length:--t-body)">{server.name}</p>
         <p className="truncate text-(length:--t-meta) text-(--text2)">{`not signed in · ${new URL(server.url).host}`}</p>
       </div>
-      <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`Sign in to ${server.name}`} disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in</Word>
+      <Word aria-label={`Sign in to ${server.name}`} disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in</Word>
     </li>
   )
 }
@@ -280,7 +280,7 @@ function RevokeAll() {
   return (
     <>
       <Menu>
-        <MenuTrigger render={<Word className="text-(length:--t-meta) text-(--text2)">MCP logins…</Word>} />
+        <MenuTrigger render={<Word>MCP logins…</Word>} />
         <MenuContent align="end" className="w-max">
           <MenuItem danger disabled={revoke.isPending} onClick={() => setConfirming(true)}>Sign out of all OAuth logins…</MenuItem>
         </MenuContent>

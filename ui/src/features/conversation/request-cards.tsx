@@ -1,4 +1,4 @@
-import { useId, useState } from "react"
+import { useId, useState, type ReactNode } from "react"
 import { Kbd } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -33,7 +33,7 @@ function RequestFailure({ machine, action, error, retry }: { machine: string; ac
   )
 }
 
-export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer }: RequestCardProps) {
+export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, who, count }: RequestCardProps & { who?: ReactNode; count?: string }) {
   const ask = item.data as ElicitationPayload & { optionIds?: string[]; allowMultiple?: boolean }
   const [selected, setSelected] = useState<string[]>([])
   const [retryAnswer, setRetryAnswer] = useState<() => void>()
@@ -57,9 +57,13 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer }
   const link = ask.agentElicitationId ? ask.url ?? ask.prompt : undefined
   const stacked = (ask.choices ?? []).some(long)
   return (
-    <div data-slot="elicitation-card" data-ui="request.ask" className="slab px-(--margin) py-(--s6)">
-      <div className="mx-auto max-w-(--measure)">
-      <p className="text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{ask.prompt ?? "Input needed"}</p>
+    <div data-slot="elicitation-card" data-ui="request.ask" className="slab p-(--s6)">
+      <div>
+      <div className="flex items-start gap-(--s4)">
+        {who}
+        <p className="text-(length:--t-head) leading-tight font-[650] tracking-[-.01em]">{ask.prompt ?? "Input needed"}</p>
+        {count && <span role="status" className="shrink-0 text-(length:--t-small) leading-5">{count}</span>}
+      </div>
       {ask.resolved ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Answered: {answerSummary(ask, result?.value)}</p> : ask.inactive ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">No longer active</p> : submitted !== undefined ? (
         <p role="status" className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">
           {answer.isPending ? "Sending answer…" : `Answered: ${answerSummary(ask, submitted)}`}
@@ -290,8 +294,11 @@ export function PermissionCard({
   sessionId,
   readOnly,
   agent,
+  who,
+  count,
   onAnswer,
-}: RequestCardProps & { agent?: string }) {
+}: RequestCardProps & { agent?: string; who?: ReactNode; count?: string }) {
+  const [more, setMore] = useState(false)
   const perm = item.data as PermissionPayload
   const scopeId = useId()
   const [retryAnswer, setRetryAnswer] = useState<() => void>()
@@ -331,45 +338,48 @@ export function PermissionCard({
   const deny = options.find((option) => optionKind(option) === "reject_once")
   const allow = options.find((option) => optionKind(option) === "allow_once")
   const rest = options.filter((option) => option !== deny && option !== allow)
-  const outline = "border-2 border-(--on-signal)"
-  const choice = (option: PermissionOption, className: string, describedBy?: string) => (
-    <button key={option.id} type="button" disabled={!perm.requestId} aria-describedby={describedBy} onClick={() => answer.mutate(option.id)}
-      className={`min-h-8 min-w-28 px-(--s6) max-[760px]:min-h-14 pointer-coarse:min-h-14 text-(length:--t-body) font-semibold ${className}`}>
+  const choice = (option: PermissionOption, primary: boolean, describedBy?: string) => (
+    <Button key={option.id} type="button" variant={primary ? "primary" : "default"} disabled={!perm.requestId} aria-describedby={describedBy} onClick={() => answer.mutate(option.id)}
+      className="cursor-pointer text-(length:--t-small) font-bold max-[760px]:h-11 max-[760px]:flex-1 pointer-coarse:h-11">
       {optionLabel(option)}
-    </button>
+    </Button>
   )
   return (
-    <div data-slot="permission-card" data-ui="request.permission" role="group" aria-label={`Permission request: ${perm.tool ?? "Permission"}`} tabIndex={-1} className="slab px-(--margin) py-(--s6)">
-      <div className="mx-auto flex max-w-(--measure) flex-col gap-(--s4)">
-        <p className="text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">Allow {agent || "the agent"} to {permissionVerb(perm.tool)}?</p>
-        {perm.summary && <pre data-slot="permission-command" className="max-h-40 overflow-auto font-(family-name:--mono) text-(length:--t-meta) whitespace-pre-wrap break-words">{perm.summary}</pre>}
+    <div data-slot="permission-card" data-ui="request.permission" role="group" aria-label={`Permission request: ${perm.tool ?? "Permission"}`} tabIndex={-1} className="slab p-(--s6)">
+      <div className="flex flex-wrap items-center gap-x-(--s6) gap-y-(--s4)">
+        <div className="min-w-0 flex-1 basis-72">
+          <div className="flex items-start gap-(--s4)">
+            {who}
+            <p className="text-(length:--t-head) leading-tight font-[650] tracking-[-.01em]">Allow {agent || "the agent"} to {permissionVerb(perm.tool)}?</p>
+            {count && <span role="status" className="shrink-0 text-(length:--t-small) leading-5">{count}</span>}
+          </div>
+          {perm.summary && <pre data-slot="permission-command" className="mt-(--s2) max-h-32 overflow-auto font-(family-name:--mono) text-(length:--t-small) whitespace-pre-wrap break-words">{perm.summary}</pre>}
+        </div>
         {readOnly ? <p>Saved request · read-only</p> : (
-          <>
-            <div className="flex flex-wrap gap-(--s4)">
-              {deny && choice(deny, outline)}
-              {allow && choice(allow, "bg-(--on-signal) text-(--signal)")}
-              {!deny && !allow && rest.map((option) => choice(option, outline))}
-            </div>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-(--s4) max-[760px]:w-full">
             {(deny || allow) && rest.length > 0 && (
-              <details>
-                <summary className="flex min-h-(--ctl) cursor-pointer list-none items-center font-semibold underline underline-offset-4 [&::-webkit-details-marker]:hidden">More options</summary>
-                <div className="flex flex-wrap items-start gap-3">
-                  {rest.map((option, index) => {
-                    const id = remembersPermission(optionKind(option)) ? `${scopeId}-${index}` : undefined
-                    return (
-                      <div key={option.id} className="flex flex-col gap-1">
-                        {choice(option, outline, id)}
-                        {id && <p id={id} className="text-(length:--t-meta)">Agent remembers this choice</p>}
-                      </div>
-                    )
-                  })}
-                </div>
-              </details>
+              <button type="button" aria-expanded={more} onClick={() => setMore(!more)} className="min-h-(--ctl) cursor-pointer text-(length:--t-small) font-bold hover:bg-(--press)">More options</button>
             )}
-          </>
+            {deny && choice(deny, false)}
+            {allow && choice(allow, true)}
+            {!deny && !allow && rest.map((option) => choice(option, false))}
+          </div>
         )}
-        {answer.error && <RequestFailure machine={machine} action="answer a permission request" error={answer.error} retry={retryAnswer} />}
       </div>
+      {!readOnly && more && (deny || allow) && (
+        <div className="mt-(--s4) flex flex-wrap items-start justify-end gap-3">
+          {rest.map((option, index) => {
+            const id = remembersPermission(optionKind(option)) ? `${scopeId}-${index}` : undefined
+            return (
+              <div key={option.id} className="flex flex-col gap-1">
+                {choice(option, false, id)}
+                {id && <p id={id} className="text-(length:--t-meta)">Agent remembers this choice</p>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {answer.error && <RequestFailure machine={machine} action="answer a permission request" error={answer.error} retry={retryAnswer} />}
     </div>
   )
 }

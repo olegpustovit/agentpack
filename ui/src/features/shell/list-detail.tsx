@@ -16,7 +16,7 @@ export function ListDetail({ list, children }: { list: ReactNode; children: Reac
   if (!phone) {
     return (
       <div className="grid h-full min-h-0 grid-cols-[var(--column,var(--list-w))_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
-        <div role="region" aria-label="Sidebar" className="flex min-h-0 min-w-0 flex-col pt-(--s5)">
+        <div role="region" aria-label="Sidebar" className="flex min-h-0 min-w-0 flex-col">
           <ConnectionWords />
           <div className="flex min-h-0 flex-1 flex-col">{list}</div>
           <ActivityViewer />
@@ -52,7 +52,7 @@ function Work({ children }: { children: ReactNode }) {
   )
 }
 
-const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-[650] hover:underline underline-offset-4"
+const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-bold hover:bg-(--press)"
 
 function BackWord() {
   // A subagent view keeps its own way back to the chat.
@@ -65,17 +65,17 @@ function BackWord() {
   )
 }
 
-// The view switch: one word. Offline machines are named beside it only when there are some.
+// Where else there is to go. Offline machines are named beside it only when there are some.
 function ColumnFoot() {
   const { view } = useRoutePosition()
   const offline = useMachines().filter((machine) => !machine.online).length
+  // System's own column already lists these.
+  if (view === "system") return null
   return (
-    <nav aria-label="Views" className="flex shrink-0 items-baseline justify-between gap-(--s4) px-(--margin) py-(--s4) max-[760px]:py-(--s2)">
-      {view === "system"
-        ? <Link to="/sessions" data-ui="toolbar.view-sessions" className={word}>‹ Chats</Link>
-        : <Link to="/usage" data-ui="toolbar.view-system" className={word}>System</Link>}
-      {offline > 0 && view !== "system" && (
-        <Link to="/machines/topology" className="inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:underline">
+    <nav aria-label="Views" className="flex shrink-0 items-center gap-(--s4) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
+      <Link to="/usage" data-ui="toolbar.view-system" className={word}>System</Link>
+      {offline > 0 && (
+        <Link to="/machines/topology" className="ms-auto inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:bg-(--press)">
           {plural(offline, "machine")} offline
         </Link>
       )}

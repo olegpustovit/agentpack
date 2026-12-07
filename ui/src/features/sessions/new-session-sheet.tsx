@@ -6,7 +6,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { FieldError } from "@/components/kit/forms"
 import { basename, harnessName, plural } from "@/lib/format"
 import { Picker, type Choice } from "./picker"
-import { hero, meta, pane, quiet, word } from "./galley"
+import { hero, meta, pane, quiet, word, value as underlined } from "./galley"
 import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
@@ -540,7 +540,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   }
 
   const option = (label: string, current: NonNullable<typeof modelOption>, chosen: string | undefined, set: typeof setModelPicks) => (
-    <Picker label={label} className={quiet} value={current.items.find((item) => item.value === (chosen ?? current.value))?.label ?? label} current={chosen ?? automaticChoice}
+    <Picker label={label} className={cn(quiet, underlined)} value={current.items.find((item) => item.value === (chosen ?? current.value))?.label ?? label} current={chosen ?? automaticChoice}
       items={launchChoices(current, label)} onPick={(value) => {
         if (optionScope) set((picks) => ({ ...picks, [optionScope]: value }))
         start.reset()
@@ -564,11 +564,11 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
           event.preventDefault()
           void attachFiles(Array.from(event.dataTransfer.files))
         }}
-        className={cn(pane, "gap-(--s8) min-[761px]:pt-[16vh] max-[760px]:pt-[max(var(--s5),var(--safe-t))]")}
+        className={cn(pane, "gap-(--s6) max-[760px]:pt-[max(var(--s5),var(--safe-t))]!")}
       >
-        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s6) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-head) font-[650] tracking-[-.015em]">‹ Chats</button>}
+        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s4) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-body) font-bold">‹ Chats</button>}
         <h1 className={hero}>New chat</h1>
-        <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-(length:--t-head) leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
+        <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
             <Picker label="Project" className={bold} value={projectName} current={project?.key} items={projectItems}
               open={projectOpen} onOpenChange={(open) => { setProjectOpen(open); if (!open) { setBrowseFolders(false); setQuery("") } }}
@@ -628,7 +628,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
         {Boolean(place && row) && (
           <fieldset disabled={!mutable} className="m-0 flex min-w-0 flex-col border-0 p-0">
             {view === "chat" && (
-              <div className="relative flex min-w-0 flex-col bg-(--surface) focus-within:shadow-[inset_0_-3px_0_var(--ring)]">
+              <div className="relative flex min-w-0 flex-col border-b-2 border-(--edge) bg-(--surface) focus-within:shadow-[0_1px_0_var(--ring)]">
                 {spans.some((span) => span.command) && (
                   <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden p-(--s4) text-(length:--t-body) wrap-break-word whitespace-pre-wrap text-transparent">
                     {spans.map((span, index) => span.command ? <mark key={index} data-command className="bg-(--press) text-transparent">{span.text}</mark> : span.text)}{" "}
@@ -688,7 +688,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                     }
                   }}
                   placeholder={resuming ? "Message (optional)" : "Message"}
-                  className="relative block field-sizing-content max-h-[40dvh] min-h-32 w-full resize-none bg-transparent p-(--s4) text-(length:--t-body) outline-none placeholder:text-(--text2)"
+                  className="relative block field-sizing-content max-h-[40dvh] min-h-[118px] w-full resize-none bg-transparent p-(--s4) text-(length:--t-chat) outline-none placeholder:text-(--text2)"
                 />
                 <ComposerHintsMenu id={hintsId} placement="below" activeIndex={activeHint} title={hintTitle} hints={composerHints} onPick={pickHint}
                   query={slashQuery(beforeCaret)?.query ?? ""} agentName={harnessName(harnessId)} />
@@ -702,7 +702,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
               </div>
             )}
             {view === "chat" && imageError && <FieldError className="pt-(--s2)">{imageError}</FieldError>}
-            <div className="flex min-w-0 items-start gap-(--s4)">
+            <div className="flex min-w-0 items-center gap-(--s4) pt-(--s4)">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-(--s4)">
                 {view === "chat" && <>
                   <input ref={fileRef} type="file" multiple className="hidden" onChange={(event) => {
@@ -710,17 +710,17 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                     event.currentTarget.value = ""
                     void attachFiles(files)
                   }} />
-                  <button type="button" aria-label="Attach files" disabled={reading} onClick={() => fileRef.current?.click()} className={quiet}>Add</button>
+                  <button type="button" aria-label="Attach files" disabled={reading} onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
                   {modelOption && option("Model", modelOption, chosenModel, setModelPicks)}
                   {effortOption && option("Reasoning", effortOption, chosenEffort, setEffortPicks)}
                 </>}
                 {modes.length > 1 && (
-                  <Picker label="Mode" className={quiet} value={modeValue === "default" ? "Default mode" : modeValue} current={modeValue}
+                  <Picker label="Mode" className={cn(quiet, underlined)} value={modeValue === "default" ? "Default mode" : modeValue} current={modeValue}
                     items={modes.map((name) => ({ value: name, label: name === "default" ? "Default mode" : name }))}
                     onPick={(value) => { setMode(value); setResumeId("") }} />
                 )}
                 {branch && (canWorktree || checkouts.length > 1) && (
-                  <Picker label="Branch" className={quiet} value={branch} current={createsWorktree ? "new" : continued?.key ?? place?.key}
+                  <Picker label="Branch" className={cn(quiet, underlined)} value={branch} current={createsWorktree ? "new" : continued?.key ?? place?.key}
                     items={[...checkouts.map((entry) => ({ value: entry.key, label: checkoutName(entry) })), ...(canWorktree ? [{ value: "new", label: "New worktree" }] : [])]}
                     onPick={chooseCheckout} />
                 )}
@@ -733,7 +733,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                   : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
               </div>
               {!start.isPending && !start.outcomeUnknown && !blocked && (
-                <button type="submit" data-ui="sidebar.start-chat" className="mt-(--s2) inline-flex h-(--row-h-2) shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">{startLabel}</button>
+                <button type="submit" data-ui="sidebar.start-chat" className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-small) font-bold text-(--bg)">{startLabel}</button>
               )}
             </div>
           </fieldset>

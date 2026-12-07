@@ -16,7 +16,7 @@ import { TerminalScreen } from "./terminal-screen"
 
 const defaultHeight = 260
 const heightKey = "agentpack.terminal-panel-height"
-const control = "min-h-(--ctl) shrink-0 font-semibold text-(--text) underline-offset-4 hover:underline"
+const control = "min-h-(--ctl) shrink-0 font-bold text-(--text) hover:bg-(--press)"
 type Place = "chat" | "main" | "home"
 
 function shellName(shell: SessionInfo) {

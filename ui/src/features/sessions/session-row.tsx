@@ -140,7 +140,7 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
             tabIndex={tabStop ? 0 : -1}
             data-row-key={rowKey(session)}
             data-ui="row.open"
-            className="flex min-h-(--row-list) items-center gap-(--s2) px-(--s5) max-[760px]:px-(--margin) max-[760px]:py-2 hover:bg-(--press) focus-visible:bg-(--press)"
+            className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) max-[760px]:px-(--margin) max-[760px]:py-2 hover:bg-(--press) focus-visible:bg-(--press)"
           >
             <Avatar session={session} />
             <span className="min-w-0 flex-1">
