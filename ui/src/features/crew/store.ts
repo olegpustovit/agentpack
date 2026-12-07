@@ -25,6 +25,7 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener)
 }
 
+export const hasCrew = () => state.agents.length > 0
 export const useCrew = () => useSyncExternalStore(subscribe, () => state)
 export const seedCrew = (agents: CrewAgent[], chats: Record<string, string>) => set({ agents, chats })
 export const saveAgent = (agent: CrewAgent) =>

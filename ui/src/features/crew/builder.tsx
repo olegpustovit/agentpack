@@ -90,8 +90,8 @@ export function AgentBuilder({ id }: { id?: string }) {
           onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "h-24 shrink-0 resize-none py-(--s3)")} />
         <div className="flex items-center gap-(--s5)">
           <button type="submit" className={primary}>Save</button>
-          <Link to="/agents" className={word}>Cancel</Link>
-          {saved && <button type="button" className={cn(word, "ms-auto self-center")} onClick={() => { removeAgent(saved.id); void navigate({ to: "/agents" }) }}>Delete agent</button>}
+          <Link to="/agents/crew" className={word}>Cancel</Link>
+          {saved && <button type="button" className={cn(word, "ms-auto self-center")} onClick={() => { removeAgent(saved.id); void navigate({ to: "/agents/crew" }) }}>Delete agent</button>}
         </div>
       </form>
     </div>

@@ -4,8 +4,9 @@ import type { Page } from "@playwright/test"
 import blobImage from "../tests/fixtures/blank-terminal.png?inline"
 import transcript from "../../testdata/acp/full.jsonl?raw"
 import { CREW } from "./features/crew/squish"
-import { seedCrew } from "./features/crew/store"
-import { fleetNodes, fleetSessions, mockAPI, session } from "../tests/helpers"
+import { assignChat, seedCrew } from "./features/crew/store"
+import { getThreads, seedThreads, updateThread } from "./features/threads/store"
+import { fleetNodes, fleetSessions, identity, mockAPI, session } from "../tests/helpers"
 
 function memoryStorage(): Storage {
   const data: Record<string, string> = {}
@@ -69,13 +70,68 @@ const chats = [session, ...["local", ...fleetNodes.map((node) => node.id)].flatM
     last_used: new Date(Date.now() - index * index * 600_000).toISOString(),
   }))
 
+// Open with #/?noagents for the app of someone who has no agents.
+const noAgents = location.hash.includes("noagents")
+
 // Personal agents (crew lane): three seeded, some chats started with them.
-seedCrew([
+if (!noAgents) seedCrew([
   // The lab's own Pip, Honey and Orbie: same seeds and traits.
   { id: "pip", name: "Pip", seed: 7, traits: CREW[0]!, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.", project: "alpha" },
   { id: "honey", name: "Honey", seed: 12, traits: CREW[1]!, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.", project: "" },
   { id: "orbie", name: "Orbie", seed: 64, traits: CREW[6]!, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.", project: "" },
 ], Object.fromEntries(chats.flatMap((row, index) => index % 4 === 0 ? [[row.id, ["pip", "honey", "orbie"][(index / 4) % 3]!]] : [])))
+
+// The builds the agents' threads started.
+const builds = [
+  { chat: 1, agent: "pip", title: "Cut the v0.14.7 changelog", state: "working" },
+  { chat: 3, agent: "pip", title: "Check installers on Windows", state: "idle" },
+  { chat: 5, agent: "pip", title: "Port the Galley tokens to the app", state: "working" },
+].map(({ chat, agent, title, state }) => {
+  const row = chats[chat]!
+  row.title = title
+  row.conversation_state = state
+  row.harness = "claude"
+  return { id: row.id, agent }
+})
+
+const said = (by: string | undefined, text: string) => ({ kind: by ? "agent_message_chunk" : "user_message_chunk", data: { by, text: { text } } })
+const build = (index: number) => ({ kind: "build", data: { sessionId: builds[index]!.id } })
+const hours = (n: number) => Date.now() - n * 3_600_000
+const thread = (id: string, title: string, agents: string[], at: number, items: { kind: string; data: unknown }[]) =>
+  ({ id, title, agents, at, items: items.map((item, index) => ({ ...item, seq: index + 1 })) })
+
+if (!noAgents) {
+  for (const { id, agent } of builds) assignChat(id, agent)
+  seedThreads([
+    thread("weekly-release", "Weekly release", ["pip", "honey"], hours(0.2), [
+      said(undefined, "Ship v0.14.7 this week. Pip takes the code, Honey writes the notes."),
+      said("pip", "I'm starting two builds: the changelog here, and an installer check on Windows."),
+      build(0),
+      build(1),
+      said("pip", "Windows passes. The installer writes to `~/.local/bin` and leaves PATH alone."),
+      said("honey", "Draft notes are ready: install commands first, then four fixes and one change to peer sync."),
+      said(undefined, "Keep the sync line short."),
+      said("honey", "Done. It now reads: “Peers pair on first contact.” Publishing is all that's left."),
+      { kind: "permission", data: { by: "honey", requestId: "publish", tool: "Bash", summary: "gh release publish v0.14.7", options: [{ id: "deny", label: "Deny", kind: "reject_once" }, { id: "allow", label: "Allow once", kind: "allow_once" }] } },
+    ]),
+    thread("galley", "Plan the Galley rollout", ["pip"], hours(1), [
+      said(undefined, "Plan the Galley rollout. Nothing may get slower."),
+      said("pip", "Three steps: tokens, then the chat, then System. Each ships on its own."),
+      said(undefined, "Start with tokens."),
+      said("pip", "On it. The size budget stays at 30 KB of CSS."),
+      build(2),
+      said("pip", "Colour and type are ported. Next is spacing."),
+    ]),
+    thread("inbox", "Inbox triage", ["orbie"], hours(19), [
+      said(undefined, "Go through last night's check failures."),
+      said("orbie", "Seven reports, two causes."),
+      said("orbie", "Five are one flaky peer pull on kyiv-grid. Two are an expired Cursor sign-in."),
+      said(undefined, "Retry the pull and remind me about Cursor."),
+      said("orbie", "The retry passed."),
+      said("orbie", "Cursor still needs you to sign in under System. Nothing else is open."),
+    ]),
+  ])
+}
 
 const select = (id: string, name: string, currentValue: string, options: string[][]) =>
   ({ type: "select", id, name, currentValue, options: options.map(([value, label]) => ({ value, name: label })) })
@@ -129,7 +185,11 @@ const started: Record<string, string> = {}
 function conversation(id: string) {
   // A closed chat asks nothing: its title and one reply.
   const first = started[id] ?? older.find((chat) => chat.id === id)?.title
-  const base = first === undefined ? transcript.trim().split("\n") : [
+  // The fixture's clock starts at zero, which reads as a turn running for decades.
+  const base = first === undefined ? transcript.trim().split("\n").map((line, index) => {
+    const entry = JSON.parse(line) as { ts: number }
+    return JSON.stringify({ ...entry, ts: Date.now() - 120_000 + index * 1000 })
+  }) : [
     { seq: 1, ts: Date.now(), kind: "user_message_chunk", payload: { text: { text: first } } },
     { seq: 2, ts: Date.now(), kind: "agent_message_chunk", payload: { text: { text: id in started ? "On it. I'll read the project first." : "Done." } } },
   ].map((entry) => JSON.stringify(entry))
@@ -137,10 +197,42 @@ function conversation(id: string) {
   return [...base, ...added].join("\n") + "\n"
 }
 
+// The fixture asks twice: one permission, one question.
+function settle(id: string) {
+  const row = chats.find((chat) => chat.id === id)
+  if (row && (answers[id]?.length ?? 0) >= 2) row.conversation_state = "idle"
+}
+
+function answerThread(id: string, requestId: string, optionId: string) {
+  picks[id] = [requestId, optionId]
+  updateThread(id, (row) => ({ ...row, items: row.items.map((item) => item.kind === "permission" && (item.data as { requestId: string }).requestId === requestId
+    ? { ...item, data: { ...(item.data as object), resolved: true, result: { optionId } } } : item) }))
+}
+
+// Answers last as long as the tab, reloads included; a sandboxed frame has no storage, but keeps its name.
+const picks: Record<string, [string, string]> = {}
+const remember = () => { window.name = JSON.stringify({ answers, picks }) }
+try {
+  const saved = JSON.parse(window.name) as { answers: typeof answers; picks: typeof picks }
+  Object.assign(answers, saved.answers)
+  for (const id of Object.keys(answers)) settle(id)
+  for (const [id, [request, option]] of Object.entries(saved.picks)) answerThread(id, request, option)
+} catch {
+  // A first visit has nothing saved.
+}
+
 // The event stream is silent here, so a change refetches what shows it.
 const changed = () => setTimeout(() => void import("./router").then(({ queryClient }) => queryClient.invalidateQueries()), 50)
 
 function post(url: URL, body: Record<string, string>): Reply | undefined {
+  const inThread = /^\/api\/sessions\/([^/]+)\/conversation\/(permission|prompt)$/.exec(url.pathname)
+  const thread = inThread && getThreads().find((row) => row.id === decodeURIComponent(inThread[1]!))
+  if (inThread && thread) {
+    if (inThread[2] === "permission") answerThread(thread.id, body.request_id!, body.option_id!)
+    else updateThread(thread.id, (row) => ({ ...row, at: Date.now(), items: [...row.items, { ...said(undefined, body.text!), seq: row.items.length + 1 }] }))
+    remember()
+    return { json: {} }
+  }
   const answered = /^\/api\/sessions\/([^/]+)\/conversation\/(permission|elicitation)$/.exec(url.pathname)
   if (answered) {
     const id = decodeURIComponent(answered[1]!)
@@ -148,9 +240,8 @@ function post(url: URL, body: Record<string, string>): Reply | undefined {
     done.push(answered[2] === "permission"
       ? { kind: "permission_result", payload: { requestId: body.request_id, optionId: body.option_id } }
       : { kind: "elicitation_result", payload: { elicitationId: body.elicitation_id, value: body.value } })
-    // The fixture asks twice: one permission, one question.
-    const row = chats.find((chat) => chat.id === id)
-    if (row && done.length >= 2) row.conversation_state = "idle"
+    settle(id)
+    remember()
     changed()
     return { json: {} }
   }
@@ -183,6 +274,7 @@ function override(url: URL, method: string, body: () => Record<string, string>):
     const node = url.searchParams.get("node")
     return { json: node ? chats.filter((row) => "node_id" in row && row.node_id === node) : chats }
   }
+  if (path === "/api/identity") return { json: { ...identity, node: { ...identity.node, version: "0.9.2" } } }
   if (path === "/api/usage") return { json: usage(Number(url.searchParams.get("from")), Number(url.searchParams.get("to"))) }
   if (path === "/api/limits") return { json: { limits: limits() } }
   const issue = { fingerprint: "f1", title: "Peer pull timed out", status: "open", count: 14, first_seen: new Date(Date.now() - 864e5 * 3).toISOString(), last_seen: new Date(Date.now() - 36e5).toISOString(), counts: [{ node_id: "gateway", count: 14, last_version: "0.14.6" }] }

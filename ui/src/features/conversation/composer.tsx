@@ -212,7 +212,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
 export function Composer({
   composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact,
   starting, resumable, awaitingSignIn, needsUpdate, stopping, onStop, onFork, onSwitchTerminal, onGoalCommand,
-  threadScrollRef, stickToBottomRef, children,
+  threadScrollRef, stickToBottomRef, children, to,
 }: {
   composer: ReturnType<typeof useComposer>
   machine: string
@@ -221,7 +221,9 @@ export function Composer({
   info?: SessionInfo
   parent: ThreadState
   history: ReturnType<typeof useHistoryPaging>
-  chatConfig: ReturnType<typeof useChatConfig>
+  /** Absent in an agent thread, which shows `to` instead of the model controls. */
+  chatConfig?: ReturnType<typeof useChatConfig>
+  to?: ReactNode
   commands: AgentCommand[]
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
@@ -565,8 +567,9 @@ export function Composer({
                 void attachFiles(files)
               }}
             />
+            {to}
             <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className="min-h-(--ctl) shrink-0 cursor-pointer hover:bg-(--press)">Attach</button>
-            <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />
+            {chatConfig && <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />}
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
               {confirmAgent && (
                 <ConfirmAlertContent
@@ -583,7 +586,7 @@ export function Composer({
             </ConfirmAlert>
             {switchAgent.isPending && switchAgent.input ? (
               <span role="status" className="truncate px-(--s2) text-(length:--fs-sm) text-(--fg2)">Switching to {harnessName(switchAgent.input)}…</span>
-            ) : (
+            ) : chatConfig && (
               <ModelEffortControl
                 config={chatConfig}
                 harness={info?.harness}

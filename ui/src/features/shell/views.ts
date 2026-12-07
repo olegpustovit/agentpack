@@ -1,9 +1,10 @@
 import { createHashHistory, useRouterState, type RouterHistory } from "@tanstack/react-router"
-import { MonitorCog, Terminal } from "lucide-react"
+import { Bot, MonitorCog, Terminal } from "lucide-react"
 import { onSignOut } from "@/lib/persist"
 
 export const views = [
-  { id: "sessions", label: "Chats", to: "/sessions", icon: Terminal },
+  { id: "agents", label: "Agents", to: "/agents", icon: Bot },
+  { id: "sessions", label: "Build", to: "/sessions", icon: Terminal },
   { id: "system", label: "System", to: "/usage", icon: MonitorCog },
 ] as const
 
@@ -45,8 +46,7 @@ const systemSegments = ["system", "usage", "machines", "settings"]
 export function routePosition(pathname: string) {
   const [, first = "", ...rest] = pathname.split("/")
   if (systemSegments.includes(first)) return { view: "system", detail: first !== "system" }
-  // The Agents page is itself a detail: on a phone it replaces the chat list.
-  return { view: first, detail: first === "agents" || rest.some(Boolean) }
+  return { view: first, detail: rest.some(Boolean) }
 }
 
 export function useRoutePosition() {

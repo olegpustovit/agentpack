@@ -37,6 +37,7 @@ import { helperSubagents, isOpenRequest } from "./reducer"
 import { latestUserPrompt, quoteMessage, signInNotice, ThreadView } from "./thread-view"
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { Avatar } from "@/features/crew/avatar"
+import { FromThread } from "@/features/threads/from-thread"
 import { cn } from "@/lib/utils"
 import { GoalPill, parseGoalCommand, useGoalActions, type GoalAction } from "./goal-sheet"
 import { subagentRunning } from "./subagent-card"
@@ -67,7 +68,7 @@ function currentPlan(items: ThreadItem[]): PlanEntry[] {
   return plan
 }
 
-function RequestDock({ items, machine, sessionId, agent, who }: { items: ThreadItem[]; machine: string; sessionId: string; agent: string; who?: ReactNode }) {
+export function RequestDock({ items, machine, sessionId, agent, who }: { items: ThreadItem[]; machine: string; sessionId: string; agent: string; who?: ReactNode }) {
   const [answered, setAnswered] = useState<number[]>([])
   // An answered request leaves at once, so the next one (or nothing) shows while the answer travels.
   const open = items.filter(isOpenRequest)
@@ -473,6 +474,7 @@ export default function ConversationPane({
             )}
             <span className="min-w-0 shrink-[3] truncate text-(length:--t-meta) text-(--text2)">{[subtitle, branch].filter(Boolean).join(" · ")}</span>
             {listed && <span className="flex shrink-0 [--av-row:20px]"><Avatar session={listed} /></span>}
+            {!phone && <FromThread sessionId={sessionId} />}
             {info?.archived_at ? <span className="shrink-0 text-(length:--t-meta) text-(--text2)">In History · read-only</span> : offline ? (
               <>
                 <span className="min-w-0 truncate text-(length:--t-meta) text-(--text2)">Offline · saved history{lastSync ? ` · last seen ${relativeTime(new Date(lastSync), waitNow)}` : ""}</span>
@@ -497,6 +499,7 @@ export default function ConversationPane({
             </ChatActionsMenu>
           )}
         </header>
+        {phone && <div className="flex shrink-0 px-(--origin)"><FromThread sessionId={sessionId} /></div>}
         {archiveUnavailable && <p className="px-(--origin) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p>}
         <div
           ref={threadScrollRef}

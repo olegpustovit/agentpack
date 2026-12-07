@@ -791,6 +791,7 @@ function spaceAfter(entry: Entry, next?: Entry): string {
   const a = kind(entry), b = kind(next)
   if (b === "user_message_chunk") return "pb-8"
   if (a === "work" || b === "work") return "pb-2"
+  if (a === "author" || a === "build" && b === "build") return "pb-0"
   return "pb-3"
 }
 
@@ -927,6 +928,7 @@ export function ThreadView({
   scrollRef,
   pinRequests,
   retry: liveRetry,
+  custom,
 }: {
   readOnly?: boolean
   agent?: string
@@ -954,6 +956,8 @@ export function ThreadView({
   pinRequests?: boolean
   /** A model request the agent is retrying; it replaces the working line while the turn runs. */
   retry?: LiveRetry
+  /** Draws kinds only the caller knows: an agent thread's name lines and builds. */
+  custom?: (item: ThreadItem) => ReactNode
 }) {
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
@@ -1092,7 +1096,7 @@ export function ThreadView({
     const isLastAgent = entry === lastAgent
     return (
       <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
-        <ThreadItemView
+        {custom && (entry.kind === "author" || entry.kind === "build") ? custom(entry) : <ThreadItemView
           item={entry === signIn && authHarness && !(entry.data as NoticePayload).harness
             ? { ...entry, data: { ...(entry.data as NoticePayload), harness: authHarness, description: "Sign in again to continue this chat." } }
             : entry}
@@ -1109,7 +1113,7 @@ export function ThreadView({
           streaming={isLastAgent && working}
           fresh={fresh(entry)}
           meta={isLastAgent && !working ? turnMeta(lastTurn, entry.ts) : undefined}
-        />
+        />}
       </div>
     )
   }

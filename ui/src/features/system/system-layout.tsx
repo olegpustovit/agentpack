@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
+import { useCrew } from "@/features/crew/store"
 import { ListDetail } from "@/features/shell/list-detail"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { cn } from "@/lib/utils"
@@ -9,6 +10,7 @@ const sections = ["usage", "machines", "settings"] as const
 // Desktop: the section words are the left column. A phone shows the page itself and scrolls.
 export default function SystemLayout({ children }: { children: ReactNode }) {
   const phone = useIsPhone()
+  const crew = useCrew().agents.length > 0
   const { path, hash } = useRouterState({ select: (state) => ({ path: state.location.pathname, hash: state.location.hash }) })
   const linked = sections.find((id) => id === hash) ?? (hash ? "settings" : "usage")
   const [seen, setSeen] = useState<(typeof sections)[number]>()
@@ -38,7 +40,7 @@ export default function SystemLayout({ children }: { children: ReactNode }) {
     <nav aria-label="System" className="flex flex-col">
       <div className="flex h-10 shrink-0 items-center justify-between gap-(--s4) mt-[20px] px-(--s5) mb-(--s3)">
         <p aria-hidden className="page-title">System</p>
-        <Link to="/sessions" data-ui="toolbar.view-sessions" className="inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-bold hover:bg-(--press)">‹ Chats</Link>
+        <Link to="/" data-ui="toolbar.view-sessions" className="inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-bold hover:bg-(--press)">‹ {crew ? "Agents" : "Build"}</Link>
       </div>
       {sections.map((id) => (
         <button key={id} type="button" onClick={() => go(id)} aria-current={id === current ? "true" : undefined}
@@ -46,7 +48,7 @@ export default function SystemLayout({ children }: { children: ReactNode }) {
           {id}
         </button>
       ))}
-      <Link to="/agents" className={item}>Agents</Link>
+      <Link to="/agents/crew" className={item}>Agents</Link>
     </nav>
   )
   return <ListDetail list={phone && path === "/system" ? children : words}>{children}</ListDetail>

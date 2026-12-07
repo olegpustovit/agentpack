@@ -70,7 +70,7 @@ export function MotionPage() {
   return (
     <div className="h-full overflow-y-auto px-(--margin) py-(--s8)">
       <div className="mx-auto max-w-[60rem]">
-        <Link to="/sessions" className={wordButton}>‹ Chats</Link>
+        <Link to="/sessions" className={wordButton}>‹ Build</Link>
         <h1 className="text-(length:--t-hero) font-bold tracking-[-0.03em]">Motion</h1>
         <p className="max-w-(--measure)">Motion says where something came from or that it changed. 120, 200 or 320ms, one curve, at most 8px, never on hover. Reduced motion turns all of it off.</p>
         {motions.map((motion) => <Specimen key={motion.id} motion={motion} />)}

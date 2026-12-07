@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
+import { useCrew } from "@/features/crew/store"
 import { useMachines } from "@/features/machines/queries"
 import { plural } from "@/lib/format"
 import { ActivityViewer } from "./activity"
@@ -57,10 +58,13 @@ const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font
 function BackWord() {
   // A subagent view keeps its own way back to the chat.
   const { view } = useRoutePosition()
+  const crew = useCrew().agents.length > 0
   if (view === "sessions" && new URLSearchParams(location.hash.split("?")[1]).has("sub")) return null
   return (
     <div className="shrink-0 px-(--margin)">
-      <Link to="/sessions" data-ui="toolbar.back" className={word}>‹ Chats</Link>
+      {view === "agents"
+        ? <Link to={crew ? "/agents" : "/sessions"} data-ui="toolbar.back" className={word}>‹ {crew ? "Agents" : "Build"}</Link>
+        : <Link to="/sessions" data-ui="toolbar.back" className={word}>‹ Build</Link>}
     </div>
   )
 }
@@ -69,10 +73,12 @@ function BackWord() {
 function ColumnFoot() {
   const { view } = useRoutePosition()
   const offline = useMachines().filter((machine) => !machine.online).length
+  const crew = useCrew().agents.length > 0
   // System's own column already lists these.
   if (view === "system") return null
   return (
     <nav aria-label="Views" className="flex shrink-0 items-center gap-(--s4) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
+      {view === "agents" && crew && <Link to="/agents/crew" data-ui="toolbar.crew" className={word}>Crew</Link>}
       <Link to="/usage" data-ui="toolbar.view-system" className={word}>System</Link>
       {offline > 0 && (
         <Link to="/machines/topology" className="ms-auto inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:bg-(--press)">

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react"
+import { useState, type KeyboardEvent } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
+import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
 import { terminalPool } from "@/features/terminal/pool"
-import { use as trackUse } from "@/lib/telemetry"
 import { projectPage, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
 import { lastActivity, rowKey, treeSessions, type ListedSession } from "./group"
@@ -18,7 +18,6 @@ import { sessionGlyphState } from "./session-status"
 type Confirm = { kind: "stop" | "restart" | "close"; rows: ListedSession[] }
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
-const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-bold text-(--text) hover:bg-(--press)"
 
 // Needs you, then working, then by last activity: the app sorts, so nobody has to.
 function rank(session: ListedSession): number {
@@ -33,7 +32,6 @@ export function SessionList() {
   const router = useRouter()
   const search = useSearch({ strict: false }) as { q?: string }
   const [find, setFind] = useState<string | null>(search.q ?? null)
-  const findRef = useRef<HTMLInputElement>(null)
   const [sheet, setSheet] = useState<SheetState | null>(null)
   const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
@@ -56,19 +54,6 @@ export function SessionList() {
     .toSorted((a, b) => rank(a) - rank(b) || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
   const manyMachines = new Set(sessions.map((session) => session.machine)).size > 1
   const tabStop = rows.some((row) => rowKey(row) === routeKey) ? routeKey : rows[0] && rowKey(rows[0])
-
-  useEffect(() => {
-    function onFind(event: globalThis.KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-        event.preventDefault()
-        trackUse("key.find")
-        setFind((current) => current ?? "")
-        requestAnimationFrame(() => findRef.current?.focus())
-      }
-    }
-    window.addEventListener("keydown", onFind)
-    return () => window.removeEventListener("keydown", onFind)
-  }, [])
 
   function openRow(row: ListedSession, replace = false) {
     void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: true, replace })
@@ -142,19 +127,8 @@ export function SessionList() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
-      <header className="mt-[20px] mb-(--s3) flex min-h-10 shrink-0 flex-wrap items-center gap-x-(--s6) px-(--s5) max-[760px]:mt-(--s3) max-[760px]:px-(--margin)">
-        <h1 className="page-title me-auto">Chats</h1>
-        <Link to="." search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} replace data-ui="sidebar.new-session" className={word}>New</Link>
-          {find === null ? (
-            <button type="button" data-ui="sidebar.view-options" className={word} onClick={() => { setFind(""); requestAnimationFrame(() => findRef.current?.focus()) }}>Find</button>
-          ) : (
-            <input ref={findRef} aria-label="Find a chat" placeholder="Name, project, machine" value={find}
-              onChange={(event) => setFind(event.currentTarget.value)}
-              onKeyDown={(event) => { if (event.key === "Escape") setFind(null) }}
-              onBlur={() => { if (!find) setFind(null) }}
-              className="order-last min-h-(--ctl) w-full min-w-0 border-0 border-b-2 border-(--edge) bg-transparent text-(length:--t-body) outline-none placeholder:text-(--text2)" />
-          )}
-      </header>
+      <ColumnHead view="sessions" find={find} onFind={setFind} findLabel="Find a chat" findHint="Name, project, machine"
+        create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
 
       <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto [--av-row:24px]" onKeyDown={onKeyDown}>
         <PendingInstalls />

@@ -23,6 +23,7 @@ import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { requestTerminal } from "@/features/terminal/shortcuts"
 import { views } from "./views"
+import { hasCrew } from "@/features/crew/store"
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 const mod = isMac ? "⌘" : "Ctrl+"
@@ -146,7 +147,7 @@ export default function CommandPalette({
   if (open) entries.push(...sessionCommands(open))
   entries.push(
     { id: "new", group: "Go to", label: "New chat", icon: <Plus aria-hidden />, run: () => void navigate({ to: "/sessions", search: { new: "1" } }) },
-    ...views.map((view, index) => ({ id: `view:${view.id}`, group: "Go to", label: view.label, icon: <view.icon aria-hidden />, shortcut: `${mod}${index + 1}`, run: () => void navigate({ to: view.to }) })),
+    ...views.map((view, index) => ({ id: `view:${view.id}`, group: "Go to", label: view.label, icon: <view.icon aria-hidden />, shortcut: `${mod}${index + 1}`, run: () => void navigate({ to: view.to }) })).filter((item) => hasCrew() || item.id !== "view:agents"),
     { id: "usage", group: "Go to", label: "Usage", icon: <ChartColumn aria-hidden />, run: () => void navigate({ to: "/usage" }) },
     { id: "machines", group: "Go to", label: "Machines", icon: <Server aria-hidden />, run: () => void navigate({ to: "/machines/topology" }) },
     { id: "settings", group: "Go to", label: "Settings", icon: <Settings aria-hidden />, run: () => void navigate({ to: "/settings" }) },

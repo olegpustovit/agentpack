@@ -566,7 +566,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
         }}
         className={cn(pane, "gap-(--s6) max-[760px]:pt-[max(var(--s5),var(--safe-t))]!")}
       >
-        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s4) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-body) font-bold">‹ Chats</button>}
+        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s4) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-body) font-bold">‹ Build</button>}
         <h1 className={hero}>New chat</h1>
         <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
@@ -614,7 +614,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                 setHarness(agent ? null : id)
                 setResumeId("")
               }}
-              foot={[{ label: "New agent…", onClick: () => void navigate({ to: "/agents/$id", params: { id: "new" } }) }, ...(view === "terminal" && chatUnavailableHint ? [] : [{
+              foot={[{ label: crew.agents.length ? "New agent…" : "Create an agent", onClick: () => void navigate({ to: "/agents/crew/$id", params: { id: "new" } }) }, ...(view === "terminal" && chatUnavailableHint ? [] : [{
                 label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
                 onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
               }])]} />
