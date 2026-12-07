@@ -3,7 +3,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils"
 import { meta } from "./galley"
 
-export type Choice = { value: string; label: string; detail?: ReactNode; disabled?: boolean }
+export type Choice = { value: string; label: string; detail?: ReactNode; icon?: ReactNode; disabled?: boolean }
 
 const row = "flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left text-(length:--t-body) outline-none hover:bg-(--press) focus-visible:bg-(--press)"
 const SHOWN = 7
@@ -17,7 +17,7 @@ function arrows(event: KeyboardEvent<HTMLElement>) {
 }
 
 // A word that opens its choices: at most seven, then type to filter.
-export function Picker({ label, value, current, items, onPick, className, search, onSearch, foot, panel, open, onOpenChange }: {
+export function Picker({ label, value, current, items, onPick, className, search, onSearch, foot, panel, open, onOpenChange, shown = SHOWN }: {
   label: string
   value: string
   current?: string
@@ -32,6 +32,8 @@ export function Picker({ label, value, current, items, onPick, className, search
   panel?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  // How many choices show before typing is needed.
+  shown?: number
 }) {
   const [ownOpen, setOwnOpen] = useState(false)
   const [text, setText] = useState("")
@@ -49,7 +51,7 @@ export function Picker({ label, value, current, items, onPick, className, search
       <PopoverContent align="start" aria-label={label} onKeyDown={arrows}
         className="max-h-[min(30rem,var(--available-height))] w-[min(24rem,calc(100vw-var(--s6)))] gap-0 overflow-y-auto rounded-none bg-(--bg) p-0 py-(--s2) text-(--text) shadow-[0_0_0_2px_var(--text)] ring-0">
         {panel ?? <>
-          {(onSearch || items.length > SHOWN) && (
+          {(onSearch || items.length > shown) && (
             <input autoFocus aria-label={`Filter ${label.toLowerCase()}`} placeholder={onSearch ? "Type a name or path" : "Type to filter"} value={needle}
               autoComplete="off" spellCheck={false}
               onChange={(event) => { setText(event.target.value); onSearch?.(event.target.value) }}
@@ -60,8 +62,9 @@ export function Picker({ label, value, current, items, onPick, className, search
               }}
               className="mx-(--s4) mb-(--s2) min-h-(--ctl) shrink-0 border-b-2 border-(--edge) bg-transparent text-(length:--t-body) outline-none placeholder:text-(--text2) focus:border-(--ring)" />
           )}
-          {matched.slice(0, SHOWN).map((item) => (
-            <button key={item.value} type="button" aria-current={item.value === current || undefined} onClick={() => pick(item.value)} className={cn(row, "aria-[current]:font-[650]")}>
+          {matched.slice(0, shown).map((item) => (
+            <button key={item.value} type="button" aria-current={item.value === current || undefined} onClick={() => pick(item.value)} className={cn(row, "aria-[current]:font-[650]", item.icon && "items-center")}>
+              {item.icon}
               <span className="min-w-0 flex-1 truncate">{item.label}</span>
               {item.detail && <span className={cn(meta, "max-w-[55%] shrink-0 truncate font-normal")}>{item.detail}</span>}
             </button>

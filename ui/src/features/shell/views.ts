@@ -45,7 +45,8 @@ const systemSegments = ["system", "usage", "machines", "settings"]
 export function routePosition(pathname: string) {
   const [, first = "", ...rest] = pathname.split("/")
   if (systemSegments.includes(first)) return { view: "system", detail: first !== "system" }
-  return { view: first, detail: rest.some(Boolean) }
+  // The Agents page is itself a detail: on a phone it replaces the chat list.
+  return { view: first, detail: first === "agents" || rest.some(Boolean) }
 }
 
 export function useRoutePosition() {

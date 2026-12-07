@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useRouter } from "@tanstack/react-router"
 import { api, ApiError, LOCAL } from "@/lib/api"
+import { assignChat } from "@/features/crew/store"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import type { SessionInfo } from "@/lib/api-types"
@@ -12,7 +13,7 @@ import { search } from "@/lib/search"
 
 // `prompt` is the new chat's first queued message.
 // A new worktree's branch is named from the prompt.
-export type StartInput = { machine: string; directory: string; harness: string; mode: string; view: SessionView; agentSessionId?: string; prompt?: string; sendOnResume?: boolean; images?: FirstImage[]; model?: string; effort?: string; worktree?: string; carry?: boolean; forkFrom?: string; switchFrom?: string; gitIdentity?: string; github?: { account: string; owner: string; name: string; branch: string } }
+export type StartInput = { machine: string; directory: string; harness: string; mode: string; view: SessionView; agentSessionId?: string; prompt?: string; sendOnResume?: boolean; images?: FirstImage[]; model?: string; effort?: string; worktree?: string; carry?: boolean; forkFrom?: string; switchFrom?: string; gitIdentity?: string; crew?: string; github?: { account: string; owner: string; name: string; branch: string } }
 
 const chatClaims = new Map<string, Promise<SessionInfo>>()
 const sessionSearch = search({ q: "text", group: "text", tab: "text" })
@@ -51,6 +52,7 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
       }, ...(current ?? []).filter((row) => row.id !== id && row.id !== info.id)]
     })
     review?.onAccepted?.(input)
+    if (input.crew) assignChat(info.id, input.crew)
     if (review) {
       // Remove the sheet from the history entry that Back will return to.
       if (router.state.location.search.new === "1" || router.state.location.search.new === 1) {

@@ -32,14 +32,14 @@ export const saveAgent = (agent: CrewAgent) =>
 export const removeAgent = (id: string) => set({ ...state, agents: state.agents.filter((a) => a.id !== id) })
 export const assignChat = (sessionId: string, agentId: string) => set({ ...state, chats: { ...state.chats, [sessionId]: agentId } })
 
-// Built-in harness mascots: lab characters and seeds in the identity colours.
-const lab = (index: number, color: Traits["color"]) => ({ seed: CREW[index]!.seed, traits: { ...CREW[index]!, color } })
-export const MASCOTS: Record<string, { seed: number; traits: Traits }> = {
-  claude: { seed: 4, traits: { color: "tangerine" } },
-  codex: lab(3, "cobalt"),
-  cursor: lab(2, "violet"),
-  grok: lab(4, "sun"),
-  opencode: lab(5, "aqua"),
-  omp: { seed: 18, traits: { color: "pink" } },
-  agy: { seed: 27, traits: { color: "tomato" } },
+// Built-in harness mascots: lab characters and seeds. The colour always comes from the base agent.
+const lab = (index: number) => ({ seed: CREW[index]!.seed, traits: CREW[index]! })
+export const MASCOTS: Record<string, { seed: number; traits?: Traits }> = {
+  claude: { seed: 4 },
+  codex: lab(3),
+  cursor: lab(2),
+  grok: lab(4),
+  opencode: lab(5),
+  omp: { seed: 18 },
+  agy: { seed: 27 },
 }

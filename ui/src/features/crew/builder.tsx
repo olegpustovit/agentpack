@@ -1,111 +1,97 @@
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { harnessName } from "@/lib/format"
+import { FieldError } from "@/components/kit/forms"
+import { useMachineQueries } from "@/features/machines/queries"
+import { hero, meta, pane, pick, primary, word } from "@/features/sessions/galley"
+import { Picker } from "@/features/sessions/picker"
+import { projectsQuery } from "@/features/sessions/queries"
+import { basename, harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { Crew, type CrewState } from "./crew"
-import { BODY, COLORS, EYES, MOTIONS, MOUTHS, generate, type Traits } from "./generator"
+import { Crew } from "./crew"
+import { BODY, EYES, MOUTHS, generate, type Traits } from "./generator"
 import { MASCOTS, removeAgent, saveAgent, useCrew, type CrewAgent } from "./store"
 
 const MODELS: Record<string, string[]> = {
   claude: ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
   codex: ["GPT-6.2 Sol", "GPT-6.2 Astra"],
 }
-const STATES: Record<CrewState, string> = { idle: "Idle", working: "Working", needs: "Needs you", done: "Done", asleep: "Asleep" }
 const randomSeed = () => (Math.random() * 1e6) | 0
 const title = (value: string) => value[0]!.toUpperCase() + value.slice(1)
+// New chat's field: surface fill, ink rule under the focused one.
+const field = "w-full min-w-0 border-b-2 border-(--text) bg-(--surface) px-(--s4) text-(length:--t-body) outline-none placeholder:text-(--text2) focus:shadow-[inset_0_-1px_0_var(--text)]"
 
-const field = "h-(--ctl) w-full min-w-0 border-b-2 border-(--edge) bg-transparent text-(length:--t-body) outline-none placeholder:text-(--text2) focus:border-(--ring)"
-const row = "grid grid-cols-[120px_minmax(0,1fr)] items-baseline gap-(--s3) max-[760px]:grid-cols-1 max-[760px]:gap-0"
-const quiet = "inline-flex h-(--ctl) cursor-pointer items-center text-(length:--t-body) text-(--text2) underline-offset-4 hover:text-(--text) hover:underline aria-pressed:font-[650] aria-pressed:text-(--text)"
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className={row}><span className="text-(length:--t-meta) text-(--text2)">{label}</span>{children}</label>
-}
-
-function Words<T extends string>({ label, options, value, onPick }: { label: string; options: readonly T[]; value: T; onPick: (value: T) => void }) {
+function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div role="group" aria-label={label} className={row}>
-      <span className="text-(length:--t-meta) text-(--text2)">{label}</span>
-      <div className="flex flex-wrap gap-x-(--s3)">
-        {options.map((option) => <button key={option} type="button" aria-pressed={option === value} onClick={() => onPick(option)} className={quiet}>{title(option)}</button>)}
-      </div>
+    <div className="grid min-h-(--ctl) grid-cols-[120px_minmax(0,1fr)] items-center gap-(--s3)">
+      <span className={meta}>{label}</span>
+      <div className="min-w-0">{children}</div>
     </div>
   )
 }
+
+function Choose({ label, value, options, onPick }: { label: string; value: string; options: { value: string; label: string }[]; onPick: (value: string) => void }) {
+  return (
+    <Row label={label}>
+      <Picker label={label} className={pick} current={value} value={options.find((option) => option.value === value)?.label ?? "Custom"} items={options} onPick={onPick} />
+    </Row>
+  )
+}
+
+const words = (values: readonly string[]) => values.map((value) => ({ value, label: title(value) }))
 
 export function AgentBuilder({ id }: { id?: string }) {
   const { agents } = useCrew()
   const saved = agents.find((agent) => agent.id === id)
   const [draft, setDraft] = useState<CrewAgent>(() => saved ?? { id: "", name: "", seed: randomSeed(), traits: {}, harness: "claude", model: "Opus 5.5", instructions: "", project: "" })
-  const [state, setState] = useState<CrewState>("idle")
+  const [missing, setMissing] = useState(false)
   const navigate = useNavigate()
+  const projects = Object.values(useMachineQueries(projectsQuery).byMachine).flatMap((query) => query?.data ?? []).map((row) => basename(row.directory))
   const look = generate(draft.seed, draft.traits)
   // The preset whose every trait the character already has, if any.
-  const matching = <K extends string>(presets: Record<K, object>) =>
-    (Object.keys(presets) as K[]).find((key) => Object.entries(presets[key]).every(([name, value]) => look[name as keyof typeof look] === value)) ?? ("" as K)
+  const matching = (presets: Record<string, Traits>) =>
+    Object.keys(presets).find((key) => Object.entries(presets[key]!).every(([name, value]) => look[name as keyof typeof look] === value)) ?? ""
   const set = (patch: Partial<CrewAgent>) => setDraft((current) => ({ ...current, ...patch }))
   const trait = (patch: Traits) => setDraft((current) => ({ ...current, traits: { ...current.traits, ...patch } }))
   const models = MODELS[draft.harness]
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <form aria-label={saved ? saved.name : "New agent"} className="flex w-full max-w-[1040px] flex-col gap-(--s5) p-(--margin)"
+      <form noValidate aria-label={saved ? saved.name : "New agent"} className={cn(pane, "gap-(--s5)")}
         onSubmit={(event) => {
           event.preventDefault()
           const name = draft.name.trim()
-          if (!name) return
-          saveAgent({ ...draft, name, id: draft.id || `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${draft.seed}` })
-          void navigate({ to: "/sessions" })
+          if (!name) return setMissing(true)
+          const agent = { ...draft, name, id: draft.id || `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${draft.seed}` }
+          saveAgent(agent)
+          void navigate({ to: "/sessions", search: { new: "1", with: agent.id } })
         }}>
-        <h1 className="text-(length:--t-hero) leading-none font-bold tracking-[-.03em] wrap-anywhere">{saved ? saved.name : "New agent"}</h1>
-        <div className="grid grid-cols-[minmax(0,320px)_minmax(0,1fr)] items-start gap-(--s6) max-[900px]:grid-cols-1">
-          <div className="flex flex-col items-center gap-(--s3) min-[901px]:sticky min-[901px]:top-0">
-            <Crew seed={draft.seed} traits={draft.traits} state={state} size="min(100%, 320px)" label={`${draft.name || "New agent"}, ${STATES[state].toLowerCase()}`} />
-            <div role="group" aria-label="Preview state" className="flex flex-wrap justify-center gap-x-(--s3)">
-              {(Object.keys(STATES) as CrewState[]).map((key) => <button key={key} type="button" aria-pressed={key === state} onClick={() => setState(key)} className={quiet}>{STATES[key]}</button>)}
-            </div>
-          </div>
-          <div className="flex min-w-0 flex-col gap-(--s3)">
-            <Field label="Name"><input required autoFocus={!saved} maxLength={18} value={draft.name} onChange={(event) => set({ name: event.target.value })} className={field} /></Field>
-            <Field label="Base agent">
-              <select value={draft.harness} onChange={(event) => set({ harness: event.target.value, model: MODELS[event.target.value]?.[0] ?? "" })} className={field}>
-                {Object.keys(MASCOTS).map((harness) => <option key={harness} value={harness}>{harnessName(harness)}</option>)}
-              </select>
-            </Field>
-            {models && <Field label="Model">
-              <select value={draft.model} onChange={(event) => set({ model: event.target.value })} className={field}>
-                {models.map((model) => <option key={model}>{model}</option>)}
-              </select>
-            </Field>}
-            <Field label="Instructions">
-              <textarea rows={4} value={draft.instructions} placeholder="Sent ahead of the first message" onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "field-sizing-content h-auto max-h-64 resize-none py-(--s1)")} />
-            </Field>
-            <Field label="Default project"><input value={draft.project} placeholder="Last used" onChange={(event) => set({ project: event.target.value })} className={field} /></Field>
-
-            <div className="mt-(--s4) flex items-baseline justify-between">
-              <h2 className="text-(length:--t-head) font-[650] tracking-[-.015em]">Look</h2>
-              <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={cn(quiet, "font-semibold text-(--text)")}>Shuffle</button>
-            </div>
-            <div role="group" aria-label="Colour" className={row}>
-              <span className="text-(length:--t-meta) text-(--text2)">Colour</span>
-              <div className="flex flex-wrap gap-(--s2)">
-                {COLORS.map((color) => (
-                  <button key={color} type="button" aria-label={title(color)} title={title(color)} aria-pressed={color === draft.traits.color} onClick={() => trait({ color })}
-                    style={{ background: `var(--id-${color})` }} className="size-(--ctl) cursor-pointer aria-pressed:shadow-[0_0_0_2px_var(--bg),0_0_0_4px_var(--text)]" />
-                ))}
-              </div>
-            </div>
-            <Words label="Body" options={Object.keys(BODY) as (keyof typeof BODY)[]} value={matching(BODY)} onPick={(body) => trait(BODY[body])} />
-            <Words label="Eyes" options={Object.keys(EYES) as (keyof typeof EYES)[]} value={matching(EYES)} onPick={(eyes) => trait(EYES[eyes])} />
-            <Words label="Mouth" options={MOUTHS} value={look.mouth as (typeof MOUTHS)[number]} onPick={(mouth) => trait({ mouth })} />
-            <Words label="Motion" options={Object.keys(MOTIONS) as (keyof typeof MOTIONS)[]} value={matching(MOTIONS)} onPick={(motion) => trait(MOTIONS[motion])} />
-
-            <div className="mt-(--s4) flex items-center gap-(--s5)">
-              {draft.name.trim() && <button type="submit" className="inline-flex h-(--ctl) cursor-pointer items-center bg-(--text) px-(--s5) text-(length:--t-body) font-[650] text-(--bg)">Save</button>}
-              <Link to="/sessions" className={quiet}>Cancel</Link>
-              {saved && <button type="button" className={cn(quiet, "ms-auto")} onClick={() => { removeAgent(saved.id); void navigate({ to: "/sessions" }) }}>Delete agent</button>}
-            </div>
-          </div>
+        <h1 className={hero}>{saved ? saved.name : "New agent"}</h1>
+        <div className="flex items-center gap-(--s5)">
+          <Crew seed={draft.seed} traits={draft.traits} harness={draft.harness} size={120} label={draft.name || "New agent"} />
+          <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={cn(word, "self-center")}>Shuffle</button>
+        </div>
+        <div className="flex flex-col gap-(--s2)">
+          <Row label="Name">
+            <input autoFocus={!saved} aria-label="Name" aria-invalid={missing || undefined} maxLength={18} value={draft.name}
+              onChange={(event) => { setMissing(false); set({ name: event.target.value }) }} className={cn(field, "h-8")} />
+            {missing && <FieldError className="pt-(--s1)">Give the agent a name.</FieldError>}
+          </Row>
+          <Choose label="Base agent" value={draft.harness} options={Object.keys(MASCOTS).map((value) => ({ value, label: harnessName(value) }))}
+            onPick={(harness) => set({ harness, model: MODELS[harness]?.[0] ?? "" })} />
+          {models && <Choose label="Model" value={draft.model} options={models.map((value) => ({ value, label: value }))} onPick={(model) => set({ model })} />}
+          <Choose label="Default project" value={draft.project}
+            options={[{ value: "", label: "Last used" }, ...[...new Set([...projects, ...(draft.project ? [draft.project] : [])])].map((value) => ({ value, label: value }))]}
+            onPick={(project) => set({ project })} />
+          <Choose label="Body" value={matching(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
+          <Choose label="Eyes" value={matching(EYES)} options={words(Object.keys(EYES))} onPick={(key) => trait(EYES[key as keyof typeof EYES])} />
+          <Choose label="Mouth" value={look.mouth} options={words(MOUTHS)} onPick={(mouth) => trait({ mouth: mouth as (typeof MOUTHS)[number] })} />
+        </div>
+        <textarea aria-label="Instructions" value={draft.instructions} placeholder="Instructions, sent ahead of the first message"
+          onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "h-24 shrink-0 resize-none py-(--s3)")} />
+        <div className="flex items-center gap-(--s5)">
+          <button type="submit" className={primary}>Save</button>
+          <Link to="/agents" className={word}>Cancel</Link>
+          {saved && <button type="button" className={cn(word, "ms-auto self-center")} onClick={() => { removeAgent(saved.id); void navigate({ to: "/agents" }) }}>Delete agent</button>}
         </div>
       </form>
     </div>

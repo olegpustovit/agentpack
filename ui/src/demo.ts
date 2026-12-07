@@ -36,6 +36,17 @@ class Silent extends EventTarget {
 }
 Object.assign(window, { EventSource: Silent, WebSocket: Silent })
 
+// The artifact sandbox has no allow-forms, so a native submit never fires. Raise the event by hand.
+const submit = (form: HTMLFormElement, submitter?: HTMLElement) =>
+  form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }))
+HTMLFormElement.prototype.requestSubmit = function (submitter) { submit(this, submitter ?? undefined) }
+window.addEventListener("click", (event) => {
+  const button = (event.target as Element).closest?.("button")
+  if (event.defaultPrevented || button?.type !== "submit" || !button.form) return
+  event.preventDefault()
+  submit(button.form, button)
+})
+
 type Reply = { json?: unknown; body?: BodyInit; contentType?: string; status?: number }
 type Route = {
   request(): { url(): string; method(): string; postDataJSON(): unknown }
@@ -103,11 +114,72 @@ function limits() {
   return [one("claude", "Weekly", 64, 76, 7), one("codex", "5-hour", 14, 2.2, 5 / 24), one("cursor", "Monthly", 41, 290, 30), one("grok", "Weekly", 88, 120, 7)]
 }
 
+// Closed chats, found by Find.
+const older = ["Windows installer signs with the old certificate", "Windows installer leaves a stale PATH entry", "Move the pairing code to the Machines page", "Cache GitHub tag lists"]
+  .map((title, index) => ({
+    ...session, id: `older-${index}`, node_id: "gateway", reachable: true, transport: "acp", title, directory: "/work/alpha", harness: index % 2 ? "codex" : "claude",
+    conversation_state: "idle", last_used: new Date(Date.now() - 864e5 * (9 + index * 6)).toISOString(), closed_at: new Date(Date.now() - 864e5 * (8 + index * 6)).toISOString(),
+    state: { ...session.state, running: false },
+  }))
+
+// What this visit changed: answers per chat, and the first message of each chat started here.
+const answers: Record<string, { kind: string; payload: unknown }[]> = {}
+const started: Record<string, string> = {}
+
+function conversation(id: string) {
+  // A closed chat asks nothing: its title and one reply.
+  const first = started[id] ?? older.find((chat) => chat.id === id)?.title
+  const base = first === undefined ? transcript.trim().split("\n") : [
+    { seq: 1, ts: Date.now(), kind: "user_message_chunk", payload: { text: { text: first } } },
+    { seq: 2, ts: Date.now(), kind: "agent_message_chunk", payload: { text: { text: id in started ? "On it. I'll read the project first." : "Done." } } },
+  ].map((entry) => JSON.stringify(entry))
+  const added = (answers[id] ?? []).map((entry, index) => JSON.stringify({ seq: 100 + index, ts: Date.now(), ...entry }))
+  return [...base, ...added].join("\n") + "\n"
+}
+
+// The event stream is silent here, so a change refetches what shows it.
+const changed = () => setTimeout(() => void import("./router").then(({ queryClient }) => queryClient.invalidateQueries()), 50)
+
+function post(url: URL, body: Record<string, string>): Reply | undefined {
+  const answered = /^\/api\/sessions\/([^/]+)\/conversation\/(permission|elicitation)$/.exec(url.pathname)
+  if (answered) {
+    const id = decodeURIComponent(answered[1]!)
+    const done = (answers[id] ??= [])
+    done.push(answered[2] === "permission"
+      ? { kind: "permission_result", payload: { requestId: body.request_id, optionId: body.option_id } }
+      : { kind: "elicitation_result", payload: { elicitationId: body.elicitation_id, value: body.value } })
+    // The fixture asks twice: one permission, one question.
+    const row = chats.find((chat) => chat.id === id)
+    if (row && done.length >= 2) row.conversation_state = "idle"
+    changed()
+    return { json: {} }
+  }
+  if (url.pathname !== "/api/sessions") return
+  const id = body.id || `new-${chats.length}`
+  // A personal agent's instructions lead the message; the title is the person's own words.
+  const first = body.first_message ?? ""
+  const row = {
+    ...session, id, node_id: url.searchParams.get("node") ?? "gateway", reachable: true, directory: body.directory!, harness: body.harness!,
+    transport: body.transport ?? "acp", title: first.split("\n\n").at(-1) || "New chat", conversation_state: "idle", last_used: new Date().toISOString(),
+  }
+  started[id] = first.split("\n\n").at(-1)!
+  chats.unshift(row)
+  changed()
+  return { json: row }
+}
+
 // Same overrides as the review captures, on top of the shared fixtures.
-function override(url: URL, method: string): Reply | undefined {
+function override(url: URL, method: string, body: () => Record<string, string>): Reply | undefined {
   const path = url.pathname
+  if (method === "POST") return post(url, body())
   if (method !== "GET") return
+  const one = /^\/api\/sessions\/([^/]+)$/.exec(path)
+  if (one) {
+    const row = [...chats, ...older].find((chat) => chat.id === decodeURIComponent(one[1]!))
+    if (row) return { json: row }
+  }
   if (path === "/api/sessions") {
+    if (url.searchParams.get("history")) return { json: { sessions: older, next: "" } }
     const node = url.searchParams.get("node")
     return { json: node ? chats.filter((row) => "node_id" in row && row.node_id === node) : chats }
   }
@@ -122,7 +194,7 @@ function override(url: URL, method: string): Reply | undefined {
     select("model", "Model", "opus", [["opus", "Opus 5.5"], ["sonnet", "Sonnet 5.5"], ["haiku", "Haiku 5.5"]]),
     select("effort", "Effort", "high", [["low", "Low"], ["medium", "Medium"], ["high", "High"]]),
   ] }
-  if (path.endsWith("/conversation")) return { body: transcript, contentType: "application/x-ndjson" }
+  if (path.endsWith("/conversation")) return { body: conversation(decodeURIComponent(path.split("/")[3]!)), contentType: "application/x-ndjson" }
 }
 
 // <img> does not go through fetch, so chat attachments are swapped for the fixture image.
@@ -140,7 +212,7 @@ window.fetch = async (input, init) => {
     new Response(json === undefined ? body : JSON.stringify(json), {
       status, headers: { "content-type": contentType ?? "application/json" },
     })
-  const replaced = override(url, method)
+  const replaced = override(url, method, () => { try { return JSON.parse(String(init?.body)) } catch { return {} } })
   if (replaced) return respond(replaced)
   return new Promise<Response>((resolve, reject) => {
     void handle({

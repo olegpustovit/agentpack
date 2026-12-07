@@ -21,7 +21,7 @@ export function Avatar({ session }: { session: ListedSession }) {
   const { agents, chats } = useCrew()
   const own = agents.find((agent) => agent.id === chats[session.id])
   const look = own ?? MASCOTS[session.harness] ?? MASCOTS.claude!
-  return <Crew seed={look.seed} traits={look.traits} state={crewState(session)} size="var(--av-row)" label={own?.name ?? harnessName(session.harness)} />
+  return <Crew seed={look.seed} traits={look.traits} harness={own?.harness ?? session.harness} state={crewState(session)} size="var(--av-row)" label={own?.name ?? harnessName(session.harness)} />
 }
 
 /** Your agents above the chat list: pick one to start a chat with it. */
@@ -32,7 +32,7 @@ export function CrewRow() {
       {agents.map((agent) => (
         <Link key={agent.id} to="/sessions" search={{ new: "1", with: agent.id }} aria-label={`New chat with ${agent.name}`} title={agent.name}
           className="grid h-(--ctl) min-w-(--ctl) place-items-center hover:bg-(--press) focus-visible:bg-(--press)">
-          <Crew seed={agent.seed} traits={agent.traits} size="var(--av-crew)" />
+          <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={28} />
         </Link>
       ))}
       <Link to="/agents/$id" params={{ id: "new" }} className="ms-(--s2) inline-flex h-(--ctl) items-center text-(length:--t-meta) text-(--text2) underline-offset-4 hover:text-(--text) hover:underline">New agent</Link>

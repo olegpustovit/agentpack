@@ -1,4 +1,5 @@
-import { useCrew } from "@/features/crew/store"
+import { Crew } from "@/features/crew/crew"
+import { MASCOTS, useCrew } from "@/features/crew/store"
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { useMutation, useQuery } from "@tanstack/react-query"
@@ -465,6 +466,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
       prompt: view !== "chat" ? undefined : own?.instructions && prompt.trim() && !resuming ? `${own.instructions}\n\n${prompt}` : prompt,
       images: view === "chat" && images.length > 0 ? images.map(({ name, width, height, data }) => ({ name, width, height, data })) : undefined,
       sendOnResume,
+      crew: own?.id,
       model: view === "chat" ? chosenModel : undefined,
       effort: view === "chat" ? chosenEffort : undefined,
       worktree: resuming ? undefined : continued?.row.directory ?? (createsWorktree ? "new" : undefined),
@@ -602,17 +604,20 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
           </span>}
           <span data-ui="sidebar.pick-agent">{" "}with{" "}
             <Picker label="Agent" className={bold} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
-              items={[...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: harnessName(agent.harness) })), ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id) }))]}
+              shown={20} items={[
+                ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: harnessName(agent.harness), icon: <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={20} /> })),
+                ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id), icon: <Crew {...(MASCOTS[id] ?? MASCOTS.claude!)} harness={id} size={20} /> })),
+              ]}
               onPick={(id) => {
                 const agent = id.startsWith("own:") ? id.slice(4) : undefined
                 setOwnId(agent)
                 setHarness(agent ? null : id)
                 setResumeId("")
               }}
-              foot={view === "terminal" && chatUnavailableHint ? [] : [{
+              foot={[{ label: "New agent…", onClick: () => void navigate({ to: "/agents/$id", params: { id: "new" } }) }, ...(view === "terminal" && chatUnavailableHint ? [] : [{
                 label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
                 onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
-              }]} />
+              }])]} />
           </span>
         </fieldset>
 

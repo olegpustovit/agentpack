@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
 import { Crew, type CrewState } from "@/features/crew/crew"
 import { CREW } from "@/features/crew/squish"
+import { MASCOTS } from "@/features/crew/store"
+import { harnessName } from "@/lib/format"
 
 const meta = "text-(length:--t-meta) text-(--text2)"
 const strong = "font-[650]"
@@ -11,11 +13,13 @@ const wordButton = "min-h-(--ctl) cursor-pointer font-[650] hover:underline unde
 function Character({ state }: { state: CrewState }) {
   return (
     <figure className="flex flex-col items-center gap-(--s4)">
-      <Crew seed={CREW[0]!.seed} traits={CREW[0]!} state={state} size={72} label={state} />
+      <Crew seed={CREW[0]!.seed} traits={CREW[0]!} harness="claude" state={state} size={72} label={state} />
       <figcaption className={meta}>{state}</figcaption>
     </figure>
   )
 }
+
+const STATES: CrewState[] = ["idle", "working", "needs", "done", "asleep"]
 
 type Motion = { id: string; name: string; tokens: string; when: string; why: string; stage: ReactNode }
 
@@ -39,8 +43,11 @@ const motions: Motion[] = [
     stage: <div data-motion="page" className="flex gap-(--margin)"><div className="w-28"><p className={strong}>Usage</p><p className="text-(--text2)">Machines</p><p className="text-(--text2)">Settings</p></div><p className="text-(length:--t-hero) font-bold tracking-[-0.03em]">System</p></div> },
   { id: "progress", name: "Progress line", tokens: "1.2s loop · 2px · appears after 400ms", when: "A wait longer than 400ms, and a working turn.", why: "The only sign that something is still happening.",
     stage: <div className="w-full max-w-sm"><p className={meta}>Opening chat</p><span aria-hidden className="progress-line mt-(--s4)" /></div> },
-  { id: "characters", name: "Character states", tokens: "idle breathes 2.8s · working kneads 550ms · needs hops once · done wiggles once · asleep settles once", when: "An agent's avatar mirrors its chat. Only idle and working loop.", why: "State at a glance, with no extra icon.",
-    stage: <div className="flex flex-wrap items-end gap-(--margin)">{(["idle", "working", "needs", "done", "asleep"] as const).map((state) => <Character key={state} state={state} />)}</div> },
+  { id: "characters", name: "Character states", tokens: "working kneads 550ms · idle breathes 2.8s above 48px · needs, done and asleep hold their face", when: "An agent's avatar mirrors its chat. In lists only a working one moves.", why: "State at a glance, with no extra icon.",
+    stage: <div className="flex flex-col gap-(--s4)">
+      <div className="flex flex-wrap items-end gap-(--margin)">{STATES.map((state) => <Character key={state} state={state} />)}</div>
+      {Object.entries(MASCOTS).map(([id, look]) => <div key={id} className="flex flex-wrap items-center gap-(--margin)">{STATES.map((state) => <Crew key={state} seed={look.seed} traits={look.traits} harness={id} state={state} size={48} label={`${harnessName(id)}, ${state}`} />)}</div>)}
+    </div> },
 ]
 
 function Specimen({ motion }: { motion: Motion }) {

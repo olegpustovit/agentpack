@@ -56,22 +56,20 @@
 .star{transform-box:fill-box!important;transform-origin:center;animation:tw 1.2s ease-in-out infinite}@keyframes tw{0%,100%{transform:scale(0)}50%{transform:scale(1) rotate(45deg)}}
 .z{font:800 11px var(--round);fill:var(--fg3);transform-box:fill-box!important;animation:zz 2.6s infinite;opacity:0}.z2{animation-delay:1.3s;font-size:8px}
 @keyframes zz{0%{transform:translate(0,4px);opacity:0}40%{opacity:1}100%{transform:translate(8px,-12px);opacity:0}}
-.tiny .detail,.tiny .fx,.tiny .shadow{display:none}.tiny .eye{transform:scale(1.5);animation:none!important}
+.tiny .eye{transform:scale(1.4);animation:none!important}
 @media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
 
-/* Galley: only idle and working loop; needs, done and asleep play once and hold. */
+/* Galley: flat. Body, one shade, eyes, mouth, blush; no ground shadow, sweat, stars or z. */
+.ch .shadow,.ch .sweat,.ch .fx{display:none}
+.tiny .face .ln{stroke-width:1.9px}
+/* Only idle and working loop; needs, done and asleep play once and hold. */
 .ch[data-s=needs],.ch[data-s=done],.ch[data-s=asleep],.ch[data-s=needs] .body,.ch[data-s=done] .body,.ch[data-s=asleep] .body{animation-iteration-count:1}
-.ch:is([data-s=needs],[data-s=done],[data-s=asleep]) :is(.b,.rot,.ox,.oy,.rise,.sweat,.star,.z){animation-iteration-count:1;animation-fill-mode:forwards}
+.ch:is([data-s=needs],[data-s=done],[data-s=asleep]) :is(.b,.rot,.ox,.oy,.rise){animation-iteration-count:1;animation-fill-mode:forwards}
 .ch[data-s=asleep] .body{transform:scale(1.12,.86)}
-.ch[data-s=asleep] .z{opacity:1}
-/* Rows stay still except for the two states worth a glance. */
-.ch svg.tiny *{animation:none!important}
-.ch:has(svg.tiny){animation:none}
-.ch[data-s=working]:has(svg.tiny) .body{animation:knead .55s ease-in-out infinite!important}
-.ch[data-s=needs]:has(svg.tiny) .body{animation:hop 1s cubic-bezier(.3,.7,.4,1)!important}
+/* In lists only a working character moves. */
+.ch.still,.ch.still *{animation:none!important}
+.ch.still[data-s=working] .body{animation:knead .55s ease-in-out infinite!important}
 .ch:not(.live),.ch:not(.live) *{animation-play-state:paused!important}
 @media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
 
-/* Sizes: crew row 28, chat row 20. */
-:root{--av-row:20px;--av-crew:28px}
-@media (max-width:760px),(pointer:coarse){:root{--av-row:24px;--av-crew:36px}}
+:root{--av-row:24px}
