@@ -541,6 +541,9 @@ func (g *Gateway) serveRemoveCheckouts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRemoval, sessions []session.SessionInfo, force bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !filepath.IsAbs(result.Directory) || strings.ContainsRune(result.Directory, 0) {
 		return errFolderPath
 	}
@@ -550,15 +553,21 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 		return err
 	}
 	var main string
-	if gitAvailable() {
+	var mainCheckout bool
+	git, _ := paths.LookPathForBackground("git")
+	if git != "" {
 		// Only an exact linked entry in its own repository can reach the filesystem mutation.
 		entries, err := listWorktrees(ctx, root)
 		if err != nil && folderMarker(root, ".git") {
 			return err
 		}
 		for i, entry := range entries {
-			if i > 0 && !entry.prunable && (root == entry.path || directory == entry.path) {
-				main = entries[0].path
+			if !entry.bare && !entry.prunable && (root == entry.path || directory == entry.path) {
+				if i == 0 {
+					mainCheckout = true
+				} else {
+					main = entries[0].path
+				}
 				break
 			}
 		}
@@ -567,8 +576,21 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 		return errCheckoutOpenChat
 	}
 	if main == "" {
-		if err := network.ForgetRecent(ctx, g.store, session.SessionInfo{Directory: directory}); err != nil {
-			return err
+		forget := map[string]bool{directory: true}
+		if mainCheckout {
+			for _, info := range sessions {
+				if forget[info.Directory] || !within(root, info.Directory) && !within(directory, info.Directory) {
+					continue
+				}
+				if top, err := gitLine(ctx, info.Directory, "rev-parse", "--show-toplevel"); err == nil && filepath.Clean(top) == root {
+					forget[info.Directory] = true
+				}
+			}
+		}
+		for dir := range forget {
+			if err := network.ForgetRecent(ctx, g.store, session.SessionInfo{Directory: dir}); err != nil {
+				return err
+			}
 		}
 		result.Forgotten = true
 		return nil

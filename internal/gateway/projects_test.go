@@ -132,6 +132,10 @@ func TestRemoveProjectCheckoutsRequiresConfirmationAndOnlyForgetsMain(t *testing
 	if err := remember(home, session.SessionInfo{Directory: main, Harness: "codex"}); err != nil {
 		t.Fatal(err)
 	}
+	subfolder := folderFixture(t, main, "subfolder")
+	if err := remember(home, session.SessionInfo{Directory: subfolder, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
 	remove := func(force bool, directories ...string) []checkoutRemoval {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
@@ -166,7 +170,7 @@ func TestRemoveProjectCheckoutsRequiresConfirmationAndOnlyForgetsMain(t *testing
 		t.Fatal("agentpack worktree removal should preserve its branch and uncommitted file")
 	}
 	fileIs(t, filepath.Join(main, "README.md"), "hello\n")
-	if !refExists(t, main, "refs/heads/feature") || g.knownDirectory(t.Context(), main) {
+	if !refExists(t, main, "refs/heads/feature") || g.knownDirectory(t.Context(), main) || g.knownDirectory(t.Context(), subfolder) {
 		t.Fatal("expected the branch to remain and the main checkout to be forgotten")
 	}
 	if saved, err := g.allLocalSessions(t.Context()); err != nil || len(saved) != 1 || saved[0].ID != "session-open" || saved[0].ProjectKey == "" {
@@ -278,7 +282,6 @@ func TestProjectsIsolatesFailingFolder(t *testing.T) {
 func TestForgetRecentWithoutHarnessOrModeRemovesWholeFolder(t *testing.T) {
 	home := projectsHome(t)
 	directory := t.TempDir()
-	write(t, paths.ManifestPath(directory), "")
 	other := t.TempDir()
 	for _, launch := range []session.SessionInfo{
 		{Directory: directory, Harness: "claude", Mode: "default"},
