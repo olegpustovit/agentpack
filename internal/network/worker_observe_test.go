@@ -31,6 +31,23 @@ func (*diagnosticExitAgent) Prompt(context.Context, sdkacp.PromptRequest) (sdkac
 	return sdkacp.PromptResponse{}, nil
 }
 
+// A reload starts the agent inside a request that ends right after; code mode's shell must outlive it.
+func TestACPChatShellOutlivesStartRequest(t *testing.T) {
+	request, endRequest := context.WithCancel(context.Background())
+	directory := t.TempDir()
+	command := exec.Command(os.Args[0], "-test.run=^TestACPAdapterExitRecordsCodeAndStderr$")
+	launch := WorkerLaunch{Session: session.SessionInfo{Harness: "fixture"}, Environment: append(os.Environ(), "AGENTPACK_TEST_DIAGNOSTIC_ADAPTER=1")}
+	conv, cleanup, err := startACPAgentProcess(request, launch, base.LaunchContext{WorkspaceRoot: directory}, "", base.ACPLaunch{Cmd: command}, directory, NewConversationSession(acp.NewEventLog(0), nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	endRequest()
+	if shell := conv.shell; shell == nil || shell.life.Err() != nil {
+		t.Fatal("chat shell ended with the request that started the agent")
+	}
+}
+
 func TestACPAdapterExitRecordsCodeAndStderr(t *testing.T) {
 	if os.Getenv("AGENTPACK_TEST_DIAGNOSTIC_ADAPTER") == "1" {
 		agent := &diagnosticExitAgent{acptest.NewReplayAgent(nil)}
