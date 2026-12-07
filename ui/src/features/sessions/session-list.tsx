@@ -59,6 +59,21 @@ export function SessionList() {
     void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: true, replace })
   }
 
+  function closeRow(row: ListedSession) {
+    if (routeKey === rowKey(row)) {
+      const next = rows.find((other) => rowKey(other) !== routeKey)
+      if (next) openRow(next, true)
+      else void navigate({ to: "/sessions", search: true, replace: true })
+    }
+    void commands.close([row])
+  }
+
+  // Closing stops a busy agent first, so that case is reviewed; idle chats close at once and can be undone.
+  function requestClose(row: ListedSession) {
+    if (sessionRules(row).busy) setConfirm({ kind: "close", rows: [row] })
+    else closeRow(row)
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-row-key]"))
     const current = elements.indexOf(event.target as HTMLElement)
@@ -81,21 +96,6 @@ export function SessionList() {
       elements[next]?.focus()
       if (!event.repeat && rows[next]) openRow(rows[next], /^\/sessions\/[^/]+\/[^/]+/.test(router.history.location.pathname))
     }
-  }
-
-  // Closing stops a busy agent first, so that case is reviewed; idle chats close at once and can be undone.
-  function requestClose(row: ListedSession) {
-    if (sessionRules(row).busy) setConfirm({ kind: "close", rows: [row] })
-    else closeRow(row)
-  }
-
-  function closeRow(row: ListedSession) {
-    if (routeKey === rowKey(row)) {
-      const next = rows.find((other) => rowKey(other) !== routeKey)
-      if (next) openRow(next, true)
-      else void navigate({ to: "/sessions", search: true, replace: true })
-    }
-    void commands.close([row])
   }
 
   function actionsFor(row: ListedSession, selected: boolean): RowActions {
