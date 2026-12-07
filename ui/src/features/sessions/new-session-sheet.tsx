@@ -10,7 +10,7 @@ import {
   useGithubSelection,
   type GithubListedRepo,
 } from "./github-source"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { SessionGitSelect } from "@/features/git-identities/commits-as"
 import { MACHINE } from "@/features/git-identities/model"
 import { FieldError, PopupSelect } from "@/components/kit/forms"
@@ -34,21 +34,21 @@ import { filesFromClipboard, isPreviewImage } from "@/features/conversation/comp
 import { loadImageSize, revokePreview } from "@/features/conversation/upload-blob"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
-import type { AgentSession, ProjectRow } from "@/lib/api-types"
+import type { AgentSession, ProjectMCP, ProjectRow } from "@/lib/api-types"
 import { harnessName, plural, shortAge } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, modeEffect, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type FirstImage, type MergedProject, type ProjectPlace, type SessionView } from "./rules"
 import { useStartSession, type StartInput } from "./start"
 import { useEventsConnected } from "@/features/events/use-events"
-import { LoginGlyph } from "@/features/sessions/login-glyph"
-import { connectionsQuery, loginsFor, type Connection } from "@/features/settings/connections-model"
+import { connectionsQuery } from "@/features/settings/connections-model"
 import { hud } from "@/lib/hud"
 import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
+import { loginPatch, putSettings } from "./project-settings"
 import { ProjectHistory } from "./project-history"
-import { ProjectSignInStatus, useProjectSignIn } from "./project-sign-in"
+import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 const AgentSignIn = lazy(() => import("@/features/agents/sign-in").then((module) => ({ default: module.SignIn })))
@@ -578,7 +578,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   else if (chatUnavailableHint) hint = chatUnavailableHint
   else if (view === "chat" && pastSessions.error && !signInError(pastSessions.error)) hint = `Couldn't load conversations: ${(pastSessions.error as Error).message}`
   const hasMessage = prompt.trim() !== "" || images.length > 0
-  const blocked = !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
+  const savingMCPLogin = useIsMutating({ mutationKey: ["session-mcp-login", place?.machine, row?.directory] }) > 0
+  const blocked = savingMCPLogin || !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
     showProjectPicker || (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
   const failedMachines = machines.filter((machine) => machine.online && projectQueries.byMachine[machine.id]?.error)
@@ -1149,7 +1150,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
               {folderReady && (contentsLoading ? (
                 <p className="text-(length:--fs-sm) text-(--fg2)">{`Loading what this folder loads on ${machineName}…`}</p>
               ) : row?.details_deferred ? null : (
-                <LoadedContents key={place.key} project={row} mode={modeValue} machine={place.machine} machineName={machineName} />
+                <LoadedContents key={place.key} project={row} mode={modeValue} machine={place.machine} />
               ))}
             </>
           ) : !fromGithub && (
@@ -1226,151 +1227,93 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   </>
 }
 
-// Everything the session loads from pack.lock, with what the chosen mode turns off.
-function LoadedContents({ project, mode, machine, machineName }: { project: ProjectRow; mode: string; machine: string; machineName: string }) {
+
+function LoadedContents({ project, mode, machine }: { project: ProjectRow; mode: string; machine: string }) {
+  const queryClient = useQueryClient()
   const connections = useQuery(connectionsQuery(useEventsConnected()))
-  const credentials = connections.data?.credentials ?? []
   const signIn = useProjectSignIn(() => connections.refetch({ throwOnError: true }))
-  const choosable = project.mcp.some((server) => server.source !== "plugin" && loginsFor(server.url ?? "", credentials).length > 1)
+  const save = useMutation({
+    mutationKey: ["session-mcp-login", machine, project.directory],
+    mutationFn: ({ server, url, id, afterSignIn }: { server: ProjectMCP; url: string; id: string; afterSignIn?: boolean }) =>
+      putSettings(machine, project.directory, loginPatch(server, url, id), afterSignIn),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: projectsQuery(machine).queryKey }),
+      queryClient.invalidateQueries({ queryKey: selectedProjectQuery(machine, project.directory).queryKey }),
+    ]),
+  })
   const effect = modeEffect(project, mode)
-  const off = project.packages.filter((pkg) => effect.offPackages.has(pkg.module)).length + project.mcp.filter((server) => server.disabled || effect.offMCP.has(server.name)).length
-  const active = project.packages.length + project.mcp.length - off
+  const isOff = (server: ProjectMCP) => Boolean(server.disabled || effect.offMCP.has(server.name))
+  const off = project.packages.filter((pkg) => effect.offPackages.has(pkg.module)).length + project.mcp.filter(isOff).length
+  const total = project.packages.length + project.mcp.length
+  const standalone = project.mcp.filter((server) => server.source !== "plugin" || !project.packages.some((pkg) => pkg.module === server.module))
+  const hasLogins = project.mcp.some((server) => server.url && !isOff(server))
+
+  function serverRow(server: ProjectMCP, nested = false) {
+    const { url } = server
+    const off = isOff(server)
+    return <ContentsRow key={server.name} name={server.name} detail={[server.package && (server.version ? `${server.package}@${server.version}` : server.package), server.host].filter(Boolean).join(" · ")} tag={nested ? "MCP" : server.launcher} off={off}
+      status={server.status} mode={mode}
+      login={url && !off && (connections.isPending ? <span role="status" className="text-(--fg2)">Checking login…</span> :
+        <ServerLogin server={server} url={url} credentials={connections.data?.credentials ?? []} canConnect={connections.isSuccess}
+          signIn={signIn} busy={save.isPending && save.variables.server.name === server.name}
+          onChoose={(id, afterSignIn) => { if (!save.isPending) save.mutate({ server, url, id, afterSignIn }) }} />)} />
+  }
+
   return (
-    // Folded by default: it's reference, not a decision. Opens itself when a login must be picked or the lock is broken.
-    <details aria-label="Loaded in this session" open={choosable || Boolean(project.error) || undefined} className="group/loads flex min-w-0 flex-col gap-(--s3) open:[&>summary]:mb-(--s3)">
+    <details aria-label="Loaded in this session" open={hasLogins || Boolean(project.error) || undefined} className="group/loads flex min-w-0 flex-col gap-(--s3) open:[&>summary]:mb-(--s3)">
       <summary className="flex cursor-default list-none items-center gap-(--s2) rounded-(--r-xs) text-(length:--fs-sm) text-(--fg2) hover:text-(--fg) [&::-webkit-details-marker]:hidden">
         <ChevronRight aria-hidden className="size-3.5 transition-transform duration-(--dur-1) ease-(--ease) group-open/loads:rotate-90" />
-        {project.packages.length + project.mcp.length === 0 ? "Loads only the agent's own skills" : `Loads ${[project.packages.length && plural(project.packages.length, "package"), project.mcp.length && plural(project.mcp.length, "MCP server")].filter(Boolean).join(" and ")}`}
-        <span className="text-(--fg3)">{` · ${active} active${off > 0 ? `, ${off} off in ${mode}` : ""}`}</span>
+        {total ? `Session tools · ${total - off} active${off ? `, ${off} off in ${mode}` : ""}` : "Loads only the agent's own skills"}
       </summary>
       {project.error ? (
         <p className="text-(length:--fs-sm) text-(--danger)">Couldn't read this project's pack.lock: {project.error}</p>
-      ) : (
+      ) : total > 0 && (
         <div className="overflow-hidden rounded-(--r-pop) border-[0.5px] border-(--sep)">
-          <ContentsGroup title="Skills & plugins" count={project.packages.length} empty="No packages. Only the agent's own skills load.">
-            {project.packages.map((pkg) => (
-              <ContentsRow
-                key={pkg.module}
-                name={pkg.name || pkg.module.split("/").pop() || pkg.module}
-                detail={pkg.module}
-                tag={pkg.kind}
-                off={effect.offPackages.has(pkg.module)}
-                status={effect.partialPackages.has(pkg.module) ? `partly off in ${mode}` : pkg.direct ? "direct" : "via dependency"}
-                mode={mode}
-              />
-            ))}
-          </ContentsGroup>
-          <ContentsGroup title="MCP servers" count={project.mcp.length} empty="No MCP servers recorded in pack.lock.">
-            {project.mcp.map((server) => (
-              <ContentsRow
-                key={server.name}
-                name={server.name}
-                detail={[server.package && (server.version ? `${server.package}@${server.version}` : server.package), server.host, server.source && `from ${server.source}`].filter(Boolean).join(" · ")}
-                tag={server.launcher}
-                off={server.disabled || effect.offMCP.has(server.name)}
-                status={server.status}
-                tone={server.status === "pinned" ? "ok" : server.status === "unpinned" ? "warn" : undefined}
-                mode={mode}
-                login={loginsFor(server.url ?? "", credentials).length > 0 && <LoginPicker project={project} server={server} logins={loginsFor(server.url ?? "", credentials)} machine={machine} signIn={signIn} />}
-              />
-            ))}
-          </ContentsGroup>
+          {project.packages.length > 0 && <ContentsGroup title="Skills & plugins">
+            {project.packages.map((pkg) => {
+              const servers = project.mcp.filter((server) => server.source === "plugin" && server.module === pkg.module)
+              return <ContentsRow key={pkg.module} name={pkg.name || pkg.module.split("/").pop() || pkg.module} detail={pkg.module} tag={pkg.kind}
+                off={effect.offPackages.has(pkg.module)} status={effect.partialPackages.has(pkg.module) ? `partly off in ${mode}` : ""} mode={mode}>
+                {servers.length > 0 && <ul aria-label={`${pkg.name || pkg.module} MCP servers`} className="basis-full border-l border-(--sep) pl-(--s3)">{servers.map((server) => serverRow(server, true))}</ul>}
+              </ContentsRow>
+            })}
+          </ContentsGroup>}
+          {standalone.length > 0 && <ContentsGroup title="MCP servers">{standalone.map((server) => serverRow(server))}</ContentsGroup>}
         </div>
       )}
       <ProjectSignInStatus signIn={signIn} />
-      {choosable && <p className="text-(length:--fs-xs) text-(--fg3)">{`Logins you pick are saved for ${project.name} on ${machineName} and used by its new sessions.`}</p>}
+      {save.isError && <FieldError>{routeMissing(save.error) ? "Update AgentPack on this machine to change the login." : `Couldn't save the login: ${errorText(save.error)}`}</FieldError>}
     </details>
   )
 }
 
-function ContentsGroup({ title, count, empty, children }: { title: string; count: number; empty: string; children: ReactNode }) {
+function ContentsGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="border-b-[0.5px] border-(--sep) last:border-b-0">
       <GroupHeader className="bg-(--sidebar) px-(--s5)">
         {title}
-        <span className="font-normal text-(--fg3)">{count}</span>
       </GroupHeader>
-      {count === 0 ? <p className="px-(--s5) py-(--s3) text-(length:--fs-sm) text-(--fg2)">{empty}</p> : <ul>{children}</ul>}
+      <ul>{children}</ul>
     </div>
   )
 }
 
-function ContentsRow({ name, detail, tag, status, tone, off, mode, login }: { name: string; detail: string; tag: string; status: string; tone?: "ok" | "warn"; off: boolean; mode: string; login?: ReactNode }) {
+function ContentsRow({ name, detail, tag, status, off, mode, login, children }: { name: string; detail: string; tag: string; status: string; off: boolean; mode: string; login?: ReactNode; children?: ReactNode }) {
   return (
-    <li data-off={off || undefined} className="flex min-w-0 flex-wrap items-center gap-(--s4) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) first:border-t-0 data-off:opacity-50">
-      <div className="min-w-0 flex-1">
+    <li data-off={off || undefined} className="flex min-w-0 flex-wrap items-center gap-(--s4) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) first:border-t-0">
+      <div className={cn("min-w-0 flex-1", off && "opacity-50")}>
         <div className="flex min-w-0 items-center gap-(--s3)">
           <span className={cn("truncate font-medium", off && "line-through")}>{name}</span>
           {tag && <Tag>{tag}</Tag>}
         </div>
         {detail && <div className="truncate font-(family-name:--mono) text-(length:--fs-xs) text-(--fg2)">{detail}</div>}
       </div>
-      {login && !off ? login : <Tag className={cn(!off && tone === "ok" && "text-(--ok-word)", !off && tone === "warn" && "text-(--warn-word)")}>{off ? `off in ${mode}` : status}</Tag>}
+      {login || ((off || status) && <Tag>{off ? `off in ${mode}` : status}</Tag>)}
+      {children}
     </li>
   )
 }
 
 function Tag({ className, children }: { className?: string; children: ReactNode }) {
   return <span className={cn("shrink-0 rounded-(--r-row) border-[0.5px] border-(--sep) px-(--s2) text-(length:--fs-xs) whitespace-nowrap text-(--fg2)", className)}>{children}</span>
-}
-
-// The login this project's sessions use for one server: the project's pick, else the first login (the default).
-// A pick is saved on the project's machine at once; it never blocks Start.
-function LoginPicker({ project, server, logins, machine, signIn }: {
-  project: ProjectRow; server: ProjectRow["mcp"][number]; logins: Connection[]; machine: string
-  signIn: ReturnType<typeof useProjectSignIn>
-}) {
-  const queryClient = useQueryClient()
-  const save = useMutation<unknown, Error, string>({
-    mutationFn: (credential) => api("/api/projects/mcp-login", { machine, method: "PUT", body: { directory: project.directory, url: server.url, credential } }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: projectsQuery(machine).queryKey }),
-    onError: (error) => {
-      if (!routeMissing(error)) hud.error(`Couldn't save the ${server.name} login for ${project.name}: ${errorText(error)}`)
-    },
-  })
-  // An older peer has no route to save a pick: its sessions keep the default.
-  const outdated = routeMissing(save.error)
-  const plugin = server.source === "plugin"
-  if (plugin && server.project_login && server.login && !logins.some((login) => login.id === server.login)) {
-    return <Tag className="text-(--warn-word)">Selected login unavailable</Tag>
-  }
-  const value = save.isPending ? save.variables || logins[0]!.id : logins.some((login) => login.id === server.login) ? server.login! : logins[0]!.id
-  const chosen = logins.find((login) => login.id === value)!
-  if (plugin && !(server.project_login && server.login) && !chosen.plugins.includes(server.module ?? "")) {
-    return <Tag className="text-(--warn-word)">Choose login in Project Settings</Tag>
-  }
-  const expired = chosen.status === "needs_login"
-  const reconnect = (
-    <Button type="button" size="sm" variant="primary" disabled={Boolean(signIn.pending)}
-      onClick={() => void signIn.connect(server.name, chosen.match, chosen.label)}>Reconnect…</Button>
-  )
-  // Plugin permissions are edited in Project Settings.
-  if (plugin || logins.length === 1) {
-    return (
-      <span className="flex min-w-0 flex-wrap items-center gap-(--s3) text-(length:--fs-sm) text-(--fg2)">
-        {expired && reconnect}
-        <LoginGlyph login={expired ? "needs_login" : "connected"} />
-        <span className={cn(expired && "text-(--danger-word)")}>{expired ? `${chosen.label} · Needs sign-in` : chosen.label}</span>
-      </span>
-    )
-  }
-  return (
-    <span className="flex min-w-0 flex-wrap items-center gap-(--s3)">
-      {expired && reconnect}
-      <span className={cn("w-44 [&_[data-slot=select-trigger]]:w-full", expired && "[&_[data-slot=select-trigger]]:text-(--danger-word)")}>
-        <PopupSelect
-          label={`${server.name} login for ${project.name}`}
-          value={value}
-          disabled={save.isPending || outdated}
-          onValueChange={(next) => save.mutate(next === logins[0]!.id ? "" : next)}
-          items={logins.map((login, index) => ({
-            value: login.id,
-            label: login.status === "needs_login" ? `${login.label} · Needs sign-in` : login.label,
-            detail: index === 0 ? "Default" : undefined,
-          }))}
-        />
-      </span>
-      {outdated && <span className="text-(length:--fs-xs) text-(--fg2)">Needs update</span>}
-    </span>
-  )
 }

@@ -1,14 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
-import { Check, ChevronDown, ChevronLeft } from "lucide-react"
+import { ChevronLeft } from "lucide-react"
 import { Empty, Spinner } from "@/components/kit/feedback"
 import { FieldError, FormGroup } from "@/components/kit/forms"
 import { ProjectGitGroup } from "@/features/git-identities/commits-as"
 import { SearchField } from "@/components/kit/list"
-import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -17,49 +16,26 @@ import type { LibraryProject, PackageItem } from "@/features/sessions/package-mo
 import { agentpacksQuery, catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
 import { useLibrary } from "@/features/sessions/use-library"
 import { useMachines } from "@/features/machines/queries"
-import { connectionsQuery, loginsFor, serverName, type Connection } from "@/features/settings/connections-model"
+import { connectionsQuery, serverName } from "@/features/settings/connections-model"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
+import { api, ApiError, errorText, routeMissing } from "@/lib/api"
 import type { CatalogItem, MCPServerInput, ProjectMCP, ProjectPackage } from "@/lib/api-types"
 import { basename, plural } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
-import { ProjectSignInStatus, useProjectSignIn } from "./project-sign-in"
+import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
+import { loginPatch, putSettings, type Patch } from "./project-settings"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { useProjectPack } from "./project-pack"
 import { mergeProjects, placeKey } from "./rules"
 import { projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 
-// One change to PUT /api/projects/settings. The endpoint takes a batch; here every gesture sends its own.
-type Patch = {
-  remove_mcp?: string[]
-  rename_mcp?: Record<string, string>
-  servers?: MCPServerInput[]
-  logins?: Record<string, string>
-  plugin_logins?: Record<string, { module: string; url: string; credential: string }>
-  mcp_enabled?: Record<string, boolean>
-}
-
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
 const moduleOf = (spec: string) => spec.split("@")[0]!.toLowerCase()
 // A server is named for agents by the project; anything that runs it from a package manager or a container is a command.
 const mcpNamePattern = /^[a-z0-9_-]+$/i
 const runner = /^(npx|bunx|uvx|uv|pnpm|yarn|bun|deno|docker|node|python3?)\s/
-
-// A new credential can reach the project's machine just after the browser's OAuth callback, so a
-// login change right after signing in retries a plain 404 (never a missing route) a few times.
-async function putSettings(machine: string, directory: string, patch: Patch, afterSignIn = false): Promise<unknown> {
-  const body = { directory, remove_mcp: [], servers: [], logins: {}, ...patch }
-  for (let attempt = 0; ; attempt++) {
-    const result = await api("/api/projects/settings", { machine, method: "PUT", body }).then((value) => ({ value }), (error: unknown) => ({ error }))
-    if (!("error" in result)) return result.value
-    const retry = afterSignIn && machine !== LOCAL && attempt < 3 && result.error instanceof ApiError && result.error.status === 404 && !routeMissing(result.error)
-    if (!retry) throw result.error
-    await wait(1500)
-  }
-}
 
 // "owner/repo", "github.com/owner/repo/path@ref" or a pasted GitHub URL. Returns the spec install accepts.
 export function sourceSpec(input: string): string | undefined {
@@ -313,17 +289,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   }
 
   function setLogin(server: ProjectMCP, url: string, id: string, afterSignIn = false) {
-    const patch: Patch = server.source === "plugin" && server.module
-      ? { plugin_logins: { [server.name]: { module: server.module, url, credential: id } } }
-      : { logins: { [url]: id } }
-    apply(`mcp:${server.name.toLowerCase()}`, patch, undefined, afterSignIn)
-  }
-
-  function connect(server: ProjectMCP, url: string) {
-    const labels = new Set(loginsFor(url, credentials).map((login) => login.label.toLowerCase()))
-    let label = server.name
-    for (let number = 2; labels.has(label.toLowerCase()); number++) label = `${server.name} ${number}`
-    void signIn.connect(server.name, url, label, (id) => setLogin(server, url, id, true))
+    apply(`mcp:${server.name.toLowerCase()}`, loginPatch(server, url, id), undefined, afterSignIn)
   }
 
   function row(entry: Entry) {
@@ -358,7 +324,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       return (
         <Row key={key} {...common} dim={!on} action={action}>
           {url && on && <ServerLogin server={server} url={url} credentials={credentials} canConnect={connections.isSuccess}
-            pending={signIn.pending?.name === server.name} onChoose={(id) => setLogin(server, url, id)} onConnect={() => connect(server, url)} />}
+            signIn={signIn} busy={busy[key]} onChoose={(id, afterSignIn) => setLogin(server, url, id, afterSignIn)} />}
           <Switch checked={on} aria-label={`Use ${server.name}`} onCheckedChange={(checked) => {
             setToggled((current) => ({ ...current, [key]: checked }))
             apply(key, { mcp_enabled: { [server.name]: checked } })
@@ -520,40 +486,6 @@ function Row({ title, meta, tooltip, description, dim, busy, error, action, chil
 
 // Which login a remote server uses, as a pop-up of logins ending in "Add account…", as a printer pop-up ends
 // in "Add Printer…". No login yet, or one that expired, is a Sign in button.
-function ServerLogin({ server, url, credentials, canConnect, pending, onChoose, onConnect }: {
-  server: ProjectMCP
-  url: string
-  credentials: Connection[]
-  canConnect: boolean
-  pending: boolean
-  onChoose: (id: string) => void
-  onConnect: () => void
-}) {
-  const logins = loginsFor(url, credentials)
-  const plugin = server.source === "plugin"
-  if (plugin && !server.module) return <span className="text-(length:--fs-sm) text-(--fg2)" title="Update this machine to pick a login for plugin servers.">Needs update</span>
-  if (pending) return <span className="flex items-center gap-(--s2) text-(length:--fs-sm) text-(--fg2)"><Spinner /> Signing in…</span>
-  const current = logins.find((login) => login.id === server.login) ?? (plugin ? undefined : logins[0])
-  if (logins.length === 0 || current?.status === "needs_login") {
-    return canConnect ? <Button type="button" size="sm" onClick={onConnect} title="Opens in a new tab">Sign in…</Button> : null
-  }
-  return (
-    <Menu>
-      <MenuTrigger render={<Button type="button" variant="ghost" size="sm" aria-label={`${server.name} login: ${current?.label ?? "none chosen"}`} className="text-(--fg2)" />}>
-        <span className="max-w-32 truncate">{current?.label ?? "Choose login"}</span>
-        <ChevronDown aria-hidden className="size-3" />
-      </MenuTrigger>
-      <MenuContent align="end">
-        {logins.map((login) => (
-          <MenuItem key={login.id} onClick={() => onChoose(login.id)} icon={<Check aria-hidden className={cn("size-3.5", login.id !== current?.id && "invisible")} />}>{login.label}</MenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <MenuItem disabled={!canConnect} onClick={onConnect} icon={<span aria-hidden className="size-3.5" />}>Add account…</MenuItem>
-      </MenuContent>
-    </Menu>
-  )
-}
-
 function PastedServerRow({ name, taken, onInstall, ...row }: {
   name: string
   taken: string[]

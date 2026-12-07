@@ -205,6 +205,8 @@ test("project MCP row signs in a remote server", async ({ page }) => {
   await page.route("**/api/mcp/logins/l1", (route) => route.fulfill({ json: { status: "connected", credential_id: "c1" } }))
   await page.goto(projectURL)
   await page.getByRole("button", { name: "Sign in…" }).click()
+  await page.getByRole("textbox", { name: "Workspace or account label" }).fill("Work")
+  await page.getByRole("button", { name: "Continue to sign-in" }).click()
   await expect.poll(() => login).toMatchObject({ url: "https://mcp.cloudflare.com/mcp" })
   await expect(page.getByRole("button", { name: "Sign in…" })).toHaveCount(0)
 })

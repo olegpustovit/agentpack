@@ -294,30 +294,32 @@ test("New session loads protected project details after the project is selected"
 
 test("New session saves the project's pick among several logins", async ({ page }) => {
   const linear = "https://mcp.linear.app/mcp"
+  const module = "github.com/acme/linear"
   let login = ""
   const project = () => ({
     directory: "/home/oleg/agentpack", name: "agentpack", available: true, last_used: twoHoursAgo,
-    launches: [{ harness: "claude", mode: "default", last_used: twoHoursAgo }], packages: [], error: "",
-    mcp: [{ name: "linear", launcher: "remote", status: "unpinnable", package: "", version: "", source: "manifest", url: linear, ...(login && { login }) }],
+    launches: [{ harness: "claude", mode: "default", last_used: twoHoursAgo }], packages: [{ module, name: "linear", kind: "plugin", direct: true }], error: "",
+    mcp: [{ name: "linear", launcher: "remote", status: "unpinnable", package: "", version: "", source: "plugin", module, url: linear, ...(login && { login, project_login: true }) }],
   })
   await page.route("**/api/projects", (route) => route.fulfill({ json: [project()] }))
   await page.route("**/api/mcp/credentials", (route) => route.fulfill({ json: { callback_url: "", credentials: [
-    { id: "c1", match: linear, kind: "oauth", label: "Work", status: "connected" },
+    { id: "c1", match: linear, kind: "oauth", label: "Work", status: "connected", plugins: [module] },
     { id: "c2", match: linear, kind: "oauth", label: "Client", status: "connected" },
   ] } }))
-  await page.route("**/api/projects/mcp-login*", (route) => {
+  await page.route("**/api/projects/settings*", (route) => {
     login = "c2"
     return route.fulfill({ status: 204 })
   })
   await page.goto("/sessions?new=1")
   const loaded = page.locator('details[aria-label="Loaded in this session"]')
-  const picker = loaded.getByRole("combobox", { name: "linear login for agentpack" })
+  const servers = loaded.getByRole("list", { name: "linear MCP servers" })
+  const picker = servers.getByRole("button", { name: /linear login:/ })
   await expect(picker).toContainText("Work")
   await picker.click()
-  const saved = page.waitForRequest((request) => request.method() === "PUT" && new URL(request.url()).pathname === "/api/projects/mcp-login")
-  await page.getByRole("option", { name: /Client/ }).click()
+  const saved = page.waitForRequest((request) => request.method() === "PUT" && new URL(request.url()).pathname === "/api/projects/settings")
+  await page.getByRole("menuitem", { name: "Client" }).click()
   const request = await saved
-  expect(request.postDataJSON()).toEqual({ directory: "/home/oleg/agentpack", url: linear, credential: "c2" })
+  expect(request.postDataJSON()).toMatchObject({ directory: "/home/oleg/agentpack", plugin_logins: { linear: { module, url: linear, credential: "c2" } } })
   expect(new URL(request.url()).searchParams.get("node")).toBeNull()
   await expect(picker).toContainText("Client")
 })
@@ -366,7 +368,7 @@ test("project switches and login choices apply immediately", async ({ page }) =>
   expect((await chosen).postDataJSON()).toMatchObject({ directory, plugin_logins: { linear: { module, url, credential: "c2" } } })
 })
 
-test("a blocked project sign-in offers a link and applies the new login", async ({ page, context }) => {
+test("a blocked New session sign-in offers a link and applies the new login", async ({ page, context }) => {
   await page.clock.install()
   await page.addInitScript(() => { window.open = () => null })
   const directory = sessions[0]!.directory
@@ -394,9 +396,11 @@ test("a blocked project sign-in offers a link and applies the new login", async 
     saved.push(route.request().postDataJSON())
     return route.fulfill({ status: 204 })
   })
-  await page.goto(`/sessions/project/local/${encodeURIComponent(directory)}`)
+  await page.goto("/sessions?new=1")
   await page.getByRole("button", { name: /linear login:/ }).click()
   await page.getByRole("menuitem", { name: "Add account…" }).click()
+  await page.getByRole("textbox", { name: "Workspace or account label" }).fill("TrustMind")
+  await page.getByRole("button", { name: "Continue to sign-in" }).click()
   await expect(page.getByText("Waiting for linear sign-in…")).toBeVisible()
   const opened = context.waitForEvent("page")
   await page.getByRole("link", { name: "Open sign-in link" }).click()
