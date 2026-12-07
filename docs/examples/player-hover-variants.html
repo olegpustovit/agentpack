@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Media player reveal studies</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      --paper: var(--background, light-dark(#f7f7fa, #18191e));
+      --ink: var(--foreground, light-dark(#24252c, #edecf2));
+      --signal: var(--primary, light-dark(#5140a9, #b6a8ff));
+      --rule: color-mix(in srgb, var(--ink) 24%, var(--paper));
+      --stage: color-mix(in srgb, var(--signal) 9%, var(--paper));
+      --ease: 240ms cubic-bezier(.2, .8, .2, 1);
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    [data-theme="light"] { color-scheme: light; --paper: #f7f7fa; --ink: #24252c; --signal: #5140a9; }
+    [data-theme="dark"] { color-scheme: dark; --paper: #18191e; --ink: #edecf2; --signal: #b6a8ff; }
+    ::selection { background: var(--ink); color: var(--paper); }
+    main { max-width: 62rem; margin: auto; padding: clamp(1rem, 3.5vw, 2.5rem); }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: .75rem 1.5rem; margin-bottom: 1.5rem; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(1.7rem, 5vw, 3.4rem); line-height: 1; letter-spacing: -.04em; }
+    header p { margin-top: .65rem; max-width: 42ch; }
+    label { display: flex; align-items: center; gap: .55rem; font-size: .875rem; }
+    button, select {
+      font: inherit;
+      color: inherit;
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      min-height: 44px;
+      border-radius: .5rem;
+      padding: 0 .65rem;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--ink); }
+    :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    section {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+      align-items: center;
+      gap: .65rem 1.5rem;
+      padding-block: .8rem;
+      border-top: 1px solid var(--rule);
+    }
+    h2 { font-size: 1.2rem; letter-spacing: -.02em; }
+    section p { font-size: .875rem; max-width: 32ch; }
+    .player {
+      position: relative;
+      isolation: isolate;
+      min-height: 9.5rem;
+      border-radius: .6rem;
+      background: var(--stage);
+      display: grid;
+      justify-items: center;
+      align-content: start;
+      padding: .8rem .35rem;
+    }
+    .play {
+      display: grid;
+      place-items: center;
+      width: 52px;
+      height: 52px;
+      padding: 0;
+      border-radius: 50%;
+      color: var(--paper);
+      background: var(--ink);
+      z-index: 1;
+    }
+    .play span {
+      display: block;
+      margin-left: 3px;
+      border-block: 8px solid transparent;
+      border-left: 13px solid currentColor;
+    }
+    [data-playing] .play span {
+      width: 12px;
+      height: 15px;
+      margin: 0;
+      border: solid currentColor;
+      border-width: 0 4px;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: 44px minmax(0, 6rem) 44px;
+      align-items: center;
+      justify-content: center;
+      gap: .45rem;
+      width: min(100%, 14rem);
+      opacity: var(--reveal, 0);
+      pointer-events: var(--hit-testing, none);
+      transition: opacity var(--ease), transform var(--ease), clip-path var(--ease);
+    }
+    .player:is(:focus-within, [data-touch]) { --reveal: 1; --hit-testing: auto; }
+    @media (hover: hover) {
+      .player:hover { --reveal: 1; --hit-testing: auto; }
+    }
+    .skip { padding: 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
+    .readout { text-align: center; font-size: .75rem; font-variant-numeric: tabular-nums; }
+    progress { display: block; width: 100%; height: .3rem; accent-color: var(--signal); }
+    .readout span { display: block; margin-top: .3rem; }
+
+    .unfurl::before {
+      content: "";
+      position: absolute;
+      inset: .4rem 0 auto;
+      margin-inline: auto;
+      width: min(100% - .8rem, 15rem);
+      height: calc(4.1rem + var(--reveal, 0) * 3.9rem);
+      border: 1px solid var(--rule);
+      border-radius: calc(2rem - var(--reveal, 0) * 1rem);
+      background: var(--paper);
+      transition: height var(--ease), border-radius var(--ease);
+    }
+    .unfurl .controls { margin-top: .65rem; clip-path: inset(-5px -5px calc(100% - var(--reveal, 0) * (100% + 5px))); }
+
+    .lift .play {
+      box-shadow: 0 0 0 4px var(--stage), 0 0 0 5px var(--rule);
+    }
+    .lift .controls {
+      margin-top: .6rem;
+      padding: .25rem .4rem;
+      border: 1px solid var(--rule);
+      border-radius: .6rem;
+      background: var(--paper);
+      box-shadow: 0 .4rem .8rem color-mix(in srgb, var(--ink) 12%, transparent);
+      transform: translateY(calc((1 - var(--reveal, 0)) * 1.2rem));
+    }
+
+    .satellites { padding-top: 1.75rem; }
+    .satellites::before {
+      content: "";
+      width: min(100% - 1rem, 14rem);
+      height: 2rem;
+      position: absolute;
+      inset: 2.65rem 0 auto;
+      margin-inline: auto;
+      border: 1px solid var(--rule);
+      border-radius: 50%;
+      transform: rotate(-8deg);
+    }
+    .satellites .controls {
+      position: absolute;
+      top: 2rem;
+      grid-template-columns: 44px 1fr 44px;
+      padding-inline: .5rem;
+    }
+    .satellites .skip { align-self: start; border-radius: 50%; transition: transform var(--ease); }
+    .satellites .skip:first-child { transform: translateX(calc((1 - var(--reveal, 0)) * 2rem)); }
+    .satellites .skip:last-child { transform: translateX(calc((var(--reveal, 0) - 1) * 2rem)); }
+    .satellites .readout { align-self: start; margin-top: 3.4rem; }
+
+    #audio-error { margin-top: 1rem; }
+    @media (max-width: 34rem) {
+      section { grid-template-columns: minmax(0, 1fr); }
+      section p { max-width: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Player reveal studies</h1>
+        <p>Hover, tab into a player, or tap its surface to reveal controls. All three play the same loop.</p>
+      </div>
+      <label>Theme
+        <select id="theme">
+          <option value="frame">Follow frame</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </label>
+    </header>
+    <section aria-labelledby="unfurl">
+      <div><h2 id="unfurl">Unfurl</h2><p>The capsule opens downward to reveal a second row.</p></div>
+      <div class="player unfurl"></div>
+    </section>
+    <section aria-labelledby="lift">
+      <div><h2 id="lift">Lift tray</h2><p>A separate transport tray slides up into reach.</p></div>
+      <div class="player lift"></div>
+    </section>
+    <section aria-labelledby="satellites">
+      <div><h2 id="satellites">Satellites</h2><p>The skip controls spread out to either side of Play.</p></div>
+      <div class="player satellites"></div>
+    </section>
+    <p id="audio-error" role="status" hidden>Audio could not start. Press Play to try again.</p>
+  </main>
+  <template id="transport">
+    <button class="play" type="button" aria-label="Play sample"><span aria-hidden="true"></span></button>
+    <div class="controls">
+      <button class="skip" type="button" data-skip="-4" aria-label="Go back four seconds">−4 s</button>
+      <div class="readout"><progress max="16" value="0" aria-label="Playback position"></progress><span>0:00 / 0:16</span></div>
+      <button class="skip" type="button" data-skip="4" aria-label="Go forward four seconds">+4 s</button>
+    </div>
+  </template>
+  <script>
+    const theme = document.querySelector('#theme');
+    theme.addEventListener('change', () => {
+      if (theme.value === 'frame') delete document.body.dataset.theme;
+      else document.body.dataset.theme = theme.value;
+    });
+
+    const players = [...document.querySelectorAll('.player')];
+    const transport = document.querySelector('#transport');
+    const error = document.querySelector('#audio-error');
+    const duration = 16;
+    let audio, sample, source;
+    let offset = 0;
+    let startedAt = 0;
+    let starting = false;
+    let animation;
+
+    function makeSample(context) {
+      const rate = 22050;
+      const buffer = context.createBuffer(1, rate * duration, rate);
+      const samples = buffer.getChannelData(0);
+      const melody = [57, 64, 67, 60, 55, 62, 65, 59, 53, 60, 64, 57, 55, 62, 67, 59];
+      melody.forEach((note, beat) => {
+        const frequency = 440 * 2 ** ((note - 69) / 12);
+        for (let i = 0; i < rate; i++) {
+          const t = i / rate;
+          const phase = 2 * Math.PI * frequency * t;
+          const envelope = Math.min(t / .025, 1) * (1 - t) ** 2;
+          samples[beat * rate + i] = .16 * envelope * (Math.sin(phase) + .25 * Math.sin(2 * phase));
+        }
+      });
+      return buffer;
+    }
+
+    function position() {
+      return source ? (offset + audio.currentTime - startedAt) % duration : offset;
+    }
+
+    function draw() {
+      const time = position();
+      const seconds = String(Math.floor(time)).padStart(2, '0');
+      for (const player of players) {
+        player.querySelector('progress').value = time;
+        player.querySelector('.readout span').textContent = '0:' + seconds + ' / 0:16';
+      }
+      if (source) animation = requestAnimationFrame(draw);
+    }
+
+    function start() {
+      const next = audio.createBufferSource();
+      next.buffer = sample;
+      next.loop = true;
+      next.connect(audio.destination);
+      startedAt = audio.currentTime;
+      next.start(0, offset);
+      source = next;
+      draw();
+    }
+
+    function stop() {
+      offset = position();
+      source.stop();
+      source.disconnect();
+      source = null;
+      cancelAnimationFrame(animation);
+    }
+
+    async function togglePlayback() {
+      if (starting) return;
+      if (source) stop();
+      else {
+        starting = true;
+        try {
+          audio ??= new AudioContext();
+          await audio.resume();
+          sample ??= makeSample(audio);
+          start();
+          error.hidden = true;
+        } catch {
+          error.hidden = false;
+        } finally {
+          starting = false;
+        }
+      }
+      for (const player of players) {
+        player.toggleAttribute('data-playing', Boolean(source));
+        player.querySelector('.play').setAttribute('aria-label', source ? 'Pause sample' : 'Play sample');
+      }
+    }
+
+    for (const player of players) {
+      player.append(transport.content.cloneNode(true));
+      player.querySelector('.play').addEventListener('click', togglePlayback);
+      for (const button of player.querySelectorAll('.skip')) {
+        button.addEventListener('click', () => {
+          const playing = Boolean(source);
+          if (playing) stop();
+          offset = Math.max(0, Math.min(duration - 1, offset + Number(button.dataset.skip)));
+          if (playing) start();
+          else draw();
+        });
+      }
+    }
+    document.addEventListener('pointerdown', event => {
+      for (const player of players) {
+        player.toggleAttribute('data-touch', event.pointerType === 'touch' && player.contains(event.target));
+      }
+    });
+  </script>
+</body>
+</html>

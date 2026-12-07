@@ -168,13 +168,21 @@ func TestArchiveBlobRefsUsesShownAttachments(t *testing.T) {
 	if err != nil || len(refs) != 1 || refs[0] != sha {
 		t.Fatalf("prompt attachments: %v %v", refs, err)
 	}
-	refs, err = archiveBlobRefs(`{"kind":"agent_message_chunk","payload":{"image":{"blob":"sha256:` + sha + `"},"resource_link":{"uri":"https://example.com"}}}`)
+	refs, err = archiveBlobRefs(`{"kind":"agent_message_chunk","payload":{"image":{"blob":"sha256:` + sha + `"},"resource_link":{"uri":"https://example.com"},"html":"unrelated"}}`)
 	if err != nil || len(refs) != 1 || refs[0] != sha {
 		t.Fatalf("agent attachments: %v %v", refs, err)
 	}
 	refs, err = archiveBlobRefs(`{"kind":"rich_block","payload":{"image":{"blob":"sha256:` + sha + `"}}}`)
 	if err != nil || len(refs) != 1 || refs[0] != sha {
 		t.Fatalf("card attachments: %v %v", refs, err)
+	}
+	html := strings.Repeat("b", 64)
+	refs, err = archiveBlobRefs(`{"kind":"rich_block","payload":{"image":{"blob":"sha256:` + sha + `"},"html":{"blob":"sha256:` + html + `","title":"Results","height":320}}}`)
+	if err != nil || len(refs) != 2 || refs[0] != sha || refs[1] != html {
+		t.Fatalf("mixed card attachments: %v %v", refs, err)
+	}
+	if _, err := archiveBlobRefs(`{"kind":"rich_block","payload":{"html":{"blob":"sha256:bad"}}}`); err == nil {
+		t.Fatal("invalid HTML attachment accepted")
 	}
 	if _, err := archiveBlobRefs(`{"kind":"prompt","payload":{"images":[{"blob":"sha256:bad"}]}}`); err == nil {
 		t.Fatal("invalid attachment accepted")
