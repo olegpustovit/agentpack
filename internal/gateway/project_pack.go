@@ -151,10 +151,23 @@ func bindPackCheckout(home, key, directory string) error {
 		directory = checkout
 	}
 	current, found, err := environment.LoadBinding(directory)
-	if err != nil || found && current.DefinitionRoot == root {
+	if err != nil {
 		return err
 	}
-	return environment.SaveBinding(environment.Binding{Environment: filepath.Base(root), DefinitionRoot: root, WorkspaceRoot: directory})
+	if found {
+		relative, err := filepath.Rel(filepath.Join(home, "environments"), current.DefinitionRoot)
+		if err != nil || !filepath.IsLocal(relative) || relative == "." || current.FolderID == "" {
+			return nil
+		}
+	}
+	id, err := network.FolderIdentity(directory)
+	if err != nil {
+		return err
+	}
+	if found && current.DefinitionRoot == root && current.FolderID == id {
+		return nil
+	}
+	return environment.SaveBinding(environment.Binding{Environment: filepath.Base(root), DefinitionRoot: root, WorkspaceRoot: directory, FolderID: id})
 }
 
 func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []string {
@@ -224,38 +237,94 @@ func capturePack(ctx context.Context, library *registry.Store, row state.Project
 
 func packStamp(root string) string { return filepath.Join(root, ".project-pack") }
 
-func markPackMaterialized(root, revision string) error {
-	digest, err := registry.PackDigest(root, revision)
+func markPackMaterialized(library *registry.Store, root string, revision registry.Revision) error {
+	digest, err := library.MaterializedPackDigest(revision, root)
 	if err != nil {
 		return err
 	}
-	return paths.WriteAtomic(packStamp(root), []byte(revision+" "+digest+"\n"), 0o600)
+	return paths.WriteAtomic(packStamp(root), []byte(revision.ID+" "+digest+"\n"), 0o600)
+}
+
+// materializedPack checks both files against the last published snapshot, including deletions.
+func materializedPack(root string) (parent string, clean bool, err error) {
+	stamp, err := paths.ReadRegularMetadata(packStamp(root))
+	if errors.Is(err, os.ErrNotExist) {
+		for _, file := range []string{paths.ManifestPath(root), paths.LockPath(root)} {
+			if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+				return "", false, err
+			}
+		}
+		return "", true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	parent, previous, ok := strings.Cut(strings.TrimSpace(string(stamp)), " ")
+	if !ok || parent == "" || previous == "" {
+		return "", false, packRefusal("Invalid materialized pack stamp")
+	}
+	digest, err := registry.PackDigest(root, parent)
+	return parent, digest == previous, err
+}
+
+func preservePackEdits(ctx context.Context, library *registry.Store, row state.ProjectPack, root string) (string, error) {
+	parent, clean, err := materializedPack(root)
+	if err != nil || clean {
+		return parent, err
+	}
+	if parent == "" {
+		return "", packRefusal("The environment changed without a recorded materialized revision")
+	}
+	revision, err := capturePack(ctx, library, row, root, root, parent)
+	if err != nil {
+		return "", err
+	}
+	return revision.ID, markPackMaterialized(library, root, revision)
 }
 
 func writePackRevision(library *registry.Store, root string, revision registry.Revision) error {
+	parent, clean, err := materializedPack(root)
+	if err != nil {
+		return err
+	}
+	if !clean {
+		return packRefusal("The materialized pack changed; retry after preserving its edits")
+	}
+	if parent == revision.ID {
+		return nil
+	}
 	if err := paths.EnsurePrivateDirectory(root); err != nil {
 		return err
 	}
 	if err := library.Restore(revision.AgentpackID, revision.ID, root, "", nil); err != nil {
 		return err
 	}
-	return markPackMaterialized(root, revision.ID)
+	return markPackMaterialized(library, root, revision)
 }
 
 func (g *Gateway) serveProjectPack(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var input PackAction
 	if !network.ReadJSON(w, r, &input) {
+		if event := obs.From(ctx); event != nil {
+			event.Fail(errors.New("invalid project pack request"))
+		}
 		return
 	}
-	ctx := r.Context()
 	actor, _ := session.ActorFrom(ctx)
 	if input.Key == "" || !filepath.IsAbs(input.Directory) || !g.startableDirectory(ctx, actor, input.Directory) {
-		badRequest(w, "choose a checkout from this node")
+		err := errors.New("choose a checkout from this node")
+		if event := obs.From(ctx); event != nil {
+			event.Fail(err)
+		}
+		badRequest(w, err.Error())
 		return
 	}
 	pack, err := g.movePack(ctx, input)
 	if err != nil {
-		recordPackError(ctx, "move pack", err)
+		if event := obs.From(ctx); event != nil {
+			event.Fail(packFailure(err))
+		}
 		var refused packRefusal
 		switch {
 		case errors.Is(err, registry.ErrPreviewChanged):
@@ -287,6 +356,19 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	}
 	if err := g.promoteLocalPack(ctx, key, checkout); err != nil {
 		return PackState{}, err
+	}
+	ejects, err := library.PendingPackEjects()
+	if err != nil {
+		return PackState{}, err
+	}
+	for _, eject := range ejects {
+		if eject.Directory != checkout {
+			continue
+		}
+		if err := g.recoverPackEject(ctx, eject); err != nil {
+			return PackState{}, err
+		}
+		_, repo = paths.CheckoutDefinition(checkout)
 	}
 	folds, err := library.PendingPackFolds()
 	if err != nil {
@@ -329,6 +411,11 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	if row.AgentpackID == "" {
 		row.AgentpackID, row.Name = registry.KeyedProjectID(key), filepath.Base(checkout)
 	}
+	if input.Action == "fold" || input.Action == "fold_again" || input.Action == "use_repo" {
+		if _, err := preservePackEdits(ctx, library, row, root); err != nil {
+			return PackState{}, err
+		}
+	}
 	pack, head, err := packHead(library, row.AgentpackID)
 	if err != nil {
 		return PackState{}, err
@@ -348,18 +435,10 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 		if row.Location != "agentpack" || head.ID == "" {
 			return PackState{}, packRefusal("This project has no folded pack to eject")
 		}
-		ejectDigest, err := library.CheckPackDestination(head, checkout)
-		row.Location = "repo"
-		if err != nil {
-			return PackState{}, err
+		if head.NeedsLocalConfiguration {
+			return PackState{}, packRefusal("Move local values to an MCP connection or other local configuration before ejecting")
 		}
-		if err := library.Restore(row.AgentpackID, head.ID, checkout, ejectDigest, nil); err != nil {
-			return PackState{}, err
-		}
-		if _, err := gitLine(ctx, checkout, "add", "--", paths.ManifestName, paths.LockfileName); err != nil {
-			return PackState{}, err
-		}
-		if err := g.store.PutProjectPack(ctx, row); err != nil {
+		if err := g.ejectPack(ctx, row, head, checkout); err != nil {
 			return PackState{}, err
 		}
 	case "fold", "fold_again", "use_repo":
@@ -417,6 +496,24 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 
 func (g *Gateway) finishPackFold(ctx context.Context, fold registry.PackFold, row state.ProjectPack, revision registry.Revision) error {
 	root := paths.FoldedPackRoot(g.options.Home, fold.Key)
+	parent, clean, err := materializedPack(root)
+	if err != nil {
+		return err
+	}
+	if !clean {
+		return fmt.Errorf("Restore the materialized pack before retrying the interrupted fold (%w)", registry.ErrPreviewChanged)
+	}
+	published := row.Location == "agentpack" && parent == revision.ID
+	if _, err := g.options.Library.Store.CheckPackFold(fold, published); err != nil {
+		return err
+	}
+	_, head, err := packHead(g.options.Library.Store, row.AgentpackID)
+	if err != nil {
+		return err
+	}
+	if head.ID != revision.ID {
+		return fmt.Errorf("The Library head changed during the interrupted fold (%w)", registry.ErrPreviewChanged)
+	}
 	if err := writePackRevision(g.options.Library.Store, root, revision); err != nil {
 		return err
 	}
@@ -435,7 +532,7 @@ func (g *Gateway) finishPackFold(ctx context.Context, fold registry.PackFold, ro
 
 func recordPackError(ctx context.Context, operation string, err error) {
 	_, event := obs.Start(ctx, "gateway.project_pack", operation)
-	event.Fail(err)
+	event.Fail(packFailure(err))
 	event.End()
 }
 
@@ -553,6 +650,10 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 		return definition, err
 	}
 	defer releaseDefinition()
+	parent, err := preservePackEdits(held, library, row, root)
+	if err != nil {
+		return definition, err
+	}
 	rollback, err := packSync.KeepProjectFiles(definition)
 	if err != nil {
 		return definition, err
@@ -563,13 +664,8 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	if !paths.IsRegularFile(paths.ManifestPath(definition)) || !paths.IsRegularFile(paths.LockPath(definition)) {
 		return definition, nil
 	}
-	parent := ""
-	if definition == root {
-		stamp, err := os.ReadFile(packStamp(root))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return definition, errors.Join(err, rollback())
-		}
-		parent, _, _ = strings.Cut(strings.TrimSpace(string(stamp)), " ")
+	if definition != root {
+		parent = ""
 	}
 	revision, err := capturePack(held, library, row, definition, checkout, parent)
 	if err != nil {
@@ -577,7 +673,7 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	}
 	if definition == root {
 		row.Location = "agentpack"
-		if err := markPackMaterialized(root, revision.ID); err != nil {
+		if err := markPackMaterialized(library, root, revision); err != nil {
 			return definition, err
 		}
 	} else {
@@ -599,4 +695,15 @@ func editPackDefinition(ctx context.Context, root string, change func(context.Co
 	}
 	defer release()
 	return change(ctx, root)
+}
+
+func packFailure(err error) error {
+	var refusal packRefusal
+	if errors.Is(err, registry.ErrPreviewChanged) {
+		return registry.ErrPreviewChanged
+	}
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return errors.New("project pack operation failed")
 }

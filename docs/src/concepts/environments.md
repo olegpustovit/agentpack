@@ -24,7 +24,7 @@ An explicit `--definition-root` or `--env` takes precedence. Otherwise a manifes
 - `ap pack eject` writes and stages `agentpack.toml` and `pack.lock`. Commit those files to share the pack with teammates and CI.
 - `ap pack fold` captures a Library revision, then removes both Git-tracked files and stages the removals. Fold requires a Git checkout and refuses changes that Git cannot safely remove.
 
-The project page offers the same operations. A different repo pack takes precedence on that checkout and shows a conflict. Use the repo's pack to keep it in Git, or fold again to capture that checkout's version.
+The project page offers the same operations. Explicit package edits and pack moves capture repo revisions. Simply checking out another branch leaves the Library head as it was. A different repo pack takes precedence on that checkout and shows a conflict. Use the repo's pack to keep it in Git, or fold again to capture that checkout's version.
 
 ## Portable source identity
 

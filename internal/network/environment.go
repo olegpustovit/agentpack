@@ -51,7 +51,7 @@ func reloadDefinition(workspace, previous string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !found || paths.FoldedPathBase(binding.DefinitionRoot, workspace) == binding.DefinitionRoot ||
+	if !found || !BindingMatchesCheckout(binding, checkout) || paths.FoldedPathBase(binding.DefinitionRoot, workspace) == binding.DefinitionRoot ||
 		previous != checkout && previous != workspace && paths.FoldedPathBase(previous, workspace) == previous {
 		return previous, nil
 	}

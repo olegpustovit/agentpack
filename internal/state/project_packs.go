@@ -63,3 +63,34 @@ func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack Project
 	}
 	return tx.Commit()
 }
+
+// CommitPackEject records a receipt in the same transaction as the location change.
+func (s *Store) CommitPackEject(ctx context.Context, pack ProjectPack, token string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE project_packs SET location='repo' WHERE key=? AND agentpack_id=? AND location='agentpack'", pack.Key, pack.AgentpackID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(err, errors.New("project pack location changed"))
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO node_settings(node_id,key,value) VALUES ("+LocalNodeSQL+",?, 'committed')", "pack-eject:"+token); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PackEjectCommitted(ctx context.Context, token string) (bool, error) {
+	var committed bool
+	err := s.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM node_settings WHERE node_id="+LocalNodeSQL+" AND key=?)", "pack-eject:"+token).Scan(&committed)
+	return committed, err
+}
+
+func (s *Store) ClearPackEjectReceipt(ctx context.Context, token string) error {
+	_, err := s.DB.ExecContext(ctx, "DELETE FROM node_settings WHERE node_id="+LocalNodeSQL+" AND key=?", "pack-eject:"+token)
+	return err
+}

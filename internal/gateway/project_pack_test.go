@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -109,6 +110,10 @@ func TestFoldedProjectPacksMergeAcrossNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	row.Location = "repo"
+	if err := a.store.PutProjectPack(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
 	write(t, paths.ManifestPath(paths.FoldedPackRoot(b.options.Home, key)), "name='demo'\n[modes.review]\nbase='all'\n")
 	if err := b.options.Library.Store.EnrollPeer("a"); err != nil {
 		t.Fatal(err)
@@ -128,5 +133,172 @@ func TestFoldedProjectPacksMergeAcrossNodes(t *testing.T) {
 		if err != nil || !strings.Contains(string(data), "1.0.0") || !strings.Contains(string(data), "base = 'all'") {
 			t.Fatalf("materialized=%s %v", data, err)
 		}
+	}
+}
+
+func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
+	checkout := gitRepo(t)
+	home := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	library, err := registry.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer library.Close()
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	key, _, _, err := packIdentity(t.Context(), g.store, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := registry.KeyedProjectID(key)
+	row := state.ProjectPack{Key: key, Location: "agentpack", AgentpackID: id, Name: "demo"}
+	if err := g.store.PutProjectPack(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	const lock = "lockfile_version=2\n"
+	capture := func(manifest string) registry.Revision {
+		t.Helper()
+		_, revision, err := library.Capture(registry.CaptureInput{ID: id, Project: checkout, Manifest: []byte(manifest), Lock: []byte(lock)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revision
+	}
+	secret := capture("name='demo'\n[mcp.servers.tool]\ncommand='tool'\n[mcp.servers.tool.env]\nPRIVATE_TOKEN='private-value'\n")
+	if !secret.NeedsLocalConfiguration {
+		t.Fatal("fixture did not record local configuration")
+	}
+	input := PackAction{Directory: checkout, Key: key, Action: "eject"}
+	if _, err := g.movePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "local configuration") {
+		t.Fatalf("secret eject: %v", err)
+	}
+	head := capture("name='demo'\n")
+	write(t, paths.ManifestPath(checkout), "name='staged-only'\n")
+	git(t, checkout, "add", paths.ManifestName)
+	if err := os.Remove(paths.ManifestPath(checkout)); err != nil {
+		t.Fatal(err)
+	}
+	before := git(t, checkout, "ls-files", "--stage")
+	if _, err := g.movePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "staged-only") {
+		t.Fatalf("staged-only eject: %v", err)
+	}
+	if after := git(t, checkout, "ls-files", "--stage"); after != before {
+		t.Fatalf("changed index: %s", after)
+	}
+	git(t, checkout, "rm", "--cached", paths.ManifestName)
+	write(t, filepath.Join(checkout, "README.md"), "unrelated staged change\n")
+	git(t, checkout, "add", "README.md")
+	write(t, filepath.Join(checkout, ".git", "info", "exclude"), "pack.lock\n")
+	before = git(t, checkout, "ls-files", "--stage")
+	if _, err := g.movePack(t.Context(), input); err == nil {
+		t.Fatal("eject unexpectedly added an ignored lock")
+	}
+	if after := git(t, checkout, "ls-files", "--stage"); after != before {
+		t.Fatalf("partial staging changed index: %s", after)
+	}
+	for _, path := range []string{paths.ManifestPath(checkout), paths.LockPath(checkout)} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("eject left working files: %v", err)
+		}
+	}
+	if pending, err := library.PendingPackEjects(); err != nil || len(pending) != 0 {
+		t.Fatalf("rollback left journal: %v %v", pending, err)
+	}
+	if current, err := g.store.ProjectPack(t.Context(), key); err != nil || current.Location != "agentpack" {
+		t.Fatalf("changed location: %v %v", current, err)
+	}
+
+	index, err := ejectIndexSnapshot(t.Context(), checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := network.FolderIdentity(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eject := registry.PackEject{Directory: checkout, FolderID: identity, Token: "interrupted", Index: index}
+	digest, err := library.CheckPackDestination(head, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted := errors.New("interrupted before updating the index")
+	err = library.RestorePackEject(id, head.ID, checkout, digest, eject, func() error {
+		git(t, checkout, "add", paths.ManifestName)
+		return interrupted
+	}, func() error { return interrupted })
+	if !errors.Is(err, interrupted) {
+		t.Fatalf("interrupted eject: %v", err)
+	}
+	if err := g.recoverPackEject(t.Context(), eject); err != nil {
+		t.Fatal(err)
+	}
+	if after := git(t, checkout, "ls-files", "--stage"); after != before {
+		t.Fatalf("recovery changed index: %s", after)
+	}
+
+}
+
+func TestPackFoldRecoveryPreservesDirtyEnvironment(t *testing.T) {
+	checkout := gitRepo(t)
+	home := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	library, err := registry.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer library.Close()
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	write(t, paths.ManifestPath(checkout), "name='demo'\n")
+	write(t, paths.LockPath(checkout), "lockfile_version=2\n")
+	git(t, checkout, "add", paths.ManifestName, paths.LockfileName)
+	git(t, checkout, "commit", "-m", "pack")
+	key, _, _, err := packIdentity(t.Context(), g.store, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.ProjectPack{Key: key, AgentpackID: registry.KeyedProjectID(key), Name: "demo", Location: "agentpack"}
+	fold := registry.PackFold{Key: key, Directory: checkout}
+	if err := library.BeginPackFold(fold, registry.Revision{}); err != nil {
+		t.Fatal(err)
+	}
+	revision, err := capturePack(t.Context(), library, row, checkout, checkout, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fold.Revision = revision.ID
+	if err := library.BeginPackFold(fold, revision); err != nil {
+		t.Fatal(err)
+	}
+	root := paths.FoldedPackRoot(home, key)
+	if err := writePackRevision(library, root, revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.store.PutProjectPack(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	const local = "name='new local edit'\n"
+	write(t, paths.ManifestPath(root), local)
+	write(t, paths.ManifestPath(checkout), "name='new checkout edit'\n")
+	if err := g.recoverPackFold(t.Context(), fold); err == nil {
+		t.Fatal("recovery should refuse changed files")
+	}
+	if got, err := os.ReadFile(paths.ManifestPath(root)); err != nil || string(got) != local {
+		t.Fatalf("lost materialized edit: %q, %v", got, err)
+	}
+}
+
+func TestPackDiscoveryPreservesUserBinding(t *testing.T) {
+	home, checkout, userRoot := t.TempDir(), gitRepo(t), t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	const key = "github.com/acme/demo"
+	write(t, paths.ManifestPath(paths.FoldedPackRoot(home, key)), "name='folded'\n")
+	if err := environment.SaveBinding(environment.Binding{DefinitionRoot: userRoot, WorkspaceRoot: checkout}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bindPackCheckout(home, key, checkout); err != nil {
+		t.Fatal(err)
+	}
+	if bound, found, err := environment.LoadBinding(checkout); err != nil || !found || bound.DefinitionRoot != userRoot {
+		t.Fatalf("changed user binding: %+v %v", bound, err)
 	}
 }

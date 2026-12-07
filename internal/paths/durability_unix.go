@@ -6,7 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 )
+
+const metadataReadFlags = os.O_RDONLY | syscall.O_NONBLOCK
 
 func RenameDurable(source, target string, replace bool) error {
 	if err := os.Rename(source, target); err != nil {

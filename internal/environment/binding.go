@@ -18,6 +18,7 @@ type Binding struct {
 	Environment    string `toml:"environment"`
 	DefinitionRoot string `toml:"definition_root"`
 	WorkspaceRoot  string `toml:"workspace_root"`
+	FolderID       string `toml:"folder_id,omitempty"`
 }
 
 func bindingPath(workspaceRoot string) (string, error) {
@@ -61,7 +62,7 @@ func LoadBinding(workspaceRoot string) (Binding, bool, error) {
 	if err != nil {
 		return Binding{}, false, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := paths.ReadRegularMetadata(path)
 	if os.IsNotExist(err) {
 		return Binding{}, false, nil
 	}
