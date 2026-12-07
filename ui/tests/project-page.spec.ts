@@ -208,3 +208,63 @@ test("project MCP row signs in a remote server", async ({ page }) => {
   await expect.poll(() => login).toMatchObject({ url: "https://mcp.cloudflare.com/mcp" })
   await expect(page.getByRole("button", { name: "Sign in…" })).toHaveCount(0)
 })
+test("repository checkouts support range removal and the pack chip resolves a conflict", async ({ page }) => {
+  await mockAPI(page)
+  const key = "github.com/acme/agentpack"
+  const first = "/work/first"
+  const second = "/work/second"
+  let checkouts = [
+    { directory, kind: "main", branch: "main" },
+    { directory: first, kind: "worktree", branch: "feature-one", main: directory },
+    { directory: second, kind: "worktree", branch: "feature-two", main: directory },
+  ]
+  let pack = { location: "agentpack", state: "conflict", added: 2, changed: 1 }
+  await page.route((url) => url.pathname === "/api/projects", (route) => {
+    const selected = new URL(route.request().url()).searchParams.get("directory") ?? directory
+    return route.fulfill({ json: [projectRow(selected, [], {
+      name: "Agentpack", key, project_origin: key, checkouts, pack, git: { branch: "main", head: "abc", dirty: 0 },
+    })] })
+  })
+  await page.route("**/api/projects/checkouts", (route) => {
+    const body = route.request().postDataJSON()
+    expect(route.request().method()).toBe("DELETE")
+    if (!body.force) {
+      expect(body).toEqual({ directories: [first, second], force: false })
+      checkouts = checkouts.filter((checkout) => checkout.directory !== first)
+      return route.fulfill({ json: { results: [{ directory: first, removed: true }, { directory: second, error: "dirty" }] } })
+    }
+    expect(body).toEqual({ directories: [second], force: true })
+    checkouts = checkouts.filter((checkout) => checkout.directory !== second)
+    return route.fulfill({ json: { results: [{ directory: second, removed: true }] } })
+  })
+  await page.route("**/api/projects/pack", (route) => {
+    const body = route.request().postDataJSON()
+    expect(body).toEqual({ key, directory, action: pack.state === "conflict" ? "fold_again" : "eject" })
+    pack = pack.state === "conflict" ? { ...pack, state: "folded" } : { ...pack, location: "repo", state: "ejected" }
+    return route.fulfill({ json: { pack } })
+  })
+  await page.goto("/sessions?new=1")
+  const disclosure = page.getByRole("button", { name: "Show Agentpack checkouts" })
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false")
+  await disclosure.click()
+  const list = page.getByRole("navigation", { name: "Agentpack checkouts" })
+  await list.getByRole("button", { name: "feature-one" }).click()
+  const last = list.getByRole("button", { name: "feature-two" })
+  await last.click({ modifiers: ["Shift"] })
+  await expect(last).toHaveAttribute("aria-current", "true")
+  await last.press("Backspace")
+  const removal = page.getByRole("alertdialog", { name: "Remove 1 worktree?" })
+  await expect(removal.getByText(/uncommitted changes/)).toBeVisible()
+  await removal.getByRole("button", { name: "Remove", exact: true }).click()
+  await expect(list.getByRole("button", { name: /feature-/ })).toHaveCount(0)
+
+  await page.goto(projectURL)
+  await expect(page.getByRole("button", { name: "Conflict", exact: true })).toBeVisible()
+  const conflict = page.getByRole("alert").filter({ hasText: "2 added, 1 changed" })
+  await expect(conflict.getByRole("button", { name: "Use the repo's" })).toBeVisible()
+  await conflict.getByRole("button", { name: "Fold again" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Fold", exact: true }).click()
+  await page.getByRole("button", { name: "In agentpack", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Eject to repo…" }).click()
+  await expect(page.getByRole("button", { name: "In repo", exact: true })).toBeVisible()
+})

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { LOCAL } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
-import { mergeProvisional, projectFilesQuery, sessionHistoryQuery } from "./queries"
+import { mergeProvisional, parsePack, projectFilesQuery, sessionHistoryQuery } from "./queries"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -65,4 +65,18 @@ describe("sessionHistoryQuery", () => {
       await expect(sessionHistoryQuery(true).queryFn!({ signal, pageParam: "" } as never)).rejects.toMatchObject({ status: 404 })
     },
   )
+})
+
+describe("project pack reader", () => {
+  it.each([
+    ["none", "none"], ["repo", "ejected"], ["agentpack", "folded"],
+    ["agentpack", "conflict"], ["repo", "missing_here"],
+  ])("reads %s packs in the %s state", (location, state) => {
+    expect(parsePack({ location, state, added: 0 })).toMatchObject({ location, state, added: 0 })
+  })
+
+  it("rejects unknown pack states and malformed counts", () => {
+    expect(() => parsePack({ location: "repo", state: "unknown" })).toThrow("pack state")
+    expect(() => parsePack({ location: "repo", state: "ejected", added: "2" })).toThrow("pack added count")
+  })
 })

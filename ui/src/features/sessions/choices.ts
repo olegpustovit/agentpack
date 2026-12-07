@@ -1,7 +1,7 @@
 import type { SessionView } from "./rules"
 
 // Per-viewer conveniences for the New Session form.
-export type StartChoices = { harness?: string; mode?: string; view?: SessionView; workspace?: "folder" | "new" }
+export type StartChoices = { harness?: string; mode?: string; view?: SessionView }
 
 const startKey = (directory: string) => `agentpack.newSession.${directory}`
 
@@ -28,7 +28,6 @@ export function loadStartChoices(directory: string): StartChoices {
     harness: typeof saved.harness === "string" ? saved.harness : undefined,
     mode: typeof saved.mode === "string" ? saved.mode : undefined,
     view: saved.view === "chat" || saved.view === "terminal" ? saved.view : undefined,
-    workspace: saved.workspace === "folder" || saved.workspace === "new" ? saved.workspace : undefined,
   }
 }
 

@@ -11,8 +11,7 @@ import { onSignOut } from "@/lib/persist"
 import { search } from "@/lib/search"
 
 // `prompt` is the new chat's first queued message.
-// `worktree` is "new", an existing worktree of directory, or "" for the folder itself (remembered as the
-// choice); a new worktree's branch is named from the prompt.
+// A new worktree's branch is named from the prompt.
 export type StartInput = { machine: string; directory: string; harness: string; mode: string; view: SessionView; agentSessionId?: string; prompt?: string; sendOnResume?: boolean; images?: FirstImage[]; model?: string; effort?: string; worktree?: string; carry?: boolean; forkFrom?: string; switchFrom?: string; gitIdentity?: string; github?: { account: string; owner: string; name: string; branch: string } }
 
 const chatClaims = new Map<string, Promise<SessionInfo>>()
@@ -40,7 +39,6 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
     const id = requestedSessionID(input, intentID)
     if (!input.forkFrom && !input.switchFrom) saveStartChoices(input.directory, {
       harness: input.harness, mode: input.mode, view: input.view,
-      ...(input.worktree !== undefined && { workspace: input.worktree === "new" ? "new" : "folder" }),
     })
     queryClient.setQueryData<SessionInfo[]>(key, (current) => {
       const replicated = current?.find((row) => row.id === info.id && !row.provisionalStart)

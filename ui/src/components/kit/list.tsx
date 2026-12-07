@@ -21,7 +21,7 @@ export function SourceList({ className, onKeyDown, ...props }: ComponentProps<"n
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     onKeyDown?.(event);
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || (event.target as HTMLElement).closest('[data-slot="source-list"]') !== event.currentTarget) return;
     const rows = rowsOf(event.currentTarget);
     if (rows.length === 0) return;
     const current = rows.indexOf(document.activeElement as HTMLElement);
@@ -61,7 +61,7 @@ export function SourceList({ className, onKeyDown, ...props }: ComponentProps<"n
 }
 
 function rowsOf(root: HTMLElement | null): HTMLElement[] {
-  return root ? Array.from(root.querySelectorAll<HTMLElement>("[data-source-row]")) : [];
+  return root ? Array.from(root.querySelectorAll<HTMLElement>("[data-source-row]")).filter((row) => row.closest('[data-slot="source-list"]') === root) : [];
 }
 
 // Selected rows are gray while the list is unfocused and accent when focus is inside it.

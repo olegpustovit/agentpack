@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@/lib/api-types"
+import type { ProjectCheckout, SessionInfo } from "@/lib/api-types"
 import { LOCAL } from "@/lib/api"
 import { basename, harnessName } from "@/lib/format"
 import { projectDirectory } from "./git"
@@ -18,6 +18,8 @@ export type SessionSubhead = {
   offline: boolean
   // Parent folder, shown dim only when another directory on the same machine has the same basename.
   parent: string | null
+  machineName?: string
+  main?: string
   sessions: ListedSession[]
 }
 
@@ -80,9 +82,8 @@ function sortByLabel<T extends { label: string; key: string }>(items: T[]): T[] 
 }
 
 // Machine mode: machine → project → session. Project mode: project → machine → session.
-// Projects merge by folder basename across machines. Two directories with one basename on one
-// machine stay separate and show their parent folder.
-export function groupSessions(sessions: ListedSession[], group: GroupMode): SessionGroup[] {
+// Keyed projects keep a subhead for each checkout. Older rows still group by folder basename.
+export function groupSessions(sessions: ListedSession[], group: GroupMode, checkouts?: ReadonlyMap<string, ProjectCheckout>): SessionGroup[] {
   // A helper chat is placed with the chat that started it, whatever its own folder or machine.
   const byId = new Map(sessions.map((session) => [session.id, session]))
   const anchorOf = (session: ListedSession) => {
@@ -105,15 +106,20 @@ export function groupSessions(sessions: ListedSession[], group: GroupMode): Sess
   const groups = new Map<string, Pending>()
   for (const session of sessions) {
     const anchor = anchorOf(session)
-    const directory = trimSlashes(projectDirectory(anchor))
-    const folder = basename(directory)
+    const key = anchor.project_key
+    const checkout = key && checkouts?.get(anchor.machine + "\0" + trimSlashes(anchor.directory))
+    const mainDirectory = trimSlashes((checkout && checkout.kind === "worktree" && checkout.main) || projectDirectory(anchor))
+    const directory = anchor.project_key ? trimSlashes(anchor.directory) : mainDirectory
+    const folder = basename(mainDirectory)
+    const main = directory === mainDirectory ? undefined : mainDirectory
+    const projectLabel = key && !key.startsWith("local:") && !key.startsWith("dir:") ? basename(key) : folder
     const byMachine = group === "machine"
-    const groupKey = byMachine ? `machine\0${anchor.machine}` : `project\0${folder}`
+    const groupKey = byMachine ? `machine\0${anchor.machine}` : `project\0${key || folder}`
     let entry = groups.get(groupKey)
     if (!entry) {
       entry = {
         key: groupKey,
-        label: byMachine ? anchor.machineName : folder || UNKNOWN_PROJECT,
+        label: byMachine ? anchor.machineName : projectLabel || UNKNOWN_PROJECT,
         offline: anchor.offline,
         heads: new Map(),
       }
@@ -126,7 +132,10 @@ export function groupSessions(sessions: ListedSession[], group: GroupMode): Sess
       const shared = (directoriesByFolder.get(`${anchor.machine}\0${folder}`)?.size ?? 0) > 1
       head = {
         key: headKey,
-        label: byMachine ? folder || UNKNOWN_PROJECT : anchor.machineName,
+        label: main ? (folder || UNKNOWN_PROJECT) + " › " + ((checkout && checkout.branch) || basename(directory))
+          : byMachine || key ? folder || UNKNOWN_PROJECT : anchor.machineName,
+        ...(key && { machineName: anchor.machineName }),
+        ...(main && { main }),
         parent: shared ? parentName(directory) : null,
         machine: anchor.machine,
         directory,
@@ -139,7 +148,14 @@ export function groupSessions(sessions: ListedSession[], group: GroupMode): Sess
   }
 
   return sortByLabel(
-    [...groups.values()].map(({ heads, ...rest }) => ({ ...rest, subheads: sortByLabel([...heads.values()]) })),
+    [...groups.values()].map(({ heads, ...rest }) => ({ ...rest, subheads: [...heads.values()].sort((a, b) => {
+      if (!a.machineName && !b.machineName) return a.label.localeCompare(b.label) || a.key.localeCompare(b.key)
+      const aBase = a.main ? basename(a.main) : a.label
+      const bBase = b.main ? basename(b.main) : b.label
+      return aBase.localeCompare(bBase) || (a.main ?? a.directory).localeCompare(b.main ?? b.directory)
+        || a.machine.localeCompare(b.machine) || Number(Boolean(a.main)) - Number(Boolean(b.main))
+        || a.label.localeCompare(b.label) || a.key.localeCompare(b.key)
+    }) })),
   )
 }
 

@@ -1,10 +1,40 @@
 import { infiniteQueryOptions, queryOptions, useInfiniteQuery } from "@tanstack/react-query"
-import { array, boolean, object, optional, string } from "@/lib/validate"
+import { array, boolean, number, object, optional, string } from "@/lib/validate"
 import { api, ApiError, LOCAL, routeMissing } from "@/lib/api"
-import type { ProjectRow, SessionInfo } from "@/lib/api-types"
+import type { ProjectCheckout, ProjectPack, ProjectRow, SessionInfo } from "@/lib/api-types"
 import { useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { useEventsConnected } from "@/features/events/use-events"
 import type { ListedSession } from "./group"
+
+export function parsePack(raw: unknown): ProjectPack {
+  const pack = object(raw, "project pack")
+  const { location, state } = pack
+  if (location !== "none" && location !== "repo" && location !== "agentpack") throw new Error("unexpected pack location in gateway response")
+  if (state !== "none" && state !== "ejected" && state !== "folded" && state !== "conflict" && state !== "missing_here") throw new Error("unexpected pack state in gateway response")
+  return {
+    location, state,
+    agentpack_id: optional(pack.agentpack_id, "pack agentpack ID", string),
+    definition_root: optional(pack.definition_root, "pack definition root", string),
+    added: optional(pack.added, "pack added count", number),
+    changed: optional(pack.changed, "pack changed count", number),
+    removed: optional(pack.removed, "pack removed count", number),
+  }
+}
+
+function parseCheckout(raw: unknown): ProjectCheckout {
+  const checkout = object(raw, "checkout")
+  const { kind } = checkout
+  if (kind !== "main" && kind !== "clone" && kind !== "worktree") throw new Error("unexpected checkout kind in gateway response")
+  return {
+    kind,
+    directory: string(checkout.directory, "checkout directory"),
+    agentpack_worktree: optional(checkout.agentpack_worktree, "checkout agentpack worktree", boolean),
+    branch: optional(checkout.branch, "checkout branch", string),
+    dirty: optional(checkout.dirty, "checkout dirty count", number),
+    sessions: optional(checkout.sessions, "checkout session count", number),
+    main: optional(checkout.main, "checkout main directory", string),
+  }
+}
 
 // Go sends a nil slice as null, and a peer may predate a field. Unknown fields pass through.
 function parseProjects(raw: unknown): ProjectRow[] {
@@ -14,6 +44,9 @@ function parseProjects(raw: unknown): ProjectRow[] {
     return {
       ...row,
       directory: string(row.directory, `projects[${index}].directory`),
+      key: optional(row.key, "project key", string),
+      pack: optional(row.pack, "project pack", parsePack),
+      checkouts: optional(row.checkouts, "project checkouts", array)?.map(parseCheckout),
       name: typeof row.name === "string" ? row.name : "",
       available: typeof row.available === "boolean" ? row.available : false,
       launches: list("launches"),
@@ -22,6 +55,11 @@ function parseProjects(raw: unknown): ProjectRow[] {
       modes: list("modes"),
     } as ProjectRow
   })
+}
+
+function sessionWithProjectKey(row: SessionInfo): SessionInfo {
+  const key = optional(row.project_key, "session project key", string)
+  return key === row.project_key ? row : { ...row, project_key: key }
 }
 
 // A start shows a provisional row until the list reports the session. An accepted start whose
@@ -43,7 +81,7 @@ export const sessionsQuery = (live: boolean) =>
     queryKey: sessionsKey,
     queryFn: async ({ client, queryKey }): Promise<SessionInfo[]> => {
       const rows = (await api<SessionInfo[] | null>("/api/sessions")) ?? []
-      return mergeProvisional(client.getQueryData<SessionInfo[]>(queryKey), rows)
+      return mergeProvisional(client.getQueryData<SessionInfo[]>(queryKey), rows.map(sessionWithProjectKey))
     },
     staleTime: 15 * 1000,
     // Events cover changes; polling covers only a dropped stream.
@@ -65,7 +103,7 @@ export const sessionHistoryQuery = (live: boolean) =>
       if (raw === null || Array.isArray(raw)) throw new ApiError("not found", 404)
       const page = object(raw, "history page")
       // Older gateways do not filter helpers out of History on the server.
-      const sessions = (array(page.sessions, "history sessions") as SessionInfo[]).filter((row) => !row.parent_id)
+      const sessions = (array(page.sessions, "history sessions") as SessionInfo[]).filter((row) => !row.parent_id).map(sessionWithProjectKey)
       return { sessions, next: string(page.next, "history cursor") }
     },
     getNextPageParam: (page) => page.next || undefined,
@@ -82,7 +120,7 @@ export const projectHistoryQuery = (machine: string, directory: string, live: bo
   queryOptions({
     queryKey: [...projectHistoryKey, machine, directory],
     queryFn: async ({ signal }) =>
-      ((await api<SessionInfo[] | null>("/api/sessions", { machine, query: { directory }, signal })) ?? []).filter((row) => !row.parent_id),
+      ((await api<SessionInfo[] | null>("/api/sessions", { machine, query: { directory }, signal })) ?? []).filter((row) => !row.parent_id).map(sessionWithProjectKey),
     staleTime: 15_000,
     refetchInterval: live ? false : 15_000,
   })
@@ -92,7 +130,7 @@ export const sessionRowQuery = (machine: string, id: string) =>
     queryKey: ["m", LOCAL, "session-row", machine, id],
     queryFn: async ({ signal }) => {
       const row = await api<SessionInfo>(`/api/sessions/${encodeURIComponent(id)}`, { machine, signal })
-      return row?.id === id && row.state ? row : null
+      return row?.id === id && row.state ? sessionWithProjectKey(row) : null
     },
     staleTime: 15_000,
     retry: false,

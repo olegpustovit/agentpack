@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useRouterState } from "@tanstack/react-router"
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
 import { Check, ChevronDown, ChevronLeft } from "lucide-react"
 import { Empty, Spinner } from "@/components/kit/feedback"
 import { FieldError, FormGroup } from "@/components/kit/forms"
@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { installMCP, installPackage } from "@/features/sessions/package-mutations"
 import type { LibraryProject, PackageItem } from "@/features/sessions/package-model"
-import { catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
+import { agentpacksQuery, catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
 import { useLibrary } from "@/features/sessions/use-library"
 import { useMachines } from "@/features/machines/queries"
 import { connectionsQuery, loginsFor, serverName, type Connection } from "@/features/settings/connections-model"
@@ -25,6 +25,9 @@ import { basename, plural } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { ProjectSignInStatus, useProjectSignIn } from "./project-sign-in"
+import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
+import { useProjectPack } from "./project-pack"
+import { mergeProjects, placeKey } from "./rules"
 import { projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 
 // One change to PUT /api/projects/settings. The endpoint takes a batch; here every gesture sends its own.
@@ -121,17 +124,25 @@ const kindLabel = { skill: "Skill", plugin: "Plugin", mcp: "MCP server" }
 // A project's page in the main pane, as VS Code's Extensions view: one search over what is installed here, what the
 // mesh already pins and the public catalogs, with the same row for each. Installed rows carry their
 // controls (Remove, the server switch and its login); the rest carry Install. Nothing to save; Remove offers Undo.
-export function ProjectPage({ machine, directory, install, find }: { machine: string; directory: string; install: boolean; find?: string }) {
+export function ProjectPage({ machine, directory: initialDirectory, install, find }: { machine: string; directory: string; install: boolean; find?: string }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const isPhone = useIsPhone()
   const origin = useRouterState({ select: (state) => state.location.state.sectionOrigin })
-  const machineName = useMachines().find((item) => item.id === machine)?.name ?? machine
+  const targetMachine = useMachines().find((item) => item.id === machine)
+  const machineName = targetMachine?.name ?? machine
   const projects = useQuery(projectsQuery(machine))
-  const summary = projects.data?.find((item) => item.directory === directory)
-  const details = useQuery({ ...selectedProjectQuery(machine, directory), enabled: summary?.details_deferred === true })
-  const active = summary?.details_deferred ? details : projects
-  const project = summary?.details_deferred ? details.data : summary
-  const { items: library } = useLibrary()
+  const removal = useCheckoutRemoval()
+  const [selected, setSelected] = useState(initialDirectory)
+  const summary = projects.data?.find((item) => item.directory === selected || item.checkouts?.some((checkout) => checkout.directory === selected))
+  const parent = summary ?? projects.data?.find((item) => item.directory === initialDirectory || item.checkouts?.some((checkout) => checkout.directory === initialDirectory))
+  const checkouts = parent && mergeProjects([{ id: machine, name: machineName, online: targetMachine?.online !== false }], { [machine]: [parent] })[0]?.places
+  const directory = removal.hidden.has(placeKey(machine, selected)) || parent && !summary ? parent?.directory ?? selected : selected
+  const readCheckout = parent?.details_deferred === true || Boolean(parent && parent.directory !== directory)
+  const details = useQuery({ ...selectedProjectQuery(machine, directory), enabled: readCheckout })
+  const active = readCheckout ? details : projects
+  const project = readCheckout ? details.data ?? undefined : parent
+  const { items: library, inputs } = useLibrary()
   const [text, setText] = useState(find ?? "")
   const needle = text.trim().toLowerCase()
   const catalog = useQuery(catalogQuery(useSettled(text.trim())))
@@ -150,8 +161,10 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
     queryClient.invalidateQueries({ queryKey: projectsQuery(machine).queryKey }),
     queryClient.invalidateQueries({ queryKey: selectedProjectQuery(machine, directory).queryKey }),
     queryClient.invalidateQueries({ queryKey: packagesQuery(machine).queryKey }),
+    queryClient.invalidateQueries({ queryKey: agentpacksQuery(machine).queryKey }),
     queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }),
   ])
+  const pack = useProjectPack(machine, directory, project, inputs.find((input) => input.machine.id === machine)?.agentpacks ?? [], refresh)
   const failure = (error: unknown) => routeMissing(error) ? `Update agentpack on ${machineName} to change this project.` : errorText(error)
   const settle = (key: string, error?: string) => {
     setBusy((current) => without(current, key))
@@ -185,7 +198,7 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
     )
   }
 
-  const name = project?.name || basename(directory)
+  const name = parent?.name || project?.name || basename(directory)
   const packages = project?.packages ?? []
   const servers = project?.mcp ?? []
   const dependencies = packages.filter((pkg) => !pkg.direct)
@@ -382,7 +395,10 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
             </Link>
           )}
           <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
-            <h2 className="truncate text-(length:--fs-lg) font-semibold">{name}</h2>
+            <div className="flex flex-wrap items-center gap-x-(--s3) gap-y-(--s1)">
+              <h2 className="min-w-0 truncate text-(length:--fs-lg) font-semibold">{name}</h2>
+              {pack.chip}
+            </div>
             <p className="truncate text-(length:--fs-sm) text-(--fg2)" title={directory}>{`${machineName} · ${directory}`}</p>
           </div>
         </header>
@@ -390,6 +406,17 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
         {active.isPending && <p role="status" className="flex items-center gap-(--s3) text-(--fg2)"><Spinner /> Reading {name} on {machineName}…</p>}
         {unavailable && <FieldError>{unavailable}</FieldError>}
 
+        {Boolean(checkouts?.length) && <FormGroup title="Checkouts">
+          <CheckoutList label="Project checkouts" rows={checkouts ?? []} active={placeKey(machine, directory)} removal={removal}
+            onSelect={(entry) => {
+              if (entry.row.directory !== directory) {
+                pack.reset()
+                setEditing(undefined)
+                setSelected(entry.row.directory)
+              }
+            }}
+            onNewSession={(entry) => void navigate({ to: "/sessions", search: { new: "1", machine: entry.machine, folder: entry.row.directory } })} />
+        </FormGroup>}
         {ready && (
           <>
             <SearchField autoFocus={install} aria-label="Search skills, plugins and MCP servers" placeholder={isPhone ? "Search skills, plugins and servers" : "Search skills, plugins and MCP servers, or paste a GitHub source or server URL"}
@@ -398,6 +425,7 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
 
             {needle ? (
               <section aria-label="Results" className="flex flex-col gap-(--s3)">
+                {pack.banner}
                 {results.length > 0 && <FormGroup title={plural(results.length, "result")}>{results.map(row)}</FormGroup>}
                 {catalogNote}
                 {results.length === 0 && !catalog.isFetching && !catalogProblem && (
@@ -408,6 +436,7 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
               <>
                 <ProjectGitGroup machine={machine} machineName={machineName} directory={directory} />
                 <FormGroup title="Packages" footer={dependencies.length > 0 && `Plugins also load ${dependencies.map((pkg) => pkg.name || basename(pkg.module)).join(", ")}.`}>
+                  {pack.banner}
                   {all.filter((entry) => entry.pkg).map(row)}
                   {!all.some((entry) => entry.pkg) && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">No skills or plugins yet. Search above to add one.</p>}
                 </FormGroup>
@@ -434,6 +463,8 @@ export function ProjectPage({ machine, directory, install, find }: { machine: st
           </>
         )}
 
+        {removal.alert}
+        {pack.overlays}
         <ConfirmAlert open={Boolean(confirm)} onOpenChange={(open) => { if (!open) setConfirm(undefined) }}>
           {confirm && (
             <ConfirmAlertContent title={`Remove “${confirm.name}”?`} destructiveLabel="Remove" destructive={false}
