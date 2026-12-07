@@ -58,6 +58,13 @@ describe("sessionHistoryQuery", () => {
     expect(fetch.mock.calls[0]![0].searchParams.toString()).toBe("history=1&before=2%3Arecent-chat")
   })
 
+  it("keys a session recorded before project keys by its origin", async () => {
+    const page = { sessions: [{ ...row("old-chat"), project_origin: "github.com/o/agentpack" }], next: "" }
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(page)))
+    const result = (await sessionHistoryQuery(true).queryFn!({ signal, pageParam: "" } as never)) as { sessions: { project_key?: string }[] }
+    expect(result.sessions[0]!.project_key).toBe("github.com/o/agentpack")
+  })
+
   it.each([() => Response.json([]), () => new Response("not found", { status: 404 })])(
     "reports an older gateway as missing paged History",
     async (response) => {
