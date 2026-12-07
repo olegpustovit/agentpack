@@ -15,6 +15,7 @@ type RichBlock struct {
 	Markdown string     `json:"markdown,omitempty"`
 	Table    *RichTable `json:"table,omitempty"`
 	Image    *RichImage `json:"image,omitempty"`
+	HTML     *RichHTML  `json:"html,omitempty"`
 }
 
 type RichTable struct {
@@ -27,13 +28,28 @@ type RichImage struct {
 	Mime string `json:"mime,omitempty"`
 }
 
+type RichHTML struct {
+	Blob   string `json:"blob"`
+	Title  string `json:"title"`
+	Height int    `json:"height"`
+}
+
 const (
 	richTitleMax    = 200
 	richMarkdownMax = 32 << 10
 	richColumnsMax  = 12
 	richRowsMax     = 100
 	richCellMax     = 500
+	richHTMLMax     = 512 << 10
+
+	MinRichHTMLHeight = 80
+	MaxRichHTMLHeight = 2000
 )
+
+// ValidRichHTML checks the byte limit and text encoding for an inline HTML document.
+func ValidRichHTML(data []byte) bool {
+	return len(data) >= 1 && len(data) <= richHTMLMax && utf8.Valid(data)
+}
 
 func (block RichBlock) Valid() error {
 	title := strings.TrimSpace(block.Title)
@@ -42,8 +58,16 @@ func (block RichBlock) Valid() error {
 		return fmt.Errorf("a title of 1 to %d characters is required", richTitleMax)
 	case len(block.Markdown) > richMarkdownMax:
 		return fmt.Errorf("markdown holds at most %d KiB", richMarkdownMax>>10)
-	case block.Markdown == "" && block.Table == nil && block.Image == nil:
-		return errors.New("show needs markdown, a table or an image")
+	case block.Markdown == "" && block.Table == nil && block.Image == nil && block.HTML == nil:
+		return errors.New("show needs markdown, a table, an image or HTML")
+	}
+	if html := block.HTML; html != nil {
+		if strings.TrimSpace(html.Title) != title {
+			return errors.New("HTML title must match the card title")
+		}
+		if html.Height < MinRichHTMLHeight || html.Height > MaxRichHTMLHeight {
+			return fmt.Errorf("HTML height must be %d to %d CSS pixels", MinRichHTMLHeight, MaxRichHTMLHeight)
+		}
 	}
 	if table := block.Table; table != nil {
 		if len(table.Columns) == 0 || len(table.Columns) > richColumnsMax || len(table.Rows) > richRowsMax {
@@ -63,7 +87,7 @@ func (block RichBlock) Valid() error {
 	return nil
 }
 
-// receiveShow appends a card to this chat. Its image is already in the session's blob store.
+// receiveShow appends a card after checking its attachments in this chat's blob store.
 func (worker *WorkerHTTP) receiveShow(w http.ResponseWriter, r *http.Request) {
 	conv := worker.conversationSession()
 	if conv == nil {
@@ -89,6 +113,21 @@ func (worker *WorkerHTTP) receiveShow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		block.Image.Blob = "sha256:" + sha
+	}
+	if html := block.HTML; html != nil {
+		ref, ok := strings.CutPrefix(html.Blob, "sha256:")
+		sha, err := ValidateBlobSHA(ref)
+		if !ok || err != nil {
+			http.Error(w, "invalid HTML blob reference", http.StatusBadRequest)
+			return
+		}
+		data, err := ReadSessionBlob(worker.SessionDir, sha)
+		if err != nil || !ValidRichHTML(data) {
+			http.Error(w, "invalid HTML blob in this chat", http.StatusBadRequest)
+			return
+		}
+		html.Blob = "sha256:" + sha
+		html.Title = block.Title
 	}
 	entry := conv.Log.Append("rich_block", time.Now().UnixMilli(), MustRawJSON(block))
 	WriteJSON(w, map[string]int64{"seq": entry.Seq})

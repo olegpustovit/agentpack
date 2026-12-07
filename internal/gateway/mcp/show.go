@@ -19,6 +19,8 @@ type mcpShowInput struct {
 	Title     string             `json:"title" jsonschema:"Card heading."`
 	Markdown  string             `json:"markdown,omitempty" jsonschema:"Card body as Markdown."`
 	Table     *network.RichTable `json:"table,omitempty"`
+	HTML      *string            `json:"html,omitempty" jsonschema:"A self-contained UTF-8 HTML document of 1 to 524288 bytes with inline CSS and scripts and embedded assets."`
+	Height    *int               `json:"height,omitempty" jsonschema:"Initial HTML height in CSS pixels. Defaults to 320 and clamps to 80–2000."`
 	ImagePath string             `json:"image_path,omitempty" jsonschema:"PNG, JPEG, GIF or WebP file on this machine, absolute or relative to the chat's folder."`
 	Image     *struct {
 		Data     string `json:"data" jsonschema:"Base64 image bytes."`
@@ -41,23 +43,51 @@ func (m *Server) showTool(server *mcp.Server, cat *catalog) {
 			return nil, out, err
 		}
 		block := network.RichBlock{Title: in.Title, Markdown: in.Markdown, Table: in.Table}
+		var html []byte
+		if in.HTML != nil {
+			html = []byte(*in.HTML)
+			if !network.ValidRichHTML(html) {
+				return nil, out, errors.New("HTML must be 1 to 524288 bytes of UTF-8")
+			}
+			height := 320
+			if in.Height != nil {
+				height = min(max(*in.Height, network.MinRichHTMLHeight), network.MaxRichHTMLHeight)
+			}
+			block.HTML = &network.RichHTML{Title: in.Title, Height: height}
+		} else if in.Height != nil {
+			return nil, out, errors.New("height requires HTML")
+		}
+		var image []byte
 		if in.ImagePath != "" || in.Image != nil {
-			data, err := showImageBytes(self.Directory, in)
+			image, err = showImageBytes(self.Directory, in)
 			if err != nil {
 				return nil, out, err
 			}
-			stored, err := callAPI[struct {
-				SHA string `json:"sha"`
-			}](ctx, m, "", http.MethodPost, "/api/sessions/"+url.PathEscape(self.ID)+"/conversation/blobs", data)
-			if err != nil {
-				return nil, out, fmt.Errorf("image: %w", err)
-			}
-			block.Image = &network.RichImage{Blob: "sha256:" + stored.SHA, Mime: network.SniffBlobMIME(data)}
+			block.Image = &network.RichImage{Mime: network.SniffBlobMIME(image)}
 		}
 		if err := block.Valid(); err != nil {
 			return nil, out, err
 		}
-		if _, err := m.do(ctx, "", http.MethodPost, "/api/sessions/"+url.PathEscape(self.ID)+"/conversation/show", block); err != nil {
+		path := "/api/sessions/" + url.PathEscape(self.ID) + "/conversation/"
+		upload := func(data []byte) (string, error) {
+			stored, err := callAPI[struct {
+				SHA string `json:"sha"`
+			}](ctx, m, "", http.MethodPost, path+"blobs", data)
+			return "sha256:" + stored.SHA, err
+		}
+		if block.Image != nil {
+			block.Image.Blob, err = upload(image)
+			if err != nil {
+				return nil, out, fmt.Errorf("image: %w", err)
+			}
+		}
+		if block.HTML != nil {
+			block.HTML.Blob, err = upload(html)
+			if err != nil {
+				return nil, out, fmt.Errorf("HTML: %w", err)
+			}
+		}
+		if _, err := m.do(ctx, "", http.MethodPost, path+"show", block); err != nil {
 			return nil, out, err
 		}
 		out.Shown = true
