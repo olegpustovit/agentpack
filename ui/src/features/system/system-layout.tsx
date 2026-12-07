@@ -3,7 +3,7 @@ import { ListDetail } from "@/features/shell/list-detail"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { SystemSidebar } from "./system-sidebar"
 
-// Usage, machines and settings beside one rail. Six fixed destinations need no resizable sidebar;
+// Usage, machines and settings beside one rail. Five fixed destinations need no resizable sidebar;
 // phones keep the list that leads to each page.
 export default function SystemLayout({ children }: { children: ReactNode }) {
   if (useIsPhone()) return <ListDetail list={<SystemSidebar />}>{children}</ListDetail>

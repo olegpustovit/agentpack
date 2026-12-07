@@ -29,13 +29,11 @@ async function open(page: Page, path: string) {
 }
 
 const hero = (page: Page) => page.locator('[data-slot="usage-hero"]')
-const table = (page: Page) => page.getByRole("table", { name: "Sessions in this range" })
 
-test("scrubbing moves a day into the header and a click pins it and filters the sessions", async ({ page }) => {
+test("scrubbing moves a day into the header and a click pins it", async ({ page }) => {
   await open(page, "/usage")
   await expect(hero(page)).toContainText("This Week")
   await expect(hero(page)).toContainText("1.7M")
-  await expect(table(page).getByRole("row")).toHaveCount(3)
 
   await page.locator('[data-bucket="1"]').hover()
   await expect(hero(page)).toContainText("Tuesday, Nov 17")
@@ -44,10 +42,9 @@ test("scrubbing moves a day into the header and a click pins it and filters the 
   await page.locator('[data-bucket="1"]').click()
   await page.mouse.move(0, 0)
   await expect(hero(page)).toContainText("Tuesday, Nov 17")
-  await expect(table(page).getByRole("row")).toHaveCount(2)
-  await expect(table(page)).toContainText("Release checks")
-  await page.getByRole("button", { name: "Show every day" }).click()
-  await expect(table(page).getByRole("row")).toHaveCount(3)
+  await page.locator('[data-bucket="1"]').click()
+  await page.mouse.move(0, 0)
+  await expect(hero(page)).toContainText("This Week")
 })
 
 test("filters combine, show as tokens in the URL, and the range steps back under them", async ({ page }) => {
@@ -63,7 +60,6 @@ test("filters combine, show as tokens in the URL, and the range steps back under
   await expect(filters).toBeHidden()
   await expect(page.getByRole("button", { name: "Filters, 2 on" })).toBeVisible()
   await expect(hero(page)).toContainText("700K")
-  await expect(table(page)).not.toContainText("Fix limits nudge")
 
   await page.getByRole("button", { name: "Remove machine filter" }).click()
   await expect(page).toHaveURL(/\/usage\?project=codemode$/)
@@ -99,9 +95,8 @@ test("an old drill-down link opens the filtered page", async ({ page }) => {
   await expect(page).toHaveURL(/\/usage$/)
 })
 
-test("opening Usage from Limits keeps Usage unfiltered and does not read projects", async ({ page }) => {
+test("the old Limits link opens Usage unfiltered and does not read projects", async ({ page }) => {
   const requests = await open(page, "/usage/limits")
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "Usage", exact: true }).click()
   await expect(page).toHaveURL(/\/usage$/)
   await expect(hero(page)).toContainText("1.7M")
   expect(requests.filter((request) => request.path === "/api/projects")).toEqual([])

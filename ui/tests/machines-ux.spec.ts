@@ -116,8 +116,8 @@ test("MAC-05 update job keeps its progress across navigation and verifies the re
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
   await expect(page.locator('[data-slot="page"]').getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
 
-  // Navigate to Topology in the same tab while the update is running.
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "Topology" }).click()
+  // Navigate to Machines in the same tab while the update is running.
+  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "Machines", exact: true }).click()
   const row = page.getByRole("table", { name: "Machines" }).getByRole("row").filter({ hasText: "birch" })
   await page.clock.fastForward("00:03")
   await expect(row).toContainText("Downloading…")

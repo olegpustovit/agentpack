@@ -2,12 +2,11 @@ import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Button } from "@/components/ui/button"
-import { Server } from "lucide-react"
-import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Inspector, InspectorHead, KeyValue, Meter, Section } from "@/components/kit/data"
+import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Inspector, KeyValue, Meter, Section } from "@/components/kit/data"
 import { Banner, Empty, RowSkeleton } from "@/components/kit/feedback"
 import { StatusGlyph } from "@/components/kit/status-dot"
 import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { ToolbarTitle } from "@/features/shell/toolbar-slot"
+import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { useEventsConnected } from "@/features/events/use-events"
 import { agentsQuery, signOutConfirm } from "@/features/agents/queries"
 import { SignIn } from "@/features/agents/sign-in"
@@ -107,11 +106,9 @@ function MachineView({ machine }: { machine: Machine }) {
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <ToolbarTitle title={machine.name} subtitle={[status, info.data && `${info.data.os} ${info.data.arch}`, version && `agentpack ${version}`].filter(Boolean).join(" · ")} />
+      <ToolbarTitle title={machine.name} subtitle={subtitle} />
+      {updateButton && <ToolbarSlot>{updateButton}</ToolbarSlot>}
       <Inspector>
-        <InspectorHead icon={<Server aria-hidden />} title={machine.name} subtitle={subtitle}>
-          {updateButton}
-        </InspectorHead>
         {!machine.online && (
           <Banner className="col-span-full">
             {peer?.last_seen ? `${machine.name} is offline. Last seen ${relativeTime(new Date(peer.last_seen))}.` : `${machine.name} is offline.`}

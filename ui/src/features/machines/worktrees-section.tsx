@@ -2,7 +2,7 @@ import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Section } from "@/components/kit/data"
 import { PopupSelect } from "@/components/kit/forms"
-import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useIsPhone } from "@/features/shell/use-is-phone"
@@ -118,15 +118,21 @@ export function WorktreesSection({ machine, online }: { machine: string; online:
     <Section
       title={rows.length ? `Worktrees · ${size(total)}` : "Worktrees"}
       className="col-span-full"
-      action={!needsUpdate && (
-        <Button type="button" size="sm" variant="ghost" data-ui="machine.worktrees.clean-now" disabled={!online || cleanable.length === 0 || clean.isPending} title="Parks or removes every worktree no running chat uses" onClick={() => clean.mutate()}>
-          {clean.isPending ? "Cleaning up…" : "Clean up now"}
-        </Button>
+      action={!needsUpdate && rows.length > 0 && (
+        <Menu>
+          <MenuTrigger render={<RowMoreButton aria-label="Worktree actions" className="opacity-100" />} />
+          <MenuContent align="end">
+            <MenuItem data-ui="machine.worktrees.clean-now" disabled={!online || cleanable.length === 0 || clean.isPending} onClick={() => clean.mutate()}>Clean up now</MenuItem>
+          </MenuContent>
+        </Menu>
       )}
     >
-      {!needsUpdate && <WorktreeSettingsRows machine={machine} online={online} />}
+      {/* With nothing to show, the section is one line. */}
+      {!needsUpdate && rows.length > 0 && <WorktreeSettingsRows machine={machine} online={online} />}
       {needsUpdate ? (
         <p className="text-(--fg2)">Needs update</p>
+      ) : rows.length === 0 ? (
+        <p className="text-(--fg2)">{worktrees.isPending && online ? "Loading…" : "None"}</p>
       ) : isPhone ? (
         <ul aria-label="Worktrees" className="flex flex-col divide-y-[0.5px] divide-(--sep)">
           {rows.map((row) => {

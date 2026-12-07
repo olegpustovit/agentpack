@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { Meter } from "@/components/kit/data"
-import { Empty } from "@/components/kit/feedback"
+import { Meter, Section } from "@/components/kit/data"
 import { AgentTile } from "@/components/kit/agent-tile"
 import type { Machine } from "@/features/machines/queries"
-import { ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { api, LOCAL } from "@/lib/api"
 import { harnessName, relativeTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -35,26 +33,19 @@ function useLimitsNudge(machines: Machine[], minuteTick: number) {
 }
 
 // One row per agent: what is left of its tightest window, from the newest reading on any machine.
-export function LimitsView() {
-  const { machines, groups, queries } = useLimitGroups()
+// Shown at the top of Usage; nothing at all until an agent has a reading.
+export function LimitsSection() {
+  const { machines, groups } = useLimitGroups()
   const now = useMinuteTick()
   useLimitsNudge(machines, now)
   const rows = agentLimits(groups, now)
-  const latest = Math.max(0, ...rows.map((row) => row.observed))
-
+  if (rows.length === 0) return null
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <ToolbarTitle title="Limits" subtitle={latest > 0 ? `Updated ${relativeTime(new Date(latest), Math.max(now, latest))}` : undefined} />
-      {rows.length === 0 ? (
-        <Empty title={queries.firstLoadPending ? "Reading limits…" : "No limits yet"}>Limits appear once an agent is signed in on any machine.</Empty>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <ul aria-label="Limits" className="mx-auto flex w-full max-w-170 flex-col divide-y-[0.5px] divide-(--sep-soft) px-(--s6) py-(--s6) max-[760px]:px-(--s5)">
-            {rows.map((row) => <LimitRow key={row.provider} row={row} now={now} />)}
-          </ul>
-        </div>
-      )}
-    </div>
+    <Section title="Limits" className="mb-(--s7) border-t-0 pt-0">
+      <ul aria-label="Limits" className="grid gap-x-(--s7) min-[1100px]:grid-cols-2">
+        {rows.map((row) => <LimitRow key={row.provider} row={row} now={now} />)}
+      </ul>
+    </Section>
   )
 }
 
@@ -73,7 +64,7 @@ function LimitRow({ row, now }: { row: AgentLimit; now: number }) {
     }
   }
   return (
-    <li data-provider={row.provider} className="flex min-h-(--row-h-2) items-center gap-(--s4) py-(--s3)">
+    <li data-provider={row.provider} className="flex min-h-(--row-h-2) items-center gap-(--s4) border-b-[0.5px] border-(--sep-soft) py-(--s3)">
       <AgentTile harness={row.provider} state="idle" label={name} />
       <div className="min-w-0 flex-1">
         <p className="font-medium">{name}</p>

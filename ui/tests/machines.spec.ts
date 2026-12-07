@@ -83,7 +83,8 @@ test("Clean up now parks idle worktrees on this machine", async ({ page }) => {
   })
   await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({ json: { git: true, worktrees: [worktree("idle", {})] } }))
   await page.goto("/machines/n2")
-  await page.getByRole("button", { name: "Clean up now" }).click()
+  await page.getByRole("button", { name: "Worktree actions" }).click()
+  await page.getByRole("menuitem", { name: "Clean up now" }).click()
   await expect.poll(() => cleaned).toBe(true)
   await expect(page.getByText("Freed 5 MB")).toBeVisible()
 })
@@ -94,7 +95,7 @@ test("an offline machine says so in a banner", async ({ page }) => {
   await expect(page.getByText("lab-pi is offline.")).toBeVisible()
 })
 
-test("the Topology toolbar summarizes reachable and offline machines", async ({ page }) => {
+test("the Machines toolbar summarizes reachable and offline machines", async ({ page }) => {
   await page.goto("/machines/topology")
   await expect(page.locator('[data-slot="toolbar"]')).toContainText("1 reachable · 1 offline")
 })

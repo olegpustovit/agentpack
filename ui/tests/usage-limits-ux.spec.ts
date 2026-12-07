@@ -114,39 +114,18 @@ test("USE-01 at 320 px keeps Range, Metric, and Filters reachable without horizo
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
   await page.getByRole("combobox", { name: "Metric" }).click()
-  await page.getByRole("option", { name: "Reported cost" }).click()
-  await expect(page.getByText("Reported cost · This Week")).toBeVisible()
+  await page.getByRole("option", { name: "Cost" }).click()
+  await expect(page.getByText("Cost · This Week")).toBeVisible()
   await expect(page.getByRole("button", { name: "Reset" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test("USE-02 provides focusable heatmap buttons, Show as table, and keeps hover separate from Sessions filter", async ({ page }) => {
-  await setupUsage(page)
+test("USE-02 offers only metrics something reported in the range", async ({ page }) => {
+  const unreported = { ...usageFixture, hourly: usageFixture.hourly.map((row) => ({ ...row, cost_micros: -1 })) }
+  await setupUsage(page, { usage: unreported })
   await page.goto("/usage")
-
-  const sessionsTable = page.getByRole("table", { name: "Sessions in this range" })
-  await expect(sessionsTable.getByRole("row")).toHaveCount(3)
-
-  await page.locator('[data-bucket="1"]').hover()
-  // Hover previews in hero but never filters Sessions.
-  await expect(sessionsTable.getByRole("row")).toHaveCount(3)
-
-  // Focusable heatmap cell with aria-label containing value.
-  const heatCell = page.getByRole("button", { name: /Mon 16 · .* · 900K/ })
-  await expect(heatCell).toBeVisible()
-  await heatCell.focus()
-  await expect(heatCell).toBeFocused()
-
-  // Show as table lists every day in the week.
-  await page.getByRole("button", { name: "Show as table" }).click()
-  const dayTable = page.getByRole("table", { name: "Output tokens by day" })
-  await expect(dayTable.locator("tbody tr")).toHaveCount(7)
-
-  // Filtering shows "Filtered to …" chip with Clear above the chart/table.
-  await dayTable.locator("tbody tr").nth(1).getByRole("button", { name: "Filter" }).click()
-  await expect(page.getByText(/Filtered to Tuesday, Nov 17/)).toBeVisible()
-  await expect(sessionsTable.getByRole("row")).toHaveCount(2)
+  await expect(page.getByRole("group", { name: "Metric" }).getByRole("button")).toHaveText([/^Output tokens/, /^All tokens/])
 })
 
 test("USE-04 hides numbers on error with Retry, shows Partial offline notice, and names empty range", async ({ page }) => {

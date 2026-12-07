@@ -47,7 +47,7 @@ export type UsageReport = { hourly: UsageHour[]; sessions: UsageSession[]; sampl
 
 export type Range = "day" | "week" | "month"
 
-export type Kind = "tokens" | "cost" | "count" | "time"
+export type Kind = "tokens" | "cost"
 
 type Counters = Pick<UsageHour, "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_write_tokens" | "cost_micros">
 
@@ -57,9 +57,7 @@ export const allTokens = (row: Counters) => row.input_tokens + row.output_tokens
 export const metrics = {
   out: { label: "Output tokens", kind: "tokens", value: (row: UsageHour) => row.output_tokens },
   all: { label: "All tokens", kind: "tokens", value: allTokens },
-  cost: { label: "Reported cost", kind: "cost", value: (row: UsageHour) => Math.max(0, row.cost_micros) / 1e6 },
-  sessions: { label: "New sessions", kind: "count", value: (row: UsageHour) => row.sessions },
-  time: { label: "Agent time", kind: "time", value: (row: UsageHour) => row.agent_ms / 60_000 },
+  cost: { label: "Cost", kind: "cost", value: (row: UsageHour) => Math.max(0, row.cost_micros) / 1e6 },
 } as const satisfies Record<string, { label: string; kind: Kind; value: (row: UsageHour) => number }>
 
 export type Metric = keyof typeof metrics
@@ -179,11 +177,6 @@ export function bucketLabel(win: Window, index: number, long = false): string {
 
 export function fmt(value: number, kind: Kind = "tokens"): string {
   if (kind === "cost") return value >= 100 ? `$${Math.round(value).toLocaleString("en-US")}` : `$${value.toFixed(2)}`
-  if (kind === "count") return Math.round(value).toLocaleString("en-US")
-  if (kind === "time") {
-    const minutes = Math.round(value)
-    return minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`
-  }
   return value >= 1e9 ? `${(value / 1e9).toFixed(2)}B` : value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : value >= 1e3 ? `${Math.round(value / 1e3)}K` : String(Math.round(value))
 }
 

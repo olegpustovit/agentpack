@@ -26,7 +26,7 @@ test("a phone fits one row per agent with its tightest limit and reset", async (
     { node_id: "peer-1", harness: "cursor", state: "unsupported", error: "cursor CLI not found", windows: [] },
   ] } }))
 
-  await page.goto("/usage/limits")
+  await page.goto("/usage")
 
   const list = page.getByRole("list", { name: "Limits", exact: true })
   const rows = list.getByRole("listitem")
@@ -51,7 +51,6 @@ test("a phone fits one row per agent with its tightest limit and reset", async (
 
   const grok = rows.filter({ has: page.getByText("Grok", { exact: true }) })
   await expect(grok.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute("href", "/settings/connections")
-  await expect(page.locator('[data-slot="toolbar"]')).toContainText("Updated 1 minute ago")
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
@@ -64,11 +63,11 @@ test("a stale reading shows its age", async ({ page }) => {
     ] },
   ] } }))
 
-  await page.goto("/usage/limits")
+  await page.goto("/usage")
   await expect(page.getByRole("list", { name: "Limits", exact: true }).getByText("As of 9 hours ago")).toBeVisible()
 })
 
-test("the Limits shortcut opens the page and nudges each online peer at most every five minutes", async ({ page }) => {
+test("the old Limits link opens Usage, which nudges each online peer at most every five minutes", async ({ page }) => {
   await page.clock.install({ time: NOW })
   const requests = await mockAPI(page)
   await page.route("**/api/nodes", (route) => route.fulfill({ json: [
@@ -82,12 +81,12 @@ test("the Limits shortcut opens the page and nudges each online peer at most eve
   const meter = page.getByRole("meter", { name: "Codex left" })
 
   await page.goto("/limits")
-  await expect(page).toHaveURL(/\/usage\/limits$/)
+  await expect(page).toHaveURL(/\/usage$/)
   await expect.poll(nudged).toEqual(["peer-1", "peer-2"])
 
-  await sidebar.getByRole("link", { name: "Usage", exact: true }).click()
+  await sidebar.getByRole("link", { name: "Machines", exact: true }).click()
   await page.clock.fastForward(30_000)
-  await sidebar.getByRole("link", { name: "Limits", exact: true }).click()
+  await sidebar.getByRole("link", { name: "Usage", exact: true }).click()
   await expect(meter).toBeVisible()
   expect(nudged()).toEqual(["peer-1", "peer-2"])
 

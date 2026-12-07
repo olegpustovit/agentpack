@@ -67,19 +67,6 @@ test("the mesh table shows versions, schema, sync state and Main", async ({ page
   await expect(row(page, "build-box")).toContainText("Offline · last seen")
 })
 
-test("the diagram labels each edge and opens a machine from its node", async ({ page }) => {
-  await page.goto("/machines/topology")
-
-  const svg = page.locator('[data-slot="topology-diagram"]')
-  await expect(svg.locator("path")).toHaveCount(2)
-  await expect(svg.locator("path[stroke-dasharray]")).toHaveCount(1)
-  await expect(svg.getByText(/^direct/)).toBeVisible()
-  await expect(svg.getByText(/^relay fra/)).toBeVisible()
-  await expect(svg.getByText("macOS · 0.9.2")).toBeVisible()
-  await svg.getByText("mac-studio", { exact: true }).click()
-  await expect(page).toHaveURL(/\/machines\/n-mac$/)
-})
-
 test("no IP address appears on the page", async ({ page }) => {
   await page.goto("/machines/topology")
   await expect(row(page, "mac-studio")).toBeVisible()
@@ -93,7 +80,6 @@ test("the layout does not overflow at 390 px", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/machines/topology")
   await expect(row(page, "mac-studio").getByRole("button", { name: "Update", exact: true })).toBeEnabled()
-  await expect(page.locator('[data-slot="topology-diagram"]')).toBeHidden()
   const tableRight = await grid(page).evaluate((table) => table.getBoundingClientRect().right)
   expect(tableRight).toBeLessThanOrEqual(390)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)

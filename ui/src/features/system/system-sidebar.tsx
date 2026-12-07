@@ -1,5 +1,5 @@
 import { Link, useMatchRoute } from "@tanstack/react-router"
-import { ChartColumn, Gauge, Network, type LucideIcon } from "lucide-react"
+import { ChartColumn, Network, type LucideIcon } from "lucide-react"
 import { GroupHeader, SourceList, SourceRow } from "@/components/kit/list"
 import { sections, useBadges } from "@/features/settings/sections"
 import { useIsPhone } from "@/features/shell/use-is-phone"
@@ -11,7 +11,7 @@ const settingsDataUi = {
   notifications: "settings.nav-notifications",
 } as const
 
-// Six rows: what the mesh used, what is left, the machines, then the three settings people open.
+// Five rows: what the mesh used and what is left, the machines, then the three settings people open.
 // On a desktop they are a rail of icons with the label under each; phones keep the full-width list.
 export function SystemSidebar() {
   const rail = !useIsPhone()
@@ -51,11 +51,8 @@ export function SystemSidebar() {
       <SourceRow className={row} data-ui="settings.usage" render={<Link to="/usage" search={underUsage ? true : {}} />} selected={underUsage}>
         {label(ChartColumn, "Usage")}
       </SourceRow>
-      <SourceRow className={row} data-ui="settings.limits" render={<Link to="/usage/limits" />} selected={Boolean(matchRoute({ to: "/usage/limits" }))}>
-        {label(Gauge, "Limits")}
-      </SourceRow>
       <SourceRow className={row} data-ui="settings.topology" render={<Link to="/machines/topology" />} selected={Boolean(matchRoute({ to: "/machines", fuzzy: true }))}>
-        {label(Network, "Topology")}
+        {label(Network, "Machines")}
       </SourceRow>
       <div role="group" aria-label="Settings" className={cn("flex shrink-0 flex-col", rail ? "gap-(--s1)" : "mt-(--s3)")}>
         {rail ? <div aria-hidden className="mx-auto my-(--s3) h-px w-8 bg-(--line)" /> : <GroupHeader>Settings</GroupHeader>}

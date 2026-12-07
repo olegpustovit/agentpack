@@ -1,11 +1,11 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { hud } from "@/lib/hud"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Inspector, Section } from "@/components/kit/data"
+import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Inspector } from "@/components/kit/data"
 import { Banner, RowSkeleton } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { StatusGlyph } from "@/components/kit/status-dot"
@@ -19,27 +19,13 @@ import type { TailnetNode } from "@/lib/api-types"
 import { useNow } from "@/lib/use-now"
 import { machinesToUpdate, nodesQuery, topologyQuery, useAgentpackVersions, useMachines } from "./queries"
 import { getUpdateJob, isUpdateJobActive, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
-import { DIAGRAM_W, GATEWAY_W, NODE_H, PEER_W, PEER_X, layoutDiagram, machinePeers, meshState, type MeshState } from "./topology-model"
+import { machinePeers, meshState, type MeshState } from "./topology-model"
 
-const dotFill: Record<string, string> = { reachable: "var(--ok)", offline: "none" }
-
-function Node({ x, y, width, name, detail, state, dashed, onOpen }: { x: number; y: number; width: number; name: string; detail: string; state?: string; dashed?: boolean; onOpen: () => void }) {
-  return (
-    <g onClick={onOpen} className="cursor-pointer [&:hover>rect]:stroke-(--fg3)">
-      <rect x={x} y={y} width={width} height={NODE_H} rx={7} fill={state ? "var(--window)" : "var(--chrome)"} stroke="var(--sep)" strokeDasharray={dashed ? "4 3" : undefined} />
-      {state && <circle cx={x + 14} cy={y + NODE_H / 2} r={3.5} fill={dotFill[state] ?? "var(--warn)"} stroke={state === "offline" ? "var(--fg3)" : "none"} strokeDasharray={state === "offline" ? "2 1.5" : undefined} />}
-      <text x={x + (state ? 26 : 12)} y={y + 17} fill="var(--fg)" fontSize={13} fontWeight={state ? 500 : 600}>{name}</text>
-      <text x={x + (state ? 26 : 12)} y={y + 32} fill="var(--fg2)" fontSize={11}>{detail}</text>
-    </g>
-  )
-}
-
-// The mesh on one page: the graph, then every machine with its version and sync, where it is enrolled and removed.
+// The mesh on one page: every machine with its version and sync, where it is enrolled and removed.
 export function TopologyView() {
   const isPhone = useIsPhone()
   const live = useEventsConnected()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const topology = useQuery(topologyQuery(live))
   const machines = useMachines()
   const discovered = useQuery(nodesQuery(live, true)).data ?? []
@@ -76,12 +62,10 @@ export function TopologyView() {
   }
 
   const peers = machinePeers(data.peers, machines.filter((machine) => machine.id !== LOCAL))
-  const layout = layoutDiagram(peers)
   const reachable = peers.filter((peer) => peer.state === "reachable").length
   const enrolled = new Map((replication?.peers ?? []).map((peer) => [peer.node, peer] as const))
   const sharing = settings?.sharing_enabled !== false
   const canManage = settings?.can_manage !== false
-  const open = (machine: string) => void navigate({ to: "/machines/$machine", params: { machine } })
   const schema = machines.find((machine) => machine.id === LOCAL)?.schema
   // A different schema is why two machines stop syncing; the release check reads it here.
   const schemaOf = (node: TailnetNode) => {
@@ -104,7 +88,7 @@ export function TopologyView() {
   return (
     <div className="h-full min-h-0 overflow-y-auto">
       <Inspector className="min-[1260px]:grid-cols-1">
-        <ToolbarTitle title="Topology" subtitle={`${reachable} reachable · ${peers.length - reachable} offline`} />
+        <ToolbarTitle title="Machines" subtitle={`${reachable} reachable · ${peers.length - reachable} offline`} />
         <ToolbarSlot>
           {(targets.length > 0 || updateAll.isPending) && (
             <Button size="sm" disabled={updateAll.isPending} onClick={() => updateAll.mutate()}>
@@ -119,44 +103,23 @@ export function TopologyView() {
             {`${removed} keeps the MCP logins it already received. Sign out of OAuth logins in Vault and rotate other credentials at their providers.`}
           </Banner>
         )}
-        {/* The list below says the same, so assistive tech skips the diagram; phones show only the list. */}
-        <div className="max-[760px]:hidden">
-          <svg data-slot="topology-diagram" viewBox={`0 0 ${DIAGRAM_W} ${layout.height}`} width={DIAGRAM_W} height={layout.height} className="block h-auto max-w-full" aria-hidden="true" focusable="false">
-            <g fill="none" strokeWidth={1.2}>
-              {layout.edges.map((edge) => (
-                <path key={edge.peer.id} d={edge.d} stroke={edge.dashed ? "var(--fg3)" : "var(--accent)"} strokeDasharray={edge.dashed ? "5 4" : undefined} />
-              ))}
-            </g>
-            <g fill="var(--fg2)" fontSize={11} textAnchor="end" dominantBaseline="middle" stroke="var(--window)" strokeWidth={5} strokeLinejoin="round" paintOrder="stroke">
-              {layout.edges.map((edge) => (
-                <text key={edge.peer.id} x={edge.labelX} y={edge.labelY}>{[edge.label, edge.peer.rtt_ms && `${edge.peer.rtt_ms} ms`].filter(Boolean).join(" · ")}</text>
-              ))}
-            </g>
-            <Node x={0} y={layout.hubY - NODE_H / 2} width={GATEWAY_W} name={data.self.name} detail={[data.self.os, versionOf(LOCAL).version].filter(Boolean).join(" · ")} onOpen={() => open(LOCAL)} />
-            {layout.nodes.map(({ peer, y }) => (
-              <Node key={peer.id} x={PEER_X} y={y} width={PEER_W} name={peer.name} detail={[peer.os, versionOf(peer.id).version ?? peer.version].filter(Boolean).join(" · ")} state={peer.state} dashed={peer.state === "offline"} onOpen={() => open(peer.id)} />
+        <DataGrid aria-label="Machines" className="max-[760px]:min-w-0">
+          {!isPhone && (
+            <DataGridHead>
+              <DataGridRow>
+                <DataGridHeaderCell className="w-56">Machine</DataGridHeaderCell>
+                <DataGridHeaderCell className="w-56">Version</DataGridHeaderCell>
+                <DataGridHeaderCell>Sync</DataGridHeaderCell>
+                <th className="w-24 border-b-[0.5px] border-(--sep)"><span className="sr-only">Actions</span></th>
+              </DataGridRow>
+            </DataGridHead>
+          )}
+          <tbody>
+            {rows.map((row) => (
+              <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} enrolled={enrolled.get(row.node.id)?.mesh === true} version={versionOf(row.node.id)} sharing={sharing} canManage={canManage} phone={isPhone} onRemoved={() => setRemoved(row.node.name)} />
             ))}
-          </svg>
-        </div>
-        <Section title="Machines" className="max-[760px]:border-t-0 max-[760px]:pt-0">
-          <DataGrid aria-label="Machines" className="max-[760px]:min-w-0">
-            {!isPhone && (
-              <DataGridHead>
-                <DataGridRow>
-                  <DataGridHeaderCell className="w-56">Machine</DataGridHeaderCell>
-                  <DataGridHeaderCell className="w-56">Version</DataGridHeaderCell>
-                  <DataGridHeaderCell>Sync</DataGridHeaderCell>
-                  <th className="w-24 border-b-[0.5px] border-(--sep)"><span className="sr-only">Actions</span></th>
-                </DataGridRow>
-              </DataGridHead>
-            )}
-            <tbody>
-              {rows.map((row) => (
-                <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} enrolled={enrolled.get(row.node.id)?.mesh === true} version={versionOf(row.node.id)} sharing={sharing} canManage={canManage} phone={isPhone} onRemoved={() => setRemoved(row.node.name)} />
-              ))}
-            </tbody>
-          </DataGrid>
-        </Section>
+          </tbody>
+        </DataGrid>
       </Inspector>
     </div>
   )
