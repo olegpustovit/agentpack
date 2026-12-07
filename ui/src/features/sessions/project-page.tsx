@@ -357,7 +357,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           {isPhone && <Link to="/sessions" href={origin} className={back}>‹ Chats</Link>}
           <h1 className={cn(hero, "pt-(--s3)")}>{name}</h1>
           <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>
-          {pack.chip && <div>{pack.chip}</div>}
+          {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}
           {ready && targetMachine?.online !== false && (
             <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-14 items-center self-start bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">New chat here</Link>
           )}
@@ -414,7 +414,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
               return (
                 <li key={session.id}>
                   <Link to="/sessions/$machine/$sessionId" params={{ machine, sessionId: session.id }}
-                    className={cn("-ml-(--s4) flex min-h-16 flex-col justify-center border-l-[6px] border-transparent pl-[10px] hover:bg-(--press)", state === "needsYou" && "border-(--signal)")}>
+                    className={cn("-ml-[16px] flex min-h-16 flex-col justify-center border-l-[6px] border-transparent pl-[10px] hover:bg-(--press)", state === "needsYou" && "border-(--signal)")}>
                     <span className={cn("truncate text-(length:--t-body)", state === "needsYou" && "font-[650]")}>{sessionLabel(session)}</span>
                     <span className={cn(metaText, "truncate")}>{[status, when && shortAge(new Date(when), now), harnessName(session.harness)].filter(Boolean).join(" · ")}</span>
                   </Link>
