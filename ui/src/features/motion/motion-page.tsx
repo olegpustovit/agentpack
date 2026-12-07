@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
 import { Crew, type CrewState } from "@/features/crew/crew"
 import { CREW } from "@/features/crew/squish"
-import { MASCOTS } from "@/features/crew/store"
+import { MASCOTS } from "@/features/crew/generator"
 import { harnessName } from "@/lib/format"
 
 const meta = "text-(length:--t-meta) text-(--text2)"

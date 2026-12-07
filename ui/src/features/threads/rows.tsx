@@ -1,24 +1,38 @@
-// The typed one-line rows of a thread: handoff, wake, memory receipts, saves and proposals.
+// The typed one-line rows of a thread: handoff, wake, memory receipts, saves, proposals and notices.
 import { useState } from "react"
+import { useMemoryAction } from "@/features/crew/queries"
 import { cn } from "@/lib/utils"
-import { forgetMemory, updateMemory } from "@/features/crew/store"
 import { act, Fact, useThreadMemories } from "./memory"
 
 const line = "flex min-h-(--ctl) min-w-0 flex-wrap items-baseline content-center gap-x-(--s4) text-(length:--t-small)"
 const toggle = "cursor-pointer text-left hover:bg-(--press) max-[760px]:min-h-(--ctl)"
 
-export type Handoff = { from: string; to: string; objective: string; state: string; messages: { by: string; text: string }[] }
+export type Handoff = {
+  from: string
+  to: string
+  objective: string
+  done_when?: string
+  state?: string
+  messages?: { by: string; text: string }[]
+}
 
 export function HandoffRow({ handoff, name }: { handoff: Handoff; name: (id: string) => string }) {
   const [open, setOpen] = useState(false)
+  const messages = handoff.messages ?? []
+  const content = (
+    <>
+      <span>{name(handoff.from)} → <b className="font-[650]">{name(handoff.to)}</b></span>
+      <span className="min-w-0 truncate">{handoff.objective}</span>
+      {handoff.state && <span className="text-(--text2)">{handoff.state}</span>}
+    </>
+  )
+  if (!messages.length) return <p className={line}>{content}</p>
   return (
     <div>
       <button type="button" aria-expanded={open} className={cn(line, toggle, "w-full")} onClick={() => setOpen(!open)}>
-        <span>{name(handoff.from)} → <b className="font-[650]">{name(handoff.to)}</b></span>
-        <span className="min-w-0 truncate">{handoff.objective}</span>
-        <span className="text-(--text2)">{handoff.state}</span>
+        {content}
       </button>
-      {open && handoff.messages.map((message, index) => (
+      {open && messages.map((message, index) => (
         <p key={index} className="ps-(--s6) text-(length:--t-small) text-(--text2)">{name(message.by)}: {message.text}</p>
       ))}
     </div>
@@ -41,17 +55,38 @@ export function UsedRow({ ids }: { ids: string[] }) {
   )
 }
 
-export function SaveRow({ id, who }: { id: string; who: string }) {
+export function SaveRow({ id, who, action, fallbackText }: { id: string; who: string; action?: string; fallbackText?: string }) {
   const memory = useThreadMemories().find((row) => row.id === id)
-  if (!memory) return null
-  const drop = () => forgetMemory(memory.live)
-  const approve = () => updateMemory(memory.live, { status: "active" })
+  const memoryAction = useMemoryAction()
+  if (!memory) {
+    if (!fallbackText) return null
+    return <p className={cn(line, "text-(--text2)")}><span className="min-w-0">{who} {action === "proposed" ? "proposed" : "remembered"}: {fallbackText}</span></p>
+  }
+  const drop = () => memoryAction.mutate({ id: memory.live, op: memory.proposed ? "dismiss" : "forget" })
+  const approve = () => memoryAction.mutate({ id: memory.live, op: "approve" })
   return (
     <p className={cn(line, memory.proposed && "border-l-6 border-(--signal) ps-(--s5)")}>
       <span className={cn("min-w-0", !memory.proposed && "text-(--text2)")}>{who} {memory.proposed ? "wants to" : "will"} remember: {memory.text}</span>
       {/* A proposal waits on you, so lime, as on the agent page. */}
-      {memory.proposed ? <><button type="button" className={cn(act, "font-bold text-(--text)")} onClick={approve}>Approve</button><button type="button" className={act} onClick={drop}>Dismiss</button></>
-        : <button type="button" className={act} onClick={drop}>Undo</button>}
+      {memory.proposed ? <>
+        <button type="button" className={cn(act, "font-bold text-(--text)")} onClick={approve}>Approve</button>
+        <button type="button" className={act} onClick={drop}>Dismiss</button>
+      </> : <button type="button" className={act} onClick={drop}>Undo</button>}
     </p>
   )
+}
+
+export function NoticeRow({ text, canContinue, onContinue }: { text: string; canContinue?: boolean; onContinue?: () => void }) {
+  return (
+    <p className={cn(line, "text-(--text2)")}>
+      <span className="min-w-0">{text}</span>
+      {canContinue && onContinue && (
+        <button type="button" className={cn(act, "font-bold text-(--text)")} onClick={onContinue}>Continue</button>
+      )}
+    </p>
+  )
+}
+
+export function SummaryRow({ text }: { text: string }) {
+  return <p className={cn(line, "text-(--text2)")}><span className="min-w-0">Summary: {text}</span></p>
 }

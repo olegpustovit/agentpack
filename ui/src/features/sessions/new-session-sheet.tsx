@@ -1,5 +1,6 @@
 import { Crew } from "@/features/crew/crew"
-import { MASCOTS, useCrew } from "@/features/crew/store"
+import { MASCOTS } from "@/features/crew/generator"
+import { projectLabel, useCrewAgents } from "@/features/crew/queries"
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { useMutation, useQuery } from "@tanstack/react-query"
@@ -103,7 +104,7 @@ export function NewChat(props: {
 
 function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose, start }: Parameters<typeof NewChat>[0] & { start: ReturnType<typeof useStartSession> }) {
   const machines = useMachines()
-  const crew = useCrew()
+  const crew = useCrewAgents()
   const [ownId, setOwnId] = useState(initialAgent)
   const own = crew.agents.find((agent) => agent.id === ownId)
   const projectQueries = useMachineQueries(projectsQuery)
@@ -207,7 +208,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const shownProject = shown.find((item) => item.places.some(canStart)) ?? shown[0]
   const selected = pickedProject ?? shown.find((item) => item.key === selectedProject)
     ?? projects.find((item) => item.key === selectedProject)
-    ?? projects.find((item) => item.name === own?.projects[0]?.name) ?? shownProject
+    ?? projects.find((item) => own?.projects[0] && (item.key === own.projects[0].project_key || item.name === projectLabel(own.projects[0].project_key))) ?? shownProject
   const listedProject = projects.find((item) => item.key === selected?.key)
   const project = pickedGithub ? undefined : pickedProject && !listedProject?.places.some((entry) => entry.key === requested)
     ? pickedProject
@@ -616,7 +617,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                 setHarness(agent ? null : id)
                 setResumeId("")
               }}
-              foot={[{ label: crew.agents.length ? "New agent…" : "Create an agent", onClick: () => void navigate({ to: "/agents/crew/$id", params: { id: "new" } }) }, ...(view === "terminal" && chatUnavailableHint ? [] : [{
+              foot={[...(crew.available ? [{ label: crew.agents.length ? "New agent…" : "Create an agent", onClick: () => void navigate({ to: "/agents/crew/$id", params: { id: "new" } }) }] : []), ...(view === "terminal" && chatUnavailableHint ? [] : [{
                 label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
                 onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
               }])]} />

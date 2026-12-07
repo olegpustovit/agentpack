@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
 import { meta, quiet, word } from "@/features/sessions/galley"
+import { estimate } from "@/features/threads/context"
 import { scopeName, source } from "@/features/threads/memory"
-import { useThreads } from "@/features/threads/store"
+import { useCrewThreads } from "@/features/threads/queries"
+import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
-import { forgetMemory, PINNED_MAX, restoreMemory, reviseMemory, updateMemory, useCrew, type CrewAgent, type Memory } from "./store"
+import { PINNED_TOKEN_CAP, projectLabel, useCrewAgents, useCrewMemories, useMemoryAction, type CrewAgent, type CrewMemory } from "./queries"
 
 // The needs-you bar: lime in the margin, the text stays on the column edge.
 export const yours = "-ml-4 border-l-[6px] border-(--signal) pl-[10px]"
@@ -12,34 +14,50 @@ const act = cn(word, "self-auto")
 const soft = cn(quiet, "shrink-0")
 const order = ["owner", "agent", "project", "thread"]
 
+function overCapIds(memories: CrewMemory[]): Set<string> {
+  let total = 0
+  const over = new Set<string>()
+  for (const m of memories) {
+    if (!m.pinned || m.status !== "active") continue
+    const size = estimate(m.text)
+    if (total + size > PINNED_TOKEN_CAP) over.add(m.id)
+    total += size
+  }
+  return over
+}
+
 /** Facts an agent works from, or with no agent all of them. */
 export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }) {
-  const { agents, memories } = useCrew()
-  const threads = useThreads()
+  const { allAgents } = useCrewAgents()
+  const { memories } = useCrewMemories()
+  const { threads } = useCrewThreads()
+  const memoryAction = useMemoryAction()
+  const now = useNow(true, 60_000)
   const [history, setHistory] = useState(false)
   const [editing, setEditing] = useState("")
 
   const seen = memories.filter((m) =>
     !agent ? true
-      : m.status === "proposed" ? m.by === agent.id
+      : m.status === "proposed" || m.status === "unsure" ? m.author === agent.id
       : m.scope === "owner" ? true
-      : m.scope === "agent" ? m.of === agent.id
-      : m.scope === "project" ? agent.projects.some((p) => p.name === m.of)
-      : Boolean(threads.find((t) => t.id === m.of)?.agents.includes(agent.id)))
-    .toSorted((a, b) => order.indexOf(a.scope) - order.indexOf(b.scope) || Number(b.pinned ?? 0) - Number(a.pinned ?? 0))
-  // The limit is per agent, so only an agent's page can say a pin is left out.
-  const unloaded = new Set(agent && seen.filter((m) => m.pinned && m.status === "active").slice(PINNED_MAX).map((m) => m.id))
+      : m.scope === "agent" ? m.scope_id === agent.id
+      : m.scope === "project" ? agent.projects.some((p) => p.project_key === m.scope_id || projectLabel(p.project_key) === m.scope_id)
+      : Boolean(threads.find((t) => t.id === m.scope_id)?.members.includes(agent.id)))
+    .toSorted((a, b) => order.indexOf(a.scope) - order.indexOf(b.scope) || Number(b.pinned) - Number(a.pinned))
+  // The cap is per agent, so only an agent's page can say a pin is left out.
+  const unloaded = agent ? overCapIds(seen) : new Set<string>()
   const old = seen.filter((m) => m.status === "superseded" || m.status === "forgotten")
-  const proposed = seen.filter((m) => m.status === "proposed")
+  const proposed = seen.filter((m) => m.status === "proposed" || m.status === "unsure")
   const rows = history ? old : seen.filter((m) => m.status === "active")
 
-  const row = (m: Memory) => {
-    const scope = scopeName(m, agents, threads)
-    const from = threads.find((t) => t.id === m.from)
+  const row = (m: CrewMemory) => {
+    const scope = scopeName(m, allAgents, threads)
+    const from = m.source_thread ? threads.find((t) => t.id === m.source_thread) : undefined
+    const waiting = m.status === "proposed" || m.status === "unsure"
     return (
-      <li key={m.id} className={cn("flex min-h-(--row-h-2) items-center gap-x-(--s5) py-(--s2) max-[760px]:flex-wrap", m.status === "proposed" && yours)}>
+      <li key={m.id} className={cn("flex min-h-(--row-h-2) items-center gap-x-(--s5) py-(--s2) max-[760px]:flex-wrap", waiting && yours)}>
         <div className="min-w-0 flex-1 max-[760px]:basis-full">
-          {m.status === "proposed" && <p className="text-(length:--t-meta) leading-5 font-semibold">{agents.find((a) => a.id === m.by)?.name} proposes · for {m.scope === "owner" ? "all agents" : scope}</p>}
+          {waiting && <p className="text-(length:--t-meta) leading-5 font-semibold">{allAgents.find((a) => a.id === m.author)?.name ?? m.author} proposes · for {m.scope === "owner" ? "all agents" : scope}</p>}
           {editing === m.id ? (
             <input autoFocus aria-label="Memory" defaultValue={m.text} maxLength={500}
               className="w-full border-b-2 border-(--text) bg-(--surface) text-(length:--t-body) outline-none"
@@ -48,26 +66,26 @@ export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }
                 if (event.key === "Escape") setEditing("")
                 if (event.key !== "Enter") return
                 const text = event.currentTarget.value.trim()
-                if (text && text !== m.text) reviseMemory(m.id, text)
+                if (text && text !== m.text) memoryAction.mutate({ id: m.id, op: "edit", text })
                 setEditing("")
               }} />
           ) : <p className={cn("text-(length:--t-body) leading-5 wrap-anywhere", history && "text-(--text2)")}>{m.text}</p>}
           <p className={cn(meta, "leading-5")}>
-            {m.status !== "proposed" && <>{scope} · </>}
+            {!waiting && <>{scope} · </>}
             {history && <>{m.status === "forgotten" ? "forgotten" : "replaced"} · </>}
-            {m.pinned && (unloaded.has(m.id) ? <span className="text-(--text)">pinned, over the limit of {PINNED_MAX} · </span> : "pinned · ")}
-            {source(m)}
+            {m.pinned && (unloaded.has(m.id) ? <span className="text-(--text)">pinned, over the 2,000-token cap · </span> : "pinned · ")}
+            {source(m, now)}
             {from && from.title !== scope && <> · from <Link to="/agents/t/$threadId" params={{ threadId: from.id }} className="hover:underline">{from.title}</Link></>}
           </p>
         </div>
         <div className="flex shrink-0 gap-(--s5)">
-          {m.status === "proposed" ? <>
-            <button type="button" className={act} onClick={() => updateMemory(m.id, { status: "active" })}>Approve</button>
-            <button type="button" className={soft} onClick={() => forgetMemory(m.id)}>Dismiss</button>
-          </> : history ? <button type="button" className={act} onClick={() => restoreMemory(m.id)}>Restore</button> : <>
+          {waiting ? <>
+            <button type="button" className={act} onClick={() => memoryAction.mutate({ id: m.id, op: "approve" })}>Approve</button>
+            <button type="button" className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: "dismiss" })}>Dismiss</button>
+          </> : history ? <button type="button" className={act} onClick={() => memoryAction.mutate({ id: m.id, op: "restore" })}>Restore</button> : <>
             <button type="button" className={soft} onClick={() => setEditing(m.id)}>Edit</button>
-            <button type="button" className={soft} onClick={() => updateMemory(m.id, { pinned: !m.pinned })}>{m.pinned ? "Unpin" : "Pin"}</button>
-            <button type="button" className={soft} onClick={() => forgetMemory(m.id)}>Forget</button>
+            <button type="button" className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: m.pinned ? "unpin" : "pin" })}>{m.pinned ? "Unpin" : "Pin"}</button>
+            <button type="button" className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: "forget" })}>Forget</button>
           </>}
         </div>
       </li>

@@ -2,10 +2,10 @@ import { Link } from "@tanstack/react-router"
 import { hero, meta, pane, primary, word } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
-import { useCrew } from "./store"
+import { useCrewAgents } from "./queries"
 
 export function CrewSheet({ saved }: { saved?: string }) {
-  const { agents } = useCrew()
+  const { agents, isPending } = useCrewAgents()
   return (
     <div className="h-full min-h-0 overflow-y-auto">
       <div className={cn(pane, "gap-(--s5)")}>
@@ -13,21 +13,25 @@ export function CrewSheet({ saved }: { saved?: string }) {
           <h1 tabIndex={-1} className={hero}>Crew</h1>
           <Link to="/agents/crew/$id" params={{ id: "new" }} className={primary}>New agent</Link>
         </div>
-        <ul>
-          {agents.map((agent) => (
-            <li key={agent.id} className="flex flex-wrap items-center gap-x-(--s5)">
-              <Link to="/agents/crew/$id" params={{ id: agent.id }} data-saved={agent.id === saved || undefined}
-                className="flex min-h-14 min-w-0 flex-1 items-center gap-(--s4) border-l-[3px] border-transparent px-(--s4) hover:bg-(--press) focus-visible:bg-(--press) data-saved:border-(--text) data-saved:bg-(--press)">
-                <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={32} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-(length:--t-body) font-[650]">{agent.name}</span>
-                  <span className={cn(meta, "block truncate")}>{agent.job}</span>
-                </span>
-              </Link>
-              {agent.id === saved && <Link to="/agents/new-thread" search={{ with: agent.id }} className={cn(word, "self-center")}>New thread with {agent.name}</Link>}
-            </li>
-          ))}
-        </ul>
+        {!isPending && agents.length === 0 ? (
+          <p className={meta}>No agents yet.</p>
+        ) : (
+          <ul>
+            {agents.map((agent) => (
+              <li key={agent.id} className="flex flex-wrap items-center gap-x-(--s5)">
+                <Link to="/agents/crew/$id" params={{ id: agent.id }} data-saved={agent.id === saved || undefined}
+                  className="flex min-h-14 min-w-0 flex-1 items-center gap-(--s4) border-l-[3px] border-transparent px-(--s4) hover:bg-(--press) focus-visible:bg-(--press) data-saved:border-(--text) data-saved:bg-(--press)">
+                  <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={32} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-(length:--t-body) font-[650]">{agent.name}</span>
+                    <span className={cn(meta, "block truncate")}>{agent.job}</span>
+                  </span>
+                </Link>
+                {agent.id === saved && <Link to="/agents/new-thread" search={{ with: agent.id }} className={cn(word, "self-center")}>New thread with {agent.name}</Link>}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   )

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import { useEffect, useRef, type ReactNode } from "react"
-import { useCrew } from "@/features/crew/store"
+import { useHasCrew } from "@/features/crew/queries"
 import { quiet, word } from "@/features/sessions/galley"
 import { useIsPhone } from "./use-is-phone"
 import { use as trackUse } from "@/lib/telemetry"
@@ -10,7 +10,7 @@ export const headWord = quiet
 
 /** The Agents / Build switch, a plain "Build" title with no agents. Neither is current in System. */
 export function ViewTabs({ view }: { view?: "agents" | "sessions" }) {
-  const crew = useCrew().agents.length > 0
+  const crew = useHasCrew()
   const tab = (id: "agents" | "sessions", to: "/agents" | "/sessions", text: string) => (
     <Link to={to} data-ui={`toolbar.view-${id}`} aria-current={view === id ? "page" : undefined}
       className={cn("page-title hover:text-(--text)", view !== id && "font-semibold! text-(--text2)")}>{text}</Link>

@@ -1,5 +1,5 @@
 // The builder's few choices, expressed as the lab's own traits laid over a seed.
-import { cute, generate as roll, type Params } from "./squish"
+import { CREW, cute, generate as roll, type Params } from "./squish"
 
 export type Traits = Partial<Params>
 
@@ -23,3 +23,15 @@ export const MOUTHS = ["smile", "cat", "o", "wavy", "blep", "smirk"] as const
 
 // Flat Galley drawing: no leaves, one solid colour (satellites too), no shaded edge.
 export const generate = (seed: number, traits: Traits = {}) => cute({ ...roll(seed), ...traits, seed, top: "none", accent: false, shade: 0 })
+
+// Built-in harness mascots: lab characters and seeds. The colour always comes from the base agent.
+const lab = (index: number) => ({ seed: CREW[index]!.seed, traits: CREW[index]! })
+export const MASCOTS: Record<string, { seed: number; traits?: Traits }> = {
+  claude: { seed: 4 },
+  codex: lab(3),
+  cursor: lab(2),
+  grok: lab(4),
+  opencode: lab(5),
+  omp: { seed: 18 },
+  agy: { seed: 27 },
+}

@@ -1,4 +1,4 @@
-import { useOwner } from "@/features/crew/store"
+import { useOwner } from "@/features/threads/queries"
 import type { KeyboardEvent, MouseEvent } from "react"
 import { Link } from "@tanstack/react-router"
 import { copyText } from "@/lib/hud"
