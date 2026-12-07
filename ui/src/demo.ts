@@ -59,6 +59,40 @@ const chats = [session, ...["local", ...fleetNodes.map((node) => node.id)].flatM
 const select = (id: string, name: string, currentValue: string, options: string[][]) =>
   ({ type: "select", id, name, currentValue, options: options.map(([value, label]) => ({ value, name: label })) })
 
+// Hourly rows for whatever window is asked, with a working-day shape; deterministic per hour.
+// It fills days still to come too, so a demo opened on a Monday does not show one bar.
+function usage(from: number, to: number) {
+  const projects = ["agentpack", "artifacts", "deck"]
+  // harness, share of the work, USD per million output tokens (-1: reports no cost)
+  const agents: [string, number, number][] = [["claude", 10, 25], ["codex", 6, -1], ["cursor", 3, -1], ["grok", 1.4, 6]]
+  const hourly = []
+  for (let hour = Math.ceil(from / 3600) * 3600; hour < to; hour += 3600) {
+    const at = new Date(hour * 1000)
+    const awake = at.getHours() >= 9 && at.getHours() < 24 ? 1 : 0
+    const day = [0.4, 0.8, 1, 0.7, 1.3, 0.9, 0.35][at.getDay()]!
+    for (const [i, [harness, weight, price]] of agents.entries()) {
+      const noise = Math.abs(Math.sin(hour / 3600 * (i + 2) * 12.9898))
+      if (!awake || noise < 0.45) continue
+      const output = Math.round(weight * day * noise * 2600)
+      hourly.push({
+        hour, node_id: "gateway", harness, folder_id: projects[(at.getDate() + i * (at.getHours() > 17 ? 2 : 0)) % 3]!, model: "",
+        turns: 3, sessions: 1, input_tokens: output * 3, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0,
+        cost_micros: price < 0 ? -1 : output * price, agent_ms: 0,
+      })
+    }
+  }
+  return { hourly, sessions: projects.map((name) => ({ node_id: "gateway", folder_id: name, directory: "/work/" + name })), samples: [] }
+}
+
+function limits() {
+  const after = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString()
+  const one = (harness: string, label: string, left: number, resetHours: number, days: number) => ({
+    harness, state: "available", observed_at: new Date().toISOString(),
+    windows: [{ id: harness, label, remaining_percent: left, used_percent: 100 - left, reset_at: after(resetHours), duration_seconds: days * 86_400 }],
+  })
+  return [one("claude", "Weekly", 64, 76, 7), one("codex", "5-hour", 14, 2.2, 5 / 24), one("cursor", "Monthly", 41, 290, 30), one("grok", "Weekly", 88, 120, 7)]
+}
+
 // Same overrides as the review captures, on top of the shared fixtures.
 function override(url: URL, method: string): Reply | undefined {
   const path = url.pathname
@@ -67,15 +101,8 @@ function override(url: URL, method: string): Reply | undefined {
     const node = url.searchParams.get("node")
     return { json: node ? chats.filter((row) => "node_id" in row && row.node_id === node) : chats }
   }
-  if (path === "/api/usage") {
-    const hour = Math.floor(Date.now() / 3_600_000) * 3600
-    // A week with a shape, over three projects.
-    return { json: { hourly: [3, 7, 4, 9, 6, 2, 5].map((size, day) => ({
-      hour: hour - ((new Date().getDay() + 6) % 7 - day) * 86_400, node_id: "gateway", harness: "claude", folder_id: ["agentpack", "artifacts", "deck"][day % 3], model: "",
-      turns: 3, sessions: 1, input_tokens: size * 30_000, output_tokens: size * 11_000,
-      cache_read_tokens: 0, cache_write_tokens: 0, cost_micros: 0, agent_ms: 0,
-    })), sessions: ["agentpack", "artifacts", "deck"].map((name) => ({ node_id: "gateway", folder_id: name, directory: "/work/" + name })), samples: [] } }
-  }
+  if (path === "/api/usage") return { json: usage(Number(url.searchParams.get("from")), Number(url.searchParams.get("to"))) }
+  if (path === "/api/limits") return { json: { limits: limits() } }
   if (path === "/api/agents/shared") return { json: { agents: [{ harness: "cursor", state: "expired" }] } }
   if (path.endsWith("/conversation/config-options")) return { json: [
     select("mode", "Permissions", "manual", [["manual", "Manual"], ["acceptEdits", "Accept edits"], ["plan", "Plan"], ["bypass", "Bypass"]]),
