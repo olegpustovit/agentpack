@@ -30,7 +30,7 @@ function useAnchor(hash: string) {
 
 export function Chapter({ id, title, action, children }: { id: string; title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="min-w-0 scroll-mt-(--s5) pt-24 first-of-type:pt-0 max-[760px]:pt-(--s6)">
+    <section id={id} aria-labelledby={`${id}-title`} className="min-w-0 scroll-mt-6 pt-28 first-of-type:pt-0 max-[760px]:pt-14">
       <div className="flex items-baseline gap-(--s4)">
         <h2 id={`${id}-title`} className="min-w-0 flex-1 text-(length:--t-hero) leading-[1.05] font-[650] tracking-[-0.035em]">{title}</h2>
         {action}
@@ -46,7 +46,7 @@ export function SystemPage() {
   const expired = useQuery(sharedSignInsQuery).data?.some((row) => row.state === "expired") ?? false
   return (
     <div ref={ref} className="h-full min-h-0 overflow-y-auto">
-      <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-(--s6) pb-[40vh] max-[760px]:pt-(--s3)">
+      <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-12 pb-[40vh] max-[760px]:pt-3">
         <h1 tabIndex={-1} className="sr-only">System</h1>
         <Attention />
         {/* One lime region: an expired sign-in outranks a low limit. */}

@@ -59,11 +59,12 @@ function override(url: URL, method: string): Reply | undefined {
   }
   if (path === "/api/usage") {
     const hour = Math.floor(Date.now() / 3_600_000) * 3600
-    return { json: { hourly: [{
-      hour, node_id: "gateway", harness: "claude", folder_id: "alpha", model: "",
-      turns: 3, sessions: 1, input_tokens: 12_000, output_tokens: 4_000,
+    // A week with a shape, over three projects.
+    return { json: { hourly: [3, 7, 4, 9, 6, 2, 5].map((size, day) => ({
+      hour: hour - day * 86_400, node_id: "gateway", harness: "claude", folder_id: ["agentpack", "artifacts", "deck"][day % 3], model: "",
+      turns: 3, sessions: 1, input_tokens: size * 30_000, output_tokens: size * 11_000,
       cache_read_tokens: 0, cache_write_tokens: 0, cost_micros: 0, agent_ms: 0,
-    }], sessions: [], samples: [] } }
+    })), sessions: [], samples: [] } }
   }
   if (path === "/api/agents/shared") return { json: { agents: [{ harness: "cursor", state: "expired" }] } }
   if (path.endsWith("/conversation/config-options")) return { json: [

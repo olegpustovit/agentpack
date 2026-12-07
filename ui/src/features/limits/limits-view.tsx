@@ -40,14 +40,14 @@ export function LimitsSection({ quiet }: { quiet: boolean }) {
   if (rows.length === 0) return null
   const [first, ...rest] = known
   return (
-    <ul aria-label="Limits" className="mt-(--s3)">
+    <ul aria-label="Limits" className="mt-6">
       {first && (
         <li data-provider={first.provider} className={cn("mb-(--s3)", !quiet && first.left! < LOW && "-mx-(--s4) bg-(--signal) p-(--s4) text-(--on-signal)")}>
           <p className="flex flex-wrap items-baseline gap-x-(--s4)">
             <span className="text-[168px] leading-[0.95] font-[650] tracking-[-0.05em] tabular-nums max-[760px]:text-[112px]">{`${Math.round(first.left!)}%`}</span>
             <span className="text-(length:--t-head) font-semibold">{`left on ${harnessName(first.provider)}`}</span>
           </p>
-          <p className="text-(length:--t-meta) first-letter:uppercase">{note(first, now)}</p>
+          {note(first, now) && <p className="text-(length:--t-meta) first-letter:uppercase">{note(first, now)}</p>}
         </li>
       )}
       {[...rest, ...rows.filter((row) => row.left === undefined)].map((row) => (
@@ -70,7 +70,7 @@ const LOW = 20
 function note({ window, observed }: AgentLimit, now: number): string {
   if (!window) return ""
   const reset = resetText(window, now).text
-  if (isWindowStale(window, observed, now)) return observed > 0 ? `As of ${relativeTime(new Date(observed), Math.max(now, observed))}` : reset
+  if (isWindowStale(window, observed, now)) return observed > 0 && now - observed > 3_600_000 ? `As of ${relativeTime(new Date(observed), now)}` : reset
   const pace = paceText(window, now)
   return pace.warn ? `${pace.text} · ${reset}` : reset
 }

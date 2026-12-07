@@ -60,7 +60,7 @@ export function Disclosure({ label, value, note, initiallyOpen = false, children
 
 export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section aria-label={title} className="min-w-0 pt-(--s5)">
+    <section aria-label={title} className="min-w-0 pt-10">
       <h3 className="text-(length:--t-meta) text-(--text2)">{title}</h3>
       {children}
     </section>

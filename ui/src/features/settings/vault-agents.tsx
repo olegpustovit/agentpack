@@ -23,7 +23,7 @@ export function ExpiredSignIns() {
   return (
     <>
       {expired.length > 0 && (
-        <ul aria-label="Needs you" className="mb-(--s6) bg-(--signal) text-(--on-signal)">
+        <ul aria-label="Needs you" className="mb-16 bg-(--signal) max-[760px]:mb-10 text-(--on-signal)">
           {expired.map((row) => (
             <li key={row.harness} className="flex flex-wrap items-center gap-(--s4) p-(--s5)">
               <span className="min-w-0 flex-1">

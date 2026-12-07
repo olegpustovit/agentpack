@@ -184,13 +184,13 @@ function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] 
   const signingInAccount = accounts?.find((account) => account.harness === signingIn)
   return (
     <>
-      <ul aria-label="Agents" className="mt-(--s5)">
+      <ul aria-label="Agents" className="mt-8">
         {agents.filter((agent) => agent.installed).map((agent) => {
           const account = accounts?.find((item) => item.harness === agent.harness)
           const signedOut = account?.installed && !account.signedIn && !account.checkRequired
           const name = harnessName(agent.harness)
           return (
-            <li key={agent.harness} className="flex min-h-14 min-w-0 items-center gap-(--s4)">
+            <li key={agent.harness} className="flex min-h-20 min-w-0 items-center gap-(--s4)">
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{name}</span>
                 <span className="block truncate text-(length:--t-meta) text-(--text2)">{[agent.version, account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : signedOut ? "signed out" : undefined].filter(Boolean).join(" · ")}</span>
