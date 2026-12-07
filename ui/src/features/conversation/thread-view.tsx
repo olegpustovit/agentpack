@@ -1096,7 +1096,7 @@ export function ThreadView({
     const isLastAgent = entry === lastAgent
     return (
       <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
-        {custom && (entry.kind === "author" || entry.kind === "build") ? custom(entry) : <ThreadItemView
+        {custom?.(entry) ?? <ThreadItemView
           item={entry === signIn && authHarness && !(entry.data as NoticePayload).harness
             ? { ...entry, data: { ...(entry.data as NoticePayload), harness: authHarness, description: "Sign in again to continue this chat." } }
             : entry}

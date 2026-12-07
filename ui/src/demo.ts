@@ -366,3 +366,56 @@ window.fetch = async (input, init) => {
     })
   })
 }
+
+// v6 thread seeds: context, memory, handoffs and wakes for two threads.
+type Seed = { kind: string; data: unknown }
+const postOf = (item: { data?: unknown }) => (item.data as { text?: { text?: string } }).text?.text ?? ""
+// Inserts rows after the post whose text starts with `after` ("" = at the top), then renumbers.
+const weave = (items: Seed[], rows: [string, Seed][]) =>
+  [...rows.filter(([after]) => !after).map(([, row]) => row), ...items.flatMap((item) => [item, ...rows.filter(([after]) => after && postOf(item).startsWith(after)).map(([, row]) => row)])]
+    .map((item, index) => ({ ...item, seq: index + 1 }))
+const startOf = (items: { seq?: number; data?: unknown }[], text: string) => items.find((item) => postOf(item).startsWith(text))?.seq ?? 1
+if (!noAgents) {
+  updateThread("weekly-release", (row) => {
+    const items = weave(row.items as Seed[], [
+      ["Windows passes", { kind: "handoff", data: { from: "pip", to: "honey", objective: "Write the notes", state: "done", messages: [
+        { by: "pip", text: "Notes for v0.14.7 from the changelog build. Done when the install commands lead." },
+        { by: "honey", text: "Draft is in docs/release/v0.14.7.md." },
+      ] } }],
+      ["Draft notes are ready", { kind: "memory-used", data: { ids: ["install", "plain", "tag"] } }],
+      ["Keep the sync line", { kind: "memory", data: { by: "pip", id: "short" } }],
+      ["Done. It now reads", { kind: "memory", data: { by: "honey", id: "friday" } }],
+    ])
+    return {
+      ...row, items,
+      memories: [
+        { id: "install", text: "Release notes begin with the install commands.", scope: "project", source: "you, 12 Nov" },
+        { id: "plain", text: "Write for users in plain English.", scope: "all agents", source: "you, 3 Oct" },
+        { id: "tag", text: "Install URLs pin the release tag.", scope: "project", source: "you, 20 Nov" },
+        { id: "short", text: "Keep peer-sync lines to one sentence.", scope: "project", source: "this thread" },
+        { id: "friday", text: "Releases go out on Fridays.", scope: "project", source: "inferred here", proposed: true },
+      ],
+      context: {
+        pip: {
+          used: 82_400, size: 200_000, rebuilt: "yesterday 18:10", charter: "v3 · ships releases", memories: ["install", "short"], start: startOf(items, "Windows passes"),
+          summary: "Ship v0.14.7. Pip owns the code, Honey the notes. Two builds started.",
+          tools: [{ name: "git log v0.14.6..HEAD", tokens: 6_200 }, { name: "make ci", tokens: 11_800 }, { name: "read install.ps1", tokens: 2_100 }],
+          files: [{ path: "CHANGELOG.md", tokens: 3_400 }, { path: ".goreleaser.yaml", tokens: 1_900 }],
+        },
+        honey: {
+          rebuilt: "never", charter: "v1 · writes notes and docs", memories: ["install", "plain", "tag"], start: startOf(items, "Ship v0.14.7"),
+          tools: [{ name: "read CHANGELOG.md", tokens: 3_400 }], files: [{ path: "docs/release/v0.14.7.md", tokens: 700 }],
+        },
+      },
+    }
+  })
+  updateThread("inbox", (row) => ({
+    ...row,
+    items: weave(row.items as Seed[], [
+      ["", { kind: "trigger", data: { trigger: "nightly 09:00" } }],
+      ["Five are one flaky", { kind: "memory-used", data: { ids: ["failures"] } }],
+    ]),
+    memories: [{ id: "failures", text: "Report only failures from the overnight checks.", scope: "Orbie", source: "you, 1 Dec" }],
+    context: { orbie: { used: 24_600, size: 200_000, rebuilt: "never", charter: "v2 · runs overnight checks", memories: ["failures"], start: 1, tools: [{ name: "logs errors --since 24h", tokens: 4_800 }], files: [] } },
+  }))
+}
