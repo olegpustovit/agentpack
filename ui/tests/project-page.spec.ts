@@ -213,14 +213,16 @@ test("repository checkouts support range removal and the pack chip resolves a co
   const key = "github.com/acme/agentpack"
   const first = "/work/first"
   const second = "/work/second"
+  const clone = "/work/clone"
   let checkouts = [
     { directory, kind: "main", branch: "main" },
+    { directory: clone, kind: "clone", branch: "main" },
     { directory: first, kind: "worktree", branch: "feature-one", main: directory },
     { directory: second, kind: "worktree", branch: "feature-two", main: directory },
   ]
   let pack = { location: "agentpack", state: "conflict", added: 2, changed: 1, preview_digest: "initial" }
   await page.route((url) => url.pathname === "/api/projects", (route) => {
-    const selected = new URL(route.request().url()).searchParams.get("directory") ?? directory
+    const selected = new URL(route.request().url()).searchParams.get("directory") ?? checkouts[0]?.directory ?? directory
     return route.fulfill({ json: [projectRow(selected, [], {
       name: "Agentpack", key, project_origin: key, checkouts, pack, git: { branch: "main", head: "abc", dirty: 0 },
     })] })
@@ -228,6 +230,11 @@ test("repository checkouts support range removal and the pack chip resolves a co
   await page.route("**/api/projects/checkouts", (route) => {
     const body = route.request().postDataJSON()
     expect(route.request().method()).toBe("DELETE")
+    if (body.directories.includes(directory)) {
+      expect(body).toEqual({ directories: [directory], force: false })
+      checkouts = checkouts.filter((checkout) => checkout.directory !== directory)
+      return route.fulfill({ json: { results: [{ directory, forgotten: true }] } })
+    }
     if (!body.force) {
       expect(body).toEqual({ directories: [first, second], force: false })
       checkouts = checkouts.filter((checkout) => checkout.directory !== first)
@@ -267,4 +274,8 @@ test("repository checkouts support range removal and the pack chip resolves a co
   await page.getByRole("button", { name: "In agentpack", exact: true }).click()
   await page.getByRole("menuitem", { name: "Eject to repo…" }).click()
   await expect(page.getByRole("button", { name: "In repo", exact: true })).toBeVisible()
+  const projectCheckouts = page.getByRole("navigation", { name: "Project checkouts" })
+  await projectCheckouts.getByRole("button", { name: directory + " main", exact: true }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Forget…" }).click()
+  await expect(projectCheckouts.getByRole("button", { name: clone + " main", exact: true })).toHaveAttribute("aria-current", "true")
 })

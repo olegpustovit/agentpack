@@ -139,14 +139,18 @@ export function CheckoutList({ label, rows, active, onSelect, onNewSession, remo
   function keyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === "Backspace" || event.key === "Delete") {
       event.preventDefault()
-      removal.request(removable.filter((row) => selected.has(row.key)))
+      const targets = removable.filter((row) => selected.has(row.key))
+      if (targets.length && !removal.busy) {
+        event.currentTarget.focus({ preventScroll: true })
+        removal.request(targets)
+      }
     } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
       event.preventDefault()
       setMarked(new Set(removable.filter((row) => row.checkout?.kind === "worktree").map((row) => row.key)))
     }
   }
 
-  return <SourceList aria-label={label} onKeyDown={keyDown}>
+  return <SourceList aria-label={label} tabIndex={-1} onKeyDown={keyDown}>
     {visible.map((row) => {
       const checkout = row.checkout
       const worktree = checkout?.kind === "worktree"
@@ -154,7 +158,7 @@ export function CheckoutList({ label, rows, active, onSelect, onNewSession, remo
       const targets = selected.has(row.key) ? removable.filter((item) => selected.has(item.key)) : removable.filter((item) => item.key === row.key)
       const name = worktree ? checkout.branch || basename(directory) : directory
       return <RowContextMenu key={row.key}>
-        <RowContextMenuTrigger render={<SourceRow type="button" title={directory} selected={selected.has(row.key)}
+        <RowContextMenuTrigger render={<SourceRow type="button" title={[directory, checkout?.branch, showMachine && row.machineName].filter(Boolean).join(" · ")} selected={selected.has(row.key)}
           className={cn(worktree && "ps-(--s6)", !canStart(row) && "opacity-50")}
           onClick={(event) => {
             const gesture = event.shiftKey ? "range" : event.metaKey || event.ctrlKey ? "toggle" : "single"

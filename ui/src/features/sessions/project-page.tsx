@@ -134,10 +134,13 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const projects = useQuery(projectsQuery(machine))
   const removal = useCheckoutRemoval()
   const [selected, setSelected] = useState(initialDirectory)
-  const summary = projects.data?.find((item) => item.directory === selected || item.checkouts?.some((checkout) => checkout.directory === selected))
-  const parent = summary ?? projects.data?.find((item) => item.directory === initialDirectory || item.checkouts?.some((checkout) => checkout.directory === initialDirectory))
+  const [knownKey, setKnownKey] = useState<string>()
+  const listed = projects.data?.find((item) => item.directory === initialDirectory || item.checkouts?.some((checkout) => checkout.directory === initialDirectory))
+  if (listed?.key && listed.key !== knownKey) setKnownKey(listed.key)
+  const parent = listed ?? (knownKey ? projects.data?.find((item) => item.key === knownKey) : undefined)
   const checkouts = parent && mergeProjects([{ id: machine, name: machineName, online: targetMachine?.online !== false }], { [machine]: [parent] })[0]?.places
-  const directory = removal.hidden.has(placeKey(machine, selected)) || parent && !summary ? parent?.directory ?? selected : selected
+  const visible = checkouts?.filter((checkout) => !removal.hidden.has(checkout.key))
+  const directory = visible?.find((checkout) => checkout.row.directory === selected)?.row.directory ?? visible?.[0]?.row.directory ?? selected
   const readCheckout = parent?.details_deferred === true || Boolean(parent && parent.directory !== directory)
   const details = useQuery({ ...selectedProjectQuery(machine, directory), enabled: readCheckout })
   const active = readCheckout ? details : projects

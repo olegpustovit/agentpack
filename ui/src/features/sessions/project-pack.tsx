@@ -78,8 +78,8 @@ export function useProjectPack(machine: string, directory: string, project: Proj
 
   const counts = [pack?.added && pack.added + " added", pack?.changed && pack.changed + " changed", pack?.removed && pack.removed + " removed"].filter(Boolean).join(", ")
   const banner = <>
-    {conflict && <Banner tone="warn" className="flex-wrap" action={
-      <div className="flex flex-wrap gap-(--s2)">
+    {conflict && <Banner tone="warn" className="max-[760px]:flex-wrap max-[760px]:[&>span]:basis-[80%]" action={
+      <div className="flex flex-wrap gap-(--s2) max-[760px]:basis-full max-[760px]:ps-(--s7)">
         <Button type="button" size="sm" disabled={!available} onClick={() => move.mutate(intent("use_repo"))}>Use the repo's</Button>
         <Button type="button" size="sm" disabled={!available} onClick={() => setConfirm(intent("fold_again"))}>Fold again</Button>
         <Button type="button" variant="ghost" size="sm" disabled={!head || outdated} onClick={() => setView("compare")}>Compare</Button>
