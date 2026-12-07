@@ -76,6 +76,17 @@ test("phone detail keeps agent names and the worktree disabled reason visible", 
   await expect(page.getByText("Stop 1 running session first")).toBeVisible()
 })
 
+test("worktree settings are available on a phone before the first worktree", async ({ page }) => {
+  await mockMachines(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/machines/n2")
+  await page.undefined
+  await page.getByRole("menuitem", { name: "Worktree settings" }).click()
+  await expect(page.getByRole("combobox", { name: "Clean up idle worktrees" })).toBeVisible()
+  await page.getByRole("button", { name: "Change…", exact: true }).click()
+  await expect(page.getByRole("textbox", { name: "Folder" })).toHaveValue("/h")
+})
+
 test("MAC-04 sign-in explains mesh sharing, surfaces polling failure, and sign-out states peers keep copies", async ({ page }) => {
   await mockMachines(page)
   await page.route(/\/api\/agents\/codex\/login(\?.*)?$/, (route) => route.fulfill({ json: { id: "lg1", state: "waiting", url: "https://auth.example.com/device", code: "ABCD-1234" } }))

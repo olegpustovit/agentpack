@@ -639,7 +639,7 @@ export default function ConversationPane({
         >
           <GoalPill
             goal={goal}
-            plan={parent.items.some(isOpenRequest) ? [] : plan}
+            plan={plan}
             readOnly={readOnly || needsUpdate}
             signInOpen={signInOpen}
             onEdit={() => setGoalSheet({ objective: goal?.objective ?? "" })}
