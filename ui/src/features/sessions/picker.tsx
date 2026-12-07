@@ -1,11 +1,11 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
-import { meta } from "./signal"
+import { meta } from "./galley"
 
 export type Choice = { value: string; label: string; detail?: ReactNode; disabled?: boolean }
 
-const row = "flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left text-(length:--t-body) outline-none hover:bg-(--press) focus-visible:bg-(--press)"
+const row = "flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left text-(length:--t-body) outline-none hover:bg-(--press) focus-visible:bg-(--press)"
 const SHOWN = 7
 
 function arrows(event: KeyboardEvent<HTMLElement>) {
@@ -58,7 +58,7 @@ export function Picker({ label, value, current, items, onPick, className, search
                 event.preventDefault()
                 if (matched[0]) pick(matched[0].value)
               }}
-              className="mx-(--s4) mb-(--s2) min-h-11 shrink-0 border-b-2 border-(--edge) bg-transparent text-(length:--t-body) outline-none placeholder:text-(--text2) focus:border-(--ring)" />
+              className="mx-(--s4) mb-(--s2) min-h-(--ctl) shrink-0 border-b-2 border-(--edge) bg-transparent text-(length:--t-body) outline-none placeholder:text-(--text2) focus:border-(--ring)" />
           )}
           {matched.slice(0, SHOWN).map((item) => (
             <button key={item.value} type="button" aria-current={item.value === current || undefined} onClick={() => pick(item.value)} className={cn(row, "aria-[current]:font-[650]")}>

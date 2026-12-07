@@ -1,25 +1,17 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
+import { Crew, type CrewState } from "@/features/crew/crew"
+import { CREW } from "@/features/crew/squish"
 
 const meta = "text-(length:--t-meta) text-(--text2)"
 const strong = "font-[650]"
 const wordButton = "min-h-(--ctl) cursor-pointer font-[650] hover:underline underline-offset-4"
 
-// Placeholder body until the crew lane's character lands; it only has to carry the two hooks.
-function Character({ state }: { state: "idle" | "working" | "needs" | "done" | "asleep" }) {
-  const closed = state === "asleep" || state === "done"
+// Pip, drawn by the crew's own component, so the specimen cannot drift from the app.
+function Character({ state }: { state: CrewState }) {
   return (
-    <figure data-motion-char={state} className="flex flex-col items-center gap-(--s4)">
-      <svg data-char={state} viewBox="0 0 64 64" width="56" height="56" role="img" aria-label={state} className="overflow-visible">
-        <g className="char-body">
-          <path fill="var(--id-tangerine)" d="M32 8C50 8 60 24 60 40S52 60 32 60 4 56 4 40 14 8 32 8Z" />
-          <g className="char-eyes" stroke="#111" strokeWidth="3" fill="#111">
-            {closed
-              ? <path fill="none" d={state === "done" ? "M16 40q5-6 10 0M38 40q5-6 10 0" : "M16 40h10M38 40h10"} />
-              : <><circle cx="21" cy="39" r="4" /><circle cx="43" cy="39" r="4" /></>}
-          </g>
-        </g>
-      </svg>
+    <figure className="flex flex-col items-center gap-(--s4)">
+      <Crew seed={CREW[0]!.seed} traits={CREW[0]!} state={state} size={72} label={state} />
       <figcaption className={meta}>{state}</figcaption>
     </figure>
   )
@@ -47,7 +39,7 @@ const motions: Motion[] = [
     stage: <div data-motion="page" className="flex gap-(--margin)"><div className="w-28"><p className={strong}>Usage</p><p className="text-(--text2)">Machines</p><p className="text-(--text2)">Settings</p></div><p className="text-(length:--t-hero) font-bold tracking-[-0.03em]">System</p></div> },
   { id: "progress", name: "Progress line", tokens: "1.2s loop · 2px · appears after 400ms", when: "A wait longer than 400ms, and a working turn.", why: "The only sign that something is still happening.",
     stage: <div className="w-full max-w-sm"><p className={meta}>Opening chat</p><span aria-hidden className="progress-line mt-(--s4)" /></div> },
-  { id: "characters", name: "Character states", tokens: "breathe 2.8s · bounce 550ms · look up 320ms · done 320ms · asleep still", when: "An agent's avatar mirrors its chat. Only idle and working loop.", why: "State at a glance, with no extra icon.",
+  { id: "characters", name: "Character states", tokens: "idle breathes 2.8s · working kneads 550ms · needs hops once · done wiggles once · asleep settles once", when: "An agent's avatar mirrors its chat. Only idle and working loop.", why: "State at a glance, with no extra icon.",
     stage: <div className="flex flex-wrap items-end gap-(--margin)">{(["idle", "working", "needs", "done", "asleep"] as const).map((state) => <Character key={state} state={state} />)}</div> },
 ]
 

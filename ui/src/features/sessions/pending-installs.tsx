@@ -216,7 +216,7 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
         <RestoreRestartChoice machine={draft.node} directory={draft.directory} restart={restart} disabled={apply.isPending} onChange={setRestart} />
       )}
       {ready && !draft.pack_id && (
-        <label className="flex min-h-6 items-center gap-(--s3) text-(length:--fs-sm) max-[760px]:min-h-11">
+        <label className="flex min-h-6 items-center gap-(--s3) text-(length:--fs-sm) max-[760px]:min-h-(--ctl)">
           <Checkbox checked={restart} disabled={apply.isPending} onCheckedChange={setRestart} />
           Restart affected agents after install
         </label>
@@ -260,7 +260,7 @@ function RestoreRestartChoice({
       )}
       {checking && <p className="text-(--fg2)">Checking affected sessions…</p>}
       {target?.error && <FieldError>{`Couldn't check affected sessions: ${errorText(target.error)}`}</FieldError>}
-      <label className="flex min-h-6 items-center gap-(--s3) max-[760px]:min-h-11">
+      <label className="flex min-h-6 items-center gap-(--s3) max-[760px]:min-h-(--ctl)">
         <Checkbox checked={restart} disabled={disabled || checking || Boolean(target?.error)} onCheckedChange={onChange} />
         Restart affected agents after restore
       </label>

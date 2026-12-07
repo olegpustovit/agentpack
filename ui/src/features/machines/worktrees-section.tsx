@@ -126,9 +126,9 @@ export function WorktreesSection({ machine, online, settings }: { machine: strin
         {rows.map((row) => {
           const disabledReason = removeDisabledReason(row, online)
           return (
-            <li key={row.path} className="flex min-h-16 min-w-0 flex-wrap items-center gap-x-(--s4)">
+            <li key={row.path} className="flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[18px]" title={row.path}>{row.branch || basename(row.path)}</span>
+                <span className="block truncate text-(length:--t-body)" title={row.path}>{row.branch || basename(row.path)}</span>
                 <span className="block text-(length:--t-meta) text-(--text2)">{[row.main ? basename(row.main) : undefined, worktreeState(row), used(row), size(row.size)].filter(Boolean).join(" · ")}</span>
               </span>
               {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && online && <Word disabled={push.isPending} onClick={() => push.mutate(row)}>Push</Word>}

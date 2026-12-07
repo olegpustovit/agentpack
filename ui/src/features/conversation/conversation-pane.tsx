@@ -89,7 +89,7 @@ function RequestDock({ items, machine, sessionId, agent }: { items: ThreadItem[]
       {resolvedElsewhere && (
         <div className="flex flex-wrap items-center gap-4 px-(--margin) py-2 text-(length:--t-meta)">
           <span role="status">{(selectedItem.data as { resolved?: boolean }).resolved ? "Answered elsewhere" : "Request is no longer active"}</span>
-          <button type="button" className="min-h-11 font-semibold" onClick={() => setSelected(first)}>{pending.length ? "Show next request" : "Dismiss"}</button>
+          <button type="button" className="min-h-(--ctl) font-semibold" onClick={() => setSelected(first)}>{pending.length ? "Show next request" : "Dismiss"}</button>
         </div>
       )}
       {pending.map((item, position) => {
@@ -109,12 +109,12 @@ function RequestDock({ items, machine, sessionId, agent }: { items: ThreadItem[]
           </div>
         )
       })}
-      {!resolvedElsewhere && pending.length - index > 1 && <p role="status" className="slab px-(--margin) pb-3 text-(length:--t-meta)"><span className="mx-auto block max-w-(--measure)">{pending.length - index - 1} more after this</span></p>}
+      {!resolvedElsewhere && pending.length - index > 1 && <p role="status" className="slab px-(--margin) pb-(--s5) text-(length:--t-meta)"><span className="mx-auto block max-w-(--measure)">{pending.length - index - 1} more after this</span></p>}
     </section>
   )
 }
 
-const headWord = "inline-flex min-h-11 items-center text-(length:--t-meta) font-semibold text-(--text) hover:underline underline-offset-4"
+const headWord = "inline-flex min-h-(--ctl) items-center text-(length:--t-meta) font-semibold text-(--text) hover:underline underline-offset-4"
 
 // Loaded on demand so the conversation UI stays out of the initial bundle.
 export default function ConversationPane({
@@ -474,16 +474,16 @@ export default function ConversationPane({
             // Fetch the previous page a screen before the reader reaches the top.
             if (el.scrollTop < el.clientHeight) void loadOlder()
           }}
-          tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--margin) pt-8 pb-[calc(var(--composer-h,0px)+24px)] text-[18px] leading-[1.55] [&_.md]:text-[18px] [&_.md]:leading-[1.55]">
+          tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--margin) pt-(--s6) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div ref={threadContentRef} className="mx-auto w-full max-w-(--measure)">
-            <header data-motion="continuum" className="mb-10">
+            <header data-motion="continuum" className="mb-(--s8)">
               {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>}
               {renaming && listed ? (
-                <InlineRename row={listed} className="h-12 w-full text-(length:--t-head) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
+                <InlineRename row={listed} className="h-(--ctl) w-full text-(length:--t-head) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
               ) : (
-                <h1 tabIndex={-1} className="text-(length:--t-head) leading-[1.05] font-[650] tracking-[-0.035em] text-balance [overflow-wrap:anywhere] min-[761px]:text-[44px]">{subagentId ? subagent?.title || "Subagent" : title ?? agentName}</h1>
+                <h1 tabIndex={-1} className="text-(length:--t-head) leading-tight font-[650] tracking-[-.015em] text-balance [overflow-wrap:anywhere]">{subagentId ? subagent?.title || "Subagent" : title ?? agentName}</h1>
               )}
-              <div className="flex min-h-11 flex-wrap items-center gap-x-4 text-(length:--t-meta) text-(--text2)">
+              <div className="flex min-h-(--ctl) flex-wrap items-center gap-x-4 text-(length:--t-meta) text-(--text2)">
                 <span>{[subtitle, branch].filter(Boolean).join(" · ")}</span>
                 {info?.archived_at ? <span>In History · read-only</span> : offline ? (
                   <>
@@ -574,7 +574,7 @@ export default function ConversationPane({
               </>
             )}
             {!subagentId && changedFiles > 0 && !parent.working && !needsUpdate && (
-              <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className="min-h-11 text-(length:--t-meta) font-semibold underline underline-offset-4">
+              <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className="min-h-(--ctl) text-(length:--t-meta) font-semibold underline underline-offset-4">
                 {plural(changedFiles, "file")} changed
               </button>
             )}

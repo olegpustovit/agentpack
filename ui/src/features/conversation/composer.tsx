@@ -452,7 +452,7 @@ export function Composer({
             <div className="relative">
               {spans.some((span) => span.command) && (
                 // Marks commands behind the transparent textarea, which cannot style its own text.
-                <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden py-1 text-[18px] leading-7 wrap-break-word whitespace-pre-wrap text-transparent">
+                <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden py-1 text-(length:--t-chat) leading-6 wrap-break-word whitespace-pre-wrap text-transparent">
                   {spans.map((span, index) => span.command ? <mark key={index} data-command className=" bg-(--accent-soft) text-transparent">{span.text}</mark> : span.text)}{" "}
                 </div>
               )}
@@ -528,11 +528,11 @@ export function Composer({
                     }
                   }
                 }}
-                className="relative block field-sizing-content min-h-12 max-h-45 w-full resize-none border-0 bg-transparent py-1 text-[18px] leading-7 text-(--text) caret-(--signal-text) outline-none! placeholder:text-(--text2)"
+                className="relative block field-sizing-content min-h-8 max-h-45 w-full resize-none border-0 bg-transparent py-1 text-(length:--t-chat) leading-6 text-(--text) caret-(--signal-text) outline-none! placeholder:text-(--text2)"
               />
             </div>
           </div>
-          <div data-slot="composer-controls" className="flex min-h-11 min-w-0 items-center gap-5 text-(length:--t-meta) text-(--text2)">
+          <div data-slot="composer-controls" className="flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-meta) text-(--text2)">
             <input
               ref={fileInputRef}
               type="file"
@@ -544,7 +544,7 @@ export function Composer({
                 void attachFiles(files)
               }}
             />
-            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className="min-h-11 shrink-0 hover:text-(--text)">Add</button>
+            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className="min-h-(--ctl) shrink-0 hover:text-(--text)">Add</button>
             <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
               {confirmAgent && (
@@ -597,7 +597,7 @@ export function Composer({
             )}
             <span className="min-w-0 flex-1" />
             {working && (
-              <button type="button" disabled={stopping} data-ui="composer.stop" aria-label={stopping ? "Stopping turn…" : "Stop turn"} title="Stop turn (⌘. / Ctrl+.)" onClick={onStop} className="min-h-11 shrink-0 text-[18px] font-semibold text-(--text)">
+              <button type="button" disabled={stopping} data-ui="composer.stop" aria-label={stopping ? "Stopping turn…" : "Stop turn"} title="Stop turn (⌘. / Ctrl+.)" onClick={onStop} className="min-h-(--ctl) shrink-0 text-(length:--t-body) font-semibold text-(--text)">
                 {stopping ? "Stopping" : "Stop"}
               </button>
             )}
@@ -607,7 +607,7 @@ export function Composer({
                 data-ui="composer.send"
                 title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
                 // An open request already owns the one lime region.
-                className={`min-h-11 shrink-0 px-5 text-[18px] font-semibold ${held ? "bg-(--text) text-(--bg)" : "bg-(--signal) text-(--on-signal)"}`}
+                className={`min-h-(--ctl) shrink-0 px-(--s6) text-(length:--t-body) font-semibold ${held ? "bg-(--text) text-(--bg)" : "bg-(--signal) text-(--on-signal)"}`}
                 onClick={() => submit()}
               >
                 {starting || working || held ? "Queue" : "Send"}

@@ -16,8 +16,8 @@ function SessionsLayout() {
   const asked = search.new === "1"
   const newChat = (
     <Suspense fallback={null}>
-      <NewChat key={`${search.machine}\0${search.folder}`} initialMachine={search.machine} initialDirectory={search.folder} initialPrompt={draft} onPrompt={setDraft}
-        onClose={asked ? () => void navigate({ to: ".", search: (prev) => ({ ...prev, new: undefined, machine: undefined, folder: undefined }), replace: true }) : undefined} />
+      <NewChat key={`${search.machine}\0${search.folder}\0${search.with}`} initialMachine={search.machine} initialDirectory={search.folder} initialAgent={search.with} initialPrompt={draft} onPrompt={setDraft}
+        onClose={asked ? () => void navigate({ to: ".", search: (prev) => ({ ...prev, new: undefined, with: undefined, machine: undefined, folder: undefined }), replace: true }) : undefined} />
     </Suspense>
   )
   // A phone has one column: the new chat takes all of it.
@@ -42,6 +42,8 @@ export const Route = createFileRoute("/_app/sessions")({
     new: "flag",
     machine: "text",
     folder: "text",
+    // The personal agent New chat starts with.
+    with: "text",
     // Old History links still parse; they land on the one list.
     view: "text",
     find: "text",

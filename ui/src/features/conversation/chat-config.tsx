@@ -134,7 +134,7 @@ export function PermissionControl({ config, needsUpdate }: { config: ChatConfig;
             data-danger={danger}
             aria-label={`Permissions: ${selected?.label ?? value}`}
             disabled={config.setting || needsUpdate}
-            className="h-11 min-w-0 shrink border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-[danger=true]:text-(--danger) data-popup-open:text-(--text)"
+            className="h-(--ctl) min-w-0 shrink border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-[danger=true]:text-(--danger) data-popup-open:text-(--text)"
           >
             <span className="min-w-0 truncate">{shortModeLabel(selected?.label ?? value)}</span>
           </Button>
@@ -217,7 +217,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
             aria-label={[modelLabel ?? harnessName(harness ?? "agent"), effortOption && `${effortLabel} effort`, fastOn && "Fast mode"].filter(Boolean).join(", ")}
             title={title}
             disabled={locked}
-            className="h-11 min-w-0 shrink gap-5 border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-popup-open:text-(--text)"
+            className="h-(--ctl) min-w-0 shrink gap-5 border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-popup-open:text-(--text)"
           >
             {fastOn && <span>fast</span>}
             {/* Phones show the level alone; the popover names the model. */}

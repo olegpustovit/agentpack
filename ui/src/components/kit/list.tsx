@@ -107,7 +107,7 @@ export function SegmentedControl({ className, ...props }: ComponentProps<typeof 
 
 // A word among words; the current one is bold.
 export function SegmentedControlItem({ className, ...props }: ComponentProps<typeof ToggleGroupItem>) {
-  return <ToggleGroupItem className={cn("h-(--ctl-h) min-w-11 px-0 hover:bg-transparent aria-pressed:bg-transparent", className)} {...props} />;
+  return <ToggleGroupItem className={cn("h-(--ctl-h) min-w-(--ctl) px-0 hover:bg-transparent aria-pressed:bg-transparent", className)} {...props} />;
 }
 
 export function SearchField({ className, ...props }: ComponentProps<"input">) {

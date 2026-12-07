@@ -1,10 +1,11 @@
+import { useCrew } from "@/features/crew/store"
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { FieldError } from "@/components/kit/forms"
 import { basename, harnessName, plural } from "@/lib/format"
 import { Picker, type Choice } from "./picker"
-import { hero, meta, pane, quiet, word } from "./signal"
+import { hero, meta, pane, quiet, word } from "./galley"
 import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
@@ -88,6 +89,8 @@ const signInError = (error: unknown) => error instanceof Error && /authenticatio
 export function NewChat(props: {
   initialMachine?: string
   initialDirectory?: string
+  // A personal agent to start with (?with=).
+  initialAgent?: string
   initialPrompt?: string
   onPrompt?: (prompt: string) => void
   // Absent when this pane is the resting state, which has nowhere to go back to.
@@ -97,8 +100,11 @@ export function NewChat(props: {
   return <NewChatForm {...props} start={start} />
 }
 
-function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt, onClose, start }: Parameters<typeof NewChat>[0] & { start: ReturnType<typeof useStartSession> }) {
+function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose, start }: Parameters<typeof NewChat>[0] & { start: ReturnType<typeof useStartSession> }) {
   const machines = useMachines()
+  const crew = useCrew()
+  const [ownId, setOwnId] = useState(initialAgent)
+  const own = crew.agents.find((agent) => agent.id === ownId)
   const projectQueries = useMachineQueries(projectsQuery)
   const foundQueries = useMachineQueries(foundQuery)
   const sessionQueries = useReplicatedQueries(sessionsQuery).byMachine
@@ -199,7 +205,8 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
   const pickedProject = picked && pickedRow ? mergeProjects(machines, { [picked.machine]: [pickedRow] })[0] : undefined
   const shownProject = shown.find((item) => item.places.some(canStart)) ?? shown[0]
   const selected = pickedProject ?? shown.find((item) => item.key === selectedProject)
-    ?? projects.find((item) => item.key === selectedProject) ?? shownProject
+    ?? projects.find((item) => item.key === selectedProject)
+    ?? projects.find((item) => item.name === own?.project) ?? shownProject
   const listedProject = projects.find((item) => item.key === selected?.key)
   const project = pickedGithub ? undefined : pickedProject && !listedProject?.places.some((entry) => entry.key === requested)
     ? pickedProject
@@ -258,7 +265,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
   const remembered = row ? loadStartChoices(row.directory) : {}
   const accounts = useQuery({ ...agentsQuery(place?.machine ?? ""), enabled: Boolean(place?.online) })
   const usual = defaultAgent(remembered, row?.launches ?? []).harness
-  const harnessId = harness ?? (accounts.data?.find((item) => item.harness === usual)?.installed === false
+  const harnessId = harness ?? own?.harness ?? (accounts.data?.find((item) => item.harness === usual)?.installed === false
     ? accounts.data.find((item) => item.installed && agentIds.includes(item.harness))?.harness ?? usual : usual)
   const modes = row ? modeChoices(row) : ["default"]
   const modeValue = mode && modes.includes(mode) ? mode : remembered.mode && modes.includes(remembered.mode) && (!harness || harness === remembered.harness) ? remembered.mode : newest?.mode || "default"
@@ -330,7 +337,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
   const optionScope = place && row ? `${place.machine}\0${row.directory}\0${harnessId}\0${modeValue}` : ""
   const pickedModel = optionScope ? modelPicks[optionScope] : undefined
   const pickedEffort = optionScope ? effortPicks[optionScope] : undefined
-  const chosenModel = pickedModel && modelOption?.items.some((item) => item.value === pickedModel && !item.disabledReason) ? pickedModel : undefined
+  const chosenModel = pickedModel && modelOption?.items.some((item) => item.value === pickedModel && !item.disabledReason) ? pickedModel : modelOption?.items.find((item) => item.label === own?.model)?.value
   const chosenEffort = pickedEffort && effortOption?.items.some((item) => item.value === pickedEffort && !item.disabledReason) ? pickedEffort : undefined
   const rawCommands = activeSnapshot?.commands?.availableCommands ?? []
   const caretAt = caret?.draft === prompt ? caret.at : prompt.length
@@ -454,7 +461,8 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
       mode: modeValue,
       view,
       agentSessionId: resumeConversation?.id,
-      prompt: view === "chat" ? prompt : undefined,
+      // A personal agent's instructions lead its first message.
+      prompt: view !== "chat" ? undefined : own?.instructions && prompt.trim() && !resuming ? `${own.instructions}\n\n${prompt}` : prompt,
       images: view === "chat" && images.length > 0 ? images.map(({ name, width, height, data }) => ({ name, width, height, data })) : undefined,
       sendOnResume,
       model: view === "chat" ? chosenModel : undefined,
@@ -556,7 +564,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
         }}
         className={cn(pane, "gap-(--s8) min-[761px]:pt-[16vh] max-[760px]:pt-[max(var(--s5),var(--safe-t))]")}
       >
-        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s6) inline-flex min-h-11 items-center self-start text-(length:--t-head) font-[650] tracking-[-.035em]">‹ Chats</button>}
+        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s6) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-head) font-[650] tracking-[-.015em]">‹ Chats</button>}
         <h1 className={hero}>New chat</h1>
         <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-(length:--t-head) leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
@@ -593,9 +601,14 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
             ) : <strong className="font-[650] text-(--text)">{machineName}</strong>}
           </span>}
           <span data-ui="sidebar.pick-agent">{" "}with{" "}
-            <Picker label="Agent" className={bold} value={view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId)} current={harnessId}
-              items={agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id) }))}
-              onPick={(id) => { setHarness(id); setResumeId("") }}
+            <Picker label="Agent" className={bold} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
+              items={[...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: harnessName(agent.harness) })), ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id) }))]}
+              onPick={(id) => {
+                const agent = id.startsWith("own:") ? id.slice(4) : undefined
+                setOwnId(agent)
+                setHarness(agent ? null : id)
+                setResumeId("")
+              }}
               foot={view === "terminal" && chatUnavailableHint ? [] : [{
                 label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
                 onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
@@ -715,7 +728,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
                   : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
               </div>
               {!start.isPending && !start.outcomeUnknown && !blocked && (
-                <button type="submit" data-ui="sidebar.start-chat" className="mt-(--s2) inline-flex h-14 shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">{startLabel}</button>
+                <button type="submit" data-ui="sidebar.start-chat" className="mt-(--s2) inline-flex h-(--row-h-2) shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">{startLabel}</button>
               )}
             </div>
           </fieldset>
@@ -726,7 +739,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
             <p className="flex flex-wrap items-center gap-x-(--s3)">
               <span>{view === "chat" && prompt.trim() ? `New branch ${branchName}.` : "A new branch, named after your first message."}</span>
               {dirty > 0 && (
-                <label className="flex min-h-11 items-center gap-(--s2)">
+                <label className="flex min-h-(--ctl) items-center gap-(--s2)">
                   <input type="checkbox" checked={carry} onChange={(event) => setCarry(event.currentTarget.checked)} className="accent-(--text)" />
                   {`Bring ${plural(dirty, "uncommitted change")}`}
                 </label>
@@ -765,7 +778,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
                   {pastSessions.data.map((item) => (
                     <li key={item.id}>
                       <button type="button" aria-pressed={resumeId === item.id} onClick={() => setResumeId(item.id)}
-                        className="flex min-h-11 w-full cursor-pointer items-center border-l-[3px] border-transparent pl-(--s3) text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold">
+                        className="flex min-h-(--ctl) w-full cursor-pointer items-center border-l-[3px] border-transparent pl-(--s3) text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold">
                         <span className="truncate">{item.title?.trim() || item.id}</span>
                       </button>
                     </li>

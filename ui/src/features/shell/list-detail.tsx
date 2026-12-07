@@ -15,7 +15,7 @@ export function ListDetail({ list, children }: { list: ReactNode; children: Reac
   const { view, detail } = useRoutePosition()
   if (!phone) {
     return (
-      <div className="grid h-full min-h-0 grid-cols-[360px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
+      <div className="grid h-full min-h-0 grid-cols-[var(--column,var(--list-w))_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
         <div role="region" aria-label="Sidebar" className="flex min-h-0 min-w-0 flex-col pt-(--s5)">
           <ConnectionWords />
           <div className="flex min-h-0 flex-1 flex-col">{list}</div>
@@ -52,7 +52,7 @@ function Work({ children }: { children: ReactNode }) {
   )
 }
 
-const word = "inline-flex min-h-11 items-center text-(length:--t-head) font-[650] tracking-[-.035em] hover:underline underline-offset-4"
+const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-[650] hover:underline underline-offset-4"
 
 function BackWord() {
   // A subagent view keeps its own way back to the chat.
@@ -70,12 +70,12 @@ function ColumnFoot() {
   const { view } = useRoutePosition()
   const offline = useMachines().filter((machine) => !machine.online).length
   return (
-    <nav aria-label="Views" className="flex shrink-0 items-baseline justify-between gap-(--s4) px-(--margin) py-(--s5) max-[760px]:py-(--s2)">
+    <nav aria-label="Views" className="flex shrink-0 items-baseline justify-between gap-(--s4) px-(--margin) py-(--s4) max-[760px]:py-(--s2)">
       {view === "system"
         ? <Link to="/sessions" data-ui="toolbar.view-sessions" className={word}>‹ Chats</Link>
         : <Link to="/usage" data-ui="toolbar.view-system" className={word}>System</Link>}
       {offline > 0 && view !== "system" && (
-        <Link to="/machines/topology" className="inline-flex min-h-11 items-center text-(length:--t-meta) text-(--text2) hover:underline">
+        <Link to="/machines/topology" className="inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:underline">
           {plural(offline, "machine")} offline
         </Link>
       )}

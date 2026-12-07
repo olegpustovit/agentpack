@@ -2,7 +2,7 @@
    opacity and transform only, nothing on hover. Loops: the progress line and visible characters.
    Unlayered on purpose: it replaces the older utility and layer animations. index.css stops all
    of it under prefers-reduced-motion. Specimen: /motion. */
-:root{--shift-s:4px;--dur-loop:1.2s;--dur-breathe:2.8s;--dur-bounce:550ms}
+:root{--shift-s:4px;--dur-loop:1.2s}
 
 @keyframes m-rise{from{opacity:0;translate:0 var(--enter-shift)}}
 @keyframes m-from-list{from{opacity:0;translate:calc(-1 * var(--enter-shift)) 0}}
@@ -32,14 +32,4 @@
 /* Stillness must not hide the wait: without this the late fade-in never runs. */
 @media (prefers-reduced-motion:reduce){.progress-line{opacity:1}}
 
-/* Characters. data-char on the svg; .char-body and .char-eyes inside it. */
-@keyframes c-breathe{50%{scale:1.03 .97}}
-@keyframes c-bounce{from{translate:0 0;scale:1.06 .94}to{translate:0 -8%;scale:.97 1.03}}
-@keyframes c-look{to{translate:0 -4px;scale:1.15}}
-@keyframes c-done{40%{scale:1.1 .86}}
-[data-char] .char-body{transform-origin:50% 100%;transform-box:fill-box}
-[data-char] .char-eyes{transform-origin:50% 50%;transform-box:fill-box}
-[data-char=idle] .char-body{animation:c-breathe var(--dur-breathe) ease-in-out infinite}
-[data-char=working] .char-body{animation:c-bounce var(--dur-bounce) var(--ease) infinite alternate}
-[data-char=needs] .char-eyes{animation:c-look var(--dur-3) var(--ease) forwards}
-[data-char=done] .char-body{animation:c-done var(--dur-3) var(--ease)}
+/* Characters move by the lab's own rig: features/crew/crew.css. */

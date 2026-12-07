@@ -47,7 +47,7 @@ export function QueueChips({ queue, machine, sessionId, readOnly, steering, stee
         const isSteering = item.steer || steering === item.queueId
         const isEditing = editing?.id === item.queueId
         return (
-          <li key={item.queueId} className="flex min-h-11 items-center gap-3 text-(length:--t-meta)">
+          <li key={item.queueId} className="flex min-h-(--ctl) items-center gap-3 text-(length:--t-meta)">
             {isEditing ? (
               <form
                 className="flex min-w-0 flex-1 items-center gap-(--s2)"

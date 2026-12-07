@@ -29,7 +29,7 @@ import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions }
 import { projectDirectory } from "./git"
 import { lastActivity, sessionLabel } from "./group"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
-import { head, hero, meta as metaText, pane, quiet, word } from "./signal"
+import { head, hero, meta as metaText, pane, quiet, word } from "./galley"
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
@@ -319,7 +319,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
         <Row key={key} {...common} dim={!on} action={action}>
           {url && on && <ServerLogin server={server} url={url} credentials={credentials} canConnect={connections.isSuccess}
             signIn={signIn} busy={busy[key]} onChoose={(id, afterSignIn) => setLogin(server, url, id, afterSignIn)} />}
-          <button type="button" role="switch" aria-checked={on} aria-label={`Use ${server.name}`} className={cn(word, "min-w-11 justify-end self-center", !on && "font-normal text-(--text2)")} onClick={() => {
+          <button type="button" role="switch" aria-checked={on} aria-label={`Use ${server.name}`} className={cn(word, "min-w-(--ctl) justify-end self-center", !on && "font-normal text-(--text2)")} onClick={() => {
             setToggled((current) => ({ ...current, [key]: !on }))
             apply(key, { mcp_enabled: { [server.name]: !on } })
           }}>{on ? "On" : "Off"}</button>
@@ -357,7 +357,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>
           {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}
           {ready && targetMachine?.online !== false && (
-            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-14 items-center self-start bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">New chat here</Link>
+            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-(--row-h-2) items-center self-start bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">New chat here</Link>
           )}
         </header>
 
@@ -375,7 +375,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
             <input type="search" autoFocus={install} aria-label="Add a package or MCP server" placeholder="Add a package or MCP server" value={text} autoComplete="off" spellCheck={false}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Escape" && text) { event.preventDefault(); setText("") } }}
-              className="mt-(--s3) h-14 w-full bg-(--surface) px-(--s4) text-(length:--t-body) outline-none placeholder:text-(--text2) focus:shadow-[inset_0_-3px_0_var(--ring)]" />
+              className="mt-(--s3) h-(--row-h-2) w-full bg-(--surface) px-(--s4) text-(length:--t-body) outline-none placeholder:text-(--text2) focus:shadow-[inset_0_-3px_0_var(--ring)]" />
             {needle && (
               <section aria-label="Results">
                 {results.filter((entry) => !entry.pkg && !entry.server).slice(0, 7).map(row)}
@@ -412,7 +412,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
               return (
                 <li key={session.id}>
                   <Link to="/sessions/$machine/$sessionId" params={{ machine, sessionId: session.id }}
-                    className={cn("-ml-[16px] flex min-h-16 flex-col justify-center border-l-[6px] border-transparent pl-[10px] hover:bg-(--press)", state === "needsYou" && "border-(--signal)")}>
+                    className={cn("-ml-[16px] flex min-h-(--row-h-2) flex-col justify-center border-l-[6px] border-transparent pl-[10px] hover:bg-(--press)", state === "needsYou" && "border-(--signal)")}>
                     <span className={cn("truncate text-(length:--t-body)", state === "needsYou" && "font-[650]")}>{sessionLabel(session)}</span>
                     <span className={cn(metaText, "truncate")}>{[status, when && shortAge(new Date(when), now), harnessName(session.harness)].filter(Boolean).join(" · ")}</span>
                   </Link>
@@ -454,7 +454,7 @@ function Row({ title, meta, description, dim, busy, error, action, children }: {
 }) {
   return (
     // On touch the action waits for a tap on its row, so a stray tap on an unseen Remove does nothing.
-    <div tabIndex={action ? -1 : undefined} className="group/row flex min-h-16 min-w-0 flex-col justify-center py-(--s2) outline-none">
+    <div tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center py-(--s2) outline-none">
       <div className="flex min-w-0 items-center gap-(--s4)">
         <span className={cn("flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
           <span className="truncate text-(length:--t-body)">{title}</span>
