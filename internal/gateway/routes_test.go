@@ -181,7 +181,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"POST /api/sessions/{id}/detach-shell", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/conversation", "GET /api/sessions/{id}/conversation/file",
 		"GET /api/sessions/{id}/blobs/{sha}", "POST /api/sessions/{id}/restart", "POST /api/sessions/{id}/resume", "POST /api/sessions/{id}/stop",
 		"POST /api/sessions/{id}/input", "POST /api/sessions/{id}/fork", "POST /api/sessions/{id}/harness", "POST /api/sessions/{id}/tools",
-		"POST /api/sessions/{id}/move", "POST /api/mesh/moves", "GET /api/mesh/moves/{id}/bundle", "POST /api/mesh/moves/{id}/ready", "POST /api/mesh/moves/{id}/failed",
+		"POST /api/sessions/{id}/move", "POST /api/mesh/crew-builds", "POST /api/mesh/moves", "GET /api/mesh/moves/{id}/bundle", "POST /api/mesh/moves/{id}/ready", "POST /api/mesh/moves/{id}/failed",
 		"GET /api/sessions/{id}/git", "POST /api/sessions/{id}/git/commit", "POST /api/sessions/{id}/git/pr", "POST /api/sessions/{id}/git/merge",
 		"POST /api/sessions/{id}/conversation/prompt", "POST /api/sessions/{id}/conversation/prompt/images", "POST /api/sessions/{id}/conversation/message",
 		"POST /api/sessions/{id}/conversation/permission", "POST /api/sessions/{id}/conversation/cancel", "POST /api/sessions/{id}/conversation/elicitation",

@@ -27,6 +27,7 @@ import (
 )
 
 func (g *Gateway) registerSessions(mux routeRegistrar) {
+	mux.HandleFunc("POST "+crewBuildStartPath, g.serveCrewBuildStart)
 	mux.HandleFunc("POST /api/local/sessions/{id}/presence", g.servePresence)
 	mux.HandleFunc("DELETE /api/local/sessions/{id}/presence", g.servePresence)
 	mux.HandleFunc("GET /api/sessions", g.serveSessions)
@@ -446,6 +447,8 @@ type chatStartRequest struct {
 	// FirstImages travel with the first message; omitempty keeps older claim fingerprints.
 	FirstImages []firstImage `json:"first_images,omitempty"`
 
+	crewLink                *session.CrewLink
+	crewProjectKey          string
 	forkSessionID           string
 	definitionRoot          string
 	worktreeBase            string
@@ -510,10 +513,12 @@ func clientSessionToken(id string) string {
 
 func startFingerprint(actor session.Actor, input chatStartRequest) [sha256.Size]byte {
 	return sha256.Sum256(network.MustRawJSON(struct {
-		Actor session.Actor
-		Input chatStartRequest
-		Fork  string `json:",omitempty"`
-	}{actor, input, input.forkSessionID}))
+		Actor   session.Actor
+		Input   chatStartRequest
+		Fork    string            `json:",omitempty"`
+		Crew    *session.CrewLink `json:",omitempty"`
+		Project string            `json:",omitempty"`
+	}{actor, input, input.forkSessionID, input.crewLink, input.crewProjectKey}))
 }
 
 func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input chatStartRequest) (session.SessionInfo, error) {
@@ -535,7 +540,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		ID: input.ID, Directory: filepath.Clean(input.Directory), DefinitionRoot: input.definitionRoot, Harness: input.Harness,
 		Mode: input.Mode, Transport: input.Transport, AgentSessionID: network.CmpOr(input.AgentSessionID, input.Resume),
 		ParentID: input.ParentID, StartedBy: &actor, GitIdentity: input.GitIdentity,
-		ConversationState: "starting", Reachable: true,
+		ConversationState: "starting", Reachable: true, CrewLink: input.crewLink, ProjectKey: input.crewProjectKey,
 	}
 	if input.forkSessionID != "" {
 		info.Tools = input.Tools != nil && *input.Tools
@@ -593,6 +598,15 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	}
 	inserted := false
 	err = state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
+		if input.crewLink != nil {
+			var enabled bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND incarnation=? AND disabled=0)", actor.User, actor.Incarnation).Scan(&enabled); err != nil {
+				return err
+			}
+			if !enabled {
+				return errStartClaim
+			}
+		}
 		result, err := tx.ExecContext(ctx, insertStartClaim, info.ID, fingerprint[:], info.ID)
 		if err != nil {
 			return err

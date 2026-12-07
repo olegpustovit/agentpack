@@ -230,6 +230,7 @@ var routeTable = []route{
 
 	{pattern: "GET /api/sessions", peer: peerRead},
 	{pattern: "POST /api/exec", policy: owner, peer: peerWrite, timeout: timeoutLong}, // code mode: a command for a chat on another machine
+	{pattern: "POST " + crewBuildStartPath, peer: peerWrite, meshOnly: true, timeout: timeoutLong},
 	{pattern: "POST /api/sessions", peer: peerWrite, timeout: timeoutLong},
 	{pattern: "GET /api/sessions/{id}", peer: peerRead}, // the replicated row; read on any node
 	// Secret values for this machine's own worker: never routed to another node, never given an ETag.

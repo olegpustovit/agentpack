@@ -136,6 +136,7 @@ POST /api/mcp/credentials/{id}/approvals
 POST /api/mcp/credentials/{id}/refresh
 POST /api/mcp/logins
 POST /api/mcp/servers
+POST /api/mesh/crew-builds
 POST /api/mesh/moves
 POST /api/mesh/moves/{id}/failed
 POST /api/mesh/moves/{id}/ready

@@ -23,7 +23,17 @@ type AgentSessionCapabilities struct {
 	Fork   *struct{} `json:"fork,omitempty"`
 }
 
+type CrewLink struct {
+	ThreadID string `json:"thread_id"`
+	AgentID  string `json:"agent_id"`
+}
+
+func (info SessionInfo) CanRead(actor Actor) bool {
+	return info.CrewLink == nil || info.StartedBy != nil && info.StartedBy.Incarnation != "" && actor.SameAccount(*info.StartedBy)
+}
+
 type SessionInfo struct {
+	CrewLink          *CrewLink          `json:"crew_link,omitempty"`
 	NodeID            string             `json:"node_id,omitempty"`
 	Reachable         bool               `json:"reachable"`
 	LastSync          time.Time          `json:"last_sync,omitzero"`

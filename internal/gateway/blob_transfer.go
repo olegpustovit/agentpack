@@ -52,7 +52,11 @@ func (g *Gateway) fetchBlob(ctx context.Context, id, sha, node string, targetFor
 		return nil, err
 	}
 	if ownSession != "" && ownSession != id {
-		if ownDir, err := sessionBlobDir(g.options.Home, ownSession); err == nil {
+		_, allowed, err := g.crewBlobActor(ctx, ownSession)
+		if err != nil {
+			return nil, err
+		}
+		if ownDir, err := sessionBlobDir(g.options.Home, ownSession); err == nil && allowed {
 			if data, err := network.ReadSessionBlob(ownDir, sha); err == nil {
 				if _, err := network.StoreSessionBlob(dir, data); err != nil {
 					return nil, err
@@ -96,6 +100,17 @@ func (g *Gateway) fetchBlob(ctx context.Context, id, sha, node string, targetFor
 			lastErr = err
 			continue
 		}
+		actor, allowed, err := g.crewBlobActor(ctx, item.Session)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			continue
+		}
+		if actor.Incarnation != "" {
+			request.Header.Set("X-Agentpack-User", actor.User)
+			request.Header.Set("X-Agentpack-Incarnation", actor.Incarnation)
+		}
 		request.Header.Set("traceparent", obs.TraceParent(ctx))
 		client := &http.Client{Timeout: 10 * time.Second, Transport: mesh.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		response, err := client.Do(request)
@@ -130,6 +145,30 @@ func (g *Gateway) fetchBlob(ctx context.Context, id, sha, node string, targetFor
 		return data, nil
 	}
 	return nil, lastErr
+}
+
+// A content-addressed copy can live under a different session than the requested blob.
+func (g *Gateway) crewBlobActor(ctx context.Context, id string) (session.Actor, bool, error) {
+	actor, request := session.ActorFrom(ctx)
+	info, ok := sessionRow(ctx, id)
+	if !ok {
+		var err error
+		info, err = session.StoredSession(ctx, g.store.Reader, id)
+		if errors.Is(err, session.ErrSessionNotFound) {
+			return session.Actor{}, true, nil
+		}
+		if err != nil {
+			return session.Actor{}, false, err
+		}
+	}
+	if info.CrewLink == nil {
+		return session.Actor{}, true, nil
+	}
+	if !request && info.StartedBy != nil {
+		// Archive maintenance has no viewer. Peer ingress still verifies the account incarnation.
+		actor = *info.StartedBy
+	}
+	return actor, info.CanRead(actor), nil
 }
 
 func (g *Gateway) serveBlob(w http.ResponseWriter, r *http.Request) {

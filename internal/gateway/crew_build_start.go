@@ -1,0 +1,170 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+const crewBuildStartPath = "/api/mesh/crew-builds"
+
+func (g *Gateway) startCrewBuild(ctx context.Context, account string, build state.CrewBuild) error {
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		return err
+	}
+	roles, err := g.store.Main(ctx)
+	if err != nil {
+		return err
+	}
+	if !roles.ActsAsMain(local) {
+		return state.ErrCrewUnavailable
+	}
+	actor := session.Actor{Kind: "mcp", Account: true, Incarnation: account}
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0", account).Scan(&actor.User); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return crew.ErrBuildRejected
+		}
+		return err
+	}
+	if build.Machine == local {
+		return g.claimCrewBuild(ctx, actor, build)
+	}
+	target, err := g.tailnet.Target(ctx, g.store, build.Machine)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(build)
+	if err != nil {
+		return err
+	}
+	// Use the ordinary authenticated mesh transport and consume only its status.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.JoinPath(crewBuildStartPath).String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agentpack-User", actor.User)
+	req.Header.Set("X-Agentpack-Incarnation", actor.Incarnation)
+	if trace := obs.TraceParent(ctx); trace != "" {
+		req.Header.Set("traceparent", trace)
+	}
+	response, err := g.RequestTransport(req.Method, req.URL.Path).RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusUnprocessableEntity:
+		return crew.ErrBuildRejected
+	default:
+		return errors.New("build target did not confirm the launch")
+	}
+}
+
+func (g *Gateway) serveCrewBuildStart(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	roles, err := g.store.Main(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	authority, err := g.store.CrewAuthority(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	actor, ok := session.ActorFrom(ctx)
+	if !ok || !actor.Account || actor.Incarnation == "" || !roles.ActsAsMain(actor.StableNodeID) || authority.NodeID != actor.StableNodeID || authority.Epoch != roles.Epoch || authority.ReleasedTo != "" {
+		http.Error(w, "crew writer unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var build state.CrewBuild
+	if !network.ReadJSONLimit(w, r, &build, 64<<10) {
+		return
+	}
+	actor = session.Actor{Kind: "mcp", Account: true, User: actor.User, Incarnation: actor.Incarnation}
+	if err := g.claimCrewBuild(ctx, actor, build); err != nil {
+		if errors.Is(err, crew.ErrBuildRejected) {
+			if event := obs.From(ctx); event != nil {
+				event.Fail(crew.ErrBuildRejected)
+			}
+			http.Error(w, "build start refused", http.StatusUnprocessableEntity)
+			return
+		}
+		fail(w, r, errors.New("build claim unavailable"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) claimCrewBuild(ctx context.Context, actor session.Actor, build state.CrewBuild) error {
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		return err
+	}
+	if build.Machine != node || actor.Incarnation == "" || clientSessionToken(build.SessionID) == "" || build.ThreadID == "" || build.AgentID == "" || build.ProjectKey == "" || strings.TrimSpace(build.Objective) == "" || strings.TrimSpace(build.DoneWhen) == "" {
+		return crew.ErrBuildRejected
+	}
+	link := session.CrewLink{ThreadID: build.ThreadID, AgentID: build.AgentID}
+	existing, err := session.StoredSession(ctx, g.store.Reader, build.SessionID)
+	if err == nil {
+		if existing.CrewLink != nil && *existing.CrewLink == link && existing.CanRead(actor) {
+			return nil
+		}
+		return crew.ErrBuildRejected
+	}
+	if !errors.Is(err, session.ErrSessionNotFound) {
+		return err
+	}
+	rows, err := g.store.Reader.QueryContext(ctx, `SELECT directory FROM sessions WHERE node_id=`+state.LocalNodeSQL+`
+ AND hidden=0 AND project_key=? AND transport<>'shell' GROUP BY directory ORDER BY max(last_used) DESC,directory`, build.ProjectKey)
+	if err != nil {
+		return err
+	}
+	var directories []string
+	for rows.Next() {
+		var directory string
+		if err := rows.Scan(&directory); err != nil {
+			rows.Close()
+			return err
+		}
+		directories = append(directories, directory)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	git, _ := paths.LookPathForBackground("git")
+	for _, directory := range directories {
+		if !g.knownDirectory(ctx, directory) || network.ProjectKey(ctx, git, node, directory) != build.ProjectKey {
+			continue
+		}
+		harness := build.Harness
+		if harness == "" {
+			harness = "claude"
+		}
+		prompt := "Project: " + build.ProjectKey + "\n\nObjective: " + build.Objective + "\n\nDone when: " + build.DoneWhen
+		if build.Verify != "" {
+			prompt += "\n\nVerify: " + build.Verify
+		}
+		_, err := g.claimChatStart(ctx, actor, chatStartRequest{
+			ID: build.SessionID, Directory: directory, Harness: harness, Transport: "acp", FirstMessage: prompt, crewLink: &link, crewProjectKey: build.ProjectKey,
+		})
+		return err
+	}
+	return crew.ErrBuildRejected
+}

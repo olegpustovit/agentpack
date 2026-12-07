@@ -66,7 +66,7 @@ func TestSessionsMigrationDefaultsAndEventIdentity(t *testing.T) {
 		"conversation_truncated": false, "archived_at": false, "archived_seq": false, "title": false, "goal": false, "subagents": false, "waiting": false, "parent_id": false, "tools": false, "worktree_of": false,
 		"model": false, "turns": false, "output_tokens": false, "input_tokens": false,
 		"cache_read_tokens": false, "cache_write_tokens": false, "cost_micros": false,
-		"wanted_config": false, "keep_native_subagents": false, "code_mode": false, "replace_shell": false, "closed_at": false, "git_identity": false, "project_origin": false, "project_key": false,
+		"wanted_config": false, "keep_native_subagents": false, "code_mode": false, "replace_shell": false, "closed_at": false, "git_identity": false, "project_origin": false, "project_key": false, "crew_link": false,
 	}
 	rows, err := store.Reader.Query("PRAGMA table_info(sessions)")
 	if err != nil {
@@ -105,9 +105,9 @@ func TestSessionsMigrationDefaultsAndEventIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hidden, endedAt, closedAt int
-	var owner, body string
-	if err := store.Reader.QueryRow("SELECT hidden, ended_at, closed_at, owner_email FROM sessions WHERE id='one'").Scan(&hidden, &endedAt, &closedAt, &owner); err != nil || hidden != 0 || endedAt != 0 || closedAt != 0 || owner != "" {
-		t.Fatalf("session defaults: hidden=%d ended_at=%d closed_at=%d owner=%q err=%v", hidden, endedAt, closedAt, owner, err)
+	var owner, body, crewLink string
+	if err := store.Reader.QueryRow("SELECT hidden, ended_at, closed_at, owner_email, crew_link FROM sessions WHERE id='one'").Scan(&hidden, &endedAt, &closedAt, &owner, &crewLink); err != nil || hidden != 0 || endedAt != 0 || closedAt != 0 || owner != "" || crewLink != "" {
+		t.Fatalf("session defaults: hidden=%d ended_at=%d closed_at=%d owner=%q crew_link=%q err=%v", hidden, endedAt, closedAt, owner, crewLink, err)
 	}
 	if err := store.Reader.QueryRow("SELECT body FROM conversation_events WHERE session_id='one' AND seq=1").Scan(&body); err != nil || body != "" {
 		t.Fatalf("event default: body=%q err=%v", body, err)

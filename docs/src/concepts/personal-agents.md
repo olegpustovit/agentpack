@@ -48,6 +48,12 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 
 Room privacy: in a thread with more than one member, prompts and `recall` see only owner-scope facts marked for all agents, the thread's facts and the project's facts; never another agent's private facts.
 
+## Builds
+
+- A grant names each project's stable project key and its permitted node IDs. When no machine is supplied, use the first machine in the grant. The target resolves the key to a known checkout and checks its current identity before claiming the chat. Zero builds_max allows no active builds. Starting, working, needs-you and unknown builds occupy a slot.
+- Ask approval and retry use the item answer endpoint with Start, Not now or Retry. Main commits the build item and stable session ID before contacting the target. An ambiguous launch stays unknown. Retry reuses that ID and target, and Main reconciles the item when the linked session replicates.
+- Builds open as ordinary top-level chats. The session's crew_link contains thread_id and agent_id. Access to the chat and its backlink is bound to the starting account incarnation. When the build first finishes or needs you, Main appends one linked result and queues a turn for the requesting agent. The result includes up to 4 KiB of the build's final answer.
+
 ## HTTP (account-scoped; 404 masks other accounts; 409 stale `rev`; 503 no writer)
 
 ```
