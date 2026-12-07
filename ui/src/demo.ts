@@ -5,7 +5,7 @@ import blobImage from "../tests/fixtures/blank-terminal.png?inline"
 import transcript from "../../testdata/acp/full.jsonl?raw"
 import { CREW } from "./features/crew/squish"
 import { assignChat, seedCrew, seedMemory, type CrewAgent, type Memory, type Wake } from "./features/crew/store"
-import { getThreads, seedThreads, updateThread } from "./features/threads/store"
+import { getThreads, onThreads, seedThreads, updateThread } from "./features/threads/store"
 import { fleetNodes, fleetProjects, fleetSessions, identity, machineInfo, mockAPI, session } from "../tests/helpers"
 
 function memoryStorage(): Storage {
@@ -126,7 +126,7 @@ if (!noAgents) {
       said(undefined, "Keep the sync line short."),
       said("honey", "Done. It now reads: “Peers pair on first contact.” Publishing is all that's left."),
       // Agents never run commands: publishing is a build, and Pip's charter says builds = ask.
-      { kind: "permission", data: { by: "pip", scope: "agentpack on Gateway machine · Claude · done when every machine shows Synced", requestId: "publish", tool: "start_build", summary: "Publish v0.14.7 and roll it out", options: [{ id: "deny", label: "Not now", kind: "reject_once" }, { id: "allow", label: "Start build", kind: "allow_once" }] } },
+      { kind: "permission", data: { by: "pip", scope: "agentpack on Gateway machine · Claude · done when every machine shows Synced", requestId: "publish", tool: "start_build", summary: "Publish v0.14.7 and roll it out", options: [{ id: "deny", label: "Not now", kind: "reject_once" }, { id: "allow", label: "Start", kind: "allow_once" }] } },
     ]),
     thread("galley", "Plan the Galley rollout", ["pip"], hours(1), [
       said(undefined, "Plan the Galley rollout. Nothing may get slower."),
@@ -435,15 +435,11 @@ if (!noAgents) {
       ],
       context: {
         pip: {
-          used: 82_400, size: 200_000, rebuilt: "yesterday 18:10", charter: "v3 · ships releases", memories: ["install", "short"], start: startOf(items, "Windows passes"),
-          summary: "Ship v0.14.7. Pip owns the code, Honey the notes. Two builds started.",
-          tools: [{ name: "git log v0.14.6..HEAD", tokens: 6_200 }, { name: "make ci", tokens: 11_800 }, { name: "read install.ps1", tokens: 2_100 }],
-          files: [{ path: "CHANGELOG.md", tokens: 3_400 }, { path: ".goreleaser.yaml", tokens: 1_900 }],
+          size: 200_000, used: { [startOf(items, "I'm starting")]: 82_400 },
+          memories: ["install", "short"], start: 1, results: [],
         },
-        honey: {
-          rebuilt: "never", charter: "v1 · writes notes and docs", memories: ["install", "plain", "tag"], start: startOf(items, "Ship v0.14.7"),
-          tools: [{ name: "read CHANGELOG.md", tokens: 3_400 }], files: [{ path: "docs/release/v0.14.7.md", tokens: 700 }],
-        },
+        honey: { memories: ["install", "plain", "tag"], start: startOf(items, "Draft notes"),
+          summary: "Ship v0.14.7. Pip owns the code, Honey the notes. Windows installer passes.", results: [{ name: "Cut the v0.14.7 changelog", tokens: 1_200, seq: startOf(items, "I'm starting") + 1 }] },
       },
     }
   })
@@ -454,6 +450,22 @@ if (!noAgents) {
       ["Five are one flaky", { kind: "memory-used", data: { ids: ["failures"] } }],
     ]),
     memories: [{ id: "failures", text: "Report only failures from the overnight checks.", scope: "Orbie", source: "you, 1 Dec" }],
-    context: { orbie: { used: 24_600, size: 200_000, rebuilt: "never", charter: "v2 · runs overnight checks", memories: ["failures"], start: 1, tools: [{ name: "logs errors --since 24h", tokens: 4_800 }], files: [] } },
+    context: { orbie: { size: 200_000, used: { 3: 18_200, 7: 24_600 }, memories: ["failures"], start: 1, results: [] } },
   }))
 }
+
+// "Start" on Pip's request: the build takes the card's place and works. Also replays an answer kept across reloads.
+function startPublish() {
+  const thread = getThreads().find((row) => row.id === "weekly-release")
+  const allowed = (item: { data?: unknown }) => (item.data as { requestId?: string; result?: { optionId?: string } }).requestId === "publish" && (item.data as { result?: { optionId?: string } }).result?.optionId === "allow"
+  if (!thread?.items.some(allowed)) return
+  const id = "build-publish"
+  const title = "Publish v0.14.7 and roll it out"
+  started[id] = title
+  chats.unshift({ ...chats.find((chat) => chat.id === builds[0]!.id)!, id, title, conversation_state: "working", subagents: [], last_used: new Date().toISOString() } as (typeof chats)[number])
+  assignChat(id, "pip")
+  updateThread(thread.id, (row) => ({ ...row, at: Date.now(), items: row.items.map((item) => (allowed(item) ? { kind: "build", seq: item.seq, data: { sessionId: id } } : item)) }))
+  changed()
+}
+onThreads(startPublish)
+startPublish()

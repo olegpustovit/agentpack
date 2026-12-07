@@ -48,7 +48,7 @@ export function SaveRow({ thread, id, who }: { thread: Thread; id: string; who: 
   const drop = () => updateThread(thread.id, (row) => forget(row, id))
   const approve = () => updateThread(thread.id, (row) => ({ ...row, memories: row.memories?.map((m) => (m.id === id ? { ...m, proposed: false } : m)) }))
   return (
-    <p className={cn(line, memory.proposed && "border-l-6 border-(--signal) ps-(--s5)")}>
+    <p className={cn(line, memory.proposed && "border-l-6 border-(--text2) ps-(--s5)")}>
       <span className={cn("min-w-0", !memory.proposed && "text-(--text2)")}>{who} {memory.proposed ? "wants to" : "will"} remember: {memory.text}</span>
       {memory.proposed ? <><button type="button" className={act} onClick={approve}>Approve</button><button type="button" className={act} onClick={drop}>Dismiss</button></>
         : <button type="button" className={act} onClick={drop}>Undo</button>}
