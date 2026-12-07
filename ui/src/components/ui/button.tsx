@@ -3,18 +3,18 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 cursor-default items-center justify-center gap-(--s3) rounded-(--r-ctl) whitespace-nowrap text-(length:--fs) outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "inline-flex shrink-0 cursor-default items-center justify-center gap-(--s3) whitespace-nowrap text-(length:--fs) font-semibold outline-none select-none disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
-        default: "bg-(--control) text-foreground shadow-(--shadow-ctl) hover:bg-muted",
-        primary: "bg-primary text-primary-foreground hover:bg-primary/85",
-        ghost: "text-foreground hover:bg-muted",
-        destructive: "bg-(--control) text-(--danger-word) shadow-(--shadow-ctl) hover:bg-muted",
+        default: "border-2 border-(--edge) text-(--text) hover:bg-(--press)",
+        primary: "bg-(--text) text-(--bg) hover:opacity-85",
+        ghost: "text-(--text) underline-offset-4 hover:bg-(--press) active:bg-(--press)",
+        destructive: "border-2 border-(--danger) text-(--danger) hover:bg-(--press)",
       },
       size: {
-        default: "h-(--ctl-h) px-(--s4)",
-        sm: "h-(--ctl-h-sm) px-(--s3)",
+        default: "h-(--ctl-h) px-(--s6)",
+        sm: "h-(--ctl-h-sm) px-(--s4) text-(length:--t-meta)",
         icon: "size-(--ctl-h)",
       },
     },

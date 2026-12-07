@@ -28,14 +28,14 @@ export function Section({
   className?: string;
 }) {
   return (
-    <section className={cn("min-w-0 border-t-[0.5px] border-(--sep) pt-(--s4)", className)}>
+    <section className={cn("min-w-0 pt-(--s8)", className)}>
       {action ? (
         <div className="mb-(--s3) flex min-h-(--ctl-h) min-w-0 items-center gap-(--s3)">
-          <h2 className="min-w-0 flex-1 truncate text-(length:--fs-sm) font-semibold text-(--fg2)">{title}</h2>
+          <h2 className="min-w-0 flex-1 truncate">{title}</h2>
           {action}
         </div>
       ) : (
-        <h2 className="mb-(--s3) text-(length:--fs-sm) font-semibold text-(--fg2)">{title}</h2>
+        <h2 className="mb-(--s3)">{title}</h2>
       )}
       {children}
     </section>
@@ -133,7 +133,7 @@ export function DataGridHeaderCell({ className, children, resizeLabel, ...props 
   return (
     <th
       scope="col"
-      className={cn("relative h-(--head-h) truncate border-b-[0.5px] border-(--sep) px-(--s3) text-left text-(length:--fs-xs) font-medium text-(--fg2)", className)}
+      className={cn("relative h-(--head-h) truncate px-(--s3) text-left text-(length:--fs-xs) font-medium text-(--fg2)", className)}
       {...props}
     >
       {children}
@@ -143,7 +143,7 @@ export function DataGridHeaderCell({ className, children, resizeLabel, ...props 
 }
 
 export function DataGridRow({ className, ...props }: ComponentProps<"tr">) {
-  return <tr className={cn("h-(--row-h) border-b-[0.5px] border-(--sep-soft) hover:bg-(--hover)", className)} {...props} />;
+  return <tr className={cn("h-(--row-h) hover:bg-(--hover)", className)} {...props} />;
 }
 
 export function DataGridCell({ className, ...props }: ComponentProps<"td">) {
@@ -156,7 +156,7 @@ export function Meter({ value, max = 100, label }: { value?: number; max?: numbe
   const left = value / max;
   const tone = left <= 0.05 ? "danger" : left <= 0.2 ? "warn" : "ok";
   // The browser's own meter fill is a gradient image, so only the `background` shorthand replaces it.
-  const fill = tone === "danger" ? "var(--danger)" : tone === "warn" ? "var(--warn)" : "var(--accent)";
+  const fill = tone === "danger" ? "var(--danger)" : "var(--text)";
   return (
     <meter
       aria-label={label}
@@ -165,7 +165,7 @@ export function Meter({ value, max = 100, label }: { value?: number; max?: numbe
       value={value}
       data-tone={tone}
       className={cn(
-        "block h-1.5 w-full appearance-none overflow-hidden rounded-full border-0 bg-(--track) [&::-moz-meter-bar]:rounded-full [&::-moz-meter-bar]:[background:var(--meter)] [&::-webkit-meter-bar]:h-1.5 [&::-webkit-meter-bar]:rounded-full [&::-webkit-meter-bar]:border-0 [&::-webkit-meter-bar]:[background:var(--track)] [&::-webkit-meter-optimum-value]:rounded-full [&::-webkit-meter-optimum-value]:[background:var(--meter)]",
+        "block h-1.5 w-full appearance-none border-0 bg-(--press) [&::-moz-meter-bar]:[background:var(--meter)] [&::-webkit-meter-bar]:h-1.5 [&::-webkit-meter-bar]:border-0 [&::-webkit-meter-bar]:[background:var(--press)] [&::-webkit-meter-optimum-value]:[background:var(--meter)]",
       )}
       style={{ "--meter": fill } as CSSProperties}
     />
@@ -177,7 +177,7 @@ export function Hash({ value, className }: { value: string; className?: string }
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<button type="button" className={cn("rounded-(--r-row) text-left", className)} />}
+        render={<button type="button" className={cn(" text-left", className)} />}
         onClick={() => void copyText(value, "Couldn't copy. Select the value and copy it manually.")}
       >
         <code className="font-(family-name:--mono) text-(length:--fs-sm)">{shortHash(value)}</code>

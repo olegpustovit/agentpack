@@ -1,14 +1,10 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
-import { Plus } from "lucide-react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
-import { Section } from "@/components/kit/data"
-import { Banner, RowSkeleton } from "@/components/kit/feedback"
-import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow } from "@/components/kit/forms"
+import { Field, FieldError, FieldGrid, FieldLabel } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { LoginGlyph } from "@/features/sessions/login-glyph"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"
@@ -17,13 +13,17 @@ import { hud } from "@/lib/hud"
 import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { projectsQuery } from "@/features/sessions/queries"
 import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
-import { LoadError, Pane } from "./panes"
-import { VaultAgents } from "./vault-agents"
-import { GitIdentities } from "@/features/git-identities/vault"
-import { AGENTS_MODULE, secretReach } from "./vault-model"
-import { SecretsGroup, SecretSheet } from "./vault-secrets"
+import { LoadError } from "./panes"
+import { SignInSheet, VaultAgents } from "./vault-agents"
+import { Word , Row } from "@/features/system/row"
+import { harnessName } from "@/lib/format"
+import { GitIdentities, type GitSheet } from "@/features/git-identities/vault"
+import { AGENTS_MODULE, secretReach, sharedSignInsQuery, vaultAgents } from "./vault-model"
+import { cn } from "@/lib/utils"
+import { SecretSheet } from "./vault-secrets"
+import { label } from "@/features/sessions/galley"
 
-const route = getRouteApi("/_app/settings/$pane")
+const route = getRouteApi("/_app/system")
 const returningConnectionKey = "agentpack.mcp.returning-connection"
 
 function returningConnection() {
@@ -52,19 +52,14 @@ const callbackMessages = {
   canceled: "Sign-in canceled.",
 }
 
-export function ConnectionsPane() {
-  return (
-    <Pane title="Vault">
-      <VaultAgents />
-      <GitIdentities />
-      <MCPConnections />
-    </Pane>
-  )
-}
-
-// Remote MCP logins, then the shared secrets (env credentials).
-function MCPConnections() {
+// Everything stored for agents, by name, with one Add.
+export function Vault() {
   const [adding, setAdding] = useState<string>()
+  const [signingIn, setSigningIn] = useState<string>()
+  const [gitSheet, setGitSheet] = useState<GitSheet>()
+  const [addingSecret, setAddingSecret] = useState(false)
+  const shared = useQuery(sharedSignInsQuery).data ?? []
+  const signable = vaultAgents.filter((harness) => !shared.some((row) => row.harness === harness && (row.state === "shared" || row.state === "expired")))
   const [returning] = useState(returningConnection)
   const { callback, oauth_login: login, connection } = route.useSearch()
   const reported = callback === "denied" || callback === "expired" || callback === "canceled" ? callback : undefined
@@ -86,9 +81,38 @@ function MCPConnections() {
   useEffect(() => {
     if (connected) void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
   }, [connected, queryClient])
-  const section = (children: ReactNode, action?: ReactNode) => <Section title="MCP connections" action={action}>{children}</Section>
-  if (connections.error) return section(<LoadError what="MCP connections" error={connections.error} retry={() => void connections.refetch()} />)
-  if (!connections.data) return section(<RowSkeleton lines={2} />)
+  const add = (
+    <Menu>
+      <MenuTrigger render={<Word>Add</Word>} />
+      <MenuContent align="end" className="w-max">
+        <MenuItem onClick={() => setAdding("")}>Connection…</MenuItem>
+        <MenuItem onClick={() => setAddingSecret(true)}>Secret…</MenuItem>
+        <MenuItem onClick={() => setGitSheet("add")}>Git identity…</MenuItem>
+        <MenuItem onClick={() => setGitSheet("import")}>Git identities from machines…</MenuItem>
+        {signable.length > 0 && <DropdownMenuSeparator />}
+        {signable.map((harness) => <MenuItem key={harness} onClick={() => setSigningIn(harness)}>{`Sign in to ${harnessName(harness)}…`}</MenuItem>)}
+      </MenuContent>
+    </Menu>
+  )
+  const frame = (children: ReactNode, secrets: string[] = []) => (
+    <section aria-label="Vault" className="min-w-0 max-w-(--measure) pt-(--s8)">
+      <div className="flex items-center gap-(--s4)">
+        <h2 className={cn(label, "min-w-0 flex-1")}>Vault</h2>
+        {add}
+      </div>
+      <VaultAgents onSignIn={setSigningIn} />
+      <GitIdentities sheet={gitSheet} setSheet={setGitSheet} />
+      {children}
+      <Sheet open={signingIn !== undefined} onOpenChange={(open) => !open && setSigningIn(undefined)}>
+        {signingIn && <SignInSheet key={signingIn} harness={signingIn} />}
+      </Sheet>
+      <Sheet open={addingSecret} onOpenChange={setAddingSecret}>
+        {addingSecret && <SecretSheet taken={secrets} onDone={() => setAddingSecret(false)} />}
+      </Sheet>
+    </section>
+  )
+  if (connections.error) return frame(<LoadError what="MCP connections" error={connections.error} retry={() => void connections.refetch()} />)
+  if (!connections.data) return frame(null)
   const remote = connections.data.credentials.filter((connection) => connection.match)
   const servers = [...new Set(remote.map((connection) => connection.match))]
   const local = connections.data.credentials.filter((connection) => !connection.match)
@@ -109,48 +133,29 @@ function MCPConnections() {
     }
     void navigate({ replace: true, search: (previous) => ({ ...previous, callback: undefined, oauth_login: undefined, connection: undefined }) })
   }
-  const add = <Button size="sm" onClick={() => setAdding("")}><Plus aria-hidden className="size-3.5" />Add connection…</Button>
-  const empty = remote.length === 0 && unsigned.length === 0
   const oauth = connections.data.credentials.some((connection) => connection.kind === "oauth")
-  return (
+  return frame(
     <>
-      {section(<div className="flex flex-col gap-(--s7)">
-        {feedback && !target && <Banner tone={feedback.retry ? "warn" : "info"} action={
-          <div className="flex flex-wrap gap-(--s2)">
-            {feedback.retry && <Button size="sm" onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Button>}
-            <Button size="sm" variant="ghost" onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Button>
-          </div>
-        }>{feedback.message}</Banner>}
-        {empty && <FormGroup><FormRow label={<span className="text-(--fg2)">No connections</span>}>{add}</FormRow></FormGroup>}
-        {unsigned.length > 0 && (
-          <FormGroup title="Installed, not signed in">
-            <ul>{unsigned.map((server) => <InstalledRow key={server.url} server={server} />)}</ul>
-          </FormGroup>
-        )}
-        {servers.map((match) => <ServerGroup key={match} match={match} logins={loginsFor(match, remote)} onAdd={() => setAdding(match)} targetID={target?.id} feedback={feedback} dismissFeedback={dismissFeedback} />)}
-        <Sheet open={adding !== undefined} onOpenChange={(open) => !open && setAdding(undefined)}>
-          {adding !== undefined && <AddConnection key={adding} initialURL={adding} remote={remote} installed={installed} callbackURL={connections.data.callbackURL} onDone={() => setAdding(undefined)} />}
-        </Sheet>
-      </div>, !empty || oauth ? <div className="flex items-center gap-(--s2)">{!empty && add}{oauth && <RevokeAll />}</div> : undefined)}
-      <SecretsGroup secrets={local}>
+      {feedback && !target && <p className="flex flex-wrap items-center gap-(--s4) text-(length:--t-body)" role={feedback.retry ? "alert" : "status"}>
+        {feedback.message}
+        {feedback.retry && <Word onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Word>}
+        <Word onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Word>
+      </p>}
+      {!unsigned.length && !connections.data.credentials.length && <Row label="No secrets yet" />}
+      <ul>
+        {unsigned.map((server) => <InstalledRow key={server.url} server={server} />)}
+        {servers.flatMap((match) => loginsFor(match, remote).map((connection, index, logins) => (
+          <ConnectionRow key={connection.id} connection={connection} single={logins.length === 1} first={index === 0}
+            feedback={target?.id === connection.id ? feedback : undefined} dismissFeedback={dismissFeedback} />
+        )))}
         {local.map((connection) => <ConnectionRow key={connection.id} connection={connection} single />)}
-      </SecretsGroup>
-    </>
-  )
-}
-
-function ServerGroup({ match, logins, onAdd, targetID, feedback, dismissFeedback }: { match: string; logins: Connection[]; onAdd: () => void; targetID?: string; feedback?: LoginFeedback; dismissFeedback: () => void }) {
-  const name = serverName(match)
-  const oauth = logins.some((connection) => connection.kind === "oauth")
-  return (
-    <FormGroup
-      title={<>{name}<span className="font-normal text-(--fg3)"> · {new URL(match).host}</span></>}
-      action={oauth && <Button size="sm" onClick={onAdd}><Plus aria-hidden className="size-3.5" />Add login…</Button>}
-    >
-      <ul>{logins.map((connection, index) => (
-        <ConnectionRow key={connection.id} connection={connection} single={logins.length === 1} first={index === 0} feedback={targetID === connection.id ? feedback : undefined} dismissFeedback={dismissFeedback} />
-      ))}</ul>
-    </FormGroup>
+      </ul>
+      {oauth && <RevokeAll />}
+      <Sheet open={adding !== undefined} onOpenChange={(open) => !open && setAdding(undefined)}>
+        {adding !== undefined && <AddConnection key={adding} initialURL={adding} remote={remote} installed={installed} callbackURL={connections.data.callbackURL} onDone={() => setAdding(undefined)} />}
+      </Sheet>
+    </>,
+    local.map((secret) => secret.label),
   )
 }
 
@@ -183,32 +188,26 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
   const plugins = connection.plugins.filter((module) => module !== AGENTS_MODULE).map((module) => module.split("/").pop() ?? module)
   const moduleName = (module: string) => (module === AGENTS_MODULE ? "agent access" : module.split("/").pop())
   return (
-    <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="group/row flex min-w-0 items-center gap-(--s4) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) first:border-t-0">
-      {!secret && <LoginGlyph login={problem ? "needs_login" : "connected"} />}
+    <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-(--s3)">
-          <span className="truncate font-medium">{connection.label}</span>
-          {first && !single && <Tag>Default</Tag>}
-        </div>
-        {secret ? <>
-          <p className="break-words text-(length:--fs-xs) text-(--fg2)">{connection.names.join(", ")}</p>
-          <p className="text-(length:--fs-xs) text-(--fg2)">{secretReach(connection.plugins)}</p>
-        </> : <p className={problem ? "truncate text-(length:--fs-xs) text-(--danger-word)" : "truncate text-(length:--fs-xs) text-(--fg2)"}>
-          {problem ? "Needs sign-in" : `${kind} · shared with every machine`}
-        </p>}
-        {plugins.length > 0 && (
-          <p className="truncate text-(length:--fs-xs) text-(--fg3)" title={connection.plugins.filter((module) => module !== AGENTS_MODULE).join(", ")}>
-            {`${plugins.join(", ")} may use it`}
-          </p>
-        )}
-        {feedback && <div className="mt-(--s2) flex flex-wrap items-center gap-(--s2) text-(length:--fs-sm)">
+        <p className="text-(length:--t-body) wrap-anywhere">{connection.label}</p>
+        <p className="text-(length:--t-meta) text-(--text2) wrap-anywhere" title={connection.plugins.join(", ")}>
+          {[
+            connection.match && serverName(connection.match),
+            secret ? connection.names.join(", ") : problem ? "needs sign-in" : kind.toLowerCase(),
+            secret && secretReach(connection.plugins),
+            first && !single && "default",
+            plugins.length > 0 && `used by ${plugins.join(", ")}`,
+          ].filter(Boolean).join(" · ")}
+        </p>
+        {feedback && <div className="flex flex-wrap items-center gap-(--s4)">
           <span role={feedback.retry ? "alert" : "status"}>{feedback.message}</span>
-          {feedback.retry && <Button size="sm" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Try again</Button>}
-          <Button size="sm" variant="ghost" onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Button>
+          {feedback.retry && <Word disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Try again</Word>}
+          <Word onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Word>
         </div>}
       </div>
       {problem && connection.kind === "oauth" && !feedback && (
-        <Button size="sm" variant="primary" disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Reconnect…</Button>
+        <Word disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Reconnect</Word>
       )}
       <Menu>
         <MenuTrigger render={<RowMoreButton aria-label={`${connection.label} actions`} className="opacity-100 data-popup-open:opacity-100" />} />
@@ -242,8 +241,8 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
           description={secret
             ? "Every machine stops receiving these variables at the next start. Copies already printed or replicated are not erased: rotate the values at their providers."
             : first && !single
-            ? "Agents on every machine lose this login at their next launch, and the next login becomes the default. A signed-in token is also revoked where the server supports it."
-            : "Agents on every machine lose this login at their next launch. A signed-in token is also revoked where the server supports it."}
+            ? "CLIs on every machine lose this login at their next launch, and the next login becomes the default. A signed-in token is also revoked where the server supports it."
+            : "CLIs on every machine lose this login at their next launch. A signed-in token is also revoked where the server supports it."}
           destructiveLabel="Remove"
           onConfirm={() => { setRemoving(false); remove.mutate() }}
         />}
@@ -259,19 +258,14 @@ function InstalledRow({ server }: { server: InstalledServer }) {
     onError: (error) => hud.error(`Couldn't sign in to ${server.name}: ${errorText(error)}`, () => signIn.mutate()),
   })
   return (
-    <li className="flex min-w-0 items-center gap-(--s4) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) first:border-t-0">
-      <LoginGlyph login="none" />
+    <li className="flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
       <div className="min-w-0 flex-1">
-        <p className="truncate font-medium">{server.name}</p>
-        <p className="truncate text-(length:--fs-xs) text-(--fg2)">{`${new URL(server.url).host} · in ${server.projects.join(", ")}`}</p>
+        <p className="truncate text-(length:--t-body)">{server.name}</p>
+        <p className="truncate text-(length:--t-meta) text-(--text2)">{`not signed in · ${new URL(server.url).host}`}</p>
       </div>
-      <Button size="sm" variant="primary" disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in…</Button>
+      <Word aria-label={`Sign in to ${server.name}`} disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in</Word>
     </li>
   )
-}
-
-function Tag({ children }: { children: ReactNode }) {
-  return <span className="shrink-0 rounded-(--r-row) border-[0.5px] border-(--sep) px-(--s2) text-(length:--fs-xs) whitespace-nowrap text-(--fg2)">{children}</span>
 }
 
 // After a machine leaves the mesh it keeps the tokens it received; revoking them makes every login sign in again.
@@ -289,7 +283,7 @@ function RevokeAll() {
   return (
     <>
       <Menu>
-        <MenuTrigger render={<RowMoreButton aria-label="MCP connection actions" className="opacity-100" />} />
+        <MenuTrigger render={<Word>MCP logins…</Word>} />
         <MenuContent align="end" className="w-max">
           <MenuItem danger disabled={revoke.isPending} onClick={() => setConfirming(true)}>Sign out of all OAuth logins…</MenuItem>
         </MenuContent>

@@ -1,7 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from "react"
+import { useState, type FormEvent } from "react"
 import { Plus, X } from "lucide-react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Section } from "@/components/kit/data"
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow } from "@/components/kit/forms"
 import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
@@ -10,24 +9,6 @@ import { Switch } from "@/components/ui/switch"
 import { api, errorText } from "@/lib/api"
 import type { Connection } from "./connections-model"
 import { AGENTS_MODULE, changesAgent, refusedForAgents } from "./vault-model"
-
-// Shared secrets are the mesh's env credentials; the pane passes one row per secret.
-export function SecretsGroup({ secrets, children }: { secrets: Connection[]; children: ReactNode }) {
-  const [adding, setAdding] = useState(false)
-  const add = <Button size="sm" onClick={() => setAdding(true)}><Plus aria-hidden className="size-3.5" />Add secret…</Button>
-  return (
-    <>
-      <Section title="Shared secrets" action={secrets.length > 0 && add}>
-        <FormGroup>
-          {secrets.length ? <ul>{children}</ul> : <FormRow label={<span className="text-(--fg2)">No shared secrets</span>}>{add}</FormRow>}
-        </FormGroup>
-      </Section>
-      <Sheet open={adding} onOpenChange={setAdding}>
-        {adding && <SecretSheet taken={secrets.map((secret) => secret.label)} onDone={() => setAdding(false)} />}
-      </Sheet>
-    </>
-  )
-}
 
 type Pair = { id: number; name: string; value: string }
 
@@ -106,7 +87,7 @@ export function SecretSheet({ secret, taken = [], onDone }: { secret?: Connectio
           <FormRow
             label="Give to agents on every machine"
             htmlFor="secret-agents"
-            description="Agents can read these values and may print them into the chat."
+            description="CLIs can read these values and may print them into the chat."
             detail={warned.length > 0 && <p role="status" className="text-(length:--fs-sm) text-(--warn-word)">{`${warned.join(", ")} ${warned.length > 1 ? "change" : "changes"} how the agent itself runs.`}</p>}
           >
             <Switch id="secret-agents" checked={agents} onCheckedChange={setAgents} />

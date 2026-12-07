@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react"
-import { FileCode2 } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { api, errorText } from "@/lib/api"
@@ -47,14 +46,14 @@ export function ConversationInspector({
       aria-label="Inspector"
       hidden={!open}
       className={cn(
-        "w-[272px] shrink-0 flex-col overflow-auto border-l-[0.5px] border-(--sep) bg-(--page) p-0",
+        "w-72 shrink-0 flex-col overflow-auto bg-(--surface) p-0",
         open ? "flex" : "hidden",
         open && "max-[1040px]:absolute max-[1040px]:inset-y-0 max-[1040px]:right-0 max-[1040px]:z-30 max-[1040px]:max-w-[calc(100vw-64px)]",
       )}
     >
       {/* Xcode-style inspector: dividers run the full width between sections, never above the first one,
           and every section carries the same inset, so the column reads as one ruled list. */}
-      <div id="conversation-inspector-content" className="flex min-w-0 flex-col text-(length:--fs-sm) [&>*]:px-(--s5) [&>section]:py-(--s5) [&>section:first-of-type]:border-t-0 [&>section:first-of-type]:pt-(--s6)">
+      <div id="conversation-inspector-content" className="flex min-w-0 flex-col text-(length:--fs-sm) [&>*]:px-(--s5) [&>section]:py-(--s5) [&>section:first-of-type]:pt-(--s6)">
         {all.length > 0 && (
           <Section title={`Changes · ${changes.length}`} action={lastTurn > 0 && sessionId && !readOnly ? (
             <Menu>
@@ -72,10 +71,9 @@ export function ConversationInspector({
                       type="button"
                       data-ui="panel.file"
                       title={change.path}
-                      className="flex w-full min-w-0 items-center gap-(--s2) rounded-(--r-row) px-(--s2) py-(--s1) text-left hover:bg-(--hover)"
+                      className="flex w-full min-w-0 min-h-(--ctl) items-center gap-(--s2) px-(--s2) text-left hover:bg-(--hover)"
                       onClick={() => onOpenReview?.(change.path)}
                     >
-                      <FileCode2 aria-hidden className="size-(--s4) shrink-0 text-(--fg3)" />
                       {/* Name first; the folder is context, cut from the start when it is long. */}
                       <span className="flex min-w-0 flex-1 items-baseline gap-(--s2)">
                         <span className="shrink-0">{change.path.split("/").pop()}</span>

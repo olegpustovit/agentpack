@@ -1,9 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
-import { ArrowUp, Plus, Square } from "lucide-react"
+import { ArrowUp } from "lucide-react"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
-import { Spinner } from "@/components/kit/feedback"
 import { Button } from "@/components/ui/button"
 import { agentsQuery } from "@/features/agents/queries"
 import { pendingChatClaim } from "@/features/sessions/start"
@@ -21,12 +20,15 @@ import { reduceThread } from "./reducer"
 import { userImageSrc } from "./thread-view"
 import { parseGoalCommand } from "./goal-sheet"
 import { QueueChips, sendNowDismisses } from "./queue-chips"
+import { quiet } from "@/features/sessions/galley"
+import { cn } from "@/lib/utils"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
 import { ContextMeter } from "./context-meter"
 import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
+import { mentionHints } from "@/features/threads/context"
 import { loadAttachments, revokePreview, saveAttachments, uploadConversationBlob, type PendingAttachment } from "./upload-blob"
 import { filesFromClipboard, promptRequest } from "./composer-attach"
 
@@ -212,8 +214,8 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
 export function Composer({
   composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact,
-  starting, resumable, awaitingSignIn, needsUpdate, stopping, onStop, onFork, onSwitchTerminal, onGoalCommand,
-  threadScrollRef, stickToBottomRef, children,
+  starting, resumable, awaitingSignIn, needsUpdate, onFork, onSwitchTerminal, onGoalCommand,
+  threadScrollRef, stickToBottomRef, children, to, mentions,
 }: {
   composer: ReturnType<typeof useComposer>
   machine: string
@@ -222,7 +224,11 @@ export function Composer({
   info?: SessionInfo
   parent: ThreadState
   history: ReturnType<typeof useHistoryPaging>
-  chatConfig: ReturnType<typeof useChatConfig>
+  /** Absent in an agent thread, which shows `to` instead of the model controls. */
+  chatConfig?: ReturnType<typeof useChatConfig>
+  to?: ReactNode
+  /** An agent thread's members: @ completes their names instead of files. */
+  mentions?: string[]
   commands: AgentCommand[]
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
@@ -230,8 +236,6 @@ export function Composer({
   resumable: boolean
   awaitingSignIn: boolean
   needsUpdate: boolean
-  stopping: boolean
-  onStop: () => void
   /** Absent when the chat can't be forked now. */
   onFork?: () => void
   onSwitchTerminal?: () => void
@@ -244,6 +248,7 @@ export function Composer({
   const { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, send, resume } = composer
   const { transcript, hasOlder, loadOlder, historyKey } = history
   const [hintIndex, setHintIndex] = useState(0)
+  const [asked, setAsked] = useState(false)
   const [hintsClosed, setHintsClosed] = useState(false)
   // The caret, valid only for the draft it was read from; a draft set by code puts it at the end.
   const [caret, setCaret] = useState<{ draft: string; at: number }>()
@@ -324,6 +329,7 @@ export function Composer({
     // OWNER REQUIREMENT: removed once by an audit (fdc2f019); do not remove.
     if (!draft.trim() && attachments.length === 0) {
       if (nextQueued && uploadingFiles.length === 0 && !needsUpdate && !awaitingSignIn && !starting && !resumable && !parent.needs_you && !steerQueued.isPending) steerQueued.mutate(nextQueued.queueId)
+      else setAsked(true)
       return
     }
     if (!canSend) return
@@ -347,11 +353,11 @@ export function Composer({
   const caretAt = caret?.draft === draft ? caret.at : draft.length
   const beforeCaret = draft.slice(0, caretAt)
   const slashHints = filterSlashHints(beforeCaret, commands).filter((hint) => hint.value !== "/fork" || onFork)
-  const atHints = filterAtHints(beforeCaret, diffPaths)
+  const atHints = mentions ? mentionHints(beforeCaret, mentions) : filterAtHints(beforeCaret, diffPaths)
   const spans = draft.includes("/") ? commandSpans(draft, commands) : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))
-  const hintTitle = slashHints.length > 0 ? "Commands" : "Files in this thread"
+  const hintTitle = slashHints.length > 0 ? "Commands" : mentions ? "Agents" : "Files in this thread"
   // Up on an empty composer walks back through the prompts typed in this project, newest first.
   async function recallPrompt(direction: -1 | 1, input: HTMLTextAreaElement) {
     const current = recalledPromptRef.current
@@ -409,8 +415,7 @@ export function Composer({
 
   return (
     <div
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-(--s4) pt-(--s7) pb-(--s5)"
-      style={{ backgroundImage: "linear-gradient(to top, var(--window) 55%, transparent)" }}
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault()
       }}
@@ -419,8 +424,8 @@ export function Composer({
         void attachFiles(Array.from(event.dataTransfer.files))
       }}
     >
-      <div ref={dockRef} className="pointer-events-auto mx-auto flex w-full max-w-180 flex-col gap-(--s3)">
-        <QueueChips
+      <div ref={dockRef} className="pointer-events-auto flex w-full flex-col bg-(--bg)">
+        <div className="w-full max-w-[calc(var(--measure)+2*var(--origin))] px-(--origin)"><QueueChips
           queue={parent.queue ?? []}
           machine={machine}
           sessionId={sessionId}
@@ -429,11 +434,12 @@ export function Composer({
           steerJoins={steering}
           held={held}
           onSteer={steerQueued.mutate}
-        />
+        /></div>
         {children}
-        <div className="flex flex-col gap-(--s1) rounded-[12px] bg-(--field) px-(--s3) pt-(--s3) pb-(--s2) shadow-(--shadow-composer) transition-shadow focus-within:shadow-[var(--shadow-composer),0_0_0_3px_var(--accent-soft)]">
+        <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+        <div className="flex w-full max-w-(--measure) flex-col">
           {(starting || resumable || resume.isPending) && (
-            <div className="flex flex-wrap items-center justify-between gap-(--s2) px-(--s3) text-(length:--fs-sm) text-(--fg2)">
+            <div className="flex flex-wrap items-center justify-between gap-(--s2) text-(length:--fs-sm) text-(--fg2)">
               <span role="status">
                 {stoppedStatus(starting || resume.isPending, info?.resume_pending, awaitingSignIn)} · {agentName} on {machineName}
               </span>
@@ -450,11 +456,12 @@ export function Composer({
               <p key={index} role="status" className="truncate px-(--s2) text-(length:--fs-xs) text-(--fg2)">Attaching {file.name}…</p>
             ))}
             <ComposerHintsMenu id="composer-hints-list" activeIndex={activeHint} title={hintTitle} hints={composerHints} onPick={pickHint} query={slashQuery(beforeCaret)?.query ?? ""} agentName={agentName} />
-            <div className="relative">
+            <div className="flex items-end gap-(--s4) border-b-2 border-(--edge) py-(--s1)">
+            <div className="relative min-w-0 flex-1">
               {spans.some((span) => span.command) && (
                 // Marks commands behind the transparent textarea, which cannot style its own text.
-                <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden px-(--s3) py-(--s2) text-(length:--fs) wrap-break-word whitespace-pre-wrap text-transparent">
-                  {spans.map((span, index) => span.command ? <mark key={index} data-command className="rounded-[3px] bg-(--accent-soft) text-transparent">{span.text}</mark> : span.text)}{" "}
+                <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden py-0.5 text-(length:--t-chat) leading-6 wrap-break-word whitespace-pre-wrap text-transparent">
+                  {spans.map((span, index) => span.command ? <mark key={index} data-command className=" bg-(--accent-soft) text-transparent">{span.text}</mark> : span.text)}{" "}
                 </div>
               )}
               <textarea
@@ -463,7 +470,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Queue a message" : `Message ${agentName}`}
+                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Message · sends after this turn" : "Message"}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -472,6 +479,7 @@ export function Composer({
                 onSelect={(event) => setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })}
                 onChange={(event) => {
                   recalledPromptRef.current = null
+                  setAsked(false)
                   setDraft(event.currentTarget.value)
                   setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })
                   setHintIndex(0)
@@ -529,11 +537,24 @@ export function Composer({
                     }
                   }
                 }}
-                className="relative block min-h-(--ctl-h) max-h-45 w-full resize-none border-0 bg-transparent px-(--s3) py-(--s2) text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3)"
+                className="relative block field-sizing-content min-h-7 max-h-45 w-full resize-none border-0 bg-transparent py-0.5 text-(length:--t-chat) leading-6 text-(--text) caret-(--signal-text) outline-none! placeholder:text-(--text2)"
               />
             </div>
+            <button
+              type="button"
+              data-ui="composer.send"
+              aria-disabled={!canSend}
+              title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
+              // A rule, not a box: Galley marks things with rules. Text starts on the transcript's edge; Send is a word, so Send is text that darkens when there is something to send.
+              className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
+              onClick={() => submit()}
+            >
+              Send
+            </button>
+            </div>
           </div>
-          <div data-slot="composer-controls" className="flex min-w-0 items-center gap-(--s1)">
+          {asked && !draft && !attachments.length && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
+          <div data-slot="composer-controls" className="mt-(--s2) flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
             <input
               ref={fileInputRef}
               type="file"
@@ -545,22 +566,9 @@ export function Composer({
                 void attachFiles(files)
               }}
             />
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Attach files"
-              data-ui="composer.attach"
-              title="Attach files"
-              disabled={uploadingFiles.length > 0 || needsUpdate}
-              onClick={() => fileInputRef.current?.click()}
-              // Desktop attaches by paste or drop; touch devices keep the button.
-              className="hidden text-(--fg2) max-[760px]:inline-flex pointer-coarse:inline-flex"
-            >
-              <Plus aria-hidden />
-            </Button>
-            <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />
-            <span className="min-w-0 flex-1" />
+            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className={cn(quiet, "shrink-0 disabled:inline-flex")}>Attach</button>
+            {to}
+            {chatConfig && <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />}
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
               {confirmAgent && (
                 <ConfirmAlertContent
@@ -577,7 +585,7 @@ export function Composer({
             </ConfirmAlert>
             {switchAgent.isPending && switchAgent.input ? (
               <span role="status" className="truncate px-(--s2) text-(length:--fs-sm) text-(--fg2)">Switching to {harnessName(switchAgent.input)}…</span>
-            ) : (
+            ) : chatConfig && (
               <ModelEffortControl
                 config={chatConfig}
                 harness={info?.harness}
@@ -610,34 +618,8 @@ export function Composer({
                 disabled={needsUpdate}
               />
             )}
-            {working && (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                disabled={stopping}
-                aria-label={stopping ? "Stopping turn…" : "Stop turn"}
-                data-ui="composer.stop"
-                title={stopping ? "Stopping turn…" : "Stop turn (⌘. / Ctrl+.)"}
-                onClick={onStop}
-              >
-                {stopping ? <Spinner /> : <Square aria-hidden className="fill-current" />}
-              </Button>
-            )}
-            {(!working || canSend) && (
-              <button
-                type="button"
-                disabled={!canSend}
-                data-ui="composer.send"
-                aria-label={starting || working || held ? "Queue" : resumable ? "Send and resume" : "Send"}
-                title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : nextQueued ? "Queue (↵ on an empty box sends the queued one)" : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
-                className="ml-(--s2) grid size-6 shrink-0 place-items-center rounded-full bg-(--accent-fill) text-(--accent-fg) disabled:bg-(--track) disabled:text-(--fg3) [&_svg]:size-(--s4)"
-                onClick={() => submit()}
-              >
-                <ArrowUp aria-hidden />
-              </button>
-            )}
           </div>
+        </div>
         </div>
       </div>
     </div>

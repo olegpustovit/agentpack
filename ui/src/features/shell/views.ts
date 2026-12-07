@@ -1,14 +1,12 @@
-import { createBrowserHistory, useRouterState, type RouterHistory } from "@tanstack/react-router"
-import { MonitorCog, Terminal } from "lucide-react"
+import { createHashHistory, useRouterState, type RouterHistory } from "@tanstack/react-router"
+import { Bot, MonitorCog, Terminal } from "lucide-react"
 import { onSignOut } from "@/lib/persist"
 
 export const views = [
-  { id: "sessions", label: "Sessions", to: "/sessions", icon: Terminal },
+  { id: "agents", label: "Agents", to: "/agents", icon: Bot },
+  { id: "sessions", label: "Build", to: "/sessions", icon: Terminal },
   { id: "system", label: "System", to: "/usage", icon: MonitorCog },
 ] as const
-
-// Views with a source list beside a detail pane, and so get the sidebar toggle.
-export const listDetailViews = ["sessions"] // System has a fixed rail on desktop: nothing to collapse
 
 export type LastSession = { machine: string; sessionId: string; search: { q?: string; group?: string } }
 
@@ -65,7 +63,7 @@ declare module "@tanstack/history" {
 // Store the section landing URL on each detail entry. Search changes and replacements inside
 // that detail keep the same origin, and browser Back and Forward restore it with the entry.
 export function createViewHistory() {
-  const history = createBrowserHistory()
+  const history = createHashHistory()
   const withSectionOrigin = (write: RouterHistory["push"]): RouterHistory["push"] => (href, state, options) => {
     const current = history.location
     const from = routePosition(current.pathname)

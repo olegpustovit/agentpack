@@ -1,56 +1,37 @@
-import { useState, type ReactNode } from "react"
-import { Plus } from "lucide-react"
+import { useState } from "react"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AgentTile } from "@/components/kit/agent-tile"
-import { Section } from "@/components/kit/data"
-import { RowSkeleton, Spinner } from "@/components/kit/feedback"
-import { FormGroup, FormRow } from "@/components/kit/forms"
+import { Spinner } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { StatusDot } from "@/components/kit/status-dot"
 import { Button } from "@/components/ui/button"
 import { agentsQuery, signOutConfirm } from "@/features/agents/queries"
 import { SignIn } from "@/features/agents/sign-in"
 import { identityQuery, useMachines, type Machine } from "@/features/machines/queries"
-import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
 import { harnessName } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { useNow } from "@/lib/use-now"
+import { word } from "@/features/sessions/galley"
+import { Row } from "@/features/system/row"
 import { LoadError } from "./panes"
-import { sharedSignInsQuery, signInStatus, vaultAgents, type SharedSignIn } from "./vault-model"
+import { sharedSignInsQuery, signInStatus, vaultAgents } from "./vault-model"
 
-export function VaultAgents() {
-  const shared = useQuery(sharedSignInsQuery)
-  const machines = useMachines()
-  const localNode = useQuery(identityQuery).data?.node.id
-  const now = useNow(true, 60_000)
+// An expired sign-in is one plain line at the top of the page; the numbers below stay the loudest thing.
+export function ExpiredSignIns() {
+  const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired")
   const [signingIn, setSigningIn] = useState<string>()
-  const machineID = (node: string) => (node === localNode ? LOCAL : node)
-  const group = (children: ReactNode, action?: ReactNode) => <Section title="Agent sign-ins" action={action}><FormGroup>{children}</FormGroup></Section>
-
-  if (routeMissing(shared.error)) return group(<FormRow label={<StatusDot state="needsUpdate" />} description="Update Agentpack on this machine to see agent sign-ins." />)
-  if (shared.error instanceof ApiError && shared.error.status === 403) return group(<FormRow label="Only the gateway owner can see agent sign-ins." />)
-  if (shared.error) return <LoadError what="agent sign-ins" error={shared.error} retry={() => void shared.refetch()} />
-  if (!shared.data) return <RowSkeleton lines={2} />
-  // Only working or expired sign-ins get a row; the rest wait in the Sign in menu.
-  const rows = shared.data.filter((item) => item.state === "shared" || item.state === "expired")
-  const listed = vaultAgents.filter((harness) => rows.some((item) => item.harness === harness))
-  const others = vaultAgents.filter((harness) => !listed.includes(harness))
-  const more = others.length > 0 && (
-    <Menu>
-      <MenuTrigger render={<Button size="sm" aria-label="Sign in to another agent…"><Plus aria-hidden className="size-3.5" />Sign in…</Button>} />
-      <MenuContent align="end">
-        {others.map((harness) => <MenuItem key={harness} onClick={() => setSigningIn(harness)}>{harnessName(harness)}</MenuItem>)}
-      </MenuContent>
-    </Menu>
-  )
+  if (!expired.length && !signingIn) return null
   return (
     <>
-      {listed.length ? group(listed.map((harness) => {
-        const row = rows.find((item) => item.harness === harness)
-        return <AgentRow key={harness} harness={harness} row={row} status={signInStatus(row, now)} machines={machines}
-          publisher={row?.publisher ? machineID(row.publisher) : undefined} onSignIn={() => setSigningIn(harness)} />
-      }), more) : group(<FormRow label={<span className="text-(--fg2)">No agents signed in</span>}>{more}</FormRow>)}
+      {expired.length > 0 && (
+        <ul aria-label="Needs you" className="mt-(--s4)">
+          {expired.map((row) => (
+            <li key={row.harness} className="flex flex-wrap items-center gap-(--s5) text-(length:--t-body)">
+              <span>{`${harnessName(row.harness)} is signed out`}</span>
+              <button type="button" aria-label={`Sign in to ${harnessName(row.harness)}`} onClick={() => setSigningIn(row.harness)} className={word}>Sign in</button>
+            </li>
+          ))}
+        </ul>
+      )}
       <Sheet open={signingIn !== undefined} onOpenChange={(open) => !open && setSigningIn(undefined)}>
         {signingIn && <SignInSheet key={signingIn} harness={signingIn} />}
       </Sheet>
@@ -58,29 +39,20 @@ export function VaultAgents() {
   )
 }
 
-function AgentRow({ harness, row, status, machines, publisher, onSignIn }: { harness: string; row?: SharedSignIn; status: string; machines: Machine[]; publisher?: string; onSignIn: () => void }) {
-  const phone = useIsPhone()
-  const name = harnessName(harness)
-  const expired = row?.state === "expired"
-  const indent = "ps-[calc(18px+var(--s4))]"
-  const signIn = row?.state !== "shared"
-    ? <Button size="sm" aria-label={`Sign in to ${name}…`} onClick={onSignIn}>Sign in…</Button>
-    : undefined
-  return (
-    <FormRow
-      label={<span className="flex items-center gap-(--s4)">
-        <AgentTile harness={harness} state={expired ? "needsYou" : "idle"} label={expired ? `${name}, sign-in expired` : name} className="[--dot-ring:var(--window)]" />
-        {name}
-      </span>}
-      description={<span className={`block ${indent}`}>{status}</span>}
-      // Phones put the action under the status line.
-      detail={phone && signIn && <div className={indent}>{signIn}</div>}
-    >
-      {row?.state === "shared"
-        ? <HealthyMenu harness={harness} machines={machines} publisher={publisher} onSignIn={onSignIn} />
-        : phone ? undefined : signIn}
-    </FormRow>
-  )
+// Working sign-ins, by name. Expired ones are at the top of the page; the rest wait under Add.
+export function VaultAgents({ onSignIn }: { onSignIn: (harness: string) => void }) {
+  const shared = useQuery(sharedSignInsQuery)
+  const machines = useMachines()
+  const localNode = useQuery(identityQuery).data?.node.id
+  const now = useNow(true, 60_000)
+  if (routeMissing(shared.error)) return <Row label="Agent sign-ins need an update of this machine." />
+  if (shared.error instanceof ApiError && shared.error.status === 403) return <Row label="Only the gateway owner can see agent sign-ins." />
+  if (shared.error) return <LoadError what="agent sign-ins" error={shared.error} retry={() => void shared.refetch()} />
+  return (shared.data ?? []).filter((row) => row.state === "shared" && vaultAgents.includes(row.harness)).map((row) => (
+    <Row key={row.harness} label={harnessName(row.harness)} note={signInStatus(row, now)}>
+      <HealthyMenu harness={row.harness} machines={machines} publisher={row.publisher ? (row.publisher === localNode ? LOCAL : row.publisher) : undefined} onSignIn={() => onSignIn(row.harness)} />
+    </Row>
+  ))
 }
 
 function HealthyMenu({ harness, machines, publisher, onSignIn }: { harness: string; machines: Machine[]; publisher?: string; onSignIn: () => void }) {
@@ -119,7 +91,7 @@ function HealthyMenu({ harness, machines, publisher, onSignIn }: { harness: stri
 
 // The sign-in is shared with every machine, so where its login command runs is not a choice: this
 // machine first, else the first online one with the CLI.
-function SignInSheet({ harness }: { harness: string }) {
+export function SignInSheet({ harness }: { harness: string }) {
   const name = harnessName(harness)
   const machines = useMachines().filter((item) => item.online)
   const answers = useQueries({ queries: machines.map((machine) => agentsQuery(machine.id)) })

@@ -1,5 +1,12 @@
-import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Crew } from "@/features/crew/crew"
+import { MASCOTS, useCrew } from "@/features/crew/store"
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { useNavigate } from "@tanstack/react-router"
+import { useMutation, useQuery } from "@tanstack/react-query"
+import { FieldError } from "@/components/kit/forms"
+import { basename, harnessName, plural } from "@/lib/format"
+import { Picker, type Choice } from "./picker"
+import { hero, meta, pane, pick, primary, quiet, word, value as underlined } from "./galley"
 import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
@@ -10,17 +17,10 @@ import {
   useGithubSelection,
   type GithubListedRepo,
 } from "./github-source"
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { SessionGitSelect } from "@/features/git-identities/commits-as"
 import { MACHINE } from "@/features/git-identities/model"
-import { FieldError, PopupSelect } from "@/components/kit/forms"
-import { StatusGlyph } from "@/components/kit/status-dot"
-import { Kbd, Spinner } from "@/components/kit/feedback"
-import { GroupHeader, SegmentedControl, SegmentedControlItem, SourceList, SourceRow } from "@/components/kit/list"
-import { ChevronRight, FolderSearch, History, Plus, SquareSlash } from "lucide-react"
 import { isFolderPath } from "./folder-path"
 import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { Button, buttonVariants } from "@/components/ui/button"
 import { useMachineQueries, useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { agentsQuery, type AgentAccount } from "@/features/agents/queries"
 import { applyHint, atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
@@ -32,21 +32,14 @@ import { filesFromClipboard, isPreviewImage } from "@/features/conversation/comp
 import { loadImageSize, revokePreview } from "@/features/conversation/upload-blob"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
-import type { AgentSession, ProjectMCP, ProjectRow } from "@/lib/api-types"
-import { harnessName, plural, shortAge } from "@/lib/format"
+import type { AgentSession, ProjectRow } from "@/lib/api-types"
 import { cn } from "@/lib/utils"
-import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, modeEffect, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type FirstImage, type MergedProject, type ProjectPlace, type SessionView } from "./rules"
+import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type FirstImage, type MergedProject, type ProjectPlace, type SessionView } from "./rules"
 import { useStartSession, type StartInput } from "./start"
-import { useEventsConnected } from "@/features/events/use-events"
-import { connectionsQuery } from "@/features/settings/connections-model"
 import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
-import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
-import { loginPatch, putSettings } from "./project-settings"
-import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
 
-const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 const AgentSignIn = lazy(() => import("@/features/agents/sign-in").then((module) => ({ default: module.SignIn })))
 const automaticChoice = "\0"
 // The gateway's limits on a first message.
@@ -93,49 +86,31 @@ function chatUnavailableReason(error: unknown, machine: string): string | undefi
 // An agent that isn't signed in can't list its past chats; the sign-in line below covers it.
 const signInError = (error: unknown) => error instanceof Error && /authentication required|login required|not signed in/i.test(error.message)
 
-// Opened from ?new=1, optionally with ?machine= and ?folder= from a sidebar folder.
-// The form mounts only while open, so each open starts from the defaults.
-export function NewSessionSheet({
-  open,
-  initialMachine,
-  initialDirectory,
-  initialPrompt,
-  onAccepted,
-  onOpenChange,
-}: {
-  open: boolean
+// The right pane as an empty chat: opened from ?new=1, and what shows when no chat is open.
+export function NewChat(props: {
   initialMachine?: string
   initialDirectory?: string
+  // A personal agent to start with (?with=).
+  initialAgent?: string
   initialPrompt?: string
-  onAccepted?: (input: StartInput) => void
-  onOpenChange: (open: boolean) => void
+  onPrompt?: (prompt: string) => void
+  // Absent when this pane is the resting state, which has nowhere to go back to.
+  onClose?: () => void
 }) {
-  const start = useStartSession({ onAccepted: (input) => {
-    onAccepted?.(input)
-    if (!onAccepted) onOpenChange(false)
-  } })
-  return (
-    <Sheet open={open} onOpenChange={(next) => { if (!start.isPending) { start.reset(); onOpenChange(next) } }}>
-      {open && (
-        <SheetContent className="h-[min(640px,calc(100dvh-var(--bar-h)-var(--s6)))] w-[min(900px,calc(100vw-var(--s6)*2))] max-w-none sm:max-w-none max-[760px]:w-full grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 max-[760px]:h-[calc(100dvh-var(--safe-t)-var(--s4))] max-[760px]:pb-0">
-          <NewSessionForm initialMachine={initialMachine} initialDirectory={initialDirectory} initialPrompt={initialPrompt} start={start} />
-        </SheetContent>
-      )}
-    </Sheet>
-  )
+  const start = useStartSession({ onAccepted: (input) => props.onPrompt?.(input.agentSessionId && !input.sendOnResume ? input.prompt ?? "" : "") })
+  return <NewChatForm {...props} start={start} />
 }
 
-function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start }: {
-  initialMachine?: string; initialDirectory?: string; initialPrompt?: string; start: ReturnType<typeof useStartSession>
-}) {
+function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose, start }: Parameters<typeof NewChat>[0] & { start: ReturnType<typeof useStartSession> }) {
   const machines = useMachines()
+  const crew = useCrew()
+  const [ownId, setOwnId] = useState(initialAgent)
+  const own = crew.agents.find((agent) => agent.id === ownId)
   const projectQueries = useMachineQueries(projectsQuery)
   const foundQueries = useMachineQueries(foundQuery)
   const sessionQueries = useReplicatedQueries(sessionsQuery).byMachine
   const online = machines.filter((machine) => machine.online)
   // Default to the requested folder or the newest startable project.
-  // A sheet opened from a machine lists that machine's projects until the token is removed.
-  const [projectMachine, setProjectMachine] = useState(initialMachine ?? "all")
   const [picked, setPicked] = useState<{ machine: string; row: ProjectRow; browsed?: boolean } | undefined>(() =>
     initialMachine && initialDirectory ? { machine: initialMachine, row: stubRow(initialDirectory) } : undefined,
   )
@@ -163,11 +138,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const [browseFolders, setBrowseFolders] = useState(false)
   // An explicit browsing choice overrides the machine suggested by the project filter.
   const [browseOn, setBrowseOn] = useState<string | null>(null)
-  const [chooseProjectOnPhone, setChooseProjectOnPhone] = useState(false)
   const isPhone = useIsPhone()
+  const [projectOpen, setProjectOpen] = useState(false)
   const [newWorktree, setNewWorktree] = useState(false)
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
-  const removal = useCheckoutRemoval()
   const [carry, setCarry] = useState(true)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
   const [signInTarget, setSignInTarget] = useState<{ machine: string; name: string; account: AgentAccount }>()
@@ -184,7 +157,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const check = useMutation({ mutationFn: start.check })
 
   const now = Date.now()
-  const machineFilter = machines.some((machine) => machine.id === projectMachine) ? projectMachine : "all"
+  const machineFilter = initialMachine && !initialDirectory && machines.some((machine) => machine.id === initialMachine) ? initialMachine : "all"
   const filteredMachine = machines.find((machine) => machine.id === machineFilter)
   const browserMachine = machines.find((machine) => machine.id === browseOn && machine.online)
     ?? filteredMachine
@@ -223,9 +196,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     excludeOrigins: new Set(shown.map((item) => item.origin)),
   })
   const githubRepos = githubSearchEnabled ? githubSearch.repos : []
-  const githubMatched = githubSearchEnabled ? githubSearch.matched : 0
-  const listShown = shown.length + githubRepos.length
-  const listTotal = projects.length + githubMatched
+  const listTotal = projects.length
 
   const requested = picked && placeKey(picked.machine, picked.row.directory)
   const pickedRow = picked && (picked.browsed
@@ -235,13 +206,14 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const pickedProject = picked && pickedRow ? mergeProjects(machines, { [picked.machine]: [pickedRow] })[0] : undefined
   const shownProject = shown.find((item) => item.places.some(canStart)) ?? shown[0]
   const selected = pickedProject ?? shown.find((item) => item.key === selectedProject)
-    ?? projects.find((item) => item.key === selectedProject) ?? shownProject
+    ?? projects.find((item) => item.key === selectedProject)
+    ?? projects.find((item) => item.name === own?.projects[0]?.name) ?? shownProject
   const listedProject = projects.find((item) => item.key === selected?.key)
   const project = pickedGithub ? undefined : pickedProject && !listedProject?.places.some((entry) => entry.key === requested)
     ? pickedProject
     : listedProject
-  const availablePlaces = (project?.places ?? []).filter((entry) => !removal.hidden.has(entry.key))
-  const defaultPlaces = shown.find((item) => item.key === project?.key)?.places.filter((entry) => !removal.hidden.has(entry.key)) ?? availablePlaces
+  const availablePlaces = (project?.places ?? [])
+  const defaultPlaces = shown.find((item) => item.key === project?.key)?.places ?? availablePlaces
   const recentPlace =
     availablePlaces.find((item) => item.key === chosenPlace) ??
     availablePlaces.find((item) => item.key === requested) ??
@@ -294,7 +266,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const remembered = row ? loadStartChoices(row.directory) : {}
   const accounts = useQuery({ ...agentsQuery(place?.machine ?? ""), enabled: Boolean(place?.online) })
   const usual = defaultAgent(remembered, row?.launches ?? []).harness
-  const harnessId = harness ?? (accounts.data?.find((item) => item.harness === usual)?.installed === false
+  const harnessId = harness ?? own?.harness ?? (accounts.data?.find((item) => item.harness === usual)?.installed === false
     ? accounts.data.find((item) => item.installed && agentIds.includes(item.harness))?.harness ?? usual : usual)
   const modes = row ? modeChoices(row) : ["default"]
   const modeValue = mode && modes.includes(mode) ? mode : remembered.mode && modes.includes(remembered.mode) && (!harness || harness === remembered.harness) ? remembered.mode : newest?.mode || "default"
@@ -347,7 +319,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   useEffect(() => {
     if (worktreeError) worktreeControl.current?.focus()
   }, [worktreeError])
-  const showProjectPicker = isPhone && (chooseProjectOnPhone || (!row && !fromGithub))
   const unavailable = account?.installed === false
   const mutable = !start.isPending && !start.outcomeUnknown
   const chatUnavailableHint = chatUnavailableReason(pastSessions.error, machineName)
@@ -367,10 +338,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const optionScope = place && row ? `${place.machine}\0${row.directory}\0${harnessId}\0${modeValue}` : ""
   const pickedModel = optionScope ? modelPicks[optionScope] : undefined
   const pickedEffort = optionScope ? effortPicks[optionScope] : undefined
-  const chosenModel = pickedModel && modelOption?.items.some((item) => item.value === pickedModel && !item.disabledReason) ? pickedModel : undefined
+  const chosenModel = pickedModel && modelOption?.items.some((item) => item.value === pickedModel && !item.disabledReason) ? pickedModel : modelOption?.items.find((item) => item.label === own?.model)?.value
   const chosenEffort = pickedEffort && effortOption?.items.some((item) => item.value === pickedEffort && !item.disabledReason) ? pickedEffort : undefined
   const rawCommands = activeSnapshot?.commands?.availableCommands ?? []
-  const hasAgentCommands = filterSlashHints("/", rawCommands, { includeGateway: false }).length > 0
   const caretAt = caret?.draft === prompt ? caret.at : prompt.length
   const beforeCaret = prompt.slice(0, caretAt)
   const slashHints = view === "chat" ? filterSlashHints(beforeCaret, rawCommands, { includeGateway: false }) : []
@@ -391,7 +361,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     setPicked(undefined)
     setSelectedProject(next.key)
     resetProject()
-    setChooseProjectOnPhone(false)
   }
 
   function chooseGithub(repo: GithubListedRepo) {
@@ -399,7 +368,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     setPicked(undefined)
     setSelectedProject(null)
     resetProject()
-    setChooseProjectOnPhone(false)
   }
 
   function pickFolder(machine: string, row: ProjectRow) {
@@ -407,18 +375,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     resetProject()
     setSelectedProject(null)
     setPicked({ machine, row, browsed: true })
-    setChooseProjectOnPhone(false)
-  }
-
-  function clearMachineFilter() {
-    if (isPhone) setChooseProjectOnPhone(true)
-    setBrowseOn(null)
-    setFolderPath("~/")
-    setProjectMachine("all")
-    resetProject()
-    setPicked(undefined)
-    setPickedGithub(null)
-    setSelectedProject(null)
+    setProjectOpen(false)
+    setBrowseFolders(false)
   }
 
   function resetProject() {
@@ -438,7 +396,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       setBrowseOn(next.slice("browse:".length))
       setFolderPath("~/")
       setBrowseFolders(true)
-      setChooseProjectOnPhone(true)
+      setProjectOpen(true)
       setSelectedProject(project?.key ?? null)
       setPicked(undefined)
       resetProject()
@@ -446,20 +404,12 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     }
     setPicked(undefined)
     setBrowseFolders(false)
-    setChooseProjectOnPhone(false)
     setChosenPlace(next)
     githubSelection.resetBranch()
     setNewWorktree(false)
     setLegacyPlace(undefined)
     setMode(null)
     setResumeId("")
-    start.reset()
-  }
-
-  function chooseView(value: unknown[]) {
-    const next = value[0]
-    if (next !== "chat" && next !== "terminal") return
-    setView(next)
     start.reset()
   }
 
@@ -476,20 +426,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     })
   }
 
-  function openSlashHints() {
-    const next = `${prompt}${prompt && !/\s$/.test(prompt) ? " " : ""}/`
-    setPrompt(next)
-    setCaret({ draft: next, at: next.length })
-    setHintIndex(0)
-    setHintsClosed(false)
-    requestAnimationFrame(() => {
-      promptRef.current?.focus()
-      promptRef.current?.setSelectionRange(next.length, next.length)
-    })
-  }
-
   async function attachFiles(files: File[]) {
-    if (view !== "chat" || showProjectPicker || !row || !mutable || reading || files.length === 0) return
+    if (view !== "chat" || !row || !mutable || reading || files.length === 0) return
     start.reset()
     setImageError(undefined)
     const bytes = [...images, ...files].reduce((sum, item) => sum + item.size, 0)
@@ -524,9 +462,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       mode: modeValue,
       view,
       agentSessionId: resumeConversation?.id,
-      prompt: view === "chat" ? prompt : undefined,
+      // A personal agent's instructions lead its first message.
+      prompt: view !== "chat" ? undefined : own?.instructions && prompt.trim() && !resuming ? `${own.instructions}\n\n${prompt}` : prompt,
       images: view === "chat" && images.length > 0 ? images.map(({ name, width, height, data }) => ({ name, width, height, data })) : undefined,
       sendOnResume,
+      crew: own?.id,
       model: view === "chat" ? chosenModel : undefined,
       effort: view === "chat" ? chosenEffort : undefined,
       worktree: resuming ? undefined : continued?.row.directory ?? (createsWorktree ? "new" : undefined),
@@ -536,18 +476,12 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     })
   }
 
-  // With a message typed, resuming sends it; "Resume only" keeps it as a draft.
+  // With a message typed, resuming sends it.
+  const [tried, setTried] = useState(false)
   function submit(event: FormEvent) {
     event.preventDefault()
+    if (empty) return setTried(true)
     launch(resuming && hasMessage)
-  }
-
-  function submitShortcut(event: KeyboardEvent<HTMLFormElement>) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault()
-      event.currentTarget.requestSubmit()
-    }
   }
 
   // One reason at a time, most blocking first.
@@ -563,657 +497,321 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   else if (chatUnavailableHint) hint = chatUnavailableHint
   else if (view === "chat" && pastSessions.error && !signInError(pastSessions.error)) hint = `Couldn't load conversations: ${(pastSessions.error as Error).message}`
   const hasMessage = prompt.trim() !== "" || images.length > 0
-  const savingMCPLogin = useIsMutating({ mutationKey: ["session-mcp-login", place?.machine, row?.directory] }) > 0
-  const blocked = savingMCPLogin || !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
-    showProjectPicker || (!fromGithub && browsing && !picked?.browsed) ||
+  const empty = view === "chat" && !resuming && !fromGithub && !hasMessage
+  const blocked = !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
+    (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
-  const failedMachines = machines.filter((machine) => machine.online && projectQueries.byMachine[machine.id]?.error)
-  const filtered = machineFilter !== "all"
-  const showFilterTokens = filtered || Boolean(query.trim())
 
-  const machineItems = [...machines].sort((a, b) =>
-    Number(b.id === LOCAL) - Number(a.id === LOCAL) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
-  ).map((machine) => {
-    const old = needsFoldersUpdate(machine.id) || machine.needsUpdate
-    return {
-      value: machine.id,
-      label: machine.name,
-      detail: (
-        <>
-          <StatusGlyph state={!machine.online ? "offline" : old ? "needsUpdate" : "running"} className="size-2" />
-          {!machine.online ? "offline" : old ? "needs update" : rows[machine.id]?.length ?? 0}
-        </>
-      ),
-      group: machine.online ? undefined : "Offline",
-      offline: !machine.online,
-    }
-  })
-  function chooseCheckout(item: MergedProject, entry: ProjectPlace) {
-    if (item.key !== project?.key) chooseProject(item)
-    else setSelectedProject(item.key)
-    const legacy = legacyWorktrees.some((worktree) => worktree.key === entry.key)
-    const key = legacy ? item.places.find((candidate) => candidate.row.directory === entry.checkout?.main && candidate.machine === entry.machine)?.key ?? entry.key : entry.key
-    choosePlace(key)
-    if (legacy) setLegacyPlace(entry)
-  }
+  const projectItems: Choice[] = [
+    ...shown.map((item) => ({ value: item.key, label: item.name, detail: projectLocation(item, machineFilter) })),
+    ...githubRepos.map((repo) => ({ value: `gh:${repoKey(repo)}`, label: repo.name, detail: `GitHub · ${repo.owner}` })),
+  ]
+  const projectName = pickedGithub?.name ?? project?.name ?? "a folder"
 
-  const projectRow = (item: MergedProject) => {
-    const best = item.places.find((entry) => canStart(entry) && !removal.hidden.has(entry.key))
-    const isCurrent = item.key === project?.key
-    const allCheckouts = (projects.find((entry) => entry.key === item.key)?.places ?? item.places)
-      .filter((entry) => machineFilter === "all" || entry.machine === machineFilter)
-    const checkouts = isCurrent ? [...allCheckouts, ...legacyWorktrees] : allCheckouts
-    const open = expanded.has(item.key)
-    const disclosure = checkouts.length > 1 || open
-    const worktreeBase = allCheckouts.find((entry) => canStart(entry) && !removal.hidden.has(entry.key) &&
-      entry.checkout?.kind !== "worktree" && (entry.checkout?.branch || entry.row.git?.head))
-    const agents = [...new Set(item.places.flatMap((entry) => entry.row.launches.map((launch) => harnessName(launch.harness))))]
-    return (
-      <div key={item.key}>
-        <div className="flex items-center">
-          {disclosure && <Button type="button" size="icon" variant="ghost" aria-expanded={open} aria-label={(open ? "Hide " : "Show ") + item.name + " checkouts"}
-            onClick={() => setExpanded((current) => {
-              const next = new Set(current)
-              if (next.has(item.key)) next.delete(item.key)
-              else next.add(item.key)
-              return next
-            })}>
-            <ChevronRight aria-hidden className={cn("size-4", open && "rotate-90")} />
-          </Button>}
-          <SourceRow
-            type="button"
-            selected={item.key === project?.key || Boolean(requested && item.places.some((entry) => entry.key === requested))}
-            title={item.places.map((entry) => `${entry.machineName}: ${entry.row.directory}`).join("\n")}
-            onClick={() => chooseProject(item)}
-            className={cn("h-auto flex-col items-stretch gap-0 px-(--s5) py-(--s3) max-[760px]:h-auto", !best && "opacity-50")}
-          >
-            <span className="flex min-w-0 items-baseline gap-(--s3)">
-              <span className="min-w-0 flex-1 truncate font-semibold">{item.name}</span>
-              {item.lastUsed > 0 && <span className="shrink-0 text-(length:--fs-xs) opacity-70">{shortAge(new Date(item.lastUsed), now)}</span>}
-            </span>
-            <span className="truncate text-(length:--fs-xs) opacity-70">
-              {[projectLocation(item, machineFilter), ...agents].filter(Boolean).join(" · ")}
-            </span>
-          </SourceRow>
-        </div>
-        {open && <CheckoutList label={item.name + " checkouts"} rows={checkouts} active={isCurrent && !newWorktree ? continued?.key ?? place?.key : undefined}
-          showMachine={machineFilter === "all" && new Set(checkouts.map((entry) => entry.machine)).size > 1} removal={removal}
-          onSelect={(entry) => chooseCheckout(item, entry)} onNewSession={(entry) => chooseCheckout(item, entry)}>
-          {worktreeBase && <SourceRow type="button" selected={Boolean(isCurrent && newWorktree)}
-            disabled={Boolean(isCurrent && resuming)} onClick={() => {
-              chooseCheckout(item, worktreeBase)
-              setResume(false)
-              setNewWorktree(true)
-            }}>
-            <Plus aria-hidden className="size-3.5" /> New worktree
-          </SourceRow>}
-        </CheckoutList>}
-      </div>
-    )
-  }
-  const githubRow = (repo: GithubListedRepo) => {
-    return (
-      <SourceRow
-        key={repoKey(repo)}
-        type="button"
-        selected={Boolean(pickedGithub && repoKey(pickedGithub) === repoKey(repo))}
-        onClick={() => chooseGithub(repo)}
-        className="h-auto flex-col items-stretch gap-0 px-(--s5) py-(--s3) max-[760px]:h-auto"
-      >
-        <span className="flex min-w-0 items-baseline gap-(--s3)">
-          <span className="min-w-0 flex-1 truncate font-semibold">{repo.name}</span>
-        </span>
-        <span className="truncate text-(length:--fs-xs) opacity-70">{`${repo.owner} · ${repo.private ? "Private" : "Public"}`}</span>
-      </SourceRow>
-    )
-  }
-
-  const projectPlaces = availablePlaces
   const destinations = [
-    ...projectPlaces.filter((entry) => !entry.checkout).map((entry) => ({
-      value: entry.key, label: placeLabel(entry, projectPlaces), disabled: !canStart(entry),
+    ...availablePlaces.filter((entry) => entry.checkout?.kind !== "worktree").map((entry) => ({
+      value: entry.key, label: placeLabel(entry, availablePlaces), disabled: !canStart(entry),
     })),
     ...machines.filter((machine) =>
       machine.id === targetMachine || (machine.online &&
-        (pickedGithub || !projectPlaces.some((entry) => entry.machine === machine.id && canStart(entry)))),
+        (pickedGithub || !availablePlaces.some((entry) => entry.machine === machine.id && canStart(entry)))),
     ).map((machine) => ({
       value: `${pickedGithub || cloneRepo ? "clone" : "browse"}:${machine.id}`,
       label: machine.name,
-      detail: !machine.online ? "Offline" : pickedGithub ? undefined : cloneRepo ? "Clone from GitHub" : "Browse for a folder",
+      detail: pickedGithub ? undefined : cloneRepo ? "Clone from GitHub" : "Browse for a folder",
       disabled: !machine.online,
     })),
   ]
-  const machineControl = destinations.length > 1 || fromGithub || destinations.some((entry) => entry.value.startsWith("clone:") || entry.value.startsWith("browse:")) && projectPlaces.some((entry) => entry.checkout) ? (
-    <PopupSelect label="Machine" value={fromGithub ? "clone:" + (githubMachine?.id ?? "") : place?.checkout ? "" : place?.key ?? ""}
-      disabled={!mutable || !destinations.length} onValueChange={(next) => {
-      if (project) setSelectedProject(project.key)
-      choosePlace(next)
-    }} items={destinations} />
-  ) : (
-    <span className="flex h-(--ctl-h) shrink-0 items-center text-(length:--fs-sm) text-(--fg2)">{machineName}</span>
-  )
 
-  return <>
-    {removal.alert}
-    <form
-      onSubmit={submit}
-      onKeyDown={submitShortcut}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() }}
-      onDrop={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return
-        event.preventDefault()
-        void attachFiles(Array.from(event.dataTransfer.files))
-      }}
-      className="contents"
-    >
-      <header className="flex min-w-0 items-center justify-between gap-(--s3) border-b-[0.5px] border-(--sep) px-(--dlg-pad) py-(--s5)">
-        <div className="min-w-0 flex-1">
-          <SheetTitle>New session</SheetTitle>
-          <SheetDescription className="sr-only">Choose where to run the session and what to start.</SheetDescription>
-        </div>
-      </header>
-
-      <fieldset disabled={!mutable} className={cn("grid min-h-0 min-w-0 grid-cols-[280px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] max-[760px]:grid-cols-1")}>
-        <FolderBrowser
-          query={browsing ? folderPath : query}
-          setQuery={browsing ? (path) => {
-            setFolderPath(path)
-            if (picked?.browsed) setPicked(undefined)
-          } : (value) => {
-            if (isPhone) setChooseProjectOnPhone(true)
-            // A path switches the same field to folder browsing.
-            if (browserMachine && isFolderPath(value)) {
-              setFolderPath(value)
-              setBrowseFolders(true)
-              return
-            }
-            setQuery(value)
-          }}
-          setBrowsing={setBrowseFolders}
-          browser={browser}
-          pick={pickFolder}
-          className={cn(!showProjectPicker && "max-[760px]:hidden")}
-          done={row ? () => {
-            if (!picked?.browsed) setBrowseFolders(false)
-            setChooseProjectOnPhone(false)
-          } : undefined}
-          filters={browsing ? (
-            <div className="flex min-w-0 items-center gap-(--s3) px-(--s5) text-(length:--fs-sm) text-(--fg2)">
-              <span className="shrink-0">Browsing on</span>
-              <PopupSelect label="Browse folders on" value={browserMachine?.id ?? ""} onValueChange={(machine) => {
-                setFolderPath("~/")
-                setBrowseOn(machine)
-                if (picked?.browsed) {
-                  setPicked(undefined)
-                  resetProject()
-                }
-              }} items={machineItems.filter((item) => !item.offline).map(({ value, label }) => ({ value, label }))} />
-            </div>
-          ) : showFilterTokens ? (
-            <div role="group" aria-label="Active filters" className="flex min-w-0 flex-wrap items-center gap-(--s2) px-(--s5)">
-              {filtered && <span className="truncate text-(--fg2)">{filteredMachine?.name ?? machineFilter}</span>}
-              <span className="ms-auto flex items-center gap-(--s2) text-(length:--fs-xs) text-(--fg2) tabular-nums">
-                {`${listShown} of ${listTotal}`}
-                {filtered && (
-                  <button type="button" aria-label="Clear machine filter" onClick={clearMachineFilter} className="rounded-(--r-xs) font-medium text-(--accent) hover:underline">Clear</button>
-                )}
-              </span>
-            </div>
-          ) : null}
-        >
-          <SourceList aria-label="Projects" data-ui="sidebar.pick-project" className="flex-1 px-(--s4)">
-            {groups.map((group) => group.rows.length > 0 && (
-              <Fragment key={group.label}>
-                <GroupHeader>{group.label}</GroupHeader>
-                {group.rows.map(projectRow)}
-              </Fragment>
-            ))}
-            {githubRepos.length > 0 && (
-              <Fragment>
-                <GroupHeader>On GitHub</GroupHeader>
-                {githubRepos.map(githubRow)}
-                {githubSearch.next && (
-                  <p className="px-(--s3) py-(--s2) text-(length:--fs-xs) text-(--fg2)">More on GitHub…</p>
-                )}
-              </Fragment>
-            )}
-            {browserMachine && (
-              <SourceRow type="button" onClick={() => setBrowseFolders(true)} className="mt-(--s3) text-(--fg2)">
-                <FolderSearch aria-hidden className="size-4" />
-                <span className="min-w-0 flex-1 truncate">{`Browse folders on ${browserMachine.name}…`}</span>
-              </SourceRow>
-            )}
-            {!shown.length && !githubRepos.length && (
-              <p className="px-(--s3) text-(--fg2)">
-                {projectQueries.firstLoadPending || foundQueries.firstLoadPending || (githubSearchEnabled && githubSearch.pending)
-                  ? "Loading projects…"
-                  : query.trim() ? `No project matches “${query}”.` : listTotal ? "No project matches these filters." : "No projects yet"}
-              </p>
-            )}
-          </SourceList>
-          {failedMachines.length > 0 && (
-            <p className="border-t-[0.5px] border-(--sep) px-(--s4) py-(--s3) text-(length:--fs-xs) text-(--fg2)">
-              {failedMachines.map((machine) => `${machine.name}: ${projectQueries.byMachine[machine.id]?.needsUpdate ? "Needs update" : "projects unavailable"}`).join(" · ")}
-            </p>
-          )}
-        </FolderBrowser>
-
-        <div className={cn("flex min-h-0 min-w-0 flex-col gap-(--s6) overflow-y-auto px-(--dlg-pad) py-(--s5)", showProjectPicker && "hidden")}>
-          {fromGithub && githubRepo && (
-            <GithubSourceDetail repo={githubRepo} accounts={githubAccounts.accounts} selection={githubSelection}
-              disabled={!mutable} machineControl={(
-                <>
-                  <Button type="button" size="sm" className="min-[761px]:hidden" onClick={() => setChooseProjectOnPhone(true)}>Change…</Button>
-                  {machineControl}
-                </>
-              )} />
-          )}
-          {place && row && (fromGithub || project) ? (
-            <>
-              {!fromGithub && project && (
-                <header className="flex min-w-0 flex-wrap items-start gap-(--s4)">
-                  <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
-                    <h2 className="truncate text-(length:--fs-lg) font-semibold">{project.name}</h2>
-                    <p className="truncate text-(length:--fs-sm) text-(--fg2)" title={row.directory}>
-                      {(continued?.row.directory ?? row.directory)}{row.git?.branch && <span className="text-(--fg3)">{` · ${row.git.branch}`}{dirty > 0 && ` · ${plural(dirty, "change")}`}</span>}
-                    </p>
-                  </div>
-                  <Button type="button" size="sm" className="min-[761px]:hidden" onClick={() => setChooseProjectOnPhone(true)}>Change…</Button>
-                  {machineControl}
-                </header>
-              )}
-
-              <div className="flex min-w-0 flex-col gap-(--s3)">
-                <div className="relative flex min-w-0 flex-col rounded-(--r-pop) bg-(--field) shadow-[inset_0_0_0_.5px_var(--control-edge)] transition-shadow duration-(--dur-1) ease-(--ease) has-[textarea:focus]:shadow-[inset_0_0_0_1px_var(--accent),0_0_0_3px_var(--accent-tint)]">
-                  {resuming && (
-                    <div className="flex min-w-0 items-center gap-(--s3) border-b-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) text-(length:--fs-sm)">
-                      <History aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
-                      <span className="min-w-0 flex-1 truncate">{resumeTitle ? <>Resuming <strong>{resumeTitle}</strong></> : "Choose a conversation to resume"}</span>
-                      <button type="button" onClick={() => { setResume(false); setResumeId("") }} className="shrink-0 text-(--accent) hover:underline">New conversation</button>
-                    </div>
-                  )}
-                  {view === "chat" ? (
-                    <div className="relative">
-                      {spans.some((span) => span.command) && (
-                        <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden px-(--s5) pt-(--s4) text-(length:--fs) wrap-break-word whitespace-pre-wrap text-transparent">
-                          {spans.map((span, index) => span.command ? <mark key={index} data-command className="rounded-[3px] bg-(--accent-soft) text-transparent">{span.text}</mark> : span.text)}{" "}
-                        </div>
-                      )}
-                      <textarea
-                        ref={promptRef}
-                        aria-label={resuming ? "Message to send after resuming" : "First message"}
-                        rows={3}
-                        value={prompt}
-                        aria-controls={composerHints.length > 0 ? hintsId : undefined}
-                        aria-activedescendant={composerHints.length > 0 ? `${hintsId}-${activeHint}` : undefined}
-                        onScroll={(event) => { if (backdropRef.current) backdropRef.current.scrollTop = event.currentTarget.scrollTop }}
-                        onSelect={(event) => setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })}
-                        onBlur={() => setHintsClosed(true)}
-                        onPaste={(event) => {
-                          const files = filesFromClipboard(event.clipboardData)
-                          if (files.length > 0) {
-                            event.preventDefault()
-                            void attachFiles(files)
-                          }
-                        }}
-                        onChange={(event) => {
-                          setPrompt(event.currentTarget.value)
-                          setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })
-                          setHintIndex(0)
-                          setHintsClosed(false)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                          if (composerHints.length === 0) return
-                          if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-                            const move = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
-                            if (move) {
-                              event.preventDefault()
-                              setHintIndex(moveHint(activeHint, move, composerHints.length))
-                              return
-                            }
-                            if (event.key === "Tab" || event.key === "Enter") {
-                              event.preventDefault()
-                              pickHint(composerHints[activeHint]!)
-                              return
-                            }
-                          }
-                          if (event.key === "Escape") {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            setHintsClosed(true)
-                          }
-                        }}
-                        placeholder={resuming ? "Message to send after resuming (optional)" : `Describe the task for ${harnessName(harnessId)} (optional)`}
-                        className="relative block field-sizing-content max-h-[30dvh] min-h-20 w-full resize-none bg-transparent px-(--s5) pt-(--s4) text-(length:--fs) outline-none placeholder:text-(--fg3)"
-                      />
-                    </div>
-                  ) : (
-                    <p className="px-(--s5) pt-(--s4) pb-(--s2) text-(length:--fs-sm) text-(--fg2)">{`Opens ${harnessName(harnessId)} in an interactive terminal. Nothing is sent.`}</p>
-                  )}
-                  {view === "chat" && images.length > 0 && (
-                    <div className="flex max-h-[30dvh] min-w-0 flex-col gap-(--s2) overflow-y-auto px-(--s3) pt-(--s2)">
-                      {images.map((image, index) => (
-                        <AttachmentRow key={index} name={image.name} previewUrl={image.previewUrl} disabled={!mutable} onRemove={() => removeImage(image)} />
-                      ))}
-                    </div>
-                  )}
-                  {view === "chat" && imageError && <FieldError className="px-(--s5) pt-(--s2)">{imageError}</FieldError>}
-                  {/* How it runs: macOS pop-up buttons, one per decision, with remembered defaults. */}
-                  <div className="flex min-w-0 flex-wrap items-center gap-(--s2) px-(--s3) pt-(--s2) pb-(--s2)">
-                    <span className="contents" data-ui="sidebar.pick-agent">
-                    <PopupSelect label="Agent" value={harnessId} onValueChange={(id) => { setHarness(id); setResumeId("") }}
-                      items={agentIds.map((id) => {
-                        const used = row.launches.find((launch) => launch.harness === id)
-                        const missing = accounts.data?.some((entry) => entry.harness === id && !entry.installed)
-                        return { value: id, label: harnessName(id), disabled: missing, detail: missing ? "not installed" : used ? shortAge(new Date(used.last_used), now) : undefined }
-                      })} />
-                    </span>
-                    {view === "chat" && modelOption && (
-                      <PopupSelect
-                        label="Model"
-                        value={chosenModel ?? automaticChoice}
-                        disabled={!mutable}
-                        onValueChange={(value) => {
-                          if (optionScope) setModelPicks((current) => ({ ...current, [optionScope]: value }))
-                          start.reset()
-                        }}
-                        items={launchChoices(modelOption, "Model")}
-                      />
-                    )}
-                    {view === "chat" && effortOption && (
-                      <PopupSelect
-                        label="Reasoning"
-                        value={chosenEffort ?? automaticChoice}
-                        disabled={!mutable}
-                        onValueChange={(value) => {
-                          if (optionScope) setEffortPicks((current) => ({ ...current, [optionScope]: value }))
-                          start.reset()
-                        }}
-                        items={launchChoices(effortOption, "Reasoning")}
-                      />
-                    )}
-                    {modes.length > 1 && (
-                      <PopupSelect label="Mode" value={modeValue} onValueChange={(value) => { setMode(value); setResumeId("") }}
-                        items={modes.map((name) => ({ value: name, label: name === "default" ? "Default mode" : name }))} />
-                    )}
-                    {!resuming && (
-                      <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => { setGitChoice({ key: gitKey, id }); start.reset() }}
-                        onProject={() => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } })} />
-                    )}
-                    {canWorktree && (!project || !expanded.has(project.key)) && (
-                      <Button type="button" size="sm" variant="ghost" aria-pressed={createsWorktree}
-                        onClick={() => { setNewWorktree(!newWorktree); start.reset() }}>New worktree</Button>
-                    )}
-                  </div>
-                  {/* The composer toolbar: one line that never wraps. */}
-                  <div className="flex items-center gap-(--s1) px-(--s3) pb-(--s3)">
-                    {view === "chat" && (
-                      <>
-                        <input
-                          ref={fileRef}
-                          type="file"
-                          multiple
-                          className="hidden"
-                          onChange={(event) => {
-                            const files = Array.from(event.currentTarget.files ?? [])
-                            event.currentTarget.value = ""
-                            void attachFiles(files)
-                          }}
-                        />
-                        <Button type="button" size="icon" variant="ghost" aria-label="Attach files" title="Attach files" disabled={reading} onClick={() => fileRef.current?.click()}>
-                          <Plus aria-hidden />
-                        </Button>
-                      </>
-                    )}
-                    {view === "chat" && hasAgentCommands && (
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label="Commands"
-                        title="Insert a command (/)"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={openSlashHints}
-                      >
-                        <SquareSlash aria-hidden />
-                      </Button>
-                    )}
-                    <SegmentedControl value={[view]} onValueChange={chooseView} aria-label="Open as" className="ms-auto">
-                      <SegmentedControlItem value="chat" disabled={Boolean(chatUnavailableHint)} title={chatUnavailableHint}>Chat</SegmentedControlItem>
-                      <SegmentedControlItem value="terminal">Terminal</SegmentedControlItem>
-                    </SegmentedControl>
-                  </div>
-                  <ComposerHintsMenu
-                    id={hintsId}
-                    placement="below"
-                    activeIndex={activeHint}
-                    title={hintTitle}
-                    hints={composerHints}
-                    onPick={pickHint}
-                    query={slashQuery(beforeCaret)?.query ?? ""}
-                    agentName={harnessName(harnessId)}
-                  />
-                </div>
-
-                {/* One quiet line per thing worth knowing, each with its own action. */}
-                <div className="flex min-w-0 flex-col gap-(--s2) px-(--s2) text-(length:--fs-sm) text-(--fg2) empty:hidden">
-                  {view === "chat" && !resuming && (pastSessions.data?.length ?? 0) > 0 && (
-                    <button type="button" onClick={() => setResume(true)} className="flex items-center gap-(--s2) self-start text-(--accent) hover:underline">
-                      <History aria-hidden className="size-3.5" />
-                      {`Resume a past ${harnessName(harnessId)} conversation (${pastSessions.data!.length})`}
-                    </button>
-                  )}
-                  {createsWorktree && (
-                    <p className="flex flex-wrap items-center gap-x-(--s3) gap-y-(--s1)">
-                      <span>{view === "chat" && prompt.trim() ? `New branch ${branchName} from ${row.git?.branch || "the current commit"}.` : view === "chat" ? `New branch from ${row.git?.branch || "the current commit"}, named after the first message.` : `New branch from ${row.git?.branch || "the current commit"}.`}</span>
-                      {dirty > 0 && (
-                        <label className="flex items-center gap-(--s2)">
-                          <input type="checkbox" checked={carry} onChange={(event) => setCarry(event.currentTarget.checked)} className="accent-(--accent)" />
-                          {`Bring ${plural(dirty, "uncommitted change")}`}
-                        </label>
-                      )}
-                    </p>
-                  )}
-                  {continued && <p>{"Shares " + continued.checkout?.branch + " with " + plural(continued.checkout?.sessions ?? 0, "other session") + "."}</p>}
-                  {account?.installed && !account.signedIn && !account.checkRequired && (
-                    <p className="flex flex-wrap items-center gap-x-(--s3)">
-                      <span>{`${harnessName(harnessId)} isn't signed in on ${machineName}.`}{view === "chat" && !resuming && " You can also sign in from the chat."}</span>
-                      {account.methods.length > 0
-                        ? <button type="button" onClick={() => setSignInTarget({ machine: place.machine, name: machineName, account })} className="text-(--accent) hover:underline">Sign in…</button>
-                        : <span>{`Run ${harnessName(harnessId)} on ${machineName} to sign in.`}</span>}
-                    </p>
-                  )}
-                  {worktreeError && <div ref={worktreeControl} tabIndex={-1}><FieldError id={worktreeErrorId}>{worktreeError}</FieldError></div>}
-                  {worktreesNeedUpdate && row.git && <p>Update Agentpack on {machineName} to manage worktrees.</p>}
-                </div>
-              </div>
-
-              {resuming && (
-                <section aria-label="Conversations" className="flex min-w-0 flex-col gap-(--s2)">
-                  <GroupHeader className="px-(--s2)">{`${harnessName(harnessId)} conversations in ${project?.name ?? row.name}`}</GroupHeader>
-                  {pastSessions.isLoading ? (
-                    <span role="status" className="px-(--s2) text-(--fg2)">Loading conversations…</span>
-                  ) : pastSessions.data?.length ? (
-                    <SourceList aria-label="Past conversations" className="max-h-56 overflow-y-auto">
-                      {pastSessions.data.map((item) => (
-                        <SourceRow key={item.id} type="button" selected={resumeId === item.id} onClick={() => setResumeId(item.id)}>
-                          <span className="min-w-0 flex-1 truncate">{item.title?.trim() || item.id}</span>
-                        </SourceRow>
-                      ))}
-                    </SourceList>
-                  ) : (
-                    <p className="px-(--s2) text-(--fg2)">{signInError(pastSessions.error) ? "Sign in to list past conversations." : pastSessions.isError ? "Past conversations are unavailable." : "No conversations to resume for this project and agent."}</p>
-                  )}
-                </section>
-              )}
-
-              {folderReady && (contentsLoading ? (
-                <p className="text-(length:--fs-sm) text-(--fg2)">{`Loading what this folder loads on ${machineName}…`}</p>
-              ) : row?.details_deferred || (!row?.error && !row?.packages.length && !row?.mcp.length) ? null : (
-                <LoadedContents key={place.key} project={row} mode={modeValue} machine={place.machine} />
-              ))}
-            </>
-          ) : !fromGithub && (
-            <p className="text-(--fg2)">{hint ?? "Choose a project."}</p>
-          )}
-        </div>
-      </fieldset>
-
-      <footer className="flex min-w-0 flex-col gap-(--s2) border-t-[0.5px] border-(--sep) bg-(--sidebar) px-(--dlg-pad) py-(--s4) max-[760px]:pb-[calc(var(--s4)+var(--safe-b))] max-[760px]:[&_[data-slot=sheet-actions]]:flex-row max-[760px]:[&_[data-slot=sheet-actions]]:flex-wrap">
-        {start.isPending ? (
-          <p role="status" className="flex items-center gap-(--s3)"><Spinner /> Starting session on {launchMachineName}…</p>
-        ) : start.outcomeUnknown ? (
-          <div className="flex flex-col gap-(--s2)">
-            <FieldError>Launch outcome unknown. The session may have started.</FieldError>
-            {check.data === false && <p role="status">No matching session yet. Check again before starting another.</p>}
-            {check.error && <FieldError>{errorText(check.error)}</FieldError>}
-            <SheetActions pinned={false} cancelLabel="Close">
-              <Button type="button" disabled={check.isPending} onClick={() => check.mutate()}>
-                {check.isPending ? "Checking…" : `Check sessions on ${launchMachineName}`}
-              </Button>
-              {check.data === false && start.input?.view === "terminal" && (
-                <Link to="/sessions" search={{ q: launchMachineName, tab: "all" }} target="_blank" rel="noopener" className={buttonVariants()}>
-                  View sessions on {launchMachineName}
-                </Link>
-              )}
-            </SheetActions>
-          </div>
-        ) : (
-          <>
-            {place && hint && <p className="wrap-anywhere text-(length:--fs-sm) text-(--fg2)">{hint}</p>}
-            {start.error && !worktreeError && <FieldError>{start.needsTerminalUpdate
-              ? `Needs update · Install a newer Agentpack on ${machineName} to launch a terminal.`
-              : start.needsImagesUpdate
-                ? `Needs update · Install a newer Agentpack on ${machineName} to attach files, or remove them.`
-                : start.error.message}</FieldError>}
-            <SheetActions pinned={false}>
-              {!showProjectPicker && (
-                <>
-                  {resuming && hasMessage && (
-                    <Button type="button" disabled={blocked || images.length > 0} title={images.length > 0 ? "Remove attachments to resume without sending" : undefined}
-                      className="disabled:pointer-events-auto" onClick={() => launch()}>Resume only</Button>
-                  )}
-                  <Button type="submit" variant="primary" disabled={blocked} data-ui="sidebar.start-chat">
-                    {fromGithub && !resuming && !hasMessage && view === "chat"
-                      ? githubStartLabel(githubSelection.checkout?.reuse)
-                      : resuming ? hasMessage ? "Resume and send" : "Resume" : view === "terminal" ? "Open terminal" : hasMessage ? "Start and send" : "Start chat"}
-                    <Kbd aria-hidden className="text-current opacity-70">{isMac ? "⌘↵" : "Ctrl+↵"}</Kbd>
-                  </Button>
-                </>
-              )}
-            </SheetActions>
-          </>
-        )}
-      </footer>
-    </form>
-    {signInTarget && (
-      <Sheet open onOpenChange={(open) => { if (!open) setSignInTarget(undefined) }}>
-        <SheetContent>
-          <SheetTitle>Sign in to {harnessName(signInTarget.account.harness)}</SheetTitle>
-          <SheetDescription>Agent on {signInTarget.name}</SheetDescription>
-          <Suspense fallback={<Spinner />}>
-            <AgentSignIn machine={signInTarget.machine} machineName={signInTarget.name} harness={signInTarget.account.harness}
-              methods={signInTarget.account.methods}
-              onSignedIn={() => {
-                if (startable && (registered || row?.launches.length)) void pastSessions.refetch()
-              }} />
-          </Suspense>
-          <SheetActions cancelLabel="Back to setup">{null}</SheetActions>
-        </SheetContent>
-      </Sheet>
-    )}
-  </>
-}
-
-
-function LoadedContents({ project, mode, machine }: { project: ProjectRow; mode: string; machine: string }) {
-  const queryClient = useQueryClient()
-  const connections = useQuery(connectionsQuery(useEventsConnected()))
-  const signIn = useProjectSignIn(() => connections.refetch({ throwOnError: true }))
-  const save = useMutation({
-    mutationKey: ["session-mcp-login", machine, project.directory],
-    mutationFn: ({ server, url, id, afterSignIn }: { server: ProjectMCP; url: string; id: string; afterSignIn?: boolean }) =>
-      putSettings(machine, project.directory, loginPatch(server, url, id), afterSignIn),
-    onSuccess: () => Promise.all([
-      queryClient.invalidateQueries({ queryKey: projectsQuery(machine).queryKey }),
-      queryClient.invalidateQueries({ queryKey: selectedProjectQuery(machine, project.directory).queryKey }),
-    ]),
-  })
-  const effect = modeEffect(project, mode)
-  const isOff = (server: ProjectMCP) => Boolean(server.disabled || effect.offMCP.has(server.name))
-  const off = project.packages.filter((pkg) => effect.offPackages.has(pkg.module)).length + project.mcp.filter(isOff).length
-  const total = project.packages.length + project.mcp.length
-  const standalone = project.mcp.filter((server) => server.source !== "plugin" || !project.packages.some((pkg) => pkg.module === server.module))
-  const hasLogins = project.mcp.some((server) => server.url && !isOff(server))
-
-  function serverRow(server: ProjectMCP, nested = false) {
-    const { url } = server
-    const off = isOff(server)
-    return <ContentsRow key={server.name} name={server.name} detail={[server.package && (server.version ? `${server.package}@${server.version}` : server.package), server.host].filter(Boolean).join(" · ")} tag={nested ? "MCP" : server.launcher} off={off}
-      status={server.status} mode={mode}
-      login={url && !off && (connections.isPending ? <span role="status" className="text-(--fg2)">Checking login…</span> :
-        <ServerLogin server={server} url={url} credentials={connections.data?.credentials ?? []} canConnect={connections.isSuccess}
-          signIn={signIn} busy={save.isPending && save.variables.server.name === server.name}
-          onChoose={(id, afterSignIn) => { if (!save.isPending) save.mutate({ server, url, id, afterSignIn }) }} />)} />
+  // Other checkouts of this project on this machine, plus a new worktree.
+  const checkouts = [...availablePlaces.filter((entry) => entry.machine === place?.machine && entry.checkout), ...legacyWorktrees]
+  const checkoutName = (entry: ProjectPlace) => entry.checkout?.branch || basename(entry.row.directory)
+  const branch = createsWorktree ? "new worktree" : continued ? checkoutName(continued) : row?.git?.branch || place?.checkout?.branch
+  function chooseCheckout(key: string) {
+    if (key === "new") {
+      setResume(false)
+      setLegacyPlace(undefined)
+      setNewWorktree(true)
+      return
+    }
+    const entry = checkouts.find((item) => item.key === key)
+    if (!entry) return
+    const legacy = legacyWorktrees.includes(entry)
+    if (project) setSelectedProject(project.key)
+    choosePlace(legacy ? availablePlaces.find((item) => item.row.directory === entry.checkout?.main && item.machine === entry.machine)?.key ?? entry.key : entry.key)
+    if (legacy) setLegacyPlace(entry)
   }
 
-  return (
-    <details aria-label="Loaded in this session" open={hasLogins || Boolean(project.error) || undefined} className="group/loads flex min-w-0 flex-col gap-(--s3) open:[&>summary]:mb-(--s3)">
-      <summary className="flex cursor-default list-none items-center gap-(--s2) rounded-(--r-xs) text-(length:--fs-sm) text-(--fg2) hover:text-(--fg) [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden className="size-3.5 transition-transform duration-(--dur-1) ease-(--ease) group-open/loads:rotate-90" />
-        {total === 0 ? "Loads only the agent's own skills" : `Loads ${[project.packages.length && plural(project.packages.length, "package"), project.mcp.length && plural(project.mcp.length, "MCP server")].filter(Boolean).join(" and ")}`}
-        {off > 0 && <span className="text-(--fg3)">{` · ${off} off in ${mode}`}</span>}
-      </summary>
-      {project.error ? (
-        <p className="text-(length:--fs-sm) text-(--danger)">Couldn't read this project's pack.lock: {project.error}</p>
-      ) : total > 0 && (
-        <div className="overflow-hidden rounded-(--r-pop) border-[0.5px] border-(--sep)">
-          {project.packages.length > 0 && <ContentsGroup title="Skills & plugins">
-            {project.packages.map((pkg) => {
-              const servers = project.mcp.filter((server) => server.source === "plugin" && server.module === pkg.module)
-              return <ContentsRow key={pkg.module} name={pkg.name || pkg.module.split("/").pop() || pkg.module} detail={pkg.module} tag={pkg.kind}
-                off={effect.offPackages.has(pkg.module)} status={effect.partialPackages.has(pkg.module) ? `partly off in ${mode}` : ""} mode={mode}>
-                {servers.length > 0 && <ul aria-label={`${pkg.name || pkg.module} MCP servers`} className="basis-full border-l border-(--sep) pl-(--s3)">{servers.map((server) => serverRow(server, true))}</ul>}
-              </ContentsRow>
-            })}
-          </ContentsGroup>}
-          {standalone.length > 0 && <ContentsGroup title="MCP servers">{standalone.map((server) => serverRow(server))}</ContentsGroup>}
-        </div>
-      )}
-      <ProjectSignInStatus signIn={signIn} />
-      {save.isError && <FieldError>{routeMissing(save.error) ? "Update AgentPack on this machine to change the login." : `Couldn't save the login: ${errorText(save.error)}`}</FieldError>}
-    </details>
+  const option = (label: string, current: NonNullable<typeof modelOption>, chosen: string | undefined, set: typeof setModelPicks) => (
+    <Picker label={label} className={cn(quiet, underlined)} value={current.items.find((item) => item.value === (chosen ?? current.value))?.label ?? label} current={chosen ?? automaticChoice}
+      items={launchChoices(current, label)} onPick={(value) => {
+        if (optionScope) set((picks) => ({ ...picks, [optionScope]: value }))
+        start.reset()
+      }} />
   )
-}
 
-function ContentsGroup({ title, children }: { title: string; children: ReactNode }) {
+  const startLabel = fromGithub && !resuming && !hasMessage && view === "chat"
+    ? githubStartLabel(githubSelection.checkout?.reuse)
+    : resuming ? hasMessage ? "Resume and send" : "Resume" : view === "terminal" ? "Open terminal" : "Start"
+
   return (
-    <div className="border-b-[0.5px] border-(--sep) last:border-b-0">
-      <GroupHeader className="bg-(--sidebar) px-(--s5)">
-        {title}
-      </GroupHeader>
-      <ul>{children}</ul>
+    <div data-motion="pane" className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)"
+      onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !projectOpen) onClose?.() }}>
+      <form
+        aria-label="New chat"
+        onSubmit={submit}
+        onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return
+          event.preventDefault()
+          void attachFiles(Array.from(event.dataTransfer.files))
+        }}
+        className={cn(pane, "gap-(--s6) max-[760px]:pt-[max(var(--s5),var(--safe-t))]!")}
+      >
+        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s4) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-body) font-bold">‹ Build</button>}
+        <h1 className={hero}>New chat</h1>
+        <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
+          <span data-ui="sidebar.pick-project">In{" "}
+            <Picker label="Project" className={pick} value={projectName} current={project?.key} items={projectItems}
+              open={projectOpen} onOpenChange={(open) => { setProjectOpen(open); if (!open) { setBrowseFolders(false); setQuery("") } }}
+              search={query} onSearch={(value) => {
+                // A path switches the same field to folder browsing.
+                if (browserMachine && isFolderPath(value)) {
+                  setFolderPath(value)
+                  setBrowseFolders(true)
+                  return
+                }
+                setQuery(value)
+              }}
+              onPick={(key) => {
+                setQuery("")
+                const repo = githubRepos.find((item) => `gh:${repoKey(item)}` === key)
+                if (repo) return chooseGithub(repo)
+                const next = shown.find((item) => item.key === key)
+                if (next) chooseProject(next)
+              }}
+              foot={browserMachine ? [{ label: "Browse folders…", onClick: () => setBrowseFolders(true) }] : []}
+              panel={browsing ? (
+                <FolderBrowser query={folderPath} browser={browser} pick={pickFolder} setBrowsing={setBrowseFolders} machines={online}
+                  setQuery={(path) => { setFolderPath(path); if (picked?.browsed) setPicked(undefined) }}
+                  onMachine={(id) => { setFolderPath("~/"); setBrowseOn(id) }} />
+              ) : undefined} />
+          </span>
+          {(machines.length > 1 || fromGithub) && <span>{" "}on{" "}
+            {destinations.length > 1 || fromGithub ? (
+              <Picker label="Machine" className={pick} value={fromGithub ? githubMachine?.name ?? "a machine" : machineName}
+                current={fromGithub ? `clone:${githubMachine?.id}` : place?.key} items={destinations}
+                onPick={(next) => { if (project) setSelectedProject(project.key); choosePlace(next) }} />
+            ) : <span className="text-(--text)">{machineName}</span>}
+          </span>}
+          <span data-ui="sidebar.pick-agent">{" "}with{" "}
+            <Picker label="Agent" className={pick} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
+              shown={20} items={[
+                ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: agent.job, icon: <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={20} /> })),
+                ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id), icon: <Crew {...(MASCOTS[id] ?? MASCOTS.claude!)} harness={id} size={20} /> })),
+              ]}
+              onPick={(id) => {
+                const agent = id.startsWith("own:") ? id.slice(4) : undefined
+                setOwnId(agent)
+                setHarness(agent ? null : id)
+                setResumeId("")
+              }}
+              foot={[{ label: crew.agents.length ? "New agent…" : "Create an agent", onClick: () => void navigate({ to: "/agents/crew/$id", params: { id: "new" } }) }, ...(view === "terminal" && chatUnavailableHint ? [] : [{
+                label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
+                onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
+              }])]} />
+          </span>
+        </fieldset>
+
+        {fromGithub && githubRepo && (
+          <GithubSourceDetail repo={githubRepo} accounts={githubAccounts.accounts} selection={githubSelection} disabled={!mutable} />
+        )}
+
+        {Boolean(place && row) && (
+          <fieldset disabled={!mutable} className="m-0 flex min-w-0 flex-col border-0 p-0">
+            {view === "chat" && (
+              <div className="relative flex min-w-0 flex-col border-b-2 border-(--edge) bg-(--surface) focus-within:shadow-[0_1px_0_var(--ring)]">
+                {spans.some((span) => span.command) && (
+                  <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden p-(--s4) text-(length:--t-body) wrap-break-word whitespace-pre-wrap text-transparent">
+                    {spans.map((span, index) => span.command ? <mark key={index} data-command className="bg-(--press) text-transparent">{span.text}</mark> : span.text)}{" "}
+                  </div>
+                )}
+                <textarea
+                  ref={promptRef}
+                  autoFocus
+                  aria-label={resuming ? "Message to send after resuming" : "First message"}
+                  rows={3}
+                  value={prompt}
+                  aria-controls={composerHints.length > 0 ? hintsId : undefined}
+                  aria-activedescendant={composerHints.length > 0 ? `${hintsId}-${activeHint}` : undefined}
+                  onScroll={(event) => { if (backdropRef.current) backdropRef.current.scrollTop = event.currentTarget.scrollTop }}
+                  onSelect={(event) => setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })}
+                  onBlur={() => setHintsClosed(true)}
+                  onPaste={(event) => {
+                    const files = filesFromClipboard(event.clipboardData)
+                    if (files.length > 0) {
+                      event.preventDefault()
+                      void attachFiles(files)
+                    }
+                  }}
+                  onChange={(event) => {
+                    setPrompt(event.currentTarget.value)
+                    onPrompt?.(event.currentTarget.value)
+                    setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })
+                    setHintIndex(0)
+                    setHintsClosed(false)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+                    if (composerHints.length > 0) {
+                      const move = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
+                      if (plain && move) {
+                        event.preventDefault()
+                        setHintIndex(moveHint(activeHint, move, composerHints.length))
+                        return
+                      }
+                      if (plain && (event.key === "Tab" || event.key === "Enter")) {
+                        event.preventDefault()
+                        pickHint(composerHints[activeHint]!)
+                        return
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setHintsClosed(true)
+                        return
+                      }
+                    }
+                    // Enter starts; a phone keyboard's Return stays a new line.
+                    if (event.key === "Enter" && !event.shiftKey && !event.altKey && (!isPhone || event.metaKey || event.ctrlKey)) {
+                      event.preventDefault()
+                      event.currentTarget.form?.requestSubmit()
+                    }
+                  }}
+                  placeholder={resuming ? "Message (optional)" : "Message"}
+                  className="relative block field-sizing-content max-h-[40dvh] min-h-[118px] w-full resize-none bg-transparent p-(--s4) text-(length:--t-chat) outline-none placeholder:text-(--text2)"
+                />
+                <ComposerHintsMenu id={hintsId} placement="below" activeIndex={activeHint} title={hintTitle} hints={composerHints} onPick={pickHint}
+                  query={slashQuery(beforeCaret)?.query ?? ""} agentName={harnessName(harnessId)} />
+              </div>
+            )}
+            {view === "chat" && images.length > 0 && (
+              <div className="flex max-h-[30dvh] min-w-0 flex-col gap-(--s2) overflow-y-auto pt-(--s3)">
+                {images.map((image, index) => (
+                  <AttachmentRow key={index} name={image.name} previewUrl={image.previewUrl} disabled={!mutable} onRemove={() => removeImage(image)} />
+                ))}
+              </div>
+            )}
+            {view === "chat" && imageError && <FieldError className="pt-(--s2)">{imageError}</FieldError>}
+            <div className="flex min-w-0 items-center gap-(--s4) pt-(--s4)">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-(--s4)">
+                {view === "chat" && <>
+                  <input ref={fileRef} type="file" multiple className="hidden" onChange={(event) => {
+                    const files = Array.from(event.currentTarget.files ?? [])
+                    event.currentTarget.value = ""
+                    void attachFiles(files)
+                  }} />
+                  <button type="button" aria-label="Attach files" disabled={reading} onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
+                  {modelOption && option("Model", modelOption, chosenModel, setModelPicks)}
+                  {effortOption && option("Reasoning", effortOption, chosenEffort, setEffortPicks)}
+                </>}
+                {modes.length > 1 && (
+                  <Picker label="Mode" className={cn(quiet, underlined)} value={modeValue === "default" ? "Default mode" : modeValue} current={modeValue}
+                    items={modes.map((name) => ({ value: name, label: name === "default" ? "Default mode" : name }))}
+                    onPick={(value) => { setMode(value); setResumeId("") }} />
+                )}
+                {branch && (canWorktree || checkouts.length > 1) && (
+                  <Picker label="Branch" className={cn(quiet, underlined)} value={branch} current={createsWorktree ? "new" : continued?.key ?? place?.key}
+                    items={[...checkouts.map((entry) => ({ value: entry.key, label: checkoutName(entry) })), ...(canWorktree ? [{ value: "new", label: "New worktree" }] : [])]}
+                    onPick={chooseCheckout} />
+                )}
+                {!resuming && place && row && (
+                  <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => { setGitChoice({ key: gitKey, id }); start.reset() }}
+                    onProject={() => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } })} />
+                )}
+                {view === "chat" && (resuming
+                  ? <button type="button" className={quiet} onClick={() => { setResume(false); setResumeId("") }}>Start fresh instead</button>
+                  : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
+              </div>
+              {!start.isPending && !start.outcomeUnknown && !blocked && (
+                <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty} className={primary}>{startLabel}</button>
+              )}
+            </div>
+          </fieldset>
+        )}
+
+        <div className={cn(meta, "flex flex-col gap-(--s2) empty:hidden")}>
+          {createsWorktree && (
+            <p className="flex flex-wrap items-center gap-x-(--s3)">
+              <span>{view === "chat" && prompt.trim() ? `New branch ${branchName}.` : "A new branch, named after your first message."}</span>
+              {dirty > 0 && (
+                <label className="flex min-h-(--ctl) items-center gap-(--s2)">
+                  <input type="checkbox" checked={carry} onChange={(event) => setCarry(event.currentTarget.checked)} className="accent-(--text)" />
+                  {`Bring ${plural(dirty, "uncommitted change")}`}
+                </label>
+              )}
+            </p>
+          )}
+          {continued && <p>{"Shares " + continued.checkout?.branch + " with " + plural(continued.checkout?.sessions ?? 0, "other chat") + "."}</p>}
+          {place && account?.installed && !account.signedIn && !account.checkRequired && (
+            <p className="flex flex-wrap items-center gap-x-(--s3)">
+              <span>{`${harnessName(harnessId)} isn't signed in on ${machineName}.`}</span>
+              {account.methods.length > 0 && <button type="button" onClick={() => setSignInTarget({ machine: place.machine, name: machineName, account })} className={word}>Sign in…</button>}
+            </p>
+          )}
+          {worktreeError && <div ref={worktreeControl} tabIndex={-1}><FieldError id={worktreeErrorId}>{worktreeError}</FieldError></div>}
+          {worktreesNeedUpdate && row?.git && <p>Update agentpack on {machineName} to manage worktrees.</p>}
+          {tried && empty && <p role="status">Write a message first.</p>}
+          {hint && <p className="wrap-anywhere">{hint}</p>}
+          {start.isPending && <p role="status">Starting on {launchMachineName}…</p>}
+          {start.outcomeUnknown && !start.isPending && <>
+            <FieldError>Launch outcome unknown. The chat may have started.</FieldError>
+            {check.data === false && <p role="status">No matching chat yet. Check again before starting another.</p>}
+            {check.error && <FieldError>{errorText(check.error)}</FieldError>}
+            <button type="button" disabled={check.isPending} onClick={() => check.mutate()} className={word}>Check {launchMachineName}</button>
+          </>}
+          {start.error && !start.outcomeUnknown && !worktreeError && <FieldError>{start.needsTerminalUpdate
+            ? `Needs update · Install a newer agentpack on ${machineName} to launch a terminal.`
+            : start.needsImagesUpdate
+              ? `Needs update · Install a newer agentpack on ${machineName} to attach files, or remove them.`
+              : start.error.message}</FieldError>}
+        </div>
+
+        {resuming && (
+          <section aria-label="Past conversations" className="flex min-w-0 flex-col">
+            {pastSessions.isLoading ? <p role="status" className={meta}>Loading conversations…</p>
+              : pastSessions.data?.length ? (
+                <ul className="max-h-72 overflow-y-auto">
+                  {pastSessions.data.map((item) => (
+                    <li key={item.id}>
+                      <button type="button" aria-pressed={resumeId === item.id} onClick={() => setResumeId(item.id)}
+                        className="flex min-h-(--ctl) w-full cursor-pointer items-center border-l-[3px] border-transparent pl-(--s3) text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold">
+                        <span className="truncate">{item.title?.trim() || item.id}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className={meta}>{signInError(pastSessions.error) ? "Sign in to list past conversations." : pastSessions.isError ? "Past conversations are unavailable." : "Nothing to resume here."}</p>}
+          </section>
+        )}
+      </form>
+      {signInTarget && (
+        <Sheet open onOpenChange={(open) => { if (!open) setSignInTarget(undefined) }}>
+          <SheetContent>
+            <SheetTitle>Sign in to {harnessName(signInTarget.account.harness)}</SheetTitle>
+            <SheetDescription>Agent on {signInTarget.name}</SheetDescription>
+            <Suspense fallback={null}>
+              <AgentSignIn machine={signInTarget.machine} machineName={signInTarget.name} harness={signInTarget.account.harness}
+                methods={signInTarget.account.methods}
+                onSignedIn={() => {
+                  if (startable && (registered || row?.launches.length)) void pastSessions.refetch()
+                }} />
+            </Suspense>
+            <SheetActions cancelLabel="Back">{null}</SheetActions>
+          </SheetContent>
+        </Sheet>
+      )}
     </div>
   )
-}
-
-function ContentsRow({ name, detail, tag, status, off, mode, login, children }: { name: string; detail: string; tag: string; status: string; off: boolean; mode: string; login?: ReactNode; children?: ReactNode }) {
-  return (
-    <li data-off={off || undefined} className="flex min-w-0 flex-wrap items-center gap-(--s4) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) first:border-t-0">
-      <div className={cn("min-w-0 flex-1", off && "opacity-50")}>
-        <div className="flex min-w-0 items-center gap-(--s3)">
-          <span className={cn("truncate font-medium", off && "line-through")}>{name}</span>
-          {tag && <Tag>{tag}</Tag>}
-        </div>
-        {detail && <div className="truncate font-(family-name:--mono) text-(length:--fs-xs) text-(--fg2)">{detail}</div>}
-      </div>
-      {login || ((off || status) && <Tag>{off ? `off in ${mode}` : status}</Tag>)}
-      {children}
-    </li>
-  )
-}
-
-function Tag({ className, children }: { className?: string; children: ReactNode }) {
-  return <span className={cn("shrink-0 rounded-(--r-row) border-[0.5px] border-(--sep) px-(--s2) text-(length:--fs-xs) whitespace-nowrap text-(--fg2)", className)}>{children}</span>
 }

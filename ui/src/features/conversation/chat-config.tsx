@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Fragment, useEffect, useState } from "react"
-import { Check, ChevronRight, ListChecks, RotateCcw, Shield, ShieldCheck, ShieldOff, Zap } from "lucide-react"
+import { Check, ChevronRight, ListChecks, RotateCcw, Shield, ShieldCheck, ShieldOff } from "lucide-react"
 import { Menu, MenuContent, MenuItem, MenuTrigger, menuRow, menuSurface } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu"
@@ -134,11 +134,9 @@ export function PermissionControl({ config, needsUpdate }: { config: ChatConfig;
             data-danger={danger}
             aria-label={`Permissions: ${selected?.label ?? value}`}
             disabled={config.setting || needsUpdate}
-            className="min-w-0 shrink gap-(--s2) px-(--s2) text-(--fg2) data-[danger=true]:text-(--danger-word) data-popup-open:bg-muted"
+            className="h-(--ctl) min-w-0 shrink border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-[danger=true]:text-(--danger) data-popup-open:text-(--text)"
           >
-            <ModeIcon item={selected} className="size-3.5" />
-            {/* Phones keep the shield alone: the row stays on one line. */}
-            <span className="min-w-0 truncate max-[760px]:hidden">{shortModeLabel(selected?.label ?? value)}</span>
+            <span className="min-w-0 truncate">{shortModeLabel(selected?.label ?? value)}</span>
           </Button>
         }
       />
@@ -219,16 +217,16 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
             aria-label={[modelLabel ?? harnessName(harness ?? "agent"), effortOption && `${effortLabel} effort`, fastOn && "Fast mode"].filter(Boolean).join(", ")}
             title={title}
             disabled={locked}
-            className="min-w-0 shrink gap-(--s2) px-(--s2) data-popup-open:bg-muted"
+            className="h-(--ctl) min-w-0 shrink gap-5 border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-popup-open:text-(--text)"
           >
-            {fastOn && <Zap aria-hidden className="size-3 fill-current text-(--accent)" />}
+            {fastOn && <span>fast</span>}
             {/* Phones show the level alone; the popover names the model. */}
-            <span className={cn("min-w-0 truncate", showEffort && "max-[760px]:hidden")}>{modelLabel ?? harnessName(harness ?? "agent")}</span>
-            {showEffort && <span className="shrink-0 text-(--fg2) max-[760px]:text-(--fg)">{effortLabel}</span>}
+            <span className="min-w-0 truncate">{modelLabel ?? harnessName(harness ?? "agent")}</span>
+            {showEffort && <span className="shrink-0">{effortLabel?.toLowerCase()}</span>}
           </Button>
         }
       />
-      <PopoverContent side="top" align="end" sideOffset={6} className="w-68 gap-(--s4) rounded-(--r-pop) bg-(--raised) p-(--s4) text-(length:--fs) text-(--fg) shadow-(--e-pop) ring-0">
+      <PopoverContent side="top" align="end" sideOffset={6} className="w-68 gap-(--s4)  bg-(--raised) p-(--s4) text-(length:--fs) text-(--fg) shadow-(--e-pop) ring-0">
         <div className="flex min-w-0 flex-col items-center">
             {effortOption && <span className="text-(length:--fs-lg) leading-tight font-semibold text-(--accent)">{effortLabel}</span>}
             {hasMenu && (

@@ -1,0 +1,73 @@
+/* Squish Lab's rig, verbatim. Overrides for the app follow it. */
+.ch{--eye:#2a2133;--pink:#ff5f8a;--fg:var(--text);--fg3:var(--text2);--round:var(--font);display:inline-block;flex:none;line-height:0}
+/* ===== rig ===== */
+@property --lx{syntax:'<number>';inherits:true;initial-value:0}@property --ly{syntax:'<number>';inherits:true;initial-value:0}
+.ch{--sp:1;--mx:0;--my:0;--tx:calc(var(--lx) + var(--mx));--ty:calc(var(--ly) + var(--my))}
+.ch[data-s=working]{--sp:.4}.ch[data-s=needs]{--sp:.55}.ch[data-s=done]{--sp:.75}.ch[data-s=asleep]{--sp:2.4}
+.ch svg{width:100%;height:100%;overflow:visible;display:block}
+.ch svg *{transform-box:view-box}
+.b{animation:fl calc(var(--d)*var(--sp)) ease-in-out var(--dl) infinite alternate}
+@keyframes fl{from{transform:translate(calc(var(--dx)*-1),calc(var(--dy)*-1))}to{transform:translate(var(--dx),var(--dy))}}
+.ox{animation:ox calc(var(--d)*var(--sp)) ease-in-out var(--dl) infinite alternate}
+.oy{animation:oy calc(var(--d)*var(--sp)) ease-in-out var(--dl2) infinite alternate}
+@keyframes ox{from{transform:translateX(calc(var(--ax)*-1))}to{transform:translateX(var(--ax))}}
+@keyframes oy{from{transform:translateY(calc(var(--ay)*-1))}to{transform:translateY(var(--ay))}}
+.rise{transform-box:fill-box!important;transform-origin:center;animation:rise calc(var(--d)*var(--sp)) cubic-bezier(.4,0,.7,1) var(--dl) infinite}
+@keyframes rise{0%{transform:translate(0,0) scale(.5)}25%{transform:translate(0,calc(var(--rh)*.15)) scale(1)}100%{transform:translate(var(--dx),var(--rh)) scale(.15)}}
+.rot{transform-box:fill-box!important;transform-origin:center;animation:spin calc(var(--d)*var(--sp)) linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.lit{transform-box:fill-box!important;transform-origin:50% 55%;transform:translate(calc(var(--sh)*-.7px - var(--tx)*1.6px),calc(var(--sh)*-1px - var(--ty)*1.4px)) scale(calc(1 - var(--sh)*.02))}
+.shadow{fill:var(--fg);opacity:.09}
+.turn{transform-origin:50px 90px;transform:translateX(calc(var(--tx)*2px)) skewX(calc(var(--tx)*-6deg)) skewY(calc(var(--tx)*2deg))}
+.fp{transform:translate(calc(var(--tx)*5px),calc(var(--ty)*4px))}
+.body{transform-origin:50px 90px}
+[data-s=idle] .body{animation:breathe 2.8s ease-in-out infinite}
+[data-s=working] .body{animation:knead .55s ease-in-out infinite}
+[data-s=needs] .body{animation:hop 1s cubic-bezier(.3,.7,.4,1) infinite}
+[data-s=done] .body{animation:wig 1.6s ease-in-out infinite}
+[data-s=asleep] .body{animation:melt 4s ease-in-out infinite}
+.poke .body{animation:jelly .8s ease-out!important}
+@keyframes breathe{50%{transform:scale(1.035,.965)}}
+@keyframes knead{50%{transform:scale(1.07,.93)}}
+@keyframes hop{0%,100%{transform:none}15%{transform:scale(1.12,.86)}40%{transform:translateY(-12px) scale(.92,1.1)}62%{transform:scale(1.08,.92)}78%{transform:scale(.98,1.02)}}
+@keyframes wig{25%{transform:rotate(-5deg) scale(1.02,.98)}75%{transform:rotate(5deg) scale(1.02,.98)}}
+@keyframes melt{0%,100%{transform:scale(1.12,.86)}50%{transform:scale(1.16,.82)}}
+@keyframes jelly{18%{transform:scale(1.28,.74)}38%{transform:scale(.84,1.18) translateY(-6px)}56%{transform:scale(1.1,.92)}74%{transform:scale(.96,1.04)}}
+.ch[data-s=idle]{animation:look 8s ease-in-out var(--ld,0s) infinite}
+.ch[data-s=working]{animation:lookw 1.3s ease-in-out infinite alternate}
+.ch[data-s=needs]{--ly:-.2}
+.ch[data-s=done]{animation:lookd 1.6s ease-in-out infinite alternate}
+.ch[data-s=asleep]{animation:nod 4s ease-in-out infinite alternate}
+@keyframes look{0%,12%{--lx:0;--ly:0}22%,40%{--lx:.75;--ly:-.15}50%,62%{--lx:-.65;--ly:.25}72%,88%{--lx:.1;--ly:-.35}100%{--lx:0;--ly:0}}
+@keyframes lookw{from{--lx:-.35;--ly:.5}to{--lx:.35;--ly:.5}}
+@keyframes lookd{from{--lx:-.45;--ly:-.1}to{--lx:.45;--ly:-.1}}
+@keyframes nod{from{--ly:.45}to{--ly:.75}}
+.face .e{fill:var(--eye)}.face .ln{fill:none;stroke:var(--eye);stroke-width:1.25px;stroke-linecap:round;stroke-linejoin:round}.face .ln.b{stroke-width:2.2px}
+.face .mo{fill:var(--eye)}.face .tg{fill:#ff7f97}.face .bl{fill:var(--pink)}
+.eye{transform-box:fill-box!important;transform-origin:center}
+.blink{animation:blink var(--bd,4.6s) infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
+.gz{animation:gaze var(--gd) ease-in-out var(--gl) infinite}
+@keyframes gaze{0%,100%{transform:translate(0,0)}18%,30%{transform:translate(var(--gx),calc(var(--gy)*-1))}45%,55%{transform:translate(calc(var(--gx)*-1),0)}72%,82%{transform:translate(calc(var(--gx)*.4),var(--gy))}}
+[data-s=working] .eye{animation:dart 1.4s ease-in-out infinite}
+@keyframes dart{0%,100%{transform:translateX(-1px)}50%{transform:translateX(1.2px)}}
+.chew{transform-box:fill-box!important;transform-origin:center;animation:chew .3s ease-in-out infinite alternate}@keyframes chew{to{transform:scaleY(.4)}}
+.sweat{transform-box:fill-box!important;animation:sweat 1s ease-in infinite}@keyframes sweat{0%{transform:translateY(-1px);opacity:0}30%{opacity:1}100%{transform:translateY(4px);opacity:0}}
+.star{transform-box:fill-box!important;transform-origin:center;animation:tw 1.2s ease-in-out infinite}@keyframes tw{0%,100%{transform:scale(0)}50%{transform:scale(1) rotate(45deg)}}
+.z{font:800 11px var(--round);fill:var(--fg3);transform-box:fill-box!important;animation:zz 2.6s infinite;opacity:0}.z2{animation-delay:1.3s;font-size:8px}
+@keyframes zz{0%{transform:translate(0,4px);opacity:0}40%{opacity:1}100%{transform:translate(8px,-12px);opacity:0}}
+.tiny .eye{transform:scale(1.4);animation:none!important}
+@media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
+
+/* Galley: flat. Body, one shade, eyes, mouth, blush; no ground shadow, sweat, stars or z. */
+.ch .shadow,.ch .sweat,.ch .fx{display:none}
+.tiny .face .ln{stroke-width:1.9px}
+/* Only idle and working loop; needs, done and asleep play once and hold. */
+.ch[data-s=needs],.ch[data-s=done],.ch[data-s=asleep],.ch[data-s=needs] .body,.ch[data-s=done] .body,.ch[data-s=asleep] .body{animation-iteration-count:1}
+.ch:is([data-s=needs],[data-s=done],[data-s=asleep]) :is(.b,.rot,.ox,.oy,.rise){animation-iteration-count:1;animation-fill-mode:forwards}
+.ch[data-s=asleep] .body{transform:scale(1.12,.86)}
+/* In lists only a working character moves. */
+.ch.still,.ch.still *{animation:none!important}
+.ch.still[data-s=working] .body{animation:knead .55s ease-in-out infinite!important}
+.ch:not(.live),.ch:not(.live) *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}

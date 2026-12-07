@@ -78,7 +78,7 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
         <FormRow key={warning} label={<span className="flex items-center gap-(--s2)"><StatusGlyph state="needsYou" />{warning}</span>} />
       ))}
       {data.identities.length === 0 && (
-        <FormRow label="No git identities yet" description="Agents here use the machine's own git settings.">
+        <FormRow label="No git identities yet" description="CLIs here use the machine's own git settings.">
           <Link to="/settings/$pane" params={{ pane: "connections" }} className="text-(length:--fs-sm) text-(--accent) hover:underline">Add in Vault…</Link>
         </FormRow>
       )}

@@ -1,6 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode, type KeyboardEvent } from "react";
 import { useRender } from "@base-ui/react/use-render";
-import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
@@ -53,7 +52,7 @@ export function SourceList({ className, onKeyDown, ...props }: ComponentProps<"n
     <nav
       ref={ref}
       data-slot="source-list"
-      className={cn("group/list flex min-h-0 flex-col overflow-y-auto px-(--s2) pb-(--s2)", className)}
+      className={cn("group/list flex min-h-0 flex-col overflow-y-auto pb-(--s2)", className)}
       onKeyDown={handleKeyDown}
       {...props}
     />
@@ -80,8 +79,8 @@ export function SourceRow({
       "data-selected": selected ? "true" : undefined,
       "aria-current": selected ? "true" : undefined,
       className: cn(
-        "group/row flex h-(--row-h) w-full min-w-0 items-center gap-(--s3) rounded-(--r-row) px-(--s3) text-left text-(length:--fs) text-(--fg) outline-none hover:bg-(--hover) focus-visible:ring-2 focus-visible:ring-(--accent)",
-        "data-selected:bg-(--page) data-selected:shadow-(--e-ctl) group-focus-within/list:data-selected:bg-(--accent-fill) group-focus-within/list:data-selected:text-(--accent-fg)",
+        "group/row relative flex min-h-(--row-h) w-full min-w-0 items-center gap-(--s4) px-(--margin) text-left text-(length:--fs) text-(--text) hover:bg-(--press)",
+        "data-selected:font-semibold data-selected:before:absolute data-selected:before:inset-y-0 data-selected:before:left-0 data-selected:before:w-[3px] data-selected:before:bg-(--text)",
         className,
       ),
       ...props,
@@ -94,74 +93,21 @@ export function GroupHeader({ className, ...props }: ComponentProps<"div">) {
     <div
       data-slot="group-header"
       className={cn(
-        "flex h-(--head-h) min-w-0 items-center gap-(--s3) px-(--s2) text-(length:--fs-xs) font-semibold text-(--fg2) max-[760px]:h-6",
+        "flex min-h-(--head-h) min-w-0 items-center gap-(--s3) px-(--margin) text-(length:--t-meta) font-semibold text-(--text2)",
         className,
       )}
       {...props}
     />
   );
 }
-
-// A selection thumb that slides between items (--dur-2, --ease) instead of jumping. The track draws it
-// as ::before from --thumb-x/--thumb-w, measured from the item matching `selector`; it appears in
-// place on first paint and moves only on later changes. Reduced motion turns the slide off globally.
-export function useSlidingThumb<T extends HTMLElement>(selector: string) {
-  const ref = useRef<T>(null);
-  useLayoutEffect(() => {
-    const track = ref.current;
-    if (!track) return;
-    const place = () => {
-      const on = track.querySelector<HTMLElement>(selector);
-      track.style.setProperty("--thumb-x", `${on?.offsetLeft ?? 0}px`);
-      track.style.setProperty("--thumb-w", `${on?.offsetWidth ?? 0}px`);
-      track.dataset.thumb = on ? "on" : "off";
-    };
-    place();
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => { track.dataset.thumbReady = ""; });
-    });
-    const attributes = new MutationObserver(place);
-    attributes.observe(track, { subtree: true, attributes: true, childList: true, attributeFilter: ["aria-pressed", "aria-current"] });
-    // Absent in jsdom; browsers always have it.
-    const size = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
-    size?.observe(track);
-    return () => { cancelAnimationFrame(frame); attributes.disconnect(); size?.disconnect(); delete track.dataset.thumbReady; };
-  }, [selector]);
-  return ref;
-}
-
-// The ::before thumb; the caller sets its inset, radius and fill.
-export const slidingThumb =
-  "relative isolate before:absolute before:left-0 before:-z-1 before:w-(--thumb-w) before:translate-x-(--thumb-x) data-[thumb=off]:before:opacity-0 data-thumb-ready:before:transition-[translate,width,opacity] data-thumb-ready:before:duration-(--dur-2) data-thumb-ready:before:ease-(--ease)";
 
 export function SegmentedControl({ className, ...props }: ComponentProps<typeof ToggleGroup>) {
-  const ref = useSlidingThumb<HTMLDivElement>('[aria-pressed="true"]');
-  return (
-    <ToggleGroup
-      ref={ref}
-      data-slot="segmented-control"
-      spacing={1}
-      className={cn(
-        "h-(--ctl-h) gap-0 rounded-(--r-ctl) bg-(--track) p-(--s1)",
-        slidingThumb,
-        "before:inset-y-(--s1) before:rounded-(--r-row) before:bg-(--control) before:shadow-(--shadow-ctl)",
-        className,
-      )}
-      {...props}
-    />
-  );
+  return <ToggleGroup data-slot="segmented-control" spacing={1} className={cn("gap-(--s6)", className)} {...props} />;
 }
 
+// A word among words; the current one is bold.
 export function SegmentedControlItem({ className, ...props }: ComponentProps<typeof ToggleGroupItem>) {
-  return (
-    <ToggleGroupItem
-      className={cn(
-        "h-(--ctl-h-sm) min-w-(--ctl-h-sm) rounded-(--r-row) px-(--s3) text-(length:--fs-sm) font-normal text-(--fg2) transition-colors duration-(--dur-2) ease-(--ease) hover:bg-transparent aria-pressed:bg-transparent aria-pressed:text-(--fg) aria-pressed:hover:bg-transparent",
-        className,
-      )}
-      {...props}
-    />
-  );
+  return <ToggleGroupItem className={cn("h-(--ctl-h) min-w-(--ctl) px-0 hover:bg-transparent aria-pressed:bg-transparent", className)} {...props} />;
 }
 
 export function SearchField({ className, ...props }: ComponentProps<"input">) {
@@ -181,13 +127,9 @@ export function SearchField({ className, ...props }: ComponentProps<"input">) {
 
   return (
     <div className="relative min-w-0 flex-1">
-      <Search
-        aria-hidden
-        className="pointer-events-none absolute top-1/2 left-(--s3) size-(--fs) -translate-y-1/2 text-(--fg3)"
-      />
       <Input
         type="search"
-        className={cn("border-transparent bg-(--track) ps-[calc(var(--fs)+var(--s3)*2)] pe-(--s3)", className)}
+        className={cn(className)}
         {...props}
         ref={ref}
       />

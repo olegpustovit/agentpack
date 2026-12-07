@@ -17,7 +17,7 @@ export function QuickLook({ src, label, onClose }: { src: string; label: string;
         <img
           src={src}
           alt=""
-          className="max-h-[85dvh] max-w-[min(90vw,960px)] rounded-(--r-pop) border-[0.5px] border-(--sep) object-contain"
+          className="max-h-[85dvh] max-w-[min(90vw,960px)]  border-[0.5px] border-(--sep) object-contain"
         />
       </DialogContent>
     </Dialog>

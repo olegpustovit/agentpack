@@ -1,7 +1,7 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 // virtual-core is pinned exactly: React Compiler refuses @tanstack/react-virtual, so this drives its private _didMount/_willUpdate (virtualizer.test.ts).
 import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, type VirtualItem } from "@tanstack/virtual-core"
-import { BookOpen, Braces, Check, ChevronRight, Copy, ExternalLink, Flag, Folder, GitFork, Globe, Pencil, Lock, Quote, RotateCcw, Search, Sparkles, SquareTerminal, Wrench } from "lucide-react"
+import { Copy, Quote, Search } from "lucide-react"
 import { RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/kit/feedback"
@@ -22,7 +22,7 @@ import { ElicitationCard, PermissionCard } from "./request-cards"
 import { QuickLook } from "./quick-look"
 import { HtmlFrame } from "./html-frame"
 import { listDiffChanges } from "./diff-summary"
-import { failureReason, mcpIcon, McpTitle, rawOutputText } from "./tool-title"
+import { failureReason, McpTitle, rawOutputText } from "./tool-title"
 import { mcpCall, record } from "./mcp-call"
 
 // The diff library loads with the first opened diff, not with the chat.
@@ -71,7 +71,7 @@ function UserMessageBody({
   // Another agent's answer or question reads as agent output: a card with its markdown rendered.
   if (body.from?.kind === "reply") {
     return (
-      <div data-slot="reply-card" className="flex w-full flex-col gap-(--s2) rounded-(--r-sheet) border-[0.5px] border-(--sep) px-(--s4) py-(--s3)">
+      <div data-slot="reply-card" className="flex w-full flex-col gap-2 border-l-[3px] border-(--text2) pl-4">
         {sender}
         <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork}>
           <div className="min-w-0"><AgentMessageBody text={text} /></div>
@@ -80,12 +80,12 @@ function UserMessageBody({
     )
   }
   return (
-    <div className="flex w-full flex-col items-start gap-(--s2)">
-      {sender || <p aria-hidden className="text-(length:--fs-xs) font-medium text-(--fg3)">You</p>}
+    <div className={cn("flex w-full flex-col items-start gap-2 border-l-[3px] pl-4", body.from ? "border-(--text2)" : "border-(--text)")}>
+      {sender}
       <Attachments slot="user-attachments" items={chunkAttachments(body)} machine={machine} sessionId={sessionId} />
       {text ? (
         <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork}>
-          <p data-slot="user-bubble" className={cn("w-full rounded-(--r-sheet) px-(--s4) py-(--s3) text-(length:--fs) text-(--fg) whitespace-pre-wrap [overflow-wrap:anywhere]", body.from ? "border-[0.5px] border-(--sep)" : "bg-(--track)")}>
+          <p data-slot="user-bubble" className="w-full text-(length:--t-body) leading-[1.55] font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]">
             {text}
           </p>
         </MessageContextMenu>
@@ -114,18 +114,17 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
         const label = item.name || `image ${index + 1}`
         if (src && item.kind !== "file") {
           return (
-            <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} className="rounded-(--r-pop) border-[0.5px] border-(--sep) p-0" onClick={() => setQuickLook(index)}>
-              <img src={src} alt={item.name ?? ""} width={item.width} height={item.height} className="max-h-48 max-w-full rounded-(--r-pop) object-contain" />
+            <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} className="p-0" onClick={() => setQuickLook(index)}>
+              <img src={src} alt={item.name ?? ""} width={item.width} height={item.height} className="max-h-80 max-w-full  object-contain" />
             </button>
           )
         }
         const href = item.kind === "file" ? src : safeLink(item.uri)
         const name = item.name || item.uri
         if (!name) return null
-        const chip = "inline-flex max-w-full items-center gap-(--s2) rounded-(--r-ctl) border-[0.5px] border-(--sep) px-(--s3) py-(--s1) text-(length:--fs-sm) text-(--fg)"
+        const chip = "inline-flex min-h-(--ctl) max-w-full items-center gap-2 bg-(--surface) px-3 text-(length:--fs-sm) text-(--fg)"
         return href ? (
           <a key={`${item.blob ?? item.uri}-${index}`} data-slot="attachment-link" href={href} download={item.kind === "file" ? label : undefined} target={item.kind === "file" ? undefined : "_blank"} rel="noopener noreferrer" className={cn(chip, "hover:bg-(--hover)")}>
-            <ExternalLink aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
             <span className="truncate">{name}</span>
           </a>
         ) : (
@@ -145,7 +144,7 @@ function RichCard({ data, machine, sessionId }: { data: unknown; machine: string
   const columns = card.table?.columns ?? []
   const html = card.html && /^sha256:[a-f0-9]{64}$/.test(card.html.blob) ? card.html : null
   return (
-    <div data-slot="rich-card" className="flex w-full max-w-[40rem] flex-col overflow-hidden rounded-(--r-sheet) border-[0.5px] border-(--sep) bg-(--card) shadow-(--shadow-card)">
+    <div data-slot="rich-card" className="flex w-full flex-col overflow-hidden bg-(--surface)">
       {html ? <HtmlFrame src={userImageSrc(machine, sessionId, html.blob, "html")} title={html.title} heightHint={html.height}>
         <p className="min-w-0 break-words text-(length:--fs-sm) font-semibold text-(--fg)">{card.title}</p>
       </HtmlFrame> : <p className="border-b-[0.5px] border-(--sep-soft) px-(--s4) py-(--s3) text-(length:--fs-sm) font-semibold text-(--fg)">{card.title}</p>}
@@ -195,29 +194,10 @@ export function latestUserPrompt(items: ThreadItem[]): UserMessagePayload | unde
   return undefined
 }
 
-function toolIcon(kind?: string) {
-  switch (kind) {
-    case "read": return BookOpen
-    case "search": return Search
-    case "list": return Folder
-    case "edit": return Pencil
-    case "execute":
-    case "terminal": return SquareTerminal
-    case "fetch": return Globe
-    case "think": return Sparkles
-    default: return Wrench
-  }
-}
-
 function statusGlyph(status: string) {
-  if (status === "in_progress") return <span role="img" aria-label={status} title={status} className="shrink-0"><Spinner /></span>
-  const glyph = status === "completed" ? "✓" : status === "failed" ? "✕" : "…"
-  const tone = status === "failed" ? "text-(--danger-word)" : status === "completed" ? "text-(--ok-word)" : "text-(--fg3)"
-  return (
-    <span role="img" aria-label={status} title={status} className={`shrink-0 ${tone}`}>
-      {glyph}
-    </span>
-  )
+  if (status === "failed") return <span className="shrink-0 font-semibold text-(--danger)">failed</span>
+  if (status === "in_progress") return <span className="shrink-0">running</span>
+  return null
 }
 
 // One-line form of a tool's input: a string as is, an object as `key: value` pairs.
@@ -330,7 +310,7 @@ function scriptSummary(rows: ThreadItem[], running: boolean, error?: string) {
   return labels.join(", ")
 }
 
-const toolSummaryClass = "-mx-(--s2) flex min-h-(--row-h) cursor-default list-none items-center gap-(--s3) rounded-(--r-row) px-(--s2) marker:content-none hover:bg-(--hover) [&::-webkit-details-marker]:hidden"
+const toolSummaryClass = "flex min-h-(--ctl) cursor-pointer list-none items-center gap-3 marker:content-none hover:bg-(--press) [&::-webkit-details-marker]:hidden"
 
 // Inside a group, the group shows the images instead, so they stay visible while it is closed.
 function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?: boolean; machine?: string; sessionId?: string }) {
@@ -344,7 +324,6 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
   const command = shell ? (tool.command ?? (tool.rawInput as { command?: string } | undefined)?.command) : undefined
   const title = command ? unwrapShell(command) : toolTitle(tool)
   const status = tool.status ?? "pending"
-  const Icon = mcp ? mcpIcon(mcp) : toolIcon(tool.kind)
   const hasDiff = (tool.content ?? []).some((block) => block.type === "diff" && (block.oldText || block.newText))
   const output = script ? "" : toolOutput(tool)
   const reason = mcp && status === "failed" ? failureReason(output, tool.rawOutput) : ""
@@ -373,15 +352,12 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       <summary title={scriptLabel} className={cn(toolSummaryClass, script && (lastResult?.error ? "text-(--danger-word)" : "text-(--text-2)"))}>
         {script ? <>
           {/* The braces tell a code-mode script from a native shell row with the same command. */}
-          {running ? <Spinner aria-hidden className="shrink-0 [&>span]:size-(--t-caption)" /> : <Braces aria-hidden className="size-3.5 shrink-0" />}
           <span className="min-w-0 flex-1 truncate">{scriptLabel}</span>
         </> : <>
-          <Icon aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
           {mcp ? <McpTitle call={mcp} /> : <span className={`min-w-0 flex-1 truncate text-(--fg) ${shell ? "font-(family-name:--mono) text-(length:--fs-xs)" : ""}`}>{title}</span>}
           {reason && <span className="max-w-[40%] shrink-0 truncate text-(--danger-word)">{reason}</span>}
           {took && <span className="shrink-0 tabular-nums text-(length:--fs-xs) text-(--fg3)">{took}</span>}
           {statusGlyph(status)}
-          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-(--fg3) in-open:rotate-90" />
         </>}
       </summary>
       {!open ? null : script ? (
@@ -450,7 +426,7 @@ function ThoughtBlock({ text }: { text: string }) {
           type="button"
           aria-expanded={more}
           onClick={() => setMore((open) => !open)}
-          className="block w-full cursor-default rounded-(--r-xs) text-left focus-visible:outline-2 focus-visible:outline-(--accent) [&_.md]:text-(--fg3) [&_.md_blockquote]:text-(--fg3) [&_p]:text-(--fg3)"
+          className="block w-full cursor-default  text-left focus-visible:outline-2 focus-visible:outline-(--accent) [&_.md]:text-(--fg3) [&_.md_blockquote]:text-(--fg3) [&_p]:text-(--fg3)"
         >
           <span className={cn("block", !more && "line-clamp-2 [&_p]:inline")}>
             <AgentMessageBody text={text} />
@@ -525,14 +501,15 @@ export function activityCounts(tools: ThreadItem[]): string[] {
       other++
     }
   }
-  return [
-    ...(commands ? [plural(commands, "command")] : []),
-    ...(reads ? [plural(reads, "read")] : []),
-    ...(searches ? [plural(searches, "search").replace("searchs", "searches")] : []),
-    ...(changedFiles.size ? [`${plural(changedFiles.size, "file")} changed`] : []),
+  const parts = [
+    ...(commands ? [`ran ${commands}`] : []),
+    ...(reads ? [`read ${reads}`] : []),
+    ...(searches ? [`searched ${searches}`] : []),
+    ...(changedFiles.size ? [`edited ${plural(changedFiles.size, "file")}`] : []),
     ...[...servers].map(([server, n]) => `${n} ${server} ${n === 1 ? "call" : "calls"}`),
     ...(other > 0 ? [plural(other, "tool")] : []),
   ]
+  return parts.map((part, index) => index ? part : part.charAt(0).toUpperCase() + part.slice(1))
 }
 
 function base(path: string) {
@@ -554,10 +531,8 @@ function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: Threa
   return (
     <details data-slot="explore-row" open={open} onToggle={onToggle} className="text-(length:--fs-sm)">
       <summary className={toolSummaryClass}>
-        <BookOpen aria-hidden className="size-3.5 shrink-0 text-(--fg2)" />
         <span className="shrink-0 text-(--fg)">Explored</span>
         <span className="min-w-0 flex-1 truncate text-(--fg2)"><span className="sr-only"> </span>{names.join(", ")}</span>
-        <ChevronRight aria-hidden className="size-3.5 shrink-0 text-(--fg3) in-open:rotate-90" />
       </summary>
       {open && <div className="flex flex-col pl-(--s5)">{tools.map((item, index) => <ToolRow key={item.seq ?? index} item={item} fresh={fresh(item)} />)}</div>}
     </details>
@@ -591,16 +566,13 @@ function ActivityGroup({ items, end, fresh, machine, sessionId }: { items: Threa
   }
   return (
     <>
-      <details data-slot="tool-group" open={open} onToggle={onToggle} className="text-(length:--fs-sm)">
-        {/* One left-aligned label: a long thought truncates first; the counts keep their width up to 70%. */}
-        <summary aria-expanded={open} className="-mx-(--s2) flex min-h-(--row-h) cursor-default list-none items-center gap-(--s2) rounded-(--r-row) px-(--s2) marker:content-none hover:bg-(--hover) [&::-webkit-details-marker]:hidden">
-          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-(--fg3) in-open:rotate-90" />
-          {title && <span className="min-w-[4ch] truncate text-(--fg)">{title}</span>}
-          {detail && <span className="max-w-[70%] shrink-0 truncate tabular-nums text-(--fg3)">{title && <span className="sr-only"> · </span>}{detail}</span>}
-          {failed > 0 && <span className="shrink-0 text-(--danger-word)"><span className="sr-only"> · </span>{failed} failed</span>}
+      <details data-slot="tool-group" open={open} onToggle={onToggle} className="text-(length:--t-small) text-(--text2)">
+        <summary aria-expanded={open} className={toolSummaryClass}>
+          <span className="min-w-0 truncate tabular-nums">{detail || title}</span>
+          {failed > 0 && <span className="shrink-0 font-semibold text-(--danger)">{failed} failed</span>}
         </summary>
         {open && (
-          <div className="ml-(--s2) flex flex-col border-l-[0.5px] border-(--sep) pl-(--s4)">
+          <div className="flex flex-col pl-4">
             {rows.map((row, index) => Array.isArray(row)
               ? row.length > 1 ? <ExploreRow key={row[0]!.seq ?? index} tools={row} fresh={fresh} /> : <ToolRow key={row[0]!.seq ?? index} item={row[0]!} fresh={fresh(row[0]!)} />
               : row.kind === "agent_thought_chunk" ? <ThoughtBlock key={row.seq ?? index} text={chunkText(row.data)} />
@@ -631,21 +603,21 @@ function MessageContextMenu({
     <RowContextMenu>
       <RowContextMenuTrigger className="min-w-0 select-text">{children}</RowContextMenuTrigger>
       <RowContextMenuContent>
-        <RowContextMenuItem icon={<Copy aria-hidden />} onClick={() => void copyText(text)}>
+        <RowContextMenuItem onClick={() => void copyText(text)}>
           Copy
         </RowContextMenuItem>
         {onQuote && (
-          <RowContextMenuItem icon={<Quote aria-hidden />} onClick={() => onQuote(text)}>
+          <RowContextMenuItem onClick={() => onQuote(text)}>
             Quote in reply
           </RowContextMenuItem>
         )}
         {onFork && (
-          <RowContextMenuItem icon={<GitFork aria-hidden />} onClick={onFork}>
+          <RowContextMenuItem onClick={onFork}>
             Fork conversation
           </RowContextMenuItem>
         )}
         {onRetry && (
-          <RowContextMenuItem icon={<RotateCcw aria-hidden />} onClick={onRetry}>
+          <RowContextMenuItem onClick={onRetry}>
             Retry last message
           </RowContextMenuItem>
         )}
@@ -653,6 +625,8 @@ function MessageContextMenu({
     </RowContextMenu>
   )
 }
+
+const wordAction = "h-full font-bold text-(--text) hover:bg-(--press)"
 
 function AgentBlock({
   text,
@@ -685,30 +659,12 @@ function AgentBlock({
         <AgentMessageBody text={text} streaming={streaming} filePrefix={filePrefix} />
       </MessageContextMenu>
       {actions && (
-        // Always shown under the last answer; on hover or focus for older ones.
-        <div
-          data-slot="answer-actions"
-          className={`mt-(--s1) flex flex-wrap items-center gap-(--s1) transition-opacity ${last ? "" : "min-[760px]:opacity-0 min-[760px]:group-hover:opacity-100 min-[760px]:group-focus-within:opacity-100"}`}
-        >
-          <Button type="button" size="icon" variant="ghost" className="size-(--ctl-h-sm)" aria-label={copied ? "Copied" : "Copy message"} title={copied ? "Copied" : "Copy"} onClick={() => copy(text)}>
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-          </Button>
-          {onRetry && (
-            <Button type="button" size="icon" variant="ghost" className="size-(--ctl-h-sm)" aria-label="Retry last message" title="Retry" onClick={onRetry}>
-              <RotateCcw aria-hidden />
-            </Button>
-          )}
-          {onFork && (
-            <Button type="button" size="icon" variant="ghost" className="size-(--ctl-h-sm)" aria-label="Fork conversation" title="Fork from here" onClick={onFork}>
-              <GitFork aria-hidden />
-            </Button>
-          )}
-          {onQuote && (
-            <Button type="button" size="icon" variant="ghost" className="size-(--ctl-h-sm)" aria-label="Quote in reply" title="Quote" onClick={() => onQuote(text)}>
-              <Quote aria-hidden />
-            </Button>
-          )}
-          {last && meta && <span data-slot="answer-meta" className="ms-(--s2) text-(length:--fs-xs) tabular-nums text-(--fg3)">{meta}</span>}
+        <div data-slot="answer-actions" className="flex h-5 items-center gap-5 text-(length:--t-meta) text-(--text2) opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden">
+          <button type="button" className={wordAction} onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>
+          {onQuote && <button type="button" className={wordAction} aria-label="Quote in reply" onClick={() => onQuote(text)}>Quote</button>}
+          {onRetry && <button type="button" className={wordAction} aria-label="Retry last message" onClick={onRetry}>Retry</button>}
+          {onFork && <button type="button" className={wordAction} aria-label="Fork conversation" onClick={onFork}>Fork</button>}
+          {last && meta && <span data-slot="answer-meta" className="tabular-nums">{meta}</span>}
         </div>
       )}
     </div>
@@ -717,22 +673,9 @@ function AgentBlock({
 
 function CompactionBlock({ item }: { item: ThreadItem }) {
   const compaction = item.data as CompactionPayload
-  const sizes = compaction.before !== undefined && compaction.after !== undefined ? ` · ${compactCount(compaction.before)} → ${compactCount(compaction.after)}` : ""
-  const label = compaction.status === "in_progress" ? "Compacting context" : compaction.error ? "Context compaction failed" : `Context compacted${sizes}`
-  const rule = <span aria-hidden className="h-px flex-1 bg-(--sep)" />
-  return (
-    <details data-slot="conversation-compaction" aria-label="Context compaction" className="text-(length:--fs-xs) text-(--fg3)">
-      <summary className="flex cursor-default list-none items-center gap-(--s3) marker:content-none [&::-webkit-details-marker]:hidden">
-        {rule}
-        <span className={compaction.status === "in_progress" ? "shimmer" : undefined}>{label}</span>
-        {rule}
-      </summary>
-      {compaction.summary && <p className="mt-(--s2) whitespace-pre-wrap text-(--fg2)">{compaction.summary}</p>}
-      {compaction.error && <p role="alert" className="mt-(--s2) text-(--danger-word)">{compaction.error}</p>}
-    </details>
-  )
+  if (compaction.error) return <p role="alert" className="text-(length:--t-meta) text-(--danger)">Context compaction failed: {compaction.error}</p>
+  return compaction.status === "in_progress" ? <p className="text-(length:--t-meta) text-(--text2)">Compacting context</p> : null
 }
-
 
 function ThreadItemView({
   item,
@@ -810,7 +753,7 @@ function ThreadItemView({
       return (
         <div data-slot="subagent-task" className="flex flex-col gap-(--s2)">
           <p aria-hidden className="text-(length:--fs-xs) font-medium text-(--fg3)">Task</p>
-          <div className="rounded-(--r-sheet) bg-(--track) px-(--s4) py-(--s3)"><AgentMessageBody text={chunkText(item.data)} /></div>
+          <div className="bg-(--surface) px-4 py-3"><AgentMessageBody text={chunkText(item.data)} /></div>
         </div>
       )
     case "plan":
@@ -831,7 +774,6 @@ function GoalLine({ goal }: { goal: GoalState }) {
     `${goalStateWords[goal.state]}${goal.state === "paused" || goal.state === "cleared" ? "" : elapsed}${turns}`
   return (
     <div data-slot="goal-line" className="flex items-center gap-(--s3) text-(length:--fs-xs) text-(--fg3)">
-      <Flag aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate">{text}</span>
       {goal.last_reason && goal.state !== "active" && goal.state !== "cleared" && <span className="min-w-0 truncate text-(--fg2)">· {goal.last_reason}</span>}
     </div>
@@ -847,9 +789,10 @@ type Entry = ThreadItem | ThreadItem[] | { cards: { subagent: Subagent; item: Th
 function spaceAfter(entry: Entry, next?: Entry): string {
   const kind = (e?: Entry) => !e || Array.isArray(e) || "cards" in e ? "work" : e.kind
   const a = kind(entry), b = kind(next)
-  if (a === "user_message_chunk" || b === "user_message_chunk") return "pb-(--s8)"
-  if (a === "agent_message_chunk" || b === "agent_message_chunk") return "pb-(--s6)"
-  return "pb-(--s2)"
+  if (b === "user_message_chunk") return "pb-8"
+  if (a === "work" || b === "work") return "pb-2"
+  if (a === "author" || a === "build" && b === "build") return "pb-0"
+  return "pb-3"
 }
 
 function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): Entry[] {
@@ -857,34 +800,32 @@ function groupItems(items: ThreadItem[], subagents: Record<string, Subagent>): E
   for (const subagent of Object.values(subagents)) if (subagent.toolCallId) byTool.set(subagent.toolCallId, subagent)
   const toolCallIds = new Set(items.flatMap((item) => item.kind === "tool" ? [(item.data as ToolPayload).toolCallId] : []))
   const out: Entry[] = []
-  let batch: ThreadItem[] = []
-  const flush = () => {
-    if (batch.length === 0) return
-    out.push(batch.length === 1 && batch[0]!.kind === "tool" && !batch[0]!.script ? batch[0]! : [...batch])
-    batch = []
+  // The turn's one work line sits where its first step happened and collects the rest.
+  let work: ThreadItem[] | undefined
+  const step = (item: ThreadItem) => {
+    if (work) work.push(item)
+    else out.push(work = [item])
   }
   const card = (subagent: Subagent, item: ThreadItem) => {
-    flush()
     const previous = out.at(-1)
     if (previous && "cards" in previous) previous.cards.push({ subagent, item })
     else out.push({ cards: [{ subagent, item }] })
   }
   for (const item of items) {
-    if (item.kind === "agent_thought_chunk") batch.push(item)
+    if (item.kind === "agent_thought_chunk") step(item)
     else if (item.kind === "tool") {
       const spawned = byTool.get((item.data as ToolPayload).toolCallId ?? "")
       if (spawned) card(spawned, item)
-      else batch.push(item)
+      else step(item)
     } else if (item.kind === "subagent") {
       const subagent = subagents[(item.data as { id: string }).id]
       // A linked tool call shows this subagent's card in its place.
       if (subagent && !(subagent.toolCallId && toolCallIds.has(subagent.toolCallId))) card(subagent, item)
     } else if (item.kind !== "plan") {
-      flush()
+      if (item.kind === "user_message_chunk") work = undefined
       out.push(item)
     }
   }
-  flush()
   return out
 }
 
@@ -896,7 +837,7 @@ export function livePhase(items: ThreadItem[], subagents: Record<string, Subagen
     return { label: runningCallLabel(call), since: call?.ts ?? activeScript.ts }
   }
   const running = Object.values(subagents).filter(subagentRunning).length
-  if (running > 0) return { label: `${running} ${running === 1 ? "subagent" : "subagents"} running` }
+  if (running > 0) return { label: `${running} ${running === 1 ? "helper" : "helpers"} working` }
   const last = items.findLast((item) => item.kind !== "plan" && item.kind !== "goal")
   if (last?.kind === "agent_thought_chunk") return { label: "Thinking", since: last.ts }
   const tool = items.findLast((item) => item.kind === "tool" && !item.script && (item.data as ToolPayload).status === "in_progress")
@@ -926,8 +867,7 @@ function LiveLine({ items, subagents, turnStarted, retry }: { items: ThreadItem[
   const phase = retry ? retryPhase(retry.status, retry.model, now) : livePhase(items, subagents)
   const since = retry ? phase.since : phase.since ?? turnStarted
   const line = (
-    <p data-slot="thread-working" className="flex min-w-0 items-center gap-(--s3) text-(length:--fs-sm) text-(--fg3)">
-      <Spinner />
+    <p data-slot="thread-working" className="signal-progress flex min-h-(--ctl) min-w-0 items-center gap-3 text-(length:--t-meta) text-(--text2)">
       <span className="min-w-0 truncate">{phase.label}</span>
       {since !== undefined && <span className="shrink-0 tabular-nums">{clock(Math.max(0, now - since))}</span>}
     </p>
@@ -988,6 +928,7 @@ export function ThreadView({
   scrollRef,
   pinRequests,
   retry: liveRetry,
+  custom,
 }: {
   readOnly?: boolean
   agent?: string
@@ -1015,20 +956,25 @@ export function ThreadView({
   pinRequests?: boolean
   /** A model request the agent is retrying; it replaces the working line while the turn runs. */
   retry?: LiveRetry
+  /** Draws kinds only the caller knows: an agent thread's name lines and builds. */
+  custom?: (item: ThreadItem) => ReactNode
 }) {
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
-  const compacted = items.some((item) => item.kind === "compaction")
   const signIn = signInNotice(items)
-  // Pinned requests leave one marker in the thread, at the first one; the dock above the composer holds them all.
-  const firstOpenRequest = pinRequests ? items.find(isOpenRequest) : undefined
   const fresh = (item: ThreadItem) => animateAfter !== undefined && item.seq !== undefined && item.seq > animateAfter
   const permission = (item: ThreadItem) => (
     <fieldset disabled={readOnly} className="min-w-0">
       <PermissionCard item={item} machine={machine} sessionId={sessionId} readOnly={readOnly} agent={agent} />
     </fieldset>
   )
-  const entries = groupItems(items, subagents)
+  // Entries that draw nothing are dropped here, so they leave no gap behind.
+  const entries = groupItems(items, subagents).filter((entry) => {
+    if (Array.isArray(entry) || "cards" in entry) return true
+    if (entry.kind === "divider") return (entry.data as NoticePayload).title !== "Context compacted"
+    if (entry.kind === "compaction") { const data = entry.data as CompactionPayload; return Boolean(data.error) || data.status === "in_progress" }
+    return !(pinRequests && isOpenRequest(entry))
+  })
   const virtual = scrollRef !== undefined && entries.length > 80
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
@@ -1125,12 +1071,12 @@ export function ThreadView({
       )
     }
     if ("cards" in entry) {
-      const running = entry.cards.filter(({ subagent }) => subagentRunning(subagent)).length
+      const running = entry.cards.some(({ subagent }) => subagentRunning(subagent))
       return (
         <div key={entry.cards[0]!.item.seq ?? index} data-slot="subagent-group" className={`flex flex-col gap-(--s2) ${fresh(entry.cards[0]!.item) ? "thread-enter" : ""}`}>
           {entry.cards.length > 1 && (
             <p className="text-(length:--fs-xs) text-(--fg3)">
-              {running > 0 ? `Running ${entry.cards.length} subagents in parallel` : `${entry.cards.length} subagents`}
+              {`${entry.cards.length} helpers${running ? " in parallel" : ""}`}
             </p>
           )}
           {entry.cards.map(({ subagent, item }) => (
@@ -1147,20 +1093,10 @@ export function ThreadView({
       )
     }
     // The compaction block is the one divider for a compaction; the notice would repeat it.
-    if (compacted && entry.kind === "divider" && (entry.data as NoticePayload).title === "Context compacted") return null
-    if (pinRequests && isOpenRequest(entry)) {
-      if (entry !== firstOpenRequest) return null
-      return (
-        <p key={entry.seq ?? index} data-slot="pinned-request-marker" className="thread-item flex min-h-(--row-h) items-center gap-(--s3) text-(length:--fs-sm) text-(--warn-word)">
-          <Lock aria-hidden className="size-3.5 shrink-0" />
-          <span>Waiting for you</span>
-        </p>
-      )
-    }
     const isLastAgent = entry === lastAgent
     return (
-      <div key={entry.seq ?? index} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
-        <ThreadItemView
+      <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
+        {custom?.(entry) ?? <ThreadItemView
           item={entry === signIn && authHarness && !(entry.data as NoticePayload).harness
             ? { ...entry, data: { ...(entry.data as NoticePayload), harness: authHarness, description: "Sign in again to continue this chat." } }
             : entry}
@@ -1177,7 +1113,7 @@ export function ThreadView({
           streaming={isLastAgent && working}
           fresh={fresh(entry)}
           meta={isLastAgent && !working ? turnMeta(lastTurn, entry.ts) : undefined}
-        />
+        />}
       </div>
     )
   }

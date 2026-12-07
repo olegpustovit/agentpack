@@ -84,7 +84,7 @@ export function remainingPercent(window: LimitWindow): number | undefined {
   return left === undefined ? undefined : Math.min(100, Math.max(0, left))
 }
 
-// Countdown in whole minutes, rounded up so a pending reset never reads "0 m".
+// Countdown in whole minutes, up so a pending reset never reads "0 m".
 export function untilText(ms: number): string {
   const minutes = Math.max(1, Math.ceil(ms / 60_000))
   if (minutes < 60) return `${minutes} m`

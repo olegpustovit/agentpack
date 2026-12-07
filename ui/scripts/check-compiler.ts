@@ -6,7 +6,7 @@ import { transformSync } from "@babel/core"
 
 const failures: string[] = []
 for await (const file of glob("src/**/*.{ts,tsx}")) {
-  if (/\.test\.tsx?$/.test(file)) continue
+  if (/\.(test\.tsx?|d\.ts)$/.test(file)) continue
   transformSync(readFileSync(file, "utf8"), {
     filename: file,
     babelrc: false,

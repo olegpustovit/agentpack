@@ -127,7 +127,7 @@ export function SignIn({
     <div className="flex flex-col gap-(--s4)">
       <ol className="grid gap-(--s4) text-(length:--fs)">
         <li className="grid grid-cols-[20px_1fr] items-start gap-(--s3)">
-          <span aria-hidden className="grid size-5 place-items-center rounded-full bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">1</span>
+          <span aria-hidden className="grid size-5 place-items-center bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">1</span>
           <div className="flex min-w-0 flex-col items-start gap-(--s2)">
             <span>Open the sign-in page{host && <span className="text-(--fg3)"> · {host}</span>}</span>
             {current.url && (
@@ -140,7 +140,7 @@ export function SignIn({
         </li>
         {current.code && (
           <li className="grid grid-cols-[20px_1fr] items-start gap-(--s3)">
-            <span aria-hidden className="grid size-5 place-items-center rounded-full bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">2</span>
+            <span aria-hidden className="grid size-5 place-items-center bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">2</span>
             <div className="flex min-w-0 flex-col items-start gap-(--s2)">
               <span>Enter this code there</span>
               <span className="flex flex-wrap items-center gap-(--s3)">
@@ -152,7 +152,7 @@ export function SignIn({
         )}
         {current.input && (
           <li className="grid grid-cols-[20px_1fr] items-start gap-(--s3)">
-            <span aria-hidden className="grid size-5 place-items-center rounded-full bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">2</span>
+            <span aria-hidden className="grid size-5 place-items-center bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">2</span>
             <form
               className="flex min-w-0 flex-col gap-(--s2)"
               onSubmit={(event) => {
@@ -169,7 +169,7 @@ export function SignIn({
                   autoComplete="off"
                   spellCheck={false}
                   placeholder={current.input === "url" ? "https://…" : "Code"}
-                  className="h-(--ctl-h) min-w-0 flex-1 rounded-(--r-ctl) bg-(--track) px-(--s4) text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
+                  className="h-(--ctl-h) min-w-0 flex-1 bg-(--track) px-(--s4) text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
                 />
                 <Button type="submit" size="sm" variant="primary" disabled={!pasted.trim() || submit.isPending}>Continue</Button>
               </div>
@@ -216,10 +216,10 @@ export function SignInCard({ machine, harness, methods, reason, onSignedIn }: { 
       data-slot="signin-card"
       role="group"
       aria-label={`Sign in to ${name}`}
-      className="rounded-(--r-sheet) border-[0.5px] border-(--warn) bg-(--window) px-(--s5) pt-(--s5) pb-(--s4) shadow-(--shadow-card)"
+      className=" border-[0.5px] border-(--warn) bg-(--window) px-(--s5) pt-(--s5) pb-(--s4) shadow-(--shadow-card)"
     >
       <div className="flex items-start gap-(--s4)">
-        <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-[color-mix(in_oklch,var(--warn)_20%,transparent)] text-(--warn-word)">
+        <span aria-hidden className="grid size-7 shrink-0 place-items-center bg-[color-mix(in_oklch,var(--warn)_20%,transparent)] text-(--warn-word)">
           <Lock className="size-4" />
         </span>
         <div className="min-w-0 flex-1">

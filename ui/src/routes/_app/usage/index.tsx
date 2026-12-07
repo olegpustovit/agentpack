@@ -1,6 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router"
-import { UsageView } from "@/features/usage/usage-view"
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
+// Usage is a section of System.
 export const Route = createFileRoute("/_app/usage/")({
-  component: UsageView,
+  beforeLoad: () => {
+    throw redirect({ to: "/system", hash: "usage", replace: true })
+  },
 })

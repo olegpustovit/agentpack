@@ -1,19 +1,17 @@
 import type { ReactNode } from "react"
+import { columnHead, ViewTabs } from "@/features/shell/column-head"
 import { ListDetail } from "@/features/shell/list-detail"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { SystemSidebar } from "./system-sidebar"
+import { SectionNav } from "./system-page"
 
-// Usage, machines and settings beside one rail. Five fixed destinations need no resizable sidebar;
-// phones keep the list that leads to each page.
+// Desktop: the section words are the left column. A phone shows them above the section.
 export default function SystemLayout({ children }: { children: ReactNode }) {
-  if (useIsPhone()) return <ListDetail list={<SystemSidebar />}>{children}</ListDetail>
-  return (
-    <div className="flex h-full min-h-0">
-      <SystemSidebar />
-      <div className="min-w-0 flex-1 pe-(--gutter)">
-        {/* The page: the one raised surface. Everything around it is canvas. */}
-        <div data-slot="page" className="h-full min-h-0 overflow-hidden rounded-(--r-page) bg-(--page) shadow-(--e-page)">{children}</div>
-      </div>
-    </div>
+  const phone = useIsPhone()
+  const words = (
+    <>
+      <div className={columnHead}><ViewTabs /></div>
+      <SectionNav />
+    </>
   )
+  return <ListDetail list={phone ? children : words}>{children}</ListDetail>
 }

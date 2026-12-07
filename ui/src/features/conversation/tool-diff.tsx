@@ -27,7 +27,7 @@ function codeLine(text: string, html: string | undefined): ReactNode {
 function markedWords(oldLine: string, newLine: string, remove: boolean, html?: string): ReactNode {
   const text = remove ? oldLine : newLine
   if (oldLine.length + newLine.length > 8192) return codeLine(text, html)
-  const className = `rounded-(--r-row) ${remove ? "bg-(--del-strong)" : "bg-(--add-strong)"} px-px text-inherit`
+  const className = ` ${remove ? "bg-(--del-strong)" : "bg-(--add-strong)"} px-px text-inherit`
   const parts = diffWordsWithSpace(oldLine, newLine).filter((part) => remove ? !part.added : !part.removed)
   if (html === undefined) {
     return parts.map((part, index) =>
@@ -106,7 +106,7 @@ function DiffLine({
             type="button"
             aria-label={`Comment on line ${lineNo}`}
             data-slot="diff-comment-add"
-            className="absolute inset-y-0 left-0 flex w-(--s5) items-center justify-center rounded-(--r-row) bg-(--accent-fill) text-(length:--fs-xs) text-white opacity-0 outline-none group-hover:opacity-100 focus-visible:opacity-100"
+            className="absolute inset-y-0 left-0 flex w-(--s5) items-center justify-center  bg-(--accent-fill) text-(length:--fs-xs) text-white opacity-0 outline-none group-hover:opacity-100 focus-visible:opacity-100"
             onClick={onComment}
           >
             +
@@ -207,7 +207,7 @@ export function ToolDiffBody({ content, toolId, review }: { content: ToolDiffBlo
   return (
     <div className="mt-(--s2) flex flex-col gap-(--s3)">
       {diffs.map((block, index) => (
-        <div key={index} id={block.path ? diffAnchorId(block.path, toolId) : undefined} data-slot="tool-diff" className="flex flex-col overflow-hidden rounded-(--r-pop) bg-(--window) shadow-(--shadow-card)">
+        <div key={index} id={block.path ? diffAnchorId(block.path, toolId) : undefined} data-slot="tool-diff" className="flex flex-col overflow-hidden  bg-(--window) shadow-(--shadow-card)">
           {block.path && (
             <p className="border-b-[0.5px] border-(--sep) bg-(--code) px-(--s3) py-(--s2) font-(family-name:--mono) text-(length:--fs-xs) text-(--fg2)">{block.path}</p>
           )}

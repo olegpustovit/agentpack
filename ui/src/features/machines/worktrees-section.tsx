@@ -1,18 +1,17 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Section } from "@/components/kit/data"
 import { PopupSelect } from "@/components/kit/forms"
-import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { useIsPhone } from "@/features/shell/use-is-phone"
 import { worktreeSettingsQuery, worktreeState, worktreesQuery, type WorktreeRow, type WorktreeSettings } from "@/features/sessions/git"
+import { Word } from "@/features/system/row"
 import { api, routeMissing } from "@/lib/api"
 import { basename, plural, shortAge } from "@/lib/format"
 import { hud } from "@/lib/hud"
 
 function size(bytes: number): string {
-  if (bytes === 0) return "—"
+  if (bytes === 0) return "0 MB"
   const mb = bytes / 1024 ** 2
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.max(1, Math.round(mb))} MB`
 }
@@ -33,7 +32,7 @@ const cleanAfter = [
 
 function used(row: WorktreeRow): string {
   if (row.running > 0) return "Running"
-  return row.last_used ? shortAge(new Date(row.last_used)) : "—"
+  return row.last_used ? shortAge(new Date(row.last_used)) : ""
 }
 
 // Where this machine keeps worktrees and the projects it clones for moved chats, and when idle ones go.
@@ -80,11 +79,9 @@ function WorktreeSettingsRows({ machine, online }: { machine: string; online: bo
 }
 
 // Worktrees agentpack made on this machine that are still there, with what is left in each.
-export function WorktreesSection({ machine, online }: { machine: string; online: boolean }) {
-  const isPhone = useIsPhone()
+export function WorktreesSection({ machine, online, settings }: { machine: string; online: boolean; settings: boolean }) {
   const queryClient = useQueryClient()
   const worktrees = useQuery({ ...worktreesQuery(machine), enabled: online })
-  const [showSettings, setShowSettings] = useState(false)
   const [removing, setRemoving] = useState<WorktreeRow | null>(null)
   const refresh = () => void queryClient.invalidateQueries({ queryKey: worktreesQuery(machine).queryKey })
   const remove = useMutation({
@@ -115,96 +112,32 @@ export function WorktreesSection({ machine, online }: { machine: string; online:
   const total = rows.reduce((sum, row) => sum + row.size, 0)
   const cleanable = rows.filter((row) => !row.parked && row.running === 0)
   const changed = removing ? removing.dirty + removing.untracked : 0
+  // Nothing to look after: only the settings, and only under About.
+  if (rows.length === 0 && !settings) return null
   return (
-    <Section
-      title={rows.length ? `Worktrees · ${size(total)}` : "Worktrees"}
-      className="col-span-full"
-      action={!needsUpdate && (online || rows.length > 0) && (
-        <Menu>
-          <MenuTrigger render={<RowMoreButton aria-label="Worktree actions" className="opacity-100" />} />
-          <MenuContent align="end">
-            <MenuItem disabled={!online} onClick={() => setShowSettings(!showSettings)}>
-              {showSettings ? "Hide settings" : "Worktree settings"}
-            </MenuItem>
-            {rows.length > 0 && <MenuItem data-ui="machine.worktrees.clean-now" disabled={!online || cleanable.length === 0 || clean.isPending} onClick={() => clean.mutate()}>Clean up now</MenuItem>}
-          </MenuContent>
-        </Menu>
+    <section aria-label="Worktrees" className="mt-(--s5) min-w-0">
+      {rows.length > 0 && (
+        <div className="flex items-center gap-(--s4)">
+          <h2 className="min-w-0 flex-1 text-(length:--t-meta) text-(--text2)">{`${plural(rows.length, "worktree")} · ${size(total)}`}</h2>
+          {cleanable.length > 0 && online && <Word data-ui="machine.worktrees.clean-now" disabled={clean.isPending} onClick={() => clean.mutate()}>Clean up</Word>}
+        </div>
       )}
-    >
-      {!needsUpdate && showSettings && <WorktreeSettingsRows machine={machine} online={online} />}
-      {needsUpdate ? (
-        <p className="text-(--fg2)">Needs update</p>
-      ) : rows.length === 0 ? (
-        <p className="text-(--fg2)">{worktrees.isPending && online ? "Loading…" : "None"}</p>
-      ) : isPhone ? (
-        <ul aria-label="Worktrees" className="flex flex-col divide-y-[0.5px] divide-(--sep)">
-          {rows.map((row) => {
-            const disabledReason = removeDisabledReason(row, online)
-            return (
-              <li key={row.path} className="flex min-w-0 flex-col gap-(--s2) py-(--s3)">
-                <div className="flex min-w-0 items-baseline justify-between gap-(--s2)">
-                  <span className="min-w-0 truncate font-medium" title={row.path}>{row.branch || basename(row.path)}</span>
-                  <span className="shrink-0 text-(length:--fs-xs) text-(--fg2) tabular-nums">{size(row.size)}</span>
-                </div>
-                <p className="text-(length:--fs-sm) text-(--fg2)">
-                  {[row.main ? basename(row.main) : undefined, worktreeState(row), used(row)].filter(Boolean).join(" · ")}
-                </p>
-                <div className="flex flex-wrap items-center gap-(--s2)">
-                  {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && (
-                    <Button type="button" size="sm" disabled={!online || push.isPending} onClick={() => push.mutate(row)}>
-                      Push
-                    </Button>
-                  )}
-                  {!row.parked && (
-                    <Button type="button" size="sm" disabled={Boolean(disabledReason) || remove.isPending} onClick={() => setRemoving(row)}>Remove…</Button>
-                  )}
-                  {disabledReason && <span className="text-(length:--fs-xs) text-(--fg2)">{disabledReason}</span>}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      ) : (
-        <DataGrid aria-label="Worktrees">
-          <DataGridHead>
-            <DataGridRow>
-              <DataGridHeaderCell className="w-56">Branch</DataGridHeaderCell>
-              <DataGridHeaderCell className="w-36">Project</DataGridHeaderCell>
-              <DataGridHeaderCell>State</DataGridHeaderCell>
-              <DataGridHeaderCell className="w-24 text-right">Used</DataGridHeaderCell>
-              <DataGridHeaderCell className="w-20 text-right">Size</DataGridHeaderCell>
-              <th className="w-52 border-b-[0.5px] border-(--sep)"><span className="sr-only">Actions</span></th>
-            </DataGridRow>
-          </DataGridHead>
-          <tbody>
-            {rows.map((row) => {
-              const disabledReason = removeDisabledReason(row, online)
-              return (
-                <DataGridRow key={row.path}>
-                  <DataGridCell title={row.path}>{row.branch || basename(row.path)}</DataGridCell>
-                  <DataGridCell className="text-(--fg2)" title={row.main}>{row.main ? basename(row.main) : "—"}</DataGridCell>
-                  <DataGridCell>{worktreeState(row)}</DataGridCell>
-                  <DataGridCell className="text-right tabular-nums text-(--fg2)">{used(row)}</DataGridCell>
-                  <DataGridCell className="text-right tabular-nums text-(--fg2)">{size(row.size)}</DataGridCell>
-                  <DataGridCell>
-                    <div className="flex flex-wrap items-center justify-end gap-(--s2)">
-                      {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && (
-                        <Button type="button" size="sm" disabled={!online || push.isPending} onClick={() => push.mutate(row)}>
-                          Push
-                        </Button>
-                      )}
-                      {!row.parked && (
-                        <Button type="button" size="sm" disabled={Boolean(disabledReason) || remove.isPending} onClick={() => setRemoving(row)}>Remove…</Button>
-                      )}
-                      {disabledReason && <span className="text-(length:--fs-xs) text-(--fg2)">{disabledReason}</span>}
-                    </div>
-                  </DataGridCell>
-                </DataGridRow>
-              )
-            })}
-          </tbody>
-        </DataGrid>
-      )}
+      <ul aria-label="Worktrees">
+        {rows.map((row) => {
+          const disabledReason = removeDisabledReason(row, online)
+          return (
+            <li key={row.path} className="flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-(length:--t-body)" title={row.path}>{row.branch || basename(row.path)}</span>
+                <span className="block text-(length:--t-meta) text-(--text2)">{[row.main ? basename(row.main) : undefined, worktreeState(row), used(row), size(row.size)].filter(Boolean).join(" · ")}</span>
+              </span>
+              {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && online && <Word disabled={push.isPending} onClick={() => push.mutate(row)}>Push</Word>}
+              {!row.parked && !disabledReason && <Word disabled={remove.isPending} onClick={() => setRemoving(row)}>Remove…</Word>}
+            </li>
+          )
+        })}
+      </ul>
+      {settings && !needsUpdate && online && <WorktreeSettingsRows machine={machine} online={online} />}
       <ConfirmAlert open={removing !== null} onOpenChange={(open) => { if (!open) setRemoving(null) }}>
         {removing && (
           <ConfirmAlertContent
@@ -225,6 +158,6 @@ export function WorktreesSection({ machine, online }: { machine: string; online:
           />
         )}
       </ConfirmAlert>
-    </Section>
+    </section>
   )
 }

@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Ellipsis, GitCommitHorizontal, GitPullRequest } from "lucide-react"
 import { Section } from "@/components/kit/data"
 import { FieldError } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -128,20 +127,20 @@ export function ChatActionsMenu({ machine, sessionId, info, git, readOnly, child
   return (
     <>
       <Menu>
-        <MenuTrigger render={<Button type="button" variant="ghost" size="icon" aria-label="Chat actions"><Ellipsis aria-hidden /></Button>} />
+        <MenuTrigger render={<button type="button" aria-label="Chat actions" className="min-h-(--ctl) shrink-0 cursor-pointer text-(length:--t-small) font-bold text-(--text) hover:bg-(--press)">More</button>} />
         <MenuContent align="end">
           {children}
           {worktree && (
             <>
-              <MenuItem icon={<GitCommitHorizontal />} data-ui="toolbar.commit" disabled={readOnly || changed === 0} onClick={() => setCommitting(true)}>
+              <MenuItem data-ui="toolbar.commit" disabled={readOnly || changed === 0} onClick={() => setCommitting(true)}>
                 {changed === 0 ? "Nothing to commit" : "Commit…"}
               </MenuItem>
               {link ? (
-                <MenuItem icon={<GitPullRequest />} data-ui="toolbar.pull-request" render={<a href={link} target="_blank" rel="noreferrer" />}>
+                <MenuItem data-ui="toolbar.pull-request" render={<a href={link} target="_blank" rel="noreferrer" />}>
                   {openPR ? `Pull request #${openPR.number}` : pr.link?.created ? "Open pull request" : "Open GitHub compare"}
                 </MenuItem>
               ) : (
-                <MenuItem icon={<GitPullRequest />} data-ui="toolbar.pull-request" disabled={readOnly || pr.isPending || !worktree.branch || worktree.ahead === 0} onClick={() => setConfirmPR(true)}>
+                <MenuItem data-ui="toolbar.pull-request" disabled={readOnly || pr.isPending || !worktree.branch || worktree.ahead === 0} onClick={() => setConfirmPR(true)}>
                   {pr.isPending ? "Pushing…" : "Create pull request…"}
                 </MenuItem>
               )}
@@ -182,7 +181,7 @@ function CommitSheet({ initial, changed, branch, commit, onDone }: { initial: st
           onChange={(event) => setMessage(event.target.value)}
           rows={4}
           autoFocus
-          className="w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none focus:ring-2 focus:ring-(--accent-soft)"
+          className="w-full resize-y  border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none focus:ring-2 focus:ring-(--accent-soft)"
         />
         {commit.error && <FieldError>{errorText(commit.error, "Couldn't commit.")}</FieldError>}
         <SheetActions>

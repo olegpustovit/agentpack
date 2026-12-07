@@ -12,12 +12,16 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as AppAgentsRouteImport } from './routes/_app/agents'
 import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppLimitsRouteImport } from './routes/_app/limits'
 import { Route as AppMachinesRouteImport } from './routes/_app/machines'
+import { Route as AppMotionRouteImport } from './routes/_app/motion'
 import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AppSystemRouteImport } from './routes/_app/system'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
+import { Route as AppAgentsIndexRouteImport } from './routes/_app/agents.index'
+import { Route as AppAgentsNewThreadRouteImport } from './routes/_app/agents.new-thread'
 import { Route as AppLibraryIndexRouteImport } from './routes/_app/library/index'
 import { Route as AppLibrarySplatRouteImport } from './routes/_app/library/$'
 import { Route as AppMachinesIndexRouteImport } from './routes/_app/machines/index'
@@ -28,8 +32,10 @@ import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/ind
 import { Route as AppSettingsPaneRouteImport } from './routes/_app/settings/$pane'
 import { Route as AppUsageIndexRouteImport } from './routes/_app/usage/index'
 import { Route as AppUsageLimitsRouteImport } from './routes/_app/usage/limits'
+import { Route as AppAgentsCrewIndexRouteImport } from './routes/_app/agents.crew.index'
+import { Route as AppAgentsCrewIdRouteImport } from './routes/_app/agents.crew.$id'
+import { Route as AppAgentsTThreadIdRouteImport } from './routes/_app/agents.t.$threadId'
 import { Route as AppSessionsMachineSessionIdRouteImport } from './routes/_app/sessions/$machine/$sessionId'
-import { Route as AppUsageKindIdRouteImport } from './routes/_app/usage/$kind/$id'
 import { Route as AppSessionsProjectMachineFolderRouteImport } from './routes/_app/sessions/project/$machine/$folder'
 
 const IndexRoute = IndexRouteImport.update({
@@ -46,6 +52,11 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppAgentsRoute = AppAgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppLibraryRoute = AppLibraryRouteImport.update({
   id: '/library',
   path: '/library',
@@ -59,6 +70,11 @@ const AppLimitsRoute = AppLimitsRouteImport.update({
 const AppMachinesRoute = AppMachinesRouteImport.update({
   id: '/machines',
   path: '/machines',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMotionRoute = AppMotionRouteImport.update({
+  id: '/motion',
+  path: '/motion',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSessionsRoute = AppSessionsRouteImport.update({
@@ -75,6 +91,16 @@ const AppUsageRoute = AppUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
   getParentRoute: () => AppRoute,
+} as any)
+const AppAgentsIndexRoute = AppAgentsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppAgentsRoute,
+} as any)
+const AppAgentsNewThreadRoute = AppAgentsNewThreadRouteImport.update({
+  id: '/new-thread',
+  path: '/new-thread',
+  getParentRoute: () => AppAgentsRoute,
 } as any)
 const AppLibraryIndexRoute = AppLibraryIndexRouteImport.update({
   id: '/',
@@ -126,17 +152,27 @@ const AppUsageLimitsRoute = AppUsageLimitsRouteImport.update({
   path: '/limits',
   getParentRoute: () => AppUsageRoute,
 } as any)
+const AppAgentsCrewIndexRoute = AppAgentsCrewIndexRouteImport.update({
+  id: '/crew/',
+  path: '/crew/',
+  getParentRoute: () => AppAgentsRoute,
+} as any)
+const AppAgentsCrewIdRoute = AppAgentsCrewIdRouteImport.update({
+  id: '/crew/$id',
+  path: '/crew/$id',
+  getParentRoute: () => AppAgentsRoute,
+} as any)
+const AppAgentsTThreadIdRoute = AppAgentsTThreadIdRouteImport.update({
+  id: '/t/$threadId',
+  path: '/t/$threadId',
+  getParentRoute: () => AppAgentsRoute,
+} as any)
 const AppSessionsMachineSessionIdRoute =
   AppSessionsMachineSessionIdRouteImport.update({
     id: '/$machine/$sessionId',
     path: '/$machine/$sessionId',
     getParentRoute: () => AppSessionsRoute,
   } as any)
-const AppUsageKindIdRoute = AppUsageKindIdRouteImport.update({
-  id: '/$kind/$id',
-  path: '/$kind/$id',
-  getParentRoute: () => AppUsageRoute,
-} as any)
 const AppSessionsProjectMachineFolderRoute =
   AppSessionsProjectMachineFolderRouteImport.update({
     id: '/project/$machine/$folder',
@@ -147,43 +183,54 @@ const AppSessionsProjectMachineFolderRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/agents': typeof AppAgentsRouteWithChildren
   '/library': typeof AppLibraryRouteWithChildren
   '/limits': typeof AppLimitsRoute
   '/machines': typeof AppMachinesRouteWithChildren
+  '/motion': typeof AppMotionRoute
   '/sessions': typeof AppSessionsRouteWithChildren
   '/system': typeof AppSystemRoute
   '/usage': typeof AppUsageRouteWithChildren
+  '/agents/new-thread': typeof AppAgentsNewThreadRoute
   '/library/$': typeof AppLibrarySplatRoute
   '/machines/$machine': typeof AppMachinesMachineRoute
   '/machines/topology': typeof AppMachinesTopologyRoute
   '/settings/$pane': typeof AppSettingsPaneRoute
   '/usage/limits': typeof AppUsageLimitsRoute
+  '/agents/': typeof AppAgentsIndexRoute
   '/library/': typeof AppLibraryIndexRoute
   '/machines/': typeof AppMachinesIndexRoute
   '/sessions/': typeof AppSessionsIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/usage/': typeof AppUsageIndexRoute
+  '/agents/crew/$id': typeof AppAgentsCrewIdRoute
+  '/agents/t/$threadId': typeof AppAgentsTThreadIdRoute
   '/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
-  '/usage/$kind/$id': typeof AppUsageKindIdRoute
+  '/agents/crew/': typeof AppAgentsCrewIndexRoute
   '/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/limits': typeof AppLimitsRoute
+  '/motion': typeof AppMotionRoute
   '/system': typeof AppSystemRoute
+  '/agents/new-thread': typeof AppAgentsNewThreadRoute
   '/library/$': typeof AppLibrarySplatRoute
   '/machines/$machine': typeof AppMachinesMachineRoute
   '/machines/topology': typeof AppMachinesTopologyRoute
   '/settings/$pane': typeof AppSettingsPaneRoute
   '/usage/limits': typeof AppUsageLimitsRoute
+  '/agents': typeof AppAgentsIndexRoute
   '/library': typeof AppLibraryIndexRoute
   '/machines': typeof AppMachinesIndexRoute
   '/sessions': typeof AppSessionsIndexRoute
   '/settings': typeof AppSettingsIndexRoute
   '/usage': typeof AppUsageIndexRoute
+  '/agents/crew/$id': typeof AppAgentsCrewIdRoute
+  '/agents/t/$threadId': typeof AppAgentsTThreadIdRoute
   '/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
-  '/usage/$kind/$id': typeof AppUsageKindIdRoute
+  '/agents/crew': typeof AppAgentsCrewIndexRoute
   '/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
 }
 export interface FileRoutesById {
@@ -191,24 +238,30 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/_app/agents': typeof AppAgentsRouteWithChildren
   '/_app/library': typeof AppLibraryRouteWithChildren
   '/_app/limits': typeof AppLimitsRoute
   '/_app/machines': typeof AppMachinesRouteWithChildren
+  '/_app/motion': typeof AppMotionRoute
   '/_app/sessions': typeof AppSessionsRouteWithChildren
   '/_app/system': typeof AppSystemRoute
   '/_app/usage': typeof AppUsageRouteWithChildren
+  '/_app/agents/new-thread': typeof AppAgentsNewThreadRoute
   '/_app/library/$': typeof AppLibrarySplatRoute
   '/_app/machines/$machine': typeof AppMachinesMachineRoute
   '/_app/machines/topology': typeof AppMachinesTopologyRoute
   '/_app/settings/$pane': typeof AppSettingsPaneRoute
   '/_app/usage/limits': typeof AppUsageLimitsRoute
+  '/_app/agents/': typeof AppAgentsIndexRoute
   '/_app/library/': typeof AppLibraryIndexRoute
   '/_app/machines/': typeof AppMachinesIndexRoute
   '/_app/sessions/': typeof AppSessionsIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/usage/': typeof AppUsageIndexRoute
+  '/_app/agents/crew/$id': typeof AppAgentsCrewIdRoute
+  '/_app/agents/t/$threadId': typeof AppAgentsTThreadIdRoute
   '/_app/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
-  '/_app/usage/$kind/$id': typeof AppUsageKindIdRoute
+  '/_app/agents/crew/': typeof AppAgentsCrewIndexRoute
   '/_app/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
 }
 export interface FileRouteTypes {
@@ -216,67 +269,84 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/agents'
     | '/library'
     | '/limits'
     | '/machines'
+    | '/motion'
     | '/sessions'
     | '/system'
     | '/usage'
+    | '/agents/new-thread'
     | '/library/$'
     | '/machines/$machine'
     | '/machines/topology'
     | '/settings/$pane'
     | '/usage/limits'
+    | '/agents/'
     | '/library/'
     | '/machines/'
     | '/sessions/'
     | '/settings/'
     | '/usage/'
+    | '/agents/crew/$id'
+    | '/agents/t/$threadId'
     | '/sessions/$machine/$sessionId'
-    | '/usage/$kind/$id'
+    | '/agents/crew/'
     | '/sessions/project/$machine/$folder'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/login'
     | '/limits'
+    | '/motion'
     | '/system'
+    | '/agents/new-thread'
     | '/library/$'
     | '/machines/$machine'
     | '/machines/topology'
     | '/settings/$pane'
     | '/usage/limits'
+    | '/agents'
     | '/library'
     | '/machines'
     | '/sessions'
     | '/settings'
     | '/usage'
+    | '/agents/crew/$id'
+    | '/agents/t/$threadId'
     | '/sessions/$machine/$sessionId'
-    | '/usage/$kind/$id'
+    | '/agents/crew'
     | '/sessions/project/$machine/$folder'
   id:
     | '__root__'
     | '/'
     | '/_app'
     | '/login'
+    | '/_app/agents'
     | '/_app/library'
     | '/_app/limits'
     | '/_app/machines'
+    | '/_app/motion'
     | '/_app/sessions'
     | '/_app/system'
     | '/_app/usage'
+    | '/_app/agents/new-thread'
     | '/_app/library/$'
     | '/_app/machines/$machine'
     | '/_app/machines/topology'
     | '/_app/settings/$pane'
     | '/_app/usage/limits'
+    | '/_app/agents/'
     | '/_app/library/'
     | '/_app/machines/'
     | '/_app/sessions/'
     | '/_app/settings/'
     | '/_app/usage/'
+    | '/_app/agents/crew/$id'
+    | '/_app/agents/t/$threadId'
     | '/_app/sessions/$machine/$sessionId'
-    | '/_app/usage/$kind/$id'
+    | '/_app/agents/crew/'
     | '/_app/sessions/project/$machine/$folder'
   fileRoutesById: FileRoutesById
 }
@@ -309,6 +379,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/agents': {
+      id: '/_app/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof AppAgentsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/library': {
       id: '/_app/library'
       path: '/library'
@@ -328,6 +405,13 @@ declare module '@tanstack/react-router' {
       path: '/machines'
       fullPath: '/machines'
       preLoaderRoute: typeof AppMachinesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/motion': {
+      id: '/_app/motion'
+      path: '/motion'
+      fullPath: '/motion'
+      preLoaderRoute: typeof AppMotionRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/sessions': {
@@ -350,6 +434,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/usage'
       preLoaderRoute: typeof AppUsageRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/_app/agents/': {
+      id: '/_app/agents/'
+      path: '/'
+      fullPath: '/agents/'
+      preLoaderRoute: typeof AppAgentsIndexRouteImport
+      parentRoute: typeof AppAgentsRoute
+    }
+    '/_app/agents/new-thread': {
+      id: '/_app/agents/new-thread'
+      path: '/new-thread'
+      fullPath: '/agents/new-thread'
+      preLoaderRoute: typeof AppAgentsNewThreadRouteImport
+      parentRoute: typeof AppAgentsRoute
     }
     '/_app/library/': {
       id: '/_app/library/'
@@ -421,19 +519,33 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppUsageLimitsRouteImport
       parentRoute: typeof AppUsageRoute
     }
+    '/_app/agents/crew/': {
+      id: '/_app/agents/crew/'
+      path: '/crew'
+      fullPath: '/agents/crew/'
+      preLoaderRoute: typeof AppAgentsCrewIndexRouteImport
+      parentRoute: typeof AppAgentsRoute
+    }
+    '/_app/agents/crew/$id': {
+      id: '/_app/agents/crew/$id'
+      path: '/crew/$id'
+      fullPath: '/agents/crew/$id'
+      preLoaderRoute: typeof AppAgentsCrewIdRouteImport
+      parentRoute: typeof AppAgentsRoute
+    }
+    '/_app/agents/t/$threadId': {
+      id: '/_app/agents/t/$threadId'
+      path: '/t/$threadId'
+      fullPath: '/agents/t/$threadId'
+      preLoaderRoute: typeof AppAgentsTThreadIdRouteImport
+      parentRoute: typeof AppAgentsRoute
+    }
     '/_app/sessions/$machine/$sessionId': {
       id: '/_app/sessions/$machine/$sessionId'
       path: '/$machine/$sessionId'
       fullPath: '/sessions/$machine/$sessionId'
       preLoaderRoute: typeof AppSessionsMachineSessionIdRouteImport
       parentRoute: typeof AppSessionsRoute
-    }
-    '/_app/usage/$kind/$id': {
-      id: '/_app/usage/$kind/$id'
-      path: '/$kind/$id'
-      fullPath: '/usage/$kind/$id'
-      preLoaderRoute: typeof AppUsageKindIdRouteImport
-      parentRoute: typeof AppUsageRoute
     }
     '/_app/sessions/project/$machine/$folder': {
       id: '/_app/sessions/project/$machine/$folder'
@@ -444,6 +556,26 @@ declare module '@tanstack/react-router' {
     }
   }
 }
+
+interface AppAgentsRouteChildren {
+  AppAgentsNewThreadRoute: typeof AppAgentsNewThreadRoute
+  AppAgentsIndexRoute: typeof AppAgentsIndexRoute
+  AppAgentsCrewIdRoute: typeof AppAgentsCrewIdRoute
+  AppAgentsTThreadIdRoute: typeof AppAgentsTThreadIdRoute
+  AppAgentsCrewIndexRoute: typeof AppAgentsCrewIndexRoute
+}
+
+const AppAgentsRouteChildren: AppAgentsRouteChildren = {
+  AppAgentsNewThreadRoute: AppAgentsNewThreadRoute,
+  AppAgentsIndexRoute: AppAgentsIndexRoute,
+  AppAgentsCrewIdRoute: AppAgentsCrewIdRoute,
+  AppAgentsTThreadIdRoute: AppAgentsTThreadIdRoute,
+  AppAgentsCrewIndexRoute: AppAgentsCrewIndexRoute,
+}
+
+const AppAgentsRouteWithChildren = AppAgentsRoute._addFileChildren(
+  AppAgentsRouteChildren,
+)
 
 interface AppLibraryRouteChildren {
   AppLibrarySplatRoute: typeof AppLibrarySplatRoute
@@ -494,13 +626,11 @@ const AppSessionsRouteWithChildren = AppSessionsRoute._addFileChildren(
 interface AppUsageRouteChildren {
   AppUsageLimitsRoute: typeof AppUsageLimitsRoute
   AppUsageIndexRoute: typeof AppUsageIndexRoute
-  AppUsageKindIdRoute: typeof AppUsageKindIdRoute
 }
 
 const AppUsageRouteChildren: AppUsageRouteChildren = {
   AppUsageLimitsRoute: AppUsageLimitsRoute,
   AppUsageIndexRoute: AppUsageIndexRoute,
-  AppUsageKindIdRoute: AppUsageKindIdRoute,
 }
 
 const AppUsageRouteWithChildren = AppUsageRoute._addFileChildren(
@@ -508,9 +638,11 @@ const AppUsageRouteWithChildren = AppUsageRoute._addFileChildren(
 )
 
 interface AppRouteChildren {
+  AppAgentsRoute: typeof AppAgentsRouteWithChildren
   AppLibraryRoute: typeof AppLibraryRouteWithChildren
   AppLimitsRoute: typeof AppLimitsRoute
   AppMachinesRoute: typeof AppMachinesRouteWithChildren
+  AppMotionRoute: typeof AppMotionRoute
   AppSessionsRoute: typeof AppSessionsRouteWithChildren
   AppSystemRoute: typeof AppSystemRoute
   AppUsageRoute: typeof AppUsageRouteWithChildren
@@ -519,9 +651,11 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppAgentsRoute: AppAgentsRouteWithChildren,
   AppLibraryRoute: AppLibraryRouteWithChildren,
   AppLimitsRoute: AppLimitsRoute,
   AppMachinesRoute: AppMachinesRouteWithChildren,
+  AppMotionRoute: AppMotionRoute,
   AppSessionsRoute: AppSessionsRouteWithChildren,
   AppSystemRoute: AppSystemRoute,
   AppUsageRoute: AppUsageRouteWithChildren,
