@@ -75,7 +75,9 @@ Gateways pair automatically: every gateway on the tailnet sharing allow list joi
 the mesh as soon as discovery reaches it, and an unclaimed one takes the peer's
 accounts. Mesh members receive accounts, chat history, limits and registry records,
 so keep the allow list to machines you trust. To add a removed machine again,
-turn on tailnet sharing and choose **Add** in System → Topology.
+turn on tailnet sharing and choose **Add** in System → Machines.
+Open a machine by name and choose **Worktree settings** from the Worktrees
+**⋯** menu to set its worktree folder and idle clean-up schedule.
 
 Objects are immutable and named by their SHA-256, and secrets are stripped before hashing, so machines converge on the same objects. Edits made on two machines merge three-way against their common ancestor; every machine computes the identical merge, so they agree without coordinating. A deletion wins over a concurrent edit.
 
@@ -103,7 +105,9 @@ the panel keeps its shells running. **Open as session** moves the selected shell
 to the session list. On a machine page, the shortcut opens a shell in that
 machine's home folder. Elsewhere it returns to the last chat terminal.
 Use **⌘⇧J** (**Ctrl+Shift+J** on Windows and Linux) to jump
-to the next session that needs you.
+to the next session that needs you. Open the command palette with **⌘K**
+(**Ctrl+K** on Windows and Linux, or **Ctrl+Shift+K** inside a terminal).
+On desktop, **⌘F** (**Ctrl+F** on Windows and Linux) opens Sessions view options.
 
 ## Connect an MCP client
 

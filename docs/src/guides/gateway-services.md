@@ -43,9 +43,9 @@ background gateway. Data remains in the same default state directory.
 ## Update the mesh
 
 The machine list can show **Needs update** while a machine is reachable.
-Topology shows the last known version and indicates where the state schema
+Machines shows the last known version and indicates where the state schema
 differs from the local gateway. Use **Update** on a machine or **Update all**
-in Topology to bring older machines up to the newest version in the mesh.
+in Machines to bring older machines up to the newest version in the mesh.
 CLI gateways select the newer of that mesh version and the latest stable
 GitHub release. They refuse updates to an equal or older version. For a gateway
 bundled with the macOS app, use **Agentpack → Check for Updates** to update the

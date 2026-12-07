@@ -49,14 +49,14 @@ Components live in `ui/src/components/kit/` (shell pieces in `ui/src/features/sh
 |---|---|---|
 | `AppWindow` | CSS grid | 3 rows: toolbar, content, phone tab bar on `--canvas`. No bottom status bar |
 | `ListDetail` | `ResizablePanelGroup` | Desktop wraps content in one raised `[data-slot=page]` (`bg-(--page)`, `--r-page`, `--e-page`, inset by `--gutter`). Phone switches pane by route |
-| `Toolbar`, `ToolbarButton` | `Button` | Unified with `--canvas`, pads for `--safe-*` and Chrome/Edge `display-mode: window-controls-overlay` (`app-region: drag` / `no-drag`). Leading: sidebar toggle for Sessions and Library, capsule view switcher (Sessions, Library, System; ⌘1–3 or ⌥⌘1–3, Ctrl off Mac), title (`--t-title`). Trailing: connection indicator, activity viewer, route tools, Command palette |
-| `ConnectionItem` | `Popover` | Appears when the gateway is unreachable, a machine is offline, or live updates pause. The menu shows the last live update and offers Reconnect alongside the machine list |
+| `Toolbar`, `ToolbarButton` | `Button` | Unified with `--canvas`, pads for `--safe-*` and Chrome/Edge `display-mode: window-controls-overlay` (`app-region: drag` / `no-drag`). Leading: desktop Sessions sidebar toggle, capsule view switcher (Sessions and System, ⌘1–2 or ⌥⌘1–2, Ctrl off Mac), title (`--t-title`). Trailing: connection glyph, activity viewer, route tools |
+| `ConnectionItem` | `Popover` | Appears when the gateway is unreachable, a machine is offline, or live updates pause. The glyph opens a popover with the last live update, Reconnect and the machine list |
 | `ActivityViewer` | `Button` + lazy `Popover` | Success shows for 4 s then folds into a history icon. The history keeps the last 20 successes below unresolved failures, with Retry and Dismiss. Undo appears on reversible successes and applies to the whole batch |
 | `SourceList`, `SourceRow`, `GroupHeader` | plain + roving tabindex | Row is `<Link>` or button. Selected row rises to `--page` with `--e-ctl` when unfocused and `--accent-fill` when the list is focused. Trailing `⋯` visible on hover or selection. Finder-style marking (⌘/Ctrl-click, Shift-click, Esc clears). `NotifyOffer` sits on the Needs-you header. `SystemSidebar` (`features/system/`) uses a fixed 80 px desktop rail with icons above labels, a divider before Settings, and dot badges. Phones use the full-width list with a Settings heading and inline badge text |
-| `TabBar` | `<nav>` | Phone only (`≤ 760 px`), 3 tabs (the System tab opens Usage; tapping it again opens the System list), height `calc(--tab-h + --safe-b)`. Sessions tab carries an amber Needs-you badge. Session details use the full height below the toolbar |
+| `TabBar` | `<nav>` | Phone only (`≤ 760 px`), two tabs (the System tab opens Usage; tapping it again opens the System list), height `calc(--tab-h + --safe-b)`. Sessions tab carries an amber Needs-you badge. Session details use the full height below the toolbar |
 | `SegmentedControl` | `ToggleGroup` | `--ctl-h` track (`--sunken`), `--ctl-h-sm` thumb (`--control-fill` + `--e-ctl`) |
 | Sliding thumb | CSS `::before` | Fills the selected segment or toolbar view link using its measured offset and width |
-| `FilterButton` | `Button` | Opens view options and uses `--accent-tint` and `--accent` while filters are active |
+| `FilterButton` | `Button` | Opens Usage filters or phone Sessions view options. Desktop Sessions opens view options with ⌘F or Ctrl+F. Active filters use `--accent-tint` and `--accent` |
 | `FilterFacet` | named group | Groups filter options by dimension and offers Any to clear that dimension |
 | `FilterChip` | toggle button | Shows an option and its count, dims unpressed zero counts, and tints pressed options |
 | `FilterToken` | two buttons | Shows the active value, labels its dimension, and offers separate edit and remove actions |
@@ -112,8 +112,7 @@ items. The ⋯ menu dims them. Keep Close last.
 Work's **History** section shows the latest three closed chats with **Reopen**.
 **Show all** opens the full History view. It groups chats by date and offers
 live text search and suggested Project, Machine and Agent filter tokens. Open
-a row to read the chat or use Reopen where available. The New session sheet also
-keeps its per-project History tab.
+a row to read the chat or use Reopen where available.
 
 **Project settings…** opens the project page in the main pane. **Install
 package…** opens the same page with search focused. One field searches installed

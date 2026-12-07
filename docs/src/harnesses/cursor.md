@@ -27,7 +27,7 @@ Sign in once through Agentpack on any enrolled machine. Agentpack shares Cursorâ
 
 ## Usage limits
 
-Cursor's limits are one monthly billing cycle with four windows: Included usage, Auto models, API models and, when a spending limit is set, On-demand. Reading them needs the shared file sign-in above: a login that exists only in the macOS keychain is not read. A machine with the CLI and no such login shows **Sign-in needed** on the Limits page.
+Cursor's limits are one monthly billing cycle with four windows: Included usage, Auto models, API models and, when a spending limit is set, On-demand. Reading them needs the shared file sign-in above: a login that exists only in the macOS keychain is not read. A machine with the CLI and no such login shows **Sign-in needed** in the Limits section of Usage.
 
 ## Workspace and the agents symlink
 

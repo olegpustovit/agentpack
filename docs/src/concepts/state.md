@@ -48,7 +48,7 @@ boundary. Pairing needs no approval: every gateway probes its allowed tailnet
 peers every 30 seconds and pairs with each one, and a gateway pairs any
 Tailscale-verified, allowed peer on that peer's first request. A fresh,
 unclaimed gateway takes the accounts of the first peer that has them; it never
-waits on another unclaimed gateway. Removing a peer in System → Topology stops
+waits on another unclaimed gateway. Removing a peer in System → Machines stops
 new sync and keeps it from pairing again until you choose **Add**; it does not
 erase copies already held by either machine.
 
@@ -83,9 +83,9 @@ Renaming changes shared metadata and can be done while the owner is offline.
 Forwarded writes carry the signed-in account only across explicitly approved mesh
 connections, and that account can modify only its own ACP conversations.
 
-Topology reads the recorded machine inventory locally and discovers allowed
+Machines reads the recorded machine inventory locally and discovers allowed
 Tailscale peers that can be added to the mesh. Sync liveness determines whether
-a machine is reachable. Topology shows how many batches remain from the origin
+a machine is reachable. Machines shows how many batches remain from the origin
 heads advertised by each peer, including origins that peer relays.
 
 ## Protocol and version skew
@@ -105,7 +105,7 @@ tombstone, the store can collect its conflict clock and retain a compact delete
 record for new peers.
 
 Peers need the same replication version. An older endpoint or a schema mismatch
-shows **Needs update** in Topology. The mesh retries after machines update. Use
+shows **Needs update** in Machines. The mesh retries after machines update. Use
 ordinary SQLite migrations. Foreground harness launch setup never opens state.db.
 
 ## One-time origin-log cutover
@@ -132,7 +132,7 @@ machine may be lost, and older peers show **Needs update** until they upgrade.
 
 ## Main gateway and archive
 
-Choose a machine that is usually available with `ap gateway main set`. Topology
+Choose a machine that is usually available with `ap gateway main set`. Machines
 shows its `Main` badge. `ap gateway main` reports its name and whether the archive
 is ready. No machine is automatically selected.
 

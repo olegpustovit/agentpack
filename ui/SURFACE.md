@@ -10,7 +10,7 @@ OWN-WORLD: The reference's system-font typography, light/dark surfaces, small na
 
 STORY: Select a session, inspect its live host grid, type alongside the local terminal, then inspect saved configurations and choose destinations before changing them. Offline work remains a reviewable draft.
 
-FIRST VIEWPORT: A 40px toolbar, resizable left Sessions list (220–420px), edge-to-edge terminal, and 24px status bar. Library uses a 300px list and inspector; System has one rail (Usage, Machines, then settings). Usage opens with each agent's remaining limit, then one hero metric, a scrubbable bar chart and Most used projects or agents, filtered from a toolbar popover by project, machine and agent. Unknown limits have no meter. At 390px, panes switch and dialogs become bottom sheets. Work includes recent
+FIRST VIEWPORT: A 48 px toolbar, resizable left Sessions list (220–420 px) and a terminal or chat in the main pane. System has one rail with Usage, Machines and Settings. Usage opens with each agent's remaining limit, then one hero metric, a scrubbable bar chart and Most used projects or agents, filtered from a toolbar popover by project, machine and agent. Unknown limits have no meter. At 390px, panes switch and dialogs become bottom sheets. Work includes recent
 closed chats and links to a date-grouped, searchable History view. The project
 page stays beside the Sessions sidebar on desktop and becomes a full-screen
 detail on phones. Its search covers installed items, the Library and the
