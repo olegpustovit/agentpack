@@ -126,7 +126,7 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
   return (
     <RowContextMenu>
       <RowContextMenuTrigger render={<div className="group/row relative" onKeyDown={openFromKeyboard} onDoubleClick={onDoubleClick} />}>
-        {(needs || selected) && <span aria-hidden className={cn("absolute inset-y-0.5 left-0", needs ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
+        {(needs || selected) && <span aria-hidden data-motion={needs ? "needs" : undefined} className={cn("absolute inset-y-0.5 left-0", needs ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
         {renaming ? (
           <div className="flex min-h-(--row-list) items-center px-(--s5) max-[760px]:px-(--margin)">
             <InlineRename row={session} onDone={() => onRenameEnd?.()} onCancel={() => onRenameEnd?.()} />
