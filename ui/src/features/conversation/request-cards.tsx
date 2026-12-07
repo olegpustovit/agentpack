@@ -254,7 +254,6 @@ function answerSummary(ask: ElicitationPayload, value?: string): string {
 function permissionVerb(tool?: string): string {
   switch (tool) {
     case "execute": case "terminal": case "Bash": return "run this command"
-    case "start_build": return "start this build"
     case "edit": return "edit this file"
     case "read": return "read this file"
     case "fetch": return "fetch this page"
@@ -363,7 +362,7 @@ export function PermissionCard({
         <div className="min-w-0 flex-1 basis-72">
           <div className="flex items-start gap-(--s4)">
             {who}
-            <p className="text-(length:--t-head) leading-tight font-[650] tracking-[-.01em]">Allow {agent || "the agent"} to {permissionVerb(perm.tool)}?</p>
+            <p className="text-(length:--t-head) leading-tight font-[650] tracking-[-.01em]">{perm.tool === "start_build" ? `${agent || "The agent"} wants to start a build` : `Allow ${agent || "the agent"} to ${permissionVerb(perm.tool)}?`}</p>
             {count && <span role="status" className="shrink-0 text-(length:--t-small) leading-5">{count}</span>}
           </div>
           {perm.summary && <pre data-slot="permission-command" className="mt-(--s2) max-h-32 overflow-auto font-(family-name:--mono) text-(length:--t-small) whitespace-pre-wrap break-words">{perm.summary}</pre>}

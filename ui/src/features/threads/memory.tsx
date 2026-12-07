@@ -24,8 +24,8 @@ export function Fact({ threadId, memory, onRemove, removed }: { threadId: string
           className="w-full border-0 border-b-2 border-(--edge) bg-transparent outline-none" />
       )}
       <p className="flex flex-wrap items-baseline gap-x-(--s5)">
-        <span className={cn(meta, "me-auto min-w-0")}>{memory.scope} · {memory.source}{removed && " · leaves at rebuild"}</span>
-        {onRemove ? !removed && <button type="button" className={act} onClick={onRemove}>Remove</button>
+        <span className={cn(meta, "me-auto min-w-0", onRemove && "basis-full")}>{memory.scope} · {memory.source}{removed && " · dropped from this thread"}</span>
+        {onRemove ? !removed && <button type="button" className={act} onClick={onRemove}>Drop from this thread</button>
           : <button type="button" className={act} onClick={() => setDraft(memory.text)}>Correct</button>}
         <button type="button" className={act} onClick={() => setSure(true)}>Forget</button>
       </p>
