@@ -401,23 +401,29 @@ func copyIncluded(source, destination string) error {
 }
 
 type worktreeEntry struct {
-	path   string
-	branch string
+	path     string
+	branch   string
+	bare     bool
+	prunable bool
 }
 
 func listWorktrees(ctx context.Context, main string) ([]worktreeEntry, error) {
-	out, err := runGit(ctx, gitTimeout, main, "worktree", "list", "--porcelain")
+	out, err := runGit(ctx, gitTimeout, main, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
 	var entries []worktreeEntry
-	for block := range strings.SplitSeq(strings.TrimSpace(out), "\n\n") {
+	for block := range strings.SplitSeq(out, "\x00\x00") {
 		var entry worktreeEntry
-		for line := range strings.SplitSeq(block, "\n") {
+		for line := range strings.SplitSeq(block, "\x00") {
 			if path, ok := strings.CutPrefix(line, "worktree "); ok {
 				entry.path = filepath.Clean(path)
 			} else if branch, ok := strings.CutPrefix(line, "branch "); ok {
 				entry.branch = strings.TrimPrefix(branch, "refs/heads/")
+			} else if line == "bare" {
+				entry.bare = true
+			} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
+				entry.prunable = true
 			}
 		}
 		if entry.path != "" {

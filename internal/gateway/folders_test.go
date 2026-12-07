@@ -197,7 +197,11 @@ func TestFoundFoldersUseBoundedDiscoveryAndLiveRecents(t *testing.T) {
 		}
 		return dir
 	}
-	repo := mark(".git", "projects", "repo")
+	repo := folderFixture(t, home, "projects", "repo")
+	if !gitAvailable() {
+		t.Skip("git is not installed")
+	}
+	git(t, repo, "init", "-q")
 	mark("agentpack.toml", "projects", "repo", "nested")
 	pack := mark("agentpack.toml", "src", "a", "b", "pack")
 	mark("agentpack.toml", "src", "a", "b", "pack", "too-deep")
@@ -250,8 +254,11 @@ func TestFoundFoldersReadOriginWithoutCheckoutStatus(t *testing.T) {
 	}
 	runGit("init", "-q", "-b", "main")
 	runGit("remote", "add", "origin", "https://user:secret@github.com/Octo/Tool.git")
+	clone := folderFixture(t, home, "projects", "z-clone")
+	git(t, clone, "init", "-q", "-b", "main")
+	git(t, clone, "remote", "add", "origin", "git@github.com:octo/tool.git")
 	rows, err := g.foundFolders(t.Context())
-	if err != nil || len(rows) != 1 || rows[0].Directory != repo || rows[0].Git != nil || rows[0].ProjectOrigin != "github.com/octo/tool" {
+	if err != nil || len(rows) != 1 || rows[0].Directory != repo || rows[0].Git != nil || rows[0].Key != "github.com/octo/tool" || len(rows[0].Checkouts) != 2 {
 		t.Fatalf("found should include only the normalized origin: %+v %v", rows, err)
 	}
 	listing, err := g.listFolders(t.Context(), filepath.Dir(repo))
@@ -263,6 +270,9 @@ func TestFoundFoldersReadOriginWithoutCheckoutStatus(t *testing.T) {
 	}
 	if err := remember(g.options.Home, session.SessionInfo{Directory: repo, Harness: "codex"}); err != nil {
 		t.Fatal(err)
+	}
+	if found, err := g.foundFolders(t.Context()); err != nil || len(found) != 0 {
+		t.Fatalf("discovery showed a clone of a recent project: %+v, %v", found, err)
 	}
 	rows, err = g.projects(t.Context(), "")
 	if err != nil || len(rows) != 1 || rows[0].ProjectOrigin != "github.com/octo/tool" {
@@ -308,6 +318,8 @@ func TestBrowserStartsInNewFolder(t *testing.T) {
 	}
 	chat := folderFixture(t, folderTestHome(t), "Documents", "chat")
 	terminal := t.TempDir()
+	write(t, filepath.Join(chat, "agentpack.toml"), "")
+	write(t, filepath.Join(terminal, "agentpack.toml"), "")
 	mcp := &session.Actor{Kind: "mcp", User: "viewer@example.com"}
 	for i, tc := range []struct {
 		dir, transport string

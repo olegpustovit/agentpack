@@ -202,7 +202,10 @@ func (g *Gateway) listFolders(ctx context.Context, path string) (folderListing, 
 	if len(folders) == 0 {
 		folders = append(folders, folder)
 	}
-	rows := g.browsableRows(ctx, folders, true)
+	rows, err := g.browsableRows(ctx, folders, path)
+	if err != nil {
+		return out, err
+	}
 	out.Row = &rows[0]
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -250,28 +253,29 @@ func browsableFolder(dir string) (network.RecentFolder, error) {
 	return network.RecentFolder{SessionInfo: session.SessionInfo{Directory: dir, FolderID: identity}, Available: err == nil}, err
 }
 
-func (g *Gateway) browsableRows(ctx context.Context, folders []network.RecentFolder, explicit bool) []ProjectRow {
+func (g *Gateway) browsableRows(ctx context.Context, folders []network.RecentFolder, selected string) ([]ProjectRow, error) {
 	for i := range folders {
 		dir := folders[i].Directory
 		// Browsing a protected folder is explicit. Its parent's listing only sees its name.
-		if !explicit || !paths.RequiresUserAccess(dir) {
+		if selected == "" || !paths.RequiresUserAccess(dir) {
 			folders[i].DetailsDeferred = environment.ProjectRequiresUserAccess(dir, "") || backgroundGitDeferred(dir)
 		}
 	}
-	g.projectPacksDiscovered(ctx, folders)
-	rows, _ := projectRows(ctx, folders, g.options.Packages)
+	rows, err := g.projectRows(ctx, folders, nil, selected)
+	if err != nil {
+		return nil, err
+	}
 	for i := range rows {
 		row := &rows[i]
 		if row.Error != "" {
 			obs.From(ctx).Fail(errors.New("couldn't read folder package contents"))
 			row.Error = "Folder package contents are unavailable."
 		}
-		// Discovery reads the origin in projectRows. Checkout details are for an opened folder.
-		if explicit && !row.DetailsDeferred && folderMarker(row.Directory, ".git") && gitAvailable() {
+		if selected != "" && !row.DetailsDeferred && folderMarker(row.Directory, ".git") && gitAvailable() {
 			row.Git = projectGit(ctx, row.Directory, false)
 		}
 	}
-	return rows
+	return rows, nil
 }
 
 func (g *Gateway) serveFoundFolders(w http.ResponseWriter, r *http.Request) {
@@ -294,18 +298,34 @@ func (g *Gateway) foundFolders(ctx context.Context) ([]ProjectRow, error) {
 	}
 	if time.Since(g.found.at) >= 10*time.Minute {
 		// Discovery skips checkout status and keeps the request's total bound.
-		rows := g.browsableRows(ctx, discoverFolders(ctx, home, g.options.Home), false)
+		rows, err := g.browsableRows(ctx, discoverFolders(ctx, home, g.options.Home), "")
+		if err != nil {
+			return nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		g.found.at, g.found.rows = time.Now(), rows
 	}
+	node, err := g.store.NodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	folders := network.RecentFolders(recent)
+	for i := range folders {
+		if folders[i].Available && !folders[i].DetailsDeferred {
+			folders[i].DetailsDeferred = environment.ProjectRequiresUserAccess(folders[i].Directory, "") || backgroundGitDeferred(folders[i].Directory)
+		}
+	}
 	used := make(map[string]bool, len(recent))
-	for _, entry := range recent {
-		used[filepath.Clean(entry.Directory)] = true
+	for dir, identity := range projectIdentities(ctx, node, folders) {
+		used[dir] = true
+		if identity.key != "" {
+			used[identity.key] = true
+		}
 	}
 	rows := slices.Clone(g.found.rows)
-	return slices.DeleteFunc(rows, func(row ProjectRow) bool { return used[row.Directory] }), nil
+	return slices.DeleteFunc(rows, func(row ProjectRow) bool { return used[row.Directory] || used[row.Key] }), nil
 }
 
 func discoverFolders(ctx context.Context, home, dataHome string) []network.RecentFolder {

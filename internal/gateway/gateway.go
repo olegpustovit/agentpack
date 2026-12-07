@@ -661,9 +661,9 @@ func (g *Gateway) knownDirectory(ctx context.Context, directory string) bool {
 			SELECT folder_id FROM sessions WHERE node_id=`+state.LocalNodeSQL+`
 			AND hidden=0 AND transport<>'shell' AND directory=?
 			ORDER BY last_used DESC,id DESC LIMIT 1
-		) WHERE folder_id=?
+	) WHERE folder_id=?
 	)`, filepath.Clean(directory), identity).Scan(&known)
-	return err == nil && known
+	return err == nil && (known || g.knownProjectCheckout(ctx, directory))
 }
 
 func NodeRequest(ctx context.Context, home, method, path string, body ...io.Reader) ([]byte, error) {

@@ -31,6 +31,7 @@ func projectsHome(t *testing.T) string {
 func TestProjectsGroupsLaunchesIntoOneRow(t *testing.T) {
 	home := projectsHome(t)
 	directory := t.TempDir()
+	write(t, paths.ManifestPath(directory), "")
 	for _, launch := range []session.SessionInfo{
 		{Directory: directory, Harness: "claude", Mode: "default"},
 		{Directory: directory, Harness: "codex", Mode: "default"},
@@ -42,7 +43,7 @@ func TestProjectsGroupsLaunchesIntoOneRow(t *testing.T) {
 	}
 	var mu sync.Mutex
 	calls := 0
-	rows, err := testProjects(home, func(_ context.Context, _ string) (network.ProjectContents, error) {
+	rows, err := testProjects(t, home, func(_ context.Context, _ string) (network.ProjectContents, error) {
 		mu.Lock()
 		calls++
 		mu.Unlock()
@@ -59,9 +60,127 @@ func TestProjectsGroupsLaunchesIntoOneRow(t *testing.T) {
 	}
 }
 
+func TestProjectsGroupsClonesAndTheirWorktrees(t *testing.T) {
+	home := projectsHome(t)
+	main := gitRepo(t)
+	pathsRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(pathsRoot, "clone")
+	git(t, main, "clone", "-q", "--", main, clone)
+	git(t, main, "remote", "add", "origin", "https://github.com/acme/project.git")
+	git(t, clone, "remote", "set-url", "origin", "git@github.com:acme/project")
+	userTree := filepath.Join(pathsRoot, "feature checkout")
+	agentTree := filepath.Join(worktreesRoot(home), "project", "agent-feature")
+	git(t, main, "worktree", "add", "-b", "feature", userTree)
+	git(t, clone, "worktree", "add", "-b", "ap/feature", agentTree)
+	write(t, filepath.Join(userTree, "dirty"), "untracked")
+	g, _ := identityGateway(t, home, nil)
+	for i, dir := range []string{main, clone, userTree} {
+		identity, err := network.FolderIdentity(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := session.SessionInfo{
+			ID: filepath.Base(dir), Directory: dir, FolderID: identity, Harness: "codex", Transport: "acp",
+			LastUsed: time.Unix(int64(i+1), 0), ProjectKey: "github.com/acme/project",
+		}
+		if err := session.UpsertSession(t.Context(), g.store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := g.projects(t.Context(), "")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("projects: %+v, %v", rows, err)
+	}
+	row := rows[0]
+	if row.Key != "github.com/acme/project" || row.Directory != clone || len(row.Checkouts) != 4 {
+		t.Fatalf("project and checkouts: %+v", row)
+	}
+	if row.Checkouts[0].Kind != "main" || row.Checkouts[1].Kind != "clone" {
+		t.Fatalf("main checkouts should precede worktrees: %+v", row.Checkouts)
+	}
+	for _, tree := range row.Checkouts[2:] {
+		if tree.Kind != "worktree" || tree.AgentpackWorktree != (tree.Branch == "ap/feature") {
+			t.Fatalf("worktree classification: %+v", tree)
+		}
+		if tree.Branch == "feature" && (tree.Main != main || tree.Dirty != 1 || tree.Sessions != 1) {
+			t.Fatalf("user checkout details: %+v", tree)
+		}
+	}
+	selected, err := g.projects(t.Context(), agentTree)
+	if err != nil || len(selected) != 1 || selected[0].Directory != agentTree || len(selected[0].Checkouts) != 4 {
+		t.Fatalf("explicit checkout: %+v, %v", selected, err)
+	}
+	ctx := session.WithActor(t.Context(), session.BrowserActor("owner@example.com"))
+	if !g.knownDirectory(ctx, agentTree) {
+		t.Fatal("a browser project action should accept the discovered linked checkout")
+	}
+}
+
+func TestRemoveProjectCheckoutsRequiresConfirmationAndOnlyForgetsMain(t *testing.T) {
+	main := gitRepo(t)
+	linked := filepath.Join(t.TempDir(), "feature")
+	git(t, main, "worktree", "add", "-b", "feature", linked)
+	write(t, filepath.Join(linked, "dirty"), "untracked")
+	home := projectsHome(t)
+	g, _ := identityGateway(t, home, nil)
+	parked := filepath.Join(worktreesRoot(home), "repo", "park-me")
+	git(t, main, "worktree", "add", "-b", "ap/park-me", parked)
+	write(t, filepath.Join(parked, "keep"), "preserve this change")
+	if err := remember(home, session.SessionInfo{Directory: main, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(force bool, directories ...string) []checkoutRemoval {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		g.serveRemoveCheckouts(w, httptest.NewRequest(http.MethodDelete, "/api/projects/checkouts", strings.NewReader(string(body))))
+		var out struct{ Results []checkoutRemoval }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); w.Code != http.StatusOK || err != nil || len(out.Results) != len(directories) {
+			t.Fatalf("remove: %d %s (%v)", w.Code, w.Body, err)
+		}
+		return out.Results
+	}
+	if got := remove(false, linked)[0]; got.Error != "dirty" || got.Removed {
+		t.Fatalf("dirty checkout was not refused: %+v", got)
+	}
+	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: "session-open", Directory: linked, Transport: "acp", ProjectKey: "local:node:" + filepath.Join(main, ".git")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := remove(false, linked)[0]; got.Error != "open_chat" || got.Removed {
+		t.Fatalf("open chat was not refused: %+v", got)
+	}
+	results := remove(true, linked, parked, main)
+	if !results[0].Removed || results[0].Error != "" || !results[1].Removed || results[1].Error != "" || !results[2].Forgotten || results[2].Removed || results[2].Error != "" {
+		t.Fatalf("batch remove: %+v", results)
+	}
+	if _, err := os.Stat(linked); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("linked checkout still exists: %v", err)
+	}
+	if out := git(t, main, "show", parkRef("park-me")+":keep"); out != "preserve this change" || !refExists(t, main, "refs/heads/ap/park-me") {
+		t.Fatal("agentpack worktree removal should preserve its branch and uncommitted file")
+	}
+	fileIs(t, filepath.Join(main, "README.md"), "hello\n")
+	if !refExists(t, main, "refs/heads/feature") || g.knownDirectory(t.Context(), main) {
+		t.Fatal("expected the branch to remain and the main checkout to be forgotten")
+	}
+	if saved, err := g.allLocalSessions(t.Context()); err != nil || len(saved) != 1 || saved[0].ID != "session-open" || saved[0].ProjectKey == "" {
+		t.Fatalf("worktree removal should preserve its chat: %+v, %v", saved, err)
+	}
+	if rows, err := g.projects(t.Context(), ""); err != nil || len(rows) != 0 {
+		t.Fatalf("removed and forgotten checkouts still appeared in projects: %+v, %v", rows, err)
+	}
+}
+
 func TestProjectsMergesTrailingSlashDuplicates(t *testing.T) {
 	home := projectsHome(t)
 	directory := t.TempDir()
+	write(t, paths.ManifestPath(directory), "")
 	identity, err := network.FolderIdentity(directory)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +196,7 @@ func TestProjectsMergesTrailingSlashDuplicates(t *testing.T) {
 			t.Fatal(i, err)
 		}
 	}
-	rows, err := testProjects(home, func(_ context.Context, _ string) (network.ProjectContents, error) {
+	rows, err := testProjects(t, home, func(_ context.Context, _ string) (network.ProjectContents, error) {
 		return network.ProjectContents{}, nil
 	})
 	if err != nil {
@@ -94,14 +213,15 @@ func TestProjectsMergesTrailingSlashDuplicates(t *testing.T) {
 func TestProjectsDoesNotReadUnavailableFolder(t *testing.T) {
 	home := projectsHome(t)
 	directory := t.TempDir()
-	if err := remember(home, session.SessionInfo{Directory: directory, Harness: "claude", Mode: "default"}); err != nil {
+	write(t, paths.ManifestPath(directory), "")
+	if err := remember(home, session.SessionInfo{Directory: directory, Harness: "claude", Mode: "default", ProjectKey: "dir:node:" + directory}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(directory); err != nil {
 		t.Fatal(err)
 	}
 	var read []string
-	rows, err := testProjects(home, func(_ context.Context, dir string) (network.ProjectContents, error) {
+	rows, err := testProjects(t, home, func(_ context.Context, dir string) (network.ProjectContents, error) {
 		read = append(read, dir)
 		return network.ProjectContents{}, nil
 	})
@@ -127,12 +247,14 @@ func TestProjectsIsolatesFailingFolder(t *testing.T) {
 	home := projectsHome(t)
 	good := t.TempDir()
 	bad := t.TempDir()
+	write(t, paths.ManifestPath(good), "")
+	write(t, paths.ManifestPath(bad), "")
 	for _, directory := range []string{good, bad} {
 		if err := remember(home, session.SessionInfo{Directory: directory, Harness: "claude", Mode: "default"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rows, err := testProjects(home, func(_ context.Context, dir string) (network.ProjectContents, error) {
+	rows, err := testProjects(t, home, func(_ context.Context, dir string) (network.ProjectContents, error) {
 		if dir == bad {
 			return network.ProjectContents{}, errors.New("lock unreadable")
 		}
@@ -156,6 +278,7 @@ func TestProjectsIsolatesFailingFolder(t *testing.T) {
 func TestForgetRecentWithoutHarnessOrModeRemovesWholeFolder(t *testing.T) {
 	home := projectsHome(t)
 	directory := t.TempDir()
+	write(t, paths.ManifestPath(directory), "")
 	other := t.TempDir()
 	for _, launch := range []session.SessionInfo{
 		{Directory: directory, Harness: "claude", Mode: "default"},
@@ -178,13 +301,14 @@ func TestForgetRecentWithoutHarnessOrModeRemovesWholeFolder(t *testing.T) {
 	}
 }
 
-// testProjects groups the launches recorded under home the way GET /api/projects does, without git.
-func testProjects(home string, contents func(context.Context, string) (network.ProjectContents, error)) ([]ProjectRow, error) {
+// testProjects exercises the same grouping as GET /api/projects.
+func testProjects(t *testing.T, home string, contents func(context.Context, string) (network.ProjectContents, error)) ([]ProjectRow, error) {
 	recent, err := network.Recent(home)
 	if err != nil {
 		return nil, err
 	}
-	return projectRows(context.Background(), withoutWorktrees(home, network.RecentFolders(recent)), contents)
+	g := &Gateway{options: GatewayOptions{Home: home, Packages: contents}, store: statetest.Open(t, home)}
+	return g.projectRows(t.Context(), network.RecentFolders(recent), nil, "")
 }
 
 func TestSaveProjectSettingsReportsRenameRejection(t *testing.T) {

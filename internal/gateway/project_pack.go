@@ -881,21 +881,3 @@ func (g *Gateway) promoteLocalPack(ctx context.Context, key, directory string) e
 	}
 	return g.bindPackCheckouts(ctx, key, directory)
 }
-
-// projectPacksDiscovered records bindings before package reads in newly discovered checkouts.
-func (g *Gateway) projectPacksDiscovered(ctx context.Context, folders []network.RecentFolder) {
-	if g.options.Library.Store == nil {
-		return
-	}
-	for _, folder := range folders {
-		if ctx.Err() != nil {
-			return
-		}
-		if !folder.Available || folder.DetailsDeferred {
-			continue
-		}
-		if key, _, _, err := packIdentity(ctx, g.store, folder.Directory); err == nil && key != "" {
-			g.projectPackState(ctx, key, folder.Directory)
-		}
-	}
-}
