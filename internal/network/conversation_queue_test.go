@@ -23,6 +23,7 @@ type fakeTurn struct {
 	entries []acp.LogEntry
 	stop    string
 	advance time.Duration // moves the fake clock during the turn
+	err     error         // what the agent answers the prompt with
 }
 
 // fakeAgent is an ACP agent the test drives one turn at a time.
@@ -53,6 +54,9 @@ func newFakeAgentSession(t *testing.T, history ...acp.LogEntry) (*ConversationSe
 		agent.mu.Unlock()
 		for _, entry := range turn.entries {
 			log.Append(entry.Kind, 1, entry.Payload)
+		}
+		if turn.err != nil {
+			return turn.err
 		}
 		log.Append("turn_end", 1, MustRawJSON(map[string]string{"stopReason": cmp.Or(turn.stop, "end_turn")}))
 		return nil

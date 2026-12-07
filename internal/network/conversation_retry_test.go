@@ -2,11 +2,13 @@ package network
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp"
 )
 
@@ -107,4 +109,53 @@ func waitReleased(session *ConversationSession) {
 		session.mu.Lock()
 	}
 	session.mu.Unlock()
+}
+
+// An agent whose Claude Code process was killed answers every later prompt with Resource not found:
+// the chat stops sending to it and asks the worker for a new agent, keeping the queued prompt.
+func TestLostAgentSessionIsReplaced(t *testing.T) {
+	session, agent := newFakeAgentSession(t)
+	lost := make(chan struct{}, 4)
+	session.agentLost = func() { lost <- struct{}{} }
+	if _, _, err := session.Submit(context.Background(), acp.PromptInput{Text: "work"}, false); err != nil {
+		t.Fatal(err)
+	}
+	agent.nextPrompt(t)
+	if _, _, err := session.Submit(context.Background(), acp.PromptInput{Text: "queued"}, false); err != nil {
+		t.Fatal(err)
+	}
+	agent.turns <- fakeTurn{err: &sdkacp.RequestError{Code: -32002, Message: "Resource not found"}}
+	select {
+	case <-lost:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lost agent was not replaced")
+	}
+	waitReleased(session)
+	select {
+	case input := <-agent.prompts:
+		t.Fatalf("sent %q to the lost agent", input.Text)
+	default:
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !session.agentExited || len(session.Queue) != 1 {
+		t.Fatalf("exited=%v queue=%d", session.agentExited, len(session.Queue))
+	}
+}
+
+func TestLostAgentSession(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{&sdkacp.RequestError{Code: -32002, Message: "Resource not found"}, true},
+		{&sdkacp.RequestError{Code: -32603, Message: "Internal error: The Claude Agent process exited unexpectedly. Please start a new session."}, true},
+		{&sdkacp.RequestError{Code: -32603, Message: "Internal error"}, false},
+		{errors.New("Resource not found"), false},
+		{nil, false},
+	} {
+		if got := lostAgentSession(c.err); got != c.want {
+			t.Errorf("%v: got %v", c.err, got)
+		}
+	}
 }

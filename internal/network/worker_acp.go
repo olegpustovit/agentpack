@@ -608,7 +608,6 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 		// An adapter saves a session only after its first prompt, and a transcript can be deleted or
 		// left on another machine; a chat must never be stuck on an ID its agent cannot find.
 		var requestErr *sdkacp.RequestError
-		const resourceNotFound = -32002
 		if !errors.As(err, &requestErr) || requestErr.Code != resourceNotFound {
 			return acpSessionSetup{}, fmt.Errorf("acp session/load: %w", err)
 		}
@@ -1453,6 +1452,19 @@ func NeedsSignIn(err error) bool {
 
 func revokedSignInMessage(msg string) bool {
 	return strings.Contains(msg, "access token could not be refreshed") || strings.Contains(msg, "refresh token was revoked")
+}
+
+// resourceNotFound is ACP's error for a session the agent does not have.
+const resourceNotFound = -32002
+
+// lostAgentSession reports a prompt refused because the agent no longer has its session, such as
+// claude-agent-acp after its Claude Code process was killed.
+func lostAgentSession(err error) bool {
+	var request *sdkacp.RequestError
+	if !errors.As(err, &request) {
+		return false
+	}
+	return request.Code == resourceNotFound || strings.Contains(request.Message, "process exited unexpectedly")
 }
 
 // logFailedTurn explains a prompt the agent refused, such as one that needs a sign-in, and ends
