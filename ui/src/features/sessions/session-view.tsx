@@ -16,7 +16,7 @@ const toggled = <T,>(values: T[], value: T) => values.includes(value) ? values.f
 export default function SessionView({
   anchor, open, onOpenChange, filter, group, sessions, machines, onFilter, onGroup, onReset, refresh, isDefault,
 }: {
-  anchor: RefObject<HTMLButtonElement | null>
+  anchor: RefObject<HTMLElement | null>
   open: boolean
   onOpenChange: (open: boolean) => void
   filter: SessionFilter
@@ -48,7 +48,6 @@ export default function SessionView({
       <PopoverContent anchor={anchor} align="start" sideOffset={6} aria-label="View options"
         // Focus the search field, except on touch, where it would raise the keyboard over the filters.
         initialFocus={(type) => type !== "touch" && !matchMedia("(pointer: coarse)").matches}
-        finalFocus={anchor}
         className="w-80 gap-0 rounded-(--r-pop) bg-(--raised) p-0 text-(length:--fs) shadow-(--e-pop) ring-0">
         <div className="flex flex-col gap-(--s5) p-(--s5)">
           <SearchField

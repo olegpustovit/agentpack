@@ -101,9 +101,6 @@ test.describe("kit styling", () => {
     await expect(row).toBeVisible()
     // Link text takes the foreground, not an accent link colour.
     expect(await style(row, "color")).toBe(await page.locator("body").evaluate((body) => getComputedStyle(body).color))
-    // A real font-size utility: the toolbar subtitle is the 11 px token.
-    await expect(page.getByText("2 sessions on 1 machine")).toBeVisible()
-    expect(await style(page.getByText("2 sessions on 1 machine"), "font-size")).toBe("11px")
   })
 
   test("the selected row is painted and keeps contrast off focus", async ({ page }) => {
@@ -122,7 +119,8 @@ test.describe("kit styling", () => {
   test("segmented controls show which segment is on", async ({ page }) => {
     await desktop(page)
     await page.goto("/sessions?group=machine")
-    await page.getByRole("button", { name: "View options", exact: true }).click()
+    await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+    await page.keyboard.press("ControlOrMeta+f")
     const track = page.locator('[data-slot="segmented-control"]').filter({ has: page.getByRole("button", { name: "Machine", exact: true }) })
     const on = track.getByRole("button", { name: "Machine", exact: true })
     await expect(on).toHaveAttribute("aria-pressed", "true")
@@ -551,7 +549,8 @@ test.describe("session list behaviour", () => {
   test("?q filters rows and survives reload", async ({ page }) => {
     await desktop(page)
     await page.goto("/sessions")
-    await page.getByRole("button", { name: "View options" }).click()
+    await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+    await page.keyboard.press("ControlOrMeta+f")
     await page.getByRole("searchbox", { name: "Filter sessions" }).fill("another")
     await expect(page).toHaveURL(/q=another/)
     await expect(page.locator('[data-row-key="local:local-one"]')).toHaveCount(0)
@@ -813,7 +812,9 @@ test("a stop in progress shows on its row until it finishes", async ({ page, isM
 
 test.describe("kit styling for filters", () => {
   test("active triggers, pressed chips and removable tokens use the accent tint", async ({ page }) => {
-    await desktop(page)
+    // The phone toolbar keeps the View options button; desktop opens it with ⌘F.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await mockAPI(page)
     await page.goto("/sessions?status=stopped")
     const trigger = page.getByRole("button", { name: "View options, 1 filter on", exact: true })
     const token = page.getByRole("button", { name: "Status: Stopped. Edit filters", exact: true })

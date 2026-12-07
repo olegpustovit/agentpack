@@ -142,7 +142,7 @@ test("phone session detail frees the tab space and Back preserves list filters",
   await expect(page).toHaveURL(/\/sessions\?tab=all&q=Alpha&group=machine$/)
 })
 
-test("the skip link and palette are visible entry points and Settings moves focus to its detail heading", async ({ page, isMobile }) => {
+test("the skip link and ⌘K palette are entry points and Settings moves focus to its detail heading", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop keyboard")
   await mockAPI(page)
   await page.goto("/settings/general")
@@ -156,28 +156,8 @@ test("the skip link and palette are visible entry points and Settings moves focu
   const heading = page.getByRole("heading", { level: 1 })
   await expect(heading).toHaveCount(1)
   await expect(heading).toBeFocused()
-  await page.getByRole("button", { name: "Command palette" }).click()
+  await page.keyboard.press("ControlOrMeta+k")
   await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible()
-})
-
-test("the Command palette stays in reach in the 320 px Sessions toolbar", async ({ page }) => {
-  await mockAPI(page)
-  await page.setViewportSize({ width: 320, height: 568 })
-  await page.goto("/sessions")
-  const toolbar = page.locator('[data-slot="toolbar"]')
-  const commands = toolbar.getByRole("button", { name: "Command palette" })
-  await expect(commands).toBeVisible()
-  const box = (await commands.boundingBox())!
-  expect(box.x).toBeGreaterThanOrEqual(0)
-  expect(box.x + box.width).toBeLessThanOrEqual(320)
-  expect(box.width).toBeGreaterThanOrEqual(44)
-  expect(box.height).toBeGreaterThanOrEqual(44)
-  await commands.click()
-  const palette = page.getByRole("dialog", { name: "Command palette" })
-  await expect(palette).toBeVisible()
-  const bounds = (await palette.boundingBox())!
-  expect(bounds.x).toBeGreaterThanOrEqual(0)
-  expect(bounds.x + bounds.width).toBeLessThanOrEqual(320)
 })
 
 test("the palette names the branch and requires confirmation before pushing it", async ({ page, isMobile }) => {
@@ -195,7 +175,8 @@ test("the palette names the branch and requires confirmation before pushing it",
     return route.fulfill({ json: { created: true, url: "https://github.com/example/review/pull/12" } })
   })
   await page.goto("/sessions/local/local-one")
-  await page.getByRole("button", { name: "Command palette" }).click()
+  await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+  await page.keyboard.press("ControlOrMeta+k")
   const search = page.getByRole("combobox", { name: "Search sessions and commands" })
   await search.fill("Create pull request")
   await page.getByRole("option", { name: "Create pull request…" }).click()

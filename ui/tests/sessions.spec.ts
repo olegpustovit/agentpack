@@ -531,7 +531,7 @@ test("Refresh rereads sessions", async ({ page }) => {
 
   reply = renamed
   const before = fetches
-  await page.getByRole("button", { name: "View options" }).click()
+  await page.keyboard.press("ControlOrMeta+f")
   const refresh = page.getByRole("dialog", { name: "View options" }).getByRole("button", { name: "Refresh", exact: true })
   await refresh.click()
   await expect.poll(() => fetches).toBeGreaterThan(before)
@@ -660,7 +660,8 @@ test("the palette reviews Stop agent before making a request", async ({ page }) 
     return route.fulfill({ json: {} })
   })
   await page.goto("/sessions/local/s1")
-  await page.getByRole("button", { name: "Command palette" }).click()
+  await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+  await page.keyboard.press("ControlOrMeta+k")
   await page.getByRole("combobox", { name: "Search sessions and commands" }).fill("Stop Claude")
   await page.getByRole("option", { name: "Stop Claude" }).click()
   const alert = page.getByRole("alertdialog")
@@ -688,7 +689,8 @@ test("the palette names what Close stops before sending the request", async ({ p
     return route.fulfill({ json: {} })
   })
   await page.goto("/sessions/local/s1?group=machine")
-  await page.getByRole("button", { name: "Command palette" }).click()
+  await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+  await page.keyboard.press("ControlOrMeta+k")
   await page.getByRole("combobox", { name: "Search sessions and commands" }).fill("Close session")
   const close = page.getByRole("option", { name: "Close session…", exact: true })
   await close.click()
@@ -797,7 +799,7 @@ test("phone Work returns to the review group and clears its unread row", async (
   const expired = { ...sessions[1], id: "expired", name: "Lint cleanup", transport: "acp", conversation_state: "needs_you" }
   reply = [...working, review, { ...review, id: "remaining", name: "Design sweep" }, expired]
   await page.goto("/sessions")
-  await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible()
+  await expect(page.getByRole("form", { name: "Start a task" })).toBeVisible()
   await expect(page.getByRole("navigation", { name: "Tabs" }).getByRole("link", { name: "Sessions", exact: true })).toBeVisible()
   const group = page.getByRole("region", { name: "Ready for review" })
   const reviewRow = group.getByRole("listitem").filter({ has: page.getByRole("link", { name: "Docs sweep", exact: true }) })
@@ -822,7 +824,7 @@ test("a phone deep link marks a chat seen while the list is unmounted", async ({
   await page.goto("/sessions/local/unread")
   await expect(page.getByRole("heading", { name: "Unread report", level: 1 })).toBeVisible()
   await page.getByRole("link", { name: "Back to Sessions" }).click()
-  await expect(page.getByText("Nothing needs attention", { exact: true })).toBeVisible()
+  await expect(page.getByText("All caught up", { exact: true })).toBeVisible()
   await expect(page.getByRole("region", { name: "Ready for review" })).toHaveCount(0)
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("agentpack.sessions.seen") ?? "{}")["local:unread"])).toBeGreaterThan(0)
 })

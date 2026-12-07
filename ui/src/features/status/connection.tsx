@@ -30,11 +30,12 @@ export function ConnectionItem() {
   const lastUpdate = paused?.lastReceivedAt
     ? new Date(paused.lastReceivedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : undefined
+  const title = !unreachable && lastUpdate ? `${label} · last event ${lastUpdate}` : label
 
   return (
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          render={<button type="button" title={label} className="activity-in inline-flex h-(--ctl-h) min-w-0 items-center gap-(--s3) rounded-full px-(--s3) text-(length:--fs-sm) text-(--fg2) hover:bg-(--hover)" />}
+          render={<button type="button" aria-label={label} title={title} className="activity-in inline-flex size-(--ctl-h) shrink-0 items-center justify-center rounded-full hover:bg-(--hover)" />}
         >
           <span
             aria-hidden
@@ -43,10 +44,6 @@ export function ConnectionItem() {
               "border-dashed border-(--fg3)", // shown only when something is down
             )}
           />
-          <span className="truncate">
-            {label}
-            {!unreachable && lastUpdate && <span className="max-[760px]:hidden">{` · last event ${lastUpdate}`}</span>}
-          </span>
         </PopoverTrigger>
         <PopoverContent side="bottom" align="end" className="w-70 rounded-(--r-pop) bg-(--raised) p-(--s4) shadow-(--e-pop) ring-0">
           {paused && (

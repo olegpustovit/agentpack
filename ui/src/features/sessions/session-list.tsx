@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ChevronRight, Ellipsis, History, Laptop, Package, Plus, Server, Settings, X, type LucideIcon } from "lucide-react"
@@ -108,7 +108,8 @@ export function SessionList() {
   const isDefault = tokens.length === 0 && groupMode === "project"
   const [viewOpen, setViewOpen] = useState(false)
   const [viewLoaded, setViewLoaded] = useState(false)
-  const viewButton = useRef<HTMLButtonElement>(null)
+  // The phone toolbar button, or the Work row on desktop, where ⌘F is the only way in.
+  const viewAnchor = useRef<HTMLElement>(null)
   // Pinned above the machine and project groups, and listed only there.
   const needsYou = shown.filter((session) => sessionGlyphState(session) === "needsYou")
   const pinned = new Set(needsYou)
@@ -396,25 +397,24 @@ export function SessionList() {
   const filtered = tokens.length > 0
   const viewLabel = filtered ? `View options, ${plural(tokens.length, "filter")} on` : "View options"
   const viewTrigger = (
-    <FilterButton ref={viewButton} active={filtered} aria-label={viewLabel} title={`${viewLabel} (${isMac ? "⌘F" : "Ctrl+F"})`}
+    <FilterButton ref={viewAnchor as RefObject<HTMLButtonElement | null>} active={filtered} aria-label={viewLabel} title={`${viewLabel} (${isMac ? "⌘F" : "Ctrl+F"})`}
       data-ui="sidebar.view-options" aria-expanded={viewOpen} onClick={() => openView(!viewOpen)} />
   )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {!routeKey && <ToolbarTitle title="Sessions" subtitle={`${plural(sessions.filter((session) => !session.closed_at).length, "session")} on ${plural(machines.length, "machine")}`} />}
+      {!routeKey && <ToolbarTitle title="Sessions" />}
       {isPhone && <ToolbarSlot>{viewTrigger}<NewSessionLink /></ToolbarSlot>}
       {!isPhone && (
-        // One row: the Work link fills it and the view and New buttons sit on its trailing edge.
+        // One row: the Work link fills it and New sits on its trailing edge.
         <div className="shrink-0 px-(--s2) pt-(--s3) pb-(--s2)">
-          <div className="relative">
+          <div ref={viewAnchor as RefObject<HTMLDivElement | null>} className="relative">
             <Link to="/sessions" search={{ q: search.q, group: search.group, agent: search.agent, status: search.status, host: search.host, tab: "work" }} activeOptions={{ exact: true, includeSearch: false }}
               data-ui="sidebar.work"
-              className="flex min-h-(--row-h) items-center rounded-(--r-row) ps-(--s3) pe-[calc(2*var(--ctl-h)+var(--s2))] font-medium hover:bg-(--hover) aria-[current=page]:bg-(--page) aria-[current=page]:shadow-(--e-ctl)">
+              className="flex min-h-(--row-h) items-center rounded-(--r-row) ps-(--s3) pe-[calc(var(--ctl-h)+var(--s2))] font-medium hover:bg-(--hover) aria-[current=page]:bg-(--page) aria-[current=page]:shadow-(--e-ctl)">
               Work
             </Link>
             <div className="absolute inset-y-0 end-(--s1) flex items-center">
-              {viewTrigger}
               <NewSessionLink />
             </div>
           </div>
@@ -431,7 +431,7 @@ export function SessionList() {
       )}
       {viewLoaded && (
         <Suspense fallback={null}>
-          <SessionView anchor={viewButton} open={viewOpen} onOpenChange={openView}
+          <SessionView anchor={viewAnchor} open={viewOpen} onOpenChange={openView}
             filter={filter} group={groupMode} sessions={listed} machines={machines} isDefault={isDefault}
             onFilter={(patch: Partial<SessionFilter>) => setSearch(filterSearch(patch))}
             onGroup={(group) => setSearch({ group: group === "project" ? undefined : group })}

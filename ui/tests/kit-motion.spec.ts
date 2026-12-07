@@ -67,7 +67,8 @@ test("reduced motion moves the thumb immediately and skips pane entry", async ({
 test("popovers and selects use the shared popup duration and easing", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" })
   await page.goto("/sessions")
-  await page.getByRole("button", { name: "View options", exact: true }).click()
+  await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+  await page.keyboard.press("ControlOrMeta+f")
   async function expectPopupMotion(popup: Locator) {
     await expect(popup).toHaveCSS("animation-duration", "0.12s")
     await expect(popup).toHaveCSS("animation-timing-function", "cubic-bezier(0.2, 0.8, 0.2, 1)")

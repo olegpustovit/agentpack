@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { lazy, Suspense, useEffect, useState } from "react"
 import { Link, useNavigate, useParams, useRouter, useRouterState } from "@tanstack/react-router"
-import { ChevronLeft, Command, PanelLeft } from "lucide-react"
+import { ChevronLeft, PanelLeft } from "lucide-react"
 import { Announcement } from "@/components/kit/feedback"
 import { slidingThumb, useSlidingThumb } from "@/components/kit/list"
 import { ActivityViewer } from "./activity"
@@ -34,7 +34,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   useAttention()
   useDetailHeadingFocus()
   useViewEnter()
-  // The palette's starting query while open; null while closed. The toolbar's Commands button opens it too.
+  // The palette's starting query while open; null while closed.
   const [palette, setPalette] = useState<string | null>(null)
   return (
     <ToolbarProvider>
@@ -50,7 +50,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           Skip to content
         </a>
-        <AppToolbar onCommands={() => setPalette("")} />
+        <AppToolbar />
         <main id="main" tabIndex={-1} className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] outline-none">{children}</main>
         <TabBar />
         <ShellCommands palette={palette} setPalette={setPalette} />
@@ -201,7 +201,7 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
   )
 }
 
-function AppToolbar({ onCommands }: { onCommands: () => void }) {
+function AppToolbar() {
   const { view, detail } = useRoutePosition()
   const origin = useRouterState({ select: (state) => state.location.state.sectionOrigin })
   const subagent = useRouterState({ select: (state) => view === "sessions" && Boolean(state.location.search.sub) })
@@ -265,9 +265,6 @@ function AppToolbar({ onCommands }: { onCommands: () => void }) {
       <ConnectionItem />
       <ActivityViewer />
       <ToolbarTarget />
-      <ToolbarButton aria-label="Command palette" aria-haspopup="dialog" title={isMac ? "Command palette (⌘K)" : "Command palette (Ctrl+K)"} data-ui="toolbar.commands" onClick={onCommands} className="max-[760px]:ms-auto max-[760px]:size-11">
-        <Command aria-hidden />
-      </ToolbarButton>
     </Toolbar>
   )
 }

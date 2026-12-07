@@ -593,7 +593,7 @@ test("the terminal opens with the theme chosen in General", async ({ page }) => 
   await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "General" }).click()
   await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Light", exact: true }).click()
   await page.getByRole("link", { name: "Sessions", exact: true }).click()
-  await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible()
+  await expect(page.getByRole("form", { name: "Start a task" })).toBeVisible()
   await page.getByRole("link", { name: "Continue “Terminal · Claude”", exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.__agentpackTerminal?.options.theme?.background)).toBe("#ffffff")
 })

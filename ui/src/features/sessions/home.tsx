@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Check, ChevronLeft, CornerUpLeft, RotateCcw } from "lucide-react"
 import { AgentTile } from "@/components/kit/agent-tile"
-import { Empty, Kbd } from "@/components/kit/feedback"
+import { Kbd } from "@/components/kit/feedback"
 import { GroupHeader } from "@/components/kit/list"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { conversationEventsQuery } from "@/features/conversation/queries"
@@ -70,12 +70,6 @@ export function SessionsHome({ draft, setDraft, onReview, rememberPosition, take
     const chat = sessions.find((session) => session.id === id)
     return chat && sessionLabel(chat)
   }
-  const summary = [
-    needsYou.length && `${needsYou.length} need${needsYou.length === 1 ? "s" : ""} you`,
-    ready.length && `${ready.length} to review`,
-    working.length && `${working.length} working`,
-    waiting.length && `${waiting.length} waiting`,
-  ].filter(Boolean).join(" · ")
   // The last chats closed, newest first: History's front door, and the way back from a Close you regret.
   const recentlyClosed = listed.sessions.filter((session) => session.closed_at && !session.parent_id)
     .sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? ""))
@@ -84,20 +78,16 @@ export function SessionsHome({ draft, setDraft, onReview, rememberPosition, take
   return (
     <div ref={scroller} className="h-full min-h-0 flex-1 overflow-y-auto" onClickCapture={onOpenWorkItem}>
       <div className="mx-auto flex max-w-[52rem] flex-col gap-(--s8) px-(--s8) py-(--s8) max-[760px]:px-(--s5) max-[760px]:py-(--s6)">
-        <header className="flex items-start gap-(--s3)">
-          {/* History is a drill-in from Work's own History section, so it leads with the way back. */}
-          {view === "history" && (
-            <Button type="button" variant="ghost" size="icon" aria-label="Back to Work" title="Back to Work" onClick={() => onView("work")} className="-ms-(--s3) mt-[2px]">
-              <ChevronLeft aria-hidden />
-            </Button>
-          )}
-          <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
-            <h2 className="text-(length:--fs-lg) font-semibold">{view === "history" ? "History" : "Work"}</h2>
-            {!queries.firstLoadPending && <p className="text-(length:--fs-sm) text-(--fg2)">{view === "history" ? "Every chat, closed ones included" : summary || "Nothing needs attention"}</p>}
-          </div>
+        {/* Work needs no heading: its sections name and count themselves. History is a drill-in, so it leads with the way back. */}
+        {view === "history" ? <>
+        <header className="flex items-center gap-(--s3)">
+          <Button type="button" variant="ghost" size="icon" aria-label="Back to Work" title="Back to Work" onClick={() => onView("work")} className="-ms-(--s3)">
+            <ChevronLeft aria-hidden />
+          </Button>
+          <h2 className="text-(length:--fs-lg) font-semibold">History</h2>
         </header>
-
-        {view === "history" ? <HistoryView {...history} /> : <>
+        <HistoryView {...history} />
+        </> : <>
 
         {/* Composer first: the task is the start; where it runs is chosen on the next step. */}
         <form aria-label="Start a task" onSubmit={(event) => {
@@ -154,7 +144,7 @@ export function SessionsHome({ draft, setDraft, onReview, rememberPosition, take
             {waiting.map((session) => <HomeRow key={rowKey(session)} session={session} now={now} reason={waitingDetail(openWaits(session, now), chatName, now)} />)}
           </Section>
         )}
-        {quiet && <Empty title="All caught up">Nothing is waiting on you. Describe a task above, or open a session from the list.</Empty>}
+        {quiet && <p className="text-center text-(length:--fs-sm) text-(--fg2)">All caught up</p>}
         {recentlyClosed.length > 0 && (
           <Section title="History"
             aside={<button type="button" onClick={() => onView("history")} className="font-normal text-(--accent) hover:underline">Show all</button>}>
