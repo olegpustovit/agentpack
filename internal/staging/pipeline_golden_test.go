@@ -34,6 +34,7 @@ func TestPipelineStagedTreePerHarnessGolden(t *testing.T) {
 		"AGENTPACK_HOME": filepath.Join(home, "state"), "AGENTPACK_STAGING_ROOT": filepath.Join(home, "staging"),
 		"AGENTPACK_DOT_AGENTS": "1", "AGENTPACK_KEEP_ATTRIBUTION": "",
 		"CODEX_HOME": "", "GROK_HOME": "", "OPENCODE_CONFIG": "", "OPENCODE_CONFIG_DIR": "",
+		"OPENCODE_PATH": filepath.Join(home, "no-opencode"),
 		"PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": "",
 	} {
 		t.Setenv(key, value)
