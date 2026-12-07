@@ -9,12 +9,12 @@ import { cn } from "@/lib/utils"
 import { Face } from "./faces"
 import { addThread } from "./store"
 
-export function NewThread() {
+export function NewThread({ first: wanted }: { first?: string }) {
   const { agents } = useCrew()
   const navigate = useNavigate()
   const phone = useIsPhone()
   const fileRef = useRef<HTMLInputElement>(null)
-  const [picked, setPicked] = useState(() => agents.slice(0, 1).map((agent) => agent.id))
+  const [picked, setPicked] = useState(() => agents.some((agent) => agent.id === wanted) ? [wanted!] : agents.slice(0, 1).map((agent) => agent.id))
   const [text, setText] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const [tried, setTried] = useState(false)

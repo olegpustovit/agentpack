@@ -115,8 +115,8 @@ function Conversation({ thread }: { thread: Thread }) {
               const data = item.data as { by: string; id: string; ids: string[]; trigger: string }
               if (item.kind === "handoff") return <HandoffRow handoff={item.data as Handoff} name={name} />
               if (item.kind === "trigger") return <WakeRow trigger={data.trigger} />
-              if (item.kind === "memory-used") return <UsedRow thread={thread} ids={data.ids} />
-              if (item.kind === "memory") return <SaveRow thread={thread} id={data.id} who={name(data.by)} />
+              if (item.kind === "memory-used") return <UsedRow ids={data.ids} />
+              if (item.kind === "memory") return <SaveRow id={data.id} who={name(data.by)} />
               if (item.kind === "context-start") return <p className="border-t-2 border-(--text) text-(length:--t-meta) font-semibold">{shown?.name}'s context starts here</p>
               if (item.kind !== "author") return
               const agent = agents.find((row) => row.id === by(item))

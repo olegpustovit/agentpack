@@ -383,25 +383,30 @@ function CREW_SEEDS(): CrewAgent[] {
 
 if (!noAgents) {
   const fact = (id: string, scope: Memory["scope"], of: string, text: string, rest: Partial<Memory> = {}): Memory =>
-    ({ id, scope, of, text, stated: true, from: "weekly-release", age: "3 d", used: 4, status: "active", ...rest })
+    ({ id, scope, of, text, stated: true, from: "weekly-release", age: "3 d", status: "active", ...rest })
   seedMemory([
-    fact("m1", "owner", "", "Answer in plain English, shortest first.", { pinned: true, used: 41, age: "26 d", from: "galley" }),
-    fact("m2", "owner", "", "Never publish a release without asking.", { pinned: true, used: 12, age: "12 d" }),
-    fact("m3", "owner", "", "Quiet hours are 23:00 to 08:00 Kyiv time.", { stated: false, used: 2, age: "5 d", from: "inbox" }),
-    fact("m4", "owner", "", "Prefer one summary in the morning over messages overnight.", { stated: false, status: "proposed", used: 0, age: "19 h", from: "inbox" }),
-    fact("m5", "agent", "pip", "Ship to machines locally, not through GitHub.", { pinned: true, used: 9 }),
-    fact("m6", "agent", "pip", "Run installer checks on Windows before tagging.", { pinned: true, used: 3, age: "2 h" }),
-    fact("m7", "agent", "pip", "kyiv-win-1 is updated through PowerShell over OpenSSH.", { stated: false, used: 5 }),
-    fact("m8", "project", "agentpack", "The CSS budget is 30 KB gzip and is never raised.", { from: "galley", used: 7, age: "1 h" }),
+    fact("m1", "owner", "", "Answer in plain English, shortest first.", { pinned: true, age: "26 d", from: "galley" }),
+    fact("m2", "owner", "", "Never publish a release without asking.", { pinned: true, age: "12 d" }),
+    fact("plain", "owner", "", "Write for users in plain English.", { age: "65 d" }),
+    fact("m3", "owner", "", "Quiet hours are 23:00 to 08:00 Kyiv time.", { stated: false, age: "5 d", from: "inbox" }),
+    fact("m4", "owner", "", "Prefer one summary in the morning over messages overnight.", { stated: false, status: "proposed", by: "orbie", age: "19 h", from: "inbox" }),
+    fact("m5", "agent", "pip", "Ship to machines locally, not through GitHub.", { pinned: true }),
+    fact("m6", "agent", "pip", "Run installer checks on Windows before tagging.", { pinned: true, age: "2 h" }),
+    fact("m7", "agent", "pip", "kyiv-win-1 is updated through PowerShell over OpenSSH.", { stated: false }),
+    fact("failures", "agent", "orbie", "Report only failures from the overnight checks.", { age: "6 d", from: "inbox" }),
+    fact("install", "project", "agentpack", "Release notes begin with the install commands.", { age: "25 d" }),
+    fact("tag", "project", "agentpack", "Install URLs pin the release tag.", { age: "17 d" }),
+    fact("m8", "project", "agentpack", "The CSS budget is 30 KB gzip and is never raised.", { from: "galley", age: "1 h" }),
     fact("m9-old", "project", "agentpack", "Releases are published from GitHub Actions.", { status: "superseded", age: "40 d" }),
-    fact("m9", "project", "agentpack", "Releases are built locally with make local-release.", { replaces: "m9-old", age: "9 d", used: 6 }),
-    fact("m10", "project", "agentpack", "A release page starts with the install commands.", { status: "proposed", stated: false, used: 0, age: "12 min" }),
-    fact("m11", "thread", "weekly-release", "Keep the sync line in the notes short.", { used: 1, age: "20 min" }),
-    fact("m12", "thread", "inbox", "The Cursor sign-in has expired; remind me.", { used: 2, age: "19 h", from: "inbox" }),
+    fact("m9", "project", "agentpack", "Releases are built locally with make local-release.", { replaces: "m9-old", age: "9 d" }),
+    fact("m10", "owner", "", "Tag only after every machine shows Synced.", { status: "proposed", by: "pip", stated: false, age: "12 min" }),
+    fact("friday", "project", "agentpack", "Releases go out on Fridays.", { status: "proposed", by: "honey", stated: false, age: "10 min" }),
+    fact("short", "thread", "weekly-release", "Keep peer-sync lines to one sentence.", { age: "20 min" }),
+    fact("m12", "thread", "inbox", "The Cursor sign-in has expired; remind me.", { age: "19 h", from: "inbox" }),
   ], [
-    { id: "w1", agent: "pip", kind: "build finished", when: "in agentpack", thread: "weekly-release", next: "when one ends", last: "40 min ago, ok", on: true },
-    { id: "w2", agent: "orbie", kind: "CI", when: "agentpack dev turns red", thread: "inbox", next: "check in 3 min", last: "19 h ago, ok", on: true },
-    { id: "w3", agent: "orbie", kind: "schedule", when: "daily 07:00", thread: "inbox", next: "07:00", last: "yesterday, failed", on: false, failures: 3 },
+    { id: "w1", agent: "pip", name: "Build follow-up", when: "when an agentpack build ends", thread: "weekly-release", next: "when one ends", last: "40 min ago, ok", on: true },
+    { id: "w2", agent: "orbie", name: "Red CI report", when: "when agentpack dev turns red", thread: "inbox", next: "check in 3 min", last: "19 h ago, ok", on: true },
+    { id: "w3", agent: "orbie", name: "Morning CI report", when: "daily 07:00", thread: "inbox", next: "07:00", last: "1 d ago, failed", on: false, failures: 3 },
   ] satisfies Wake[])
 }
 
@@ -426,13 +431,6 @@ if (!noAgents) {
     ])
     return {
       ...row, items,
-      memories: [
-        { id: "install", text: "Release notes begin with the install commands.", scope: "project", source: "you, 12 Nov" },
-        { id: "plain", text: "Write for users in plain English.", scope: "all agents", source: "you, 3 Oct" },
-        { id: "tag", text: "Install URLs pin the release tag.", scope: "project", source: "you, 20 Nov" },
-        { id: "short", text: "Keep peer-sync lines to one sentence.", scope: "project", source: "this thread" },
-        { id: "friday", text: "Releases go out on Fridays.", scope: "project", source: "inferred here", proposed: true },
-      ],
       context: {
         pip: {
           used: 82_400, size: 200_000, rebuilt: "yesterday 18:10", charter: "v3 · ships releases", memories: ["install", "short"], start: startOf(items, "Windows passes"),
@@ -453,7 +451,6 @@ if (!noAgents) {
       ["", { kind: "trigger", data: { trigger: "nightly 09:00" } }],
       ["Five are one flaky", { kind: "memory-used", data: { ids: ["failures"] } }],
     ]),
-    memories: [{ id: "failures", text: "Report only failures from the overnight checks.", scope: "Orbie", source: "you, 1 Dec" }],
     context: { orbie: { used: 24_600, size: 200_000, rebuilt: "never", charter: "v2 · runs overnight checks", memories: ["failures"], start: 1, tools: [{ name: "logs errors --since 24h", tokens: 4_800 }], files: [] } },
   }))
 }

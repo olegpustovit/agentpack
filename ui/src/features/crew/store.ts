@@ -32,11 +32,11 @@ export type Memory = {
   scope: "owner" | "agent" | "project" | "thread"
   of: string // agent id, project name or thread id; "" for the owner
   text: string
-  stated: boolean
+  stated: boolean // you said it; otherwise the agent guessed
   from: string // thread id
   age: string
-  used: number
-  status: "active" | "proposed" | "superseded"
+  status: "active" | "proposed" | "superseded" | "forgotten"
+  by?: string // the agent that proposes it
   pinned?: boolean
   replaces?: string
 }
@@ -44,7 +44,7 @@ export type Memory = {
 export type Wake = {
   id: string
   agent: string
-  kind: "once" | "schedule" | "build finished" | "needs you" | "CI"
+  name: string
   when: string
   thread: string
   next: string
@@ -59,7 +59,7 @@ export const PINNED_MAX = 3
 const stop = new Set(["about", "and", "the", "for", "with", "that", "this", "from", "into", "only", "your", "their"])
 const keywords = (line: string) => new Set(line.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !stop.has(w)).map((w) => w.replace(/s$/, "")))
 
-/** The first other agent whose "brings me" shares two words with this job or one of its lines. */
+/** The first other agent whose "handles" shares two words with this job or one of its lines. */
 export function overlap(draft: Pick<CrewAgent, "id" | "job" | "brings">, agents: CrewAgent[]) {
   const mine = [draft.job, ...draft.brings].map(keywords)
   for (const agent of agents) {
@@ -95,16 +95,13 @@ export const seedMemory = (memories: Memory[], wakes: Wake[]) => set({ ...state,
 
 const patchMemory = (id: string, patch: Partial<Memory>) => state.memories.map((m) => (m.id === id ? { ...m, ...patch } : m))
 export const updateMemory = (id: string, patch: Partial<Memory>) => set({ ...state, memories: patchMemory(id, patch) })
-export const forgetMemory = (id: string) => {
-  // Forget takes the fact's predecessors with it.
-  const gone = new Set<string>()
-  for (let next: string | undefined = id; next && !gone.has(next); next = state.memories.find((m) => m.id === next)?.replaces) gone.add(next)
-  set({ ...state, memories: state.memories.filter((m) => !gone.has(m.id)) })
-}
+// A forgotten fact can be restored; a dismissed proposal was never remembered.
+export const forgetMemory = (id: string) =>
+  set({ ...state, memories: state.memories.flatMap((m) => (m.id !== id ? [m] : m.status === "proposed" ? [] : [{ ...m, status: "forgotten" as const, pinned: false }])) })
 // Text is never edited in place: the old fact moves to History.
 export const reviseMemory = (id: string, text: string) => {
   const old = state.memories.find((m) => m.id === id)!
-  set({ ...state, memories: [...patchMemory(id, { status: "superseded", pinned: false }), { ...old, id: `${id}+`, text, stated: true, age: "now", used: 0, replaces: id }] })
+  set({ ...state, memories: [...patchMemory(id, { status: "superseded", pinned: false }), { ...old, id: `${id}+`, text, stated: true, age: "now", replaces: id }] })
 }
 export const restoreMemory = (id: string) => {
   // Whichever side of the replacement is live steps down.

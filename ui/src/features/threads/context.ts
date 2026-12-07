@@ -37,10 +37,3 @@ export function rebuild(thread: Thread, agent: string): Thread {
   }
   return { ...thread, context: { ...thread.context, [agent]: next } }
 }
-
-/** Gone from the ledger, so gone from every context and receipt. */
-export const forget = (thread: Thread, id: string): Thread => ({
-  ...thread,
-  memories: thread.memories?.filter((memory) => memory.id !== id),
-  context: thread.context && Object.fromEntries(Object.entries(thread.context).map(([agent, context]) => [agent, { ...context, memories: context.memories.filter((row) => row !== id) }])),
-})

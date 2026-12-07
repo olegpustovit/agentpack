@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
-import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
-import { label, meta, word } from "@/features/sessions/galley"
+import { meta, quiet, word } from "@/features/sessions/galley"
+import { scopeName, source } from "@/features/threads/memory"
 import { useThreads } from "@/features/threads/store"
 import { cn } from "@/lib/utils"
 import { forgetMemory, PINNED_MAX, restoreMemory, reviseMemory, updateMemory, useCrew, type CrewAgent, type Memory } from "./store"
@@ -9,85 +9,81 @@ import { forgetMemory, PINNED_MAX, restoreMemory, reviseMemory, updateMemory, us
 // The needs-you bar: lime in the margin, the text stays on the column edge.
 export const yours = "-ml-4 border-l-[6px] border-(--signal) pl-[10px]"
 const act = cn(word, "self-auto")
+const soft = cn(quiet, "shrink-0")
+const order = ["owner", "agent", "project", "thread"]
 
-/** Facts an agent works from, or with no agent the ones every agent gets. */
+/** Facts an agent works from, or with no agent all of them. */
 export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }) {
-  const { memories } = useCrew()
+  const { agents, memories } = useCrew()
   const threads = useThreads()
   const [history, setHistory] = useState(false)
   const [editing, setEditing] = useState("")
-  const [forgetting, setForgetting] = useState<Memory>()
-  const threadName = (id: string) => threads.find((t) => t.id === id)?.title ?? "a deleted thread"
 
   const seen = memories.filter((m) =>
-    m.scope === "owner" ? true
-      : !agent ? false
+    !agent ? true
+      : m.status === "proposed" ? m.by === agent.id
+      : m.scope === "owner" ? true
       : m.scope === "agent" ? m.of === agent.id
       : m.scope === "project" ? agent.projects.some((p) => p.name === m.of)
       : Boolean(threads.find((t) => t.id === m.of)?.agents.includes(agent.id)))
-  const pinned = seen.filter((m) => m.pinned && m.status === "active")
-  const unloaded = new Set(pinned.slice(PINNED_MAX).map((m) => m.id))
-  const old = seen.filter((m) => m.status === "superseded")
+    .toSorted((a, b) => order.indexOf(a.scope) - order.indexOf(b.scope) || Number(b.pinned ?? 0) - Number(a.pinned ?? 0))
+  // The limit is per agent, so only an agent's page can say a pin is left out.
+  const unloaded = new Set(agent && seen.filter((m) => m.pinned && m.status === "active").slice(PINNED_MAX).map((m) => m.id))
+  const old = seen.filter((m) => m.status === "superseded" || m.status === "forgotten")
   const proposed = seen.filter((m) => m.status === "proposed")
-  const scopeName = (m: Memory) => (m.scope === "owner" ? "You" : m.scope === "agent" ? agent!.name : m.scope === "thread" ? threadName(m.of) : m.of)
-  const order = ["owner", "agent", "project", "thread"]
-  const groups = new Map<string, Memory[]>()
-  for (const m of seen.filter((m) => m.status === (history ? "superseded" : "active")).toSorted((a, b) => order.indexOf(a.scope) - order.indexOf(b.scope) || Number(b.pinned ?? 0) - Number(a.pinned ?? 0)))
-    groups.set(scopeName(m), [...(groups.get(scopeName(m)) ?? []), m])
+  const rows = history ? old : seen.filter((m) => m.status === "active")
 
-  const row = (m: Memory) => (
-    <li key={m.id} className={cn("group flex min-h-(--row-h-2) items-center gap-x-(--s4) py-(--s2) max-[760px]:flex-wrap", m.status === "proposed" && yours)}>
-      <div className="min-w-0 flex-1 max-[760px]:basis-full">
-        {editing === m.id ? (
-          <input autoFocus aria-label="Memory" defaultValue={m.text} maxLength={500}
-            className="w-full border-b-2 border-(--text) bg-(--surface) text-(length:--t-body) outline-none"
-            onBlur={() => setEditing("")}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setEditing("")
-              if (event.key !== "Enter") return
-              const text = event.currentTarget.value.trim()
-              if (text && text !== m.text) reviseMemory(m.id, text)
-              setEditing("")
-            }} />
-        ) : <p className={cn("text-(length:--t-body) leading-5 wrap-anywhere", history && "text-(--text2)")}>{m.text}</p>}
-        <p className={cn(meta, "leading-5")}>
-          {m.pinned && (unloaded.has(m.id) ? <span className="text-(--text)">pinned, not loaded · </span> : "pinned · ")}
-          {m.stated ? "stated" : "inferred"} · from <Link to="/agents/t/$threadId" params={{ threadId: m.from }} className="hover:underline">{threadName(m.from)}</Link> · {m.age} · used {m.used}x
-        </p>
-      </div>
-      <div className={cn("flex shrink-0 gap-(--s4)", m.status === "active" && "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-[760px]:opacity-100 pointer-coarse:opacity-100")}>
-        {m.status === "proposed" ? <>
-          <button type="button" className={act} onClick={() => updateMemory(m.id, { status: "active" })}>Approve</button>
-          <button type="button" className={act} onClick={() => forgetMemory(m.id)}>Dismiss</button>
-        </> : m.status === "superseded" ? <button type="button" className={act} onClick={() => restoreMemory(m.id)}>Restore</button> : <>
-          <button type="button" className={act} onClick={() => setEditing(m.id)}>Edit</button>
-          <button type="button" className={act} onClick={() => updateMemory(m.id, { pinned: !m.pinned })}>{m.pinned ? "Unpin" : "Pin"}</button>
-          <button type="button" className={act} onClick={() => setForgetting(m)}>Forget</button>
-        </>}
-      </div>
-    </li>
-  )
+  const row = (m: Memory) => {
+    const scope = scopeName(m, agents, threads)
+    const from = threads.find((t) => t.id === m.from)
+    return (
+      <li key={m.id} className={cn("flex min-h-(--row-h-2) items-center gap-x-(--s5) py-(--s2) max-[760px]:flex-wrap", m.status === "proposed" && yours)}>
+        <div className="min-w-0 flex-1 max-[760px]:basis-full">
+          {m.status === "proposed" && <p className="text-(length:--t-meta) leading-5 font-semibold">{agents.find((a) => a.id === m.by)?.name} proposes · for {m.scope === "owner" ? "all agents" : scope}</p>}
+          {editing === m.id ? (
+            <input autoFocus aria-label="Memory" defaultValue={m.text} maxLength={500}
+              className="w-full border-b-2 border-(--text) bg-(--surface) text-(length:--t-body) outline-none"
+              onBlur={() => setEditing("")}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setEditing("")
+                if (event.key !== "Enter") return
+                const text = event.currentTarget.value.trim()
+                if (text && text !== m.text) reviseMemory(m.id, text)
+                setEditing("")
+              }} />
+          ) : <p className={cn("text-(length:--t-body) leading-5 wrap-anywhere", history && "text-(--text2)")}>{m.text}</p>}
+          <p className={cn(meta, "leading-5")}>
+            {m.status !== "proposed" && <>{scope} · </>}
+            {history && <>{m.status === "forgotten" ? "forgotten" : "replaced"} · </>}
+            {m.pinned && (unloaded.has(m.id) ? <span className="text-(--text)">pinned, over the limit of {PINNED_MAX} · </span> : "pinned · ")}
+            {source(m)}
+            {from && from.title !== scope && <> · from <Link to="/agents/t/$threadId" params={{ threadId: from.id }} className="hover:underline">{from.title}</Link></>}
+          </p>
+        </div>
+        <div className="flex shrink-0 gap-(--s5)">
+          {m.status === "proposed" ? <>
+            <button type="button" className={act} onClick={() => updateMemory(m.id, { status: "active" })}>Approve</button>
+            <button type="button" className={soft} onClick={() => forgetMemory(m.id)}>Dismiss</button>
+          </> : history ? <button type="button" className={act} onClick={() => restoreMemory(m.id)}>Restore</button> : <>
+            <button type="button" className={soft} onClick={() => setEditing(m.id)}>Edit</button>
+            <button type="button" className={soft} onClick={() => updateMemory(m.id, { pinned: !m.pinned })}>{m.pinned ? "Unpin" : "Pin"}</button>
+            <button type="button" className={soft} onClick={() => forgetMemory(m.id)}>Forget</button>
+          </>}
+        </div>
+      </li>
+    )
+  }
 
   return (
     <section aria-label="Memory">
       <div className="flex items-center justify-between gap-(--s4)">
         {title}
-        {(old.length > 0 || history) && <button type="button" aria-pressed={history} className={cn(act, "aria-pressed:bg-(--press)")} onClick={() => setHistory(!history)}>History</button>}
+        {history ? <button type="button" className={act} onClick={() => setHistory(false)}>Back</button>
+          : old.length > 0 && <button type="button" className={soft} onClick={() => setHistory(true)}>Forgotten and replaced</button>}
       </div>
-      {!history && proposed.length > 0 && <>
-        <h3 className={cn(label, "pt-(--s4)")}>Proposed</h3>
-        <ul>{proposed.map(row)}</ul>
-      </>}
-      {[...groups].map(([name, rows]) => (
-        <div key={name}>
-          <h3 className={cn(label, "pt-(--s4)")}>{name}</h3>
-          <ul>{rows.map(row)}</ul>
-        </div>
-      ))}
-      <ConfirmAlert open={forgetting !== undefined} onOpenChange={(open) => { if (!open) setForgetting(undefined) }}>
-        {forgetting && <ConfirmAlertContent title="Forget this?" description={<>{forgetting.text}<br />The messages it came from stay.</>} destructiveLabel="Forget"
-          onConfirm={() => { forgetMemory(forgetting.id); setForgetting(undefined) }} />}
-      </ConfirmAlert>
+      {history && <h3 className="pt-(--s3) text-(length:--t-body) font-[650]">Forgotten and replaced</h3>}
+      {!history && proposed.length > 0 && <ul className="pb-(--s4)">{proposed.map(row)}</ul>}
+      <ul>{rows.map(row)}</ul>
     </section>
   )
 }

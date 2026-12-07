@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { forget, parts, percent, rebuild } from "./context"
+import { parts, percent, rebuild } from "./context"
 import type { Thread } from "./store"
 
 const thread: Thread = {
@@ -8,10 +8,9 @@ const thread: Thread = {
   context: { a: { used: 1000, size: 2000, rebuilt: "never", charter: "v1", memories: ["m"], removed: ["m"], start: 1, tools: [{ name: "sh", tokens: 300 }], files: [] } },
 }
 
-test("rebuild drops tool results and removed facts; forget removes everywhere", () => {
+test("rebuild drops tool results and removed facts", () => {
   expect(percent(thread.context!.a)).toBe("50%")
   expect(parts(thread, thread.context!.a!).unseen).toBe(1000 - 10 - 10 - 300)
   const next = rebuild(thread, "a").context!.a!
   expect([next.used, next.memories, next.tools[0]!.cleared]).toEqual([690, [], true])
-  expect(forget(thread, "m").context!.a!.memories).toEqual([])
 })

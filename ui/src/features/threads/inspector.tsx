@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import { head, label, meta, primary, word } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import { parts, rebuild, REBUILD_AT, tokens } from "./context"
-import { Fact } from "./memory"
+import { Fact, useThreadMemories } from "./memory"
 import { updateThread, type Context, type Thread } from "./store"
 
 function Section({ title, certainty, children }: { title: string; certainty?: string; children: ReactNode }) {
@@ -22,7 +22,8 @@ const Row = ({ name, value }: { name: string; value: string }) => (
 
 /** What one member knows right now. */
 export function Inspector({ thread, agent, name, context, onClose }: { thread: Thread; agent: string; name: string; context: Context; onClose: () => void }) {
-  const { posts, memories, sizes, unseen } = parts(thread, context)
+  const remembered = useThreadMemories()
+  const { posts, memories, sizes, unseen } = parts({ ...thread, memories: remembered }, context)
   const edit = (change: Partial<Context>) => updateThread(thread.id, (row) => ({ ...row, context: { ...row.context, [agent]: { ...context, ...change } } }))
   const measured = context.used !== undefined && context.size !== undefined
   return (
@@ -41,10 +42,10 @@ export function Inspector({ thread, agent, name, context, onClose }: { thread: T
       )}
       <p className={meta}>{measured && `Rebuilds at ${REBUILD_AT * 100}% · `}Rebuilt {context.rebuilt}</p>
       <p className={meta}>Charter {context.charter}</p>
-      <button type="button" className={cn(primary, "mt-(--s4) self-start")} onClick={() => updateThread(thread.id, (row) => rebuild(row, agent))}>Rebuild now</button>
+      <button type="button" className={cn(primary, "mt-(--s4) self-start")} onClick={() => updateThread(thread.id, (row) => rebuild({ ...row, memories: remembered }, agent))}>Rebuild now</button>
 
       <Section title="Memory" certainty={`≈${tokens(sizes.memories)} estimated`}>
-        <ul>{memories.map((memory) => <Fact key={memory.id} threadId={thread.id} memory={memory} removed={context.removed?.includes(memory.id)}
+        <ul>{memories.map((memory) => <Fact key={memory.id} memory={memory} removed={context.removed?.includes(memory.id)}
           onRemove={() => edit({ removed: [...(context.removed ?? []), memory.id] })} />)}</ul>
       </Section>
       {context.summary && (
