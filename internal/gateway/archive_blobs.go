@@ -41,9 +41,10 @@ func archiveBlobRefs(body string) ([]string, error) {
 		}
 		var entry struct {
 			Payload struct {
-				Image    *attachment  `json:"image"`
-				Images   []attachment `json:"images"`
-				Resource *attachment  `json:"resource_link"`
+				Image    *attachment     `json:"image"`
+				Images   []attachment    `json:"images"`
+				Resource *attachment     `json:"resource_link"`
+				HTML     json.RawMessage `json:"html"`
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(data, &entry); err != nil {
@@ -51,6 +52,15 @@ func archiveBlobRefs(body string) ([]string, error) {
 		}
 		if entry.Payload.Image != nil {
 			blobs = append(blobs, entry.Payload.Image.Blob)
+		}
+		if kind.Kind == "rich_block" && len(entry.Payload.HTML) != 0 {
+			var html *attachment
+			if err := json.Unmarshal(entry.Payload.HTML, &html); err != nil {
+				return nil, err
+			}
+			if html != nil {
+				blobs = append(blobs, html.Blob)
+			}
 		}
 		for _, image := range entry.Payload.Images {
 			blobs = append(blobs, image.Blob)
@@ -118,7 +128,7 @@ func (g *Gateway) prepareArchiveBlobs(ctx context.Context, rows *sql.Rows, targe
 	}
 	for id, refs := range pending {
 		for sha := range refs {
-			if _, err := g.fetchBlob(ctx, id, sha, targetFor); err != nil {
+			if _, err := g.fetchBlob(ctx, id, sha, "", targetFor); err != nil {
 				return err
 			}
 			if err := g.store.Archive().KeepBlob(ctx, id, sha); err != nil {

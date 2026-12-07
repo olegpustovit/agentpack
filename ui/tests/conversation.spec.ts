@@ -135,6 +135,71 @@ test("agent images, tool screenshots and shown cards render from the blob store"
   await expect(dialog).toBeHidden()
 })
 
+test("inline HTML renders size, theme, link requests, and expand in a sandbox", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: "light" })
+  const blob = "a".repeat(64)
+  const title = "Interactive report"
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({
+    contentType: "application/x-ndjson",
+    body: JSON.stringify({ seq: 1, ts: Date.now(), kind: "rich_block", payload: { title, html: { title, blob: `sha256:${blob}`, height: 320 } } }),
+  }))
+  await page.route(`**/api/sessions/chat-one/blobs/${blob}?view=html`, (route) => route.fulfill({
+    contentType: "text/html; charset=utf-8",
+    headers: { "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'" },
+    body: `<!doctype html><button>Open link</button><output></output><script>
+      const request = (method, params, extra) => parent.postMessage({jsonrpc:'2.0', method, params, ...extra}, '*');
+      addEventListener('message', ({source, data}) => {
+        if (source !== parent) return;
+        if (data.method === 'ui/notifications/host-context-changed') {
+          document.querySelector('output').textContent = data.params.theme + ':' + Object.keys(data.params.styles.variables).join(',');
+        }
+        if (data.id === 7 && data.result) document.querySelector('button').textContent = 'Opened';
+      });
+      request('ui/notifications/size-changed', {height: 120});
+      document.querySelector('button').onclick = () => {
+        request('ui/open-link', {url:'javascript:void(0)'}, {id: 6});
+        request('ui/open-link', {url:'https://example.test/report'}, {id: 7});
+      };
+    </script>`,
+  }))
+  await page.addInitScript(() => {
+    if (window !== window.top) return
+    window.open = (...args) => { document.documentElement.dataset.opened = JSON.stringify(args); return null }
+  })
+  await page.goto("/sessions/local/chat-one")
+  const iframe = page.locator("iframe").and(page.getByTitle(title))
+  const frame = iframe.contentFrame()
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts")
+  await expect(iframe).toHaveCSS("height", "120px")
+  expect((await iframe.boundingBox())!.width).toBeLessThan(390)
+  await expect(frame.locator("output")).toHaveText("light:--background,--foreground,--primary")
+  await page.emulateMedia({ colorScheme: "dark" })
+  await expect(frame.locator("output")).toContainText("dark:")
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light" })
+  await expect(frame.locator("output")).toContainText("light:")
+  await page.evaluate(() => window.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 2000 } }, "*"))
+  await frame.getByRole("button", { name: "Open link" }).evaluate((button) => (button as HTMLButtonElement).click())
+  await expect(page.locator("html")).not.toHaveAttribute("data-opened")
+  await expect(iframe).toHaveCSS("height", "120px")
+  await frame.getByRole("button", { name: "Open link" }).click()
+  await expect(page.locator("html")).toHaveAttribute("data-opened", JSON.stringify(["https://example.test/report", "_blank", "noopener,noreferrer"]))
+  await expect(frame.getByRole("button", { name: "Opened" })).toBeVisible()
+  await page.getByRole("button", { name: "Expand render" }).click()
+  await expect(page.getByRole("button", { name: "Exit fullscreen" })).toBeVisible()
+  await expect(frame.getByRole("button", { name: "Opened" })).toBeVisible()
+  await page.getByRole("button", { name: "Exit fullscreen" }).click()
+  await expect(iframe).toHaveCSS("height", "120px")
+  await page.evaluate(() => Object.defineProperty(document, "fullscreenEnabled", { value: false }))
+  const expand = page.getByRole("button", { name: "Expand render" })
+  await expand.click()
+  const dialog = page.getByRole("dialog", { name: title })
+  await expect(dialog.locator("iframe")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+  await expect(expand).toBeFocused()
+})
+
 test("conversation thread renders the latest reply, expandable plan, image, and permission card", async ({ page }) => {
   await page.goto("/sessions/local/chat-one")
   await expect(page.getByText("I'll update the reattach path")).toBeVisible()
