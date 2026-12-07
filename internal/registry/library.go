@@ -151,6 +151,12 @@ func projectKey(directory string) string {
 	return filepath.Clean(directory)
 }
 
+// KeyedProjectID identifies the same project Library on every checkout and node.
+func KeyedProjectID(key string) string {
+	sum := sha256.Sum256([]byte("agentpack-library-key-v1\x00" + key))
+	return hex.EncodeToString(sum[:16])
+}
+
 func projectID(node, definition string) string {
 	sum := sha256.Sum256([]byte("agentpack-library-project-v1\x00" + node + "\x00" + projectKey(definition)))
 	return hex.EncodeToString(sum[:16])
@@ -318,13 +324,7 @@ func (s *Store) DraftStateOf(draft Draft, definition string) (DraftState, error)
 
 // ProjectCapture reads a project's manifest and lock as a Library capture.
 func ProjectCapture(definition, project, node, mode string) (CaptureInput, error) {
-	manifest, err := os.ReadFile(paths.ManifestPath(definition))
-	if err != nil {
-		return CaptureInput{}, err
-	}
-	locked, err := os.ReadFile(paths.LockPath(definition))
-	if err != nil {
-		return CaptureInput{}, err
-	}
-	return CaptureInput{Manifest: manifest, Lock: locked, SourceNode: node, Project: project, Mode: mode}, nil
+	input, err := captureProject(definition)
+	input.Project, input.SourceNode, input.Mode = project, node, mode
+	return input, err
 }

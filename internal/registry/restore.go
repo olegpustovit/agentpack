@@ -124,6 +124,41 @@ func (s reviewSnapshot) digest(directory, action string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(input)))
 }
 
+// PackDigest covers both files and binds a preview to the action and current head.
+func PackDigest(directory, action string) (string, error) {
+	current, err := readReviewSnapshot(directory)
+	if err != nil {
+		return "", err
+	}
+	return current.digest(directory, action), nil
+}
+
+// ComparePack compares the checkout to the redacted snapshot and counts package changes.
+func ComparePack(directory string, revision Revision) (bool, DiffResult, error) {
+	current, err := readReviewSnapshot(directory)
+	if err != nil {
+		return false, DiffResult{}, err
+	}
+	manifest, _, err := normalizeTOML(current.manifest)
+	if err != nil {
+		return false, DiffResult{}, err
+	}
+	lock := lockfile.PackLock{}
+	if current.hadLock {
+		lock, err = lockfile.Parse(current.lock)
+		if err != nil {
+			return false, DiffResult{}, err
+		}
+	}
+	target, err := lockfile.Parse([]byte(revision.Lock))
+	if err != nil {
+		return false, DiffResult{}, err
+	}
+	diff := diffLocks(target, lock, revision.Mode)
+	same := current.hadManifest && current.hadLock && sameTOML(manifest, []byte(revision.Manifest)) && len(diff.Add)+len(diff.Update)+len(diff.Remove) == 0
+	return same, diff, nil
+}
+
 func CheckInstallPreview(directory, spec, expected string) error {
 	if expected == "" {
 		return nil

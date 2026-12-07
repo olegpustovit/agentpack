@@ -23,7 +23,9 @@ import (
 )
 
 type Service struct {
-	Client *http.Client
+	// WorkspaceRoot supplies the checkout for edits to a folded definition.
+	WorkspaceRoot string
+	Client        *http.Client
 	// Notify receives one-line integrity reports. Nil writes them to stderr.
 	Notify func(message string)
 	// Info receives lines that report what a command did and need no action.
@@ -191,7 +193,7 @@ func (service Service) resolveFile(ctx context.Context, projectRoot string, proj
 	if run.progress != nil {
 		options.Progress = run.progress
 	}
-	resolved, err := resolve.NewResolver(ctx, service.client()).Resolve(ctx, projectRoot, project, options)
+	resolved, err := resolve.NewResolver(ctx, service.client()).Resolve(ctx, paths.FoldedPathBase(projectRoot, service.WorkspaceRoot), project, options)
 	if err != nil {
 		return lockFile{}, err
 	}
@@ -267,7 +269,7 @@ func (service Service) Update(ctx context.Context, projectRoot string, specs []s
 	refresh := len(specs) == 0
 	modules := make(map[string]bool, len(specs))
 	for _, spec := range specs {
-		module, err := ResolveRemoveSpec(projectRoot, spec, project)
+		module, err := ResolveRemoveSpec(paths.FoldedPathBase(projectRoot, service.WorkspaceRoot), spec, project)
 		if err != nil {
 			return lockfile.PackLock{}, err
 		}
@@ -303,9 +305,10 @@ func (service Service) add(ctx context.Context, projectRoot, spec string) (lockf
 	if err := ensureProjectFiles(projectRoot); err != nil {
 		return lockfile.Package{}, err
 	}
-	if source, ok := existingPath(projectRoot, spec); ok {
+	pathBase := paths.FoldedPathBase(projectRoot, service.WorkspaceRoot)
+	if source, ok := existingPath(pathBase, spec); ok {
 		name := filepath.Base(source)
-		relative, err := filepath.Rel(projectRoot, source)
+		relative, err := filepath.Rel(pathBase, source)
 		if err != nil {
 			return lockfile.Package{}, err
 		}
@@ -325,7 +328,7 @@ func (service Service) add(ctx context.Context, projectRoot, spec string) (lockf
 		record := cache.EntryRecord{Kind: pkg.Kind, SourceURL: pkg.URL, Owner: pkg.Owner, Repo: pkg.Repo, Path: pkg.Path, Commit: pkg.Commit, FetchedAtUnix: time.Now().Unix()}
 		return pkg, cache.UpsertEntry(pkg.CacheKey, record, nil)
 	}
-	resolved, err := NewAddResolver(service.client()).Resolve(ctx, projectRoot, spec)
+	resolved, err := NewAddResolver(service.client()).Resolve(ctx, pathBase, spec)
 	if err != nil {
 		return lockfile.Package{}, err
 	}
@@ -354,7 +357,7 @@ func (service Service) Remove(ctx context.Context, projectRoot, spec string) (st
 	if project == nil {
 		return "", fmt.Errorf("agentpack.toml required")
 	}
-	key, err := ResolveRemoveSpec(projectRoot, spec, project)
+	key, err := ResolveRemoveSpec(paths.FoldedPathBase(projectRoot, service.WorkspaceRoot), spec, project)
 	if err != nil {
 		return "", err
 	}
@@ -413,6 +416,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		// --update-lock is the one way it re-resolves on purpose.
 		options.step("resolving dependencies")
 		resolveOptions := resolve.ResolveOptions{RefreshFloating: options.UpdateLock, RepairCache: options.Repair, Verify: verify}
+		service.WorkspaceRoot = options.WorkspaceRoot
 		run := resolveRun{options: resolveOptions, explicit: options.UpdateLock, progress: options.Progress}
 		if file, err = service.resolveFile(ctx, projectRoot, project, run, file, readErr); err != nil {
 			return SyncResult{}, file, err

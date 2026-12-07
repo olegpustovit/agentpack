@@ -149,6 +149,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 	}
 	root := packContext.DefinitionRoot
 	workspace := packContext.WorkspaceRoot
+	runner.Service.WorkspaceRoot = workspace
 	if definitionMutation(invocation) {
 		held, release, lockErr := packSync.LockDefinition(ctx, root)
 		if lockErr != nil {
@@ -421,16 +422,15 @@ func resolveInvocationContext(invocation Invocation, allowMissing bool) (paths.C
 		workspaceHint = cwd
 	}
 	bound := ""
-	// Explicit selector wins; never fall through from a bad --env/--definition-root to a binding.
 	if definitionRoot == "" {
-		if abs, err := filepath.Abs(workspaceHint); err == nil {
-			if binding, found, bindErr := environment.LoadBinding(abs); bindErr != nil {
-				return paths.Context{}, bindErr
-			} else if found {
-				bound = binding.DefinitionRoot
-			}
+		home, _ := paths.UserAgentpackHome()
+		var err error
+		definitionRoot, bound, err = network.ProjectDefinition(home, workspaceHint, invocation.Global.ProjectRoot == "")
+		if err != nil {
+			return paths.Context{}, err
 		}
 	}
+
 	if allowMissing {
 		return paths.ResolveContextOrCWD(invocation.Global.ProjectRoot, definitionRoot, invocation.Global.WorkspaceRoot, bound)
 	}
