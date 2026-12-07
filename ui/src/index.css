@@ -309,3 +309,55 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 @keyframes tool-enter { from { opacity: 0; transform: translateX(-3px) } }
 @keyframes menu-enter { from { opacity: 0; transform: scale(.97) translateY(4px) } }
 @keyframes shimmer { to { background-position: -200% 0 } }
+
+
+/* ───────────────────────── Signal tokens (prototype) ─────────────────────────
+   Overrides Folio values so the whole app moves at once. Spec: ~/.cache/art-metro/out/SPEC.md */
+:root,:root[data-theme]{
+  --bg:light-dark(#fff,#000);
+  --surface:light-dark(#f2f2f0,#141414);
+  --press:light-dark(#e6e6e3,#262626);
+  --text:light-dark(#0a0a0a,#fff);
+  --text2:light-dark(#545454,#a8a8a8);
+  --edge:light-dark(#0a0a0a,#fff);
+  --signal:#c6f432;
+  --on-signal:#0a0a0a;
+  --signal-text:light-dark(#0a0a0a,#c6f432);
+  --ring:light-dark(#0a0a0a,#c6f432);
+  --danger:light-dark(#c4220f,#ff6a4d);
+  --font:"Source Sans 3 Variable","Segoe UI",system-ui,sans-serif;
+  --t-hero:64px;--t-head:28px;--t-meta:14px;
+  --margin:48px;--measure:720px;
+
+  /* Folio names → Signal values */
+  --canvas:var(--bg);--page:var(--bg);--raised:var(--bg);--sunken:var(--surface);
+  --control-fill:var(--bg);--field-fill:var(--surface);
+  --text-1:var(--text);--text-2:var(--text2);--text-3:var(--text2);
+  --line:transparent;--line-soft:transparent;--hover:var(--press);
+  --accent:var(--text);--accent-fill:var(--text);--on-accent:var(--bg);--accent-tint:var(--press);
+  --control-edge:var(--edge);
+  --ok:var(--text2);--warn:var(--signal);--idle:var(--text2);
+  --ok-word:var(--text2);--warn-word:var(--text);--danger-word:var(--danger);
+  --e-ctl:none;--e-page:none;--e-pop:0 0 0 2px var(--edge);--e-sheet:0 0 0 2px var(--edge);
+  --shadow-composer:none;--shadow-menu:0 0 0 2px var(--edge);
+  --menu:var(--bg);--menu-sep:transparent;--menu-danger:var(--danger);
+  --r-xs:0;--r-row:0;--r-ctl:0;--r-pop:0;--r-page:0;--r-sheet:0;--r-menu:0;--radius:0;
+  --gutter:0px;
+  --glass:var(--bg);--code:var(--surface);--hud:var(--text);--hud-fg:var(--bg);
+  --scrim:light-dark(rgb(255 255 255/.88),rgb(0 0 0/.85));
+  --terminal-bg:var(--bg);--terminal-fg:var(--text);
+  --series-1:var(--text);--series-2:var(--text2);--series-3:var(--text2);--series-4:var(--text2);--series-5:var(--text2);
+  --ease:cubic-bezier(.1,.9,.2,1);
+  --t-caption:14px;--t-footnote:14px;--t-body:16px;--t-title:20px;--t-large:28px;--lh:1.5;
+  --ctl-h:36px;--ctl-h-sm:28px;--row-h:36px;--row-h-2:56px;--head-h:32px;--bar-h:56px;
+}
+@media (max-width:760px),(pointer:coarse){:root,:root[data-theme]{
+  --t-hero:44px;--margin:20px;--t-body:17px;--ctl-h:44px;--ctl-h-sm:36px;--row-h:44px;--row-h-2:64px}}
+@layer base{
+  body{letter-spacing:0;font-feature-settings:"tnum" 0}
+  .lucide{stroke-linecap:square;stroke-linejoin:miter}
+  :focus-visible{outline:2px solid var(--ring);outline-offset:2px;border-radius:0}
+  ::selection{background:var(--signal);color:var(--on-signal)}
+  .hljs-keyword,.hljs-built_in,.hljs-title,.hljs-selector-tag,.hljs-section,.hljs-tag,.hljs-name{color:var(--text);font-weight:600}
+  .hljs-string,.hljs-regexp,.hljs-addition,.hljs-attr,.hljs-attribute,.hljs-symbol,.hljs-number,.hljs-literal,.hljs-type,.hljs-variable,.hljs-template-variable,.hljs-meta{color:var(--text2)}
+}
