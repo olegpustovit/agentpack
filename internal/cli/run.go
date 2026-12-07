@@ -153,7 +153,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 	root := packContext.DefinitionRoot
 	workspace := packContext.WorkspaceRoot
 	runner.Service.WorkspaceRoot = workspace
-	if definitionMutation(invocation) && invocation.Command != "add" {
+	if definitionMutation(invocation) && invocation.Command != "add" && invocation.Command != "remove" {
 		held, release, lockErr := packSync.LockDefinition(ctx, root)
 		if lockErr != nil {
 			return 1, lockErr
@@ -192,7 +192,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 			if homeErr != nil {
 				return 1, homeErr
 			}
-			explicit := invocation.Global.Env != "" || invocation.Global.DefinitionRoot != "" || invocation.Global.ProjectRoot != ""
+			explicit := invocation.Global.Env != "" || invocation.Global.DefinitionRoot != ""
 			change := func(ctx context.Context, definition string) error {
 				var err error
 				if hasPlugin {
@@ -223,7 +223,24 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 			}
 		} else {
 			var key string
-			key, err = runner.Service.Remove(ctx, root, args[0])
+			change := func(ctx context.Context, definition string) error {
+				var err error
+				key, err = runner.Service.Remove(ctx, definition, args[0])
+				return err
+			}
+			if invocation.Global.Env != "" || invocation.Global.DefinitionRoot != "" {
+				held, release, lockErr := packSync.LockDefinition(ctx, root)
+				if lockErr != nil {
+					return 1, lockErr
+				}
+				err = errors.Join(change(held, root), release())
+			} else {
+				home, homeErr := paths.UserAgentpackHome()
+				if homeErr != nil {
+					return 1, homeErr
+				}
+				root, err = gateway.EditLocalProjectPack(ctx, home, workspace, root, false, change)
+			}
 			if err == nil && !invocation.Global.Quiet {
 				fmt.Fprintf(runner.Stdout, "Removed %s from %s and refreshed %s.\n", key, paths.ManifestPath(root), paths.LockPath(root))
 			}
@@ -446,7 +463,7 @@ func resolveInvocationContext(invocation Invocation, allowMissing bool) (paths.C
 	if definitionRoot == "" {
 		home, _ := paths.UserAgentpackHome()
 		var err error
-		definitionRoot, bound, err = network.ProjectDefinition(home, workspaceHint, invocation.Global.ProjectRoot == "")
+		definitionRoot, bound, err = network.ProjectDefinition(home, workspaceHint, true)
 		if err != nil {
 			return paths.Context{}, err
 		}

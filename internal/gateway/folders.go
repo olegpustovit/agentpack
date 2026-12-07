@@ -258,6 +258,7 @@ func (g *Gateway) browsableRows(ctx context.Context, folders []network.RecentFol
 			folders[i].DetailsDeferred = environment.ProjectRequiresUserAccess(dir, "") || backgroundGitDeferred(dir)
 		}
 	}
+	g.projectPacksDiscovered(ctx, folders)
 	rows, _ := projectRows(ctx, folders, g.options.Packages)
 	for i := range rows {
 		row := &rows[i]

@@ -33,7 +33,6 @@ func TestFirstGitInstallCreatesFoldedPackAndNewCheckoutBinds(t *testing.T) {
 	}
 	for _, directory := range []string{checkout} {
 		git(directory, "init", "-q")
-		git(directory, "remote", "add", "origin", origin)
 	}
 	source := filepath.Join(checkout, "tools", "example")
 	if err := os.MkdirAll(source, 0700); err != nil {
@@ -53,6 +52,10 @@ func TestFirstGitInstallCreatesFoldedPackAndNewCheckoutBinds(t *testing.T) {
 		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("checkout file %s: %v", file, err)
 		}
+	}
+	git(checkout, "remote", "add", "origin", origin)
+	if code, err := runner.Execute(t.Context(), []string{"pack"}); err != nil || code != 0 {
+		t.Fatalf("pack code=%d error=%v output=%s", code, err, &output)
 	}
 	key := "github.com/acme/demo"
 	root := paths.FoldedPackRoot(home, key)

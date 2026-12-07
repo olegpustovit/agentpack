@@ -577,17 +577,17 @@ func (s *Store) FinishPackFold(fold PackFold, stage func() error) error {
 }
 
 // CheckPackDestination leaves a checkout's existing, different files in place.
-func (s *Store) CheckPackDestination(revision Revision, directory string) error {
+func (s *Store) CheckPackDestination(revision Revision, directory string) (string, error) {
 	current, err := readReviewSnapshot(directory)
 	if err != nil {
-		return err
+		return "", err
 	}
 	manifest, lock, err := s.restoreBytes(revision)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if current.hadManifest && !sameTOML(current.manifest, manifest) || current.hadLock && !sameTOML(current.lock, lock) {
-		return fmt.Errorf("This checkout already has different pack files")
+		return "", fmt.Errorf("This checkout already has different pack files")
 	}
-	return nil
+	return current.digest(directory, "restore:"+revision.AgentpackID+":"+revision.ID), nil
 }

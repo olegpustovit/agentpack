@@ -128,8 +128,13 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 }
 
 func (g *Gateway) projectPackState(ctx context.Context, key, directory string) PackState {
+	if g.options.Library.Store != nil {
+		if err := g.promoteLocalPack(ctx, key, directory); err != nil {
+			recordPackError(ctx, "promote local pack", err)
+		}
+	}
 	result, err := packState(ctx, g.options.Library.Store, g.options.Home, key, directory)
-	if err == nil && (result.Location == "agentpack" || result.State == "missing_here") {
+	if err == nil && result.Location != "none" {
 		err = bindPackCheckout(g.options.Home, key, directory)
 	}
 	if err != nil {
@@ -154,6 +159,9 @@ func bindPackCheckout(home, key, directory string) error {
 }
 
 func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []string {
+	if key == "" {
+		return []string{directory}
+	}
 	candidates := []string{directory}
 	if recent, err := network.RecentIn(ctx, g.store.Reader); err == nil {
 		for _, info := range recent {
@@ -278,6 +286,9 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	if key == "" || input.Key != key {
 		return PackState{}, registry.ErrPreviewChanged
 	}
+	if err := g.promoteLocalPack(ctx, key, checkout); err != nil {
+		return PackState{}, err
+	}
 	if repo != "" && repo != checkout {
 		return PackState{}, packRefusal("The pack must be at the checkout root")
 	}
@@ -321,15 +332,12 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 		if row.Location != "agentpack" || head.ID == "" {
 			return PackState{}, packRefusal("This project has no folded pack to eject")
 		}
-		if err := library.CheckPackDestination(head, checkout); err != nil {
-			return PackState{}, err
-		}
+		ejectDigest, err := library.CheckPackDestination(head, checkout)
 		row.Location = "repo"
-		_, diff, err := library.Preview(row.AgentpackID, head.ID, checkout)
 		if err != nil {
 			return PackState{}, err
 		}
-		if err := library.Restore(row.AgentpackID, head.ID, checkout, diff.PreviewDigest, nil); err != nil {
+		if err := library.Restore(row.AgentpackID, head.ID, checkout, ejectDigest, nil); err != nil {
 			return PackState{}, err
 		}
 		if _, err := gitLine(ctx, checkout, "add", "--", paths.ManifestName, paths.LockfileName); err != nil {
@@ -420,6 +428,9 @@ func LocalProjectPack(ctx context.Context, home, directory, action string) (key 
 	if err != nil {
 		return key, pack, nil, err
 	}
+	if err := g.promoteLocalPack(ctx, key, directory); err != nil {
+		return key, pack, nil, err
+	}
 	if action != "" {
 		pack, err = g.movePack(ctx, PackAction{Key: key, Directory: directory, Action: action})
 	} else {
@@ -457,7 +468,7 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	}
 	foldedBase := paths.FoldedPathBase(definition, directory)
 	creating := install && repo == "" && foldedBase == definition && (definition == directory || definition == checkout)
-	if !creating && foldedBase == definition && repo != definition {
+	if foldedBase == definition && repo != definition && definition != directory && definition != checkout {
 		return definition, editPackDefinition(ctx, definition, change)
 	}
 	library, err := registry.New(home)
@@ -473,13 +484,14 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	if key == "" {
 		return definition, editPackDefinition(ctx, definition, change)
 	}
+	if err := g.promoteLocalPack(ctx, key, checkout); err != nil {
+		return definition, err
+	}
 	root := paths.FoldedPackRoot(home, key)
 	if err := paths.EnsurePrivateDirectory(root); err != nil {
 		return definition, err
 	}
-	if creating {
-		definition = root
-	}
+
 	held, release, err := packSync.LockDefinition(ctx, root)
 	if err != nil {
 		return definition, err
@@ -489,8 +501,25 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	if err != nil {
 		return definition, err
 	}
+	if repo == "" && row.Location == "repo" {
+		return definition, packRefusal("This branch has no pack files to edit")
+	}
+	if repo == "" && (creating || row.Location == "agentpack") || foldedBase != definition {
+		definition = root
+	}
 	if row.AgentpackID == "" {
 		row.AgentpackID, row.Name = registry.KeyedProjectID(key), filepath.Base(checkout)
+	}
+	if creating && definition == root {
+		var unlock func() error
+		held, unlock, err = packSync.LockDefinition(held, checkout)
+		if err != nil {
+			return definition, err
+		}
+		defer unlock()
+		if _, current := paths.CheckoutDefinition(directory); current != "" {
+			return definition, registry.ErrPreviewChanged
+		}
 	}
 	if definition != root && row.Location == "agentpack" {
 		// The checked-out branch has priority. Keep its edits local until conflict resolution.
@@ -511,7 +540,15 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	if !paths.IsRegularFile(paths.ManifestPath(definition)) || !paths.IsRegularFile(paths.LockPath(definition)) {
 		return definition, nil
 	}
-	revision, err := capturePack(held, library, row, definition, checkout, "")
+	parent := ""
+	if definition == root {
+		stamp, err := os.ReadFile(packStamp(root))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return definition, errors.Join(err, rollback())
+		}
+		parent, _, _ = strings.Cut(strings.TrimSpace(string(stamp)), " ")
+	}
+	revision, err := capturePack(held, library, row, definition, checkout, parent)
 	if err != nil {
 		return definition, errors.Join(err, rollback())
 	}
@@ -645,12 +682,8 @@ func (g *Gateway) reconcileProjectPack(ctx context.Context, row state.ProjectPac
 				if err != nil {
 					return err
 				}
-				if target.ID != "" {
-					same, _, err := registry.ComparePack(root, target)
-					if err != nil {
-						return err
-					}
-					if same {
+				if target.ID != "" && target.ID != parent {
+					if _, err := library.CheckPackDestination(target, root); err == nil {
 						return markPackMaterialized(root, target.ID)
 					}
 				}
@@ -784,4 +817,85 @@ func (g *Gateway) captureRepoPack(ctx context.Context, key, definition string) e
 			return g.store.PutProjectPack(ctx, current)
 		})
 	})
+}
+
+func (g *Gateway) promoteLocalPack(ctx context.Context, key, directory string) error {
+	if key == "" || strings.HasPrefix(key, "local:") || strings.HasPrefix(key, "dir:") {
+		return nil
+	}
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		return err
+	}
+	git, _ := paths.LookPathForBackground("git")
+	common := network.ProjectCommonDir(ctx, git, directory)
+	if common == "" {
+		return nil
+	}
+	oldKey := "local:" + node + ":" + common
+	previous, err := g.store.ProjectPack(ctx, oldKey)
+	if err != nil || previous.Location == "" {
+		return err
+	}
+	oldRoot, newRoot := paths.FoldedPackRoot(g.options.Home, oldKey), paths.FoldedPackRoot(g.options.Home, key)
+	if err := paths.EnsurePrivateDirectory(newRoot); err != nil {
+		return err
+	}
+	library := g.options.Library.Store
+	err = editPackDefinition(ctx, oldRoot, func(ctx context.Context, _ string) error {
+		return editPackDefinition(ctx, newRoot, func(ctx context.Context, _ string) error {
+			previous, err := g.store.ProjectPack(ctx, oldKey)
+			if err != nil || previous.Location == "" {
+				return err
+			}
+			row, err := g.store.ProjectPack(ctx, key)
+			if err != nil {
+				return err
+			}
+			if row.Location == "" {
+				row.Location, row.Name = previous.Location, previous.Name
+			}
+			row.AgentpackID = registry.KeyedProjectID(key)
+			input, err := registry.ProjectCapture(oldRoot, directory, node, "")
+			if err != nil {
+				return err
+			}
+			input.ID, input.Name, input.Independent = row.AgentpackID, row.Name, true
+			_, revision, err := library.Capture(input)
+			if err != nil {
+				return err
+			}
+			if !paths.IsRegularFile(paths.ManifestPath(newRoot)) {
+				if err := writePackRevision(library, newRoot, revision); err != nil {
+					return err
+				}
+			}
+			if err := library.MergeHeads(); err != nil {
+				return err
+			}
+			return g.store.PromoteProjectPack(ctx, oldKey, row)
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return g.bindPackCheckouts(ctx, key, directory)
+}
+
+// projectPacksDiscovered records bindings before package reads in newly discovered checkouts.
+func (g *Gateway) projectPacksDiscovered(ctx context.Context, folders []network.RecentFolder) {
+	if g.options.Library.Store == nil {
+		return
+	}
+	for _, folder := range folders {
+		if ctx.Err() != nil {
+			return
+		}
+		if !folder.Available || folder.DetailsDeferred {
+			continue
+		}
+		if key, _, _, err := packIdentity(ctx, g.store, folder.Directory); err == nil && key != "" {
+			g.projectPackState(ctx, key, folder.Directory)
+		}
+	}
 }

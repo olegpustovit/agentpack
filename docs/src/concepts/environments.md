@@ -14,6 +14,18 @@ By default, the workspace is the directory where you run `agentpack`. The defini
 
 `--workspace` overrides the working directory. Legacy `--project-root` alone sets both roots to the supplied path. Use `--definition-root` or `agentpack env use` to select a definition outside the workspace's parent directories.
 
+## Project packs
+
+The first implicit package install in a Git checkout creates a folded pack. Agentpack keeps its revisions in the Library and materializes the active revision under `$AGENTPACK_HOME/environments/pack-<project-slug>-<hash>/`. Clones with the same normalized origin share that pack. A local repository shares it across its worktrees. Relative path dependencies in a folded pack resolve against the checkout root.
+
+An explicit `--definition-root` or `--env` takes precedence. Otherwise a manifest or lock found inside the checkout wins, followed by the checkout's binding. A branch without the ejected pack files can use the last captured Library revision through the same binding.
+
+- `ap pack` shows the current pack location, definition root, and known checkouts.
+- `ap pack eject` writes and stages `agentpack.toml` and `pack.lock`. Commit those files to share the pack with teammates and CI.
+- `ap pack fold` captures a Library revision, then removes both Git-tracked files and stages the removals. Fold requires a Git checkout and refuses changes that Git cannot safely remove.
+
+The project page offers the same operations. A different repo pack takes precedence on that checkout and shows a conflict. Use the repo's pack to keep it in Git, or fold again to capture that checkout's version.
+
 ## Portable source identity
 
 Reports and receipts identify the selected definition with `sha256-source-v1:<digest>`. This digest covers a canonical semantic envelope: the parsed manifest, the default `contract.json` when present, normalized locked package inputs and hashes, disabled-plugin selection, and pinned MCP package trees. TOML comments and formatting do not affect it; ordered arrays such as MCP arguments and contract requirements do. The separate `lock_digest` remains the SHA-256 of the exact `pack.lock` bytes for byte-level audit and receipt freshness.

@@ -46,7 +46,12 @@ func (runner Runner) restartStaleSessions(ctx context.Context, definitionRoot st
 func (runner Runner) installNetworkPackage(ctx context.Context, directory, spec string, restart bool, previewDigest string) error {
 	return runner.changeNetworkProject(ctx, directory, restart, true, func(ctx context.Context, root string) error {
 		if err := registry.CheckInstallPreview(root, spec, previewDigest); err != nil {
-			return err
+			if !errors.Is(err, registry.ErrPreviewChanged) || paths.FoldedPathBase(root, directory) == root || paths.IsRegularFile(paths.ManifestPath(root)) || paths.IsRegularFile(paths.LockPath(root)) {
+				return err
+			}
+			if err := registry.CheckInstallPreview(directory, spec, previewDigest); err != nil {
+				return err
+			}
 		}
 		service := runner.Service
 		service.WorkspaceRoot = directory
@@ -62,6 +67,9 @@ func (runner Runner) installNetworkMCP(ctx context.Context, directory string, in
 		return err
 	}
 	return runner.changeNetworkProject(ctx, directory, restart, true, func(ctx context.Context, root string) error {
+		if err := ensureFoldedMCPLock(root, directory); err != nil {
+			return err
+		}
 		return runner.addMCPServer(ctx, root, input.Name, server, false, true)
 	})
 }
@@ -284,6 +292,9 @@ func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.Proje
 			}
 		}
 		if len(input.Servers)+len(input.RemoveMCP)+len(input.RenameMCP) > 0 {
+			if err := ensureFoldedMCPLock(root, input.Directory); err != nil {
+				return err
+			}
 			if err := runner.Service.RefreshMCPRecords(ctx, root, len(input.Servers) > 0, false, input.RenameMCP); err != nil {
 				return err
 			}
@@ -376,4 +387,14 @@ func (runner Runner) renameProjectMCP(root, workspace string, names map[string]s
 		destinations[key] = true
 	}
 	return manifest.RenameMCPServers(root, names)
+}
+
+func ensureFoldedMCPLock(root, workspace string) error {
+	if paths.FoldedPathBase(root, workspace) == root {
+		return nil
+	}
+	if _, err := os.Lstat(paths.LockPath(root)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return lockfile.Init(root, filepath.Base(workspace), "0.0.1")
 }

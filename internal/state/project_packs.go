@@ -20,7 +20,11 @@ func (s *Store) ProjectPack(ctx context.Context, key string) (ProjectPack, error
 }
 
 func (s *Store) PutProjectPack(ctx context.Context, pack ProjectPack) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO project_packs(key,location,agentpack_id,name) VALUES(?,?,?,?)
+	return putProjectPack(ctx, s.DB, pack)
+}
+
+func putProjectPack(ctx context.Context, db execer, pack ProjectPack) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO project_packs(key,location,agentpack_id,name) VALUES(?,?,?,?)
  ON CONFLICT(key) DO UPDATE SET location=excluded.location,agentpack_id=excluded.agentpack_id,name=excluded.name
  WHERE location<>excluded.location OR agentpack_id<>excluded.agentpack_id OR name<>excluded.name`,
 		pack.Key, pack.Location, pack.AgentpackID, pack.Name)
@@ -42,4 +46,20 @@ func (s *Store) ProjectPacks(ctx context.Context) ([]ProjectPack, error) {
 		packs = append(packs, pack)
 	}
 	return packs, rows.Err()
+}
+
+// PromoteProjectPack publishes the origin as the canonical key and retires the local key.
+func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack ProjectPack) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := putProjectPack(ctx, tx, pack); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM project_packs WHERE key=?", old); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

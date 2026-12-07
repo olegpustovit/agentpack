@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/environment"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -38,6 +39,29 @@ func sessionDefinitionRoot(definition, workspace string) string {
 		return pack.DefinitionRoot
 	}
 	return workspace
+}
+
+// reloadDefinition follows a checkout's pack when a running chat changes pack location.
+func reloadDefinition(workspace, previous string) (string, error) {
+	checkout, repo := paths.CheckoutDefinition(workspace)
+	if checkout == "" {
+		return previous, nil
+	}
+	binding, found, err := environment.LoadBinding(checkout)
+	if err != nil {
+		return "", err
+	}
+	if !found || paths.FoldedPathBase(binding.DefinitionRoot, workspace) == binding.DefinitionRoot ||
+		previous != checkout && previous != workspace && paths.FoldedPathBase(previous, workspace) == previous {
+		return previous, nil
+	}
+	if repo != "" {
+		return repo, nil
+	}
+	if paths.IsRegularFile(paths.ManifestPath(binding.DefinitionRoot)) {
+		return binding.DefinitionRoot, nil
+	}
+	return previous, nil
 }
 
 func environmentPath(home, id string) (string, error) {
@@ -235,8 +259,16 @@ func RestartStaleSessions(ctx context.Context, home string, service packSync.Ser
 			continue
 		}
 		definition := sessionDefinitionRoot(info.DefinitionRoot, info.Directory)
+		next := definition
+		if info.Transport == "acp" {
+			next, err = reloadDefinition(info.Directory, definition)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if root != nil {
-			if stat, err := os.Stat(definition); err != nil || !os.SameFile(root, stat) {
+			stat, err := os.Stat(next)
+			if err != nil || !os.SameFile(root, stat) {
 				continue
 			}
 		}
@@ -258,7 +290,10 @@ func RestartStaleSessions(ctx context.Context, home string, service packSync.Ser
 		}
 		// In the changed project, a chat with no record reloads: nothing shows it already runs the change.
 		byID[info.ID] = info
-		before = append(before, packSync.RunningEnvironment{SessionID: info.ID, DefinitionRoot: definition, Workspace: info.Directory, Mode: info.Mode, Target: target, Digest: recorded.Digest})
+		if next != definition {
+			recorded.Digest = ""
+		}
+		before = append(before, packSync.RunningEnvironment{SessionID: info.ID, DefinitionRoot: next, Workspace: info.Directory, Mode: info.Mode, Target: target, Digest: recorded.Digest})
 	}
 	changed, err := service.ChangedEnvironments(ctx, before)
 	if err != nil {

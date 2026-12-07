@@ -276,7 +276,7 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		handler.validate = validate
 		agentSession = func() string { id, _ := handler.agentSession.Load().(string); return id }
 	} else if conversation != nil {
-		if environment, ok := agent.environment(); ok {
+		if environment, ok := agent.environment(*agent.launch); ok {
 			handler.environment = &environment
 		}
 		handler.validate = validate
@@ -661,7 +661,7 @@ type acpAgent struct {
 
 func (agent *acpAgent) recordInitialEnvironment(ctx context.Context) {
 	// What this agent launched with, the base later changes are compared with; off the start path.
-	if environment, ok := agent.environment(); ok {
+	if environment, ok := agent.environment(*agent.launch); ok {
 		obs.Go("worker.record_environment", func() {
 			if _, _, err := environment.record(); err != nil {
 				_, event := obs.Start(ctx, "worker", "record_environment")
@@ -708,15 +708,15 @@ func (agent *acpAgent) stop(ctx context.Context) error {
 
 // environment is what the chat's agent runs with, for recording and checking it; false in the
 // ACP fixture modes, which have no project.
-func (agent *acpAgent) environment() (launchEnvironment, bool) {
+func (agent *acpAgent) environment(launch WorkerLaunch) (launchEnvironment, bool) {
 	if os.Getenv("AGENTPACK_TEST_ACP") != "" {
 		return launchEnvironment{}, false
 	}
-	launchCtx, err := workerLaunchContext(*agent.launch)
+	launchCtx, err := workerLaunchContext(launch)
 	if err != nil {
 		return launchEnvironment{}, false
 	}
-	target, err := HarnessTarget(agent.launch.Session.Harness)
+	target, err := HarnessTarget(launch.Session.Harness)
 	if err != nil {
 		return launchEnvironment{}, false
 	}
@@ -729,11 +729,23 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	environment, recordable := agent.environment()
 	launch, store := agent.launch, agent.store
+	reload := *launch
+	if os.Getenv("AGENTPACK_TEST_ACP") == "" {
+		workspace := reload.Session.Directory
+		previous := sessionDefinitionRoot(reload.Session.DefinitionRoot, workspace)
+		definition, err := reloadDefinition(workspace, previous)
+		if err != nil {
+			return err
+		}
+		if definition != previous {
+			reload.Session.DefinitionRoot = definition
+		}
+	}
+	environment, recordable := agent.environment(reload)
 	if recordable && !launch.StageInWorker {
 		// The worker stages only an agent that stages at session start; restage the others here.
-		launchCtx, err := workerLaunchContext(*launch)
+		launchCtx, err := workerLaunchContext(reload)
 		if err != nil {
 			return err
 		}
@@ -750,7 +762,6 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 			agent.hold(ctx, result)
 		}
 	}()
-	reload := *launch
 	if agent.createdNativeSession && launch.Session.AgentSessionID != "" {
 		// An adapter may not save its session until the first prompt. Only replace a missing ID
 		// when this worker created it and the durable chat has no messages to resume.
@@ -780,7 +791,7 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 		}
 		return err
 	}
-	info := launch.Session
+	info := reload.Session
 	info.AgentSessionID = next.agentSessionID
 	info.AgentCapabilities = next.AgentCapabilitiesView()
 	info.ConversationState = next.ConversationState()

@@ -148,6 +148,8 @@ type CaptureInput struct {
 	Lock       []byte
 	CreatedAt  time.Time
 	ParentIDs  []string
+	// Independent starts a new branch of history when a local project gains an origin.
+	Independent bool
 }
 
 type DiffResult struct {
@@ -228,7 +230,7 @@ func (s *Store) captureUnlocked(input CaptureInput) (Agentpack, Revision, error)
 		}
 		pack.Revisions = []string{}
 	}
-	if len(input.ParentIDs) == 0 && len(pack.Revisions) > 0 {
+	if !input.Independent && len(input.ParentIDs) == 0 && len(pack.Revisions) > 0 {
 		if len(pack.Heads) > 1 {
 			if err := s.mergeHeadsUnlocked(input.ID); err != nil {
 				return pack, revision, err

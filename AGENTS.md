@@ -137,6 +137,8 @@ environment values or terminal transcripts. See `docs/src/guides/diagnostics.md`
 
 ### Lockfile v2 and **`sync`**
 
+- **The first implicit package install in a Git checkout creates a folded project pack** in `$AGENTPACK_HOME/environments/`. Use `ap pack eject` to write and stage the manifest and lock in the checkout.
+
 - **`pack.lock`** with **`lockfile_version = 2`** stores **`[[packages]]`** only. Legacy **`[[skills]]`** / **`[[plugins]]`** sections are rejected. In-memory **`skills`** / **`plugins`** are derived views rebuilt from canonical packages after load.
 - Lockfile output is canonical and sparse: optional fields such as package **`name`** are omitted when empty. Do not serialize placeholder values such as **`name = ""`**.
 - **Rust v2 compatibility is mandatory.** `lockfile_version` and `disabled_plugins` are the canonical underscore keys emitted by Rust `v0.3.12`. The reader also accepts the erroneous `lockfile-version` spelling emitted briefly by the early Go port, but the writer always emits the canonical underscore spelling. Decoder implementation terms such as “strict mode” must never leak into CLI errors; unsupported fields are reported by name with a regeneration command.
