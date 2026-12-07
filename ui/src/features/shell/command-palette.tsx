@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react"
 import { Autocomplete } from "@base-ui/react/autocomplete"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ChartColumn, GitFork, GitPullRequest, History, Package, Plus, Search, Server, Settings, Square, Minimize2, X } from "lucide-react"
+import { ChartColumn, GitFork, GitPullRequest, History, Package, Plus, Server, Settings, Square, Minimize2, X } from "lucide-react"
 import { Kbd } from "@/components/kit/feedback"
 import { ConfirmAlert, menuRow, menuSurface } from "@/components/kit/overlays"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -239,7 +239,7 @@ export default function CommandPalette({
       <DialogContent
         showCloseButton={false}
         aria-label="Command palette"
-        className={cn(menuSurface, "top-[12vh] w-[min(600px,calc(100vw-2rem))] max-w-none translate-y-0 gap-0 p-0 sm:max-w-none")}
+        className={cn(menuSurface, "top-[12vh] w-[min(680px,calc(100vw-2rem))] max-w-none translate-y-0 gap-0 p-0 sm:max-w-none")}
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
         <Autocomplete.Root
@@ -252,15 +252,11 @@ export default function CommandPalette({
           autoHighlight="always"
           itemToStringValue={(entry: PaletteEntry) => entry.label}
         >
-          <label className="flex h-10 items-center gap-(--s3) border-b-[0.5px] border-(--sep) px-(--s5)">
-            <Search aria-hidden className="size-4 shrink-0 text-(--fg3)" />
-            <Autocomplete.Input
-              aria-label="Search sessions and commands"
-              placeholder="Search sessions, projects and commands"
-              className="min-w-0 flex-1 bg-transparent text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3)"
-            />
-            <Kbd>esc</Kbd>
-          </label>
+          <Autocomplete.Input
+            aria-label="Search sessions and commands"
+            placeholder="Find a chat or command"
+            className="w-full min-w-0 bg-(--surface) px-(--s8) py-(--s6) text-(length:--t-head) font-semibold tracking-[-.02em] text-(--text) outline-none placeholder:text-(--text2)"
+          />
           {listingShortcuts ? (
             <dl aria-label="Keyboard shortcuts" className="grid grid-cols-[1fr_auto] gap-x-(--s6) gap-y-(--s2) px-(--s5) py-(--s4) text-(length:--fs)">
               {shortcuts.map(([label, keys]) => (
@@ -271,10 +267,10 @@ export default function CommandPalette({
               ))}
             </dl>
           ) : (
-            <Autocomplete.List className="max-h-[min(60vh,420px)] overflow-y-auto p-[5px]">
+            <Autocomplete.List className="max-h-[min(60vh,480px)] overflow-y-auto py-(--s4)">
               {(group: PaletteGroup) => (
                 <Autocomplete.Group key={group.value} items={group.items} className="pb-(--s2)">
-                  <Autocomplete.GroupLabel className="px-[11px] pt-(--s2) pb-(--s1) text-(length:--fs-xs) font-semibold text-(--fg2)">{group.value}</Autocomplete.GroupLabel>
+                  <Autocomplete.GroupLabel className="px-(--s8) pt-(--s4) pb-(--s1) text-(length:--t-meta) text-(--text2)">{group.value}</Autocomplete.GroupLabel>
                   <Autocomplete.Collection>
                     {(entry: PaletteEntry) => (
                       <Autocomplete.Item
@@ -284,9 +280,8 @@ export default function CommandPalette({
                           if (!entry.review) onClose()
                           entry.run()
                         }}
-                        className={cn(menuRow, "flex cursor-default items-center outline-none data-highlighted:bg-(--accent-fill) data-highlighted:text-(--accent-fg) data-highlighted:**:text-(--accent-fg)")}
+                        className={cn(menuRow, "flex cursor-default items-center px-(--s8) outline-none data-highlighted:bg-(--text) data-highlighted:text-(--bg) data-highlighted:**:text-(--bg)")}
                       >
-                        {entry.icon}
                         <span className="min-w-0 flex-1 truncate">
                           {entry.label}
                           {entry.note && <span className="text-(--fg3)"> · {entry.note}</span>}
@@ -300,12 +295,6 @@ export default function CommandPalette({
             </Autocomplete.List>
           )}
           <Autocomplete.Empty className="px-(--s5) py-(--s4) empty:hidden text-(length:--fs-sm) text-(--fg2)">{listingShortcuts ? null : "No matches"}</Autocomplete.Empty>
-          <p className="flex gap-(--s5) border-t-[0.5px] border-(--sep) px-(--s5) py-(--s2) text-(length:--fs-xs) text-(--fg3) [@media(hover:none)]:hidden">
-            <span>↑↓ move</span>
-            <span>↵ open</span>
-            <span className="flex-1" />
-            <span>? all shortcuts</span>
-          </p>
         </Autocomplete.Root>
         {review && review.kind !== "pull-request" && (
           <SessionActionAlert kind={review.kind} rows={[review.session]} onClose={() => setReview(undefined)} onConfirm={() => confirmSessionAction(review)} />
