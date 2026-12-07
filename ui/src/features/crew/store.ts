@@ -27,6 +27,10 @@ const subscribe = (listener: () => void) => {
 
 export const hasCrew = () => state.agents.length > 0
 export const useCrew = () => useSyncExternalStore(subscribe, () => state)
+export const useOwner = (sessionId: string) => {
+  const { agents, chats } = useCrew()
+  return agents.find((agent) => agent.id === chats[sessionId])
+}
 export const seedCrew = (agents: CrewAgent[], chats: Record<string, string>) => set({ agents, chats })
 export const saveAgent = (agent: CrewAgent) =>
   set({ ...state, agents: state.agents.some((a) => a.id === agent.id) ? state.agents.map((a) => (a.id === agent.id ? agent : a)) : [...state.agents, agent] })

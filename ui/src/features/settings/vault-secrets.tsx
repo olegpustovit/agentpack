@@ -87,7 +87,7 @@ export function SecretSheet({ secret, taken = [], onDone }: { secret?: Connectio
           <FormRow
             label="Give to agents on every machine"
             htmlFor="secret-agents"
-            description="Agents can read these values and may print them into the chat."
+            description="CLIs can read these values and may print them into the chat."
             detail={warned.length > 0 && <p role="status" className="text-(length:--fs-sm) text-(--warn-word)">{`${warned.join(", ")} ${warned.length > 1 ? "change" : "changes"} how the agent itself runs.`}</p>}
           >
             <Switch id="secret-agents" checked={agents} onCheckedChange={setAgents} />

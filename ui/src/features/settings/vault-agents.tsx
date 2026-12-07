@@ -18,17 +18,15 @@ import { sharedSignInsQuery, signInStatus, vaultAgents } from "./vault-model"
 export function ExpiredSignIns() {
   const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired")
   const [signingIn, setSigningIn] = useState<string>()
-  const now = useNow(true, 60_000)
   if (!expired.length && !signingIn) return null
   return (
     <>
       {expired.length > 0 && (
-        <ul aria-label="Needs you" className="mb-16 bg-(--signal) max-[760px]:mb-10 text-(--on-signal)">
+        <ul aria-label="Needs you" className="mt-(--s6) bg-(--signal) text-(--on-signal)">
           {expired.map((row) => (
             <li key={row.harness} className="flex flex-wrap items-center gap-(--s4) p-(--s5)">
               <span className="min-w-0 flex-1">
                 <span className="block text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{`${harnessName(row.harness)} is signed out`}</span>
-                <span className="block text-(length:--t-meta)">{signInStatus(row, now)}</span>
               </span>
               <button type="button" aria-label={`Sign in to ${harnessName(row.harness)}`} onClick={() => setSigningIn(row.harness)}
                 className="min-h-(--row-h-2) bg-(--on-signal) px-(--s5) text-(length:--t-body) font-semibold text-(--signal) outline-offset-2 focus-visible:outline-2 focus-visible:outline-(--on-signal)">

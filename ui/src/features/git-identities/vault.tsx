@@ -126,7 +126,7 @@ function AddIdentitySheet({ onDone }: { onDone: () => void }) {
   return (
     <SheetContent>
       <SheetTitle>Add git identity</SheetTitle>
-      <SheetDescription>Agents on every machine commit, push and sign as this identity wherever it applies.</SheetDescription>
+      <SheetDescription>CLIs on every machine commit, push and sign as this identity wherever it applies.</SheetDescription>
       <SegmentedControl aria-label="Host" value={[host]} onValueChange={([value]) => value && setHost(value as "github" | "other")}>
         <SegmentedControlItem value="github">GitHub</SegmentedControlItem>
         <SegmentedControlItem value="other">Other host</SegmentedControlItem>

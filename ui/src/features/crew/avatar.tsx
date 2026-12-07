@@ -1,8 +1,7 @@
 import type { ListedSession } from "@/features/sessions/group"
 import { sessionGlyphState } from "@/features/sessions/session-status"
-import { harnessName } from "@/lib/format"
 import { Crew, type CrewState } from "./crew"
-import { MASCOTS, useCrew } from "./store"
+import { useOwner } from "./store"
 
 const DONE_MS = 60 * 60_000
 
@@ -15,11 +14,10 @@ function crewState(session: ListedSession): CrewState {
   return Date.now() - Date.parse(session.last_used ?? "") < DONE_MS ? "done" : "idle"
 }
 
-/** The chat's agent: its personal agent, else the harness mascot, wearing the chat's state. */
-export function Avatar({ session }: { session: ListedSession }) {
-  const { agents, chats } = useCrew()
-  const own = agents.find((agent) => agent.id === chats[session.id])
-  const look = own ?? MASCOTS[session.harness] ?? MASCOTS.claude!
-  return <Crew seed={look.seed} traits={look.traits} harness={own?.harness ?? session.harness} state={crewState(session)} size="var(--av-row)" label={own?.name ?? harnessName(session.harness)} />
+/** The crew member who started the chat, wearing its state; nothing for a chat you started yourself. */
+export function Avatar({ session, size = 28 }: { session: ListedSession; size?: number }) {
+  const own = useOwner(session.id)
+  if (!own) return null
+  return <span className={size === 28 ? "flex w-10 shrink-0" : "flex shrink-0"}><Crew seed={own.seed} traits={own.traits} harness={own.harness} state={crewState(session)} size={size} label={own.name} /></span>
 }
 

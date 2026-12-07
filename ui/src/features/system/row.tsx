@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
+import { label } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 
 // A System row: words on the left, the value or action on the right. No box, no rule.
 export function Row({ label, note, children, detail, indent }: { label: ReactNode; note?: ReactNode; children?: ReactNode; detail?: ReactNode; indent?: boolean }) {
   return (
-    <div className={cn("min-w-0 max-w-[560px]", indent && "ps-(--s5)")}>
-      <div className="flex min-h-(--row-h) min-w-0 items-center gap-(--s4)">
+    <div className={cn("min-w-0 max-w-(--measure)", indent && "ps-(--s5)")}>
+      <div className="flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
         <div className="min-w-0 flex-1 py-(--s2)">
           <div className="text-(length:--t-body) leading-snug wrap-anywhere">{label}</div>
           {note && <div className="text-(length:--t-meta) text-(--text2) wrap-anywhere">{note}</div>}
@@ -63,9 +64,8 @@ export function Disclosure({ label, value, note, initiallyOpen = false, children
 
 export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section aria-label={title} className="min-w-0 pt-(--s6)">
-      {/* The rows name themselves. */}
-      <h3 className="sr-only">{title}</h3>
+    <section aria-label={title} className="min-w-0 max-w-(--measure) pt-(--s8)">
+      <h2 className={label}>{title}</h2>
       {children}
     </section>
   )

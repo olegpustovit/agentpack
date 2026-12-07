@@ -1,21 +1,25 @@
-import { Link, useNavigate } from "@tanstack/react-router"
+import { useQuery } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import type { ReactNode } from "react"
 import { LOW, limitNote, useAgentLimits } from "@/features/limits/limits-view"
 import type { AgentLimit } from "@/features/limits/model"
 import { useMachines } from "@/features/machines/queries"
+import { sharedSignInsQuery } from "@/features/settings/vault-model"
 import { Chapter } from "@/features/system/system-page"
 import { Word } from "@/features/system/row"
 import { routeMissing } from "@/lib/api"
 import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { bucketize, fmt, rangeName, reportsCost, totalsBy, type Range, type UsageHour } from "./model"
-import { identity, Spark, UsageChart } from "./usage-chart"
+import { identity, UsageChart } from "./usage-chart"
 import { useUsage } from "./use-usage"
 
 const next: Record<Range, Range> = { week: "month", month: "day", day: "week" }
-const columns = "grid grid-cols-[7rem_minmax(0,1fr)_7rem_13rem] items-center gap-x-(--s6) max-[760px]:grid-cols-[minmax(0,1fr)_auto] max-[760px]:gap-y-(--s2)"
+const columns = "grid grid-cols-[minmax(0,1fr)_8rem_13rem] items-center gap-x-(--s6) max-[760px]:grid-cols-[minmax(0,1fr)_auto] max-[760px]:gap-y-(--s2)"
 
-// Am I about to run out, and where did it go: one total, its shape by agent, each agent, three projects.
-export function UsageSection({ quiet }: { quiet: boolean }) {
+// Am I about to run out, and where did it go: one total, its shape by CLI, each CLI, three projects.
+export function UsageSection({ quiet, notice }: { quiet: boolean; notice?: ReactNode }) {
+  const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired").map((row) => row.harness)
   const { range, win, query, rows } = useUsage()
   const { rows: limits, now } = useAgentLimits()
   const navigate = useNavigate()
@@ -28,10 +32,9 @@ export function UsageSection({ quiet }: { quiet: boolean }) {
   const tightest = limits.filter((row) => row.left !== undefined).sort((a, b) => a.left! - b.left!)[0]
   // Most used first, as the chart stacks them; an agent with a limit but no use this period keeps a row.
   const agents = [...series.map((s) => s.key), ...limits.map((row) => row.provider).filter((id) => !series.some((s) => s.key === id))]
-  // One scale for every row, so a small agent looks small.
-  const most = Math.max(1, ...series.flatMap((s) => s.values))
   return (
     <Chapter id="usage" title="Usage">
+      {notice}
       {routeMissing(query.error) ? (
         <p className="mt-(--s6) text-(length:--t-body)">This gateway needs an update to show usage.</p>
       ) : query.error ? (
@@ -48,26 +51,28 @@ export function UsageSection({ quiet }: { quiet: boolean }) {
           {cost(rows) && <span className="text-(length:--t-meta) text-(--text2) tabular-nums">{cost(rows)}</span>}
         </div>
       )}
-      {tightest && (
-        <p className={cn("mt-(--s4) text-(length:--t-body)", !quiet && tightest.left! < LOW && "bg-(--signal) px-(--s5) py-(--s4) text-(--on-signal)")}>
-          <span className="font-semibold">{`Tightest limit: ${harnessName(tightest.provider)}, ${Math.round(tightest.left!)}% left`}</span>
+      {tightest && tightest.left! < LOW && !expired.includes(tightest.provider) && (
+        <p className={cn("mt-(--s4) text-(length:--t-body)", !quiet && "bg-(--signal) px-(--s5) py-(--s4) text-(--on-signal)")}>
+          <span>{`Tightest limit: ${harnessName(tightest.provider)}, ${Math.round(tightest.left!)}% left`}</span>
           {limitNote(tightest, now) && ` · ${limitNote(tightest, now)}`}
         </p>
       )}
       {total > 0 && <UsageChart key={win.range} win={win} totals={totals} series={series} />}
       {agents.length > 0 && (
-        <ul aria-label="Agents" className="mt-(--s6)">
+        <ul aria-label="CLIs" className="mt-(--s6)">
           {agents.map((id) => {
             const own = series.find((s) => s.key === id)
             const limit = limits.find((row) => row.provider === id)
             return (
               <li key={id} data-provider={id} className={cn(columns, "min-h-(--row-h-2) py-(--s2) text-(length:--t-body) max-[760px]:py-(--s5)")}>
-                <span className="truncate font-semibold">{harnessName(id)}</span>
-                <span className="max-[760px]:order-last max-[760px]:col-span-2">{own && <Spark values={own.values} most={most} color={identity(id)} />}</span>
+                <span className="flex min-w-0 items-center gap-(--s4)">
+                  <span aria-hidden className="size-2.5 shrink-0" style={{ background: identity(id) }} />
+                  <span className="truncate">{harnessName(id)}</span>
+                </span>
                 <span className="text-end tabular-nums">
                   {own && <>{fmt(own.total)} <span className="text-(length:--t-meta) text-(--text2)">{`${Math.round((own.total / total) * 100)}%`}</span></>}
                 </span>
-                <Left limit={limit} now={now} />
+                <Left limit={limit} now={now} signedOut={expired.includes(id) || (limit !== undefined && limit.left === undefined)} />
               </li>
             )
           })}
@@ -79,7 +84,7 @@ export function UsageSection({ quiet }: { quiet: boolean }) {
           <ul aria-label="Top projects">
             {projects.map(([id, value]) => (
               <li key={id} className={cn(columns, "min-h-(--row-h) text-(length:--t-body)")}>
-                <span className="col-span-2 truncate max-[760px]:col-span-1">{id}</span>
+                <span className="truncate">{id}</span>
                 <span className="text-end tabular-nums">{fmt(value)} <span className="text-(length:--t-meta) text-(--text2)">{`${Math.round((value / total) * 100)}%`}</span></span>
               </li>
             ))}
@@ -99,13 +104,12 @@ function cost(rows: UsageHour[]): string {
   return `${fmt(paid.reduce((sum, row) => sum + row.cost_micros, 0) / 1e6, "cost")} reported by ${new Intl.ListFormat("en").format(names)}`
 }
 
-function Left({ limit, now }: { limit?: AgentLimit; now: number }) {
-  if (!limit) return <span />
-  if (limit.left === undefined)
-    return <Link to="/system" hash="vault" className="justify-self-end font-bold hover:bg-(--press)">Sign in</Link>
+function Left({ limit, now, signedOut }: { limit?: AgentLimit; now: number; signedOut: boolean }) {
+  if (signedOut) return <span className="text-end text-(--text2) max-[760px]:col-span-2 max-[760px]:text-start">signed out</span>
+  if (limit?.left === undefined) return <span />
   return (
     <span className="text-end max-[760px]:col-span-2 max-[760px]:text-start">
-      <span className={cn("block tabular-nums max-[760px]:inline max-[760px]:me-(--s4)", limit.left < LOW && "font-semibold")}>{`${Math.round(limit.left)}% left`}</span>
+      <span className={"block tabular-nums max-[760px]:inline max-[760px]:me-(--s4)"}>{`${Math.round(limit.left)}% left`}</span>
       <span className="block text-(length:--t-meta) text-(--text2) max-[760px]:inline">{[limit.window?.label, limitNote(limit, now).split(" · ").pop()].filter(Boolean).join(" · ")}</span>
     </span>
   )

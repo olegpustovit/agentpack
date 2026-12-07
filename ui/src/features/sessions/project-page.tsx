@@ -29,7 +29,7 @@ import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions }
 import { projectDirectory } from "./git"
 import { lastActivity, sessionLabel } from "./group"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
-import { head, hero, meta as metaText, pane, quiet, word } from "./galley"
+import { head, hero, meta as metaText, pane, quiet, word , primary } from "./galley"
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
@@ -354,16 +354,19 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       <div data-motion="pane" className={cn(pane, "gap-(--s9) max-[760px]:pt-(--s5)!")}>
         <header className="flex flex-col gap-(--s3)">
           <h1 className={hero}>{name}</h1>
-          <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>
+          <p className={cn(metaText, "wrap-anywhere")}>{`${machineName} · ${directory}`}</p>
           {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}
           {ready && targetMachine?.online !== false && (
-            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-(--ctl) items-center self-start bg-(--text) px-(--s6) text-(length:--t-small) font-bold text-(--bg)">New chat here</Link>
+            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className={cn(primary, "mt-(--s3) self-start")}>New chat here</Link>
           )}
         </header>
 
-        {unavailable && <div className="flex flex-col">
+        {unavailable && <div className="flex flex-col items-start gap-(--s4)">
           <p role="alert" className="text-(length:--t-body)">{unavailable}</p>
-          <button type="button" className={word} onClick={() => void active.refetch()}>Try again</button>
+          <div className="flex items-center gap-(--s6)">
+            <Link to="/sessions" search={{ new: "1", machine }} className={primary}>Choose another folder</Link>
+            <button type="button" className={word} onClick={() => void active.refetch()}>Try again</button>
+          </div>
         </div>}
 
         {ready && (

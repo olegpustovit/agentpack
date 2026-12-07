@@ -23,7 +23,6 @@ export function ThreadList() {
   const needle = find?.trim().toLowerCase()
   const rows = byAttention(threads).filter((thread) => !needle ||
     [thread.title, ...thread.agents.map(name), ...thread.items.map((item) => (item.data as Said).text?.text)].join(" ").toLowerCase().includes(needle))
-  const most = Math.min(3, Math.max(1, ...threads.map((thread) => thread.agents.length)))
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
       <ColumnHead view="agents" find={find} onFind={setFind} findLabel="Find a thread" findHint="Title, agent, words"
@@ -34,21 +33,21 @@ export function ThreadList() {
           const asker = ask && (ask.data as Said).by
           const busy = buildIds(thread).filter((id) => sessions.some((session) => session.id === id && sessionGlyphState(session) === "running")).length
           const said = thread.items.findLast((item) => item.kind === "agent_message_chunk" || item.kind === "user_message_chunk")?.data as Said | undefined
-          const meta = ask ? `${name(asker)} asks you`
-            : busy ? `working on ${plural(busy, "build")}`
-            : [shortAge(new Date(thread.at), now), said && `${name(said.by) ?? "You"}: ${said.text?.text}`].filter(Boolean).join(" · ")
+          // Always who · state or last line · age.
+          const meta = [name(asker ?? said?.by) ?? "You", ask ? "asks you" : busy ? `working on ${plural(busy, "build")}` : said?.text?.text]
           const selected = thread.id === threadId
           return (
             <div key={thread.id} className="relative">
               {(ask || selected) && <span aria-hidden data-motion={ask ? "needs" : undefined} className={cn("absolute inset-y-0.5 left-0", ask ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
               <Link to="/agents/t/$threadId" params={{ threadId: thread.id }} aria-current={selected ? "true" : undefined}
                 className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) hover:bg-(--press) focus-visible:bg-(--press) max-[760px]:px-(--margin) max-[760px]:py-2">
-                <span className="flex shrink-0" style={{ width: 24 + 16 * (most - 1) }}>
-                  <Faces agents={agents.filter((agent) => thread.agents.includes(agent.id))} asks={asker} />
-                </span>
+                <Faces agents={agents.filter((agent) => thread.agents.includes(agent.id))} asks={asker} />
                 <span className="min-w-0 flex-1">
                   <span className={cn("block truncate text-(length:--t-body) leading-5 font-medium", ask ? "font-bold" : selected && "font-[650]")}>{thread.title}</span>
-                  <span className={cn("block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums", ask && "font-semibold text-(--signal-text)")}>{meta}</span>
+                  <span className="flex gap-1 text-(length:--t-meta) leading-[17px] whitespace-nowrap text-(--text2) tabular-nums">
+                    <span className="min-w-0 truncate">{meta.filter(Boolean).join(" · ")}</span>
+                    <span className="shrink-0">· {shortAge(new Date(thread.at), now)}</span>
+                  </span>
                 </span>
               </Link>
             </div>

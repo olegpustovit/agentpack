@@ -6,7 +6,7 @@ import transcript from "../../testdata/acp/full.jsonl?raw"
 import { CREW } from "./features/crew/squish"
 import { assignChat, seedCrew } from "./features/crew/store"
 import { getThreads, seedThreads, updateThread } from "./features/threads/store"
-import { fleetNodes, fleetSessions, identity, mockAPI, session } from "../tests/helpers"
+import { fleetNodes, fleetProjects, fleetSessions, identity, machineInfo, mockAPI, session } from "../tests/helpers"
 
 function memoryStorage(): Storage {
   const data: Record<string, string> = {}
@@ -79,7 +79,7 @@ if (!noAgents) seedCrew([
   { id: "pip", name: "Pip", seed: 7, traits: CREW[0]!, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.", project: "alpha" },
   { id: "honey", name: "Honey", seed: 12, traits: CREW[1]!, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.", project: "" },
   { id: "orbie", name: "Orbie", seed: 64, traits: CREW[6]!, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.", project: "" },
-], Object.fromEntries(chats.flatMap((row, index) => index % 4 === 0 ? [[row.id, ["pip", "honey", "orbie"][(index / 4) % 3]!]] : [])))
+], { "local-one": "pip" })
 
 // The builds the agents' threads started.
 const builds = [
@@ -112,7 +112,7 @@ if (!noAgents) {
       said("honey", "Draft notes are ready: install commands first, then four fixes and one change to peer sync."),
       said(undefined, "Keep the sync line short."),
       said("honey", "Done. It now reads: “Peers pair on first contact.” Publishing is all that's left."),
-      { kind: "permission", data: { by: "honey", requestId: "publish", tool: "Bash", summary: "gh release publish v0.14.7", options: [{ id: "deny", label: "Deny", kind: "reject_once" }, { id: "allow", label: "Allow once", kind: "allow_once" }] } },
+      { kind: "permission", data: { by: "honey", scope: "in agentpack on Gateway machine", requestId: "publish", tool: "Bash", summary: "gh release publish v0.14.7", options: [{ id: "deny", label: "Deny", kind: "reject_once" }, { id: "allow", label: "Allow once", kind: "allow_once" }] } },
     ]),
     thread("galley", "Plan the Galley rollout", ["pip"], hours(1), [
       said(undefined, "Plan the Galley rollout. Nothing may get slower."),
@@ -185,10 +185,22 @@ const started: Record<string, string> = {}
 function conversation(id: string) {
   // A closed chat asks nothing: its title and one reply.
   const first = started[id] ?? older.find((chat) => chat.id === id)?.title
+  // A build an agent started tells its own title's story, in the state its row shows.
+  const own = builds.some((row) => row.id === id) ? chats.find((chat) => chat.id === id) : undefined
+  if (own) return [
+    { kind: "prompt", payload: { text: { text: own.title } } },
+    { kind: "agent_message_chunk", payload: { text: { text: own.conversation_state === "working" ? "Reading the project, then I'll make the change and run the checks." : "Done. The installer passes on Windows and leaves PATH alone." } } },
+    ...(own.conversation_state === "working"
+      ? [{ kind: "tool_call", payload: { toolCallId: "w1", title: "Read CHANGELOG.md", kind: "read", status: "in_progress" } }]
+      : [{ kind: "turn_end", payload: { status: "completed" } }]),
+  ].map((entry, index) => JSON.stringify({ seq: index + 1, ts: Date.now() - 60_000 + index * 1000, ...entry })).join("\n") + "\n"
   // The fixture's clock starts at zero, which reads as a turn running for decades.
-  const base = first === undefined ? transcript.trim().split("\n").map((line, index) => {
+  // An agent waits at its request, so the two requests end the log.
+  const asks = (line: string) => /"kind":"(permission_request|elicitation)"/.test(line)
+  const lines = transcript.trim().split("\n")
+  const base = first === undefined ? [...lines.filter((line) => !asks(line)), ...lines.filter(asks)].map((line, index) => {
     const entry = JSON.parse(line) as { ts: number }
-    return JSON.stringify({ ...entry, ts: Date.now() - 120_000 + index * 1000 })
+    return JSON.stringify({ ...entry, seq: index + 1, ts: Date.now() - 120_000 + index * 1000 })
   }) : [
     { seq: 1, ts: Date.now(), kind: "user_message_chunk", payload: { text: { text: first } } },
     { seq: 2, ts: Date.now(), kind: "agent_message_chunk", payload: { text: { text: id in started ? "On it. I'll read the project first." : "Done." } } },
@@ -225,6 +237,13 @@ try {
 const changed = () => setTimeout(() => void import("./router").then(({ queryClient }) => queryClient.invalidateQueries()), 50)
 
 function post(url: URL, body: Record<string, string>): Reply | undefined {
+  const cancel = /^\/api\/sessions\/([^/]+)\/conversation\/cancel$/.exec(url.pathname)
+  if (cancel) {
+    const row = chats.find((chat) => chat.id === decodeURIComponent(cancel[1]!))
+    if (row) row.conversation_state = "idle"
+    changed()
+    return { json: {} }
+  }
   const inThread = /^\/api\/sessions\/([^/]+)\/conversation\/(permission|prompt)$/.exec(url.pathname)
   const thread = inThread && getThreads().find((row) => row.id === decodeURIComponent(inThread[1]!))
   if (inThread && thread) {
@@ -274,7 +293,18 @@ function override(url: URL, method: string, body: () => Record<string, string>):
     const node = url.searchParams.get("node")
     return { json: node ? chats.filter((row) => "node_id" in row && row.node_id === node) : chats }
   }
-  if (path === "/api/identity") return { json: { ...identity, node: { ...identity.node, version: "0.9.2" } } }
+  if (path === "/api/identity") return { json: { ...identity, node: { ...identity.node, version: "0.14.6" } } }
+  if (path === "/api/machine") return { json: { ...machineInfo, version: "0.14.6" } }
+  // One healthy project with packages; Build server is in the mesh, oracle-vm is still to add.
+  if (path === "/api/projects") {
+    const node = url.searchParams.get("node")
+    return { json: fleetProjects(node ?? "local").map((row) => row.name !== "alpha" ? row : { ...row, packages: [
+      { module: "github.com/obra/superpowers", name: "superpowers", kind: "plugin", direct: true, commit: "4a1f9c2e" },
+      { module: "github.com/anthropics/skills", name: "frontend-design", kind: "skill", direct: true, commit: "9b07d511" },
+    ] }) }
+  }
+  if (path === "/api/nodes") return { json: fleetNodes.map((node) => ({ ...node, version: "0.14.6" })) }
+  if (path === "/api/library/replication/peers") return { json: { peers: [{ node: "peer-1", mesh: true }], contacts: { "peer-1": { reachable: true, at: new Date().toISOString(), last_sync: new Date().toISOString() } } } }
   if (path === "/api/usage") return { json: usage(Number(url.searchParams.get("from")), Number(url.searchParams.get("to"))) }
   if (path === "/api/limits") return { json: { limits: limits() } }
   const issue = { fingerprint: "f1", title: "Peer pull timed out", status: "open", count: 14, first_seen: new Date(Date.now() - 864e5 * 3).toISOString(), last_seen: new Date(Date.now() - 36e5).toISOString(), counts: [{ node_id: "gateway", count: 14, last_version: "0.14.6" }] }

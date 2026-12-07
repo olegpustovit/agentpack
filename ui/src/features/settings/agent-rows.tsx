@@ -38,7 +38,7 @@ export function AgentDefaultsRows() {
   return (
     <>
       {bypass !== undefined && (
-        <Row label="New chats" note={bypass ? "Run commands and edit files without asking." : undefined}>
+        <Row label="Permissions" note={bypass ? "Run commands and edit files without asking." : undefined}>
           {mine
             ? <Words label="Permissions" value={bypass ? "never" : "ask"} items={[["ask", "Ask first"], ["never", "Never ask"]]} onChange={(next) => save.mutate({ bypass_permissions: next === "never" })} />
             : <span className="text-(--text2)">{bypass ? "Never ask" : "Ask first"}</span>}
@@ -47,7 +47,7 @@ export function AgentDefaultsRows() {
       {bypass === false && helpers !== undefined && toggle("Helper chats skip asking", "auto_approve_helpers", helpers, undefined, true)}
       {toggle("agentpack tools", "agentpack_tools", tools, "Helpers, other chats, questions, packages.")}
       {tools && toggle("Replace built-in subagents", "replace_subagents", replace, undefined, true)}
-      {tools && code !== undefined && toggle("Code mode", "code_mode", code, "Agents act only through scripts.", true)}
+      {tools && code !== undefined && toggle("Code mode", "code_mode", code, "Chats act only through scripts.", true)}
       {tools && code && toggle("Commands on other machines", "remote_commands", remote ?? false, undefined, true)}
       <Omp />
     </>

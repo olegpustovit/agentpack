@@ -12,6 +12,8 @@ import { replicationQuery } from "@/features/sessions/package-queries"
 import { useGatewayActions } from "@/features/settings/actions"
 import { settingsQuery } from "@/features/settings/queries"
 import { Row, Word } from "@/features/system/row"
+import { label as groupLabel, value as linked } from "@/features/sessions/galley"
+import { cn } from "@/lib/utils"
 import type { TailnetNode } from "@/lib/api-types"
 import { api, LOCAL, routeMissing } from "@/lib/api"
 import { harnessName, plural, relativeTime } from "@/lib/format"
@@ -70,7 +72,7 @@ function MachineView({ machine }: { machine: Machine }) {
       queryClient.setQueryData(agentsQuery(machine.id).queryKey, accounts)
       queryClient.setQueryData(machineInfoQuery(machine.id).queryKey, machineInfo)
     },
-    onError: (error) => hud.error(`Couldn't check agents on ${machine.name}: ${error.message}`),
+    onError: (error) => hud.error(`Couldn't check CLIs on ${machine.name}: ${error.message}`),
   })
 
   const known = versionOf(machine.id)
@@ -105,13 +107,14 @@ function MachineView({ machine }: { machine: Machine }) {
   const enrolled = replication?.peers.find((item) => item.node === machine.id)?.mesh === true
   const node = { id: machine.id, name: machine.name, online: machine.online } as TailnetNode
   const confirms = {
-    agents: { title: `Stop all agents on ${machine.name}?`, description: `${plural(running, "running session")} on ${machine.name} may stop, including in-progress turns. Shells and chats owned by another device keep running.`, destructiveLabel: "Stop all agents" },
+    agents: { title: `Stop all chats on ${machine.name}?`, description: `${plural(running, "running session")} on ${machine.name} may stop, including in-progress turns. Shells and chats owned by another device keep running.`, destructiveLabel: "Stop all chats" },
     gateway: { title: `Stop the gateway on ${machine.name}?`, description: `Browser access to ${machine.name} disconnects. ${plural(running, "running session")} keep running in the CLI. Run ap gateway start on ${machine.name} to reconnect.`, destructiveLabel: "Stop gateway" },
     remove: { title: `Remove ${machine.name} from the mesh?`, description: `Stops syncing with ${machine.name}. Both machines keep what they already have, including MCP logins: sign out of OAuth logins in Vault and rotate other credentials at their providers.`, destructiveLabel: "Remove" },
   }
   const state = [
-    local ? "this one" : machine.online ? undefined : peer?.last_seen ? `offline · last seen ${relativeTime(new Date(peer.last_seen))}` : "offline",
-    needsUpdate || outdated ? "needs update" : undefined,
+    machine.online ? "Online" : peer?.last_seen ? `Offline · last seen ${relativeTime(new Date(peer.last_seen))}` : "Offline",
+    local && "this machine",
+    (needsUpdate || outdated) && "needs update",
   ].filter(Boolean).join(" · ")
   const lowDisk = info.data?.disk_total && (info.data.disk_free ?? 0) / info.data.disk_total < 0.1
   const failed = updateJob?.phase === "failed" || (!updateJob && updateStatus.data?.state === "failed")
@@ -119,12 +122,8 @@ function MachineView({ machine }: { machine: Machine }) {
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <div className="page max-w-[calc(1100px+2*var(--origin))]!">
+      <div className="page">
         <h1 tabIndex={-1} className="page-title">{machine.name}</h1>
-        <p className="mt-(--s3) flex flex-wrap items-center gap-x-(--s3) text-(length:--t-body)">
-          {running > 0 && <Link to="/sessions" search={{ on: machine.id }} className="inline-flex min-h-(--ctl) items-center font-bold hover:bg-(--press)">{`${running} running`}</Link>}
-          {state && <span className="text-(--text2)">{state}</span>}
-        </p>
         <div aria-live="polite" className="text-(length:--t-body)">
           {updateJob && isUpdateJobActive(updateJob) && <p>{`Updating to ${updateJob.targetVersion} · ${updateJobLabel(updateJob)}`}</p>}
           {updateJob?.phase === "verified" && <p className="flex items-center gap-(--s4)">{`Now running ${updateJob.targetVersion}.`}<Word onClick={() => dismissUpdateJob(machine.id)}>Dismiss</Word></p>}
@@ -135,24 +134,29 @@ function MachineView({ machine }: { machine: Machine }) {
         </div>
         {canUpdate && <Button variant="primary" className="my-(--s3)" disabled={updating || update.isPending} onClick={() => update.mutate()}>{updating || update.isPending ? "Updating…" : latest ? `Update to ${latest}` : "Update"}</Button>}
 
-        <div className="grid grid-cols-2 items-start gap-x-(--s9) max-[1000px]:grid-cols-1">
-          <section aria-label="Agents on this machine" className="min-w-0">
-            <h2 className="section-title mt-(--s6)">Agents</h2>
-            {info.data && <Agents machine={machine} agents={info.data.agents} />}
-          </section>
+        <div className="mt-(--s5)">
           <section aria-label="This machine" className="min-w-0">
-            <h2 className="section-title mt-(--s6) mb-(--s3)">Machine</h2>
-            {info.data && <Row label="System" note={[`${info.data.os} ${info.data.arch}`, plural(info.data.cores, "core"), info.data.memory && formatBytes(info.data.memory)].filter(Boolean).join(" · ")} />}
-            {info.data?.disk_total ? <Row label="Disk" note={`${formatBytes(info.data.disk_free ?? 0)} free of ${formatBytes(info.data.disk_total)}`} /> : null}
-            {version && <Row label="agentpack" note={[version, outdated && `${latest} available`, !local && peer?.connection].filter(Boolean).join(" · ")} />}
-            {info.data?.os === "darwin" && machine.online && <Row label="Agent accounts"><Word disabled={checkAgents.isPending} onClick={() => checkAgents.mutate()}>{checkAgents.isPending ? "Checking…" : "Check"}</Word></Row>}
+            <Row label="State"><Value>{state}</Value></Row>
+            <Row label="Running">
+              {running > 0
+                ? <Link to="/sessions" search={{ on: machine.id }} className={cn("inline-flex min-h-(--ctl) items-center text-(length:--t-body) hover:bg-(--press)", linked)}>{`${running} running`}</Link>
+                : <Value>None</Value>}
+            </Row>
+            {info.data && <Row label="System"><Value>{[`${info.data.os} ${info.data.arch}`, plural(info.data.cores, "core"), info.data.memory && formatBytes(info.data.memory)].filter(Boolean).join(" · ")}</Value></Row>}
+            {info.data?.disk_total ? <Row label="Disk"><Value>{`${formatBytes(info.data.disk_free ?? 0)} free of ${formatBytes(info.data.disk_total)}`}</Value></Row> : null}
+            {version && <Row label="agentpack"><Value>{[version, outdated && `${latest} available`, !local && peer?.connection].filter(Boolean).join(" · ")}</Value></Row>}
+            {info.data?.os === "darwin" && machine.online && <Row label="CLI accounts"><Word disabled={checkAgents.isPending} onClick={() => checkAgents.mutate()}>{checkAgents.isPending ? "Checking…" : "Check"}</Word></Row>}
             {!local && enrolled && canManage && machine.online && <Row label="Sync"><Word disabled={sync.isPending} onClick={() => sync.mutate(node)}>Sync now</Word></Row>}
             {!local && enrolled && canManage && <Row label="Mesh"><Word className="text-(--danger)" onClick={() => setConfirm("remove")}>Remove…</Word></Row>}
             {local && canManage && settings?.running && <>
-              <Row label="Running agents"><Word className="text-(--danger)" onClick={() => setConfirm("agents")}>Stop all…</Word></Row>
+              <Row label="Running chats"><Word className="text-(--danger)" onClick={() => setConfirm("agents")}>Stop all…</Word></Row>
               <Row label="Gateway"><Word className="text-(--danger)" onClick={() => setConfirm("gateway")}>Stop…</Word></Row>
             </>}
             <WorktreesSection machine={machine.id} online={machine.online} settings />
+          </section>
+          <section aria-label="CLIs on this machine" className="min-w-0">
+            <h2 className={cn(groupLabel, "pt-(--s8)")}>CLIs</h2>
+            {info.data && <Agents machine={machine} agents={info.data.agents} />}
           </section>
         </div>
         <ConfirmAlert open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
@@ -167,6 +171,8 @@ function MachineView({ machine }: { machine: Machine }) {
     </div>
   )
 }
+
+const Value = ({ children }: { children: React.ReactNode }) => <span className="text-(length:--t-body) text-(--text2)">{children}</span>
 
 function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] }) {
   // A peer without /api/agents falls back to what its limit probes imply.
@@ -184,19 +190,18 @@ function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] 
   const signingInAccount = accounts?.find((account) => account.harness === signingIn)
   return (
     <>
-      <ul aria-label="Agents" className="mt-(--s3)">
+      <ul aria-label="CLIs">
         {agents.filter((agent) => agent.installed).map((agent) => {
           const account = accounts?.find((item) => item.harness === agent.harness)
           const signedOut = account?.installed && !account.signedIn && !account.checkRequired
           const name = harnessName(agent.harness)
           return (
-            <li key={agent.harness} className="flex min-h-(--row-list) min-w-0 items-center gap-(--s4)">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-(length:--t-body) font-semibold">{name}</span>
-                <span className="block truncate text-(length:--t-meta) text-(--text2)">{[agent.version, account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : signedOut ? "signed out" : undefined].filter(Boolean).join(" · ")}</span>
-              </span>
-              {signedOut && account.methods.length > 0 && <Word aria-label={`Sign in to ${name}`} onClick={() => setSigningIn(agent.harness)}>Sign in</Word>}
-              {account?.signedIn && account.signOut && <Word aria-label={`Sign out of ${name}`} disabled={signOut.isPending && signOut.variables === agent.harness} onClick={() => setSigningOut(agent.harness)}>Sign out…</Word>}
+            <li key={agent.harness}>
+              <Row label={name}>
+                <Value>{[agent.version, account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : signedOut ? "signed out" : undefined].filter(Boolean).join(" · ")}</Value>
+                {signedOut && account.methods.length > 0 && <Word aria-label={`Sign in to ${name}`} onClick={() => setSigningIn(agent.harness)}>Sign in</Word>}
+                {account?.signedIn && account.signOut && <Word aria-label={`Sign out of ${name}`} disabled={signOut.isPending && signOut.variables === agent.harness} onClick={() => setSigningOut(agent.harness)}>Sign out…</Word>}
+              </Row>
             </li>
           )
         })}

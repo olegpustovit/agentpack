@@ -18,19 +18,19 @@ function useVisible() {
   return [ref, visible] as const
 }
 
-/** A Squish Lab character in its base agent's colour. size is any CSS length. Up to 48px only a working one moves. */
+/** A Squish Lab character in its base agent's colour. Up to 48px only a working one moves. */
 export function Crew({ seed, traits, harness, state = "idle", size = 96, label, className }: {
   seed: number
   traits?: Traits
   harness: string
   state?: CrewState
-  size?: number | string
+  size?: number
   label?: string
   className?: string
 }) {
   const [ref, visible] = useVisible()
-  const tiny = typeof size === "number" ? size <= 32 : size.includes("--av")
-  const still = tiny || (typeof size === "number" && size <= 48)
+  const tiny = size <= 32
+  const still = size <= 48
   // The markup is built from numbers and fixed words only; no name or other typed text reaches it.
   const svg = build(generate(seed, traits), state, { tiny, color: harness === "agent" ? "cursor" : harness })
   return (

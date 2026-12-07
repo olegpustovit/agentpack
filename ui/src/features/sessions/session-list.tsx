@@ -1,8 +1,11 @@
-import { useState, type KeyboardEvent } from "react"
+import { Fragment, useState, type KeyboardEvent } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
 import { terminalPool } from "@/features/terminal/pool"
+import { LOCAL } from "@/lib/api"
+import { cn } from "@/lib/utils"
+import { label } from "./galley"
 import { projectPage, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
 import { lastActivity, rowKey, treeSessions, type ListedSession } from "./group"
@@ -20,9 +23,10 @@ type Confirm = { kind: "stop" | "restart" | "close"; rows: ListedSession[] }
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 
 // Needs you, then working, then by last activity: the app sorts, so nobody has to.
+const groups = ["Needs you", "Working", "Earlier"]
 function rank(session: ListedSession): number {
   const state = sessionGlyphState(session)
-  return state === "needsYou" ? 0 : state === "running" ? 1 : 2
+  return state === "needsYou" ? 0 : state === "running" || state === "starting" || state === "waiting" ? 1 : 2
 }
 
 export function SessionList() {
@@ -30,7 +34,7 @@ export function SessionList() {
   const params = useParams({ strict: false })
   const navigate = useNavigate()
   const router = useRouter()
-  const search = useSearch({ strict: false }) as { q?: string }
+  const search = useSearch({ strict: false }) as { q?: string; on?: string; new?: string }
   const [find, setFind] = useState<string | null>(search.q ?? null)
   const [sheet, setSheet] = useState<SheetState | null>(null)
   const [renamingKey, setRenamingKey] = useState<string | null>(null)
@@ -46,13 +50,13 @@ export function SessionList() {
       return next
     })
   })
-  const routeKey = params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
+  // New chat covers the route's chat, so no row is selected then.
+  const routeKey = search.new !== "1" && params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
 
   // Finding reaches closed chats too (and OlderChats the cold ones), so History needs no screen of its own.
   const rows = treeSessions(sessions)
-    .filter((session) => !closing.has(rowKey(session)) && (find ? matchesFind(session, find) : !session.closed_at))
+    .filter((session) => !closing.has(rowKey(session)) && (!search.on || session.machine === search.on) && (find ? matchesFind(session, find) : !session.closed_at))
     .toSorted((a, b) => rank(a) - rank(b) || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
-  const manyMachines = new Set(sessions.map((session) => session.machine)).size > 1
   const tabStop = rows.some((row) => rowKey(row) === routeKey) ? routeKey : rows[0] && rowKey(rows[0])
 
   function openRow(row: ListedSession, replace = false) {
@@ -130,22 +134,31 @@ export function SessionList() {
       <ColumnHead view="sessions" find={find} onFind={setFind} findLabel="Find a chat" findHint="Name, project, machine"
         create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
 
-      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto [--av-row:24px]" onKeyDown={onKeyDown}>
+      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto" onKeyDown={onKeyDown}>
         <PendingInstalls />
-        {rows.map((session) => {
+        {search.on && (
+          <p className="flex items-center gap-(--s4) px-(--s5) text-(length:--t-meta) text-(--text2) max-[760px]:px-(--margin)">
+            On {rows[0]?.machineName ?? search.on}
+            <Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, on: undefined })} className={headWord}>Show all</Link>
+          </p>
+        )}
+        {rows.map((session, index) => {
           const key = rowKey(session)
+          const group = groups[rank(session)]!
           return (
+            <Fragment key={key}>
+            {(index === 0 || rank(rows[index - 1]!) !== rank(session)) && <h2 className={cn(label, "px-(--s5) pt-(--s5) pb-(--s1) max-[760px]:px-(--margin)")}>{group}</h2>}
             <SessionRow
-              key={key}
               session={session}
               selected={key === routeKey}
               tabStop={key === tabStop}
               stopping={stopping.has(key)}
-              machine={manyMachines ? session.machineName : undefined}
+              machine={session.machine === LOCAL ? undefined : session.machineName}
               actions={actionsFor(session, key === routeKey)}
               renaming={renamingKey === key}
               onRenameEnd={() => setRenamingKey(null)}
             />
+            </Fragment>
           )
         })}
         {!queries.firstLoadPending && rows.length === 0 && (

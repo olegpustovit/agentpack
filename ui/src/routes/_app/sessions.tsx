@@ -1,6 +1,8 @@
-import { createFileRoute, Outlet, useNavigate, useParams } from "@tanstack/react-router"
+import { createFileRoute, Navigate, Outlet, useNavigate, useParams } from "@tanstack/react-router"
 import { lazy, Suspense, useState } from "react"
 import { SessionList } from "@/features/sessions/session-list"
+import { useListedSessions } from "@/features/sessions/queries"
+import { sessionGlyphState } from "@/features/sessions/session-status"
 import { ListDetail } from "@/features/shell/list-detail"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { looseSearch } from "@/lib/search"
@@ -20,12 +22,16 @@ function SessionsLayout() {
         onClose={asked ? () => void navigate({ to: ".", search: (prev) => ({ ...prev, new: undefined, with: undefined, machine: undefined, folder: undefined }), replace: true }) : undefined} />
     </Suspense>
   )
+  const { sessions, queries } = useListedSessions()
+  const bare = !isPhone && !sessionId && !folder && !asked
+  const waiting = bare ? sessions.find((session) => !session.closed_at && (!search.on || session.machine === search.on) && sessionGlyphState(session) === "needsYou") : undefined
   // A phone has one column: the new chat takes all of it.
   if (isPhone && asked) return newChat
 
   return (
     <ListDetail list={<SessionList />}>
-      {asked || (!isPhone && !sessionId && !folder) ? newChat : <Outlet />}
+      {waiting ? <Navigate to="/sessions/$machine/$sessionId" params={{ machine: waiting.machine, sessionId: waiting.id }} search={true} replace />
+        : asked || (bare && !queries.firstLoadPending) ? newChat : <Outlet />}
     </ListDetail>
   )
 }

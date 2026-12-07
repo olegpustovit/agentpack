@@ -4,6 +4,7 @@ import { FieldError } from "@/components/kit/forms"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { useIntent } from "@/lib/intent"
 import type { ElicitationField, ElicitationPayload, PermissionPayload, ThreadItem } from "./model"
 import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
@@ -33,7 +34,10 @@ function RequestFailure({ machine, action, error, retry }: { machine: string; ac
   )
 }
 
-export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, who, count }: RequestCardProps & { who?: ReactNode; count?: string }) {
+// An answered or dead request is one grey line, never the lime slab.
+const settled = "flex min-h-(--row-h) items-center text-(length:--t-meta) text-(--text2)"
+
+export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, agent, who, count }: RequestCardProps & { agent?: string; who?: ReactNode; count?: string }) {
   const ask = item.data as ElicitationPayload & { optionIds?: string[]; allowMultiple?: boolean }
   const [selected, setSelected] = useState<string[]>([])
   const [retryAnswer, setRetryAnswer] = useState<() => void>()
@@ -56,19 +60,24 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, 
   // Older workers logged the URL as the prompt.
   const link = ask.agentElicitationId ? ask.url ?? ask.prompt : undefined
   const stacked = (ask.choices ?? []).some(long)
+  if (ask.resolved || ask.inactive || (submitted !== undefined && !answer.error)) {
+    return (
+      <div data-slot="elicitation-card" data-ui="request.ask">
+        <p role="status" className={cn(settled, "[overflow-wrap:anywhere]")}>
+          {ask.resolved ? `Answered: ${answerSummary(ask, result?.value)}` : ask.inactive ? "No longer active" : answer.isPending ? "Sending answer…" : `Answered: ${answerSummary(ask, submitted)}`}
+        </p>
+      </div>
+    )
+  }
   return (
     <div data-slot="elicitation-card" data-ui="request.ask" className="slab p-(--s6)">
       <div>
+      {agent && <p className="mb-(--s2) flex items-center gap-(--s4) text-(length:--t-small)">{who}{agent} asks</p>}
       <div className="flex items-start gap-(--s4)">
-        {who}
         <p className="text-(length:--t-head) leading-tight font-[650] tracking-[-.01em]">{ask.prompt ?? "Input needed"}</p>
         {count && <span role="status" className="shrink-0 text-(length:--t-small) leading-5">{count}</span>}
       </div>
-      {ask.resolved ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Answered: {answerSummary(ask, result?.value)}</p> : ask.inactive ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">No longer active</p> : submitted !== undefined ? (
-        <p role="status" className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">
-          {answer.isPending ? "Sending answer…" : `Answered: ${answerSummary(ask, submitted)}`}
-        </p>
-      ) : readOnly ? (
+      {readOnly ? (
         <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Saved request · read-only</p>
       ) : ask.fields?.length ? (
         <ElicitationForm fields={ask.fields} disabled={!ask.elicitationId || answer.isPending} onSubmit={(value) => answer.mutate(value)} />
@@ -294,10 +303,11 @@ export function PermissionCard({
   sessionId,
   readOnly,
   agent,
+  scope,
   who,
   count,
   onAnswer,
-}: RequestCardProps & { agent?: string; who?: ReactNode; count?: string }) {
+}: RequestCardProps & { agent?: string; scope?: string; who?: ReactNode; count?: string }) {
   const [more, setMore] = useState(false)
   const perm = item.data as PermissionPayload
   const scopeId = useId()
@@ -322,14 +332,16 @@ export function PermissionCard({
     const id = perm.resolved ? perm.result?.optionId : submitted
     const chosen = options.find((option) => option.id === id)
     const answerLabel = chosen ? optionLabel(chosen) : id
+    const kind = chosen && optionKind(chosen)
+    const verdict = kind?.startsWith("allow") ? "Allowed" : kind?.startsWith("reject") ? "Denied" : answerLabel ? `Answered ${answerLabel}` : "Answered"
     const status = perm.inactive && !perm.resolved ? "No longer active"
       : answer.isPending && !perm.resolved ? "Sending answer…"
-      : answerLabel ? `Answered: ${answerLabel}` : "Answered"
+      : verdict
     const remembered = chosen && (perm.resolved || answer.isSuccess) && remembersPermission(optionKind(chosen))
     return (
       <div data-slot="permission-card" data-ui="request.permission">
-        <p className="flex min-h-(--row-h) items-center gap-(--s3) text-(length:--fs-sm) text-(--fg3)">
-          <span role="status" className="min-w-0 [overflow-wrap:anywhere]">{status}{perm.summary ? ` · ${perm.summary}` : ""}</span>
+        <p className={settled}>
+          <span role="status" className="min-w-0 [overflow-wrap:anywhere]">{status}{perm.summary ? `: ${perm.summary}` : ""}</span>
         </p>
         {remembered && <PermissionRecovery />}
       </div>
@@ -354,6 +366,7 @@ export function PermissionCard({
             {count && <span role="status" className="shrink-0 text-(length:--t-small) leading-5">{count}</span>}
           </div>
           {perm.summary && <pre data-slot="permission-command" className="mt-(--s2) max-h-32 overflow-auto font-(family-name:--mono) text-(length:--t-small) whitespace-pre-wrap break-words">{perm.summary}</pre>}
+          {scope && <p data-slot="permission-scope" className="mt-(--s2) text-(length:--t-meta)">{scope}</p>}
         </div>
         {readOnly ? <p>Saved request · read-only</p> : (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-(--s4) max-[760px]:w-full">
@@ -373,7 +386,7 @@ export function PermissionCard({
             return (
               <div key={option.id} className="flex flex-col gap-1">
                 {choice(option, false, id)}
-                {id && <p id={id} className="text-(length:--t-meta)">Agent remembers this choice</p>}
+                {id && <p id={id} className="text-(length:--t-meta)">The CLI remembers this choice</p>}
               </div>
             )
           })}

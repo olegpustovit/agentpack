@@ -6,7 +6,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { FieldError } from "@/components/kit/forms"
 import { basename, harnessName, plural } from "@/lib/format"
 import { Picker, type Choice } from "./picker"
-import { hero, meta, pane, quiet, word, value as underlined } from "./galley"
+import { hero, meta, pane, pick, primary, quiet, word, value as underlined } from "./galley"
 import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
@@ -477,8 +477,10 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   }
 
   // With a message typed, resuming sends it.
+  const [tried, setTried] = useState(false)
   function submit(event: FormEvent) {
     event.preventDefault()
+    if (empty) return setTried(true)
     launch(resuming && hasMessage)
   }
 
@@ -495,6 +497,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   else if (chatUnavailableHint) hint = chatUnavailableHint
   else if (view === "chat" && pastSessions.error && !signInError(pastSessions.error)) hint = `Couldn't load conversations: ${(pastSessions.error as Error).message}`
   const hasMessage = prompt.trim() !== "" || images.length > 0
+  const empty = view === "chat" && !resuming && !fromGithub && !hasMessage
   const blocked = !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
     (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
@@ -550,7 +553,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const startLabel = fromGithub && !resuming && !hasMessage && view === "chat"
     ? githubStartLabel(githubSelection.checkout?.reuse)
     : resuming ? hasMessage ? "Resume and send" : "Resume" : view === "terminal" ? "Open terminal" : "Start"
-  const bold = "font-[650] underline decoration-[3px] underline-offset-[7px] decoration-(--edge) hover:decoration-(--text) aria-expanded:decoration-(--text)"
 
   return (
     <div data-motion="pane" className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)"
@@ -570,7 +572,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
         <h1 className={hero}>New chat</h1>
         <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
-            <Picker label="Project" className={bold} value={projectName} current={project?.key} items={projectItems}
+            <Picker label="Project" className={pick} value={projectName} current={project?.key} items={projectItems}
               open={projectOpen} onOpenChange={(open) => { setProjectOpen(open); if (!open) { setBrowseFolders(false); setQuery("") } }}
               search={query} onSearch={(value) => {
                 // A path switches the same field to folder browsing.
@@ -597,13 +599,13 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
           </span>
           {(machines.length > 1 || fromGithub) && <span>{" "}on{" "}
             {destinations.length > 1 || fromGithub ? (
-              <Picker label="Machine" className={bold} value={fromGithub ? githubMachine?.name ?? "a machine" : machineName}
+              <Picker label="Machine" className={pick} value={fromGithub ? githubMachine?.name ?? "a machine" : machineName}
                 current={fromGithub ? `clone:${githubMachine?.id}` : place?.key} items={destinations}
                 onPick={(next) => { if (project) setSelectedProject(project.key); choosePlace(next) }} />
-            ) : <strong className="font-[650] text-(--text)">{machineName}</strong>}
+            ) : <span className="text-(--text)">{machineName}</span>}
           </span>}
           <span data-ui="sidebar.pick-agent">{" "}with{" "}
-            <Picker label="Agent" className={bold} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
+            <Picker label="Agent" className={pick} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
               shown={20} items={[
                 ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: harnessName(agent.harness), icon: <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={20} /> })),
                 ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id), icon: <Crew {...(MASCOTS[id] ?? MASCOTS.claude!)} harness={id} size={20} /> })),
@@ -733,7 +735,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                   : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
               </div>
               {!start.isPending && !start.outcomeUnknown && !blocked && (
-                <button type="submit" data-ui="sidebar.start-chat" className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-small) font-bold text-(--bg)">{startLabel}</button>
+                <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty} className={primary}>{startLabel}</button>
               )}
             </div>
           </fieldset>
@@ -760,6 +762,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
           )}
           {worktreeError && <div ref={worktreeControl} tabIndex={-1}><FieldError id={worktreeErrorId}>{worktreeError}</FieldError></div>}
           {worktreesNeedUpdate && row?.git && <p>Update agentpack on {machineName} to manage worktrees.</p>}
+          {tried && empty && <p role="status">Write a message first.</p>}
           {hint && <p className="wrap-anywhere">{hint}</p>}
           {start.isPending && <p role="status">Starting on {launchMachineName}…</p>}
           {start.outcomeUnknown && !start.isPending && <>

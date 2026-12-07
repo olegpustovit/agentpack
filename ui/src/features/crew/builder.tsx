@@ -32,7 +32,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function Choose({ label, value, options, onPick }: { label: string; value: string; options: { value: string; label: string }[]; onPick: (value: string) => void }) {
   return (
     <Row label={label}>
-      <Picker label={label} className={pick} current={value} value={options.find((option) => option.value === value)?.label ?? "Custom"} items={options} onPick={onPick} />
+      <Picker label={label} className={pick} current={value} value={options.find((option) => option.value === value)?.label ?? value} items={options} onPick={onPick} />
     </Row>
   )
 }
@@ -47,9 +47,17 @@ export function AgentBuilder({ id }: { id?: string }) {
   const navigate = useNavigate()
   const projects = Object.values(useMachineQueries(projectsQuery).byMachine).flatMap((query) => query?.data ?? []).map((row) => basename(row.directory))
   const look = generate(draft.seed, draft.traits)
-  // The preset whose every trait the character already has, if any.
-  const matching = (presets: Record<string, Traits>) =>
-    Object.keys(presets).find((key) => Object.entries(presets[key]!).every(([name, value]) => look[name as keyof typeof look] === value)) ?? ""
+  // The preset sharing most of the character's traits.
+  const nearest = (presets: Record<string, Traits>) => {
+    const score = (key: string) => {
+      const entries = Object.entries(presets[key]!)
+      return entries.reduce((sum, [name, value]) => {
+        const own = look[name as keyof typeof look]
+        return sum + (typeof value === "number" && typeof own === "number" ? 1 - Math.min(1, Math.abs(own - value)) : Number(own === value))
+      }, 0) / entries.length
+    }
+    return Object.keys(presets).reduce((best, key) => (score(key) > score(best) ? key : best))
+  }
   const set = (patch: Partial<CrewAgent>) => setDraft((current) => ({ ...current, ...patch }))
   const trait = (patch: Traits) => setDraft((current) => ({ ...current, traits: { ...current.traits, ...patch } }))
   const models = MODELS[draft.harness]
@@ -63,31 +71,38 @@ export function AgentBuilder({ id }: { id?: string }) {
           if (!name) return setMissing(true)
           const agent = { ...draft, name, id: draft.id || `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${draft.seed}` }
           saveAgent(agent)
-          void navigate({ to: "/sessions", search: { new: "1", with: agent.id } })
+          void navigate({ to: "/agents/crew", search: { saved: agent.id } })
         }}>
-        <h1 className={hero}>{saved ? saved.name : "New agent"}</h1>
-        <div className="flex items-center gap-(--s5)">
-          <Crew seed={draft.seed} traits={draft.traits} harness={draft.harness} size={120} label={draft.name || "New agent"} />
-          <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={cn(word, "self-center")}>Shuffle</button>
+        <div className="flex flex-col items-start gap-(--s2)">
+          <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>
+          <h1 tabIndex={-1} className={hero}>{saved ? saved.name : "New agent"}</h1>
         </div>
         <div className="flex flex-col gap-(--s2)">
           <Row label="Name">
             <input autoFocus={!saved} aria-label="Name" aria-invalid={missing || undefined} maxLength={18} value={draft.name}
-              onChange={(event) => { setMissing(false); set({ name: event.target.value }) }} className={cn(field, "h-8")} />
+              onChange={(event) => { setMissing(false); set({ name: event.target.value }) }} className={cn(field, "h-(--ctl)")} />
             {missing && <FieldError className="pt-(--s1)">Give the agent a name.</FieldError>}
           </Row>
-          <Choose label="Base agent" value={draft.harness} options={Object.keys(MASCOTS).map((value) => ({ value, label: harnessName(value) }))}
+          <Choose label="Base CLI" value={draft.harness} options={Object.keys(MASCOTS).map((value) => ({ value, label: harnessName(value) }))}
             onPick={(harness) => set({ harness, model: MODELS[harness]?.[0] ?? "" })} />
           {models && <Choose label="Model" value={draft.model} options={models.map((value) => ({ value, label: value }))} onPick={(model) => set({ model })} />}
+          <Row label="Instructions">
+            <textarea aria-label="Instructions" value={draft.instructions} placeholder="Sent ahead of the first message"
+              onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "block h-24 resize-none py-(--s3)")} />
+          </Row>
           <Choose label="Default project" value={draft.project}
             options={[{ value: "", label: "Last used" }, ...[...new Set([...projects, ...(draft.project ? [draft.project] : [])])].map((value) => ({ value, label: value }))]}
             onPick={(project) => set({ project })} />
-          <Choose label="Body" value={matching(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
-          <Choose label="Eyes" value={matching(EYES)} options={words(Object.keys(EYES))} onPick={(key) => trait(EYES[key as keyof typeof EYES])} />
-          <Choose label="Mouth" value={look.mouth} options={words(MOUTHS)} onPick={(mouth) => trait({ mouth: mouth as (typeof MOUTHS)[number] })} />
         </div>
-        <textarea aria-label="Instructions" value={draft.instructions} placeholder="Instructions, sent ahead of the first message"
-          onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "h-24 shrink-0 resize-none py-(--s3)")} />
+        <div className="flex items-center gap-(--s6)">
+          <Crew seed={draft.seed} traits={draft.traits} harness={draft.harness} size={120} label={draft.name || "New agent"} />
+          <div className="flex min-w-0 flex-1 flex-col items-start">
+            <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={word}>Shuffle</button>
+            <Choose label="Body" value={nearest(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
+            <Choose label="Eyes" value={nearest(EYES)} options={words(Object.keys(EYES))} onPick={(key) => trait(EYES[key as keyof typeof EYES])} />
+            <Choose label="Mouth" value={look.mouth} options={words(MOUTHS)} onPick={(mouth) => trait({ mouth: mouth as (typeof MOUTHS)[number] })} />
+          </div>
+        </div>
         <div className="flex items-center gap-(--s5)">
           <button type="submit" className={primary}>Save</button>
           <Link to="/agents/crew" className={word}>Cancel</Link>

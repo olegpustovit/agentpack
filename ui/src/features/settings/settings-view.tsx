@@ -27,7 +27,7 @@ export function SettingsSection() {
   return (
     <Chapter id="settings" title="Settings">
       <Appearance />
-      <div id="agents" className="scroll-mt-(--s5)"><Group title="Agents"><AgentDefaultsRows /></Group></div>
+      <div id="agents" className="scroll-mt-(--s5)"><Group title="New chats"><AgentDefaultsRows /></Group></div>
       <div id="notifications" className="scroll-mt-(--s5)"><Group title="Notifications"><NotificationRows /></Group></div>
       <div id="vault" className="scroll-mt-(--s5)"><Vault /></div>
       <Sharing />
@@ -68,13 +68,13 @@ function Appearance() {
 function Sharing() {
   const settings = useQuery(settingsQuery)
   const { sharing } = useGatewayActions()
-  if (!settings.data) return settings.error ? <Group title="Sharing"><Row label={`Couldn't load sharing: ${settings.error.message}`}><Word onClick={() => void settings.refetch()}>Retry</Word></Row></Group> : <div id="sharing" />
+  if (!settings.data) return settings.error ? <Group title="Network"><Row label={`Couldn't load sharing: ${settings.error.message}`}><Word onClick={() => void settings.refetch()}>Retry</Word></Row></Group> : <div id="sharing" />
   const enabled = settings.data.sharing_enabled
   const canManage = settings.data.can_manage !== false
   const access = settings.data.public
   return (
     <div id="sharing" className="scroll-mt-(--s5)">
-      <Group title="Sharing">
+      <Group title="Network">
         <Row label="Tailscale" note={enabled ? allowListLabel(settings.data.allowed_peers) : undefined}>
           <OnOff label="Tailscale sharing" on={enabled} busy={sharing.isPending} onChange={canManage ? (on) => sharing.mutate(on) : undefined} />
         </Row>
@@ -95,10 +95,12 @@ function Problems() {
   useEffect(() => { if (linked) setOpen(true) }, [linked])
   const count = issues?.length ?? 0
   return (
-    <div id="problems" className="scroll-mt-(--s5) pt-(--s5)">
-      <Row label="Problems" detail={open && <Suspense fallback={null}><DiagnosticsPane /></Suspense>}>
-        <Word aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : count ? `${count} open` : "None"}</Word>
-      </Row>
+    <div id="problems" className="scroll-mt-(--s5)">
+      <Group title="Problems">
+        <Row label={count ? `${count} open` : "None"} detail={open && <Suspense fallback={null}><DiagnosticsPane /></Suspense>}>
+          {count > 0 && <Word aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : "Show"}</Word>}
+        </Row>
+      </Group>
     </div>
   )
 }
@@ -111,11 +113,13 @@ function Account() {
   const [confirm, setConfirm] = useState(false)
   const email = status?.email || identity?.auth || ""
   return (
-    <div className="pt-(--s6)">
+    <Group title="Account">
       <Row label={email || "Signed in"} note={identity && settings && `agentpack ${identity.node.version} · ${settings.platform}`}>
         <Word disabled={signOut.isPending} onClick={() => signOut.mutate("current")}>Sign out</Word>
       </Row>
-      <Word className="justify-start" disabled={signOut.isPending} onClick={() => setConfirm(true)}>Sign out everywhere…</Word>
+      <Row label="Every browser and connected assistant">
+        <Word disabled={signOut.isPending} onClick={() => setConfirm(true)}>Sign out everywhere…</Word>
+      </Row>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         <ConfirmAlertContent
           title="Sign out everywhere?"
@@ -124,6 +128,6 @@ function Account() {
           onConfirm={() => { setConfirm(false); signOut.mutate("all") }}
         />
       </ConfirmAlert>
-    </div>
+    </Group>
   )
 }

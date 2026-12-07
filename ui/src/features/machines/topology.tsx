@@ -88,8 +88,8 @@ export function MachinesSection() {
       <Word disabled={updateAll.isPending} onClick={() => updateAll.mutate()}>{updateAll.isPending ? "Updating…" : `Update all (${targets.length})`}</Word>
     }>
       {topology.error && <p className="text-(length:--t-meta)">{`Couldn't refresh machines: ${topology.error.message}`}</p>}
-      {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Sharing below to add machines.</p>}
-      <div aria-hidden className={cn(table, "mt-(--s5) text-(length:--t-meta) text-(--text2)")}><span>Name</span><span>State</span><span>Running</span><span className="max-[760px]:hidden">Version</span></div>
+      {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Tailscale in Settings to add machines.</p>}
+      <div aria-hidden className={cn(table, "mt-(--s5) text-(length:--t-meta) text-(--text2)")}><span>Name</span><span>Online</span><span>Running</span><span className="max-[760px]:hidden">Version</span></div>
       <ul aria-label="Machines">
         {rows.map((row) => (
           <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)} version={versionOf(row.node.id).version}
@@ -100,7 +100,7 @@ export function MachinesSection() {
   )
 }
 
-const table = "grid min-h-(--row-h) grid-cols-[minmax(0,1.4fr)_minmax(0,1.6fr)_4.5rem_7rem_5rem] items-center gap-x-(--s5) max-[760px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem_4rem]"
+const table = "grid min-h-(--row-h) grid-cols-[minmax(0,1fr)_4rem_4.5rem_5rem_8rem] items-center gap-x-(--s5) max-[760px]:grid-cols-[minmax(0,1fr)_3.5rem_2rem_auto] min-h-(--row-h-2)!"
 
 function MachineLine({ node, schema, mesh, running, version, enrolled, outdated, canAdd }: {
   node: TailnetNode
@@ -119,24 +119,25 @@ function MachineLine({ node, schema, mesh, running, version, enrolled, outdated,
   const linked = local || mesh.member
   // Healthy sync is silent; only what needs a look is written.
   const words = [
-    local && "this one",
+    local && "This machine",
     node.main && "main",
     job && isUpdateJobActive(job) ? `updating · ${updateJobLabel(job)}` : outdated && "needs update",
-    !node.online && "offline",
-    !local && !mesh.member && "not added",
     mesh.warn && mesh.text.toLowerCase(),
     schema,
   ].filter(Boolean).join(" · ")
   const name = cn("truncate", !node.online && "text-(--text2)")
   return (
     <li className={cn(table, "text-(length:--t-body)")}>
-      {linked
-        ? <Link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "font-bold hover:bg-(--press)")}>{node.name}</Link>
-        : <span className={name}>{node.name}</span>}
-      <span className="truncate text-(--text2)" title={mesh.detail}>{words || (mesh.member ? "up to date" : "not added")}</span>
+      <span className="min-w-0" title={mesh.detail}>
+        {linked
+          ? <Link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "block font-bold hover:bg-(--press)")}>{node.name}</Link>
+          : <span className={cn(name, "block")}>{node.name}</span>}
+        {words && <span className="block truncate text-(length:--t-meta) text-(--text2)">{words}</span>}
+      </span>
+      <span className={node.online ? undefined : "text-(--text2)"}>{node.online ? "Online" : "Offline"}</span>
       <span className="tabular-nums">{running || ""}</span>
       <span className="truncate text-(--text2) tabular-nums max-[760px]:hidden">{version}</span>
-      <span className="justify-self-end">{!local && !enrolled && canAdd && node.online && <Button size="sm" aria-label={`${mesh.member ? "Approve" : "Add"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add"}</Button>}</span>
+      <span className="justify-self-end">{!local && !enrolled && canAdd && node.online && <Button size="sm" aria-label={`${mesh.member ? "Approve" : "Add to sync"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add to sync"}</Button>}</span>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         {confirm && <ConfirmAlertContent
           title={`Add ${node.name} to this mesh?`}

@@ -20,6 +20,8 @@ import { reduceThread } from "./reducer"
 import { userImageSrc } from "./thread-view"
 import { parseGoalCommand } from "./goal-sheet"
 import { QueueChips, sendNowDismisses } from "./queue-chips"
+import { primary, quiet } from "@/features/sessions/galley"
+import { cn } from "@/lib/utils"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
 import { ContextMeter } from "./context-meter"
@@ -211,7 +213,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
 export function Composer({
   composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact,
-  starting, resumable, awaitingSignIn, needsUpdate, stopping, onStop, onFork, onSwitchTerminal, onGoalCommand,
+  starting, resumable, awaitingSignIn, needsUpdate, onFork, onSwitchTerminal, onGoalCommand,
   threadScrollRef, stickToBottomRef, children, to,
 }: {
   composer: ReturnType<typeof useComposer>
@@ -231,8 +233,6 @@ export function Composer({
   resumable: boolean
   awaitingSignIn: boolean
   needsUpdate: boolean
-  stopping: boolean
-  onStop: () => void
   /** Absent when the chat can't be forked now. */
   onFork?: () => void
   onSwitchTerminal?: () => void
@@ -245,6 +245,7 @@ export function Composer({
   const { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, send, resume } = composer
   const { transcript, hasOlder, loadOlder, historyKey } = history
   const [hintIndex, setHintIndex] = useState(0)
+  const [asked, setAsked] = useState(false)
   const [hintsClosed, setHintsClosed] = useState(false)
   // The caret, valid only for the draft it was read from; a draft set by code puts it at the end.
   const [caret, setCaret] = useState<{ draft: string; at: number }>()
@@ -325,6 +326,7 @@ export function Composer({
     // OWNER REQUIREMENT: removed once by an audit (fdc2f019); do not remove.
     if (!draft.trim() && attachments.length === 0) {
       if (nextQueued && uploadingFiles.length === 0 && !needsUpdate && !awaitingSignIn && !starting && !resumable && !parent.needs_you && !steerQueued.isPending) steerQueued.mutate(nextQueued.queueId)
+      else setAsked(true)
       return
     }
     if (!canSend) return
@@ -465,7 +467,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Queue" : "Message"}
+                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Message · sends after this turn" : "Message"}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -474,6 +476,7 @@ export function Composer({
                 onSelect={(event) => setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })}
                 onChange={(event) => {
                   recalledPromptRef.current = null
+                  setAsked(false)
                   setDraft(event.currentTarget.value)
                   setCaret({ draft: event.currentTarget.value, at: event.currentTarget.selectionStart })
                   setHintIndex(0)
@@ -534,28 +537,20 @@ export function Composer({
                 className="relative block field-sizing-content min-h-7 max-h-45 w-full resize-none border-0 bg-transparent py-0.5 text-(length:--t-chat) leading-6 text-(--text) caret-(--signal-text) outline-none! placeholder:text-(--text2)"
               />
             </div>
-            {working && !canSend ? (
-              <button type="button" disabled={stopping} data-ui="composer.stop" aria-label={stopping ? "Stopping turn…" : "Stop turn"} title="Stop turn (⌘. / Ctrl+.)" onClick={onStop} className={sendButton}>
-                {stopping ? "Stopping" : "Stop"}
-              </button>
-            ) : (
-              <>
-                {working && <button type="button" disabled={stopping} data-ui="composer.stop" aria-label={stopping ? "Stopping turn…" : "Stop turn"} onClick={onStop} className="min-h-(--ctl) shrink-0 cursor-pointer text-(length:--t-small) font-bold">{stopping ? "Stopping" : "Stop"}</button>}
-                <button
-                  type="button"
-                  data-ui="composer.send"
-                  disabled={!canSend}
-                  title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
-                  className={sendButton}
-                  onClick={() => submit()}
-                >
-                  {canSend && (starting || working || held) ? "Queue" : "Send"}
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              data-ui="composer.send"
+              aria-disabled={!canSend}
+              title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
+              className={primary}
+              onClick={() => submit()}
+            >
+              Send
+            </button>
             </div>
           </div>
-          <div data-slot="composer-controls" className="flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button]:font-bold [&_button]:text-(--text) [&_button:disabled]:opacity-100">
+          {asked && !draft && !attachments.length && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
+          <div data-slot="composer-controls" className="flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
             <input
               ref={fileInputRef}
               type="file"
@@ -567,8 +562,8 @@ export function Composer({
                 void attachFiles(files)
               }}
             />
+            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className={cn(quiet, "shrink-0 disabled:inline-flex")}>Attach</button>
             {to}
-            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className="min-h-(--ctl) shrink-0 cursor-pointer hover:bg-(--press)">Attach</button>
             {chatConfig && <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />}
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
               {confirmAgent && (
@@ -626,8 +621,6 @@ export function Composer({
     </div>
   )
 }
-
-const sendButton = "inline-flex h-(--ctl) shrink-0 cursor-pointer items-center bg-(--text) px-(--s5) text-(length:--t-small) font-bold text-(--bg) disabled:cursor-default disabled:opacity-40"
 
 export function chatTiming(name: "chat-first-frame" | "prompt-confirmed", start: number, report: boolean) {
   const key = `agentpack:${name}`

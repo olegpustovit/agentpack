@@ -98,7 +98,7 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
   selected: boolean
   tabStop: boolean
   stopping: boolean
-  /** Named only when chats run on more than one machine. */
+  /** Named only when it is not this machine. */
   machine?: string
   actions: RowActions
   renaming?: boolean
@@ -110,7 +110,8 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
   const at = lastActivity(session)
   const word = needs ? "needs you"
     : stopping ? "stopping"
-    : state === "running" ? "working"
+    // The group heading already says working.
+    : state === "running" ? undefined
     : state === "starting" ? "starting"
     : state === "waiting" ? waitingWord(openWaits(session, minute), minute)?.toLowerCase()
     : sessionStatusWord(session, stopping)?.toLowerCase() ?? (at && shortAge(new Date(at), minute))
@@ -146,7 +147,7 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
             <span className="min-w-0 flex-1">
             <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}>{sessionLabel(session)}</span>
             <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
-              {needs && <><strong className="font-semibold text-(--signal-text)">needs you</strong> · </>}{meta}
+              {meta}
             </span>
             </span>
           </Link>

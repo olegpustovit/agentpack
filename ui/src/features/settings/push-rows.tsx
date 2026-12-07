@@ -51,7 +51,7 @@ export function NotificationRows() {
       }} />
     </Row>
   )
-  if (permission === "denied") return <Row label="Blocked" note="Allow notifications in the browser's site settings, then reload." />
+  if (permission === "denied") return <Row label="Notifications blocked in this browser" note="Allow them in the browser's site settings, then reload." />
   if (permission === "unsupported") return <Row label="Not available here" note={blocker ? pushBlockerText[blocker] : undefined} />
   return (
     <>

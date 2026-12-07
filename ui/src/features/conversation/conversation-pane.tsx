@@ -22,7 +22,7 @@ import { openWaits, waitingDetail } from "@/features/sessions/session-status"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import type { SessionInfo } from "@/lib/api-types"
-import { harnessName, plural, relativeTime } from "@/lib/format"
+import { basename, harnessName, plural, relativeTime } from "@/lib/format"
 import { liveGoal } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
 import { cacheBuildID, restoreChatQuery } from "@/lib/persist"
@@ -38,6 +38,8 @@ import { latestUserPrompt, quoteMessage, signInNotice, ThreadView } from "./thre
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { Avatar } from "@/features/crew/avatar"
 import { FromThread } from "@/features/threads/from-thread"
+import { useOwner } from "@/features/crew/store"
+import { StickyHead } from "@/features/shell/column-head"
 import { cn } from "@/lib/utils"
 import { GoalPill, parseGoalCommand, useGoalActions, type GoalAction } from "./goal-sheet"
 import { subagentRunning } from "./subagent-card"
@@ -68,7 +70,7 @@ function currentPlan(items: ThreadItem[]): PlanEntry[] {
   return plan
 }
 
-export function RequestDock({ items, machine, sessionId, agent, who }: { items: ThreadItem[]; machine: string; sessionId: string; agent: string; who?: ReactNode }) {
+export function RequestDock({ items, machine, sessionId, agent, who, scope }: { items: ThreadItem[]; machine: string; sessionId: string; agent: string; who?: ReactNode; scope?: string }) {
   const [answered, setAnswered] = useState<number[]>([])
   // An answered request leaves at once, so the next one (or nothing) shows while the answer travels.
   const open = items.filter(isOpenRequest)
@@ -111,8 +113,8 @@ export function RequestDock({ items, machine, sessionId, agent, who }: { items: 
         return (
           <div key={item.seq} hidden={resolvedElsewhere || position !== index}>
             {item.kind === "permission"
-              ? <PermissionCard item={item} machine={machine} sessionId={sessionId} agent={agent} who={who} count={pending.length > 1 ? `${index + 1} of ${pending.length}` : undefined} onAnswer={onAnswer} />
-              : <ElicitationCard item={item} machine={machine} sessionId={sessionId} who={who} count={pending.length > 1 ? `${index + 1} of ${pending.length}` : undefined} onAnswer={onAnswer} />}
+              ? <PermissionCard item={item} machine={machine} sessionId={sessionId} agent={agent} scope={scope} who={who} count={pending.length > 1 ? `${index + 1} of ${pending.length}` : undefined} onAnswer={onAnswer} />
+              : <ElicitationCard item={item} machine={machine} sessionId={sessionId} agent={agent} who={who} count={pending.length > 1 ? `${index + 1} of ${pending.length}` : undefined} onAnswer={onAnswer} />}
           </div>
         )
       })}
@@ -292,6 +294,7 @@ export default function ConversationPane({
   })
   const working = parent.working
   const stopping = cancelTurn.isPending
+  const owner = useOwner(sessionId)
   const stopTurn = cancelTurn.mutate
   useEffect(() => {
     // Esc anywhere in the pane leaves a subagent; ⌘. / Ctrl+. stops the turn, so Esc can never end one (CHT-02).
@@ -464,24 +467,8 @@ export default function ConversationPane({
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <header data-motion="continuum" className="flex min-h-10 shrink-0 items-center gap-(--s4) bg-(--bg) px-(--origin) max-[760px]:min-h-11">
-          {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>}
-          <div className="flex min-w-0 flex-1 items-center gap-(--s4)">
-            {renaming && listed ? (
-              <InlineRename row={listed} className="h-(--ctl) w-full text-(length:--t-body) font-[650]" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
-            ) : (
-              <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{subagentId ? subagent?.title || "Subagent" : title ?? agentName}</h1>
-            )}
-            <span className="min-w-0 shrink-[3] truncate text-(length:--t-meta) text-(--text2)">{[subtitle, branch].filter(Boolean).join(" · ")}</span>
-            {listed && <span className="flex shrink-0 [--av-row:20px]"><Avatar session={listed} /></span>}
-            {!phone && <FromThread sessionId={sessionId} />}
-            {info?.archived_at ? <span className="shrink-0 text-(length:--t-meta) text-(--text2)">In History · read-only</span> : offline ? (
-              <>
-                <span className="min-w-0 truncate text-(length:--t-meta) text-(--text2)">Offline · saved history{lastSync ? ` · last seen ${relativeTime(new Date(lastSync), waitNow)}` : ""}</span>
-                <button type="button" className={headWord} disabled={retryingOffline} onClick={() => void retryOffline()}>{retryingOffline ? "Checking" : "Retry"}</button>
-              </>
-            ) : info?.closed_at && <button type="button" className={headWord} onClick={reopen}>Closed · reopen</button>}
-          </div>
+        <StickyHead actions={<>
+          {live && parent.working && !readOnly && !subagentId && <button type="button" data-ui="composer.stop" title="Stop turn (⌘. / Ctrl+.)" disabled={stopping} onClick={() => stopTurn()} className={cn(headWord, "shrink-0")}>{stopping ? "Stopping" : "Stop"}</button>}
           {!subagentId && changedFiles > 0 && !needsUpdate && (
             <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className={cn(headWord, "shrink-0")}>
               {plural(changedFiles, "file")} changed
@@ -498,7 +485,23 @@ export default function ConversationPane({
               {listed && sessionRules(listed).close && <MenuItem onClick={() => { void sessionCommands.close([listed]); void navigate({ to: "/sessions" }) }}>Close chat</MenuItem>}
             </ChatActionsMenu>
           )}
-        </header>
+        </>}>
+          {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>}
+            {listed && <Avatar session={listed} size={20} />}
+            {renaming && listed ? (
+              <InlineRename row={listed} className="h-(--ctl) w-full text-(length:--t-body) font-[650]" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
+            ) : (
+              <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{subagentId ? subagent?.title || "Subagent" : title ?? agentName}</h1>
+            )}
+            <span className="min-w-0 shrink-[3] truncate text-(length:--t-meta) text-(--text2) max-[760px]:hidden">{[subtitle, branch].filter(Boolean).join(" · ")}</span>
+            {!phone && <FromThread sessionId={sessionId} />}
+            {info?.archived_at ? <span className="shrink-0 text-(length:--t-meta) text-(--text2)">In History · read-only</span> : offline ? (
+              <>
+                <span className="min-w-0 truncate text-(length:--t-meta) text-(--text2)">Offline · saved history{lastSync ? ` · last seen ${relativeTime(new Date(lastSync), waitNow)}` : ""}</span>
+                <button type="button" className={headWord} disabled={retryingOffline} onClick={() => void retryOffline()}>{retryingOffline ? "Checking" : "Retry"}</button>
+              </>
+            ) : info?.closed_at && <button type="button" className={headWord} onClick={reopen}>Closed · reopen</button>}
+        </StickyHead>
         {phone && <div className="flex shrink-0 px-(--origin)"><FromThread sessionId={sessionId} /></div>}
         {archiveUnavailable && <p className="px-(--origin) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p>}
         <div
@@ -608,7 +611,7 @@ export default function ConversationPane({
         <Composer
           composer={composer} machine={machine} machineName={machineName} sessionId={sessionId} info={info} parent={parent} history={history}
           chatConfig={chatConfig} commands={commands} compact={canCompact ? compact : undefined}
-          starting={starting} resumable={resumable} awaitingSignIn={resumable && signInOpen} needsUpdate={needsUpdate} stopping={cancelTurn.isPending} onStop={() => cancelTurn.mutate()}
+          starting={starting} resumable={resumable} awaitingSignIn={resumable && signInOpen} needsUpdate={needsUpdate} 
           onFork={canFork && !fork.isPending ? forkChat : undefined} onSwitchTerminal={onSwitchTerminal} onGoalCommand={goalCommand}
           threadScrollRef={threadScrollRef} stickToBottomRef={stickToBottomRef}
         >
@@ -625,8 +628,9 @@ export default function ConversationPane({
               Waiting for {waitingDetail(waits, chatName, waitNow)} · {agentName} wakes by itself
             </p>
           )}
-          <RequestDock key={sessionId} items={parent.items} machine={machine} sessionId={sessionId} agent={agentName}
-            who={listed && <span className="flex shrink-0 [--av-row:20px]"><Avatar session={listed} /></span>} />
+          <RequestDock key={sessionId} items={parent.items} machine={machine} sessionId={sessionId} agent={owner?.name ?? agentName}
+            scope={info?.directory ? `in ${basename(info.directory)} on ${machineName}` : undefined}
+            who={listed && <Avatar session={listed} size={20} />} />
         </Composer>
       )}
           </div>

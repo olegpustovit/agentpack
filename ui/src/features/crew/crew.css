@@ -71,5 +71,3 @@
 .ch.still[data-s=working] .body{animation:knead .55s ease-in-out infinite!important}
 .ch:not(.live),.ch:not(.live) *{animation-play-state:paused!important}
 @media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
-
-:root{--av-row:24px}

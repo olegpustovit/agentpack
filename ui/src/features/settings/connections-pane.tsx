@@ -15,11 +15,13 @@ import { projectsQuery } from "@/features/sessions/queries"
 import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
 import { LoadError } from "./panes"
 import { SignInSheet, VaultAgents } from "./vault-agents"
-import { Word } from "@/features/system/row"
+import { Word , Row } from "@/features/system/row"
 import { harnessName } from "@/lib/format"
 import { GitIdentities, type GitSheet } from "@/features/git-identities/vault"
 import { AGENTS_MODULE, secretReach, sharedSignInsQuery, vaultAgents } from "./vault-model"
+import { cn } from "@/lib/utils"
 import { SecretSheet } from "./vault-secrets"
+import { label } from "@/features/sessions/galley"
 
 const route = getRouteApi("/_app/system")
 const returningConnectionKey = "agentpack.mcp.returning-connection"
@@ -93,9 +95,9 @@ export function Vault() {
     </Menu>
   )
   const frame = (children: ReactNode, secrets: string[] = []) => (
-    <section aria-label="Vault" className="min-w-0 pt-(--s5)">
-      <div className="flex max-w-[560px] items-center gap-(--s4)">
-        <h3 className="section-title min-w-0 flex-1">Vault</h3>
+    <section aria-label="Vault" className="min-w-0 max-w-(--measure) pt-(--s8)">
+      <div className="flex items-center gap-(--s4)">
+        <h2 className={cn(label, "min-w-0 flex-1")}>Vault</h2>
         {add}
       </div>
       <VaultAgents onSignIn={setSigningIn} />
@@ -139,6 +141,7 @@ export function Vault() {
         {feedback.retry && <Word onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Word>}
         <Word onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Word>
       </p>}
+      {!unsigned.length && !connections.data.credentials.length && <Row label="No secrets yet" />}
       <ul>
         {unsigned.map((server) => <InstalledRow key={server.url} server={server} />)}
         {servers.flatMap((match) => loginsFor(match, remote).map((connection, index, logins) => (
@@ -238,8 +241,8 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
           description={secret
             ? "Every machine stops receiving these variables at the next start. Copies already printed or replicated are not erased: rotate the values at their providers."
             : first && !single
-            ? "Agents on every machine lose this login at their next launch, and the next login becomes the default. A signed-in token is also revoked where the server supports it."
-            : "Agents on every machine lose this login at their next launch. A signed-in token is also revoked where the server supports it."}
+            ? "CLIs on every machine lose this login at their next launch, and the next login becomes the default. A signed-in token is also revoked where the server supports it."
+            : "CLIs on every machine lose this login at their next launch. A signed-in token is also revoked where the server supports it."}
           destructiveLabel="Remove"
           onConfirm={() => { setRemoving(false); remove.mutate() }}
         />}

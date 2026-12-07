@@ -17,6 +17,8 @@ export function NewThread() {
   const [picked, setPicked] = useState(() => agents.slice(0, 1).map((agent) => agent.id))
   const [text, setText] = useState("")
   const [files, setFiles] = useState<File[]>([])
+  const [tried, setTried] = useState(false)
+  const missing = !picked.length ? "Choose an agent first." : !text.trim() ? "Write a message first." : ""
   const choice = (id: string) => {
     const agent = agents.find((row) => row.id === id)!
     return { value: id, label: agent.name, icon: <Face agent={agent} size={20} /> }
@@ -28,7 +30,7 @@ export function NewThread() {
         onSubmit={(event) => {
           event.preventDefault()
           const first = text.trim()
-          if (!first) return
+          if (missing) return setTried(true)
           const id = `thread-${Date.now()}`
           addThread({ id, title: first.split("\n")[0]!.slice(0, 48), agents: picked, at: Date.now(), items: [
             { kind: "user_message_chunk", seq: 1, data: { text: { text: first } } },
@@ -40,11 +42,12 @@ export function NewThread() {
         <p className="flex flex-wrap items-baseline gap-x-(--s4) text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2)">
           With
           {picked.map((id) => (
-            <Picker key={id} label="Agent" className={pick} value={choice(id).label} current={id} items={[id, ...rest].map(choice)}
-              onPick={(next) => setPicked(picked.map((row) => (row === id ? next : row)))}
-              foot={picked.length > 1 ? [{ label: "Remove", onClick: () => setPicked(picked.filter((row) => row !== id)) }] : []} />
+            <span key={id} className="inline-flex items-baseline gap-(--s3) font-[650] text-(--text)">
+              {choice(id).label}
+              <button type="button" aria-label={`Remove ${choice(id).label}`} className="cursor-pointer px-(--s2) hover:bg-(--press)" onClick={() => setPicked(picked.filter((row) => row !== id))}>×</button>
+            </span>
           ))}
-          {rest.length > 0 && <Picker label="Add agent" className="font-[650] text-(--text)" value="+ add" items={rest.map(choice)} onPick={(next) => setPicked([...picked, next])} />}
+          {rest.length > 0 && <Picker label="Add agent" className={pick} value="add" items={rest.map(choice)} onPick={(next) => setPicked([...picked, next])} />}
         </p>
         <div className="flex flex-col">
           <div className="border-b-2 border-(--edge) bg-(--surface) focus-within:shadow-[0_1px_0_var(--ring)]">
@@ -62,8 +65,9 @@ export function NewThread() {
           <div className="flex items-center justify-between gap-(--s4) pt-(--s3)">
             <input ref={fileRef} type="file" multiple className="sr-only" aria-label="Files" onChange={(event) => setFiles([...files, ...(event.currentTarget.files ?? [])])} />
             <button type="button" className={cn(word, "self-center")} onClick={() => fileRef.current?.click()}>Attach</button>
-            <button type="submit" className={primary}>Start</button>
+            <button type="submit" aria-disabled={Boolean(missing)} className={primary}>Start</button>
           </div>
+          {tried && missing && <p role="status" className="pt-(--s2) text-end text-(length:--t-meta) text-(--text2)">{missing}</p>}
         </div>
       </form>
     </div>

@@ -6,16 +6,18 @@ import { RequestDock } from "@/features/conversation/conversation-pane"
 import { ThreadView } from "@/features/conversation/thread-view"
 import type { ThreadItem, ThreadState } from "@/features/conversation/model"
 import { useCrew } from "@/features/crew/store"
-import { value as underlined } from "@/features/sessions/galley"
+import { quiet, value as underlined } from "@/features/sessions/galley"
+import { StickyHead } from "@/features/shell/column-head"
 import { projectDirectory } from "@/features/sessions/git"
 import { sessionLabel } from "@/features/sessions/group"
 import { Picker } from "@/features/sessions/picker"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
-import { LOCAL } from "@/lib/api"
+import { api, LOCAL } from "@/lib/api"
 import { basename } from "@/lib/format"
+import { cn } from "@/lib/utils"
 import { Face, Faces } from "./faces"
-import { asking, removeThread, useThreads, type Thread } from "./store"
+import { asking, buildIds, removeThread, useThreads, type Thread } from "./store"
 
 const by = (item: ThreadItem) => (item.data as { by?: string }).by
 
@@ -35,13 +37,13 @@ function BuildRow({ id }: { id: string }) {
   const session = sessions.find((row) => row.id === id)
   if (!session) return null
   const state = sessionGlyphState(session)
+  const word = state === "needsYou" ? "needs you" : state === "running" ? "working" : "done"
   return (
     <Link to="/sessions/$machine/$sessionId" params={{ machine: session.machine, sessionId: session.id }}
-      className="flex min-h-(--ctl) min-w-0 items-center gap-(--s3) text-(length:--t-small) hover:bg-(--press)">
-      <span aria-hidden>▸</span>
-      <span className="min-w-0 truncate font-bold">{sessionLabel(session)}</span>
+      className="flex min-h-(--ctl) min-w-0 items-center gap-(--s4) text-(length:--t-small) hover:bg-(--press) focus-visible:bg-(--press)">
+      <span className={cn("w-16 shrink-0", word === "done" && "text-(--text2)")}>{word}</span>
+      <span className="min-w-0 truncate">{sessionLabel(session)}</span>
       <span className="min-w-0 shrink-[3] truncate text-(--text2) max-[760px]:hidden">{basename(projectDirectory(session))} · {session.machineName}</span>
-      <span className="shrink-0 text-(--text2) max-[760px]:ms-auto">{state === "needsYou" ? "needs you" : state === "running" ? "working" : "done"}</span>
     </Link>
   )
 }
@@ -60,23 +62,27 @@ function Conversation({ thread }: { thread: Thread }) {
   const composer = useComposer({ machine: LOCAL, sessionId: thread.id, entries: [], reportTimings: false })
   const ask = asking(thread)
   const asker = agents.find((agent) => ask && agent.id === by(ask))
+  const { sessions } = useListedSessions()
+  const busy = sessions.filter((session) => buildIds(thread).includes(session.id) && sessionGlyphState(session) === "running")
   const state: ThreadState = { items: thread.items, needs_you: false, working: false }
   const addressee = agents.find((agent) => agent.id === to)?.name ?? "Everyone"
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-(--window)">
-      <header className="flex min-h-10 shrink-0 items-center gap-(--s4) bg-(--bg) px-(--origin) max-[760px]:min-h-11">
-        <div className="flex min-w-0 flex-1 items-center gap-(--s4)">
-          <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{thread.title}</h1>
-          <Faces agents={agents} size={20} />
-          <span className="min-w-0 shrink-[3] truncate text-(length:--t-meta) text-(--text2)">{agents.map((agent) => agent.name).join(", ")}</span>
-        </div>
+      <StickyHead actions={<>
+        {busy.length > 0 && <button type="button" className={cn(quiet, "shrink-0")} onClick={() => {
+          for (const session of busy) void api(`/api/sessions/${encodeURIComponent(session.id)}/conversation/cancel`, { machine: session.machine, method: "POST" })
+        }}>Stop</button>}
         <Menu>
-          <MenuTrigger render={<button type="button" className="min-h-(--ctl) shrink-0 cursor-pointer text-(length:--t-small) font-bold hover:bg-(--press)" />}>More</MenuTrigger>
+          <MenuTrigger render={<button type="button" className={cn(quiet, "shrink-0")} />}>More</MenuTrigger>
           <MenuContent align="end">
             <MenuItem onClick={() => { void navigate({ to: "/agents" }).then(() => removeThread(thread.id)) }}>Delete thread</MenuItem>
           </MenuContent>
         </Menu>
-      </header>
+      </>}>
+        <Faces agents={agents} size={20} />
+        <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{thread.title}</h1>
+        <span className="min-w-0 shrink-[3] truncate text-(length:--t-meta) text-(--text2)">{agents.map((agent) => agent.name).join(", ")}</span>
+      </StickyHead>
       <div ref={scrollRef} tabIndex={0} aria-label="Conversation"
         className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
         <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
@@ -90,15 +96,15 @@ function Conversation({ thread }: { thread: Thread }) {
       </div>
       <Composer composer={composer} machine={LOCAL} machineName="" sessionId={thread.id} parent={state}
         history={{ transcript: state, older: undefined, entries: [], hasOlder: false, loadOlder: async () => undefined, historyKey: thread.id }}
-        commands={[]} starting={false} resumable={false} awaitingSignIn={false} needsUpdate={false} stopping={false} onStop={() => {}} onGoalCommand={() => {}}
+        commands={[]} starting={false} resumable={false} awaitingSignIn={false} needsUpdate={false} onGoalCommand={() => {}}
         threadScrollRef={scrollRef} stickToBottomRef={stickRef}
         to={<span className="flex shrink-0 items-center gap-(--s2)">To{" "}
           {agents.length > 1 ? (
             <Picker label="To" className={underlined} value={addressee} current={to}
               items={[{ value: "", label: "Everyone" }, ...agents.map((agent) => ({ value: agent.id, label: agent.name, icon: <Face agent={agent} size={20} /> }))]} onPick={setTo} />
-          ) : <strong>{addressee}</strong>}
+          ) : <span>{addressee}</span>}
         </span>}>
-        <RequestDock items={thread.items} machine={LOCAL} sessionId={thread.id} agent={asker?.name ?? "the agent"}
+        <RequestDock items={thread.items} machine={LOCAL} sessionId={thread.id} agent={asker?.name ?? "the agent"} scope={(ask?.data as { scope?: string } | undefined)?.scope}
           who={asker && <Face agent={asker} size={20} state="needs" />} />
       </Composer>
     </div>
