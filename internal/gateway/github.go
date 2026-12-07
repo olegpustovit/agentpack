@@ -571,7 +571,7 @@ func (g *Gateway) serveGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "valid owner and repository name are required")
 		return
 	}
-	path, reuse := g.resolveProjectPath(r.Context(), g.cloneURLForGitHub(owner, name), name)
+	path, reuse := g.resolveProjectPath(r.Context(), network.NormalizeProjectOrigin(g.cloneURLForGitHub(owner, name)), name)
 	network.WriteJSON(w, gitHubCheckoutResponse{Path: path, Reuse: reuse})
 }
 
@@ -630,7 +630,7 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 	if gh.Branch != "" {
 		cloneArgs = []string{"--branch", gh.Branch}
 	}
-	top, reuse, err := g.ensureProjectCheckout(ctx, origin, gh.Name, gitHubGitEnv(origin, origin, token), cloneArgs)
+	top, reuse, err := g.ensureProjectCheckout(ctx, origin, "", gh.Name, gitHubGitEnv(origin, origin, token), cloneArgs)
 	if err != nil {
 		safeErr := errors.New(redactToken(err.Error(), token))
 		if event := obs.From(ctx); event != nil {

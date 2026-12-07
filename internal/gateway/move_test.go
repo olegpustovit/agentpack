@@ -163,6 +163,23 @@ func refExists(t *testing.T, repo, ref string) bool {
 	return err == nil
 }
 
+func TestMoveReusesCheckoutWhenSourceAliasIsUnknownLocally(t *testing.T) {
+	main := gitRepo(t)
+	git(t, main, "remote", "add", "origin", "https://github.com/acme/tool.git")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	home := t.TempDir()
+	g, _ := identityGateway(t, home, nil)
+	if err := remember(home, session.SessionInfo{Directory: main, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.moveProject(t.Context(), moveOffer{
+		Origin: "git@source-only-alias:acme/tool.git", OriginKey: "github.com/acme/tool", Name: "tool",
+	})
+	if err != nil || got != main {
+		t.Fatalf("move reused %q, want %q (%v)", got, main, err)
+	}
+}
+
 func TestMoveWorktreeChatToAMachineWithTheProject(t *testing.T) {
 	p := newMovePair(t)
 	main, origin := moveRepo(t)
