@@ -1,58 +1,77 @@
-/* Squish Lab rig, restyled for Galley: one flat identity colour, one cel shade of it, ink eyes. */
-.crew{display:inline-block;flex:none;line-height:0;--ink:#17131f;--sp:1}
-.crew svg{width:100%;height:100%;overflow:visible;display:block}
-.crew svg *{transform-box:view-box}
-.crew .shade{fill:color-mix(in oklab,var(--c) 70%,#000)}
-.crew .lit{fill:var(--c);transform:translate(-2px,-2.6px) scale(.985);transform-box:fill-box;transform-origin:50% 55%}
-.crew.tiny .lit{transform:translate(-2.5px,-3.5px) scale(.97)}
-.crew .skin{fill:var(--c)}
-.crew .muzzle{fill:color-mix(in oklab,var(--c) 28%,#fff)}
-.crew .ink{fill:var(--ink)}
-.crew .ln{fill:none;stroke:var(--ink);stroke-width:1.4px;stroke-linecap:round;stroke-linejoin:round}
-.crew .leaf{fill:#17915a;stroke:#17915a;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.crew .z{font-weight:800;font-size:12px;fill:var(--text2);transform-box:fill-box;opacity:.9}
-.crew .z2{font-size:9px}
-.crew[data-s=working]{--sp:.4}.crew[data-s=needs]{--sp:.55}.crew[data-s=done]{--sp:.75}.crew[data-s=asleep]{--sp:2.4}
-.crew[data-s=needs] .face{translate:0 -2px}
-.crew[data-s=asleep] .body{transform:scale(1.1,.86)}
-.crew .body{transform-origin:50px 90px}
-.crew .eye,.crew .chew{transform-box:fill-box;transform-origin:center}
+/* Squish Lab's rig, verbatim. Overrides for the app follow it. */
+.ch{--eye:#2a2133;--pink:#ff5f8a;--fg:var(--text);--fg3:var(--text2);--round:var(--font);display:inline-block;flex:none;line-height:0}
+/* ===== rig ===== */
+@property --lx{syntax:'<number>';inherits:true;initial-value:0}@property --ly{syntax:'<number>';inherits:true;initial-value:0}
+.ch{--sp:1;--mx:0;--my:0;--tx:calc(var(--lx) + var(--mx));--ty:calc(var(--ly) + var(--my))}
+.ch[data-s=working]{--sp:.4}.ch[data-s=needs]{--sp:.55}.ch[data-s=done]{--sp:.75}.ch[data-s=asleep]{--sp:2.4}
+.ch svg{width:100%;height:100%;overflow:visible;display:block}
+.ch svg *{transform-box:view-box}
+.b{animation:fl calc(var(--d)*var(--sp)) ease-in-out var(--dl) infinite alternate}
+@keyframes fl{from{transform:translate(calc(var(--dx)*-1),calc(var(--dy)*-1))}to{transform:translate(var(--dx),var(--dy))}}
+.ox{animation:ox calc(var(--d)*var(--sp)) ease-in-out var(--dl) infinite alternate}
+.oy{animation:oy calc(var(--d)*var(--sp)) ease-in-out var(--dl2) infinite alternate}
+@keyframes ox{from{transform:translateX(calc(var(--ax)*-1))}to{transform:translateX(var(--ax))}}
+@keyframes oy{from{transform:translateY(calc(var(--ay)*-1))}to{transform:translateY(var(--ay))}}
+.rise{transform-box:fill-box!important;transform-origin:center;animation:rise calc(var(--d)*var(--sp)) cubic-bezier(.4,0,.7,1) var(--dl) infinite}
+@keyframes rise{0%{transform:translate(0,0) scale(.5)}25%{transform:translate(0,calc(var(--rh)*.15)) scale(1)}100%{transform:translate(var(--dx),var(--rh)) scale(.15)}}
+.rot{transform-box:fill-box!important;transform-origin:center;animation:spin calc(var(--d)*var(--sp)) linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.lit{transform-box:fill-box!important;transform-origin:50% 55%;transform:translate(calc(var(--sh)*-.7px - var(--tx)*1.6px),calc(var(--sh)*-1px - var(--ty)*1.4px)) scale(calc(1 - var(--sh)*.02))}
+.shadow{fill:var(--fg);opacity:.09}
+.turn{transform-origin:50px 90px;transform:translateX(calc(var(--tx)*2px)) skewX(calc(var(--tx)*-6deg)) skewY(calc(var(--tx)*2deg))}
+.fp{transform:translate(calc(var(--tx)*5px),calc(var(--ty)*4px))}
+.body{transform-origin:50px 90px}
+[data-s=idle] .body{animation:breathe 2.8s ease-in-out infinite}
+[data-s=working] .body{animation:knead .55s ease-in-out infinite}
+[data-s=needs] .body{animation:hop 1s cubic-bezier(.3,.7,.4,1) infinite}
+[data-s=done] .body{animation:wig 1.6s ease-in-out infinite}
+[data-s=asleep] .body{animation:melt 4s ease-in-out infinite}
+.poke .body{animation:jelly .8s ease-out!important}
+@keyframes breathe{50%{transform:scale(1.035,.965)}}
+@keyframes knead{50%{transform:scale(1.07,.93)}}
+@keyframes hop{0%,100%{transform:none}15%{transform:scale(1.12,.86)}40%{transform:translateY(-12px) scale(.92,1.1)}62%{transform:scale(1.08,.92)}78%{transform:scale(.98,1.02)}}
+@keyframes wig{25%{transform:rotate(-5deg) scale(1.02,.98)}75%{transform:rotate(5deg) scale(1.02,.98)}}
+@keyframes melt{0%,100%{transform:scale(1.12,.86)}50%{transform:scale(1.16,.82)}}
+@keyframes jelly{18%{transform:scale(1.28,.74)}38%{transform:scale(.84,1.18) translateY(-6px)}56%{transform:scale(1.1,.92)}74%{transform:scale(.96,1.04)}}
+.ch[data-s=idle]{animation:look 8s ease-in-out var(--ld,0s) infinite}
+.ch[data-s=working]{animation:lookw 1.3s ease-in-out infinite alternate}
+.ch[data-s=needs]{--ly:-.2}
+.ch[data-s=done]{animation:lookd 1.6s ease-in-out infinite alternate}
+.ch[data-s=asleep]{animation:nod 4s ease-in-out infinite alternate}
+@keyframes look{0%,12%{--lx:0;--ly:0}22%,40%{--lx:.75;--ly:-.15}50%,62%{--lx:-.65;--ly:.25}72%,88%{--lx:.1;--ly:-.35}100%{--lx:0;--ly:0}}
+@keyframes lookw{from{--lx:-.35;--ly:.5}to{--lx:.35;--ly:.5}}
+@keyframes lookd{from{--lx:-.45;--ly:-.1}to{--lx:.45;--ly:-.1}}
+@keyframes nod{from{--ly:.45}to{--ly:.75}}
+.face .e{fill:var(--eye)}.face .ln{fill:none;stroke:var(--eye);stroke-width:1.25px;stroke-linecap:round;stroke-linejoin:round}.face .ln.b{stroke-width:2.2px}
+.face .mo{fill:var(--eye)}.face .tg{fill:#ff7f97}.face .bl{fill:var(--pink)}
+.eye{transform-box:fill-box!important;transform-origin:center}
+.blink{animation:blink var(--bd,4.6s) infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
+.gz{animation:gaze var(--gd) ease-in-out var(--gl) infinite}
+@keyframes gaze{0%,100%{transform:translate(0,0)}18%,30%{transform:translate(var(--gx),calc(var(--gy)*-1))}45%,55%{transform:translate(calc(var(--gx)*-1),0)}72%,82%{transform:translate(calc(var(--gx)*.4),var(--gy))}}
+[data-s=working] .eye{animation:dart 1.4s ease-in-out infinite}
+@keyframes dart{0%,100%{transform:translateX(-1px)}50%{transform:translateX(1.2px)}}
+.chew{transform-box:fill-box!important;transform-origin:center;animation:chew .3s ease-in-out infinite alternate}@keyframes chew{to{transform:scaleY(.4)}}
+.sweat{transform-box:fill-box!important;animation:sweat 1s ease-in infinite}@keyframes sweat{0%{transform:translateY(-1px);opacity:0}30%{opacity:1}100%{transform:translateY(4px);opacity:0}}
+.star{transform-box:fill-box!important;transform-origin:center;animation:tw 1.2s ease-in-out infinite}@keyframes tw{0%,100%{transform:scale(0)}50%{transform:scale(1) rotate(45deg)}}
+.z{font:800 11px var(--round);fill:var(--fg3);transform-box:fill-box!important;animation:zz 2.6s infinite;opacity:0}.z2{animation-delay:1.3s;font-size:8px}
+@keyframes zz{0%{transform:translate(0,4px);opacity:0}40%{opacity:1}100%{transform:translate(8px,-12px);opacity:0}}
+.tiny .detail,.tiny .fx,.tiny .shadow{display:none}.tiny .eye{transform:scale(1.5);animation:none!important}
+@media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
 
-@media (prefers-reduced-motion:no-preference){
-  .crew:not(.tiny) .ball{animation:crew-float calc(var(--d)*var(--sp)) ease-in-out var(--dl) infinite alternate}
-  .crew:not(.tiny) .spin{transform-box:fill-box;transform-origin:center;animation:crew-spin calc(var(--d)*var(--sp)) linear infinite}
-  .crew:not(.tiny) .ox{animation:crew-ox calc(var(--d)*var(--sp)) ease-in-out var(--dl) infinite alternate}
-  .crew:not(.tiny) .oy{animation:crew-oy calc(var(--d)*var(--sp)) ease-in-out calc(var(--dl) - var(--d)/2) infinite alternate}
-  .crew:not(.tiny)[data-s=idle] .body{animation:crew-breathe 2.8s ease-in-out infinite}
-  .crew:not(.tiny)[data-s=idle] .eye{animation:crew-blink var(--bd) infinite}
-  .crew:not(.tiny)[data-s=idle] .gaze{animation:crew-gaze 7s ease-in-out infinite}
-  .crew:not(.tiny)[data-s=working] .body{animation:crew-knead .55s ease-in-out infinite}
-  .crew:not(.tiny)[data-s=working] .eye{animation:crew-dart 1.4s ease-in-out infinite}
-  .crew:not(.tiny) .chew{animation:crew-chew .3s ease-in-out infinite alternate}
-  .crew:not(.tiny)[data-s=needs] .body{animation:crew-hop 1s cubic-bezier(.3,.7,.4,1) infinite}
-  .crew:not(.tiny)[data-s=done] .body{animation:crew-wig 1.6s ease-in-out infinite}
-  .crew:not(.tiny)[data-s=asleep] .body{animation:crew-melt 4s ease-in-out infinite}
-  .crew .z{animation:crew-zz 2.6s infinite}.crew .z2{animation-delay:1.3s}
-  /* In rows only the two states worth a glance move, as one composited transform; needs hops twice and rests. */
-  .crew.tiny[data-s=working] svg{transform-origin:50% 100%;animation:crew-knead .55s ease-in-out infinite}
-  .crew.tiny[data-s=needs] svg{transform-origin:50% 100%;animation:crew-hop 1s cubic-bezier(.3,.7,.4,1) 2}
-  .crew:not(.live) *{animation-play-state:paused!important}
-}
-@keyframes crew-float{from{transform:translate(calc(var(--dx)*-1),calc(var(--dy)*-1))}to{transform:translate(var(--dx),var(--dy))}}
-@keyframes crew-ox{from{transform:translateX(calc(var(--ax)*-1))}to{transform:translateX(var(--ax))}}
-@keyframes crew-oy{from{transform:translateY(calc(var(--ay)*-1))}to{transform:translateY(var(--ay))}}
-@keyframes crew-spin{to{transform:rotate(360deg)}}
-@keyframes crew-breathe{50%{transform:scale(1.035,.965)}}
-@keyframes crew-knead{50%{transform:scale(1.07,.93)}}
-@keyframes crew-hop{0%,100%{transform:none}15%{transform:scale(1.12,.86)}40%{transform:translateY(-12%) scale(.92,1.1)}62%{transform:scale(1.08,.92)}78%{transform:scale(.98,1.02)}}
-@keyframes crew-wig{25%{transform:rotate(-5deg) scale(1.02,.98)}75%{transform:rotate(5deg) scale(1.02,.98)}}
-@keyframes crew-melt{0%,100%{transform:scale(1.1,.86)}50%{transform:scale(1.14,.82)}}
-@keyframes crew-blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
-@keyframes crew-gaze{0%,100%{transform:translate(0,0)}18%,30%{transform:translate(var(--gx),calc(var(--gy)*-1))}45%,55%{transform:translate(calc(var(--gx)*-1),0)}72%,82%{transform:translate(calc(var(--gx)*.4),var(--gy))}}
-@keyframes crew-dart{0%,100%{transform:translateX(-1px)}50%{transform:translateX(1.2px)}}
-@keyframes crew-chew{to{transform:scaleY(.4)}}
-@keyframes crew-zz{0%{transform:translate(0,4px);opacity:0}40%{opacity:1}100%{transform:translate(8px,-12px);opacity:0}}
+/* Galley: only idle and working loop; needs, done and asleep play once and hold. */
+.ch[data-s=needs],.ch[data-s=done],.ch[data-s=asleep],.ch[data-s=needs] .body,.ch[data-s=done] .body,.ch[data-s=asleep] .body{animation-iteration-count:1}
+.ch:is([data-s=needs],[data-s=done],[data-s=asleep]) :is(.b,.rot,.ox,.oy,.rise,.sweat,.star,.z){animation-iteration-count:1;animation-fill-mode:forwards}
+.ch[data-s=asleep] .body{transform:scale(1.12,.86)}
+.ch[data-s=asleep] .z{opacity:1}
+/* Rows stay still except for the two states worth a glance. */
+.ch svg.tiny *{animation:none!important}
+.ch:has(svg.tiny){animation:none}
+.ch[data-s=working]:has(svg.tiny) .body{animation:knead .55s ease-in-out infinite!important}
+.ch[data-s=needs]:has(svg.tiny) .body{animation:hop 1s cubic-bezier(.3,.7,.4,1)!important}
+.ch:not(.live),.ch:not(.live) *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
 
-/* Sizes: crew row 28, chat row 20, builder preview fills its column. */
+/* Sizes: crew row 28, chat row 20. */
 :root{--av-row:20px;--av-crew:28px}
 @media (max-width:760px),(pointer:coarse){:root{--av-row:24px;--av-crew:36px}}

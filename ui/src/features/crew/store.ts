@@ -1,6 +1,7 @@
 // Personal agents, kept in memory: the prototype's stand-in for a replicated table. demo.ts seeds it.
 import { useSyncExternalStore } from "react"
 import type { Traits } from "./generator"
+import { CREW } from "./squish"
 
 export type CrewAgent = {
   id: string
@@ -31,13 +32,14 @@ export const saveAgent = (agent: CrewAgent) =>
 export const removeAgent = (id: string) => set({ ...state, agents: state.agents.filter((a) => a.id !== id) })
 export const assignChat = (sessionId: string, agentId: string) => set({ ...state, chats: { ...state.chats, [sessionId]: agentId } })
 
-// Each built-in harness has a fixed mascot in its identity colour.
+// Built-in harness mascots: lab characters and seeds in the identity colours.
+const lab = (index: number, color: Traits["color"]) => ({ seed: CREW[index]!.seed, traits: { ...CREW[index]!, color } })
 export const MASCOTS: Record<string, { seed: number; traits: Traits }> = {
-  claude: { seed: 12, traits: { color: "tangerine", body: "puff", eyes: "big", mouth: "smile", motion: "stable" } },
-  codex: { seed: 33, traits: { color: "cobalt", body: "drop", eyes: "wide", mouth: "smirk", motion: "stable" } },
-  cursor: { seed: 21, traits: { color: "violet", body: "sprite", eyes: "big", mouth: "wavy", motion: "floaty" } },
-  grok: { seed: 5, traits: { color: "sun", body: "round", eyes: "small", mouth: "o", motion: "jittery" } },
-  opencode: { seed: 56, traits: { color: "aqua", body: "waddle", eyes: "wide", mouth: "o", motion: "stable" } },
-  omp: { seed: 42, traits: { color: "pink", body: "bear", eyes: "big", mouth: "blep", motion: "stable" } },
-  agy: { seed: 64, traits: { color: "tomato", body: "orbit", eyes: "sleepy", mouth: "smile", motion: "floaty" } },
+  claude: { seed: 4, traits: { color: "tangerine" } },
+  codex: lab(3, "cobalt"),
+  cursor: lab(2, "violet"),
+  grok: lab(4, "sun"),
+  opencode: lab(5, "aqua"),
+  omp: { seed: 18, traits: { color: "pink" } },
+  agy: { seed: 27, traits: { color: "tomato" } },
 }

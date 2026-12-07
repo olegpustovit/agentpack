@@ -3,6 +3,7 @@
 import type { Page } from "@playwright/test"
 import blobImage from "../tests/fixtures/blank-terminal.png?inline"
 import transcript from "../../testdata/acp/full.jsonl?raw"
+import { CREW } from "./features/crew/squish"
 import { seedCrew } from "./features/crew/store"
 import { fleetNodes, fleetSessions, mockAPI, session } from "../tests/helpers"
 
@@ -59,9 +60,10 @@ const chats = [session, ...["local", ...fleetNodes.map((node) => node.id)].flatM
 
 // Personal agents (crew lane): three seeded, some chats started with them.
 seedCrew([
-  { id: "pip", name: "Pip", seed: 7, traits: { color: "tomato", body: "puff", eyes: "big", mouth: "smile", motion: "stable" }, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.", project: "alpha" },
-  { id: "honey", name: "Honey", seed: 12, traits: { color: "sun", body: "bear", eyes: "wide", mouth: "smile", motion: "stable" }, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.", project: "" },
-  { id: "orbie", name: "Orbie", seed: 64, traits: { color: "violet", body: "orbit", eyes: "sleepy", mouth: "smile", motion: "floaty" }, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.", project: "" },
+  // The lab's own Pip, Honey and Orbie: same seeds and traits.
+  { id: "pip", name: "Pip", seed: 7, traits: CREW[0]!, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.", project: "alpha" },
+  { id: "honey", name: "Honey", seed: 12, traits: CREW[1]!, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.", project: "" },
+  { id: "orbie", name: "Orbie", seed: 64, traits: CREW[6]!, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.", project: "" },
 ], Object.fromEntries(chats.flatMap((row, index) => index % 4 === 0 ? [[row.id, ["pip", "honey", "orbie"][(index / 4) % 3]!]] : [])))
 
 const select = (id: string, name: string, currentValue: string, options: string[][]) =>

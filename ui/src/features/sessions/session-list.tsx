@@ -1,3 +1,4 @@
+import { CrewRow } from "@/features/crew/avatar"
 import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { rememberSession } from "@/features/shell/views"
@@ -142,6 +143,7 @@ export function SessionList() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
+      <CrewRow />
       <header className="flex shrink-0 flex-wrap items-baseline gap-x-(--s6) px-(--s5) pb-(--s3) max-[760px]:px-(--margin)">
         <h1 className="me-auto text-(length:--t-hero) leading-[1.15] font-bold tracking-[-.03em]">Chats</h1>
         <Link to="." search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} replace data-ui="sidebar.new-session" className={word}>New</Link>

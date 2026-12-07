@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Crew, type CrewState } from "./crew"
-import { BODIES, COLORS, EYES, MOTIONS, MOUTHS, generate, type Traits } from "./generator"
+import { BODY, COLORS, EYES, MOTIONS, MOUTHS, generate, type Traits } from "./generator"
 import { MASCOTS, removeAgent, saveAgent, useCrew, type CrewAgent } from "./store"
 
 const MODELS: Record<string, string[]> = {
@@ -40,6 +40,9 @@ export function AgentBuilder({ id }: { id?: string }) {
   const [state, setState] = useState<CrewState>("idle")
   const navigate = useNavigate()
   const look = generate(draft.seed, draft.traits)
+  // The preset whose every trait the character already has, if any.
+  const matching = <K extends string>(presets: Record<K, object>) =>
+    (Object.keys(presets) as K[]).find((key) => Object.entries(presets[key]).every(([name, value]) => look[name as keyof typeof look] === value)) ?? ("" as K)
   const set = (patch: Partial<CrewAgent>) => setDraft((current) => ({ ...current, ...patch }))
   const trait = (patch: Traits) => setDraft((current) => ({ ...current, traits: { ...current.traits, ...patch } }))
   const models = MODELS[draft.harness]
@@ -87,15 +90,15 @@ export function AgentBuilder({ id }: { id?: string }) {
               <span className="text-(length:--t-meta) text-(--text2)">Colour</span>
               <div className="flex flex-wrap gap-(--s2)">
                 {COLORS.map((color) => (
-                  <button key={color} type="button" aria-label={title(color)} title={title(color)} aria-pressed={color === look.color} onClick={() => trait({ color })}
+                  <button key={color} type="button" aria-label={title(color)} title={title(color)} aria-pressed={color === draft.traits.color} onClick={() => trait({ color })}
                     style={{ background: `var(--id-${color})` }} className="size-(--ctl) cursor-pointer aria-pressed:shadow-[0_0_0_2px_var(--bg),0_0_0_4px_var(--text)]" />
                 ))}
               </div>
             </div>
-            <Words label="Body" options={BODIES} value={look.body} onPick={(body) => trait({ body })} />
-            <Words label="Eyes" options={EYES} value={look.eyes} onPick={(eyes) => trait({ eyes })} />
-            <Words label="Mouth" options={MOUTHS} value={look.mouth} onPick={(mouth) => trait({ mouth })} />
-            <Words label="Motion" options={MOTIONS} value={look.motion} onPick={(motion) => trait({ motion })} />
+            <Words label="Body" options={Object.keys(BODY) as (keyof typeof BODY)[]} value={matching(BODY)} onPick={(body) => trait(BODY[body])} />
+            <Words label="Eyes" options={Object.keys(EYES) as (keyof typeof EYES)[]} value={matching(EYES)} onPick={(eyes) => trait(EYES[eyes])} />
+            <Words label="Mouth" options={MOUTHS} value={look.mouth as (typeof MOUTHS)[number]} onPick={(mouth) => trait({ mouth })} />
+            <Words label="Motion" options={Object.keys(MOTIONS) as (keyof typeof MOTIONS)[]} value={matching(MOTIONS)} onPick={(motion) => trait(MOTIONS[motion])} />
 
             <div className="mt-(--s4) flex items-center gap-(--s5)">
               {draft.name.trim() && <button type="submit" className="inline-flex h-(--ctl) cursor-pointer items-center bg-(--text) px-(--s5) text-(length:--t-body) font-[650] text-(--bg)">Save</button>}
