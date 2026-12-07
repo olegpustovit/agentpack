@@ -70,6 +70,24 @@ test("the machine lists its worktrees and removes one after naming what it disca
   await expect.poll(() => removed).toEqual([{ url: expect.stringContaining("node=n2"), body: { path: "/h/worktrees/0123456789abcdef/cache", discard: true } }])
 })
 
+test("Worktree settings let you change the folder before creating a worktree", async ({ page }) => {
+  await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({ json: { git: true, worktrees: [] } }))
+  await page.route(/\/api\/worktrees\/settings(\?.*)?$/, (route) => {
+    const folder = route.request().method() === "PUT" ? route.request().postDataJSON().folder : "/h/worktrees"
+    return route.fulfill({ json: { folder, clean_after: "7d" } })
+  })
+  await page.goto("/machines/n2")
+  const menu = page.getByRole("button", { name: "Worktree actions" })
+  await expect(page.getByRole("button", { name: "Change…" })).toBeHidden()
+  await menu.click()
+  await page.getByRole("menuitem", { name: "Worktree settings" }).click()
+  await expect(page.getByRole("combobox", { name: "Clean up idle worktrees" })).toBeVisible()
+  await page.getByRole("button", { name: "Change…" }).click()
+  await page.getByRole("textbox", { name: "Folder" }).fill("/data/worktrees")
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByText("/data/worktrees", { exact: true })).toBeVisible()
+})
+
 test("Clean up now parks idle worktrees on this machine", async ({ page }) => {
   const worktree = (branch: string, patch: object) => ({ path: `/h/worktrees/0123456789abcdef/${branch}`, main: "/srv/oracle", branch: `ap/${branch}`, head: "abc", dirty: 1, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 5 * 1024 ** 2, idle: true, parked: false, last_used: "2020-01-01T00:00:00Z", ...patch })
   let cleaned = false

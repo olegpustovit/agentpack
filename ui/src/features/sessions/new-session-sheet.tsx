@@ -186,7 +186,6 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
   const now = Date.now()
   const machineFilter = machines.some((machine) => machine.id === filters.machine) ? filters.machine : "all"
-  const agentFilter = "all"
   const filteredMachine = machines.find((machine) => machine.id === machineFilter)
   const browserMachine = machines.find((machine) => machine.id === browseOn && machine.online)
     ?? filteredMachine
@@ -214,7 +213,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   )
   const projectRows = Object.fromEntries(machines.map(({ id }) => [id, [...rows[id] ?? [], ...foundRows[id] ?? []]]))
   const projects = mergeProjects(machines, projectRows)
-  const groups = projectGroups(projects, machineFilter, agentFilter, query, now)
+  const groups = projectGroups(projects, machineFilter, query, now)
   const shown = groups.flatMap((group) => group.rows)
   const githubAccounts = useGithubAccounts(true)
   const githubSearchEnabled = !githubAccounts.needsUpdate && githubAccounts.accounts.length > 0

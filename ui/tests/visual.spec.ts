@@ -136,7 +136,7 @@ test.describe("kit styling", () => {
     expect(await style(track.getByRole("button", { name: "Project", exact: true }), "color")).not.toBe(await style(on, "color"))
   })
 
-  test("Limits uses the danger meter and large percentage for exhausted quota", async ({ page }) => {
+  test("Usage uses an 11 px subtitle and a danger meter for exhausted quota", async ({ page }) => {
     await desktop(page)
     await page.route("**/api/limits", (route) =>
       route.fulfill({ json: { limits: [{ harness: "cursor", state: "available", observed_at: new Date().toISOString(), windows: [
@@ -144,6 +144,9 @@ test.describe("kit styling", () => {
       ] }] } }),
     )
     await page.goto("/usage")
+    const subtitle = page.locator('[data-slot="toolbar"] h1 + span')
+    await expect(subtitle).toBeVisible()
+    await expect(subtitle).toHaveCSS("font-size", "11px")
     const meter = page.getByRole("meter", { name: "Cursor CLI left" })
     await expect(meter).toHaveCSS("width", "160px")
     expect(await style(meter, "--meter")).toBe(await style(meter, "--danger"))

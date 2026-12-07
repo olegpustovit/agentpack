@@ -192,12 +192,11 @@ export function placeProblem(place: ProjectPlace): string {
 
 const DAY = 24 * 60 * 60 * 1000
 
-export function projectGroups(projects: MergedProject[], machine: string, agent: string, query: string, now: number) {
+export function projectGroups(projects: MergedProject[], machine: string, query: string, now: number) {
   const needle = query.trim().toLowerCase()
   const shown = projects.flatMap((item) => {
     const places = item.places.filter((place) =>
       (machine === "all" || machine === place.machine) &&
-      (agent === "all" || place.row.launches.some((launch) => launch.harness === agent)) &&
       [item.name, item.origin, place.row.directory, place.machineName, place.checkout?.branch].some((part) => part?.toLowerCase().includes(needle)),
     )
     if (!places.length) return []

@@ -65,8 +65,8 @@ function WorktreeSettingsRows({ machine, online }: { machine: string; online: bo
         ) : (
           <dd className="min-w-0 flex-1">
             <form className="flex items-center gap-(--s2)" onSubmit={(event) => { event.preventDefault(); save.mutate({ folder: editing.trim() }) }}>
-              <Input aria-label="Folder" className="min-w-0 flex-1" value={editing} autoFocus onChange={(event) => setEditing(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(null) }} />
-              <Button type="submit" size="sm" variant="primary" disabled={!editing.trim() || save.isPending}>Save</Button>
+              <Input aria-label="Folder" className="min-w-0 flex-1" value={editing} disabled={!online} autoFocus onChange={(event) => setEditing(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(null) }} />
+              <Button type="submit" size="sm" variant="primary" disabled={!online || !editing.trim() || save.isPending}>Save</Button>
             </form>
           </dd>
         )}
@@ -84,6 +84,7 @@ export function WorktreesSection({ machine, online }: { machine: string; online:
   const isPhone = useIsPhone()
   const queryClient = useQueryClient()
   const worktrees = useQuery({ ...worktreesQuery(machine), enabled: online })
+  const [showSettings, setShowSettings] = useState(false)
   const [removing, setRemoving] = useState<WorktreeRow | null>(null)
   const refresh = () => void queryClient.invalidateQueries({ queryKey: worktreesQuery(machine).queryKey })
   const remove = useMutation({
@@ -118,17 +119,19 @@ export function WorktreesSection({ machine, online }: { machine: string; online:
     <Section
       title={rows.length ? `Worktrees · ${size(total)}` : "Worktrees"}
       className="col-span-full"
-      action={!needsUpdate && rows.length > 0 && (
+      action={!needsUpdate && (online || rows.length > 0) && (
         <Menu>
           <MenuTrigger render={<RowMoreButton aria-label="Worktree actions" className="opacity-100" />} />
           <MenuContent align="end">
-            <MenuItem data-ui="machine.worktrees.clean-now" disabled={!online || cleanable.length === 0 || clean.isPending} onClick={() => clean.mutate()}>Clean up now</MenuItem>
+            <MenuItem disabled={!online} onClick={() => setShowSettings(!showSettings)}>
+              {showSettings ? "Hide settings" : "Worktree settings"}
+            </MenuItem>
+            {rows.length > 0 && <MenuItem data-ui="machine.worktrees.clean-now" disabled={!online || cleanable.length === 0 || clean.isPending} onClick={() => clean.mutate()}>Clean up now</MenuItem>}
           </MenuContent>
         </Menu>
       )}
     >
-      {/* With nothing to show, the section is one line. */}
-      {!needsUpdate && rows.length > 0 && <WorktreeSettingsRows machine={machine} online={online} />}
+      {!needsUpdate && showSettings && <WorktreeSettingsRows machine={machine} online={online} />}
       {needsUpdate ? (
         <p className="text-(--fg2)">Needs update</p>
       ) : rows.length === 0 ? (
