@@ -18,4 +18,3 @@ internal/gateway/webdist/*
 
 /.build/
 .apple
-ui/dist-demo/

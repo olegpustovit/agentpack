@@ -1,4 +1,3 @@
-import "./demo" // prototype only: must run before anything touches fetch or storage
 import "@fontsource-variable/source-sans-3/wght.css"
 import "./index.css"
 import "./motion.css"
