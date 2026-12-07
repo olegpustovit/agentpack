@@ -155,7 +155,7 @@ export const Menu = DropdownMenu;
 export const MenuTrigger = DropdownMenuTrigger;
 
 // A menu is the page with a 2px edge. Rows are words; the highlighted one is inked.
-export const menuSurface = "min-w-48 bg-(--bg) p-(--s1) text-(length:--fs) text-(--text) shadow-(--e-pop) ring-0";
+export const menuSurface = "w-max max-w-[min(90vw,32rem)] min-w-48 bg-(--bg) p-(--s1) text-(length:--fs) text-(--text) shadow-(--e-pop) ring-0";
 
 export const menuRow =
   "h-auto min-h-(--ctl-h) gap-(--s4) px-(--s5) py-0 text-(length:--fs) focus:bg-(--text) focus:text-(--bg) focus:**:text-(--bg) data-disabled:opacity-40 data-[danger=true]:text-(--danger) data-[danger=true]:focus:bg-(--danger) data-[danger=true]:focus:text-(--bg)";
