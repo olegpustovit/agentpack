@@ -227,6 +227,7 @@ func (g *Gateway) readConversationStream(ctx context.Context, id, node string, s
 		request.Header.Set("Authorization", authorization)
 	} else if actor, ok := session.ActorFrom(ctx); ok && (actor.Account || actor.Kind == "browser" || actor.Kind == "mcp") {
 		request.Header.Set("X-Agentpack-User", actor.User)
+		request.Header.Set("X-Agentpack-Incarnation", actor.Incarnation)
 	}
 	if trace := obs.TraceParent(ctx); trace != "" {
 		request.Header.Set("traceparent", trace)

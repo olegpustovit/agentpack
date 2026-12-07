@@ -16,6 +16,7 @@ import (
 )
 
 type User struct {
+	Incarnation        string `json:"-"`
 	Email              string `json:"email"`
 	Role               string `json:"role"`
 	Disabled           bool   `json:"disabled"`
@@ -85,8 +86,8 @@ func claimOwner(ctx context.Context, store *state.Store, email string, hash []by
 	if _, err := bcrypt.Cost(hash); err != nil {
 		return false, errors.New("invalid password hash")
 	}
-	result, err := store.DB.ExecContext(ctx, `INSERT INTO users(email,password_hash,role,created_at,sessions_valid_after)
-SELECT ?,?,'owner',?,coalesce((SELECT cast(value AS INTEGER) FROM mesh_settings WHERE key='account_epoch'),0) WHERE NOT EXISTS(SELECT 1 FROM users) AND (SELECT join_peer FROM local_node WHERE id=1)=''`, email, string(hash), time.Now().UnixMilli())
+	result, err := store.DB.ExecContext(ctx, `INSERT INTO users(email,password_hash,role,created_at,sessions_valid_after,incarnation)
+SELECT ?,?,'owner',?,coalesce((SELECT cast(value AS INTEGER) FROM mesh_settings WHERE key='account_epoch'),0),lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM users) AND (SELECT join_peer FROM local_node WHERE id=1)=''`, email, string(hash), time.Now().UnixMilli())
 	if err != nil {
 		return false, fmt.Errorf("claim gateway owner: %w", err)
 	}
@@ -103,8 +104,8 @@ func AddUser(ctx context.Context, store *state.Store, email, password string) er
 	if err != nil {
 		return err
 	}
-	result, err := store.DB.ExecContext(ctx, `INSERT INTO users(email,password_hash,role,created_at,sessions_valid_after)
-SELECT ?,?,'member',?,coalesce((SELECT cast(value AS INTEGER) FROM mesh_settings WHERE key='account_epoch'),0) WHERE EXISTS(SELECT 1 FROM users)`, email, string(hash), time.Now().UnixMilli())
+	result, err := store.DB.ExecContext(ctx, `INSERT INTO users(email,password_hash,role,created_at,sessions_valid_after,incarnation)
+SELECT ?,?,'member',?,coalesce((SELECT cast(value AS INTEGER) FROM mesh_settings WHERE key='account_epoch'),0),lower(hex(randomblob(16))) WHERE EXISTS(SELECT 1 FROM users)`, email, string(hash), time.Now().UnixMilli())
 	if err != nil {
 		return fmt.Errorf("add user: %w", err)
 	}
@@ -166,7 +167,7 @@ COALESCE((SELECT max(created_at)+1 FROM auth_sessions WHERE email=?),0)) WHERE e
 }
 
 func ListUsers(ctx context.Context, store *state.Store) ([]User, error) {
-	rows, err := store.Reader.QueryContext(ctx, "SELECT email,role,disabled,sessions_valid_after,created_at FROM users ORDER BY email")
+	rows, err := store.Reader.QueryContext(ctx, "SELECT email,role,disabled,sessions_valid_after,created_at,incarnation FROM users ORDER BY email")
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -174,7 +175,7 @@ func ListUsers(ctx context.Context, store *state.Store) ([]User, error) {
 	users := []User{}
 	for rows.Next() {
 		var user User
-		if err := rows.Scan(&user.Email, &user.Role, &user.Disabled, &user.SessionsValidAfter, &user.CreatedAt); err != nil {
+		if err := rows.Scan(&user.Email, &user.Role, &user.Disabled, &user.SessionsValidAfter, &user.CreatedAt, &user.Incarnation); err != nil {
 			return nil, err
 		}
 		users = append(users, user)
@@ -188,7 +189,7 @@ func verifyLogin(ctx context.Context, store *state.Store, email, password string
 	mailbox, invalidEmail := session.NormalizeEmail(email)
 	var lookup error
 	if invalidEmail == nil {
-		lookup = store.Reader.QueryRowContext(ctx, "SELECT email,password_hash,role,disabled,sessions_valid_after,created_at FROM users WHERE email=?", mailbox).Scan(&user.Email, &hash, &user.Role, &user.Disabled, &user.SessionsValidAfter, &user.CreatedAt)
+		lookup = store.Reader.QueryRowContext(ctx, "SELECT email,password_hash,role,disabled,sessions_valid_after,created_at,incarnation FROM users WHERE email=?", mailbox).Scan(&user.Email, &hash, &user.Role, &user.Disabled, &user.SessionsValidAfter, &user.CreatedAt, &user.Incarnation)
 	}
 	if invalidEmail != nil || errors.Is(lookup, sql.ErrNoRows) {
 		hash = dummyPasswordHash

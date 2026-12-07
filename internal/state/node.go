@@ -64,6 +64,8 @@ func (s *Store) BindNode(ctx context.Context, id string) error {
 		for _, query := range []string{
 			"UPDATE registry_drafts SET body=json_set(body,'$.node',?) WHERE json_valid(body) AND json_extract(body,'$.node')=?",
 			"UPDATE agent_credentials SET value=json_set(value,'$.node',?) WHERE json_valid(value) AND json_extract(value,'$.node')=?",
+			"UPDATE crew_authority SET state=json_set(state,'$.node_id',?,'$.rev',json_extract(state,'$.rev')+1) WHERE json_extract(state,'$.node_id')=?",
+			"UPDATE crew_authority SET state=json_set(state,'$.released_to',?,'$.rev',json_extract(state,'$.rev')+1) WHERE json_extract(state,'$.released_to')=?",
 		} {
 			if _, err := tx.ExecContext(ctx, query, id, old); err != nil {
 				return fmt.Errorf("bind node in JSON records: %w", err)

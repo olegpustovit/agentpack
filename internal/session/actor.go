@@ -19,6 +19,7 @@ type Actor struct {
 	ForwardedBrowser bool   `json:"-"`
 	Kind             string `json:"kind"`
 	Account          bool   `json:"account,omitempty"`
+	Incarnation      string `json:"incarnation,omitempty"`
 	User             string `json:"user,omitempty"`
 	Node             string `json:"node,omitempty"`
 	StableNodeID     string `json:"stable_node_id,omitempty"` // Verified tailnet identity; Node is the display name.
@@ -64,17 +65,23 @@ func (actor Actor) HasAccount() bool {
 	return actor.Account || actor.Kind == "browser" || actor.Kind == "mcp"
 }
 
+// SameAccount checks the account, including its incarnation when the owner records one.
+func (actor Actor) SameAccount(owner Actor) bool {
+	return actor.HasAccount() && owner.HasAccount() && owner.User != "" && actor.User == owner.User &&
+		(owner.Incarnation == "" || actor.Incarnation == owner.Incarnation)
+}
+
 // CanWriteSession separates peer ownership from same-host local transports.
 func (actor Actor) CanWriteSession(session SessionInfo) bool {
 	owner := session.StartedBy
-	if owner == nil {
+	if owner == nil || owner.Incarnation != "" && !actor.SameAccount(*owner) {
 		return false
 	}
 	if actor.Kind == "local" && actor.Account && !owner.Account && (owner.Kind == "local" || owner.Kind == "cli") {
 		return actor.NativeUser != "" && actor.NativeUser == owner.User && actor.Node == owner.Node
 	}
 	if actor.Account || owner.Account {
-		return actor.HasAccount() && owner.HasAccount() && actor.User != "" && actor.User == owner.User
+		return actor.SameAccount(*owner)
 	}
 	if owner.Kind == "peer" || actor.Kind == "peer" {
 		return owner.Kind == "peer" && actor.Kind == "peer" &&

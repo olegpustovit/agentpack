@@ -41,6 +41,15 @@ var fieldPolicies = map[string]fieldPolicy{
 	"blob_locations":           {owner: "node_id"},
 	"cache_locations":          {owner: "node_id"},
 	"conversation_events":      {owner: "sessions.node_id"},
+	"crew_agents":              {renew: map[string]string{"spec": "rev"}},
+	"crew_authority":           {renew: map[string]string{"state": "rev"}},
+	"crew_items":               {},
+	"crew_members":             {renew: map[string]string{"spec": "rev"}},
+	"crew_memories":            {renew: map[string]string{"state": "rev"}},
+	"crew_threads":             {renew: map[string]string{"spec": "rev"}},
+	"crew_turns":               {renew: map[string]string{"execution": "rev"}},
+	"crew_wakes":               {renew: map[string]string{"spec": "rev"}},
+	"crew_wake_runs":           {},
 	"git_identities":           {renew: map[string]string{"secret": "generation"}},
 	"git_identity_bindings":    {},
 	"git_identity_defaults":    {},
@@ -89,9 +98,12 @@ type schemaReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func loadFields(ctx context.Context, db schemaReader) (map[string]tableFields, error) {
+func loadFields(ctx context.Context, db schemaReader, schemaVersion int) (map[string]tableFields, error) {
 	out := make(map[string]tableFields, len(fieldPolicies))
 	for _, table := range slices.Sorted(maps.Keys(fieldPolicies)) {
+		if schemaVersion < crewSchema && strings.HasPrefix(table, "crew_") {
+			continue
+		}
 		fields := tableFields{fieldPolicy: fieldPolicies[table], blobs: map[string]bool{}, defaults: map[string]string{}}
 		rows, err := db.QueryContext(ctx, "SELECT name,type,pk,coalesce(dflt_value,'NULL') FROM pragma_table_info(?) ORDER BY pk,name", table)
 		if err != nil {

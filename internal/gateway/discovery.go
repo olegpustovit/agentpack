@@ -59,6 +59,7 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 		return
 	}
 	actor := session.Actor{Kind: "peer", User: identity.UserProfile.LoginName, Node: identity.Node.ComputedName, StableNodeID: identity.Node.StableID}
+	actor.Incarnation = r.Header.Get("X-Agentpack-Incarnation")
 	actor, err = g.forwardedAccount(r.Context(), actor, r.Header.Get("X-Agentpack-User"))
 	if err != nil {
 		if event := obs.From(r.Context()); event != nil {
@@ -80,6 +81,7 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	request := r.Clone(withCaller(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, identity.Node.StableID), actor), callerPeer))
 	request.Header = r.Header.Clone()
 	request.Header.Del("X-Agentpack-User")
+	request.Header.Del("X-Agentpack-Incarnation")
 	request.Header.Del("X-Agentpack-Browser")
 	request.Header.Del("X-Agentpack-Agent")
 	request.Header.Del("Cookie")

@@ -1,0 +1,295 @@
+package state
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+func crewOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func crewFixture(t *testing.T) (*Store, CrewAgent, CrewThread) {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	crewOK(t, err)
+	t.Cleanup(func() { crewOK(t, s.Close()) })
+	ctx := t.Context()
+	node, err := s.NodeID(ctx)
+	crewOK(t, err)
+	_, err = s.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner-a'),('other@example.com','owner-b')")
+	crewOK(t, err)
+	_, err = s.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
+	crewOK(t, err)
+	_, err = s.ClaimCrewAuthority(ctx, 1)
+	crewOK(t, err)
+	a, err := s.SaveCrewAgent(ctx, "owner-a", CrewAgent{Name: "Agent", BudgetReplies: 2})
+	crewOK(t, err)
+	thread, err := s.SaveCrewThread(ctx, "owner-a", CrewThread{Title: "Thread"}, []string{a.ID})
+	crewOK(t, err)
+	return s, a, thread
+}
+
+func TestCrewAccountIsolationAndRevision(t *testing.T) {
+	s, a, thread := crewFixture(t)
+	ctx := t.Context()
+	if a.Builds != "ask" || a.Connectors == nil || thread.Lead != a.ID {
+		t.Fatalf("unexpected defaults: %+v %+v", a, thread)
+	}
+	if _, err := s.CrewAgent(ctx, "owner-b", a.ID); !errors.Is(err, ErrCrewNotFound) {
+		t.Fatalf("cross-account read: %v", err)
+	}
+	if _, err := s.SaveCrewAgent(ctx, "owner-b", a); !errors.Is(err, ErrCrewNotFound) {
+		t.Fatalf("cross-account update: %v", err)
+	}
+	if _, err := s.SaveCrewThread(ctx, "owner-b", CrewThread{Title: "Invalid"}, []string{a.ID}); !errors.Is(err, ErrCrewNotFound) {
+		t.Fatalf("cross-account member: %v", err)
+	}
+	a.Name = "Renamed"
+	saved, err := s.SaveCrewAgent(ctx, "owner-a", a)
+	crewOK(t, err)
+	if saved.Rev != 2 {
+		t.Fatal(saved.Rev)
+	}
+	if _, err := s.SaveCrewAgent(ctx, "owner-a", a); !errors.Is(err, ErrCrewConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	if _, err := s.DB.Exec("UPDATE users SET incarnation='changed' WHERE email='owner@example.com'"); err == nil {
+		t.Fatal("incarnation changed in place")
+	}
+	_, err = s.DB.Exec("DELETE FROM users WHERE email='owner@example.com'; INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner-new')")
+	crewOK(t, err)
+	for _, account := range []string{"owner-a", "owner-new"} {
+		got, err := s.CrewThreads(ctx, account)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("reset leaked threads for %s: %v %v", account, got, err)
+		}
+		if _, err := s.CrewThread(ctx, account, thread.ID); !errors.Is(err, ErrCrewNotFound) {
+			t.Fatalf("reset leaked thread for %s: %v", account, err)
+		}
+	}
+}
+
+func TestCrewConcurrentAppendAndTurnBudget(t *testing.T) {
+	s, a, thread := crewFixture(t)
+	ctx := t.Context()
+	post := CrewItem{ThreadID: thread.ID, AuthorKind: "owner", Kind: "message", Body: json.RawMessage(`{"text":"hello"}`), OpID: "first"}
+	type result struct {
+		item CrewItem
+		turn CrewTurn
+		err  error
+	}
+	results := make(chan result, 8)
+	var wg sync.WaitGroup
+	for range cap(results) {
+		wg.Go(func() {
+			i, turn, err := s.AppendItemAndEnqueue(ctx, "owner-a", post, CrewTurn{AgentID: a.ID})
+			results <- result{i, turn, err}
+		})
+	}
+	wg.Wait()
+	close(results)
+	var first CrewTurn
+	for r := range results {
+		crewOK(t, r.err)
+		if r.item.Seq != 1 || first.ID != "" && r.turn.ID != first.ID {
+			t.Fatalf("duplicate advanced history: %+v", r)
+		}
+		first = r.turn
+	}
+	post.Body = json.RawMessage(`"different"`)
+	if _, err := s.AppendItem(ctx, "owner-a", post); !errors.Is(err, ErrCrewConflict) {
+		t.Fatalf("operation payload changed: %v", err)
+	}
+	post.OpID = "second"
+	secondItem, second, err := s.AppendItemAndEnqueue(ctx, "owner-a", post, CrewTurn{AgentID: a.ID})
+	crewOK(t, err)
+	if secondItem.Seq != 2 {
+		t.Fatal(secondItem.Seq)
+	}
+	post.OpID = "third"
+	_, third, err := s.AppendItemAndEnqueue(ctx, "owner-a", post, CrewTurn{AgentID: a.ID})
+	crewOK(t, err)
+	now := time.Now()
+	first, err = s.ClaimCrewTurn(ctx, "owner-a", first.ID, 1, now)
+	crewOK(t, err)
+	if _, err := s.ClaimCrewTurn(ctx, "owner-a", second.ID, 1, now); !errors.Is(err, ErrCrewBusy) {
+		t.Fatalf("second live turn: %v", err)
+	}
+	if _, err := s.FinishCrewTurn(ctx, "owner-a", first.ID, 1, first.Attempt+1, CrewTurnExecution{Status: "completed"}, now); !errors.Is(err, ErrCrewConflict) {
+		t.Fatalf("wrong attempt: %v", err)
+	}
+	_, err = s.FinishCrewTurnAndAppend(ctx, "owner-a", first.ID, 1, first.Attempt, CrewTurnExecution{Status: "completed"}, now, CrewItem{
+		Kind: "message", Body: json.RawMessage(`"finished"`), OpID: "final:" + first.ID,
+	})
+	crewOK(t, err)
+	second, err = s.ClaimCrewTurn(ctx, "owner-a", second.ID, 1, now)
+	crewOK(t, err)
+	_, err = s.FinishCrewTurn(ctx, "owner-a", second.ID, 1, second.Attempt, CrewTurnExecution{Status: "completed"}, now)
+	crewOK(t, err)
+	if _, err := s.ClaimCrewTurn(ctx, "owner-a", third.ID, 1, now); !errors.Is(err, ErrCrewBudget) {
+		t.Fatalf("budget escaped: %v", err)
+	}
+	items, high, err := s.CrewItems(ctx, "owner-a", thread.ID, 0, 200)
+	crewOK(t, err)
+	if high != 5 || len(items) != 5 || items[3].AuthorID != a.ID || items[4].Kind != "notice" {
+		t.Fatalf("items = %+v, high=%d", items, high)
+	}
+}
+
+func TestCrewMemorySearchReplicationAndRebuild(t *testing.T) {
+	a, agent, thread := crewFixture(t)
+	ctx := t.Context()
+	keeper, err := a.AddCrewMemory(ctx, "owner-a", CrewMemory{Scope: "owner", Kind: "fact", Text: "prefer granite counters", Author: "owner", Stated: true, CrewMemoryState: CrewMemoryState{Status: "active"}})
+	crewOK(t, err)
+	successor, err := a.AddCrewMemory(ctx, "owner-a", CrewMemory{Scope: "owner", Kind: "fact", Text: "prefer quartz counters", Author: "owner", Supersedes: keeper.ID, Stated: true, CrewMemoryState: CrewMemoryState{Status: "active"}})
+	crewOK(t, err)
+	hasSearch := func(s *Store, account, query, want string) {
+		t.Helper()
+		found, err := s.SearchCrewMemories(ctx, account, query, []CrewMemoryScope{{Scope: "owner"}}, 5)
+		crewOK(t, err)
+		if want == "" && len(found) != 0 || want != "" && (len(found) != 1 || found[0].ID != want) {
+			t.Fatalf("search %s: %+v", query, found)
+		}
+	}
+	hasSearch(a, "owner-a", "granite", "")
+	hasSearch(a, "owner-a", "quartz", successor.ID)
+	hasSearch(a, "owner-b", "quartz", "")
+	keeper, err = a.ChangeCrewMemory(ctx, "owner-a", keeper.ID, "restore", keeper.Rev+1)
+	crewOK(t, err)
+	hasSearch(a, "owner-a", "granite", keeper.ID)
+	hasSearch(a, "owner-a", "quartz", "")
+	wake, err := a.SaveCrewWake(ctx, "owner-a", CrewWake{AgentID: agent.ID, ThreadID: thread.ID, Name: "once", Kind: "once", Enabled: true, NextDue: 100})
+	crewOK(t, err)
+	slot := CrewWakeSlot{Key: "100", DueAt: 100, Status: "run"}
+	claimed, err := a.ClaimCrewWakeSlot(ctx, "owner-a", wake.ID, wake.Rev, 1, slot, time.UnixMilli(100), &CrewItem{Body: json.RawMessage(`"wake"`)})
+	crewOK(t, err)
+	if !claimed {
+		t.Fatal("slot was not claimed")
+	}
+	claimed, err = a.ClaimCrewWakeSlot(ctx, "owner-a", wake.ID, wake.Rev, 1, slot, time.UnixMilli(100), nil)
+	crewOK(t, err)
+	if claimed {
+		t.Fatal("slot claimed twice")
+	}
+	home := t.TempDir()
+	b, err := Open(home)
+	crewOK(t, err)
+	next := replicateCrew(t, a, b, 0)
+	hasSearch(b, "owner-a", "granite", keeper.ID)
+	members, err := b.CrewMembers(ctx, "owner-a", thread.ID)
+	crewOK(t, err)
+	due, err := b.DueCrewWakes(ctx, "owner-a", time.UnixMilli(101), 10)
+	crewOK(t, err)
+	turns, err := b.CrewTurns(ctx, "owner-a", thread.ID, "queued")
+	crewOK(t, err)
+	if len(members) != 1 || members[0].AgentID != agent.ID || len(turns) != 1 || len(due) != 0 {
+		t.Fatalf("replica mismatch: %+v %+v %+v", members, turns, due)
+	}
+	_, err = b.DB.Exec("DROP TABLE crew_memory_fts")
+	crewOK(t, err)
+	crewOK(t, b.Close())
+	b, err = Open(home)
+	crewOK(t, err)
+	defer b.Close()
+	hasSearch(b, "owner-a", "granite", keeper.ID)
+	keeper, err = a.ChangeCrewMemory(ctx, "owner-a", keeper.ID, "forget", keeper.Rev)
+	crewOK(t, err)
+	if _, err := a.ChangeCrewMemory(ctx, "owner-a", keeper.ID, "restore", keeper.Rev); !errors.Is(err, ErrCrewConflict) {
+		t.Fatalf("restored forgotten row: %v", err)
+	}
+	replicateCrew(t, a, b, next)
+	hasSearch(b, "owner-a", "granite", "")
+}
+
+func replicateCrew(t *testing.T, a, b *Store, since int64) int64 {
+	t.Helper()
+	ctx := t.Context()
+	changes, next, err := a.Replicator().Changes(ctx, since, nil, 1<<20)
+	crewOK(t, err)
+	site, err := a.SiteID(ctx)
+	crewOK(t, err)
+	rejected, err := b.Replicator().ApplyPage(ctx, changes, site, next)
+	crewOK(t, err)
+	if len(rejected) != 0 {
+		t.Fatalf("replication rejected: %+v", rejected)
+	}
+	return next
+}
+
+func TestCrewAuthorityRelease(t *testing.T) {
+	a, agent, _ := crewFixture(t)
+	ctx := t.Context()
+	b, err := Open(t.TempDir())
+	crewOK(t, err)
+	defer b.Close()
+	next := replicateCrew(t, a, b, 0)
+	node, err := b.NodeID(ctx)
+	crewOK(t, err)
+	_, err = b.DB.Exec("UPDATE mesh_settings SET value=? WHERE key='main_node'", node)
+	crewOK(t, err)
+	_, err = b.DB.Exec("UPDATE mesh_settings SET value='2' WHERE key='main_epoch'")
+	crewOK(t, err)
+	if _, err := b.ClaimCrewAuthority(ctx, 2); !errors.Is(err, ErrCrewUnavailable) {
+		t.Fatalf("claimed before release: %v", err)
+	}
+	release, err := a.ReleaseCrewAuthority(ctx, 1, node)
+	crewOK(t, err)
+	if release.ReleaseWatermark == 0 || len(release.ReleaseOrigin) == 0 {
+		t.Fatalf("incomplete release: %+v", release)
+	}
+	if _, err := a.SaveCrewAgent(ctx, "owner-a", agent); !errors.Is(err, ErrCrewUnavailable) {
+		t.Fatalf("old writer stayed live: %v", err)
+	}
+	replicateCrew(t, a, b, next)
+	authority, err := b.ClaimCrewAuthority(ctx, 2)
+	crewOK(t, err)
+	if authority.NodeID != node || authority.Epoch != 2 || authority.Rev <= release.Rev {
+		t.Fatalf("bad successor: %+v", authority)
+	}
+	_, err = b.SaveCrewAgent(ctx, "owner-a", agent)
+	crewOK(t, err)
+}
+
+func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	db, err := openStateWriter("file:" + filepath.Join(home, "state.db"))
+	crewOK(t, err)
+	previous := fstest.MapFS{}
+	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	crewOK(t, err)
+	for _, name := range files[:66] {
+		data, err := migrationFiles.ReadFile(name)
+		crewOK(t, err)
+		previous[name] = &fstest.MapFile{Data: data}
+	}
+	crewOK(t, migrate(ctx, db, previous))
+	_, err = db.Exec("INSERT INTO users(email,created_at) VALUES ('owner@example.com',54)")
+	crewOK(t, err)
+	crewOK(t, db.Close())
+	a, err := Open(home)
+	crewOK(t, err)
+	defer a.Close()
+	b, err := Open(t.TempDir())
+	crewOK(t, err)
+	defer b.Close()
+	replicateCrew(t, a, b, 0)
+	get := func(s *Store) string {
+		var id string
+		crewOK(t, s.Reader.QueryRow("SELECT incarnation FROM users WHERE email='owner@example.com'").Scan(&id))
+		return id
+	}
+	if first, second := get(a), get(b); first == "" || first != second {
+		t.Fatalf("legacy incarnation diverged: %q, %q", first, second)
+	}
+}

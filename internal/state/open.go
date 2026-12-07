@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -73,9 +75,12 @@ func Open(home string) (*Store, error) {
 	if err := migrate(context.Background(), writer, migrationFiles); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
+	if err := ensureCrewMemoryIndex(context.Background(), writer); err != nil {
+		return nil, errors.Join(fmt.Errorf("open crew memory index: %w", err), writer.Close())
+	}
 	params.Add("_pragma", "query_only(1)")
 	params.Set("_txlock", "deferred")
-	reader, err := sql.Open("sqlite3", dsn+params.Encode())
+	reader, err := driver.Open(dsn+params.Encode(), fts5.Register)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open state reader: %w", err), writer.Close())
 	}
@@ -94,7 +99,7 @@ func Open(home string) (*Store, error) {
 		return nil, errors.Join(fmt.Errorf("open replication reader: %w", err), reader.Close(), writer.Close())
 	}
 	replicationReads.SetMaxOpenConns(2)
-	fields, err := loadFields(context.Background(), reader)
+	fields, err := loadFields(context.Background(), reader, SchemaVersion())
 	if err != nil {
 		return nil, errors.Join(err, replicationReads.Close(), reader.Close(), writer.Close())
 	}

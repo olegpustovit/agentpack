@@ -146,3 +146,36 @@ func TestAccountLifecycleAndSessionRevocation(t *testing.T) {
 		t.Fatal("accepted short password")
 	}
 }
+
+func TestResetOwnerCreatesFreshIncarnation(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	store, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	claim := func() User {
+		t.Helper()
+		ok, err := claimOwner(ctx, store, "owner@example.com", []byte(dummyPasswordHash))
+		if !ok || err != nil {
+			t.Fatalf("claim: %v %v", ok, err)
+		}
+		users, err := ListUsers(ctx, store)
+		if err != nil || len(users) != 1 || users[0].Incarnation == "" {
+			t.Fatalf("claimed account: %+v %v", users, err)
+		}
+		return users[0]
+	}
+	before := claim()
+	if err := ResetOwner(ctx, store, home); err != nil {
+		t.Fatal(err)
+	}
+	after := claim()
+	oldActor, newActor := session.BrowserActor(before.Email), session.BrowserActor(after.Email)
+	oldActor.Incarnation, newActor.Incarnation = before.Incarnation, after.Incarnation
+	info := session.SessionInfo{StartedBy: &oldActor}
+	if newActor.CanWriteSession(info) || !oldActor.CanWriteSession(info) || session.BrowserActor(before.Email).CanWriteSession(info) {
+		t.Fatal("session accepted the wrong account incarnation")
+	}
+}

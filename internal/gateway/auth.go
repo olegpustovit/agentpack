@@ -99,23 +99,23 @@ func cookieName(r *http.Request) string {
 	return "agentpack_session"
 }
 
-func (a *gatewayAuth) email(r *http.Request) string {
+func (a *gatewayAuth) browserActor(r *http.Request) session.Actor {
 	cookie, err := r.Cookie(cookieName(r))
 	if err != nil || len(cookie.Value) == 0 || len(cookie.Value) > 256 {
-		return ""
+		return session.Actor{}
 	}
 	key := sha256.Sum256([]byte(cookie.Value))
 	now := a.now()
-	var email string
+	actor := session.BrowserActor("")
 	var expires int64
-	err = a.store.Reader.QueryRowContext(r.Context(), `SELECT s.email,s.expires_at FROM auth_sessions s JOIN users u ON u.email=s.email
-WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0 AND s.created_at>=u.sessions_valid_after AND s.session_epoch=u.sessions_valid_after`, key[:], now.UnixMilli()).Scan(&email, &expires)
+	err = a.store.Reader.QueryRowContext(r.Context(), `SELECT s.email,s.expires_at,u.incarnation FROM auth_sessions s JOIN users u ON u.email=s.email
+WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0 AND s.created_at>=u.sessions_valid_after AND s.session_epoch=u.sessions_valid_after`, key[:], now.UnixMilli()).Scan(&actor.User, &expires, &actor.Incarnation)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ""
+		return session.Actor{}
 	}
 	// Sliding expiry moves at most hourly: a write per request contended with streaming for the one write lock.
 	if err == nil && expires >= now.Add(browserSessionLifetime-browserSessionSlide).UnixMilli() {
-		return email
+		return actor
 	}
 	if err == nil {
 		var result sql.Result
@@ -124,7 +124,7 @@ AND EXISTS(SELECT 1 FROM users u WHERE u.email=auth_sessions.email AND u.disable
 		if err == nil {
 			n, e := result.RowsAffected()
 			if e == nil && n == 1 {
-				return email
+				return actor
 			}
 			err = e
 		}
@@ -134,8 +134,10 @@ AND EXISTS(SELECT 1 FROM users u WHERE u.email=auth_sessions.email AND u.disable
 			event.Fail(err)
 		}
 	}
-	return ""
+	return session.Actor{}
 }
+
+func (a *gatewayAuth) email(r *http.Request) string { return a.browserActor(r).User }
 
 func (a *gatewayAuth) authenticated(r *http.Request) bool { return a.email(r) != "" }
 

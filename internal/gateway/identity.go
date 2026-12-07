@@ -109,19 +109,22 @@ func (g *Gateway) identity(w http.ResponseWriter, r *http.Request) {
 // An account assertion has authority only after both machines explicitly approved mesh membership.
 func (g *Gateway) forwardedAccount(ctx context.Context, actor session.Actor, email string) (session.Actor, error) {
 	if email == "" || !g.peer(actor.StableNodeID).Mesh {
+		actor.Incarnation = ""
 		return actor, nil
 	}
 	normalized, err := session.NormalizeEmail(email)
 	if err != nil {
 		return session.Actor{}, errors.New("invalid forwarded account")
 	}
-	var enabled bool
-	if err := g.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND disabled=0)", normalized).Scan(&enabled); err != nil {
-		return session.Actor{}, err
-	}
-	if !enabled {
+	var incarnation string
+	err = g.store.Reader.QueryRowContext(ctx, "SELECT incarnation FROM users WHERE email=? AND disabled=0", normalized).Scan(&incarnation)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && actor.Incarnation != "" && actor.Incarnation != incarnation {
 		return session.Actor{}, errors.New("forwarded account is unavailable")
 	}
+	if err != nil {
+		return session.Actor{}, err
+	}
+	// Keep an older peer's email-only assertion unbound.
 	actor.User = normalized
 	actor.Account = true
 	return actor, nil
@@ -137,13 +140,13 @@ func (g *Gateway) localActor(ctx context.Context) (session.Actor, error) {
 		return session.Actor{}, err
 	}
 	var email string
-	query := "SELECT email FROM users WHERE disabled=0 AND role='owner' ORDER BY created_at,email LIMIT 1"
+	query := "SELECT email,incarnation FROM users WHERE disabled=0 AND role='owner' ORDER BY created_at,email LIMIT 1"
 	var args []any
 	if bound != "" {
-		query = "SELECT email FROM users WHERE disabled=0 AND email=?"
+		query = "SELECT email,incarnation FROM users WHERE disabled=0 AND email=?"
 		args = append(args, bound)
 	}
-	err := g.store.Reader.QueryRowContext(ctx, query, args...).Scan(&email)
+	err := g.store.Reader.QueryRowContext(ctx, query, args...).Scan(&email, &actor.Incarnation)
 	if errors.Is(err, sql.ErrNoRows) && bound == "" {
 		var hasAccounts bool
 		if err := g.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&hasAccounts); err != nil {

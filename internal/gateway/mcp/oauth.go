@@ -472,7 +472,7 @@ func (m *Server) Authenticate(r *http.Request) *http.Request {
 	if !strings.HasPrefix(value, "Bearer ") {
 		return nil
 	}
-	var email string
+	var email, incarnation string
 	err := state.Transaction(r.Context(), m.store.Reader, func(tx *sql.Tx) error {
 		record, err := oauthGet(tx, strings.TrimPrefix(value, "Bearer "))
 		if err != nil {
@@ -485,7 +485,7 @@ func (m *Server) Authenticate(r *http.Request) *http.Request {
 			return err
 		}
 		email = record.Email
-		return nil
+		return tx.QueryRowContext(r.Context(), "SELECT incarnation FROM users WHERE email=?", email).Scan(&incarnation)
 	})
 	if err != nil {
 		if !errors.Is(err, errOAuthGrant) && r.Context().Err() == nil {
@@ -495,7 +495,7 @@ func (m *Server) Authenticate(r *http.Request) *http.Request {
 		}
 		return nil
 	}
-	return r.WithContext(session.WithActor(r.Context(), session.Actor{Kind: "mcp", User: email, Node: session.LocalHostname()}))
+	return r.WithContext(session.WithActor(r.Context(), session.Actor{Kind: "mcp", User: email, Incarnation: incarnation, Node: session.LocalHostname()}))
 }
 
 // normalizeClient checks registered or published client metadata and makes it a public client:

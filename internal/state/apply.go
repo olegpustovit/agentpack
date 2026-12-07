@@ -584,6 +584,17 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 			return false, "", err
 		}
 	}
+	// The same legacy account can be backfilled on multiple peers at different
+	// times. A late backfill must never rebind a recreated account to old data.
+	if c.Table == "users" && c.Column == "incarnation" {
+		if id, ok := c.value.(string); ok && strings.HasPrefix(id, "legacy:") {
+			var match bool
+			err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND (incarnation='' OR incarnation=?) AND 'legacy:'||hex(json_array(email,created_at))=?)", c.keys[0], id, id).Scan(&match)
+			if err != nil || !match {
+				return false, "", err
+			}
+		}
+	}
 	var revision int64
 	if key := f.renew[c.Column]; key != "" {
 		if text, ok := c.value.(string); ok {

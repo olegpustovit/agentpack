@@ -448,11 +448,11 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		local := g.localRequest(r)
-		email := ""
+		var browser session.Actor
 		if !local {
-			email = g.auth.email(r)
+			browser = g.auth.browserActor(r)
 		}
-		if row.policy != public && !local && email == "" {
+		if row.policy != public && !local && browser.User == "" {
 			http.Error(w, "login required", 401)
 			return
 		}
@@ -476,8 +476,8 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 					return
 				}
 				r = r.WithContext(session.WithActor(r.Context(), actor))
-			} else if email != "" {
-				r = r.WithContext(session.WithActor(r.Context(), session.BrowserActor(email)))
+			} else if browser.User != "" {
+				r = r.WithContext(session.WithActor(r.Context(), browser))
 			}
 		}
 		if row.session {

@@ -89,10 +89,12 @@ func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, targe
 		}
 		request.Header.Del("Cookie")
 		request.Header.Del("X-Agentpack-User")
+		request.Header.Del("X-Agentpack-Incarnation")
 		request.Header.Del("X-Agentpack-Browser")
 		request.Header.Del("X-Agentpack-Agent")
 		if actor, ok := session.ActorFrom(r.Context()); ok && (actor.Account || actor.Kind == "browser" || actor.Kind == "mcp") {
 			request.Header.Set("X-Agentpack-User", actor.User)
+			request.Header.Set("X-Agentpack-Incarnation", actor.Incarnation)
 			if actor.Agent != "" {
 				request.Header.Set("X-Agentpack-Agent", actor.Agent)
 			}

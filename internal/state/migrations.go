@@ -98,7 +98,7 @@ func migratePending(ctx context.Context, conn *sql.Conn, files, contents []strin
 		}
 	}
 	if latest >= originLogSchema {
-		fields, err := loadFields(ctx, conn)
+		fields, err := loadFields(ctx, conn, latest)
 		if err != nil {
 			return err
 		}
@@ -109,6 +109,12 @@ func migratePending(ctx context.Context, conn *sql.Conn, files, contents []strin
 		}
 		if err := installCapture(ctx, conn, fields); err != nil {
 			return err
+		}
+		if current < 67 && latest >= 67 {
+			// Capture the backfill so replicas that replay pre-0067 account rows also receive the ID.
+			if _, err := conn.ExecContext(ctx, "UPDATE users SET incarnation='legacy:'||hex(json_array(email,created_at)) WHERE incarnation=''"); err != nil {
+				return fmt.Errorf("backfill account incarnations: %w", err)
+			}
 		}
 	}
 	if current == 0 {
@@ -129,6 +135,9 @@ func migratePending(ctx context.Context, conn *sql.Conn, files, contents []strin
 // ReplicationVersion is the mesh wire version: peers exchange changes only when their replicated
 // tables have the same columns, so a local-only migration never splits the mesh.
 // TestReplicationVersionIsPinned recomputes it from the migrations; update it with every replicated column change.
-const ReplicationVersion = 1972206889 // pinned by TestReplicationVersionIsPinned
+const ReplicationVersion = 1712223834 // pinned by TestReplicationVersionIsPinned
 
-const originLogSchema = 59
+const (
+	originLogSchema = 59
+	crewSchema      = 68
+)
