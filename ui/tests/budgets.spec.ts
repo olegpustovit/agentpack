@@ -89,12 +89,11 @@ test("the Sessions sidebar has 0 DOM mutations per 60 s of unchanged data", asyn
 test("New Session merges each machine's 4 folders into 4 projects", async ({ page }) => {
   await mockFleet(page)
   await page.goto("/sessions?new=1")
-  const machine = page.getByRole("combobox", { name: "Machine", exact: true })
-  // Same-named folders merge across machines; each project offers all three machines.
-  await expect(page.getByRole("navigation", { name: "Projects" }).getByRole("button").filter({ hasNotText: "Browse folders on" })).toHaveCount(4)
-  await machine.click()
-  await expect(page.getByRole("option")).toHaveCount(3)
-  for (const name of ["Gateway machine", "Build server", "oracle-vm"]) await expect(page.getByRole("option", { name, exact: true })).toBeVisible()
+  const projects = page.getByRole("navigation", { name: "Projects" })
+  await expect(projects.getByRole("button", { name: /^(alpha|beta|gamma|delta)( |$)/ })).toHaveCount(4)
+  await projects.getByRole("button", { name: "Show alpha checkouts" }).click()
+  const checkouts = projects.getByRole("navigation", { name: "alpha checkouts" })
+  for (const name of ["Gateway machine", "Build server", "oracle-vm"]) await expect(checkouts.getByText(name, { exact: true })).toBeVisible()
 })
 
 // A delayed replicated list must survive without dropping the eventual peer rows.

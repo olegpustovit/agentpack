@@ -28,6 +28,23 @@ describe("groupSessions", () => {
     expect(groupSessions([sub], "project").map((group) => group.label)).toEqual(["web"])
   })
 
+  it("groups renamed clones by key and nests a worktree under its main checkout", () => {
+    const key = "github.com/owner/project"
+    const rows = [
+      { ...session("worktree", laptop, "Laptop", "/work/feature"), project_key: key, worktree_of: "/work/main" },
+      { ...session("main", laptop, "Laptop", "/work/main"), project_key: key },
+      { ...session("clone", vm, "VM", "/srv/renamed"), project_key: key },
+      { ...session("other", vm, "VM", "/another/renamed"), project_key: "github.com/another/project" },
+    ]
+    const groups = groupSessions(rows, "project")
+    const project = groups.find((group) => group.key.endsWith(key))
+    expect(groups).toHaveLength(2)
+    expect(project?.label).toBe("project")
+    expect(project?.subheads.map((head) => [head.label, head.directory])).toEqual([
+      ["main", "/work/main"], ["main › feature", "/work/feature"], ["renamed", "/srv/renamed"],
+    ])
+  })
+
   it("machine mode: one group per machine, project subheads under it", () => {
     const groups = groupSessions(
       [

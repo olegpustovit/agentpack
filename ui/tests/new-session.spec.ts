@@ -109,13 +109,11 @@ test("the shared-folder offer switches the workspace to a new worktree", async (
   }))
   await page.route("**/api/worktrees", (route) => route.fulfill({ json: { git: true, worktrees: [] } }))
   await page.goto("/sessions?new=1")
-  const workspace = page.getByRole("combobox", { name: "Workspace" })
-  await expect(workspace).toContainText("New worktree")
-  await workspace.click()
-  await page.getByRole("option", { name: "This folder", exact: true }).click()
+  const worktree = page.getByRole("button", { name: "New worktree", exact: true })
+  await expect(worktree).toHaveAttribute("aria-pressed", "false")
   await expect(page.getByText("1 other agent is working in this folder.")).toBeVisible()
   await page.getByRole("button", { name: "Use a new worktree" }).click()
-  await expect(workspace).toContainText("New worktree")
+  await expect(worktree).toHaveAttribute("aria-pressed", "true")
   await expect(page.getByText(/^New branch from main/)).toBeVisible()
 })
 
@@ -279,7 +277,7 @@ test("the footer keeps Commands and Chat|Terminal on one line, desktop and phone
     await page.setViewportSize({ width, height: 800 })
     // Retried: the sheet takes a moment to settle at a new width.
     await expect(async () => {
-      const [button, group, outer, workspace] = await Promise.all([commands, views, card, sheet.getByRole("combobox", { name: "Workspace" })].map((item) => item.boundingBox()))
+      const [button, group, outer, workspace] = await Promise.all([commands, views, card, sheet.getByRole("button", { name: "New worktree", exact: true })].map((item) => item.boundingBox()))
       // The toolbar is its own row, under the run options.
       expect(button!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height)
       expect(Math.abs(button!.y + button!.height / 2 - (group!.y + group!.height / 2))).toBeLessThanOrEqual(2)
@@ -421,7 +419,7 @@ test("model and reasoning options stay scoped to machine, project, agent, and mo
   await expect(reasoning).toContainText("Reasoning: automatic")
 
   // Terminal transport hides chat options and omits model/effort from POST /api/sessions.
-  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /alpha/ }).click()
+  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /^alpha( |$)/ }).click()
   await expect(model).toContainText("Alt Model")
   await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
   await expect(model).toHaveCount(0)
@@ -611,7 +609,7 @@ test.describe("unified GitHub search", () => {
     await page.goto("/sessions?new=1")
     const sheet = page.getByRole("dialog", { name: "New session" })
     const projects = sheet.getByRole("navigation", { name: "Projects" })
-    const repo = projects.getByRole("button", { name: /agentpack/ })
+    const repo = projects.getByRole("button", { name: /^agentpack( |$)/ })
     await expect(repo).toHaveCount(1)
     await expect(repo).toContainText("Birch")
     await repo.click()

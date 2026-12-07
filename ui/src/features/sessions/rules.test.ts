@@ -182,6 +182,23 @@ describe("new session projects", () => {
     expect(projectGroups(projects, "all", "all", "app", now).map(({ rows }) => rows.length)).toEqual([1, 0, 0, 1])
   })
 
+  it("merges found folders by project key, keeping each distinct checkout once", () => {
+    const key = "github.com/octo/app"
+    const known = row("/work/app", "2026-01-10T10:00:00Z")
+    const projects = mergeProjects(machines, {
+      local: [
+        { ...known, key, name: "app", checkouts: [{ directory: known.directory, kind: "main" }, { directory: "/work/feature", kind: "worktree" }] },
+        { ...row("/work/feature", ""), key },
+        { ...row("/work/clone", ""), key },
+      ],
+      mac: [{ ...row("/srv/renamed", ""), key }],
+    })
+    expect(projects).toHaveLength(1)
+    expect(projects[0]?.places.map((place) => place.row.directory)).toEqual([
+      "/work/app", "/work/clone", "/srv/renamed", "/work/feature",
+    ])
+  })
+
   it("filters machine and agent on the same place, groups by local recency, and omits found under an agent filter", () => {
     const now = Date.parse("2026-01-10T12:00:00Z")
     const codex = { harness: "codex", mode: "default", last_used: "2026-01-10T10:00:00Z" }

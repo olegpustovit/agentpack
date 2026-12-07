@@ -37,15 +37,16 @@ import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
 import type { AgentSession, ProjectRow } from "@/lib/api-types"
 import { harnessName, plural, shortAge } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, modeEffect, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type FirstImage, type MergedProject, type SessionView } from "./rules"
+import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, modeEffect, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type FirstImage, type MergedProject, type ProjectPlace, type SessionView } from "./rules"
 import { useStartSession, type StartInput } from "./start"
 import { useEventsConnected } from "@/features/events/use-events"
 import { LoginGlyph } from "@/features/sessions/login-glyph"
 import { connectionsQuery, loginsFor, type Connection } from "@/features/settings/connections-model"
 import { hud } from "@/lib/hud"
-import { branchSlug, projectDirectory, worktreeFolderInProject, worktreesQuery } from "./git"
+import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
+import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { ProjectHistory } from "./project-history"
 import { ProjectSignInStatus, useProjectSignIn } from "./project-sign-in"
 
@@ -171,7 +172,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [chooseProjectOnPhone, setChooseProjectOnPhone] = useState(false)
   const isPhone = useIsPhone()
-  const [chosenWorkspace, setWorkspace] = useState<string | null>(null)
+  const [newWorktree, setNewWorktree] = useState(false)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  const removal = useCheckoutRemoval()
   const [carry, setCarry] = useState(true)
   const [history, setHistory] = useState(false)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
@@ -203,8 +206,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   for (const machine of machines) {
     rows[machine.id] = projectQueries.byMachine[machine.id]?.data
     if (machine.online && !needsFoldersUpdate(machine.id)) {
-      const used = new Set(rows[machine.id]?.map((row) => placeKey(machine.id, row.directory)))
-      foundRows[machine.id] = foundQueries.byMachine[machine.id]?.data?.filter((row) => !used.has(placeKey(machine.id, row.directory)))
+      const used = new Set(rows[machine.id]?.flatMap((row) => [row.directory, ...(row.checkouts ?? []).map((checkout) => checkout.directory)]))
+      foundRows[machine.id] = foundQueries.byMachine[machine.id]?.data?.filter((row) => !used.has(row.directory))
     } else if (!machine.online && !rows[machine.id]?.length) {
       rows[machine.id] = offlineProjects(sessionQueries[machine.id]?.data ?? [])
     }
@@ -236,7 +239,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const requested = picked && placeKey(picked.machine, picked.row.directory)
   const pickedRow = picked && (picked.browsed
     ? picked.row
-    : projectRows[picked.machine]?.find((row) => placeKey(picked.machine, row.directory) === requested) ?? picked.row)
+    : projectRows[picked.machine]?.find((row) => placeKey(picked.machine, row.directory) === requested ||
+      row.checkouts?.some((item) => placeKey(picked.machine, item.directory) === requested)) ?? picked.row)
   const pickedProject = picked && pickedRow ? mergeProjects(machines, { [picked.machine]: [pickedRow] })[0] : undefined
   const shownProject = shown.find((item) => item.places.some(canStart)) ?? shown[0]
   const selected = pickedProject ?? shown.find((item) => item.key === selectedProject)
@@ -245,11 +249,12 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const project = pickedGithub ? undefined : pickedProject && !listedProject?.places.some((entry) => entry.key === requested)
     ? pickedProject
     : listedProject
+  const availablePlaces = (project?.places ?? []).filter((entry) => !removal.hidden.has(entry.key))
+  const defaultPlaces = shown.find((item) => item.key === project?.key)?.places.filter((entry) => !removal.hidden.has(entry.key)) ?? availablePlaces
   const recentPlace =
-    project?.places.find((item) => item.key === chosenPlace) ??
-    project?.places.find((item) => item.key === requested) ??
-    selected?.places.find(canStart) ??
-    selected?.places[0]
+    availablePlaces.find((item) => item.key === chosenPlace) ??
+    availablePlaces.find((item) => item.key === requested) ??
+    defaultPlaces.find(canStart) ?? defaultPlaces[0] ?? availablePlaces.find(canStart) ?? availablePlaces[0]
   const origin = project?.origin ?? ""
   const githubOrigin = /^github\.com\/([^/]+)\/([^/]+)$/.exec(origin)
   const cloneRepo = githubOrigin && githubSearchEnabled ? githubSearch.byOrigin.get(origin) ?? {
@@ -269,7 +274,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const githubSelection = useGithubSelection({ repo: fromGithub ? githubRepo : null, machine: githubMachine })
   // GitHub reuses the same place/row plumbing as Recent, pointed at the checkout path.
   const checkoutPath = githubSelection.checkout?.path
-  const githubPlace = fromGithub && checkoutPath && githubMachine ? {
+  const githubPlace: ProjectPlace | undefined = fromGithub && checkoutPath && githubMachine ? {
     key: placeKey(githubMachine.id, checkoutPath),
     machine: githubMachine.id,
     machineName: githubMachine.name,
@@ -290,7 +295,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     enabled: !history && folderReady && Boolean((fromGithub || explicit) && place?.online && summary?.details_deferred),
   })
   const row = projectDetails.data ?? summary
-  const registered = Boolean(place && rows[place.machine]?.some((entry) => entry.available && placeKey(place.machine, entry.directory) === place.key && entry.folder_id === place.row.folder_id))
+  const registered = Boolean(place && (place.checkout || rows[place.machine]?.some((entry) => entry.available && placeKey(place.machine, entry.directory) === place.key && entry.folder_id === place.row.folder_id)))
   const placeQuery = place ? projectQueries.byMachine[place.machine] : undefined
   const contentsLoading = Boolean(folderReady && (placeQuery?.pending && !row?.folder_id || projectDetails.isLoading))
   const newest = row?.launches[0]
@@ -330,25 +335,28 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const resumeConversation = resuming ? pastSessions.data?.find((item) => item.id === resumeId) : undefined
   const resumeTitle = resumeConversation?.title?.trim() || resumeConversation?.id
 
-  // Workspace: the folder itself, a new worktree, or a live worktree of this project (its path).
+  // The legacy endpoint supplies worktrees for gateways that predate project checkouts.
   const worktrees = useQuery({
     ...worktreesQuery(place?.machine ?? "", explicit && summary?.details_deferred ? row?.directory : undefined),
-    enabled: !history && folderReady && Boolean(place?.online && row?.available && (!summary?.details_deferred || explicit)),
+    enabled: !history && folderReady && Boolean(place?.online && row?.available && !place.checkout && row.git),
   })
   const worktreesNeedUpdate = routeMissing(worktrees.error)
   const machineSessions = sessionQueries[place?.machine ?? ""]?.data ?? []
-  const folder = row?.directory.replace(/[\\/]+$/, "")
-  const othersHere = machineSessions.filter((item) => item.state?.running && !item.ended_at && projectDirectory(item).replace(/[\\/]+$/, "") === folder)
-  const projectWorktrees = row ? (worktrees.data?.worktrees ?? []).filter((item) => !item.orphaned && item.branch && worktreeFolderInProject(item, row.directory)) : []
-  const canWorktree = Boolean(row?.git?.head) && worktrees.data?.git === true && !resuming
-  const showWorkspace = Boolean(row?.git) || worktreesNeedUpdate
-  const workspace = !canWorktree ? "folder" : chosenWorkspace ?? remembered.workspace ?? (othersHere.length > 0 ? "new" : "folder")
-  const dirty = row?.git?.dirty ?? 0
-  const continued = projectWorktrees.find((item) => item.path === workspace)
+  const othersHere = machineSessions.filter((item) => item.state?.running && !item.ended_at && placeKey(place?.machine ?? "", item.directory) === place?.key)
+  const legacyWorktrees = row && place && !place.checkout ? (worktrees.data?.worktrees ?? [])
+    .filter((item) => !item.orphaned && item.branch && worktreeFolderInProject(item, row.directory)).map((item): ProjectPlace => ({
+      ...place, key: placeKey(place.machine, item.path), row: stubRow(item.path),
+      checkout: { directory: item.path, kind: "worktree", branch: item.branch, sessions: item.sessions.length, main: row.directory, agentpack_worktree: true },
+    })) : []
+  const [legacyPlace, setLegacyPlace] = useState<ProjectPlace>()
+  const continued = legacyWorktrees.find((item) => item.key === legacyPlace?.key)
+  const canWorktree = !continued && !resuming && place?.checkout?.kind !== "worktree" && Boolean(place?.checkout ? place.checkout.branch || row?.git?.head : row?.git?.head && worktrees.data?.git)
+  const createsWorktree = canWorktree && newWorktree
+  const dirty = row?.git?.dirty ?? place?.checkout?.dirty ?? 0
 
-  const worktreeError = showWorkspace && start.input?.worktree && start.error instanceof ApiError && start.error.status === 422 ? start.error.message : undefined
+  const worktreeError = start.input?.worktree && start.error instanceof ApiError && start.error.status === 422 ? start.error.message : undefined
   useEffect(() => {
-    if (worktreeError) worktreeControl.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus()
+    if (worktreeError) worktreeControl.current?.focus()
   }, [worktreeError])
   const showProjectPicker = isPhone && !history && (chooseProjectOnPhone || (!row && !fromGithub))
   const unavailable = account?.installed === false
@@ -377,7 +385,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const caretAt = caret?.draft === prompt ? caret.at : prompt.length
   const beforeCaret = prompt.slice(0, caretAt)
   const slashHints = view === "chat" ? filterSlashHints(beforeCaret, rawCommands, { includeGateway: false }) : []
-  const fileDirectory = resumeConversation?.cwd || continued?.path || row?.directory || ""
+  const fileDirectory = resumeConversation?.cwd || continued?.row.directory || row?.directory || ""
   const atActive = view === "chat" && atQuery(beforeCaret) !== undefined && slashHints.length === 0
   const projectFiles = useQuery({
     ...projectFilesQuery(place?.machine ?? "", fileDirectory),
@@ -430,7 +438,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
 
   function resetProject() {
     githubSelection.resetBranch()
-    setWorkspace(null)
+    setNewWorktree(false)
+    setLegacyPlace(undefined)
     setChosenPlace(null)
     setHarness(null)
     setMode(null)
@@ -450,12 +459,13 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       resetProject()
       return
     }
-    if (project && !picked) setSelectedProject(project.key)
+    setPicked(undefined)
     setBrowseFolders(false)
     setChooseProjectOnPhone(false)
     setChosenPlace(next)
     githubSelection.resetBranch()
-    setWorkspace(null)
+    setNewWorktree(false)
+    setLegacyPlace(undefined)
     setMode(null)
     setResumeId("")
     start.reset()
@@ -534,8 +544,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       sendOnResume,
       model: view === "chat" ? chosenModel : undefined,
       effort: view === "chat" ? chosenEffort : undefined,
-      worktree: !canWorktree ? undefined : workspace === "folder" ? "" : workspace,
-      carry: workspace === "new" && dirty > 0 && carry,
+      worktree: resuming ? undefined : continued?.row.directory ?? (createsWorktree ? "new" : undefined),
+      carry: createsWorktree && dirty > 0 && carry,
       gitIdentity: gitPick === MACHINE ? "" : gitPick,
       ...(fromGithub && githubSelection.start ? { github: githubSelection.start } : {}),
     })
@@ -596,31 +606,72 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const countOf = (machine: string, agent: string) => projectGroups(projects, machine, agent, query, now).reduce((sum, group) => sum + group.rows.length, 0)
   const machineCount = (machine: string) => countOf(machine, agentFilter)
   const agentCount = (agent: string) => countOf(machineFilter, agent)
+  function chooseCheckout(item: MergedProject, entry: ProjectPlace) {
+    if (item.key !== project?.key) chooseProject(item)
+    else setSelectedProject(item.key)
+    const legacy = legacyWorktrees.some((worktree) => worktree.key === entry.key)
+    const key = legacy ? item.places.find((candidate) => candidate.row.directory === entry.checkout?.main && candidate.machine === entry.machine)?.key ?? entry.key : entry.key
+    choosePlace(key)
+    if (legacy) setLegacyPlace(entry)
+  }
+
   const projectRow = (item: MergedProject) => {
-    const best = item.places.find(canStart)
+    const best = item.places.find((entry) => canStart(entry) && !removal.hidden.has(entry.key))
     const source = best ?? item.places[0]!
+    const isCurrent = item.key === project?.key
+    const allCheckouts = (projects.find((entry) => entry.key === item.key)?.places ?? item.places)
+      .filter((entry) => machineFilter === "all" || entry.machine === machineFilter)
+    const checkouts = isCurrent ? [...allCheckouts, ...legacyWorktrees] : allCheckouts
+    const open = expanded.has(item.key)
+    const disclosure = checkouts.length > 1 || open
+    const worktreeBase = allCheckouts.find((entry) => canStart(entry) && !removal.hidden.has(entry.key) &&
+      entry.checkout?.kind !== "worktree" && (entry.checkout?.branch || entry.row.git?.head))
     const agents = [...new Set(item.places.flatMap((entry) => entry.row.launches.map((launch) => harnessName(launch.harness))))]
     const packages = source.row.details_deferred ? [] : [source.row.error ? "Packages unavailable" : plural(source.row.packages.length, "package")]
     return (
-      <SourceRow
-        key={item.key}
-        type="button"
-        selected={item.key === project?.key || Boolean(requested && item.places.some((entry) => entry.key === requested))}
-        title={item.places.map((entry) => `${entry.machineName}: ${entry.row.directory}`).join("\n")}
-        onClick={() => chooseProject(item)}
-        className={cn("h-auto flex-col items-stretch gap-0 px-(--s5) py-(--s3) max-[760px]:h-auto", !best && "opacity-50")}
-      >
-        <span className="flex min-w-0 items-baseline gap-(--s3)">
-          <span className="min-w-0 flex-1 truncate font-semibold">{item.name}</span>
-          {item.lastUsed > 0 && <span className="shrink-0 text-(length:--fs-xs) opacity-70">{shortAge(new Date(item.lastUsed), now)}</span>}
-        </span>
-        <span className="truncate text-(length:--fs-xs) opacity-70">
-          {[item.origin.startsWith("github.com/") && item.origin.split("/")[1], projectLocation(item, machineFilter)].filter(Boolean).join(" · ")}
-        </span>
-        <span className="truncate text-(length:--fs-xs) opacity-70">
-          {[...agents, ...packages].join(" · ")}
-        </span>
-      </SourceRow>
+      <div key={item.key}>
+        <div className="flex items-center">
+          {disclosure && <Button type="button" size="icon" variant="ghost" aria-expanded={open} aria-label={(open ? "Hide " : "Show ") + item.name + " checkouts"}
+            onClick={() => setExpanded((current) => {
+              const next = new Set(current)
+              if (next.has(item.key)) next.delete(item.key)
+              else next.add(item.key)
+              return next
+            })}>
+            <ChevronRight aria-hidden className={cn("size-4", open && "rotate-90")} />
+          </Button>}
+          <SourceRow
+            type="button"
+            selected={item.key === project?.key || Boolean(requested && item.places.some((entry) => entry.key === requested))}
+            title={item.places.map((entry) => `${entry.machineName}: ${entry.row.directory}`).join("\n")}
+            onClick={() => chooseProject(item)}
+            className={cn("h-auto flex-col items-stretch gap-0 px-(--s5) py-(--s3) max-[760px]:h-auto", !best && "opacity-50")}
+          >
+            <span className="flex min-w-0 items-baseline gap-(--s3)">
+              <span className="min-w-0 flex-1 truncate font-semibold">{item.name}</span>
+              {item.lastUsed > 0 && <span className="shrink-0 text-(length:--fs-xs) opacity-70">{shortAge(new Date(item.lastUsed), now)}</span>}
+            </span>
+            <span className="truncate text-(length:--fs-xs) opacity-70">
+              {[item.origin && item.origin.split("/").slice(1, -1).join("/"), projectLocation(item, machineFilter)].filter(Boolean).join(" · ")}
+            </span>
+            <span className="truncate text-(length:--fs-xs) opacity-70">
+              {[...agents, ...packages].join(" · ")}
+            </span>
+          </SourceRow>
+        </div>
+        {open && <CheckoutList label={item.name + " checkouts"} rows={checkouts} active={isCurrent && !newWorktree ? continued?.key ?? place?.key : undefined}
+          showMachine={machineFilter === "all" && new Set(checkouts.map((entry) => entry.machine)).size > 1} removal={removal}
+          onSelect={(entry) => chooseCheckout(item, entry)} onNewSession={(entry) => chooseCheckout(item, entry)}>
+          {!history && worktreeBase && <SourceRow type="button" selected={Boolean(isCurrent && newWorktree)}
+            disabled={Boolean(isCurrent && resuming)} onClick={() => {
+              chooseCheckout(item, worktreeBase)
+              setResume(false)
+              setNewWorktree(true)
+            }}>
+            <Plus aria-hidden className="size-3.5" /> New worktree
+          </SourceRow>}
+        </CheckoutList>}
+      </div>
     )
   }
   const githubRow = (repo: GithubListedRepo) => {
@@ -640,9 +691,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     )
   }
 
-  const projectPlaces = project?.places ?? []
+  const projectPlaces = availablePlaces
   const destinations = [
-    ...projectPlaces.map((entry) => ({
+    ...projectPlaces.filter((entry) => !entry.checkout).map((entry) => ({
       value: entry.key, label: placeLabel(entry, projectPlaces), disabled: !canStart(entry),
     })),
     ...machines.filter((machine) =>
@@ -655,14 +706,18 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
       disabled: !machine.online,
     })),
   ]
-  const machineControl = destinations.length > 1 || fromGithub ? (
-    <PopupSelect label="Machine" value={fromGithub ? `clone:${githubMachine?.id ?? ""}` : place?.key ?? ""}
-      disabled={!mutable || !destinations.length} onValueChange={choosePlace} items={destinations} />
+  const machineControl = destinations.length > 1 || fromGithub || destinations.some((entry) => entry.value.startsWith("clone:") || entry.value.startsWith("browse:")) && projectPlaces.some((entry) => entry.checkout) ? (
+    <PopupSelect label="Machine" value={fromGithub ? "clone:" + (githubMachine?.id ?? "") : place?.checkout ? "" : place?.key ?? ""}
+      disabled={!mutable || !destinations.length} onValueChange={(next) => {
+      if (project) setSelectedProject(project.key)
+      choosePlace(next)
+    }} items={destinations} />
   ) : (
     <span className="flex h-(--ctl-h) shrink-0 items-center text-(length:--fs-sm) text-(--fg2)">{machineName}</span>
   )
 
   return <>
+    {removal.alert}
     <form
       onSubmit={submit}
       onKeyDown={submitShortcut}
@@ -849,7 +904,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                   <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
                     <h2 className="truncate text-(length:--fs-lg) font-semibold">{project.name}</h2>
                     <p className="truncate text-(length:--fs-sm) text-(--fg2)" title={row.directory}>
-                      {row.directory}{row.git?.branch && <span className="text-(--fg3)">{` · ${row.git.branch}`}{dirty > 0 && ` · ${plural(dirty, "change")}`}</span>}
+                      {(continued?.row.directory ?? row.directory)}{row.git?.branch && <span className="text-(--fg3)">{` · ${row.git.branch}`}{dirty > 0 && ` · ${plural(dirty, "change")}`}</span>}
                     </p>
                   </div>
                   <Button type="button" size="sm" className="min-[761px]:hidden" onClick={() => setChooseProjectOnPhone(true)}>Change…</Button>
@@ -975,15 +1030,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                       <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => { setGitChoice({ key: gitKey, id }); start.reset() }}
                         onProject={() => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } })} />
                     )}
-                    {showWorkspace && !resuming && (
-                      <div ref={worktreeControl} aria-invalid={worktreeError ? true : undefined} aria-describedby={worktreeError ? worktreeErrorId : undefined} className="contents">
-                        <PopupSelect label="Workspace" value={workspace} onValueChange={(value) => { setWorkspace(value); start.reset() }}
-                          items={[
-                            { value: "folder", label: "This folder" },
-                            { value: "new", label: "New worktree", disabled: !canWorktree, detail: worktreesNeedUpdate ? "needs update" : undefined },
-                            ...(canWorktree ? projectWorktrees.map((item) => ({ value: item.path, label: item.branch ?? item.path, group: "Continue a worktree", detail: plural(item.sessions.length, "session") })) : []),
-                          ]} />
-                      </div>
+                    {canWorktree && (!project || !expanded.has(project.key)) && (
+                      <Button type="button" size="sm" variant="ghost" aria-pressed={createsWorktree}
+                        onClick={() => { setNewWorktree(!newWorktree); start.reset() }}>New worktree</Button>
                     )}
                   </div>
                   {/* The composer toolbar: one line that never wraps. */}
@@ -1047,7 +1096,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                   {showModelAbsenceCue && (
                     <p>{`Model options aren't saved for ${harnessName(harnessId)} on ${machineName} yet. You can choose a model in chat before sending.`}</p>
                   )}
-                  {workspace === "new" && (
+                  {createsWorktree && (
                     <p className="flex flex-wrap items-center gap-x-(--s3) gap-y-(--s1)">
                       <span>{view === "chat" && prompt.trim() ? `New branch ${branchName} from ${row.git?.branch || "the current commit"}.` : view === "chat" ? `New branch from ${row.git?.branch || "the current commit"}, named after the first message.` : `New branch from ${row.git?.branch || "the current commit"}.`}</span>
                       {dirty > 0 && (
@@ -1058,11 +1107,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                       )}
                     </p>
                   )}
-                  {continued && <p>{`Shares ${continued.branch} with ${plural(continued.sessions.length, "other session")}.`}</p>}
-                  {workspace === "folder" && othersHere.length > 0 && (
+                  {continued && <p>{"Shares " + continued.checkout?.branch + " with " + plural(continued.checkout?.sessions ?? 0, "other session") + "."}</p>}
+                  {!createsWorktree && !continued && othersHere.length > 0 && (
                     <p className="flex flex-wrap items-center gap-x-(--s3)">
                       <span>{`${plural(othersHere.length, "other agent")} ${othersHere.length === 1 ? "is" : "are"} working in this folder.`}</span>
-                      {canWorktree && <button type="button" onClick={() => { setWorkspace("new"); start.reset() }} className="text-(--accent) hover:underline">Use a new worktree</button>}
+                      {canWorktree && <button type="button" onClick={() => { setNewWorktree(true); start.reset() }} className="text-(--accent) hover:underline">Use a new worktree</button>}
                     </p>
                   )}
                   {account?.installed && !account.signedIn && !account.checkRequired && (
@@ -1073,7 +1122,8 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
                         : <span>{`Run ${harnessName(harnessId)} on ${machineName} to sign in.`}</span>}
                     </p>
                   )}
-                  {worktreeError && <FieldError id={worktreeErrorId}>{worktreeError}</FieldError>}
+                  {worktreeError && <div ref={worktreeControl} tabIndex={-1}><FieldError id={worktreeErrorId}>{worktreeError}</FieldError></div>}
+                  {worktreesNeedUpdate && row.git && <p>Update Agentpack on {machineName} to manage worktrees.</p>}
                 </div>
               </div>
 

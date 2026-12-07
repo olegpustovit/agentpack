@@ -10,7 +10,7 @@ import { ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMen
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { useEventsConnected } from "@/features/events/use-events"
-import { nodesQuery } from "@/features/machines/queries"
+import { nodesQuery, useMachineQueries } from "@/features/machines/queries"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { terminalPool } from "@/features/terminal/pool"
@@ -24,8 +24,8 @@ import { clearedFilter, filterSearch, filterTokens, matchesFilter, readFilter, t
 import { groupSessions, headerLabel, nestHelpers, rowKey, treeSessions, type GroupMode, type ListedSession, type SessionSubhead } from "./group"
 import { NotifyOffer } from "@/features/shell/attention"
 import { loadStartChoices } from "./choices"
-import { agentIds, defaultAgent, sessionRules } from "./rules"
-import { useListedSessions } from "./queries"
+import { agentIds, defaultAgent, placeKey, sessionRules } from "./rules"
+import { projectsQuery, useListedSessions } from "./queries"
 import { useStartSession } from "./start"
 import { foldOlder, isUnread, sessionGlyphState, useSeen } from "./session-status"
 import { SessionRow, shownEntries, SubagentRow, type GroupActions, type RowActions } from "./session-row"
@@ -112,7 +112,11 @@ export function SessionList() {
   // Pinned above the machine and project groups, and listed only there.
   const needsYou = shown.filter((session) => sessionGlyphState(session) === "needsYou")
   const pinned = new Set(needsYou)
-  const groups = groupSessions(shown.filter((session) => !pinned.has(session)), groupMode)
+  const projects = useMachineQueries(projectsQuery, false)
+  const checkouts = new Map(Object.entries(projects.byMachine).flatMap(([machine, result]) =>
+    (result.data ?? []).flatMap((project) => (project.checkouts ?? []).map((checkout) => [placeKey(machine, checkout.directory), checkout] as const)),
+  ))
+  const groups = groupSessions(shown.filter((session) => !pinned.has(session)), groupMode, checkouts)
   const isPhone = useIsPhone()
   // Flat order matches the DOM order, so keyboard index and element index agree.
   function shownIn(head: SessionSubhead) {
@@ -287,7 +291,7 @@ export function SessionList() {
 
   // Every listed session in one folder on one machine, the pinned Needs-you rows included.
   function inHead(head: SessionSubhead) {
-    return shown.filter((session) => session.machine === head.machine && projectDirectory(session).replace(/[\\/]+$/, "") === head.directory)
+    return shown.filter((session) => session.machine === head.machine && (session.project_key ? session.directory : projectDirectory(session)).replace(/[\\/]+$/, "") === head.directory)
       .filter((session) => sessionRules(session).close)
   }
 
@@ -471,10 +475,10 @@ export function SessionList() {
         )}
         {groups.map((group) => {
           // One folder on one machine needs no second header row: its label and "+" join the group's.
-          const only = group.subheads.length === 1 ? group.subheads[0] : undefined
+          const only = group.subheads.length === 1 && !group.subheads[0]?.main ? group.subheads[0] : undefined
           const byMachine = groupMode === "machine"
-          const machineOf = (head: SessionSubhead) => byMachine ? group.label : head.label
-          const folderOf = (head: SessionSubhead) => byMachine ? head.label : group.label
+          const machineOf = (head: SessionSubhead) => byMachine ? group.label : head.machineName ?? head.label
+          const folderOf = (head: SessionSubhead) => byMachine || head.main ? head.label : group.label
           const groupEntries = only ? folderEntries(only, folderOf(only), machineOf(only), false) : byMachine ? machineEntries(group) : projectEntries(group)
           const closed = collapsed.has(group.key)
           const all = group.subheads.flatMap((head) => head.sessions)
@@ -529,10 +533,11 @@ export function SessionList() {
               {!closed && only && list(only)}
               {!closed && !only && group.subheads.map((head) => (
                 <div key={head.key}>
-                  <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className="ps-(--s6) font-normal"
+                  <HeaderMenu entries={folderEntries(head, folderOf(head), machineOf(head), !byMachine)} headKey={head.key} className={cn(head.main ? "ps-(--s8)" : "ps-(--s6)", "font-normal")}
                     trailing={<NewInFolder head={head} />}>
                     {!byMachine && (head.machine === LOCAL ? <Laptop aria-hidden /> : <Server aria-hidden />)}
                     <Marquee className="min-w-0">{head.label}</Marquee>
+                    {!byMachine && head.machineName && head.machine !== LOCAL && <span className="ms-(--s2) shrink-0 text-(--fg3)">{head.machineName}</span>}
                     {head.parent && <span className="ms-(--s2) shrink-0 text-(--fg3)">{head.parent}</span>}
                   </HeaderMenu>
                   {list(head)}

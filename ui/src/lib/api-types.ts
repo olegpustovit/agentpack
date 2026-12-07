@@ -62,6 +62,7 @@ export type SessionInfo = {
   // Main folder of the agentpack worktree the session runs in. Older peers omit it.
   worktree_of?: string
   project_origin?: string
+  project_key?: string
   folder_id?: string
   harness: string
   mode: string
@@ -178,7 +179,32 @@ export type ProjectMode = {
   off_mcp: string[]
 }
 
+export type ProjectCheckout = {
+  directory: string
+  kind: "main" | "clone" | "worktree"
+  agentpack_worktree?: boolean
+  branch?: string
+  dirty?: number
+  sessions?: number
+  main?: string
+}
+
+export type ProjectPack = {
+  location: "none" | "repo" | "agentpack"
+  state: "none" | "ejected" | "folded" | "conflict" | "missing_here"
+  agentpack_id?: string
+  definition_root?: string
+  heads?: string[]
+  preview_digest?: string
+  added?: number
+  changed?: number
+  removed?: number
+}
+
 export type ProjectRow = {
+  key?: string
+  pack?: ProjectPack
+  checkouts?: ProjectCheckout[]
   directory: string
   name: string
   project_origin?: string

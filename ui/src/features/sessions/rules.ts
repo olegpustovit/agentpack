@@ -1,5 +1,5 @@
-import type { ProjectRow, SessionInfo } from "@/lib/api-types"
-import { basename } from "@/lib/format"
+import type { ProjectCheckout, ProjectRow, SessionInfo } from "@/lib/api-types"
+import { basename, plural } from "@/lib/format"
 import { ApiError, routeMissing } from "@/lib/api"
 import type { ListedSession } from "./group"
 import type { StartChoices } from "./choices"
@@ -123,19 +123,20 @@ export function offlineProjects(sessions: SessionInfo[]): ProjectRow[] {
   const rows = new Map<string, ProjectRow>()
   for (const session of sessions) {
     if (!session.directory || !session.harness) continue
-    const directory = projectDirectory(session)
+    const directory = session.project_key ? session.directory : projectDirectory(session)
     const lastUsed = session.last_used ?? session.started_at ?? ""
-    const row = rows.get(directory) ?? { ...stubRow(directory), available: false, details_deferred: true, last_used: lastUsed, project_origin: session.project_origin }
+    const row = rows.get(directory) ?? { ...stubRow(directory), available: false, details_deferred: true, last_used: lastUsed, project_origin: session.project_origin, key: session.project_key, checkouts: session.project_key ? [{ directory, kind: session.worktree_of ? "worktree" : "main", main: session.worktree_of }] : undefined }
     if (!row.launches.some((launch) => launch.harness === session.harness && launch.mode === session.mode)) {
       row.launches.push({ harness: session.harness, mode: session.mode, last_used: lastUsed })
     }
+    if (row.checkouts?.[0]) row.checkouts[0].sessions = (row.checkouts[0].sessions ?? 0) + 1
     rows.set(directory, row)
   }
   return [...rows.values()]
 }
 
 // One folder on one machine. The key matches the sidebar's machine + folder subheads.
-export type ProjectPlace = { key: string; machine: string; machineName: string; online: boolean; row: ProjectRow }
+export type ProjectPlace = { key: string; machine: string; machineName: string; online: boolean; row: ProjectRow; checkout?: ProjectCheckout }
 // A remote identifies a project. Paths identify its individual checkouts.
 export type MergedProject = { key: string; name: string; lastUsed: number; origin: string; places: ProjectPlace[] }
 
@@ -152,20 +153,27 @@ export function mergeProjects(machines: { id: string; name: string; online: bool
   const merged = new Map<string, MergedProject>()
   for (const machine of machines) {
     for (const row of rows[machine.id] ?? []) {
-      const origin = projectOrigin(row)
-      const name = origin.split("/").pop() || basename(row.directory) || row.directory
-      const projectKey = origin || `folder:${name}`
+      const origin = projectOrigin(row) || (row.key && !row.key.startsWith("local:") && !row.key.startsWith("dir:") ? row.key : "")
+      const name = row.key && row.name || origin.split("/").pop() || basename(row.directory) || row.directory
+      const projectKey = row.key || origin || `folder:${name}`
       const project = merged.get(projectKey) ?? { key: projectKey, name, origin, lastUsed: 0, places: [] }
       merged.set(projectKey, project)
-      const key = placeKey(machine.id, row.directory)
-      if (project.places.some((place) => place.key === key)) continue
-      project.places.push({ key, machine: machine.id, machineName: machine.name, online: machine.online, row })
+      for (const checkout of row.checkouts?.length ? row.checkouts : [undefined]) {
+        const directory = checkout?.directory ?? row.directory
+        const key = placeKey(machine.id, directory)
+        if (project.places.some((place) => place.key === key)) continue
+        const checkoutRow = directory === row.directory ? row : {
+          ...stubRow(directory), key: row.key, project_origin: row.project_origin,
+          available: row.available, unavailable_reason: row.unavailable_reason, details_deferred: true,
+        }
+        project.places.push({ key, machine: machine.id, machineName: machine.name, online: machine.online, row: checkoutRow, checkout })
+      }
       project.lastUsed = Math.max(project.lastUsed, Date.parse(row.last_used) || 0)
     }
   }
   const used = (place: ProjectPlace) => Date.parse(place.row.last_used) || 0
   for (const project of merged.values()) {
-    project.places.sort((a, b) => Number(canStart(b)) - Number(canStart(a)) || used(b) - used(a) || a.machineName.localeCompare(b.machineName))
+    project.places.sort((a, b) => Number(a.checkout?.kind === "worktree") - Number(b.checkout?.kind === "worktree") || Number(canStart(b)) - Number(canStart(a)) || used(b) - used(a) || a.machineName.localeCompare(b.machineName))
   }
   return [...merged.values()].sort((a, b) => b.lastUsed - a.lastUsed || a.name.localeCompare(b.name))
 }
@@ -190,7 +198,7 @@ export function projectGroups(projects: MergedProject[], machine: string, agent:
     const places = item.places.filter((place) =>
       (machine === "all" || machine === place.machine) &&
       (agent === "all" || place.row.launches.some((launch) => launch.harness === agent)) &&
-      [item.name, item.origin, place.row.directory, place.machineName].some((part) => part.toLowerCase().includes(needle)),
+      [item.name, item.origin, place.row.directory, place.machineName, place.checkout?.branch].some((part) => part?.toLowerCase().includes(needle)),
     )
     if (!places.length) return []
     const lastUsed = Math.max(0, ...places.map((place) => Date.parse(place.row.last_used) || 0))
@@ -206,6 +214,7 @@ export function projectGroups(projects: MergedProject[], machine: string, agent:
 
 export function projectLocation(item: MergedProject, machine: string): string {
   if (machine !== "all") return item.places[0]?.row.directory ?? ""
+  if (item.places.some((place) => place.checkout)) return plural(item.places.length, "checkout")
   const names = [...new Set(item.places.map((place) => place.machineName))]
   return [...names.slice(0, 2), ...(names.length > 2 ? [`+${names.length - 2}`] : [])].join(" · ")
 }

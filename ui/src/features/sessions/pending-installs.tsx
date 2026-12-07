@@ -9,16 +9,13 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { projectsQuery, sessionsQuery } from "@/features/sessions/queries"
 import type { Draft } from "@/lib/api-types"
-import { plural } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { affectedAgentLabels, canApplyDraft } from "./install-state"
 import type { LibraryInput } from "./package-model"
-import { applyDraft, discardDraft, reviewDraft, type DraftReview, type PackageDiff } from "./package-mutations"
+import { applyDraft, discardDraft, reviewDraft, type DraftReview } from "./package-mutations"
 import { draftsQuery } from "./package-queries"
+import { DiffList } from "./package-diff"
 import { useLibrary } from "./use-library"
-
-const signs = { add: "+", update: "~", remove: "−" } as const
-const actions = { add: "Add", update: "Update", remove: "Remove" } as const
 
 function describeDraft(draft: Draft, inputs: LibraryInput[]): { title: string; status: "Ready" | "Offline" | "Needs attention" } {
   let title = draft.item
@@ -237,27 +234,6 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
     </form>
   )
 }
-
-function DiffList({ diff }: { diff: PackageDiff }) {
-  const changes = (["add", "update", "remove"] as const).flatMap((kind) => diff[kind].map((module) => ({ kind, module })))
-  if (changes.length === 0) return <p className="text-(length:--fs-sm)">No package changes</p>
-  return (
-    <>
-      <p className="text-(length:--fs-sm) text-(--fg2)">{plural(changes.length, "change")}</p>
-      <ul aria-label="Package changes" className="flex flex-col gap-(--s1) text-(length:--fs-sm)">
-        {changes.map((change) => (
-          <li key={`${change.kind}\0${change.module}`}>
-            <span aria-hidden className="inline-block w-4">
-              {signs[change.kind]}
-            </span>
-            {`${actions[change.kind]} ${change.module}`}
-          </li>
-        ))}
-      </ul>
-    </>
-  )
-}
-
 
 function RestoreRestartChoice({
   machine, directory, restart, disabled, onChange,
