@@ -1,22 +1,13 @@
 import { expect, test } from "vitest"
-import { measured, mentioned, mentionHints, receipt, turns } from "./context"
-import type { Thread } from "./store"
+import { estimate, measured, mentioned, mentionHints, tokens } from "./context"
 
-const post = (seq: number, by?: string) => ({ kind: by ? "agent_message_chunk" : "user_message_chunk", seq, data: { by, text: { text: "x".repeat(40) } } })
-const thread: Thread = {
-  id: "t", title: "t", agents: ["a"], at: 0, items: [post(1), post(2, "a"), post(3, "a"), post(4), post(5, "a")],
-  memories: [{ id: "m", text: "x".repeat(40), scope: "project", source: "here" }],
-  context: { a: { size: 2000, used: { 5: 1000 }, memories: ["m"], summary: "s", start: 3, results: [{ name: "build", tokens: 300, seq: 4 }] } },
-}
-
-test("a receipt holds what was sent before that turn", () => {
-  const context = thread.context!.a!
-  expect(measured(context.used![5], context.size)).toBe("50% of 2k")
-  expect(turns(thread).map((turn) => turn.seq)).toEqual([2, 5])
-  const first = receipt(thread, context, 2)
-  expect([first.posts.length, first.summary, first.results]).toEqual([1, undefined, []])
-  const last = receipt(thread, context, 5)
-  expect([last.posts.length, last.covered, last.sizes.results]).toEqual([2, 2, 300])
+test("formats token estimates and measured occupancy", () => {
+  expect(estimate("x".repeat(40))).toBe(10)
+  expect(tokens(850)).toBe("850")
+  expect(tokens(2000)).toBe("2k")
+  expect(measured(1000, 2000)).toBe("50% of 2k")
+  expect(measured(undefined, 2000)).toBeUndefined()
+  expect(measured(500, 0)).toBeUndefined()
 })
 
 test("@names pick the members, and complete while typing", () => {
