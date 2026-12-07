@@ -1,8 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronLeft, Folder, CornerLeftUp } from "lucide-react"
-import { SearchField, SourceList, SourceRow } from "@/components/kit/list"
-import { Button } from "@/components/ui/button"
 import type { Machine } from "@/features/machines/queries"
 import { api, ApiError, routeMissing } from "@/lib/api"
 import type { ProjectRow } from "@/lib/api-types"
@@ -12,6 +9,7 @@ import { object, string } from "@/lib/validate"
 import { isFolderPath, matchingFolders, parentFolderInput, splitFolderPath } from "./folder-path"
 import { foldersQuery } from "./queries"
 import { placeKey, stubRow } from "./rules"
+import { meta, quiet } from "./signal"
 
 type FolderChoice = { name: string; go?: string; row?: ProjectRow; git?: string; pack?: boolean; recent?: boolean }
 
@@ -68,16 +66,14 @@ export function useFolderBrowser(machine: Machine | undefined, needsUpdate: bool
   }
 }
 
-export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, filters, children, className, done }: {
+export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, machines, onMachine }: {
   browser: ReturnType<typeof useFolderBrowser>
   query: string
   setQuery: (query: string) => void
   setBrowsing: (browse: boolean) => void
   pick: (machine: string, row: ProjectRow) => void
-  filters: ReactNode
-  children: ReactNode
-  className?: string
-  done?: () => void
+  machines: Machine[]
+  onMachine: (id: string) => void
 }) {
   const id = useId()
   const aside = useRef<HTMLElement>(null)
@@ -117,10 +113,6 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, fil
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (!browsing) {
-      if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) event.preventDefault()
-      return
-    }
     if (event.key === "Escape") {
       event.preventDefault()
       event.stopPropagation()
@@ -147,80 +139,43 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, fil
   }
 
   return (
-    <aside ref={aside} className={cn("flex min-h-0 flex-col gap-(--s3) border-r-[0.5px] border-(--sep) bg-(--sidebar) pt-(--s5) max-[760px]:border-r-0", className)}>
-      {/* One field: search projects, or type a path (/ or ~/) to browse folders. */}
-      <div className="flex min-w-0 items-center gap-(--s2) px-(--s5)">
-        {browsing && (
-          <Button type="button" variant="ghost" size="icon" aria-label="Back to projects" title="Back to projects (Esc)" disabled={creation.isPending} onClick={() => {
-            setBrowsing(false)
-            aside.current?.querySelector("input")?.focus()
-          }}>
-            <ChevronLeft aria-hidden />
-          </Button>
-        )}
-        <SearchField
-          type="text"
-          aria-label={browsing ? "Folder path" : "Search projects"}
-          placeholder={browsing ? "Folder path" : "Search, or type a path"}
-          autoComplete="off"
-          spellCheck={false}
-          aria-controls={browsing ? id : undefined}
-          disabled={creation.isPending}
-          value={query}
-          onChange={(event) => {
-            reset()
-            setQuery(event.target.value)
-          }}
-          onKeyDown={onKeyDown}
-        />
-        {done && <Button type="button" size="sm" className="min-[761px]:hidden" disabled={creation.isPending} onClick={done}>Done</Button>}
+    <aside ref={aside} aria-label="Browse folders" className="flex shrink-0 flex-col">
+      <div className="flex flex-wrap items-center gap-x-(--s4) px-(--s4)">
+        <button type="button" disabled={creation.isPending} onClick={() => setBrowsing(false)} className={quiet}>‹ Projects</button>
+        {parent && <button type="button" disabled={creation.isPending} onClick={() => setQuery(parent)} className={quiet}>Go up</button>}
+        {machines.filter((machine) => machines.length > 1 && machine.id !== machineId).map((machine) => (
+          <button key={machine.id} type="button" onClick={() => onMachine(machine.id)} className={quiet}>on {machine.name}</button>
+        ))}
       </div>
-      {filters}
-      {browsing ? (
-        <SourceList id={id} aria-label="Folders" className="flex-1 px-(--s3)">
-          <div className="flex flex-wrap items-center justify-between gap-(--s2) px-(--s3) pb-(--s2)">
-            <p aria-label="Current folder" className="min-w-0 wrap-anywhere text-(length:--fs-xs) text-(--fg2)">{machineName} › {data?.path ?? dir}</p>
-            {parent && <Button type="button" size="sm" disabled={creation.isPending} onClick={() => setQuery(parent)}>
-              <CornerLeftUp aria-hidden className="size-4" /> Go up
-            </Button>}
-          </div>
-          {error ? <>
-            <p role="alert" className="px-(--s3) wrap-anywhere text-(--fg2)">{error}</p>
-            {browser.retry && <Button type="button" size="sm" disabled={browser.loading} onClick={() => void browser.retry?.()}>Retry</Button>}
-          </> : (
-            <>
-              {!data && <p role="status" className="px-(--s3) text-(--fg2)">Loading folders on {machineName}…</p>}
-              {data?.entries.some((entry) => entry.hidden) && (
-                <label className="flex items-center gap-(--s2) px-(--s3) py-(--s2) text-(length:--fs-xs) text-(--fg2)">
-                  <input type="checkbox" checked={browser.showHidden} onChange={(event) => browser.setShowHidden(event.target.checked)} />
-                  Show hidden folders
-                </label>
-              )}
-              {choices.map((choice, index) => (
-                <SourceRow key={choice.name + index} id={`${id}-${index}`} type="button" selected={active === index} disabled={creation.isPending} onClick={() => commit(choice)}>
-                  <Folder aria-hidden className="size-4" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {!choice.go && <strong>Use this folder </strong>}{choice.name}
-                  </span>
-                  {[choice.git, choice.pack && "agentpack", choice.recent && "project"].filter(Boolean).map((tag, i) => (
-                    <span key={i} className="max-w-20 truncate rounded-(--r-ctl) bg-(--track) px-(--s2) text-(length:--fs-xs) text-(--fg2)">{tag}</span>
-                  ))}
-                </SourceRow>
-              ))}
-              {canCreate && (
-                <Button type="button" size="sm" className="w-full justify-start" disabled={creation.isPending} onClick={createFolder}>
-                  <span className="truncate">{creation.isPending ? "Creating folder…" : `Create folder “${segment}”`}</span>
-                </Button>
-              )}
-              {createError && <p role="alert" className="px-(--s3) text-(--fg2)">
-                {routeMissing(createError) ? `Update Agentpack on ${machineName} to create folders.` : createError.message}
-              </p>}
-              {data && !choices.length && <p className="px-(--s3) wrap-anywhere text-(--fg2)">{segment ? `No folder starting with “${segment}” on ${machineName}.` : "No folders here."}</p>}
-              {data?.truncated && <p className="px-(--s3) text-(length:--fs-xs) text-(--fg2)">Showing the first 1,000 folders.</p>}
-            </>
+      <input type="text" aria-label="Folder path" autoComplete="off" spellCheck={false} aria-controls={id} disabled={creation.isPending} value={query}
+        onChange={(event) => { reset(); setQuery(event.target.value) }} onKeyDown={onKeyDown}
+        className="mx-(--s4) min-h-11 shrink-0 border-b-2 border-(--edge) bg-transparent outline-none focus:border-(--ring)" />
+      <div id={id} className="py-(--s2)">
+        <p aria-label="Current folder" className={cn(meta, "px-(--s4) wrap-anywhere")}>{machineName} · {data?.path ?? dir}</p>
+        {error ? <>
+          <p role="alert" className="px-(--s4) py-(--s2) wrap-anywhere">{error}</p>
+          {browser.retry && <button type="button" disabled={browser.loading} onClick={() => void browser.retry?.()} className="flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">Retry</button>}
+        </> : <>
+          {!data && <p role="status" className={cn(meta, "px-(--s4)")}>Loading folders…</p>}
+          {choices.map((choice, index) => (
+            <button key={choice.name + index} id={`${id}-${index}`} type="button" aria-current={active === index || undefined} disabled={creation.isPending} onClick={() => commit(choice)}
+              className="flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press) aria-[current]:bg-(--press)">
+              <span className="min-w-0 flex-1 truncate">{!choice.go && <strong>Use this folder </strong>}{choice.name}</span>
+              <span className={cn(meta, "shrink-0 truncate")}>{[choice.git, choice.recent && "project"].filter(Boolean).join(" · ")}</span>
+            </button>
+          ))}
+          {canCreate && <button type="button" disabled={creation.isPending} onClick={createFolder} className="flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">{creation.isPending ? "Creating folder…" : `Create folder “${segment}”`}</button>}
+          {createError && <p role="alert" className="px-(--s4)">{routeMissing(createError) ? `Update agentpack on ${machineName} to create folders.` : createError.message}</p>}
+          {data && !choices.length && <p className={cn(meta, "px-(--s4) wrap-anywhere")}>{segment ? `No folder starting with “${segment}”.` : "No folders here."}</p>}
+          {data?.entries.some((entry) => entry.hidden) && (
+            <label className={cn(meta, "flex min-h-11 items-center gap-(--s2) px-(--s4)")}>
+              <input type="checkbox" checked={browser.showHidden} onChange={(event) => browser.setShowHidden(event.target.checked)} />
+              Show hidden folders
+            </label>
           )}
-        </SourceList>
-      ) : children}
+          {data?.truncated && <p className={cn(meta, "px-(--s4)")}>Showing the first 1,000 folders.</p>}
+        </>}
+      </div>
     </aside>
   )
 }
