@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -136,30 +137,16 @@ func TestRemoveProjectCheckoutsRequiresConfirmationAndOnlyForgetsMain(t *testing
 	if err := remember(home, session.SessionInfo{Directory: subfolder, Harness: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	remove := func(force bool, directories ...string) []checkoutRemoval {
-		t.Helper()
-		body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
-		if err != nil {
-			t.Fatal(err)
-		}
-		w := httptest.NewRecorder()
-		g.serveRemoveCheckouts(w, httptest.NewRequest(http.MethodDelete, "/api/projects/checkouts", strings.NewReader(string(body))))
-		var out struct{ Results []checkoutRemoval }
-		if err := json.Unmarshal(w.Body.Bytes(), &out); w.Code != http.StatusOK || err != nil || len(out.Results) != len(directories) {
-			t.Fatalf("remove: %d %s (%v)", w.Code, w.Body, err)
-		}
-		return out.Results
-	}
-	if got := remove(false, linked)[0]; got.Error != "dirty" || got.Removed {
+	if got := removeCheckouts(t, g, false, linked)[0]; got.Error != "dirty" || got.Removed {
 		t.Fatalf("dirty checkout was not refused: %+v", got)
 	}
 	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: "session-open", Directory: linked, Transport: "acp", ProjectKey: "local:node:" + filepath.Join(main, ".git")}); err != nil {
 		t.Fatal(err)
 	}
-	if got := remove(false, linked)[0]; got.Error != "open_chat" || got.Removed {
+	if got := removeCheckouts(t, g, false, linked)[0]; got.Error != "open_chat" || got.Removed {
 		t.Fatalf("open chat was not refused: %+v", got)
 	}
-	results := remove(true, linked, parked, main)
+	results := removeCheckouts(t, g, true, linked, parked, main)
 	if !results[0].Removed || results[0].Error != "" || !results[1].Removed || results[1].Error != "" || !results[2].Forgotten || results[2].Removed || results[2].Error != "" {
 		t.Fatalf("batch remove: %+v", results)
 	}
@@ -179,6 +166,92 @@ func TestRemoveProjectCheckoutsRequiresConfirmationAndOnlyForgetsMain(t *testing
 	if rows, err := g.projects(t.Context(), ""); err != nil || len(rows) != 0 {
 		t.Fatalf("removed and forgotten checkouts still appeared in projects: %+v, %v", rows, err)
 	}
+}
+
+func TestRemoveProjectCheckoutsBlocksLegacyTerminalThroughSymlink(t *testing.T) {
+	main := gitRepo(t)
+	parent := t.TempDir()
+	linked := filepath.Join(parent, "feature")
+	git(t, main, "worktree", "add", "-b", "feature", linked)
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink(linked, alias); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		alias = linked
+	}
+	g, _ := identityGateway(t, projectsHome(t), nil)
+	legacy := session.SessionInfo{ID: "legacy-terminal", Directory: alias, Harness: "codex"}
+	if err := session.UpsertSession(t.Context(), g.store.DB, legacy); err != nil {
+		t.Fatal(err)
+	}
+	for _, force := range []bool{false, true} {
+		got := removeCheckouts(t, g, force, linked)[0]
+		if got.Error != errParkTerminal.Error() || got.Removed {
+			t.Fatalf("force=%v: removal must block while the legacy terminal is live: %+v", force, got)
+		}
+	}
+	fileIs(t, filepath.Join(linked, "README.md"), "hello\n")
+}
+
+func TestForgottenMainStaysHiddenWithActiveLinkedCheckout(t *testing.T) {
+	main := gitRepo(t)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(parent, "feature")
+	git(t, main, "worktree", "add", "-b", "feature", linked)
+	home := projectsHome(t)
+	g, _ := identityGateway(t, home, nil)
+	if err := remember(home, session.SessionInfo{Directory: main, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	folderID, err := network.FolderIdentity(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{
+		ID: "active-chat", Directory: linked, FolderID: folderID, Harness: "codex", Transport: "acp", LastUsed: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := removeCheckouts(t, g, false, main)[0]; !got.Forgotten || got.Error != "" {
+		t.Fatalf("forget main: %+v", got)
+	}
+	rows, err := g.projects(t.Context(), "")
+	if err != nil || len(rows) != 1 || rows[0].Directory != linked || len(rows[0].Checkouts) != 1 || rows[0].Checkouts[0].Directory != linked {
+		t.Fatalf("expected only the active linked checkout: %+v, %v", rows, err)
+	}
+	folder, err := browsableFolder(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := g.browsableRows(t.Context(), []network.RecentFolder{folder}, ""); err != nil || len(found) != 0 {
+		t.Fatalf("discovery showed a forgotten main checkout: %+v, %v", found, err)
+	}
+	if err := remember(home, session.SessionInfo{Directory: main, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = g.projects(t.Context(), "")
+	if err != nil || len(rows) != 1 || rows[0].Directory != main || len(rows[0].Checkouts) != 2 {
+		t.Fatalf("new launch should show main again: %+v, %v", rows, err)
+	}
+}
+
+func removeCheckouts(t *testing.T, g *Gateway, force bool, directories ...string) []checkoutRemoval {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	g.serveRemoveCheckouts(w, httptest.NewRequest(http.MethodDelete, "/api/projects/checkouts", strings.NewReader(string(body))))
+	var out struct{ Results []checkoutRemoval }
+	if err := json.Unmarshal(w.Body.Bytes(), &out); w.Code != http.StatusOK || err != nil || len(out.Results) != len(directories) {
+		t.Fatalf("remove: %d %s (%v)", w.Code, w.Body, err)
+	}
+	return out.Results
 }
 
 func TestProjectsMergesTrailingSlashDuplicates(t *testing.T) {

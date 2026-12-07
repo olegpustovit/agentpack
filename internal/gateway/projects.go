@@ -437,6 +437,10 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 	if err != nil {
 		return nil, err
 	}
+	forgotten, err := network.ForgottenCheckouts(ctx, g.store.Reader)
+	if err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(folders, func(a, b network.RecentFolder) int { return b.LastUsed.Compare(a.LastUsed) })
 	identities := projectIdentities(ctx, node, folders)
 	repos := map[string]*[]worktreeEntry{}
@@ -469,6 +473,15 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 	for _, folder := range folders {
 		dir := filepath.Clean(folder.Directory)
 		identity := identities[dir]
+		realDir := dir
+		if identity.common != "" || len(forgotten) != 0 && folder.Available && !folder.DetailsDeferred {
+			if real, err := filepath.EvalSymlinks(dir); err == nil {
+				realDir = real
+			}
+		}
+		if selected != dir && forgotten[realDir] && folder.NodeID == "" {
+			continue
+		}
 		if identity.key == "" && dir != selected && !folder.DetailsDeferred {
 			continue
 		}
@@ -510,12 +523,6 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 				row.Checkouts = append(row.Checkouts, checkout)
 			}
 		}
-		realDir := dir
-		if identity.common != "" {
-			if real, err := filepath.EvalSymlinks(dir); err == nil {
-				realDir = real
-			}
-		}
 		root := checkoutContaining(group.checkouts, realDir)
 		if root == "" && realDir != dir {
 			root = checkoutContaining(group.checkouts, dir)
@@ -539,6 +546,13 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 	selectedIndex := slices.IndexFunc(folders, func(folder network.RecentFolder) bool { return filepath.Clean(folder.Directory) == selected })
 	for _, group := range groups {
 		row := &group.row
+		row.Checkouts = slices.DeleteFunc(row.Checkouts, func(checkout ProjectCheckout) bool {
+			// Git can still list a forgotten main checkout through a retained worktree.
+			return checkout.Directory != selected && forgotten[checkout.Directory] && group.folders[checkout.Directory].NodeID == ""
+		})
+		if len(row.Checkouts) == 0 {
+			continue
+		}
 		slices.SortStableFunc(row.Checkouts, func(a, b ProjectCheckout) int {
 			if (a.Kind == "worktree") != (b.Kind == "worktree") {
 				if a.Kind == "worktree" {

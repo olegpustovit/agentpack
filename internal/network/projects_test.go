@@ -6,7 +6,53 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
+
+func TestRememberCheckoutClearsExplicitForgetAfterNewLaunch(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(git, "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("init: %v: %s", err, out)
+	}
+	directory := filepath.Join(root, "subfolder")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	store := statetest.Open(t, t.TempDir())
+	launch := session.SessionInfo{ID: "old-launch", Directory: directory}
+	if err := session.UpsertSession(ctx, store.DB, launch); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetCheckout(ctx, store, root, []string{directory}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rememberCheckout(ctx, store, git, launch); err != nil {
+		t.Fatal(err)
+	}
+	if forgotten, err := ForgottenCheckouts(ctx, store.Reader); err != nil || !forgotten[root] {
+		t.Fatalf("a launch hidden by Forget must leave the marker intact: %v, %v", forgotten, err)
+	}
+	launch.ID = "new-launch"
+	if err := session.UpsertSession(ctx, store.DB, launch); err != nil {
+		t.Fatal(err)
+	}
+	if err := rememberCheckout(ctx, store, git, launch); err != nil {
+		t.Fatal(err)
+	}
+	if forgotten, err := ForgottenCheckouts(ctx, store.Reader); err != nil || len(forgotten) != 0 {
+		t.Fatalf("a new launch under the checkout must clear the marker: %v, %v", forgotten, err)
+	}
+}
 
 func TestProjectKey(t *testing.T) {
 	git, err := exec.LookPath("git")
