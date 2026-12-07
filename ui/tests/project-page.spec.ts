@@ -218,7 +218,7 @@ test("repository checkouts support range removal and the pack chip resolves a co
     { directory: first, kind: "worktree", branch: "feature-one", main: directory },
     { directory: second, kind: "worktree", branch: "feature-two", main: directory },
   ]
-  let pack = { location: "agentpack", state: "conflict", added: 2, changed: 1 }
+  let pack = { location: "agentpack", state: "conflict", added: 2, changed: 1, preview_digest: "initial" }
   await page.route((url) => url.pathname === "/api/projects", (route) => {
     const selected = new URL(route.request().url()).searchParams.get("directory") ?? directory
     return route.fulfill({ json: [projectRow(selected, [], {
@@ -239,8 +239,8 @@ test("repository checkouts support range removal and the pack chip resolves a co
   })
   await page.route("**/api/projects/pack", (route) => {
     const body = route.request().postDataJSON()
-    expect(body).toEqual({ key, directory, action: pack.state === "conflict" ? "fold_again" : "eject" })
-    pack = pack.state === "conflict" ? { ...pack, state: "folded" } : { ...pack, location: "repo", state: "ejected" }
+    expect(body).toEqual({ key, directory, action: pack.state === "conflict" ? "fold_again" : "eject", preview_digest: pack.preview_digest })
+    pack = pack.state === "conflict" ? { ...pack, state: "folded", preview_digest: "folded" } : { ...pack, location: "repo", state: "ejected" }
     return route.fulfill({ json: { pack } })
   })
   await page.goto("/sessions?new=1")

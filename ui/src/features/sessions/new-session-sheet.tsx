@@ -660,7 +660,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
           </SourceRow>
         </div>
         {open && <CheckoutList label={item.name + " checkouts"} rows={checkouts} active={isCurrent && !newWorktree ? continued?.key ?? place?.key : undefined}
-          showMachine={Boolean(item.origin && machineFilter === "all")} removal={removal}
+          showMachine={machineFilter === "all" && new Set(checkouts.map((entry) => entry.machine)).size > 1} removal={removal}
           onSelect={(entry) => chooseCheckout(item, entry)} onNewSession={(entry) => chooseCheckout(item, entry)}>
           {!history && worktreeBase && <SourceRow type="button" selected={Boolean(isCurrent && newWorktree)}
             disabled={Boolean(isCurrent && resuming)} onClick={() => {

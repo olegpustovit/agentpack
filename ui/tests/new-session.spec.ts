@@ -419,7 +419,7 @@ test("model and reasoning options stay scoped to machine, project, agent, and mo
   await expect(reasoning).toContainText("Reasoning: automatic")
 
   // Terminal transport hides chat options and omits model/effort from POST /api/sessions.
-  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /^alpha/ }).click()
+  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /^alpha( |$)/ }).click()
   await expect(model).toContainText("Alt Model")
   await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
   await expect(model).toHaveCount(0)
@@ -609,7 +609,7 @@ test.describe("unified GitHub search", () => {
     await page.goto("/sessions?new=1")
     const sheet = page.getByRole("dialog", { name: "New session" })
     const projects = sheet.getByRole("navigation", { name: "Projects" })
-    const repo = projects.getByRole("button", { name: /^agentpack/ })
+    const repo = projects.getByRole("button", { name: /^agentpack( |$)/ })
     await expect(repo).toHaveCount(1)
     await expect(repo).toContainText("Birch")
     await repo.click()

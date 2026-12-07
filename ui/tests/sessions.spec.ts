@@ -155,7 +155,7 @@ test("project history opens and renames a saved chat outside the recent list", a
   const projects = history.getByRole("navigation", { name: "Projects" })
   await projects.getByRole("button", { name: /oracle/ }).click()
   await expect(history.getByText("No saved sessions for this project yet.")).toBeVisible()
-  await projects.getByRole("button", { name: /agentpack/ }).click()
+  await projects.getByRole("button", { name: /^agentpack( |$)/ }).click()
   const saved = history.getByRole("list", { name: "Saved sessions" })
   await expect(saved.getByRole("link", { name: /Remote review/ })).toContainText("MacBook ·")
   await expect(saved.getByRole("link", { name: /Archived review/ })).toBeVisible()

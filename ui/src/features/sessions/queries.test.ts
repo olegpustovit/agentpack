@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { LOCAL } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
-import { mergeProvisional, parsePack, projectFilesQuery, sessionHistoryQuery } from "./queries"
+import { mergeProvisional, parsePack, projectFilesQuery, projectsQuery, sessionHistoryQuery } from "./queries"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -73,6 +73,17 @@ describe("project pack reader", () => {
     ["agentpack", "conflict"], ["repo", "missing_here"],
   ])("reads %s packs in the %s state", (location, state) => {
     expect(parsePack({ location, state, added: 0 })).toMatchObject({ location, state, added: 0 })
+  })
+
+  it("tolerates older projects and zero-value packs on deferred or discovered rows", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([
+      { directory: "/old" },
+      { directory: "/found", pack: { location: "", state: "" } },
+      { directory: "/app", key: "github.com/owner/app", pack: { location: "agentpack", state: "folded", heads: ["a"], preview_digest: "preview" } },
+    ])))
+    const rows = await projectsQuery(LOCAL).queryFn!({} as never)
+    expect(rows.map((project) => project.pack?.state)).toEqual([undefined, undefined, "folded"])
+    expect(rows[2]?.pack).toMatchObject({ heads: ["a"], preview_digest: "preview" })
   })
 
   it("rejects unknown pack states and malformed counts", () => {

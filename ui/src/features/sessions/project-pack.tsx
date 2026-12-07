@@ -13,6 +13,7 @@ import { DiffList } from "./package-diff"
 import { parsePack, projectsQuery, selectedProjectQuery } from "./queries"
 
 type PackAction = "eject" | "fold" | "use_repo" | "fold_again"
+type PackMove = { action: PackAction; machine: string; directory: string; key?: string; preview_digest?: string }
 type PackView = "compare" | "files" | "history" | "resolve"
 
 export const packLabels: Record<ProjectPack["state"], string> = {
@@ -25,14 +26,14 @@ export const packLabels: Record<ProjectPack["state"], string> = {
 
 export function useProjectPack(machine: string, directory: string, project: ProjectRow | undefined, library: AgentpackWithRevisions[], refresh: () => Promise<unknown>) {
   const client = useQueryClient()
-  const [confirm, setConfirm] = useState<"fold" | "fold_again">()
+  const [confirm, setConfirm] = useState<PackMove>()
   const [view, setView] = useState<PackView>()
   const move = useMutation({
-    mutationFn: async (action: PackAction) => {
-      const raw = object(await api<unknown>("/api/projects/pack", { machine, body: { key: project?.key, directory, action } }), "pack move")
+    mutationFn: async ({ machine, ...body }: PackMove) => {
+      const raw = object(await api<unknown>("/api/projects/pack", { machine, body }), "pack move")
       return parsePack(raw.pack)
     },
-    onSuccess: (pack) => {
+    onSuccess: (pack, { machine, directory }) => {
       client.setQueryData(projectsQuery(machine).queryKey, (rows: ProjectRow[] | undefined) =>
         rows?.map((row) => row.directory === directory ? { ...row, pack } : row))
       client.setQueryData(selectedProjectQuery(machine, directory).queryKey, (row: ProjectRow | null | undefined) => row && { ...row, pack })
@@ -46,10 +47,12 @@ export function useProjectPack(machine: string, directory: string, project: Proj
   const git = Boolean(project?.git) || Boolean(project?.key && !project.key.startsWith("dir:"))
   const entry = library.find((item) => item.agentpack.id === pack?.agentpack_id)
   const history = entry?.revisions ?? []
-  const heads = entry?.agentpack.heads ?? []
+  const heads = pack?.heads ?? entry?.agentpack.heads ?? []
   const head = heads[0]
   const available = Boolean(project?.available && !outdated && !move.isPending)
-  const conflict = pack?.state === "conflict"
+  const revisionConflict = heads.length > 1
+  const conflict = pack?.state === "conflict" && !revisionConflict
+  const intent = (action: PackAction): PackMove => ({ action, machine, directory, key: project?.key, preview_digest: pack?.preview_digest })
 
   const chip = label && (outdated || pack?.state === "none" ? (
     <Button type="button" size="sm" className="rounded-(--r-pill)" disabled>{label}</Button>
@@ -59,14 +62,14 @@ export function useProjectPack(machine: string, directory: string, project: Proj
         {label}<ChevronDown aria-hidden className="size-3" />
       </MenuTrigger>
       <MenuContent align="end">
-        {pack?.state === "folded" && <MenuItem disabled={heads.length > 1} onClick={() => move.mutate("eject")}>Eject to repo…</MenuItem>}
-        {pack?.state === "folded" && <MenuItem disabled={!head} onClick={() => setView("files")}>Show files</MenuItem>}
-        {pack?.state === "ejected" && <MenuItem disabled={!git} onClick={() => setConfirm("fold")}>
+        {pack?.state === "folded" && <MenuItem disabled={revisionConflict} onClick={() => move.mutate(intent("eject"))}>Eject to repo…</MenuItem>}
+        {pack?.state === "folded" && <MenuItem disabled={!history.some((item) => item.id === head)} onClick={() => setView("files")}>Show files</MenuItem>}
+        {pack?.state === "ejected" && <MenuItem disabled={!git} onClick={() => setConfirm(intent("fold"))}>
           {git ? "Fold into agentpack…" : "Fold into agentpack · Needs a Git repository"}
         </MenuItem>}
-        {conflict && <MenuItem onClick={() => move.mutate("use_repo")}>Use the repo's</MenuItem>}
-        {conflict && <MenuItem onClick={() => setConfirm("fold_again")}>Fold again…</MenuItem>}
-        {heads.length > 1 && <MenuItem onClick={() => setView("resolve")}>Resolve saved revisions…</MenuItem>}
+        {conflict && <MenuItem onClick={() => move.mutate(intent("use_repo"))}>Use the repo's</MenuItem>}
+        {conflict && <MenuItem onClick={() => setConfirm(intent("fold_again"))}>Fold again…</MenuItem>}
+        {revisionConflict && <MenuItem onClick={() => setView("resolve")}>Resolve saved revisions…</MenuItem>}
         {history.length > 0 && <MenuItem onClick={() => setView("history")}>History</MenuItem>}
         {pack?.state === "missing_here" && !history.length && <MenuItem disabled>The pack files are missing on this branch</MenuItem>}
       </MenuContent>
@@ -77,12 +80,12 @@ export function useProjectPack(machine: string, directory: string, project: Proj
   const banner = <>
     {conflict && <Banner tone="warn" className="flex-wrap" action={
       <div className="flex flex-wrap gap-(--s2)">
-        <Button type="button" size="sm" disabled={!available} onClick={() => move.mutate("use_repo")}>Use the repo's</Button>
-        <Button type="button" size="sm" disabled={!available} onClick={() => setConfirm("fold_again")}>Fold again</Button>
+        <Button type="button" size="sm" disabled={!available} onClick={() => move.mutate(intent("use_repo"))}>Use the repo's</Button>
+        <Button type="button" size="sm" disabled={!available} onClick={() => setConfirm(intent("fold_again"))}>Fold again</Button>
         <Button type="button" variant="ghost" size="sm" disabled={!head || outdated} onClick={() => setView("compare")}>Compare</Button>
       </div>
     }>{"This checkout's agentpack.toml differs from agentpack's pack" + (counts ? " (" + counts + ")." : ".")}</Banner>}
-    {heads.length > 1 && <Banner tone="warn" action={<Button type="button" size="sm" disabled={!available} onClick={() => setView("resolve")}>Resolve…</Button>}>
+    {revisionConflict && <Banner tone="warn" action={<Button type="button" size="sm" disabled={!available} onClick={() => setView("resolve")}>Resolve…</Button>}>
       This pack has conflicting saved revisions.
     </Banner>}
     {move.error && !outdated && <FieldError>{move.error instanceof ApiError && move.error.status === 409 ? "The pack changed. Review its current state and try again." : errorText(move.error)}</FieldError>}

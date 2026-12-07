@@ -15,6 +15,8 @@ export function parsePack(raw: unknown): ProjectPack {
     location, state,
     agentpack_id: optional(pack.agentpack_id, "pack agentpack ID", string),
     definition_root: optional(pack.definition_root, "pack definition root", string),
+    heads: optional(pack.heads, "pack heads", array)?.map((head) => string(head, "pack head")),
+    preview_digest: optional(pack.preview_digest, "pack preview digest", string),
     added: optional(pack.added, "pack added count", number),
     changed: optional(pack.changed, "pack changed count", number),
     removed: optional(pack.removed, "pack removed count", number),
@@ -45,7 +47,11 @@ function parseProjects(raw: unknown): ProjectRow[] {
       ...row,
       directory: string(row.directory, `projects[${index}].directory`),
       key: optional(row.key, "project key", string),
-      pack: optional(row.pack, "project pack", parsePack),
+      pack: optional(row.pack, "project pack", (raw) => {
+        const pack = object(raw, "project pack")
+        // Deferred and discovered projects can carry the gateway's zero-value pack.
+        return pack.location === "" && pack.state === "" ? undefined : parsePack(pack)
+      }),
       checkouts: optional(row.checkouts, "project checkouts", array)?.map(parseCheckout),
       name: typeof row.name === "string" ? row.name : "",
       available: typeof row.available === "boolean" ? row.available : false,

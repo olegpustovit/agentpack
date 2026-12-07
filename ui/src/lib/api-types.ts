@@ -194,6 +194,8 @@ export type ProjectPack = {
   state: "none" | "ejected" | "folded" | "conflict" | "missing_here"
   agentpack_id?: string
   definition_root?: string
+  heads?: string[]
+  preview_digest?: string
   added?: number
   changed?: number
   removed?: number
