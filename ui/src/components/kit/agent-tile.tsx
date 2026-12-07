@@ -18,7 +18,7 @@ export function AgentTile({ harness, state, label, title, className, unread = fa
   const Icon = agentIcons[harness] ?? Bot
   const dot = state === "needsYou" || state === "requires_action" ? "needs" : state === "running" ? "working" : state === "waiting" ? "waiting" : state === "restarting" ? "restarting" : state === "starting" ? "starting" : unread ? "done" : "none"
   return (
-    <span data-slot="agent-tile" role="img" aria-label={label} title={title} className={cn("relative inline-grid size-[18px] shrink-0 place-items-center rounded-[5px] bg-(--track) text-(--fg2) sel:bg-(--accent-fg)/20 sel:text-(--accent-fg)", className)}>
+    <span data-slot="agent-tile" role="img" aria-label={label} title={title} className={cn("relative inline-grid size-[18px] shrink-0 place-items-center bg-(--track) text-(--fg2) sel:bg-(--accent-fg)/20 sel:text-(--accent-fg)", className)}>
       <Icon aria-hidden strokeWidth={1.75} className="size-3" />
       <span data-slot="agent-dot" data-state={dot} aria-hidden className="agent-dot" />
     </span>
