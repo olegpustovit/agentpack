@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -35,7 +36,7 @@ func (m *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { m.handler.S
 
 // IsPath reports whether the MCP server, its OAuth server or their metadata answer path.
 func IsPath(path string) bool {
-	return path == "/mcp" || strings.HasPrefix(path, "/oauth/") || strings.HasPrefix(path, "/.well-known/oauth-")
+	return path == "/mcp" || path == crew.MCPPath || strings.HasPrefix(path, "/oauth/") || strings.HasPrefix(path, "/.well-known/oauth-")
 }
 
 // baseURL is the origin the request addressed: loopback, or the public origin while it is on.
@@ -469,7 +470,7 @@ func (m *Server) revoke(w http.ResponseWriter, r *http.Request) {
 // Authenticate returns r carrying the actor of its valid MCP access token, or nil.
 func (m *Server) Authenticate(r *http.Request) *http.Request {
 	value := r.Header.Get("Authorization")
-	if !strings.HasPrefix(value, "Bearer ") {
+	if crewBearer(r) || !strings.HasPrefix(value, "Bearer ") {
 		return nil
 	}
 	var email string

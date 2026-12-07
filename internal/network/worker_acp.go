@@ -21,6 +21,7 @@ import (
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/acp/acptest"
+	"github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
@@ -52,7 +53,11 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 			return nil, nil, err
 		}
 	}
-	switch os.Getenv("AGENTPACK_TEST_ACP") {
+	fixtureMode := ""
+	if launch.Purpose != crew.Purpose {
+		fixtureMode = os.Getenv("AGENTPACK_TEST_ACP")
+	}
+	switch fixtureMode {
 	case "1":
 		if launch.ForkSessionID != "" {
 			return nil, nil, errors.New("forking is unavailable in ACP fixture mode")
@@ -129,6 +134,26 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 	if err != nil {
 		return nil, nil, err
 	}
+	if launch.Purpose == crew.Purpose {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		acpLaunch.Cmd.Dir = launchCtx.WorkspaceRoot
+		release, err := launch.crew.Isolate(ctx, acpLaunch.Cmd, launchCtx.WorkspaceRoot, launchCtx.Crew.Home, launch.tools.URL)
+		if release != nil {
+			acpLaunch.Release = func() error {
+				if release() != nil {
+					return errors.New("crew process isolation cleanup failed")
+				}
+				return nil
+			}
+		}
+		if err != nil || release == nil {
+			releaseACP(ctx, launch.Session.ID, acpLaunch.Release)
+			return nil, nil, errors.New("crew process isolation failed")
+		}
+		acpLaunch.Cmd.WaitDelay = 2 * time.Second
+	}
 	return startACPAgentProcess(ctx, launch, launchCtx, harness.Target, acpLaunch, sessionDir, conv, stageDone)
 }
 
@@ -198,13 +223,18 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	if cmd == nil {
 		return nil, nil, errors.New("harness ACP launch returned nil command")
 	}
+	restricted := launch.Purpose == crew.Purpose
 	workspace := launchCtx.WorkspaceRoot
 	stderr := &diagnosticStderr{}
-	defer func() {
-		if event := obs.From(ctx); event != nil {
-			event.Set("stderr", stderr.Redacted())
-		}
-	}()
+	var adapterStderr io.Writer = io.Discard
+	if !restricted {
+		adapterStderr = io.MultiWriter(os.Stderr, stderr)
+		defer func() {
+			if event := obs.From(ctx); event != nil {
+				event.Set("stderr", stderr.Redacted())
+			}
+		}()
+	}
 	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness}
 	// A fresh agent on a chat with history took it over from another agent: it gets that history once.
 	reader := ""
@@ -224,12 +254,15 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	log.SetReplaying(replaying)
 	defer log.SetReplaying(false)
 	client := acp.NewHarnessClient(workspace, log, broker)
+	client.Restricted = restricted
 	client.AutoApprove = conv.BypassingPermissions
 	client.Refuse = acpLaunch.Refuse
 	client.CodeModeDenied = acpLaunch.CodeModeDenied
-	client.StoreImage = conv.storeImage
+	if !restricted {
+		client.StoreImage = conv.storeImage
+	}
 	client.SuppressUserEcho = prompter.suppressUserEcho
-	process, err := connectACP(ctx, launch, workspace, &acpLaunch, client, io.MultiWriter(os.Stderr, stderr))
+	process, err := connectACP(ctx, launch, workspace, &acpLaunch, client, adapterStderr)
 	if err != nil {
 		closeACPEventLog(log)
 		return nil, nil, err
@@ -259,6 +292,11 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	// The agent outlives the request that started it: a reload's has a 90 s deadline. Only the
 	// handshake below stays bounded by it.
 	request := ctx
+	stopCrewWrite := func() bool { return false }
+	if restricted {
+		// SDK writes happen before it observes cancellation in its response wait.
+		stopCrewWrite = context.AfterFunc(request, func() { _ = stdinWriter.Close() })
+	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	agentDone := make(chan struct{})
 	var stopping atomic.Bool
@@ -275,6 +313,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		}
 	}
 	cleanup := func() {
+		stopCrewWrite()
 		stopping.Store(true)
 		clearBridges()
 		conv.setShell(nil)
@@ -312,7 +351,9 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			event.Set("session_id", filepath.Base(sessionDir))
 			event.Set("harness", launch.Session.Harness)
 			event.Status = int(exitCode.Load())
-			event.Set("stderr", stderr.Redacted())
+			if !restricted {
+				event.Set("stderr", stderr.Redacted())
+			}
 			event.Fail(err)
 			event.End()
 		}
@@ -347,6 +388,12 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 				return err
 			}
 		}
+		if restricted {
+			if !initialize.AgentCapabilities.McpCapabilities.Http {
+				return errors.New("crew adapter requires HTTP MCP")
+			}
+			return nil
+		}
 		conv.configureACPGoal(initialize.Meta, prompter.pauseGoal)
 		return nil
 	}
@@ -356,7 +403,11 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	setup, err := initializeACPSession(handshake, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, acpLaunch.AuthenticateMethodID, launch.tools, beforeSession)
 	stopHandshake()
 	endHandshake()
-	done(err)
+	if restricted && err != nil {
+		done(errors.New("crew ACP handshake failed"))
+	} else {
+		done(err)
+	}
 	log.SetReplaying(false)
 	if err != nil {
 		cleanup()
@@ -369,7 +420,18 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		event.Set("session_id", launch.Session.ID)
 		event.End()
 	}
-	conv.setShell(newChatShell(ctx, client, process.shellEnv, launch, launchCtx, target))
+	if restricted {
+		if setup.AgentSessionID == "" {
+			cleanup()
+			return nil, nil, errors.New("crew adapter returned an empty ACP session ID")
+		}
+		client.BindRestrictedSession(sdkacp.SessionId(setup.AgentSessionID))
+		conv.crewPrompt = func(ctx context.Context, blocks []sdkacp.ContentBlock) (sdkacp.PromptResponse, error) {
+			return clientConn.Prompt(ctx, sdkacp.PromptRequest{SessionId: sdkacp.SessionId(setup.AgentSessionID), Prompt: blocks})
+		}
+	} else {
+		conv.setShell(newChatShell(ctx, client, process.shellEnv, launch, launchCtx, target))
+	}
 	prompter.ready(setup)
 	launch.Session.AgentSessionID = setup.AgentSessionID
 	conv.stderr = stderr
@@ -424,18 +486,23 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 	agentOutR, agentOutW := io.Pipe()
 	clientInR, clientInW := io.Pipe()
 	cmd.Stdout, cmd.Stderr, cmd.Dir = agentOutW, stderr, workspace
-	shellEnv := workerAgentEnvironment(launch.Environment, cmd.Env, workspace)
-	shellEnv = append(shellEnv, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
-	cmd.Env = shellEnv
-	if launch.secretsHome != "" {
-		cmd.Env = append(cmd.Env, agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)...)
+	var shellEnv []string
+	if !client.Restricted {
+		shellEnv = workerAgentEnvironment(launch.Environment, cmd.Env, workspace)
+		shellEnv = append(shellEnv, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
+		cmd.Env = shellEnv
+		if launch.secretsHome != "" {
+			cmd.Env = append(cmd.Env, agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)...)
+		}
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open ACP adapter stdin: %w", err), acpLaunch.Finished())
 	}
 	rewriter := &rewriteStdin{w: stdin, rewrite: func(line []byte) []byte {
-		line = acp.AddSessionCapabilities(line)
+		if !client.Restricted {
+			line = acp.AddSessionCapabilities(line)
+		}
 		if acpLaunch.Rewrite != nil {
 			line = acpLaunch.Rewrite(line)
 		}
@@ -505,8 +572,12 @@ func agentCapabilitiesView(capabilities sdkacp.AgentCapabilities) *session.Agent
 	return view
 }
 
-func initializeACPClient(ctx context.Context, conn *sdkacp.ClientSideConnection, authenticateMethodID string) (sdkacp.InitializeResponse, error) {
-	initialize, err := conn.Initialize(ctx, acp.InitializeRequest())
+func initializeACPClient(ctx context.Context, conn *sdkacp.ClientSideConnection, authenticateMethodID string, restricted bool) (sdkacp.InitializeResponse, error) {
+	request := acp.InitializeRequest()
+	if restricted {
+		request.ClientCapabilities = sdkacp.ClientCapabilities{}
+	}
+	initialize, err := conn.Initialize(ctx, request)
 	if err != nil {
 		return sdkacp.InitializeResponse{}, fmt.Errorf("acp initialize: %w", err)
 	}
@@ -538,7 +609,7 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 	if loadID != "" && forkSessionID != "" {
 		return acpSessionSetup{}, errors.New("ACP session cannot be resumed and forked at the same time")
 	}
-	initialize, err := initializeACPClient(initCtx, conn, authenticateMethodID)
+	initialize, err := initializeACPClient(initCtx, conn, authenticateMethodID, tools.name == crew.MCPName)
 	if err != nil {
 		return acpSessionSetup{}, err
 	}
@@ -691,6 +762,15 @@ func workerLaunchContext(launch WorkerLaunch) (base.LaunchContext, error) {
 	}
 	if !filepath.IsAbs(workspace) {
 		return base.LaunchContext{}, errors.New("workspace must be absolute")
+	}
+	if launch.Purpose == crew.Purpose {
+		if launch.crew == nil || launch.crew.Isolate == nil || !crew.Supported(launch.Session.Harness) || launch.StageInWorker || launch.ForkSessionID != "" || launch.Session.AgentSessionID != "" {
+			return base.LaunchContext{}, errors.New("invalid private crew launch")
+		}
+		return base.LaunchContext{WorkspaceRoot: workspace, Crew: &base.CrewLaunch{
+			Adapter: launch.crew.Adapter, Claude: launch.crew.Claude, OAuthToken: launch.crew.OAuthToken,
+			Home: filepath.Join(filepath.Dir(workspace), "home"), Model: launch.crewModel,
+		}}, nil
 	}
 	definition := sessionDefinitionRoot(launch.Session.DefinitionRoot, workspace)
 	modeName := launch.Session.Mode
@@ -1045,7 +1125,7 @@ func listACPAgentSessions(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	}
 	initCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	if _, err := initializeACPClient(initCtx, clientConn, acpLaunch.AuthenticateMethodID); err != nil {
+	if _, err := initializeACPClient(initCtx, clientConn, acpLaunch.AuthenticateMethodID, false); err != nil {
 		return nil, err
 	}
 	cwd := workspace

@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	packmcp "github.com/olegpustovit/agentpack/internal/mcp"
@@ -270,6 +271,8 @@ type Server struct {
 	// Fetcher fetches Client ID Metadata Documents; nil uses metadataFetcher. Tests point it at a local server.
 	Fetcher *http.Client
 
+	crewGrants sync.Map // token digest -> *crewGrant
+
 	agentTasks     sync.Map         // task IDs whose answer is being delivered
 	agentTaskSeen  map[string]int64 // last_seq each asked chat had at the last pass; owned by RunTasks
 	agentTaskRetry time.Time        // when undelivered answers are tried again; owned by RunTasks
@@ -294,6 +297,7 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 	m.codeCat = newCatalog()
 	m.codeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: codeInstructions})
 	m.buildMCPServer(m.codeMCP, m.codeCat, true)
+	crewStream := newCrewStream()
 	getServer := m.mcpForRequest
 	chatStream := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	// The OAuth path validates Host and Origin before the SDK sees the public Host via a loopback proxy.
@@ -322,6 +326,10 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.URL.Path == crew.MCPPath || crewBearer(r) {
+			m.serveCrew(w, r, crewStream)
+			return
+		}
 		if ChatBearer(r) {
 			m.serveChatTools(w, r, chatStream)
 			return
@@ -363,6 +371,9 @@ func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode bool)
 }
 
 func (m *Server) mcpForRequest(r *http.Request) *mcp.Server {
+	if r != nil && (crewBearer(r) || r.URL.Path == crew.MCPPath) {
+		return nil
+	}
 	if r == nil || !ChatBearer(r) {
 		return m.stdMCP
 	}
