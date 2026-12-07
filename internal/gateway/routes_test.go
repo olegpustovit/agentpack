@@ -79,7 +79,7 @@ func TestRouteTableCoversMux(t *testing.T) {
 func TestRoutePoliciesArePinned(t *testing.T) {
 	publicRoutes := []string{"/", "GET /healthz", "GET /mcp-oauth/callback", "GET /api/config", "GET /api/status", "POST /api/claim", "POST /api/login"}
 	ownerRoutes := []string{
-		"POST /api/node/update", "POST /api/node/stop", "POST /api/exec", "POST /api/mcp/servers", "GET /api/projects/mcp-command", "PUT /api/projects/settings", "POST /api/settings/sharing",
+		"POST /api/node/update", "POST /api/node/stop", "POST /api/exec", "POST /api/mcp/servers", "GET /api/projects/mcp-command", "PUT /api/projects/settings", "POST /api/projects/pack", "POST /api/settings/sharing",
 		"POST " + replicationPrefix + "peers", "DELETE " + replicationPrefix + "peers/{peer}", "POST " + replicationPrefix + "sync",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",
 		"DELETE /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/logout", "GET /api/agents/shared",
@@ -171,7 +171,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"POST /api/library/agentpacks/{id}/resolve", "GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview",
 		"POST /api/library/agentpacks/{id}/revisions/{revision}/restore",
 		"GET /api/identity", "GET /api/machine", "GET /api/events", "GET /api/agent-sessions", "GET /api/recent", "DELETE /api/recent", "GET /api/packages",
-		"POST /api/packages", "DELETE /api/packages", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
+		"POST /api/packages", "DELETE /api/packages", "POST /api/projects/pack", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
 		"GET /api/worktrees/settings", "PUT /api/worktrees/settings", "POST /api/worktrees/clean",
 		"POST /api/worktrees/remove", "POST /api/worktrees/push", "GET /api/limits", "POST /api/limits/refresh", "GET /api/ui-usage", "GET /api/agents",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",

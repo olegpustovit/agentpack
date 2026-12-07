@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -43,7 +44,7 @@ func ProjectOriginFromConfig(checkout string) string {
 		return ""
 	}
 	if origin := cfg.Remotes["origin"]; origin != nil && len(origin.URLs) > 0 {
-		key := NormalizeProjectOrigin(origin.URLs[0])
+		key := ResolveProjectOrigin(context.Background(), origin.URLs[0])
 		if !strings.HasPrefix(key, "file://") {
 			return key
 		}
@@ -56,6 +57,9 @@ func ProjectDefinition(home, workspace string, autoBind bool) (definition, bound
 	abs, err := filepath.Abs(workspace)
 	if err != nil {
 		return "", "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
 	}
 	checkout, repo := paths.CheckoutDefinition(abs)
 	if checkout != "" && repo != "" {

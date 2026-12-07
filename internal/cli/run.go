@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/gateway"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
@@ -121,6 +122,8 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 		return runner.runSessionWorker(ctx, invocation.Args)
 	case "gateway":
 		return runner.runGateway(ctx, invocation)
+	case "pack":
+		return runner.runPack(ctx, invocation)
 	case "service":
 		return runner.runNetworkService(ctx, invocation.Args)
 	case "deploy":
@@ -150,7 +153,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 	root := packContext.DefinitionRoot
 	workspace := packContext.WorkspaceRoot
 	runner.Service.WorkspaceRoot = workspace
-	if definitionMutation(invocation) {
+	if definitionMutation(invocation) && invocation.Command != "add" {
 		held, release, lockErr := packSync.LockDefinition(ctx, root)
 		if lockErr != nil {
 			return 1, lockErr
@@ -185,12 +188,30 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 				}
 			}
 			var added []lockfile.Package
-			if hasPlugin {
-				var pkg lockfile.Package
-				pkg, err = runner.Service.AddPlugin(ctx, root, args[0], plugin)
-				added = []lockfile.Package{pkg}
+			home, homeErr := paths.UserAgentpackHome()
+			if homeErr != nil {
+				return 1, homeErr
+			}
+			explicit := invocation.Global.Env != "" || invocation.Global.DefinitionRoot != "" || invocation.Global.ProjectRoot != ""
+			change := func(ctx context.Context, definition string) error {
+				var err error
+				if hasPlugin {
+					var pkg lockfile.Package
+					pkg, err = runner.Service.AddPlugin(ctx, definition, args[0], plugin)
+					added = []lockfile.Package{pkg}
+				} else {
+					added, err = runner.Service.AddAll(ctx, definition, args[0])
+				}
+				return err
+			}
+			if explicit {
+				held, release, lockErr := packSync.LockDefinition(ctx, root)
+				if lockErr != nil {
+					return 1, lockErr
+				}
+				err = errors.Join(change(held, root), release())
 			} else {
-				added, err = runner.Service.AddAll(ctx, root, args[0])
+				root, err = gateway.EditLocalProjectPack(ctx, home, workspace, root, true, change)
 			}
 			if err == nil && !invocation.Global.Quiet {
 				if len(added) > 1 {

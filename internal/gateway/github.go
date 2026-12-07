@@ -658,6 +658,11 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 			input.Carry = false
 		}
 	}
+	if g.options.Library.Store != nil {
+		if key, _, _, err := packIdentity(ctx, g.store, top); err == nil && key != "" {
+			g.projectPackState(ctx, key, top)
+		}
+	}
 	input.Directory = top
 	return nil
 }

@@ -122,6 +122,9 @@ func (runner Runner) rootCommand(original []string, exitCode *int) *cobra.Comman
 		return command
 	}
 	addDefinitionCommands(root, leaf)
+	pack := leaf("pack", "Show the current project pack location")
+	pack.AddCommand(leaf("eject", "Stage the pack files in this checkout"), leaf("fold", "Move the pack into agentpack and stage its removal"))
+	root.AddCommand(pack)
 	root.AddCommand(runner.logsCommand())
 	worker := leaf("session-worker", "Own a private agent terminal session")
 	worker.Hidden = true

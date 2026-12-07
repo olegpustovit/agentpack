@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -280,6 +281,7 @@ type optionalFile struct {
 }
 
 type restoreJournal struct {
+	PackFold     *PackFold   `json:"pack_fold,omitempty"`
 	Project      string      `json:"project"`
 	Manifest     []byte      `json:"manifest"`
 	Lock         []byte      `json:"lock"`
@@ -363,6 +365,9 @@ func (s *Store) Recover(directory string) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("restore destination must be a real directory")
 	}
+	if journal.PackFold != nil {
+		return nil
+	}
 	if err := restoreOne(paths.ManifestPath(root), journal.Manifest, journal.HadManifest, journal.ManifestMode); err != nil {
 		return err
 	}
@@ -427,7 +432,7 @@ func PendingRestore(home, directory string) (bool, error) {
 	if err := validateJournal(data, journal, project); err != nil {
 		return false, err
 	}
-	return true, nil
+	return journal.PackFold == nil, nil
 }
 
 func readRegularOptional(path string) ([]byte, bool, os.FileMode, error) {
@@ -464,4 +469,125 @@ func restoreOne(path string, data []byte, exists bool, mode os.FileMode) error {
 		return nil
 	}
 	return writeAtomic(path, data, mode)
+}
+
+// PackFold records a forward-only fold after its Library snapshot is durable.
+// The two source files remain in the journal until Git has staged their removal.
+type PackFold struct {
+	Key, Directory, Revision string
+}
+
+func (s *Store) BeginPackFold(fold PackFold, revision Revision) error {
+	root, err := canonicalDirectory(fold.Directory)
+	if err != nil {
+		return err
+	}
+	manifest, hadManifest, manifestMode, err := readRegularOptional(paths.ManifestPath(root))
+	if err != nil {
+		return err
+	}
+	lock, hadLock, lockMode, err := readRegularOptional(paths.LockPath(root))
+	if err != nil {
+		return err
+	}
+	if !hadManifest || !hadLock {
+		return fmt.Errorf("fold needs agentpack.toml and pack.lock")
+	}
+	expectedManifest, expectedLock, err := s.restoreBytes(revision)
+	if err != nil {
+		return err
+	}
+	if !sameTOML(manifest, expectedManifest) || !sameTOML(lock, expectedLock) {
+		return ErrPreviewChanged
+	}
+	journal := restoreJournal{Project: root, Manifest: manifest, Lock: lock, HadManifest: true, HadLock: true, ManifestMode: manifestMode, LockMode: lockMode, PackFold: &fold}
+	_, err = s.writeJournal(root, journal)
+	return err
+}
+
+func (s *Store) PendingPackFolds() ([]PackFold, error) {
+	entries, err := os.ReadDir(filepath.Join(s.root, transactionsDir))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var folds []PackFold
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		data, err := readRegular(filepath.Join(s.root, transactionsDir, entry.Name()))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var journal restoreJournal
+		if err := json.Unmarshal(data, &journal); err != nil {
+			return nil, err
+		}
+		if journal.PackFold != nil {
+			folds = append(folds, *journal.PackFold)
+		}
+	}
+	return folds, nil
+}
+
+func (s *Store) FinishPackFold(fold PackFold, stage func() error) error {
+	hash, err := paths.ProjectPathHash(fold.Directory)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.root, transactionsDir, hash+".json")
+	data, err := readRegular(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var journal restoreJournal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		return err
+	}
+	root, err := canonicalDirectory(fold.Directory)
+	if err != nil {
+		return err
+	}
+	if err := validateJournal(data, journal, root); err != nil {
+		return err
+	}
+	if journal.PackFold == nil || *journal.PackFold != fold {
+		return ErrPreviewChanged
+	}
+	snapshot, err := readReviewSnapshot(root)
+	if err != nil {
+		return err
+	}
+	if snapshot.hadManifest && !bytes.Equal(snapshot.manifest, journal.Manifest) || snapshot.hadLock && !bytes.Equal(snapshot.lock, journal.Lock) {
+		return ErrPreviewChanged
+	}
+	if err := stage(); err != nil {
+		return err
+	}
+	return removeDurable(path)
+}
+
+// CheckPackDestination leaves a checkout's existing, different files in place.
+func (s *Store) CheckPackDestination(revision Revision, directory string) error {
+	current, err := readReviewSnapshot(directory)
+	if err != nil {
+		return err
+	}
+	manifest, lock, err := s.restoreBytes(revision)
+	if err != nil {
+		return err
+	}
+	if current.hadManifest && !sameTOML(current.manifest, manifest) || current.hadLock && !sameTOML(current.lock, lock) {
+		return fmt.Errorf("This checkout already has different pack files")
+	}
+	return nil
 }

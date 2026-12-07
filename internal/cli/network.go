@@ -244,6 +244,13 @@ func (runner Runner) startRemoteSession(ctx context.Context, home, executable st
 	if !known && !browserStart {
 		return "", errors.New("folder has not been used before; launch an agent locally before starting it remotely")
 	}
+	definition, binding, err := network.ProjectDefinition(home, info.Directory, true)
+	if err != nil {
+		return "", err
+	}
+	if definition != "" || binding != "" {
+		info.DefinitionRoot = firstNonEmpty(definition, binding)
+	}
 	if info.DefinitionRoot == "" {
 		pack, err := resolveInvocationContext(Invocation{Global: Global{WorkspaceRoot: info.Directory}}, true)
 		if err != nil {

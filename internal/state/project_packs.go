@@ -1,0 +1,45 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+type ProjectPack struct {
+	Key, Location, AgentpackID, Name string
+}
+
+func (s *Store) ProjectPack(ctx context.Context, key string) (ProjectPack, error) {
+	pack := ProjectPack{Key: key}
+	err := s.Reader.QueryRowContext(ctx, "SELECT location,agentpack_id,name FROM project_packs WHERE key=?", key).Scan(&pack.Location, &pack.AgentpackID, &pack.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return pack, err
+}
+
+func (s *Store) PutProjectPack(ctx context.Context, pack ProjectPack) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO project_packs(key,location,agentpack_id,name) VALUES(?,?,?,?)
+ ON CONFLICT(key) DO UPDATE SET location=excluded.location,agentpack_id=excluded.agentpack_id,name=excluded.name
+ WHERE location<>excluded.location OR agentpack_id<>excluded.agentpack_id OR name<>excluded.name`,
+		pack.Key, pack.Location, pack.AgentpackID, pack.Name)
+	return err
+}
+
+func (s *Store) ProjectPacks(ctx context.Context) ([]ProjectPack, error) {
+	rows, err := s.Reader.QueryContext(ctx, "SELECT key,location,agentpack_id,name FROM project_packs")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var packs []ProjectPack
+	for rows.Next() {
+		var pack ProjectPack
+		if err := rows.Scan(&pack.Key, &pack.Location, &pack.AgentpackID, &pack.Name); err != nil {
+			return nil, err
+		}
+		packs = append(packs, pack)
+	}
+	return packs, rows.Err()
+}

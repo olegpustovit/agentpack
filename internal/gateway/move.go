@@ -740,7 +740,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	if err != nil {
 		return moveReady{}, errors.New("the chat's folder is not in the checkout")
 	}
-	return moveReady{Directory: directory, WorktreeOf: main, DefinitionRoot: g.definitionRootFor(ctx, main), FolderID: folderID, Branch: branch}, nil
+	return moveReady{Directory: directory, WorktreeOf: main, DefinitionRoot: g.definitionRootFor(ctx, main, directory), FolderID: folderID, Branch: branch}, nil
 }
 
 // resolveProjectPath returns an existing checkout with the same normalized origin, or the next free

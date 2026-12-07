@@ -130,12 +130,25 @@ func (g *Gateway) newSessionWorktree(ctx context.Context, actor session.Actor, m
 		event.Fail(err)
 		return "", err
 	}
+	if key, _, _, err := packIdentity(ctx, g.store, created.Directory); err == nil && key != "" {
+		g.projectPackState(ctx, key, created.Directory)
+	}
 	return created.Directory, nil
 }
 
 // definitionRootFor is what a session in a worktree of main uses for packages and modes: the main
 // folder's own definition root, so staging, logins and MCP sign-ins stay the project's.
-func (g *Gateway) definitionRootFor(ctx context.Context, main string) string {
+func (g *Gateway) definitionRootFor(ctx context.Context, main, workspace string) string {
+	if definition, bound, err := network.ProjectDefinition(g.options.Home, workspace, true); err == nil {
+		if definition != "" {
+			return definition
+		}
+		if bound != "" {
+			return bound
+		}
+	} else {
+		recordPackError(ctx, "resolve worktree pack", err)
+	}
 	recent, err := network.RecentIn(ctx, g.store.Reader)
 	if err == nil {
 		for _, entry := range recent {

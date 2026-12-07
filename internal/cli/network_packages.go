@@ -44,11 +44,13 @@ func (runner Runner) restartStaleSessions(ctx context.Context, definitionRoot st
 }
 
 func (runner Runner) installNetworkPackage(ctx context.Context, directory, spec string, restart bool, previewDigest string) error {
-	return runner.changeNetworkProject(ctx, directory, restart, func(ctx context.Context, root string) error {
+	return runner.changeNetworkProject(ctx, directory, restart, true, func(ctx context.Context, root string) error {
 		if err := registry.CheckInstallPreview(root, spec, previewDigest); err != nil {
 			return err
 		}
-		_, err := runner.Service.AddAll(ctx, root, spec)
+		service := runner.Service
+		service.WorkspaceRoot = directory
+		_, err := service.AddAll(ctx, root, spec)
 		return err
 	})
 }
@@ -59,43 +61,37 @@ func (runner Runner) installNetworkMCP(ctx context.Context, directory string, in
 	if err != nil {
 		return err
 	}
-	return runner.changeNetworkProject(ctx, directory, restart, func(ctx context.Context, root string) error {
+	return runner.changeNetworkProject(ctx, directory, restart, true, func(ctx context.Context, root string) error {
 		return runner.addMCPServer(ctx, root, input.Name, server, false, true)
 	})
 }
 
 // changeNetworkProject applies a gateway install under the definition lock, captures the
 // project for the Library, and restarts the running agents the change affects.
-func (runner Runner) changeNetworkProject(ctx context.Context, directory string, restart bool, change func(ctx context.Context, root string) error) error {
+func (runner Runner) changeNetworkProject(ctx context.Context, directory string, restart, install bool, change func(ctx context.Context, root string) error) error {
 	packContext, err := resolveInvocationContext(Invocation{Global: Global{WorkspaceRoot: directory}}, true)
 	if err != nil {
 		return err
 	}
-	held, release, err := packSync.LockDefinition(ctx, packContext.DefinitionRoot)
+	home, err := paths.UserAgentpackHome()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if release != nil {
-			_ = release()
-		}
-	}()
-	if err := change(held, packContext.DefinitionRoot); err != nil {
+	definition, err := gateway.EditLocalProjectPack(ctx, home, directory, packContext.DefinitionRoot, install, change)
+	if err != nil {
 		return err
 	}
-	captureErr := captureNetworkEnvironment(packContext.DefinitionRoot, directory, "")
-	if captureErr != nil {
-		captureErr = fmt.Errorf("project settings saved, but Library capture failed: %w", captureErr)
+	var captureErr error
+	if paths.FoldedPathBase(definition, directory) == definition {
+		captureErr = captureNetworkEnvironment(definition, directory, "")
+		if captureErr != nil {
+			captureErr = fmt.Errorf("project settings saved, but Library capture failed: %w", captureErr)
+		}
 	}
 	if !restart {
 		return captureErr
 	}
-	// A restarting worker takes the definition lock to stage its new environment.
-	if err := release(); err != nil {
-		return errors.Join(captureErr, err)
-	}
-	release = nil
-	reloadErr := runner.restartStaleSessions(ctx, packContext.DefinitionRoot)
+	reloadErr := runner.restartStaleSessions(ctx, definition)
 	if reloadErr != nil {
 		reloadErr = errors.Join(gateway.ErrProjectReload, reloadErr)
 	}
@@ -193,7 +189,8 @@ func readProjectMCP(directory, name string) (registry.MCPServerInput, error) {
 }
 
 func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.ProjectSettingsInput) error {
-	return runner.changeNetworkProject(ctx, input.Directory, true, func(ctx context.Context, root string) (err error) {
+	return runner.changeNetworkProject(ctx, input.Directory, true, len(input.Add)+len(input.Servers) > 0, func(ctx context.Context, root string) (err error) {
+		runner.Service.WorkspaceRoot = input.Directory
 		loginPath, err := paths.ProjectMCPLoginsPath(root)
 		if err != nil {
 			return err

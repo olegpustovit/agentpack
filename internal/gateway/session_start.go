@@ -108,7 +108,7 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 			gitFailure(w, r, http.StatusUnprocessableEntity, err, map[string]any{"field": "worktree"})
 			return
 		}
-		input.Directory, definitionRoot = directory, g.definitionRootFor(r.Context(), main)
+		input.Directory, definitionRoot = directory, g.definitionRootFor(r.Context(), main, directory)
 	}
 	info := session.SessionInfo{
 		Directory: input.Directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
@@ -563,7 +563,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		if main, _, err := worktreeMain(ctx, folder, info.Directory); err == nil && g.startableDirectory(ctx, actor, main) {
 			info.WorktreeOf = main
 			if info.DefinitionRoot == "" {
-				info.DefinitionRoot = g.definitionRootFor(ctx, main)
+				info.DefinitionRoot = g.definitionRootFor(ctx, main, info.Directory)
 			}
 		} else if !g.startableDirectory(ctx, actor, info.Directory) {
 			return session.SessionInfo{}, errUnknownFolder
@@ -749,7 +749,7 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 		if err != nil {
 			return session.SessionInfo{}, &sessionWorktreeError{err}
 		}
-		definitionRoot = g.definitionRootFor(ctx, main)
+		definitionRoot = g.definitionRootFor(ctx, main, directory)
 	}
 	launched, err := g.startSession(ctx, actor, session.SessionInfo{
 		ID: input.ID, Directory: directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
@@ -816,7 +816,7 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 				}
 			}
 			if err == nil {
-				info.DefinitionRoot = g.definitionRootFor(startCtx, main)
+				info.DefinitionRoot = g.definitionRootFor(startCtx, main, info.Directory)
 				_, err = g.store.DB.ExecContext(startCtx, "UPDATE sessions SET directory=?,folder_id=?,worktree_of=?,definition_root=? WHERE id=? AND node_id="+state.LocalNodeSQL,
 					info.Directory, info.FolderID, info.WorktreeOf, info.DefinitionRoot, info.ID)
 			}

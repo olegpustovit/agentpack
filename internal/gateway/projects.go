@@ -28,6 +28,7 @@ func (g *Gateway) registerProjects(mux routeRegistrar) {
 	mux.HandleFunc("PUT /api/projects/settings", g.saveProjectSettings)
 	mux.HandleFunc("GET /api/projects/mcp-command", g.serveProjectMCPCommand)
 	mux.HandleFunc("GET /api/projects", g.serveProjects)
+	mux.HandleFunc("POST /api/projects/pack", g.serveProjectPack)
 	mux.HandleFunc("GET /api/projects/files", g.serveProjectFiles)
 	mux.HandleFunc("GET /api/folders", g.serveFolders)
 	mux.HandleFunc("POST /api/folders", serveCreateFolder)
@@ -163,6 +164,7 @@ type ProjectLaunch struct {
 
 // ProjectRow is one folder. Launches are unique per harness and mode, newest first.
 type ProjectRow struct {
+	Pack              PackState                `json:"pack"`
 	Directory         string                   `json:"directory"`
 	Name              string                   `json:"name"`
 	ProjectOrigin     string                   `json:"project_origin,omitempty"`
@@ -280,6 +282,11 @@ func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, 
 		wg.Add(1)
 		go func(row *ProjectRow) {
 			defer wg.Done()
+			if g.options.Library.Store != nil {
+				if key, _, _, err := packIdentity(ctx, g.store, row.Directory); err == nil {
+					row.Pack = g.projectPackState(ctx, key, row.Directory)
+				}
+			}
 			// One big checkout on a busy machine must not hold the page: a folder read before answers with
 			// its last state while the read refreshes it in the background, and a new one waits at most
 			// projectGitWait.
