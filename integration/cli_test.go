@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 	if runtime.GOOS == "windows" {
 		agentpackBinary += ".exe"
 	}
-	command := exec.Command("go", "build", "-o", agentpackBinary, "./cmd/agentpack")
+	command := exec.Command("go", "build", "-tags", "agentpack_integration", "-o", agentpackBinary, "./cmd/agentpack")
 	command.Dir = repositoryRoot
 	if output, err := command.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(buildRoot)
