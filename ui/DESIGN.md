@@ -13,7 +13,7 @@ The Folio kit for the gateway web UI: a tinted **canvas** for navigation (toolba
    - **Accents & status:** `--accent` (text, links, bars), `--accent-fill` (any fill under `--on-accent` text; ≥ 4.5:1 in both schemes), `--on-accent`, `--accent-tint`, `--control-edge` (checkbox and field boundaries; ≥ 3:1), `--ok`, `--warn`, `--danger`, `--idle`, plus legible word tones (`--ok-word`, `--warn-word`, `--danger-word`) and diff fills (`--add*`, `--del*`).
    - **Elevation:** `--e-ctl`, `--e-page`, `--e-pop`, `--e-sheet` (0.5 px rim + contact shadow). Blur stays on menus (`--menu`) only — never on surfaces content scrolls under.
    - **Geometry & rhythm:** Space steps `--s1…--s9` (2, 4, 6, 8, 12, 16, 20, 24, 32 px), `--gutter` 8 px, dialog `--dlg-pad` 20 px and `--dlg-gap` 16 px. Concentric radii: `--r-xs` 4, `--r-row` 6, `--r-ctl` 7, `--r-pop` 10, `--r-page` 12, `--r-sheet` 16, `--r-pill` 999 px.
-   - **Charts:** `--series-1…--series-6` (Claude 1, Codex 2, Grok 3, Cursor 4, OMP 5, other 6 = `--fg3`). Bars are thin and rounded, average is a dashed `--fg3` rule, axis sits on the right; the Usage heatmap uses a neutral graphite ramp.
+   - **Charts:** `--series-1…--series-6` (Claude 1, Codex 2, Grok 3, Cursor 4, OMP 5, other 6 = `--fg3`). Bars are thin and rounded, average is a dashed `--fg3` rule, axis sits on the right.
 3. **Density & safe areas** — Compact defaults switch to touch under `@media (max-width: 760px), (pointer: coarse)` or `:root[data-density=touch]`. `--safe-t/b/l/r` read `env(safe-area-inset-*, 0px)`. At `≤ 760 px` the window flattens to one full-bleed surface (`--canvas: var(--page)`) with a faint `--chrome` tint on the toolbar and tab bar.
 
 **Legacy aliases & shadcn mapping:** Legacy names (`--window`, `--chrome`, `--sidebar`, `--control`, `--field`, `--track`, `--fg*`, `--sep*`, `--fs*`, `--shadow-*`) alias layer 2 so existing components keep working until migrated. shadcn tokens map onto the kit tokens; because `--accent` collides, `@theme inline` points `--color-accent` at `--accent-ui` (`--accent-soft`) and `--color-primary` at `--primary` (`--accent-fill`). All base rules live inside `@layer base` so utilities always win.
@@ -70,7 +70,7 @@ Components live in `ui/src/components/kit/` (shell pieces in `ui/src/features/sh
 | `PopupSelect` | `Select` | Replaces native `<select>`. Menu surface with left check column; `danger` items get their own group and turn the trigger red with a shield |
 | `Banner` | plain | Inside a pane, top of its scroller. Icon, one sentence, optional action. Tones: `info`, `warn`, `danger` |
 | `StatusDot` | plain | See State vocabulary. Always paired with a word or `aria-label` + tooltip |
-| `Inspector`, `InspectorHead`, `KeyValue`, `Section` | plain | Detail views cap at 1180 px, two columns at ≥ 1260 px. Session `ConversationInspector` sits inside the page as an Xcode-style ruled column: no outer padding, 12 px (`--s5`) side inset per section, full-width 0.5 px dividers between sections, none above the first section (16 px top inset) |
+| `Inspector`, `KeyValue`, `Section` | plain | Detail views cap at 1180 px, two columns at ≥ 1260 px. Session `ConversationInspector` sits inside the page as an Xcode-style ruled column: no outer padding, 12 px (`--s5`) side inset per section, full-width 0.5 px dividers between sections, none above the first section (16 px top inset) |
 | `DataGrid` | `<table>` | Sticky `--head-h` header, `--row-h` rows, fixed layout, resizable columns |
 | `Meter` | `<meter>` | 6 px rounded bar, accent fill; warn ≤ 20% left, danger ≤ 5%. Hidden when unknown |
 | `Hash` | `<code>` | First 7 characters, full value in tooltip, click copies silently |
@@ -90,7 +90,7 @@ Three durations (`--dur-1` 120 ms, `--dur-2` 200 ms, `--dur-3` 320 ms) and one e
 |---|---|
 | Activity viewer | Fades in 3 px (`--dur-2`); text folds into history icon (`--dur-3`) |
 | Sheets | Drop 8 px from toolbar (`--dur-2`); slide from bottom edge on phone |
-| Usage charts & heatmap | Bars grow from baseline once per range change (`--dur-3`); heatmap cells fade in |
+| Usage chart | Bars grow from baseline once per range change (`--dur-3`) |
 | Popup entry | Fade, scale and shift (`--dur-1`). Anchored popups shift away from their anchor as they enter |
 | Segments and toolbar views | The thumb starts under the selected item. Position and width slide on later selections (`--dur-2`) |
 | Toolbar view changes | The new pane fades in and settles from `--enter-shift` (`--dur-2`) |

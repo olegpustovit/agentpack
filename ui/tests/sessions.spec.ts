@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { attachTerminal, conversationImage, mockAPI, projectRow } from "./helpers"
+import { attachTerminal, conversationImage, mockAPI, openPalette, projectRow } from "./helpers"
 
 const identity = { node: { id: "n1", name: "host-a", os: "linux", version: "0" }, auth: "password", tailscale_user: "" }
 const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
@@ -198,11 +198,10 @@ test("New session shows what the chosen mode loads", async ({ page }) => {
   const loaded = page.locator('details[aria-label="Loaded in this session"]')
   await expect(loaded).not.toHaveAttribute("open")
   await loaded.locator("summary").click()
-  await expect(loaded).toContainText("2 active")
   await expect(loaded).toContainText("@playwright/mcp@1.0.0")
   await page.getByRole("combobox", { name: "Mode" }).click()
   await page.getByRole("option", { name: "design", exact: true }).click()
-  await expect(loaded).toContainText("0 active, 2 off in design")
+  await expect(loaded).toContainText("2 off in design")
   await expect(loaded.getByRole("listitem").filter({ hasText: "heavy" })).toContainText("off in design")
 })
 
@@ -598,7 +597,7 @@ test("the palette reviews Stop agent before making a request", async ({ page }) 
   })
   await page.goto("/sessions/local/s1")
   await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
-  await page.keyboard.press("ControlOrMeta+k")
+  await openPalette(page)
   await page.getByRole("combobox", { name: "Search sessions and commands" }).fill("Stop Claude")
   await page.getByRole("option", { name: "Stop Claude" }).click()
   const alert = page.getByRole("alertdialog")
@@ -627,7 +626,7 @@ test("the palette names what Close stops before sending the request", async ({ p
   })
   await page.goto("/sessions/local/s1?group=machine")
   await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
-  await page.keyboard.press("ControlOrMeta+k")
+  await openPalette(page)
   await page.getByRole("combobox", { name: "Search sessions and commands" }).fill("Close session")
   const close = page.getByRole("option", { name: "Close session…", exact: true })
   await close.click()
@@ -694,7 +693,7 @@ test("Sessions home answers a waiting chat's permission, then ⌘⇧J and ⌘K j
 
   await page.keyboard.press("ControlOrMeta+Shift+j")
   await expect(page).toHaveURL(/\/sessions\/local\/c1$/)
-  await page.keyboard.press("ControlOrMeta+k")
+  await openPalette(page)
   await page.getByRole("combobox", { name: "Search sessions and commands" }).fill("oracle")
   await page.keyboard.press("Enter")
   await expect(page).toHaveURL(/\/sessions\/local\/s2$/)

@@ -17,9 +17,8 @@ const views: { name: string; path: string; ready: (page: Page) => Locator }[] = 
   { name: "sessions", path: "/sessions", ready: (page) => page.getByRole("heading", { level: 1, name: "Sessions" }) },
   { name: "conversation", path: "/sessions/local/local-one", ready: (page) => page.locator('[data-slot="agent-message"]').first() },
   { name: "machines", path: "/machines/peer-1", ready: (page) => page.getByRole("heading", { level: 1, name: "Build server" }) },
-  { name: "topology", path: "/machines/topology", ready: (page) => page.getByRole("heading", { level: 1, name: "Topology" }) },
+  { name: "topology", path: "/machines/topology", ready: (page) => page.getByRole("heading", { level: 1, name: "Machines" }) },
   { name: "usage", path: "/usage", ready: (page) => page.locator('[data-slot="usage-hero"]') },
-  { name: "limits", path: "/usage/limits", ready: (page) => page.getByRole("list", { name: "Limits" }).getByRole("listitem").first() },
   { name: "general", path: "/settings/general", ready: (page) => page.getByRole("link", { name: "Sharing" }) },
   { name: "vault", path: "/settings/connections", ready: (page) => page.getByRole("button", { name: "Sign in to Cursor CLI…" }) },
 ]

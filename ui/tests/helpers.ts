@@ -148,3 +148,11 @@ export async function attachTerminal(page: Page, { terminalState = {}, holdRepla
   })
   return controls
 }
+
+// Shift keeps the shortcut working when a terminal has focus, where Ctrl+K alone is the shell's kill-line.
+export async function openPalette(page: Page) {
+  await page.keyboard.press("ControlOrMeta+Shift+K")
+  const search = page.getByRole("combobox", { name: "Search sessions and commands" })
+  await expect(search).toBeVisible()
+  return search
+}

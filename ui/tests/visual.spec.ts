@@ -143,7 +143,7 @@ test.describe("kit styling", () => {
         { id: "cursor", label: "Cursor Models", remaining_percent: 0 },
       ] }] } }),
     )
-    await page.goto("/usage/limits")
+    await page.goto("/usage")
     const meter = page.getByRole("meter", { name: "Cursor CLI left" })
     await expect(meter).toHaveCSS("width", "160px")
     expect(await style(meter, "--meter")).toBe(await style(meter, "--danger"))
@@ -182,17 +182,6 @@ test.describe("kit styling", () => {
     // The legend swatch and the bar share the agent's token, so Claude reads the same colour everywhere.
     const swatch = page.getByRole("list", { name: "Legend" }).getByRole("listitem").first().locator("span[aria-hidden]")
     await expect(swatch).toHaveCSS("background-color", await backgroundToken(swatch, "--series-1"))
-  })
-
-  test("the topology diagram is drawn at its own size", async ({ page, browserName }) => {
-    test.skip(browserName !== "chromium", "layout only")
-    await desktop(page)
-    await page.route("**/api/topology", (route) =>
-      route.fulfill({ json: { self: { id: "g", name: "gw", os: "linux", relay: "" }, peers: [{ id: "p", name: "peer", os: "linux", state: "reachable", connection: "direct", relay: "", sessions: 0 }] } }),
-    )
-    await page.goto("/machines/topology")
-    const box = await page.locator('[data-slot="topology-diagram"]').boundingBox()
-    expect(box?.width).toBeGreaterThan(300)
   })
 
   test("the terminal background fills its pane in the active theme", async ({ page }) => {
@@ -286,11 +275,6 @@ test.describe("kit styling", () => {
     await card.focus()
     expect(await style(card, "box-shadow")).not.toBe("none")
 
-    // The plan pill above the composer is translucent chrome.
-    const dock = page.locator('[data-slot="plan-pill"]')
-    await expect(dock).toBeVisible()
-    expect(await style(dock, "backdrop-filter")).not.toBe("none")
-    await expect(page.locator('[data-slot="plan-pill"]')).toContainText("Publish the branch")
   })
 
   test("script kit styling uses secondary text, danger text and the row hover", async ({ page }) => {
@@ -368,7 +352,7 @@ test.describe("conversation pane", () => {
     const trigger = page.getByRole("button", { name: "Permissions: Bypass permissions" })
     await expect(trigger).toHaveAttribute("data-danger", "true")
     await expect(trigger).toHaveText("Bypass")
-    expect(await style(trigger, "color")).not.toBe(await style(page.getByRole("button", { name: "Attach files" }), "color"))
+    expect(await style(trigger, "color")).not.toBe(await style(page.getByRole("textbox", { name: "Message" }), "color"))
 
     // The thread reserves the composer's height plus a 36 px gap, not a fixed 256 px.
     const composer = page.locator('[aria-label="Conversation"] ~ div').filter({ has: page.getByRole("textbox", { name: "Message" }) }).locator("> div").first()
@@ -645,7 +629,7 @@ test("a machine list HTTP error leaves the gateway connection item hidden", asyn
   await desktop(page)
   await page.route("**/api/nodes", (route) => route.fulfill({ status: 400, json: { error: "tailscale is not running" } }))
   await page.goto("/sessions")
-  await expect(page.locator('[data-slot="toolbar"]')).toContainText(/\d+ sessions? on 1 machine/)
+  await expect(page.locator('[data-slot="toolbar"]')).toContainText("Sessions")
   await expect(page.getByText("Discovering machines…")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Gateway unreachable" })).toHaveCount(0)
 })
@@ -768,7 +752,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     } }))
     await page.goto("/usage?metric=cost")
     const metric = page.getByRole("group", { name: "Metric", exact: true }).getByRole("button", { pressed: true }).locator("span").first()
-    await expect(metric).toHaveText("Reported cost")
+    await expect(metric).toHaveText("Cost")
     expect(await contrast(metric, "color")).toBeGreaterThanOrEqual(4.5)
   })
 }

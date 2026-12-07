@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { mockAPI, session } from "./helpers"
+import { mockAPI, openPalette, session } from "./helpers"
 
 const identity = { node: { id: "n1", name: "host-a", os: "linux", version: "0" }, auth: "password", tailscale_user: "" }
 
@@ -95,8 +95,8 @@ test("the phone System tab opens Usage; Back and a second tap open its list", as
   await expect(page).toHaveURL(/\/usage$/)
   await system.click()
   await expect(page).toHaveURL(/\/system$/)
-  await list.getByRole("link", { name: /^Limits/ }).click()
-  await expect(page).toHaveURL(/\/usage\/limits$/)
+  await list.getByRole("link", { name: /^Machines/ }).click()
+  await expect(page).toHaveURL(/\/machines\/topology$/)
   await page.getByRole("link", { name: "Back to System" }).click()
   await expect(page).toHaveURL(/\/system$/)
   await expect(list).toBeVisible()
@@ -156,7 +156,7 @@ test("the skip link and ⌘K palette are entry points and Settings moves focus t
   const heading = page.getByRole("heading", { level: 1 })
   await expect(heading).toHaveCount(1)
   await expect(heading).toBeFocused()
-  await page.keyboard.press("ControlOrMeta+k")
+  await openPalette(page)
   await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible()
 })
 
@@ -176,7 +176,7 @@ test("the palette names the branch and requires confirmation before pushing it",
   })
   await page.goto("/sessions/local/local-one")
   await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
-  await page.keyboard.press("ControlOrMeta+k")
+  await openPalette(page)
   const search = page.getByRole("combobox", { name: "Search sessions and commands" })
   await search.fill("Create pull request")
   await page.getByRole("option", { name: "Create pull request…" }).click()
@@ -187,5 +187,8 @@ test("the palette names the branch and requires confirmation before pushing it",
   await confirm.getByRole("button", { name: "Create pull request" }).click()
   await expect.poll(() => pushes).toBe(1)
   await page.reload()
-  await expect(page.getByRole("banner").getByRole("link", { name: "Open pull request" })).toHaveAttribute("href", "https://github.com/example/review/pull/12")
+  await page.evaluate(() => { const opened: string[] = []; Object.assign(window, { opened }); window.open = (url) => { opened.push(String(url)); return null } })
+  await page.getByRole("banner").getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("menuitem", { name: "Open pull request" }).click()
+  expect(await page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(["https://github.com/example/review/pull/12"])
 })

@@ -54,8 +54,8 @@ test("Limits shows replicated readings after machine discovery", async ({ page }
 
   await page.goto("/")
   await page.getByRole("link", { name: "System", exact: true }).click()
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: /^Limits/ }).click()
-  await expect(page.getByText("No limits yet")).toBeVisible()
+  await expect(page).toHaveURL(/\/usage$/)
+  await expect(page.getByRole("meter", { name: "Codex left" })).toHaveCount(0)
   releaseNodes()
   await expect(page.getByRole("meter", { name: "Codex left" })).toHaveAttribute("value", "63")
 })

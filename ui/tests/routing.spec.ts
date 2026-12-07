@@ -30,7 +30,7 @@ async function expectNoCrash(page: Page, errors: string[]) {
 
 const sessionsNav = (page: Page) => page.getByRole("navigation", { name: "Sessions" })
 const usageEmpty = (page: Page) => page.getByText("No usage in this range", { exact: true })
-const topologyHeading = (page: Page) => page.getByRole("heading", { level: 1, name: "Topology" })
+const topologyHeading = (page: Page) => page.getByRole("heading", { level: 1, name: "Machines" })
 const systemNav = (page: Page) => page.getByRole("navigation", { name: "System" })
 
 // `settles` is the URL the route ends on when it redirects.
@@ -88,7 +88,7 @@ test("back and forward step through the views, with each view's URL", async ({ p
   const trail = [
     { open: () => viewLink(page, "Sessions"), url: "/sessions", rendered: sessionsNav },
     { open: () => viewLink(page, "System"), url: "/usage", rendered: usageEmpty },
-    { open: () => sidebar("Topology"), url: "/machines/topology", rendered: topologyHeading },
+    { open: () => sidebar("Machines"), url: "/machines/topology", rendered: topologyHeading },
     { open: () => sidebar("General"), url: "/settings/general", rendered: systemNav },
   ]
 
@@ -120,11 +120,11 @@ test("malformed sessions search falls back to grouping by project", async ({ pag
   await expectNoCrash(page, errors)
 })
 
-test("unknown limits search key is ignored", async ({ page }) => {
+test("the old Limits URL opens Usage", async ({ page }) => {
   const errors = trackPageErrors(page)
   await openFleet(page)
   await page.goto("/usage/limits?unexpected=1")
-  await expect(page.getByRole("list", { name: "Limits", exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/usage$/)
   await expectNoCrash(page, errors)
 })
 
