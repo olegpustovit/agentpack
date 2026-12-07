@@ -3,7 +3,21 @@ import { useSyncExternalStore } from "react"
 import { isOpenRequest } from "@/features/conversation/reducer"
 import type { ThreadItem } from "@/features/conversation/model"
 
-export type Thread = { id: string; title: string; agents: string[]; items: ThreadItem[]; at: number }
+export type Memory = { id: string; text: string; scope: string; source: string; proposed?: boolean }
+// What one member's hidden session holds. No `used`: its harness reports no context size.
+export type Context = {
+  used?: number
+  size?: number
+  rebuilt: string
+  charter: string
+  memories: string[]
+  removed?: string[]
+  summary?: string
+  start: number // seq of the first post it holds
+  tools: { name: string; tokens: number; cleared?: boolean }[]
+  files: { path: string; tokens: number }[]
+}
+export type Thread = { id: string; title: string; agents: string[]; items: ThreadItem[]; at: number; memories?: Memory[]; context?: Record<string, Context> }
 
 let threads: Thread[] = []
 const listeners = new Set<() => void>()
