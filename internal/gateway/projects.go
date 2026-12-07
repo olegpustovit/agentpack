@@ -544,7 +544,10 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 				}
 				return -1
 			}
-			return b.lastUsed.Compare(a.lastUsed)
+			if order := b.lastUsed.Compare(a.lastUsed); order != 0 {
+				return order
+			}
+			return strings.Compare(a.Directory, b.Directory)
 		})
 		for i := 1; i < len(row.Checkouts); i++ {
 			if row.Checkouts[i].Kind == "main" {

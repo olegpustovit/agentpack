@@ -261,6 +261,19 @@ func TestFoundFoldersReadOriginWithoutCheckoutStatus(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Directory != repo || rows[0].Git != nil || rows[0].Key != "github.com/octo/tool" || len(rows[0].Checkouts) != 2 {
 		t.Fatalf("found should include only the normalized origin: %+v %v", rows, err)
 	}
+	// Filesystem traversal may discover the clone before the bytewise first checkout.
+	var reversed []network.RecentFolder
+	for _, dir := range []string{clone, repo} {
+		folder, err := browsableFolder(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reversed = append(reversed, folder)
+	}
+	rows, err = g.browsableRows(t.Context(), reversed, "")
+	if err != nil || len(rows) != 1 || rows[0].Directory != repo {
+		t.Fatalf("primary checkout depends on discovery order: %+v, %v", rows, err)
+	}
 	listing, err := g.listFolders(t.Context(), filepath.Dir(repo))
 	if err != nil {
 		t.Fatal(err)
