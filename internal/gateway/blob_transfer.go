@@ -28,7 +28,7 @@ func sessionBlobDir(home, id string) (string, error) {
 	return filepath.Join(home, "network", "sessions", id), nil
 }
 
-func (g *Gateway) fetchBlob(ctx context.Context, id, sha string, targetFor func(context.Context, string) (*url.URL, error)) ([]byte, error) {
+func (g *Gateway) fetchBlob(ctx context.Context, id, sha, node string, targetFor func(context.Context, string) (*url.URL, error)) ([]byte, error) {
 	dir, err := sessionBlobDir(g.options.Home, id)
 	if err != nil {
 		return nil, err
@@ -68,11 +68,14 @@ func (g *Gateway) fetchBlob(ctx context.Context, id, sha string, targetFor func(
 	if err != nil {
 		return nil, err
 	}
-	// Live conversation updates can reach the browser before their blob locations replicate.
+	// Live updates can reach the browser before their blob locations or session row replicate.
 	if info, ok := sessionRow(ctx, id); ok {
-		owner := state.BlobHolder{Node: info.NodeID, Session: id}
-		if !slices.Contains(locations, owner) {
-			locations = append(locations, owner)
+		node = info.NodeID
+	}
+	if node != "" {
+		holder := state.BlobHolder{Node: node, Session: id}
+		if !slices.Contains(locations, holder) {
+			locations = append(locations, holder)
 		}
 	}
 	lastErr := error(os.ErrNotExist)
@@ -142,14 +145,15 @@ func (g *Gateway) serveBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data []byte
-	if peer, _ := r.Context().Value(replicaPeerKey{}).(string); peer != "" {
+	peer, _ := r.Context().Value(replicaPeerKey{}).(string)
+	if peer != "" {
 		if !g.peer(peer).Mesh {
 			http.Error(w, "blob transfer requires mesh enrollment", http.StatusForbidden)
 			return
 		}
 		data, err = network.ReadSessionBlob(dir, sha)
 	} else {
-		data, err = g.fetchBlob(r.Context(), id, sha, g.tailnetTarget)
+		data, err = g.fetchBlob(r.Context(), id, sha, r.URL.Query().Get("node"), g.tailnetTarget)
 	}
 	if err != nil {
 		status := http.StatusServiceUnavailable
@@ -163,6 +167,14 @@ func (g *Gateway) serveBlob(w http.ResponseWriter, r *http.Request) {
 			event.Fail(err)
 		}
 		http.Error(w, "blob unavailable", status)
+		return
+	}
+	if peer == "" && wantsRichHTML(r) {
+		if !network.ValidRichHTML(data) {
+			http.Error(w, "invalid HTML blob", http.StatusUnsupportedMediaType)
+			return
+		}
+		writeRichHTML(w, data)
 		return
 	}
 	network.WriteSessionBlob(w, data)

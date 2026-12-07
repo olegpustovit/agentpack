@@ -128,7 +128,7 @@ func (g *Gateway) prepareArchiveBlobs(ctx context.Context, rows *sql.Rows, targe
 	}
 	for id, refs := range pending {
 		for sha := range refs {
-			if _, err := g.fetchBlob(ctx, id, sha, targetFor); err != nil {
+			if _, err := g.fetchBlob(ctx, id, sha, "", targetFor); err != nil {
 				return err
 			}
 			if err := g.store.Archive().KeepBlob(ctx, id, sha); err != nil {

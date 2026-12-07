@@ -65,11 +65,11 @@ func TestPeerBlobFetchChecksHashCachesAndEnforcesQuota(t *testing.T) {
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
 	targetFor := func(context.Context, string) (*url.URL, error) { return target, nil }
-	data, err := receiver.fetchBlob(t.Context(), "session-copy", sha, targetFor)
+	data, err := receiver.fetchBlob(t.Context(), "session-copy", sha, "", targetFor)
 	if err != nil || !bytes.Equal(data, png) || calls.Load() != 1 {
 		t.Fatalf("peer fetch: %q %v calls=%d", data, err, calls.Load())
 	}
-	if _, err := receiver.fetchBlob(t.Context(), "session-other", sha, targetFor); err != nil || calls.Load() != 1 {
+	if _, err := receiver.fetchBlob(t.Context(), "session-other", sha, "", targetFor); err != nil || calls.Load() != 1 {
 		t.Fatalf("ignored local copy in another session: %v calls=%d", err, calls.Load())
 	}
 	var session string
@@ -82,7 +82,7 @@ func TestPeerBlobFetchChecksHashCachesAndEnforcesQuota(t *testing.T) {
 	if _, err := receiver.auth.store.DB.Exec("INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES (?,'source','session-source',?)", badSHA, len(png)+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := receiver.fetchBlob(t.Context(), "session-corrupt", badSHA, targetFor); !errors.Is(err, network.ErrBlobIntegrity) {
+	if _, err := receiver.fetchBlob(t.Context(), "session-corrupt", badSHA, "", targetFor); !errors.Is(err, network.ErrBlobIntegrity) {
 		t.Fatalf("accepted corrupt peer bytes: %v", err)
 	}
 	badDir, _ := sessionBlobDir(receiver.options.Home, "session-corrupt")
@@ -101,7 +101,7 @@ func TestPeerBlobFetchChecksHashCachesAndEnforcesQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.Close()
-	if _, err := receiver.fetchBlob(t.Context(), "session-full", sha, targetFor); !errors.Is(err, network.ErrSessionBlobQuota) {
+	if _, err := receiver.fetchBlob(t.Context(), "session-full", sha, "", targetFor); !errors.Is(err, network.ErrSessionBlobQuota) {
 		t.Fatalf("bypassed local quota: %v", err)
 	}
 	copyDir, _ := sessionBlobDir(receiver.options.Home, "session-copy")
@@ -109,7 +109,7 @@ func TestPeerBlobFetchChecksHashCachesAndEnforcesQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := calls.Load()
-	if _, err := receiver.fetchBlob(t.Context(), "session-copy", sha, targetFor); !errors.Is(err, network.ErrBlobIntegrity) || calls.Load() != before {
+	if _, err := receiver.fetchBlob(t.Context(), "session-copy", sha, "", targetFor); !errors.Is(err, network.ErrBlobIntegrity) || calls.Load() != before {
 		t.Fatalf("silently replaced corrupt local bytes: %v", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestFetchBlobBeforeLocationReplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(t.Context(), sessionRowKey{}, session.SessionInfo{ID: id, NodeID: owner})
-	got, err := g.fetchBlob(ctx, id, sha, func(_ context.Context, node string) (*url.URL, error) {
+	got, err := g.fetchBlob(ctx, id, sha, "", func(_ context.Context, node string) (*url.URL, error) {
 		if node != owner {
 			t.Fatalf("requested blob from %q, want session owner %q", node, owner)
 		}
