@@ -3,7 +3,9 @@ package network
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
+	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -71,9 +73,78 @@ func RecentFolders(recent []session.SessionInfo) []RecentFolder {
 }
 
 func ForgetRecent(ctx context.Context, store *state.Store, info session.SessionInfo) error {
-	_, err := store.DB.ExecContext(ctx, `UPDATE sessions SET hidden=1 WHERE node_id=`+state.LocalNodeSQL+` AND directory=?
+	return forgetRecents(ctx, store.DB, []string{filepath.Clean(info.Directory)}, info.Harness, info.Mode)
+}
+
+const forgottenCheckoutPrefix = "forgotten_checkout:"
+
+// ForgetCheckout records the explicit forget even when no session was launched at the checkout root.
+func ForgetCheckout(ctx context.Context, store *state.Store, root string, directories []string) error {
+	return state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
+		if err := forgetRecents(ctx, tx, directories, "", ""); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO node_settings(node_id,key) VALUES (`+state.LocalNodeSQL+`,?)`, forgottenCheckoutPrefix+root)
+		return err
+	})
+}
+
+func forgetRecents(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, directories []string, harness, mode string) error {
+	encoded, err := json.Marshal(directories)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE sessions SET hidden=1 WHERE node_id=`+state.LocalNodeSQL+` AND directory IN (SELECT value FROM json_each(?))
         AND (?='' OR harness=?) AND (?='' OR mode=?)`,
-		filepath.Clean(info.Directory), info.Harness, info.Harness, info.Mode, info.Mode)
+		string(encoded), harness, harness, mode, mode)
+	return err
+}
+
+func ForgottenCheckouts(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT key FROM node_settings WHERE node_id=`+state.LocalNodeSQL+` AND key GLOB ?`, forgottenCheckoutPrefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	forgotten := map[string]bool{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		forgotten[strings.TrimPrefix(key, forgottenCheckoutPrefix)] = true
+	}
+	return forgotten, rows.Err()
+}
+
+func rememberCheckout(ctx context.Context, store *state.Store, git string, info session.SessionInfo) error {
+	forgotten, err := ForgottenCheckouts(ctx, store.Reader)
+	if err != nil || len(forgotten) == 0 {
+		return err
+	}
+	directory, err := filepath.EvalSymlinks(info.Directory)
+	if err != nil {
+		return nil
+	}
+	root := directory
+	for !forgotten[root] {
+		parent := filepath.Dir(root)
+		if parent == root {
+			return nil
+		}
+		root = parent
+	}
+	if root != directory {
+		top := projectGitLine(ctx, git, directory, "rev-parse", "--show-toplevel")
+		if real, err := filepath.EvalSymlinks(top); top == "" || err != nil || real != root {
+			return nil
+		}
+	}
+	// If Forget committed after the launch was recorded, it wins and hides this session.
+	_, err = store.DB.ExecContext(ctx, `DELETE FROM node_settings WHERE node_id=`+state.LocalNodeSQL+` AND key=?
+		AND EXISTS (SELECT 1 FROM sessions WHERE id=? AND node_id=`+state.LocalNodeSQL+` AND hidden=0)`, forgottenCheckoutPrefix+root, info.ID)
 	return err
 }
 

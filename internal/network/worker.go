@@ -401,8 +401,9 @@ func (worker *workerRuntime) sessionRecord(ctx context.Context) (WorkerRecord, e
 	if launch.Transport == "acp" {
 		launch.Session.Transport = "acp"
 	}
+	var git string
 	if launch.Session.Directory != "" && launch.Transport != "shell" {
-		git, _ := paths.LookPathForBackground("git")
+		git, _ = paths.LookPathForBackground("git")
 		launch.Session.ProjectOrigin = ProjectOrigin(ctx, git, launch.Session.Directory)
 		launch.Session.ProjectKey = projectKey(ctx, git, launch.Session.NodeID, launch.Session.Directory, launch.Session.ProjectOrigin)
 	}
@@ -414,6 +415,11 @@ func (worker *workerRuntime) sessionRecord(ctx context.Context) (WorkerRecord, e
 	}
 	if err := session.UpsertSession(ctx, store.DB, pending); err != nil {
 		return WorkerRecord{}, fmt.Errorf("register session: %w", err)
+	}
+	if pending.Directory != "" && launch.Transport != "shell" {
+		if err := rememberCheckout(ctx, store, git, pending); err != nil {
+			return WorkerRecord{}, fmt.Errorf("remember checkout: %w", err)
+		}
 	}
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {

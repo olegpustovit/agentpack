@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,9 +43,10 @@ type folderListing struct {
 }
 
 type folderDiscovery struct {
-	mu   sync.Mutex
-	at   time.Time
-	rows []ProjectRow
+	mu        sync.Mutex
+	at        time.Time
+	rows      []ProjectRow
+	forgotten map[string]bool
 }
 
 // The OS cannot cancel a directory read on a slow mount. Keep those reads off the
@@ -296,7 +298,11 @@ func (g *Gateway) foundFolders(ctx context.Context) ([]ProjectRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if time.Since(g.found.at) >= 10*time.Minute {
+	forgotten, err := network.ForgottenCheckouts(ctx, g.store.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if time.Since(g.found.at) >= 10*time.Minute || !maps.Equal(g.found.forgotten, forgotten) {
 		// Discovery skips checkout status and keeps the request's total bound.
 		rows, err := g.browsableRows(ctx, discoverFolders(ctx, home, g.options.Home), "")
 		if err != nil {
@@ -305,7 +311,7 @@ func (g *Gateway) foundFolders(ctx context.Context) ([]ProjectRow, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		g.found.at, g.found.rows = time.Now(), rows
+		g.found.at, g.found.rows, g.found.forgotten = time.Now(), rows, forgotten
 	}
 	node, err := g.store.NodeID(ctx)
 	if err != nil {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -514,22 +516,22 @@ func (g *Gateway) serveRemoveCheckouts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := make([]checkoutRemoval, 0, len(input.Directories))
-	removed := false
+	changed := false
 	for _, directory := range input.Directories {
 		result := checkoutRemoval{Directory: directory}
 		if err := g.removeProjectCheckout(ctx, &result, sessions, input.Force); err != nil {
 			// Git errors can carry absolute paths; record a failure without including them.
-			if errors.Is(err, errCheckoutDirty) || errors.Is(err, errCheckoutOpenChat) || errors.Is(err, errFolderPath) {
+			if errors.Is(err, errCheckoutDirty) || errors.Is(err, errCheckoutOpenChat) || errors.Is(err, errFolderPath) || errors.Is(err, errParkTerminal) {
 				result.Error = err.Error()
 			} else {
 				result.Error = "Couldn't remove or forget the checkout."
 			}
 			obs.From(ctx).Fail(errors.New(result.Error))
 		}
-		removed = removed || result.Removed
+		changed = changed || result.Removed || result.Forgotten
 		results = append(results, result)
 	}
-	if removed {
+	if changed {
 		g.found.mu.Lock()
 		g.found.at = time.Time{}
 		g.found.mu.Unlock()
@@ -572,14 +574,14 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 			}
 		}
 	}
-	if !force && (g.openChatsIn(directory, sessions) || root != directory && g.openChatsIn(root, sessions)) {
+	if !force && g.openChatsIn(root, sessions) {
 		return errCheckoutOpenChat
 	}
 	if main == "" {
-		forget := map[string]bool{directory: true}
+		forget := map[string]bool{directory: true, root: true}
 		if mainCheckout {
 			for _, info := range sessions {
-				if forget[info.Directory] || !within(root, info.Directory) && !within(directory, info.Directory) {
+				if forget[info.Directory] || !withinCheckout(root, info.Directory) {
 					continue
 				}
 				if top, err := gitLine(ctx, info.Directory, "rev-parse", "--show-toplevel"); err == nil && filepath.Clean(top) == root {
@@ -587,10 +589,8 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 				}
 			}
 		}
-		for dir := range forget {
-			if err := network.ForgetRecent(ctx, g.store, session.SessionInfo{Directory: dir}); err != nil {
-				return err
-			}
+		if err := network.ForgetCheckout(ctx, g.store, root, slices.Collect(maps.Keys(forget))); err != nil {
+			return err
 		}
 		result.Forgotten = true
 		return nil
@@ -612,7 +612,7 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 		return errParkTerminal
 	}
 	if force {
-		if err := g.stopIdleWorktreeAgents(ctx, root, block.sessions); err != nil {
+		if err := g.stopIdleWorktreeAgents(ctx, block.sessions); err != nil {
 			return err
 		}
 	}

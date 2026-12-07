@@ -254,14 +254,27 @@ type parkBlockers struct {
 	sessions    []session.SessionInfo
 }
 
+func withinCheckout(root, directory string) bool {
+	if within(root, directory) {
+		return true
+	}
+	if real, err := filepath.EvalSymlinks(directory); err == nil {
+		return within(root, real)
+	}
+	return false
+}
+
 func (g *Gateway) worktreeParkBlockers(ctx context.Context, root string, sessions []session.SessionInfo) parkBlockers {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	var block parkBlockers
 	for _, info := range sessions {
-		if !within(root, info.Directory) {
+		if !withinCheckout(root, info.Directory) {
 			continue
 		}
 		block.sessions = append(block.sessions, info)
-		if info.EndedAt.IsZero() && (info.Transport == "shell" || info.Transport == "terminal") {
+		if info.EndedAt.IsZero() && (info.Transport == "" || info.Transport == "shell" || info.Transport == "terminal") {
 			block.terminal = true
 		}
 		if info.EndedAt.IsZero() && info.Transport == "acp" && info.ConversationState == "working" {
@@ -280,9 +293,9 @@ func (g *Gateway) worktreeParkBlockers(ctx context.Context, root string, session
 	return block
 }
 
-func (g *Gateway) stopIdleWorktreeAgents(ctx context.Context, root string, sessions []session.SessionInfo) error {
+func (g *Gateway) stopIdleWorktreeAgents(ctx context.Context, sessions []session.SessionInfo) error {
 	for _, info := range sessions {
-		if !within(root, info.Directory) || !info.EndedAt.IsZero() || info.Transport != "acp" {
+		if !info.EndedAt.IsZero() || info.Transport != "acp" {
 			continue
 		}
 		if err := network.StopWorker(ctx, g.options.Home, info.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -329,7 +342,7 @@ func (g *Gateway) park(ctx context.Context, root string) error {
 	} else if bytes > maxParkUntrackedBytes {
 		return errParkTooLarge
 	}
-	if err := g.stopIdleWorktreeAgents(ctx, root, block.sessions); err != nil {
+	if err := g.stopIdleWorktreeAgents(ctx, block.sessions); err != nil {
 		event.Fail(err)
 		return err
 	}
@@ -504,8 +517,11 @@ func (g *Gateway) worktreeLastUsed(root string, sessions []session.SessionInfo) 
 }
 
 func (g *Gateway) openChatsIn(root string, sessions []session.SessionInfo) bool {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	for _, info := range sessions {
-		if within(root, info.Directory) && info.ClosedAt.IsZero() && info.Transport == "acp" {
+		if info.ClosedAt.IsZero() && info.Transport == "acp" && withinCheckout(root, info.Directory) {
 			return true
 		}
 	}
