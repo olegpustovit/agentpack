@@ -83,6 +83,7 @@ export type RichBlockPayload = {
   markdown?: string
   table?: { columns?: string[]; rows?: string[][] }
   image?: UserAttachmentPayload
+  html?: { blob: string; title: string; height: number }
 }
 
 /** The chat whose agent sent the prompt. */
