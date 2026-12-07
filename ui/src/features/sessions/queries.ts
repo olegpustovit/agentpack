@@ -63,8 +63,9 @@ function parseProjects(raw: unknown): ProjectRow[] {
   })
 }
 
+// Sessions started before project keys were recorded carry only the origin, which is the key (network.projectKey).
 function sessionWithProjectKey(row: SessionInfo): SessionInfo {
-  const key = optional(row.project_key, "session project key", string)
+  const key = optional(row.project_key, "session project key", string) || optional(row.project_origin, "session project origin", string)
   return key === row.project_key ? row : { ...row, project_key: key }
 }
 
