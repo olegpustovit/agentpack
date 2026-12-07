@@ -16,6 +16,7 @@ import (
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/harness/claude"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -23,11 +24,39 @@ import (
 
 // CrewRuntime is provisioned by the trusted dispatcher for the approved host and runtime versions.
 // Isolate must confine the command and its descendants to their private workspace and home, the
-// read-only runtime they need, and egress for crew MCP and the approved provider. Its release
+// read-only runtime they need, with network access for crew MCP and the provider. Its release
 // callback must tear down descendants, even when the adapter was killed or failed to start.
 type CrewRuntime struct {
 	Adapter, Claude, OAuthToken string
 	Isolate                     func(ctx context.Context, cmd *exec.Cmd, workspace, home, mcpURL string) (release func() error, err error)
+}
+
+// NewCrewRuntime uses Main's standard runtime paths. The dispatcher must supply the Claude
+// sign-in JSON authorized for the current account incarnation. Agent sign-ins on Main are global,
+// so only carry its owner credential into a turn when the account actually owns that sign-in.
+func NewCrewRuntime(ctx context.Context, credential []byte) (CrewRuntime, error) {
+	sandbox, err := crew.Sandbox()
+	if err != nil {
+		return CrewRuntime{}, err
+	}
+	adapter, native, token, err := claude.ProvisionCrew(ctx, credential)
+	if err != nil {
+		return CrewRuntime{}, err
+	}
+	// The pinned adapter resides at <tree>/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js.
+	// Mount only that tree's node_modules, never the adapters cache or state root.
+	modules, ok := strings.CutSuffix(adapter, filepath.FromSlash("/@agentclientprotocol/claude-agent-acp/dist/index.js"))
+	if !ok || filepath.Base(modules) != "node_modules" {
+		return CrewRuntime{}, errors.New("pinned Claude ACP adapter has an unexpected layout")
+	}
+	return CrewRuntime{Adapter: adapter, Claude: native, OAuthToken: token,
+		Isolate: func(_ context.Context, cmd *exec.Cmd, workspace, home, mcpURL string) (func() error, error) {
+			endpoint, err := url.Parse(mcpURL)
+			if err != nil || endpoint.Port() == "" || !net.ParseIP(endpoint.Hostname()).IsLoopback() {
+				return nil, errors.New("crew sandbox requires a valid MCP port")
+			}
+			return crew.Isolate(sandbox, cmd, workspace, home, endpoint.Port(), modules, native)
+		}}, nil
 }
 
 // RunCrewTurn launches one private ACP conversation. Its scratch directory and bounded ACP log
@@ -69,6 +98,10 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, blocks []sdka
 		return out, fmt.Errorf("protect crew workspace root: %w", err)
 	}
 	// The directory name is generated here and never interpreted as an ordinary session ID.
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return out, fmt.Errorf("resolve crew workspace root: %w", err)
+	}
 	dir, err := os.MkdirTemp(root, "turn-")
 	if err != nil {
 		return out, fmt.Errorf("create crew workspace: %w", err)

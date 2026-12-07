@@ -5,7 +5,7 @@ import "strings"
 
 const Purpose = "crew"
 
-func Supported(name string) bool { return name == "claude" }
+func Supported(name string) bool { return isolationSupported && name == "claude" }
 
 // Binding names exactly one attempt. AccountID is the immutable account incarnation.
 type Binding struct {
