@@ -351,18 +351,18 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)">
-      <div data-motion="pane" className={cn(pane, "gap-(--s9) pt-(--s8) max-[760px]:pt-(--s5)")}>
+      <div data-motion="pane" className={cn(pane, "gap-(--s9) max-[760px]:pt-(--s5)!")}>
         <header className="flex flex-col gap-(--s3)">
-          <h1 className={cn(hero, "pt-(--s3)")}>{name}</h1>
+          <h1 className={hero}>{name}</h1>
           <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>
           {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}
           {ready && targetMachine?.online !== false && (
-            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-(--row-h-2) items-center self-start bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">New chat here</Link>
+            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-(--ctl) items-center self-start bg-(--text) px-(--s6) text-(length:--t-small) font-bold text-(--bg)">New chat here</Link>
           )}
         </header>
 
         {unavailable && <div className="flex flex-col">
-          <p role="alert" className="text-(length:--t-head) leading-snug">{unavailable}</p>
+          <p role="alert" className="text-(length:--t-body)">{unavailable}</p>
           <button type="button" className={word} onClick={() => void active.refetch()}>Try again</button>
         </div>}
 

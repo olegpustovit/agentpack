@@ -6,6 +6,7 @@ import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { useEventsConnected } from "@/features/events/use-events"
 import { replicationQuery } from "@/features/sessions/package-queries"
 import { useListedSessions } from "@/features/sessions/queries"
+import { Button } from "@/components/ui/button"
 import { Word } from "@/features/system/row"
 import { Chapter } from "@/features/system/system-page"
 import { useGatewayActions } from "@/features/settings/actions"
@@ -88,9 +89,10 @@ export function MachinesSection() {
     }>
       {topology.error && <p className="text-(length:--t-meta)">{`Couldn't refresh machines: ${topology.error.message}`}</p>}
       {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Sharing below to add machines.</p>}
-      <ul aria-label="Machines" className="mt-6">
+      <div aria-hidden className={cn(table, "mt-(--s5) text-(length:--t-meta) text-(--text2)")}><span>Name</span><span>State</span><span>Running</span><span className="max-[760px]:hidden">Version</span></div>
+      <ul aria-label="Machines">
         {rows.map((row) => (
-          <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)}
+          <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)} version={versionOf(row.node.id).version}
             enrolled={enrolled.get(row.node.id)?.mesh === true} outdated={versionOf(row.node.id).outdated} canAdd={sharing && canManage} />
         ))}
       </ul>
@@ -98,11 +100,14 @@ export function MachinesSection() {
   )
 }
 
-function MachineLine({ node, schema, mesh, running, enrolled, outdated, canAdd }: {
+const table = "grid min-h-(--row-h) grid-cols-[minmax(0,1.4fr)_minmax(0,1.6fr)_4.5rem_7rem_5rem] items-center gap-x-(--s5) max-[760px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem_4rem]"
+
+function MachineLine({ node, schema, mesh, running, version, enrolled, outdated, canAdd }: {
   node: TailnetNode
   schema?: string
   mesh: MeshState
   running: number
+  version?: string
   enrolled: boolean
   outdated: boolean
   canAdd: boolean
@@ -118,18 +123,20 @@ function MachineLine({ node, schema, mesh, running, enrolled, outdated, canAdd }
     node.main && "main",
     job && isUpdateJobActive(job) ? `updating · ${updateJobLabel(job)}` : outdated && "needs update",
     !node.online && "offline",
-    running > 0 && `${running} running`,
     !local && !mesh.member && "not added",
     mesh.warn && mesh.text.toLowerCase(),
     schema,
   ].filter(Boolean).join(" · ")
-  const name = <><span className={cn("block truncate text-(length:--t-body)", !node.online && "text-(--text2)")}>{node.name}</span><span className="block text-(length:--t-meta) text-(--text2)" title={mesh.detail}>{words || (mesh.member ? "up to date" : "not added")}</span></>
+  const name = cn("truncate", !node.online && "text-(--text2)")
   return (
-    <li className="flex min-w-0 items-center gap-(--s4)">
+    <li className={cn(table, "text-(length:--t-body)")}>
       {linked
-        ? <Link to="/machines/$machine" params={{ machine: node.id }} className="block min-h-(--row-h-2) min-w-0 flex-1 content-center hover:bg-(--press)">{name}</Link>
-        : <div className="min-h-(--row-h-2) min-w-0 flex-1 content-center">{name}</div>}
-      {!local && !enrolled && canAdd && node.online && <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`${mesh.member ? "Approve" : "Add"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add"}</Word>}
+        ? <Link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "font-bold hover:bg-(--press)")}>{node.name}</Link>
+        : <span className={name}>{node.name}</span>}
+      <span className="truncate text-(--text2)" title={mesh.detail}>{words || (mesh.member ? "up to date" : "not added")}</span>
+      <span className="tabular-nums">{running || ""}</span>
+      <span className="truncate text-(--text2) tabular-nums max-[760px]:hidden">{version}</span>
+      <span className="justify-self-end">{!local && !enrolled && canAdd && node.online && <Button size="sm" aria-label={`${mesh.member ? "Approve" : "Add"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add"}</Button>}</span>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         {confirm && <ConfirmAlertContent
           title={`Add ${node.name} to this mesh?`}

@@ -97,7 +97,7 @@ function Problems() {
   return (
     <div id="problems" className="scroll-mt-(--s5) pt-(--s5)">
       <Row label="Problems" detail={open && <Suspense fallback={null}><DiagnosticsPane /></Suspense>}>
-        <Word aria-expanded={open} className={count ? "font-semibold" : "text-(--text2)"} onClick={() => setOpen(!open)}>{open ? "Hide" : count ? `${count} open` : "None"}</Word>
+        <Word aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : count ? `${count} open` : "None"}</Word>
       </Row>
     </div>
   )
@@ -113,9 +113,9 @@ function Account() {
   return (
     <div className="pt-(--s6)">
       <Row label={email || "Signed in"} note={identity && settings && `agentpack ${identity.node.version} · ${settings.platform}`}>
-        <Word className="font-semibold" disabled={signOut.isPending} onClick={() => signOut.mutate("current")}>Sign out</Word>
+        <Word disabled={signOut.isPending} onClick={() => signOut.mutate("current")}>Sign out</Word>
       </Row>
-      <Word className="justify-start text-(length:--t-meta) text-(--text2)" disabled={signOut.isPending} onClick={() => setConfirm(true)}>Sign out everywhere…</Word>
+      <Word className="justify-start" disabled={signOut.isPending} onClick={() => setConfirm(true)}>Sign out everywhere…</Word>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         <ConfirmAlertContent
           title="Sign out everywhere?"

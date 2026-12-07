@@ -34,7 +34,7 @@ function subagentStats(subagent: Subagent, now: number): string {
   return parts.filter(Boolean).join(" · ")
 }
 
-const act = "min-h-(--ctl) shrink-0 text-(length:--t-meta) font-semibold text-(--text) underline-offset-4 hover:underline"
+const act = "min-h-(--ctl) shrink-0 text-(length:--t-meta) font-bold text-(--text) hover:bg-(--press)"
 
 // Shown where the subagent was spawned. Approvals it waits on render inside the card.
 export function SubagentCard({

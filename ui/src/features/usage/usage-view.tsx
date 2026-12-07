@@ -41,11 +41,11 @@ export function UsageSection({ quiet }: { quiet: boolean }) {
         <div className="mt-(--s6) flex flex-wrap items-baseline gap-x-(--s4)">
           <span className="text-(length:--t-number) leading-none font-bold tracking-[-0.03em] tabular-nums">{total ? fmt(total) : "No"}</span>
           <span className="text-(length:--t-body)">output tokens</span>
-          <Word aria-label={`Range: ${period}. Show ${next[range]}`} className="text-(length:--t-body) font-semibold underline decoration-2 underline-offset-4"
+          <Word aria-label={`Range: ${period}. Show ${next[range]}`} className="text-(length:--t-body) underline decoration-2 underline-offset-4"
             onClick={() => void navigate({ to: "/system", search: (prev) => ({ ...prev, range: next[range] === "week" ? undefined : next[range] }), hash: "usage", replace: true })}>
             {period}
           </Word>
-          {cost(rows) && <span className="ms-auto text-(length:--t-meta) text-(--text2) tabular-nums">{cost(rows)}</span>}
+          {cost(rows) && <span className="text-(length:--t-meta) text-(--text2) tabular-nums">{cost(rows)}</span>}
         </div>
       )}
       {tightest && (
@@ -75,7 +75,7 @@ export function UsageSection({ quiet }: { quiet: boolean }) {
       )}
       {projects.length > 0 && (
         <>
-          <h3 className="mt-(--s8) text-(length:--t-meta) text-(--text2)">Top projects</h3>
+          <h3 className="section-title mt-(--s8)">Top projects</h3>
           <ul aria-label="Top projects">
             {projects.map(([id, value]) => (
               <li key={id} className={cn(columns, "min-h-(--row-h) text-(length:--t-body)")}>
@@ -102,7 +102,7 @@ function cost(rows: UsageHour[]): string {
 function Left({ limit, now }: { limit?: AgentLimit; now: number }) {
   if (!limit) return <span />
   if (limit.left === undefined)
-    return <Link to="/system" hash="vault" className="justify-self-end font-semibold underline decoration-2 underline-offset-4">Sign in</Link>
+    return <Link to="/system" hash="vault" className="justify-self-end font-bold hover:bg-(--press)">Sign in</Link>
   return (
     <span className="text-end max-[760px]:col-span-2 max-[760px]:text-start">
       <span className={cn("block tabular-nums max-[760px]:inline max-[760px]:me-(--s4)", limit.left < LOW && "font-semibold")}>{`${Math.round(limit.left)}% left`}</span>

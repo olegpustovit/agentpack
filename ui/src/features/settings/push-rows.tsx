@@ -67,8 +67,8 @@ export function NotificationRows() {
           {toggle("finished", "Turn finishes")}
           {more && toggle("limit", `A limit drops below ${LIMIT_WARN}%`)}
           {more && toggle("offline", "A machine goes offline")}
-          <Word aria-expanded={more} className="ms-(--s5) text-(--text2)" onClick={() => setMore(!more)}>{more ? "Less" : "More"}</Word>
-          {subscription && !blocker && <Word className="ms-(--s4) text-(--text2)" disabled={test.isPending} onClick={() => test.mutate(subscription)}>Send test</Word>}
+          <Word aria-expanded={more} className="ms-(--s5)" onClick={() => setMore(!more)}>{more ? "Less" : "More"}</Word>
+          {subscription && !blocker && <Word className="ms-(--s4)" disabled={test.isPending} onClick={() => test.mutate(subscription)}>Send test</Word>}
         </>
       )}
     </>

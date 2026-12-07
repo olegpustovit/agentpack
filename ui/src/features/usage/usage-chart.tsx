@@ -17,7 +17,7 @@ export function UsageChart({ win, totals, series }: { win: Window; totals: numbe
   ].join(" · ")
   return (
     <figure className="mt-(--s6)">
-      <div role="group" aria-label="Output tokens by agent over the period" className="flex h-40 items-stretch gap-(--s2)" onPointerLeave={() => setShown(null)}>
+      <div role="group" aria-label="Output tokens by agent over the period" className="flex h-[120px] items-stretch gap-(--s2)" onPointerLeave={() => setShown(null)}>
         {totals.map((total, i) => (
           <button key={i} type="button" aria-label={say(i)}
             onPointerEnter={() => setShown(i)} onFocus={() => setShown(i)} onBlur={() => setShown(null)} onClick={() => setShown(i)}
