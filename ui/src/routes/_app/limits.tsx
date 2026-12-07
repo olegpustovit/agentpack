@@ -1,8 +1,8 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
 
-// Limits moved into Usage; old links and bookmarks keep working.
+// Limits are part of Usage.
 export const Route = createFileRoute("/_app/limits")({
   beforeLoad: () => {
-    throw redirect({ to: "/usage", replace: true })
+    throw redirect({ to: "/system", hash: "usage", replace: true })
   },
 })

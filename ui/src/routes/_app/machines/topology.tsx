@@ -1,6 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router"
-import { TopologyView } from "@/features/machines/topology"
+import { createFileRoute, redirect } from "@tanstack/react-router"
 
+// Machines are a section of System.
 export const Route = createFileRoute("/_app/machines/topology")({
-  component: TopologyView,
+  beforeLoad: () => {
+    throw redirect({ to: "/system", hash: "machines", replace: true })
+  },
 })
