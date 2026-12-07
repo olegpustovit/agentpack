@@ -361,3 +361,11 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
   .hljs-keyword,.hljs-built_in,.hljs-title,.hljs-selector-tag,.hljs-section,.hljs-tag,.hljs-name{color:var(--text);font-weight:600}
   .hljs-string,.hljs-regexp,.hljs-addition,.hljs-attr,.hljs-attribute,.hljs-symbol,.hljs-number,.hljs-literal,.hljs-type,.hljs-variable,.hljs-template-variable,.hljs-meta{color:var(--text2)}
 }
+
+/* chat lane: the one lime region. color-scheme:light turns every light-dark() token inside it into ink, in both themes. */
+.slab{background:var(--signal);color:var(--on-signal);color-scheme:light}
+.slab :focus-visible{outline-color:var(--on-signal)}
+.signal-progress{position:relative}
+.signal-progress::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:48px;background:var(--text);animation:signal-progress 1.6s var(--ease) infinite alternate}
+@keyframes signal-progress{to{transform:translateX(160px)}}
+@media (prefers-reduced-motion:reduce){.signal-progress::after{animation:none}}

@@ -1,10 +1,8 @@
 import { createFileRoute, Outlet, useNavigate, useParams } from "@tanstack/react-router"
 import { lazy, Suspense, useRef, useState } from "react"
-import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { SessionsHome, type WorkPosition } from "@/features/sessions/home"
-import { NewSessionLink, SessionList } from "@/features/sessions/session-list"
+import { SessionList } from "@/features/sessions/session-list"
 import { ListDetail } from "@/features/shell/list-detail"
-import { ToolbarSlot } from "@/features/shell/toolbar-slot"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { looseSearch } from "@/lib/search"
 
@@ -17,7 +15,6 @@ function SessionsLayout() {
   const isPhone = useIsPhone()
   const [draft, setDraft] = useState("")
   const restore = useRef<WorkPosition | null>(null)
-  const all = search.tab === "all" || (search.tab !== "work" && Boolean(search.q || search.group || search.agent || search.status || search.host))
   // History is the Work page's other view; its search lives in the URL so Back and links keep it.
   const history = {
     search: { find: search.find, project: search.project, on: search.on, by: search.by },
@@ -32,23 +29,9 @@ function SessionsLayout() {
       return position
     }}
     onReview={() => void navigate({ to: "/sessions", search: (prev) => ({ ...prev, new: "1" }), replace: true })} />
-  const list = isPhone && !sessionId ? (
-    <>
-      {!all && <ToolbarSlot><NewSessionLink /></ToolbarSlot>}
-      <SegmentedControl aria-label="Sessions view" className="mx-(--s4) my-(--s3) shrink-0 self-start"
-        value={[all ? "all" : "work"]} onValueChange={([tab]) => {
-          if (tab === "work" || tab === "all") void navigate({ to: "/sessions", search: (prev) => ({ ...prev, tab }) })
-        }}>
-        <SegmentedControlItem value="work">Work</SegmentedControlItem>
-        <SegmentedControlItem value="all">All sessions</SegmentedControlItem>
-      </SegmentedControl>
-      {all ? <div className="min-h-0 flex-1"><SessionList /></div> : work}
-    </>
-  ) : <SessionList />
-
   return (
     <>
-      <ListDetail list={list}>
+      <ListDetail list={<SessionList />}>
         {isPhone || sessionId || folder ? <Outlet /> : work}
       </ListDetail>
       {search.new === "1" && (

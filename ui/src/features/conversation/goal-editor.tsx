@@ -73,7 +73,7 @@ function GoalForm({ machine, sessionId, goal, initialObjective, onDone }: { mach
             rows={3}
             value={objective}
             onChange={(event) => setObjective(event.currentTarget.value)}
-            className="w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none focus:ring-2 focus:ring-(--accent-soft)"
+            className="w-full resize-y  border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none focus:ring-2 focus:ring-(--accent-soft)"
           />
         </Field>
         <Field>
@@ -84,7 +84,7 @@ function GoalForm({ machine, sessionId, goal, initialObjective, onDone }: { mach
             placeholder="go test ./... passes; the PR description is updated"
             value={checks}
             onChange={(event) => setChecks(event.currentTarget.value)}
-            className="w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
+            className="w-full resize-y  border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
           />
         </Field>
         <details open={anyLimit} className="text-(length:--fs-sm)">

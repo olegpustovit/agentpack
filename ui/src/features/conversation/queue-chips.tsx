@@ -1,6 +1,6 @@
 import { useId, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
-import { CornerDownRight, Pencil, Send, X } from "lucide-react"
+import { Send } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api"
 import { hud } from "@/lib/hud"
@@ -37,7 +37,7 @@ export function QueueChips({ queue, machine, sessionId, readOnly, steering, stee
   return (
     <ul data-slot="prompt-queue" aria-label="Queued messages" className="flex flex-col gap-(--s2)">
       {!readOnly && queue.some((item) => !item.steer && !item.delivered) && (
-        <li id={sendDescription} className="px-(--s2) text-(length:--fs-xs) text-(--fg2)">
+        <li id={sendDescription} className="sr-only">
           {held ? sendNowDismisses : steerJoins ? "Send now adds the queued message to the current turn." : "Send now interrupts the current turn and sends the queued message."}
         </li>
       )}
@@ -47,8 +47,7 @@ export function QueueChips({ queue, machine, sessionId, readOnly, steering, stee
         const isSteering = item.steer || steering === item.queueId
         const isEditing = editing?.id === item.queueId
         return (
-          <li key={item.queueId} className="flex items-center gap-(--s2) rounded-(--r-sheet) bg-(--window) px-(--s3) py-(--s2) text-(length:--fs-sm) shadow-(--shadow-composer)">
-            <CornerDownRight aria-hidden className="size-(--s4) shrink-0 text-(--fg3)" />
+          <li key={item.queueId} className="flex min-h-11 items-center gap-3 text-(length:--t-meta)">
             {isEditing ? (
               <form
                 className="flex min-w-0 flex-1 items-center gap-(--s2)"
@@ -68,13 +67,13 @@ export function QueueChips({ queue, machine, sessionId, readOnly, steering, stee
                       setEditing(undefined)
                     }
                   }}
-                  className="min-w-0 flex-1 rounded-(--r-ctl) bg-(--field) px-(--s2) py-(--s1) outline-none focus:ring-2 focus:ring-(--accent-soft)"
+                  className="min-w-0 flex-1  bg-(--field) px-(--s2) py-(--s1) outline-none focus:ring-2 focus:ring-(--accent-soft)"
                 />
                 <Button type="submit" size="sm" disabled={change.isPending}>Save</Button>
               </form>
             ) : (
               <span className="min-w-0 flex-1 truncate" title={text}>
-                <span className="text-(--fg3)">{item.delivered ? "Delivered: " : isSteering ? "Steering next: " : "Queued: "}</span>
+                <span className="text-(--fg3)">{item.delivered ? "Delivered: " : isSteering ? "Steering next: " : "Next: "}</span>
                 {text || (images ? `${images} ${images === 1 ? "image" : "images"}` : "")}
                 {text && images > 0 && <span className="text-(--fg3)"> · {images} {images === 1 ? "image" : "images"}</span>}
               </span>
@@ -83,14 +82,14 @@ export function QueueChips({ queue, machine, sessionId, readOnly, steering, stee
               <>
                 {!isSteering && (
                   <Button type="button" size="sm" variant="ghost" aria-describedby={sendDescription} title={held ? sendNowDismisses : undefined} disabled={change.isPending || steering !== undefined} onClick={() => onSteer(item.queueId)}>
-                    <Send aria-hidden /> Send now
+                    Send now
                   </Button>
                 )}
-                <Button type="button" size="icon" variant="ghost" aria-label="Edit queued message" disabled={change.isPending} onClick={() => setEditing({ id: item.queueId, text })}>
-                  <Pencil aria-hidden />
+                <Button type="button" size="sm" variant="ghost" aria-label="Edit queued message" disabled={change.isPending} onClick={() => setEditing({ id: item.queueId, text })}>
+                  Edit
                 </Button>
-                <Button type="button" size="icon" variant="ghost" aria-label="Remove queued message" disabled={change.isPending} onClick={() => change.mutate({ id: item.queueId, action: "remove" })}>
-                  <X aria-hidden />
+                <Button type="button" size="sm" variant="ghost" aria-label="Remove queued message" disabled={change.isPending} onClick={() => change.mutate({ id: item.queueId, action: "remove" })}>
+                  Remove
                 </Button>
               </>
             )}

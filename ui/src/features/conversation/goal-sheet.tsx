@@ -93,12 +93,11 @@ export function GoalPill({
     ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}><Play aria-hidden /> Resume</Button>
     : null
   return (
-    <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden rounded-(--r-sheet) bg-(--glass) shadow-(--shadow-composer) backdrop-blur-xl backdrop-saturate-[1.8]">
-      <div className="flex min-h-(--row-h) items-center gap-(--s2) py-(--s1) ps-(--s4) pe-(--s2) text-(length:--fs-sm)">
+    <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden px-(--margin) text-(length:--t-meta) text-(--text2)">
+      <div className="mx-auto flex min-h-11 w-full max-w-(--measure) items-center gap-3">
         <button type="button" aria-expanded={open} data-ui="goal.details" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-(--s3) self-stretch text-start outline-none focus-visible:ring-2 focus-visible:ring-(--accent)">
           {goal ? (
             <>
-              <Flag aria-hidden className={`size-(--s4) shrink-0 ${tone}`} />
               {/* Parked: what stopped it comes first, because that is what you act on. */}
               {parked && <span className={`shrink-0 font-medium ${tone}`}>{goalTitle(goal)}{goal.state === "met" ? ` in ${minutes(goalElapsedMs(goal, now))}` : goal.last_reason && goal.state !== "blocked" ? ` · ${goal.last_reason}` : ""}</span>}
               <span className={`min-w-0 flex-1 truncate ${parked ? "text-(--fg2)" : ""}`}>{goal.objective}</span>

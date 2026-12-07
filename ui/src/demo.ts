@@ -43,8 +43,18 @@ type Route = {
 let handle: (route: Route) => Promise<void>
 void mockAPI({ route: async (_: string, handler: typeof handle) => { handle = handler } } as unknown as Page, { fleet: true })
 
+const tasks = [
+  "Fix the reattach replay after a gateway restart", "Gateway compression for peer proxy", "Rename the lock file fields",
+  "Why does the Safari app lose focus?", "Add a Windows installer check", "Trim startup time for Codex", "Usage chart shows yesterday twice",
+  "Review the replication field policies", "Draft release notes for dev.80",
+]
 const chats = [session, ...["local", ...fleetNodes.map((node) => node.id)].flatMap(fleetSessions)]
-  .map((row) => ({ ...row, transport: "acp" }))
+  .map((row, index) => ({
+    ...row, transport: "acp",
+    title: tasks[index % tasks.length],
+    conversation_state: row.id === "local-one" || row.id.endsWith("alpha-claude") && index < 2 ? "needs_you" : index % 11 === 2 ? "working" : "idle",
+    last_used: new Date(Date.now() - index * index * 600_000).toISOString(),
+  }))
 
 const select = (id: string, name: string, currentValue: string, options: string[][]) =>
   ({ type: "select", id, name, currentValue, options: options.map(([value, label]) => ({ value, name: label })) })

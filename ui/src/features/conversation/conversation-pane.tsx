@@ -1,13 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, ChevronLeft, ChevronRight, FileDiff, PanelRight, RotateCcw, Square, SquareTerminal } from "lucide-react"
+import { ArrowLeft, RotateCcw, Square } from "lucide-react"
+import { useSessionCommands } from "@/features/sessions/actions"
+import { RowSheet, type SheetState } from "@/features/sessions/session-sheets"
 import { Section } from "@/components/kit/data"
 import { MenuItem } from "@/components/kit/overlays"
 import { Banner, Spinner } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { Button } from "@/components/ui/button"
-import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { InlineRename } from "@/features/sessions/inline-rename"
 import { sessionRules } from "@/features/sessions/rules"
 import type { ListedSession } from "@/features/sessions/group"
@@ -84,17 +85,11 @@ function RequestDock({ items, machine, sessionId, agent }: { items: ThreadItem[]
   }
   if (!pending.length && !resolvedElsewhere) return null
   return (
-    <section aria-label="Requests from the agent" data-slot="pinned-requests" className="max-h-[42dvh] overflow-auto rounded-(--r-sheet) border-[0.5px] border-(--sep) bg-(--window)">
-      {resolvedElsewhere ? (
-        <div className="flex flex-wrap items-center justify-between gap-(--s2) px-(--s4) py-(--s2) text-(length:--fs-sm)">
+    <section aria-label="Requests from the agent" data-slot="pinned-requests" className="max-h-[50dvh] overflow-auto">
+      {resolvedElsewhere && (
+        <div className="flex flex-wrap items-center gap-4 px-(--margin) py-2 text-(length:--t-meta)">
           <span role="status">{(selectedItem.data as { resolved?: boolean }).resolved ? "Answered elsewhere" : "Request is no longer active"}</span>
-          <Button type="button" size="sm" variant="ghost" onClick={() => setSelected(first)}>{pending.length ? "Show next request" : "Dismiss"}</Button>
-        </div>
-      ) : pending.length > 1 && (
-        <div className="flex items-center gap-(--s2) px-(--s3) py-(--s1)">
-          <span role="status" className="flex-1 text-(length:--fs-sm) text-(--fg2)">Request {index + 1} of {pending.length}</span>
-          <Button type="button" variant="ghost" size="icon" aria-label="Previous request" disabled={index === 0} onClick={() => setSelected(pending[index - 1]?.seq)}><ChevronLeft aria-hidden /></Button>
-          <Button type="button" variant="ghost" size="icon" aria-label="Next request" disabled={index === pending.length - 1} onClick={() => setSelected(pending[index + 1]?.seq)}><ChevronRight aria-hidden /></Button>
+          <button type="button" className="min-h-11 font-semibold" onClick={() => setSelected(first)}>{pending.length ? "Show next request" : "Dismiss"}</button>
         </div>
       )}
       {pending.map((item, position) => {
@@ -114,9 +109,12 @@ function RequestDock({ items, machine, sessionId, agent }: { items: ThreadItem[]
           </div>
         )
       })}
+      {!resolvedElsewhere && pending.length - index > 1 && <p role="status" className="slab px-(--margin) pb-3 text-(length:--t-meta)"><span className="mx-auto block max-w-(--measure)">{pending.length - index - 1} more after this</span></p>}
     </section>
   )
 }
+
+const headWord = "inline-flex min-h-11 items-center text-(length:--t-meta) font-semibold text-(--text) hover:underline underline-offset-4"
 
 // Loaded on demand so the conversation UI stays out of the initial bundle.
 export default function ConversationPane({
@@ -346,6 +344,8 @@ export default function ConversationPane({
   const { git, canLoad: canLoadGit, details: gitDetails } = useSessionGit(machine, sessionId, info, offline)
   const branch = branchLine(git)
   const [renaming, setRenaming] = useState(false)
+  const [sheet, setSheet] = useState<SheetState | null>(null)
+  const sessionCommands = useSessionCommands(() => {})
   const machineName = machines.find((candidate) => candidate.id === machine)?.name ?? machine
   const listed: ListedSession | undefined = info && {
     ...info,
@@ -386,6 +386,10 @@ export default function ConversationPane({
   }
   const agentName = harnessName(info?.harness ?? "agent")
   const phone = useIsPhone()
+  function reopen() {
+    void api(`/api/sessions/${encodeURIComponent(sessionId)}`, { machine, method: "PATCH", body: { closed: false } })
+      .then(() => queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }), (error: unknown) => hud.error(`Couldn't reopen: ${error instanceof Error ? error.message : String(error)}`))
+  }
   const eventsConnected = useEventsConnected()
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [terminalLoaded, setTerminalLoaded] = useState(false)
@@ -449,80 +453,7 @@ export default function ConversationPane({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-(--window)">
-      {subagentId ? (
-        <ToolbarTitle title={`${title ?? agentName} › ${subagent?.title || "Subagent"}`} subtitle={subagent?.description ?? subtitle} />
-      ) : title && (
-        <ToolbarTitle
-          title={title}
-          subtitle={[subtitle, branch].filter(Boolean).join(" · ") || undefined}
-          onRename={canRename ? () => setRenaming(true) : undefined}
-          editing={renaming && listed ? (
-            <InlineRename row={listed} className="h-(--ctl-h) text-(length:--fs-lg) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
-          ) : undefined}
-        />
-      )}
-      <ToolbarSlot>
-        {subagentId && (
-          <Button type="button" variant="ghost" size="sm" aria-label="Back to the conversation" title="Back (Esc)" onClick={closeSubagent}>
-            <ArrowLeft aria-hidden /> Back
-          </Button>
-        )}
-        {!subagentId && (changedFiles > 0 || reviewOpen) && (
-          <Button
-            ref={reviewButtonRef}
-            type="button"
-            variant="ghost"
-            size="icon"
-            data-ui="toolbar.review"
-            aria-label={reviewOpen ? "Close review" : `Review changes, ${plural(changedFiles, "file")}`}
-            aria-pressed={reviewOpen}
-            title={reviewOpen ? "Close review" : "Review changes"}
-            onClick={() => (reviewOpen ? closeReview() : openReview())}
-            className="w-auto gap-(--s1) px-(--s2) aria-pressed:text-(--accent)"
-          >
-            <FileDiff aria-hidden />
-            {changedFiles > 0 && <span className="text-(length:--fs-xs) tabular-nums text-(--fg2)">{changedFiles}</span>}
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          data-ui="panel.toggle"
-          aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"}
-          aria-controls="conversation-inspector-content"
-          aria-expanded={inspectorOpen}
-          aria-pressed={inspectorOpen}
-          title={inspectorOpen ? "Hide inspector" : "Show inspector"}
-          onClick={() => setInspectorOpen(!inspectorOpen)}
-          className="aria-pressed:text-(--accent)"
-        >
-          <PanelRight aria-hidden />
-        </Button>
-        <ChatActionsMenu machine={machine} sessionId={sessionId} info={info} git={subagentId ? undefined : git} readOnly={readOnly || needsUpdate}>
-          {terminalAvailable && <MenuItem icon={<SquareTerminal />} shortcut={phone ? undefined : "⌘J"} onClick={toggleTerminal}>{terminalOpen ? "Hide terminal" : "Terminal"}</MenuItem>}
-        </ChatActionsMenu>
-      </ToolbarSlot>
-      {readOnly && (
-        <Banner action={!info?.archived_at && (
-          <Button type="button" size="sm" disabled={retryingOffline} onClick={() => void retryOffline()}>
-            {retryingOffline ? "Checking…" : "Retry"}
-          </Button>
-        )}>
-          {info?.archived_at
-            ? "In History · read-only"
-            : `Offline · saved history${lastSync ? ` · Last seen ${relativeTime(new Date(lastSync), waitNow)}` : ""}`}
-        </Banner>
-      )}
-      {/* Opened from History: say so once, with the one action that undoes Close. A message sent here reopens it too. */}
-      {!readOnly && info?.closed_at && (
-        <Banner action={<Button type="button" size="sm" onClick={() => void api(`/api/sessions/${encodeURIComponent(sessionId)}`, { machine, method: "PATCH", body: { closed: false } })
-          .then(() => queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }), (error: unknown) => hud.error(`Couldn't reopen: ${error instanceof Error ? error.message : String(error)}`))}>Reopen</Button>}>
-          Closed · in History
-        </Banner>
-      )}
-      {archiveUnavailable && <Banner>{archiveUnavailable}</Banner>}
-      {live && parent.unsaved && <Banner tone="warn">Not saving chat history · retrying</Banner>}
+      {live && parent.unsaved && <p role="status" className="px-(--margin) py-2 text-(length:--t-meta) text-(--danger)">Not saving chat history · retrying</p>}
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -543,8 +474,38 @@ export default function ConversationPane({
             // Fetch the previous page a screen before the reader reaches the top.
             if (el.scrollTop < el.clientHeight) void loadOlder()
           }}
-          tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--s4) pt-(--s4) pb-[calc(var(--composer-h,0px)+36px)]">
-          <div ref={threadContentRef} className="mx-auto w-full max-w-180">
+          tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--margin) pt-8 pb-[calc(var(--composer-h,0px)+24px)] text-[18px] leading-[1.55] [&_.md]:text-[18px] [&_.md]:leading-[1.55]">
+          <div ref={threadContentRef} className="mx-auto w-full max-w-(--measure)">
+            <header className="mb-10">
+              {subagentId
+                ? <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>
+                : phone && <Link to="/sessions" search={true} className={headWord}>‹ Chats</Link>}
+              {renaming && listed ? (
+                <InlineRename row={listed} className="h-12 w-full text-(length:--t-head) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
+              ) : (
+                <h1 tabIndex={-1} className="text-(length:--t-head) leading-[1.05] font-[650] tracking-[-0.035em] text-balance [overflow-wrap:anywhere] min-[761px]:text-[44px]">{subagentId ? subagent?.title || "Subagent" : title ?? agentName}</h1>
+              )}
+              <div className="flex min-h-11 flex-wrap items-center gap-x-4 text-(length:--t-meta) text-(--text2)">
+                <span>{[subtitle, branch].filter(Boolean).join(" · ")}</span>
+                {info?.archived_at ? <span>In History · read-only</span> : offline ? (
+                  <>
+                    <span>Offline · saved history{lastSync ? ` · last seen ${relativeTime(new Date(lastSync), waitNow)}` : ""}</span>
+                    <button type="button" className={headWord} disabled={retryingOffline} onClick={() => void retryOffline()}>{retryingOffline ? "Checking" : "Retry"}</button>
+                  </>
+                ) : info?.closed_at && <button type="button" className={headWord} onClick={reopen}>Closed · reopen</button>}
+                {!subagentId && (
+                  <ChatActionsMenu machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate}>
+                    {canRename && <MenuItem onClick={() => setRenaming(true)}>Rename</MenuItem>}
+                    {listed && sessionRules(listed).move && <MenuItem data-ui="row.move" onClick={() => setSheet({ kind: "move", row: listed })}>Move to…</MenuItem>}
+                    {changedFiles > 0 && <MenuItem onClick={() => openReview()}>Review changes</MenuItem>}
+                    {terminalAvailable && <MenuItem shortcut={phone ? undefined : "⌘J"} onClick={toggleTerminal}>{terminalOpen ? "Hide terminal" : "Terminal"}</MenuItem>}
+                    <MenuItem data-ui="panel.toggle" onClick={() => setInspectorOpen(!inspectorOpen)}>{inspectorOpen ? "Hide details" : "Details"}</MenuItem>
+                    {listed && sessionRules(listed).close && <MenuItem onClick={() => { void sessionCommands.close([listed]); void navigate({ to: "/sessions" }) }}>Close chat</MenuItem>}
+                  </ChatActionsMenu>
+                )}
+              </div>
+              {archiveUnavailable && <p className="text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p>}
+            </header>
             {needsUpdate ? (
               <Banner tone="warn">
                 {machine === LOCAL ? "The gateway needs an update to show this conversation." : "This peer needs an update to show this conversation."}
@@ -614,11 +575,16 @@ export default function ConversationPane({
               )}
               </>
             )}
+            {!subagentId && changedFiles > 0 && !parent.working && !needsUpdate && (
+              <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className="min-h-11 text-(length:--t-meta) font-semibold underline underline-offset-4">
+                {plural(changedFiles, "file")} changed
+              </button>
+            )}
           </div>
         </div>
       {!readOnly && subagent && (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-(--s4) pb-(--s5)">
-          <div className="pointer-events-auto mx-auto flex w-full max-w-180 items-center gap-(--s3) rounded-(--r-sheet) bg-(--window) px-(--s4) py-(--s2) text-(length:--fs-sm) shadow-(--shadow-composer)">
+          <div className="pointer-events-auto mx-auto flex w-full max-w-180 items-center gap-(--s3)  bg-(--window) px-(--s4) py-(--s2) text-(length:--fs-sm) shadow-(--shadow-composer)">
             <span className="min-w-0 flex-1 truncate text-(--fg2)">{`${agentName} owns this conversation. Approvals and Stop work here.`}</span>
             {subagentRunning(subagent) && subagent.cancellable && !subagent.id.startsWith("tool:") && (
               <Button type="button" size="sm" disabled={stopSubagent.isPending} onClick={() => stopSubagent.mutate(subagent.id)}>
@@ -646,12 +612,9 @@ export default function ConversationPane({
             onAction={goalAction}
           />
           {waits.length > 0 && (
-            <div data-slot="waiting-strip" role="status" className="flex min-w-0 items-center gap-(--s3) rounded-(--r-ctl) bg-(--card) bg-[linear-gradient(var(--accent-soft),var(--accent-soft))] px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg2)">
-              <span aria-hidden data-slot="agent-dot" data-state="waiting" className="agent-dot static! shrink-0" />
-              <span className="min-w-0 truncate">
-                <strong className="font-semibold text-(--fg)">Waiting</strong> for {waitingDetail(waits, chatName, waitNow)} · {agentName} wakes by itself
-              </span>
-            </div>
+            <p data-slot="waiting-strip" role="status" className="truncate px-(--margin) py-2 text-(length:--t-meta) text-(--text2)">
+              Waiting for {waitingDetail(waits, chatName, waitNow)} · {agentName} wakes by itself
+            </p>
           )}
           <RequestDock key={sessionId} items={parent.items} machine={machine} sessionId={sessionId} agent={agentName} />
         </Composer>
@@ -702,6 +665,7 @@ export default function ConversationPane({
             </Section>
           ) : undefined}
         />
+        <RowSheet sheet={sheet} onClose={() => setSheet(null)} />
         {goalEditorLoaded && (
           <Suspense>
             <GoalSheet open={Boolean(goalSheet)} onOpenChange={(open) => !open && setGoalSheet(undefined)} machine={machine} sessionId={sessionId} goal={goal} initialObjective={goalSheet?.objective} />

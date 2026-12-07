@@ -1,21 +1,16 @@
 import type { KeyboardEvent, MouseEvent } from "react"
 import { Link } from "@tanstack/react-router"
-import { Check, createLucideIcon, Copy, GitBranch, MoveRight, Package, Pencil, Plug, RotateCw, Settings, Square, SquareTerminal, X, type LucideIcon } from "lucide-react"
-import { AgentTile } from "@/components/kit/agent-tile"
-import { Marquee, SourceRow } from "@/components/kit/list"
-import type { SubagentSummary } from "@/lib/api-types"
-import { clock, goalElapsedMs, goalStateWords, liveGoal } from "@/lib/goal"
-import { useNow } from "@/lib/use-now"
 import { copyText } from "@/lib/hud"
-import { Menu, MenuContent, MenuItem, MenuTrigger, RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger, RowMoreButton } from "@/components/kit/overlays"
+import { Menu, MenuContent, MenuItem, MenuTrigger, RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { ContextMenuSeparator } from "@/components/ui/context-menu"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { harnessName } from "@/lib/format"
+import { basename, harnessName, shortAge } from "@/lib/format"
+import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
-import { rowKey, sessionLabel, type ListedSession } from "./group"
-import { isWorktreePath } from "./git"
+import { projectDirectory } from "./git"
+import { lastActivity, rowKey, sessionLabel, type ListedSession } from "./group"
 import { InlineRename } from "./inline-rename"
-import { openWaits, sessionGlyphState, sessionStatusWord, useSteadyGlyph, waitingWord, type GlyphState } from "./session-status"
+import { openWaits, sessionGlyphState, sessionStatusWord, useSteadyGlyph, waitingWord } from "./session-status"
 import { sessionRules } from "./rules"
 
 export type RowActions = {
@@ -32,49 +27,35 @@ export type RowActions = {
   tools: () => void
 }
 
-// Actions on every marked row (⌘- or Shift-click). Absent actions mean no marked row allows them.
-export type GroupActions = { stopCount: number; closeCount: number; stop: () => void; close: () => void; ids: string[] }
+type Entry = { label: string; shortcut?: string; disabled: boolean; checked?: boolean; ui?: string; run: () => void } | "separator"
 
-// `checked` makes the entry a checkbox item: a check when on, an empty icon slot when off.
-type Entry = { label: string; icon: LucideIcon; shortcut?: string; disabled: boolean; checked?: boolean; ui?: string; run: () => void } | "separator"
-
-const Unchecked = createLucideIcon("unchecked", [])
 const closeShortcut = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘⌫" : "Ctrl+Del"
-
-function groupEntries(group: GroupActions): Entry[] {
-  return [
-    { label: group.stopCount > 1 ? `Stop ${group.stopCount} agents…` : "Stop agent…", icon: Square, disabled: group.stopCount === 0, run: group.stop },
-    { label: `Copy ${group.ids.length} session IDs`, icon: Copy, disabled: false, run: () => copySessionId(group.ids.join("\n")) },
-    "separator",
-    { label: group.closeCount > 1 ? `Close ${group.closeCount} sessions` : "Close", icon: X, shortcut: closeShortcut, disabled: group.closeCount === 0, run: group.close },
-  ]
-}
 
 function menuEntries(session: ListedSession, selected: boolean, actions: RowActions): Entry[] {
   const rules = sessionRules(session)
   return [
-    { label: "Rename…", icon: Pencil, shortcut: "F2", disabled: !rules.rename, run: actions.rename },
+    { label: "Rename…", shortcut: "F2", disabled: !rules.rename, run: actions.rename },
     rules.resume
-      ? { label: "Resume", icon: RotateCw, disabled: false, run: actions.resume }
-      : { label: "Restart…", icon: RotateCw, disabled: !rules.restart, run: actions.restart },
-    { label: "Stop agent…", icon: Square, disabled: !rules.stop, run: actions.stop },
-    { label: "Move to…", icon: MoveRight, disabled: !rules.move, run: actions.move, ui: "row.move" },
+      ? { label: "Resume", disabled: false, run: actions.resume }
+      : { label: "Restart…", disabled: !rules.restart, run: actions.restart },
+    { label: "Stop agent…", disabled: !rules.stop, run: actions.stop },
+    { label: "Move to…", disabled: !rules.move, run: actions.move, ui: "row.move" },
     // A chat has no terminal to reconnect or close.
     ...(session.transport === "acp" ? [
-      { label: "agentpack Tools", icon: session.tools ? Check : Unchecked, checked: Boolean(session.tools), disabled: session.offline || Boolean(session.archived_at), run: actions.tools },
+      { label: "agentpack Tools", checked: Boolean(session.tools), disabled: session.offline || Boolean(session.archived_at), run: actions.tools },
     ] : [
-      { label: "Reconnect", icon: Plug, disabled: !rules.reconnect, run: actions.reconnect },
-      { label: "Close terminal", icon: SquareTerminal, disabled: !selected, run: actions.closeTerminal },
+      { label: "Reconnect", disabled: !rules.reconnect, run: actions.reconnect },
+      { label: "Close terminal", disabled: !selected, run: actions.closeTerminal },
     ]),
     // For bug reports: the ID finds the session's state and diagnostic traces.
-    { label: "Copy session ID", icon: Copy, disabled: false, run: () => copySessionId(session.id) },
+    { label: "Copy session ID", disabled: false, run: () => copySessionId(session.id) },
     "separator",
     // The project this session runs in.
-    { label: "Install package…", icon: Package, disabled: !rules.projectSettings, run: actions.installPackage },
-    { label: "Project settings…", icon: Settings, disabled: !rules.projectSettings, run: actions.projectSettings },
+    { label: "Install package…", disabled: !rules.projectSettings, run: actions.installPackage },
+    { label: "Project settings…", disabled: !rules.projectSettings, run: actions.projectSettings },
     "separator",
     // Last, like every removing command; undoable, so it never asks unless an agent is working.
-    { label: "Close", icon: X, shortcut: closeShortcut, disabled: !rules.close, run: actions.close },
+    { label: "Close", shortcut: closeShortcut, disabled: !rules.close, run: actions.close },
   ]
 }
 
@@ -82,181 +63,98 @@ function copySessionId(text: string) {
   void copyText(text, `Couldn't copy. ${text.replaceAll("\n", ", ")}`)
 }
 
-// Context menus and the ⋯ menu share one entry list; only their item components differ.
-// A context menu hides what does not apply; the ⋯ menu dims it, so it still teaches what exists (HIG Context menus).
-export function shownEntries<T extends { disabled?: boolean } | "separator">(entries: T[], context: boolean): T[] {
-  const kept = context ? entries.filter((entry) => entry === "separator" || !entry.disabled) : entries
+// Both menus share one entry list and show only what applies.
+export function shownEntries<T extends { disabled?: boolean } | "separator">(entries: T[]): T[] {
+  const kept = entries.filter((entry) => entry === "separator" || !entry.disabled)
   return kept.filter((entry, index) => entry !== "separator" || (index > 0 && index < kept.length - 1 && kept[index - 1] !== "separator"))
 }
 
 function renderEntries(entries: Entry[], context: boolean) {
-  return shownEntries(entries, context).map((entry, index) => {
-    if (entry === "separator") {
-      return context ? <ContextMenuSeparator key={index} /> : <DropdownMenuSeparator key={index} />
-    }
-    const Icon = entry.icon
+  const Item = context ? RowContextMenuItem : MenuItem
+  return shownEntries(entries).map((entry, index) => {
+    if (entry === "separator") return context ? <ContextMenuSeparator key={index} /> : <DropdownMenuSeparator key={index} />
     const check = entry.checked === undefined ? {} : { role: "menuitemcheckbox", "aria-checked": entry.checked }
     const ui = entry.ui ? { "data-ui": entry.ui } : {}
-    return context ? (
-      <RowContextMenuItem key={entry.label} icon={<Icon aria-hidden />} shortcut={entry.shortcut} disabled={entry.disabled} onClick={entry.run} {...check} {...ui}>
-        {entry.label}
-      </RowContextMenuItem>
-    ) : (
-      <MenuItem key={entry.label} icon={<Icon aria-hidden />} shortcut={entry.shortcut} disabled={entry.disabled} onClick={entry.run} {...check} {...ui}>
-        {entry.label}
-      </MenuItem>
+    return (
+      <Item key={entry.label} shortcut={entry.shortcut} onClick={entry.run} {...check} {...ui}>
+        {entry.checked ? `${entry.label}: on` : entry.label}
+      </Item>
     )
   })
 }
 
-const dimWord = "shrink-0 text-(length:--fs-sm) text-(--fg3) tabular-nums sel:text-(--accent-fg)"
-
-
-const stateWords: Record<GlyphState, string> = {
-  running: "Working",
-  needsYou: "Needs you",
-  idle: "Idle",
-  waiting: "Waiting",
-  stopped: "Stopped",
-  restarting: "Restarting",
-  offline: "Offline",
-  starting: "Starting",
-}
-
-// Re-renders once a held state expires, so the row settles without waiting for a refetch.
-// Only chats are held: a terminal session's state is its process, which never blips.
 // WebKit sends no contextmenu event for Shift+F10 or the context-menu key, so the key opens the menu itself.
 function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
   if (!(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return
   event.preventDefault()
   const box = event.currentTarget.getBoundingClientRect()
-  event.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }))
+  event.currentTarget.dispatchEvent(new globalThis.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }))
 }
 
-// Roving focus is React-managed (tabStop), so the kit's SourceList is not used: it rewrites
-// tabindex on every render, which would churn the DOM on each refetch.
-export function SessionRow({
-  session,
-  selected,
-  tabStop,
-  stopping,
-  unread,
-  actions,
-  marked = false,
-  group,
-  nested = false,
-  renaming = false,
-  onRenameEnd,
-}: {
+// A title and one line of words: state first, then where. The lime bar is the only decoration.
+export function SessionRow({ session, selected, tabStop, stopping, machine, actions, renaming = false, onRenameEnd }: {
   session: ListedSession
   selected: boolean
   tabStop: boolean
   stopping: boolean
-  unread: boolean
+  /** Named only when chats run on more than one machine. */
+  machine?: string
   actions: RowActions
-  // Part of a multi-row selection; `group` replaces the menu while two or more rows are marked.
-  marked?: boolean
-  group?: GroupActions
-  // A helper chat listed under the chat whose agent started it.
-  nested?: boolean
   renaming?: boolean
   onRenameEnd?: () => void
 }) {
-  const label = sessionLabel(session)
-  const chat = session.transport === "acp"
-  const state = useSteadyGlyph(sessionGlyphState(session), chat)
-  // Wake-up countdowns and goal clocks tick once a minute.
+  const state = useSteadyGlyph(sessionGlyphState(session), session.transport === "acp")
   const minute = useNow(true, 60_000)
-  const word = stopping && (state === "running" || state === "idle" || state === "waiting") ? "Stopping…"
-    : state === "waiting" ? waitingWord(openWaits(session, minute), minute)
-    : state === "running" || state === "idle" ? undefined : sessionStatusWord(session, stopping)
-  const entries = group ? groupEntries(group) : menuEntries(session, selected, actions)
-  const goal = liveGoal(session.goal) ? session.goal : undefined
-  // Use the minute tick so an active goal does not re-render the row every second.
-  const goalClock = goal && clock(goalElapsedMs(goal, minute))
-  // A live terminal whose agent reports no turns: its process runs, with no working dot.
-  const stateWord = !chat && !session.conversation_state && state === "idle" ? "Running" : stateWords[state]
+  const needs = state === "needsYou"
+  const at = lastActivity(session)
+  const word = needs ? "needs you"
+    : stopping ? "stopping"
+    : state === "running" ? "working"
+    : state === "starting" ? "starting"
+    : state === "waiting" ? waitingWord(openWaits(session, minute), minute)?.toLowerCase()
+    : sessionStatusWord(session, stopping)?.toLowerCase() ?? (at && shortAge(new Date(at), minute))
+  const meta = [needs ? undefined : word, basename(projectDirectory(session)), machine, harnessName(session.harness)].filter(Boolean).join(" · ")
+  const entries = menuEntries(session, selected, actions)
 
   function onDoubleClick(event: MouseEvent<HTMLElement>) {
     if (!sessionRules(session).rename) return
     event.preventDefault()
-    event.stopPropagation()
     actions.rename()
   }
 
   return (
     <RowContextMenu>
-      <RowContextMenuTrigger render={<div className="group/row relative" data-selected={selected || marked ? "true" : undefined} onKeyDown={openFromKeyboard} onDoubleClick={onDoubleClick} />}>
+      <RowContextMenuTrigger render={<div className="group/row relative" onKeyDown={openFromKeyboard} onDoubleClick={onDoubleClick} />}>
+        {(needs || selected) && <span aria-hidden className={cn("absolute inset-y-1 left-0", needs ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
         {renaming ? (
-          <div className={cn("flex h-(--row-h) w-full min-w-0 items-center gap-(--s3) rounded-(--r-row) px-(--s3)", nested && "ps-(--s7)")}>
-            <AgentTile className="ms-(--s6)" harness={session.harness} state={state} unread={unread} label={unread ? "Finished, unread" : stateWord} title={`${harnessName(session.harness)}, ${unread ? "Finished, unread" : stateWord}`} />
+          <div className="flex min-h-16 items-center px-(--margin)">
             <InlineRename row={session} onDone={() => onRenameEnd?.()} onCancel={() => onRenameEnd?.()} />
           </div>
         ) : (
-          <SourceRow
-            render={
-              <Link
-                to="/sessions/$machine/$sessionId"
-                params={{ machine: session.machine, sessionId: session.id }}
-                search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined })}
-                onClick={(event) => { if (event.detail > 1) event.preventDefault() }}
-              />
-            }
-            selected={selected || marked}
+          <Link
+            to="/sessions/$machine/$sessionId"
+            params={{ machine: session.machine, sessionId: session.id }}
+            search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined })}
             aria-current={selected ? "true" : undefined}
-            data-marked={marked || undefined}
             tabIndex={tabStop ? 0 : -1}
             data-row-key={rowKey(session)}
             data-ui="row.open"
-            className={cn("pe-(--head-h)", nested && "ps-(--s7)", session.offline && "text-(--fg3)")}
+            className="block min-h-16 px-(--margin) py-2 hover:bg-(--press) focus-visible:bg-(--press)"
           >
-            <AgentTile className="ms-(--s6)" harness={session.harness} state={state} unread={unread} label={unread ? "Finished, unread" : stateWord} title={`${harnessName(session.harness)}, ${unread ? "Finished, unread" : stateWord}`} />
-            {/* Not hit-testable: Safari adds its own tooltip to ellipsized text under the pointer. */}
-            <Marquee className={cn("pointer-events-none min-w-0 flex-1", unread && "font-semibold")}>{label}</Marquee>
-            {isWorktreePath(session.directory) && <GitBranch aria-label="In its own worktree" className="size-3 shrink-0 opacity-60" />}
-            {/* Trailing slot: Needs you, Waiting, a paused goal, or Stopping… — never an age. */}
-            {word && word !== "Stopped" ? (
-              <span className={cn(dimWord, state === "needsYou" && "font-medium text-(--warn-word)")}>{word}</span>
-            ) : goal && goal.state !== "active" && goal.state !== "met" ? (
-              <span className={cn(dimWord, goal.state !== "paused" && "text-(--warn-word)")}>{goalStateWords[goal.state]}</span>
-            ) : goal?.state === "active" ? (
-              <span className={dimWord} aria-label={`Goal ${goalStateWords[goal.state]}`} title={`Goal ${goalStateWords[goal.state]} · ${goalClock}`}>◎</span>
-            ) : null}
-          </SourceRow>
+            <span className={cn("line-clamp-2 text-[18px] leading-6 [overflow-wrap:anywhere]", needs ? "font-[650]" : selected && "font-semibold")}>{sessionLabel(session)}</span>
+            <span className="block truncate text-(length:--t-meta) leading-5 text-(--text2) tabular-nums">
+              {needs && <><strong className="font-semibold text-(--signal-text)">needs you</strong> · </>}{meta}
+            </span>
+          </Link>
         )}
         {!renaming && (
           <Menu>
-            <MenuTrigger render={<RowMoreButton className="absolute top-1/2 right-(--s1) -translate-y-1/2" />} />
+            <MenuTrigger render={<button type="button" aria-label={`More actions for ${sessionLabel(session)}`} className="absolute top-1/2 right-2 grid size-11 -translate-y-1/2 place-items-center bg-(--press) text-xl opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:hidden" />}>⋯</MenuTrigger>
             <MenuContent align="end">{renderEntries(entries, false)}</MenuContent>
           </Menu>
         )}
       </RowContextMenuTrigger>
       <RowContextMenuContent>{renderEntries(entries, true)}</RowContextMenuContent>
     </RowContextMenu>
-  )
-}
-
-// A running subagent, indented under its chat. Opens it in the main view.
-export function SubagentRow({ session, subagent, selected }: { session: ListedSession; subagent: SubagentSummary; selected: boolean }) {
-  const now = useNow(true)
-  const elapsed = subagent.started_at ? clock(now - subagent.started_at) : undefined
-  return (
-    <SourceRow
-      render={
-        <Link
-          to="/sessions/$machine/$sessionId"
-          params={{ machine: session.machine, sessionId: session.id }}
-          search={(prev: Record<string, unknown>) => ({ ...prev, sub: subagent.id })}
-        />
-      }
-      selected={selected}
-      tabIndex={-1}
-      data-subagent-row={subagent.id}
-      className="ps-(--s7) text-(length:--fs-sm)"
-    >
-      <AgentTile className="ms-(--s6)" harness={session.harness} state={subagent.state === "requires_action" ? "requires_action" : "running"} label={subagent.state === "requires_action" ? "Needs you" : "Running"} />
-      <span className="min-w-0 flex-1 truncate">{subagent.title || "Subagent"}</span>
-      {elapsed && <span aria-hidden className={dimWord}>{elapsed}</span>}
-    </SourceRow>
   )
 }

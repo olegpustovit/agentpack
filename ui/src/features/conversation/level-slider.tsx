@@ -68,7 +68,7 @@ export function LevelSlider({ label, levels, value, onChange, disabled, classNam
       onPointerCancel={() => setDrag(undefined)}
       onKeyDown={onKeyDown}
       className={cn(
-        "group/slider relative h-(--knob) touch-none rounded-(--r-pill) bg-(--sunken) outline-none [--knob:28px] select-none",
+        "group/slider relative h-(--knob) touch-none  bg-(--sunken) outline-none [--knob:28px] select-none",
         "focus-visible:ring-3 focus-visible:ring-(--accent-soft) aria-disabled:opacity-50",
         className,
       )}
@@ -76,7 +76,7 @@ export function LevelSlider({ label, levels, value, onChange, disabled, classNam
       {shown >= 0 && (
         <div
           aria-hidden
-          className="absolute inset-y-0 left-0 rounded-(--r-pill) bg-(--accent-fill) transition-[width] duration-(--dur-2) ease-(--ease) group-data-dragging/slider:duration-(--dur-1)"
+          className="absolute inset-y-0 left-0  bg-(--accent-fill) transition-[width] duration-(--dur-2) ease-(--ease) group-data-dragging/slider:duration-(--dur-1)"
           style={{ width: `calc(${at(shown)} + var(--knob) / 2)` }}
         />
       )}
@@ -85,7 +85,7 @@ export function LevelSlider({ label, levels, value, onChange, disabled, classNam
           key={level}
           aria-hidden
           className={cn(
-            "absolute top-1/2 size-1 -translate-1/2 rounded-full transition-colors duration-(--dur-2)",
+            "absolute top-1/2 size-1 -translate-1/2  transition-colors duration-(--dur-2)",
             index <= shown ? "bg-(--on-accent)/55" : "bg-(--fg3)/45",
           )}
           style={{ left: at(index) }}
@@ -94,7 +94,7 @@ export function LevelSlider({ label, levels, value, onChange, disabled, classNam
       {shown >= 0 && (
         <div
           aria-hidden
-          className="absolute top-0 size-(--knob) -translate-x-1/2 rounded-full bg-white shadow-[0_1px_3px_oklch(0_0_0/22%),0_0_0_.5px_oklch(0_0_0/14%)] transition-[left] duration-(--dur-2) ease-(--ease) group-data-dragging/slider:duration-(--dur-1)"
+          className="absolute top-0 size-(--knob) -translate-x-1/2  bg-white shadow-[0_1px_3px_oklch(0_0_0/22%),0_0_0_.5px_oklch(0_0_0/14%)] transition-[left] duration-(--dur-2) ease-(--ease) group-data-dragging/slider:duration-(--dur-1)"
           style={{ left: at(shown) }}
         />
       )}

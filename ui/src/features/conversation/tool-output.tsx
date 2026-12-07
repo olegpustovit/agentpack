@@ -130,7 +130,7 @@ const toneClass: Record<Tone, string> = {
 }
 
 const frame =
-  "mt-(--s2) max-h-80 overflow-auto rounded-(--r-pop) bg-(--window) shadow-(--shadow-card) font-(family-name:--mono) text-(length:--fs-xs) leading-[1.5] text-(--fg)"
+  "mt-(--s2) max-h-80 overflow-auto  bg-(--window) shadow-(--shadow-card) font-(family-name:--mono) text-(length:--fs-xs) leading-[1.5] text-(--fg)"
 
 // Tool output: highlighted code with a line gutter, or toned shell output. Long output shows the
 // first PREVIEW_LINES until asked; code past HIGHLIGHT_LIMIT stays plain to keep the thread responsive.

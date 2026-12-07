@@ -115,13 +115,13 @@ export function ReviewPane({
   function draftFor(key: string) {
     if (editing?.key === key) {
       return (
-        <div data-slot="diff-comment-draft" className="mx-(--s2) my-(--s2) flex flex-col gap-(--s2) rounded-(--r-pop) border-[0.5px] border-(--sep) bg-(--window) p-(--s3)">
+        <div data-slot="diff-comment-draft" className="mx-(--s2) my-(--s2) flex flex-col gap-(--s2)  border-[0.5px] border-(--sep) bg-(--window) p-(--s3)">
           <textarea
             aria-label={`Comment on ${editing.path}:${editing.line}`}
             rows={2}
             autoFocus
             value={editing.text}
-            className="min-h-12 w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--control) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg) outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="min-h-12 w-full resize-y  border-[0.5px] border-(--sep) bg-(--control) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg) outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             onChange={(event) => setEditing({ ...editing, text: event.currentTarget.value })}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -149,7 +149,7 @@ export function ReviewPane({
     const saved = comments.find((comment) => comment.key === key)
     if (!saved) return undefined
     return (
-      <div data-slot="diff-comment" className="mx-(--s2) my-(--s1) flex items-start gap-(--s2) rounded-(--r-pop) border-[0.5px] border-(--sep) bg-(--window) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg)">
+      <div data-slot="diff-comment" className="mx-(--s2) my-(--s1) flex items-start gap-(--s2)  border-[0.5px] border-(--sep) bg-(--window) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg)">
         <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">{saved.text}</p>
         <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(saved)}>
           Edit
@@ -202,7 +202,7 @@ export function ReviewPane({
                 aria-current={current ? "true" : undefined}
                 title={file.path}
                 onClick={() => selectFile(file.path)}
-                className="flex w-full min-w-0 items-center gap-(--s2) rounded-(--r-row) px-(--s3) py-(--s2) text-left text-(length:--fs-sm) text-(--fg) hover:bg-(--hover) aria-[current=true]:bg-(--page) aria-[current=true]:shadow-(--e-ctl)"
+                className="flex w-full min-w-0 items-center gap-(--s2)  px-(--s3) py-(--s2) text-left text-(length:--fs-sm) text-(--fg) hover:bg-(--hover) aria-[current=true]:bg-(--page) aria-[current=true]:shadow-(--e-ctl)"
               >
                 <span className="min-w-0 flex-1 truncate">{name}</span>
                 <span className="shrink-0 font-(family-name:--mono) text-(length:--fs-xs) tabular-nums">
@@ -225,7 +225,7 @@ export function ReviewPane({
                 open={open}
                 data-slot="review-file"
                 data-file={file.path}
-                className="mb-(--s5) scroll-mt-(--s4) rounded-(--r-pop) border-[0.5px] border-(--sep) bg-(--window)"
+                className="mb-(--s5) scroll-mt-(--s4)  border-[0.5px] border-(--sep) bg-(--window)"
               >
                 <summary
                   onClick={(event) => {
@@ -233,8 +233,8 @@ export function ReviewPane({
                     setCollapsed((current) => ({ ...current, [file.path]: open }))
                   }}
                   className={cn(
-                    "sticky top-0 z-10 flex cursor-default list-none items-center gap-(--s2) rounded-t-(--r-pop) bg-(--sidebar) px-(--s4) py-(--s2) text-(length:--fs-sm) [&::-webkit-details-marker]:hidden",
-                    open ? "border-b-[0.5px] border-(--sep)" : "rounded-b-(--r-pop)",
+                    "sticky top-0 z-10 flex cursor-default list-none items-center gap-(--s2)  bg-(--sidebar) px-(--s4) py-(--s2) text-(length:--fs-sm) [&::-webkit-details-marker]:hidden",
+                    open ? "border-b-[0.5px] border-(--sep)" : "",
                   )}
                 >
                   <ChevronRight aria-hidden className={cn("size-(--s4) shrink-0 text-(--fg3) transition-transform duration-(--dur-1)", open && "rotate-90")} />

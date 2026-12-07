@@ -61,10 +61,10 @@ export function SubagentCard({
     <div
       data-slot="subagent-card"
       data-state={pending ? "requires_action" : subagent.state}
-      className={`rounded-(--r-sheet) border-[0.5px] bg-(--window) shadow-(--shadow-card) ${pending ? "border-(--warn)" : "border-(--sep)"}`}
+      className={` border-[0.5px] bg-(--window) shadow-(--shadow-card) ${pending ? "border-(--warn)" : "border-(--sep)"}`}
     >
       <div className="flex min-h-(--row-h-2) items-center gap-(--s3) px-(--s4) py-(--s2)">
-        <span aria-hidden className="grid size-6 shrink-0 place-items-center rounded-[6px] bg-(--track) text-(--fg2)">
+        <span aria-hidden className="grid size-6 shrink-0 place-items-center  bg-(--track) text-(--fg2)">
           <Bot className="size-3.5" />
         </span>
         <div className="min-w-0 flex-1">

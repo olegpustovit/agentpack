@@ -72,7 +72,7 @@ export function ConversationInspector({
                       type="button"
                       data-ui="panel.file"
                       title={change.path}
-                      className="flex w-full min-w-0 items-center gap-(--s2) rounded-(--r-row) px-(--s2) py-(--s1) text-left hover:bg-(--hover)"
+                      className="flex w-full min-w-0 items-center gap-(--s2)  px-(--s2) py-(--s1) text-left hover:bg-(--hover)"
                       onClick={() => onOpenReview?.(change.path)}
                     >
                       <FileCode2 aria-hidden className="size-(--s4) shrink-0 text-(--fg3)" />

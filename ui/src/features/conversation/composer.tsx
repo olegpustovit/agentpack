@@ -1,9 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
-import { ArrowUp, Plus, Square } from "lucide-react"
+import { ArrowUp } from "lucide-react"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
-import { Spinner } from "@/components/kit/feedback"
 import { Button } from "@/components/ui/button"
 import { agentsQuery } from "@/features/agents/queries"
 import { pendingChatClaim } from "@/features/sessions/start"
@@ -409,8 +408,7 @@ export function Composer({
 
   return (
     <div
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-(--s4) pt-(--s7) pb-(--s5)"
-      style={{ backgroundImage: "linear-gradient(to top, var(--window) 55%, transparent)" }}
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault()
       }}
@@ -419,8 +417,8 @@ export function Composer({
         void attachFiles(Array.from(event.dataTransfer.files))
       }}
     >
-      <div ref={dockRef} className="pointer-events-auto mx-auto flex w-full max-w-180 flex-col gap-(--s3)">
-        <QueueChips
+      <div ref={dockRef} className="pointer-events-auto flex w-full flex-col bg-(--bg)">
+        <div className="mx-auto w-full max-w-[calc(var(--measure)+2*var(--margin))] px-(--margin)"><QueueChips
           queue={parent.queue ?? []}
           machine={machine}
           sessionId={sessionId}
@@ -429,9 +427,10 @@ export function Composer({
           steerJoins={steering}
           held={held}
           onSteer={steerQueued.mutate}
-        />
+        /></div>
         {children}
-        <div className="flex flex-col gap-(--s1) rounded-[12px] bg-(--field) px-(--s3) pt-(--s3) pb-(--s2) shadow-(--shadow-composer) transition-shadow focus-within:shadow-[var(--shadow-composer),0_0_0_3px_var(--accent-soft)]">
+        <div className="bg-(--surface) px-(--margin) pt-3 pb-[max(8px,env(safe-area-inset-bottom))]">
+        <div className="mx-auto flex w-full max-w-(--measure) flex-col">
           {(starting || resumable || resume.isPending) && (
             <div className="flex flex-wrap items-center justify-between gap-(--s2) px-(--s3) text-(length:--fs-sm) text-(--fg2)">
               <span role="status">
@@ -453,8 +452,8 @@ export function Composer({
             <div className="relative">
               {spans.some((span) => span.command) && (
                 // Marks commands behind the transparent textarea, which cannot style its own text.
-                <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden px-(--s3) py-(--s2) text-(length:--fs) wrap-break-word whitespace-pre-wrap text-transparent">
-                  {spans.map((span, index) => span.command ? <mark key={index} data-command className="rounded-[3px] bg-(--accent-soft) text-transparent">{span.text}</mark> : span.text)}{" "}
+                <div ref={backdropRef} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden py-1 text-[18px] leading-7 wrap-break-word whitespace-pre-wrap text-transparent">
+                  {spans.map((span, index) => span.command ? <mark key={index} data-command className=" bg-(--accent-soft) text-transparent">{span.text}</mark> : span.text)}{" "}
                 </div>
               )}
               <textarea
@@ -463,7 +462,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Queue a message" : `Message ${agentName}`}
+                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Queue" : "Message"}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -529,11 +528,11 @@ export function Composer({
                     }
                   }
                 }}
-                className="relative block min-h-(--ctl-h) max-h-45 w-full resize-none border-0 bg-transparent px-(--s3) py-(--s2) text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3)"
+                className="relative block field-sizing-content min-h-12 max-h-45 w-full resize-none border-0 bg-transparent py-1 text-[18px] leading-7 text-(--text) caret-(--signal-text) outline-none! placeholder:text-(--text2)"
               />
             </div>
           </div>
-          <div data-slot="composer-controls" className="flex min-w-0 items-center gap-(--s1)">
+          <div data-slot="composer-controls" className="flex min-h-11 min-w-0 items-center gap-5 text-(length:--t-meta) text-(--text2)">
             <input
               ref={fileInputRef}
               type="file"
@@ -545,22 +544,8 @@ export function Composer({
                 void attachFiles(files)
               }}
             />
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Attach files"
-              data-ui="composer.attach"
-              title="Attach files"
-              disabled={uploadingFiles.length > 0 || needsUpdate}
-              onClick={() => fileInputRef.current?.click()}
-              // Desktop attaches by paste or drop; touch devices keep the button.
-              className="hidden text-(--fg2) max-[760px]:inline-flex pointer-coarse:inline-flex"
-            >
-              <Plus aria-hidden />
-            </Button>
+            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className="min-h-11 shrink-0 hover:text-(--text)">Add</button>
             <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />
-            <span className="min-w-0 flex-1" />
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
               {confirmAgent && (
                 <ConfirmAlertContent
@@ -610,34 +595,25 @@ export function Composer({
                 disabled={needsUpdate}
               />
             )}
+            <span className="min-w-0 flex-1" />
             {working && (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                disabled={stopping}
-                aria-label={stopping ? "Stopping turn…" : "Stop turn"}
-                data-ui="composer.stop"
-                title={stopping ? "Stopping turn…" : "Stop turn (⌘. / Ctrl+.)"}
-                onClick={onStop}
-              >
-                {stopping ? <Spinner /> : <Square aria-hidden className="fill-current" />}
-              </Button>
+              <button type="button" disabled={stopping} data-ui="composer.stop" aria-label={stopping ? "Stopping turn…" : "Stop turn"} title="Stop turn (⌘. / Ctrl+.)" onClick={onStop} className="min-h-11 shrink-0 text-[18px] font-semibold text-(--text)">
+                {stopping ? "Stopping" : "Stop"}
+              </button>
             )}
-            {(!working || canSend) && (
+            {canSend && (
               <button
                 type="button"
-                disabled={!canSend}
                 data-ui="composer.send"
-                aria-label={starting || working || held ? "Queue" : resumable ? "Send and resume" : "Send"}
-                title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : nextQueued ? "Queue (↵ on an empty box sends the queued one)" : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
-                className="ml-(--s2) grid size-6 shrink-0 place-items-center rounded-full bg-(--accent-fill) text-(--accent-fg) disabled:bg-(--track) disabled:text-(--fg3) [&_svg]:size-(--s4)"
+                title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
+                className="min-h-11 shrink-0 bg-(--signal) px-5 text-[18px] font-semibold text-(--on-signal)"
                 onClick={() => submit()}
               >
-                <ArrowUp aria-hidden />
+                {starting || working || held ? "Queue" : "Send"}
               </button>
             )}
           </div>
+        </div>
         </div>
       </div>
     </div>
