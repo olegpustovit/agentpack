@@ -131,7 +131,7 @@ for (const broken of [false, true]) {
     if (broken) {
       await expect(page.getByText("Couldn't read this project's pack.lock: invalid lockfile")).toBeVisible()
     } else {
-      await expect(page.getByRole("combobox", { name: "linear login for previous" })).toBeVisible()
+      await expect(page.getByRole("button", { name: /linear login:/ })).toBeVisible()
     }
   })
 }
