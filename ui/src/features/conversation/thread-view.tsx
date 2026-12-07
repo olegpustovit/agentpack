@@ -837,7 +837,7 @@ export function livePhase(items: ThreadItem[], subagents: Record<string, Subagen
     return { label: runningCallLabel(call), since: call?.ts ?? activeScript.ts }
   }
   const running = Object.values(subagents).filter(subagentRunning).length
-  if (running > 0) return { label: `${running} ${running === 1 ? "subagent" : "subagents"} running` }
+  if (running > 0) return { label: `${running} ${running === 1 ? "helper" : "helpers"} working` }
   const last = items.findLast((item) => item.kind !== "plan" && item.kind !== "goal")
   if (last?.kind === "agent_thought_chunk") return { label: "Thinking", since: last.ts }
   const tool = items.findLast((item) => item.kind === "tool" && !item.script && (item.data as ToolPayload).status === "in_progress")
@@ -1076,7 +1076,7 @@ export function ThreadView({
         <div key={entry.cards[0]!.item.seq ?? index} data-slot="subagent-group" className={`flex flex-col gap-(--s2) ${fresh(entry.cards[0]!.item) ? "thread-enter" : ""}`}>
           {entry.cards.length > 1 && (
             <p className="text-(length:--fs-xs) text-(--fg3)">
-              {running > 0 ? `Running ${entry.cards.length} subagents in parallel` : `${entry.cards.length} subagents`}
+              {running > 0 ? `${entry.cards.length} helpers working in parallel` : `${entry.cards.length} helpers`}
             </p>
           )}
           {entry.cards.map(({ subagent, item }) => (

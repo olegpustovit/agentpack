@@ -1,11 +1,11 @@
-import { Avatar } from "@/features/crew/avatar"
+import { useOwner } from "@/features/crew/store"
 import type { KeyboardEvent, MouseEvent } from "react"
 import { Link } from "@tanstack/react-router"
 import { copyText } from "@/lib/hud"
 import { Menu, MenuContent, MenuItem, MenuTrigger, RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { ContextMenuSeparator } from "@/components/ui/context-menu"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { basename, shortAge } from "@/lib/format"
+import { basename, plural, shortAge } from "@/lib/format"
 import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
 import { projectDirectory } from "./git"
@@ -93,11 +93,13 @@ function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
 }
 
 // A title and one line of words: state first, then where. The lime bar is the only decoration.
-export function SessionRow({ session, selected, tabStop, stopping, machine, actions, renaming = false, onRenameEnd }: {
+export function SessionRow({ session, selected, tabStop, stopping, helpers = 0, machine, actions, renaming = false, onRenameEnd }: {
   session: ListedSession
   selected: boolean
   tabStop: boolean
   stopping: boolean
+  /** Live subagents and helper chats under this build. */
+  helpers?: number
   /** Named only when it is not this machine. */
   machine?: string
   actions: RowActions
@@ -115,7 +117,9 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
     : state === "starting" ? "starting"
     : state === "waiting" ? waitingWord(openWaits(session, minute), minute)?.toLowerCase()
     : sessionStatusWord(session, stopping)?.toLowerCase() ?? (at && shortAge(new Date(at), minute))
-  const meta = [needs ? undefined : word, basename(projectDirectory(session)), machine].filter(Boolean).join(" · ")
+  // A build is anonymous work; the personal agent that started it is named, never drawn.
+  const by = useOwner(session.id)?.name
+  const meta = [needs ? undefined : word, helpers ? plural(helpers, "helper") : undefined, basename(projectDirectory(session)), machine, by && `for ${by}`].filter(Boolean).join(" · ")
   const entries = menuEntries(session, selected, actions)
 
   function onDoubleClick(event: MouseEvent<HTMLElement>) {
@@ -143,7 +147,6 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
             data-ui="row.open"
             className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) max-[760px]:px-(--margin) max-[760px]:py-2 hover:bg-(--press) focus-visible:bg-(--press)"
           >
-            <Avatar session={session} />
             <span className="min-w-0 flex-1">
             <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}>{sessionLabel(session)}</span>
             <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">

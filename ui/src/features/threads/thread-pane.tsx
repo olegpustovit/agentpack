@@ -9,12 +9,12 @@ import { useCrew } from "@/features/crew/store"
 import { quiet, value as underlined } from "@/features/sessions/galley"
 import { StickyHead } from "@/features/shell/column-head"
 import { projectDirectory } from "@/features/sessions/git"
-import { sessionLabel } from "@/features/sessions/group"
+import { helperCount, sessionLabel, treeSessions } from "@/features/sessions/group"
 import { Picker } from "@/features/sessions/picker"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { api, LOCAL } from "@/lib/api"
-import { basename } from "@/lib/format"
+import { basename, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Face, Faces } from "./faces"
 import { asking, buildIds, removeThread, useThreads, type Thread } from "./store"
@@ -34,8 +34,10 @@ function withAuthors(items: ThreadItem[]): ThreadItem[] {
 
 function BuildRow({ id }: { id: string }) {
   const { sessions } = useListedSessions()
-  const session = sessions.find((row) => row.id === id)
+  const tree = treeSessions(sessions)
+  const session = tree.find((row) => row.id === id)
   if (!session) return null
+  const helpers = helperCount(session, tree)
   const state = sessionGlyphState(session)
   const word = state === "needsYou" ? "needs you" : state === "running" ? "working" : "done"
   return (
@@ -43,7 +45,7 @@ function BuildRow({ id }: { id: string }) {
       className="flex min-h-(--ctl) min-w-0 items-center gap-(--s4) text-(length:--t-small) hover:bg-(--press) focus-visible:bg-(--press)">
       <span className={cn("w-16 shrink-0", word === "done" && "text-(--text2)")}>{word}</span>
       <span className="min-w-0 truncate">{sessionLabel(session)}</span>
-      <span className="min-w-0 shrink-[3] truncate text-(--text2) max-[760px]:hidden">{basename(projectDirectory(session))} · {session.machineName}</span>
+      <span className="min-w-0 shrink-[3] truncate text-(--text2) max-[760px]:hidden">{[helpers ? plural(helpers, "helper") : undefined, basename(projectDirectory(session)), session.machineName].filter(Boolean).join(" · ")}</span>
     </Link>
   )
 }

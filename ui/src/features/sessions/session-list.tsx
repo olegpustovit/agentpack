@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 import { label } from "./galley"
 import { projectPage, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
-import { lastActivity, rowKey, treeSessions, type ListedSession } from "./group"
+import { helperCount, lastActivity, rowKey, treeSessions, type ListedSession } from "./group"
 import { matchesFind, OlderChats } from "./history"
 import { PendingInstalls } from "./pending-installs"
 import { useListedSessions } from "./queries"
@@ -54,7 +54,10 @@ export function SessionList() {
   const routeKey = search.new !== "1" && params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
 
   // Finding reaches closed chats too (and OlderChats the cold ones), so History needs no screen of its own.
-  const rows = treeSessions(sessions)
+  const tree = treeSessions(sessions)
+  // Helpers are a build's second level: counted on its row and opened inside it, never rows of their own.
+  const rows = tree
+    .filter((session) => !session.parent_id || !tree.some((row) => row.id === session.parent_id))
     .filter((session) => !closing.has(rowKey(session)) && (!search.on || session.machine === search.on) && (find ? matchesFind(session, find) : !session.closed_at))
     .toSorted((a, b) => rank(a) - rank(b) || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
   const tabStop = rows.some((row) => rowKey(row) === routeKey) ? routeKey : rows[0] && rowKey(rows[0])
@@ -153,6 +156,7 @@ export function SessionList() {
               selected={key === routeKey}
               tabStop={key === tabStop}
               stopping={stopping.has(key)}
+              helpers={helperCount(session, tree)}
               machine={session.machine === LOCAL ? undefined : session.machineName}
               actions={actionsFor(session, key === routeKey)}
               renaming={renamingKey === key}

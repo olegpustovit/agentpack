@@ -94,6 +94,24 @@ const builds = [
   return { id: row.id, agent }
 })
 
+// The changelog build fans out: two subagents and one agentpack helper chat, its second level.
+const lead = chats[1]!
+Object.assign(lead, { subagents: [{ id: "sub-commits", title: "Read the commits since v0.14.6", state: "running" }, { id: "sub-notes", title: "Group the fixes by area", state: "running" }] })
+const helper = chats[8]!
+Object.assign(helper, { parent_id: lead.id, title: "Run the release checks on Windows", conversation_state: "working", harness: "codex", closed_at: undefined, state: { ...helper.state, running: true } })
+const fanOut = (title: string) => [
+  { kind: "prompt", payload: { text: { text: title } } },
+  { kind: "agent_message_chunk", payload: { text: { text: "Splitting this: two subagents read and group the commits, a Codex helper runs the release checks." } } },
+  { kind: "subagent_update", payload: { sessionUpdate: "subagent_update", sessionId: "sub-commits", title: "Read the commits since v0.14.6", capabilities: { cancel: {} }, state: { state: "running" } } },
+  { kind: "tool_call", payload: { sessionUpdate: "tool_call", toolCallId: "t-commits", title: "Task: Read the commits since v0.14.6", kind: "think", status: "in_progress", content: [{ type: "session", sessionId: "sub-commits" }] } },
+  { kind: "subagent_update", payload: { sessionUpdate: "subagent_update", sessionId: "sub-notes", title: "Group the fixes by area", capabilities: { cancel: {} }, state: { state: "running" } } },
+  { kind: "tool_call", payload: { sessionUpdate: "tool_call", toolCallId: "t-notes", title: "Task: Group the fixes by area", kind: "think", status: "in_progress", content: [{ type: "session", sessionId: "sub-notes" }] } },
+  { kind: "tool_call", payload: { sessionUpdate: "tool_call", toolCallId: "t-helper", title: "run_helper", kind: "other", status: "completed", rawOutput: { session_id: helper.id } } },
+  { kind: "agent_message_chunk", payload: { _subagent: "sub-commits", text: { text: "Reading 41 commits." } } },
+  { kind: "tool_call", payload: { _subagent: "sub-commits", sessionUpdate: "tool_call", toolCallId: "t-log", title: "git log v0.14.6..HEAD", kind: "execute", status: "in_progress" } },
+  { kind: "agent_message_chunk", payload: { _subagent: "sub-notes", text: { text: "Grouping fixes into sync, installers and the web UI." } } },
+]
+
 const said = (by: string | undefined, text: string) => ({ kind: by ? "agent_message_chunk" : "user_message_chunk", data: { by, text: { text } } })
 const build = (index: number) => ({ kind: "build", data: { sessionId: builds[index]!.id } })
 const hours = (n: number) => Date.now() - n * 3_600_000
@@ -187,13 +205,13 @@ function conversation(id: string) {
   const first = started[id] ?? older.find((chat) => chat.id === id)?.title
   // A build an agent started tells its own title's story, in the state its row shows.
   const own = builds.some((row) => row.id === id) ? chats.find((chat) => chat.id === id) : undefined
-  if (own) return [
+  if (own) return (own === lead ? fanOut(own.title ?? "") : [
     { kind: "prompt", payload: { text: { text: own.title } } },
     { kind: "agent_message_chunk", payload: { text: { text: own.conversation_state === "working" ? "Reading the project, then I'll make the change and run the checks." : "Done. The installer passes on Windows and leaves PATH alone." } } },
     ...(own.conversation_state === "working"
       ? [{ kind: "tool_call", payload: { toolCallId: "w1", title: "Read CHANGELOG.md", kind: "read", status: "in_progress" } }]
       : [{ kind: "turn_end", payload: { status: "completed" } }]),
-  ].map((entry, index) => JSON.stringify({ seq: index + 1, ts: Date.now() - 60_000 + index * 1000, ...entry })).join("\n") + "\n"
+  ]).map((entry, index) => JSON.stringify({ seq: index + 1, ts: Date.now() - 60_000 + index * 1000, ...entry })).join("\n") + "\n"
   // The fixture's clock starts at zero, which reads as a turn running for decades.
   // An agent waits at its request, so the two requests end the log.
   const asks = (line: string) => /"kind":"(permission_request|elicitation)"/.test(line)

@@ -36,13 +36,11 @@ import type { PromptFrom, ThreadItem } from "./model"
 import { helperSubagents, isOpenRequest } from "./reducer"
 import { latestUserPrompt, quoteMessage, signInNotice, ThreadView } from "./thread-view"
 import { ElicitationCard, PermissionCard } from "./request-cards"
-import { Avatar } from "@/features/crew/avatar"
 import { FromThread } from "@/features/threads/from-thread"
-import { useOwner } from "@/features/crew/store"
 import { StickyHead } from "@/features/shell/column-head"
 import { cn } from "@/lib/utils"
 import { GoalPill, parseGoalCommand, useGoalActions, type GoalAction } from "./goal-sheet"
-import { subagentRunning } from "./subagent-card"
+import { SubagentCard, subagentRunning } from "./subagent-card"
 import { ConversationInspector } from "./conversation-inspector"
 import { useConversationStream, useHistoryPaging, type DerivedState } from "./conversation-log"
 import { useChatConfig } from "./chat-config"
@@ -265,6 +263,10 @@ export default function ConversationPane({
     id.startsWith("helper:")
       ? void navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: id.slice("helper:".length) } })
       : void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, sub: id }) })
+  // Second level of a build: native subagents and agentpack helper chats, one list.
+  const helperList = Object.values({ ...parent.subagents, ...helperSubagents(parent.items, helpers) })
+  const helpersWorking = helperList.filter(subagentRunning).length
+  const [helpersOpen, setHelpersOpen] = useState(false)
   const plan = currentPlan(parent.items)
   // The live record is the log; the session row is the fallback for chats whose loaded log has no goal yet.
   // Once the log has one, its last word wins, so a goal just cleared never comes back from a stale row.
@@ -294,7 +296,6 @@ export default function ConversationPane({
   })
   const working = parent.working
   const stopping = cancelTurn.isPending
-  const owner = useOwner(sessionId)
   const stopTurn = cancelTurn.mutate
   useEffect(() => {
     // Esc anywhere in the pane leaves a subagent; ⌘. / Ctrl+. stops the turn, so Esc can never end one (CHT-02).
@@ -474,6 +475,11 @@ export default function ConversationPane({
               {plural(changedFiles, "file")} changed
             </button>
           )}
+          {!subagentId && helperList.length > 0 && (
+            <button type="button" aria-pressed={helpersOpen} aria-expanded={helpersOpen} onClick={() => setHelpersOpen(!helpersOpen)} className={cn(headWord, "shrink-0 aria-pressed:bg-(--press)")}>
+              {helpersWorking ? `${plural(helpersWorking, "helper")} working` : plural(helperList.length, "helper")}
+            </button>
+          )}
           {terminalAvailable && !phone && <button type="button" aria-pressed={terminalOpen} title="Terminal (⌘J)" onClick={toggleTerminal} className={cn(headWord, "shrink-0 aria-pressed:bg-(--press)")}>Terminal</button>}
           {!subagentId && (
             <ChatActionsMenu machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate}>
@@ -486,8 +492,7 @@ export default function ConversationPane({
             </ChatActionsMenu>
           )}
         </>}>
-          {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>}
-            {listed && <Avatar session={listed} size={20} />}
+          {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ {title ?? agentName}</button>}
             {renaming && listed ? (
               <InlineRename row={listed} className="h-(--ctl) w-full text-(length:--t-body) font-[650]" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
             ) : (
@@ -502,6 +507,16 @@ export default function ConversationPane({
               </>
             ) : info?.closed_at && <button type="button" className={headWord} onClick={reopen}>Closed · reopen</button>}
         </StickyHead>
+        {helpersOpen && !subagentId && (
+          <div className="shrink-0 border-b border-(--edge) px-(--origin) py-(--s3)">
+            <div className="flex max-w-(--measure) flex-col gap-(--s3)">
+              {helperList.map((sub) => (
+                <SubagentCard key={sub.id} subagent={sub} renderPermission={() => <span className="text-(length:--t-meta) font-bold">needs you</span>}
+                  onOpen={() => openSubagent(sub.id)} onStop={readOnly ? undefined : () => stopSubagent.mutate(sub.id)} />
+              ))}
+            </div>
+          </div>
+        )}
         {phone && <div className="flex shrink-0 px-(--origin)"><FromThread sessionId={sessionId} /></div>}
         {archiveUnavailable && <p className="px-(--origin) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p>}
         <div
@@ -628,9 +643,8 @@ export default function ConversationPane({
               Waiting for {waitingDetail(waits, chatName, waitNow)} · {agentName} wakes by itself
             </p>
           )}
-          <RequestDock key={sessionId} items={parent.items} machine={machine} sessionId={sessionId} agent={owner?.name ?? agentName}
-            scope={info?.directory ? `in ${basename(info.directory)} on ${machineName}` : undefined}
-            who={listed && <Avatar session={listed} size={20} />} />
+          <RequestDock key={sessionId} items={parent.items} machine={machine} sessionId={sessionId} agent={agentName}
+            scope={info?.directory ? `in ${basename(info.directory)} on ${machineName}` : undefined} />
         </Composer>
       )}
           </div>

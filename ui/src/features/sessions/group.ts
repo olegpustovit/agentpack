@@ -178,6 +178,11 @@ export function treeSessions(sessions: ListedSession[]): ListedSession[] {
   })
 }
 
+// A build's live helpers: its running subagents plus its active helper chats. `rows` is treeSessions output.
+export function helperCount(session: ListedSession, rows: ListedSession[]): number {
+  return (session.subagents?.length ?? 0) + rows.filter((row) => row.parent_id === session.id).length
+}
+
 // Helper chats follow the chat whose agent started them, when both are in the list.
 export function nestHelpers(sessions: ListedSession[]): { session: ListedSession; nested: boolean }[] {
   const listed = new Set(sessions.map((session) => session.id))
