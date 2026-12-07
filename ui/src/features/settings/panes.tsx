@@ -94,12 +94,6 @@ function MachineControls({ machine, version, stopped, canManage }: { machine: st
   return (
     <FormGroup title={machine}>
       <FormRow label="agentpack">{version}</FormRow>
-      {/* Folder and clean-up live with the list on the Machine page, where every machine has them. */}
-      <Link to="/machines/$machine" params={{ machine: LOCAL }} className={linkRow} data-ui="settings.worktrees">
-        <FormRow label="Worktrees">
-          <ChevronRight aria-hidden className="size-(--fs) text-(--fg3)" />
-        </FormRow>
-      </Link>
       {canManage && <>
         <FormRow label="Agents" description={agents}>
           <Button variant="destructive" disabled={stopped} onClick={() => setConfirm("agents")}>Stop all…</Button>
@@ -150,7 +144,7 @@ export function SharingPane() {
             onCheckedChange={(next) => sharing.mutate(next)}
           />
         </FormRow>
-        <FormRow label="Allow list" description="Tailscale tags and machines that can reach this gateway.">{allowListLabel(settings.data.allowed_peers)}</FormRow>
+        <FormRow label="Allow list">{allowListLabel(settings.data.allowed_peers)}</FormRow>
       </FormGroup>
     </Pane>
   )
@@ -228,7 +222,7 @@ export function AgentsPane() {
   return (
     <Pane title="Agents">
       <FormGroup title="Permissions" footer={
-        bypass === undefined ? "Update this gateway to change permission defaults." : "Applies when a chat starts or resumes."
+        bypass === undefined && "Update this gateway to change permission defaults."
       }>
         <FormRow label="Bypass permissions by default" htmlFor="bypass-permissions" description="Chats run commands and edit files without asking.">
           <Switch id="bypass-permissions" checked={bypass ?? false} disabled={disabled || bypass === undefined} onCheckedChange={(on) => save.mutate({ bypass_permissions: on })} />
@@ -237,10 +231,7 @@ export function AgentsPane() {
           <Switch id="auto-approve-helpers" checked={helpers ?? false} disabled={disabled || helpers === undefined} onCheckedChange={(on) => save.mutate({ auto_approve_helpers: on })} />
         </FormRow>
       </FormGroup>
-      <FormGroup title="New chats" footer={<>
-        <p>Running chats keep what they started with.</p>
-        {readOnly && <p>Only the gateway owner can change agent defaults.</p>}
-      </>}>
+      <FormGroup title="New chats" footer={readOnly && "Only the gateway owner can change agent defaults."}>
         <FormRow label="agentpack tools" htmlFor="agentpack-tools" description="Agents start helpers, read other chats, ask you questions and install packages.">
           <Switch id="agentpack-tools" checked={tools} disabled={disabled} onCheckedChange={(on) => save.mutate({ agentpack_tools: on })} />
         </FormRow>
@@ -252,7 +243,7 @@ export function AgentsPane() {
           <Switch id="replace-subagents" checked={tools && replace} disabled={disabled || !tools} onCheckedChange={(on) => save.mutate({ replace_subagents: on })} />
         </FormRow>
       </FormGroup>
-      <FormGroup title="Code mode" footer={code === undefined ? "Update this gateway to change code mode." : "Applies to new chats."}>
+      <FormGroup title="Code mode" footer={code === undefined && "Update this gateway to change code mode."}>
         <FormRow label="Code mode" htmlFor="code-mode" description={tools ? "Agents act only through scripts that chain commands, file edits and tools in one step." : "Needs agentpack tools."}>
           <Switch id="code-mode" checked={scripts} disabled={disabled || !tools || code === undefined} onCheckedChange={(on) => save.mutate({ code_mode: on })} />
         </FormRow>

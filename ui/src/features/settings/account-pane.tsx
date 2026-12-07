@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { FormGroup, FormRow } from "@/components/kit/forms"
-import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { identityQuery } from "@/features/machines/queries"
 import { statusQuery } from "@/features/status/queries"
@@ -19,9 +19,12 @@ export function AccountGroup() {
     <FormGroup title="Account">
       <FormRow label={email || "Signed in"}>
         <Button disabled={actions.signOut.isPending} onClick={() => actions.signOut.mutate("current")}>Sign out</Button>
-      </FormRow>
-      <FormRow label="Sign out everywhere" description="Every browser and connected assistant signs in again.">
-        <Button variant="destructive" disabled={actions.signOut.isPending} onClick={() => setConfirm(true)}>Sign out everywhere…</Button>
+        <Menu>
+          <MenuTrigger render={<RowMoreButton aria-label="Account actions" className="opacity-100" />} />
+          <MenuContent align="end">
+            <MenuItem danger disabled={actions.signOut.isPending} onClick={() => setConfirm(true)}>Sign out everywhere…</MenuItem>
+          </MenuContent>
+        </Menu>
       </FormRow>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         <ConfirmAlertContent

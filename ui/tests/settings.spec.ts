@@ -380,7 +380,8 @@ test("a failed claim keeps the consent return_to", async ({ page }) => {
 test("sign out everywhere confirms before revoking account logins", async ({ page }) => {
   await mockGateway(page)
   await page.goto("/settings/general")
-  await page.getByRole("button", { name: "Sign out everywhere…", exact: true }).click()
+  await page.getByRole("button", { name: "Account actions" }).click()
+  await page.getByRole("menuitem", { name: "Sign out everywhere…" }).click()
   const dialog = page.getByRole("alertdialog")
   await expect(dialog).toContainText("Sign out everywhere?")
   expect(calls).toEqual([])
@@ -509,7 +510,6 @@ test("adding a shared secret refuses unsafe names and shows a refused grant unde
     : { id: "e2" }))
   await page.route("**/api/mcp/credentials/e2/approvals", (route) => refuse ? route.fulfill({ status: 400, body: "that name is refused" }) : answer(route, { approved: true }))
   await page.goto("/settings/connections")
-  await expect(page.getByText("Agents see names through MCP; values only as environment variables.")).toBeVisible()
   await expect(page.getByRole("listitem").filter({ hasText: "cloudflare" })).toContainText("CLOUDFLARE_API_TOKENMCP servers")
 
   await page.getByRole("button", { name: "Add secret…" }).click()

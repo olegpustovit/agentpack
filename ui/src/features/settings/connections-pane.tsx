@@ -3,7 +3,7 @@ import { Plus } from "lucide-react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
 import { Section } from "@/components/kit/data"
-import { Banner, Empty, RowSkeleton } from "@/components/kit/feedback"
+import { Banner, RowSkeleton } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -86,7 +86,7 @@ function MCPConnections() {
   useEffect(() => {
     if (connected) void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
   }, [connected, queryClient])
-  const section = (children: ReactNode) => <Section title="MCP connections">{children}</Section>
+  const section = (children: ReactNode, action?: ReactNode) => <Section title="MCP connections" action={action}>{children}</Section>
   if (connections.error) return section(<LoadError what="MCP connections" error={connections.error} retry={() => void connections.refetch()} />)
   if (!connections.data) return section(<RowSkeleton lines={2} />)
   const remote = connections.data.credentials.filter((connection) => connection.match)
@@ -109,6 +109,9 @@ function MCPConnections() {
     }
     void navigate({ replace: true, search: (previous) => ({ ...previous, callback: undefined, oauth_login: undefined, connection: undefined }) })
   }
+  const add = <Button size="sm" onClick={() => setAdding("")}><Plus aria-hidden className="size-3.5" />Add connection…</Button>
+  const empty = remote.length === 0 && unsigned.length === 0
+  const oauth = connections.data.credentials.some((connection) => connection.kind === "oauth")
   return (
     <>
       {section(<div className="flex flex-col gap-(--s7)">
@@ -118,21 +121,17 @@ function MCPConnections() {
             <Button size="sm" variant="ghost" onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Button>
           </div>
         }>{feedback.message}</Banner>}
-        {remote.length === 0 && unsigned.length === 0 && (
-          <Empty title="No connections">Add a server below, or run <code>agentpack mcp login</code>.</Empty>
-        )}
+        {empty && <FormGroup><FormRow label={<span className="text-(--fg2)">No connections</span>}>{add}</FormRow></FormGroup>}
         {unsigned.length > 0 && (
-          <FormGroup title="Installed, not signed in" footer="Signing in shares the login with every machine and lets the plugin that adds the server use it.">
+          <FormGroup title="Installed, not signed in">
             <ul>{unsigned.map((server) => <InstalledRow key={server.url} server={server} />)}</ul>
           </FormGroup>
         )}
         {servers.map((match) => <ServerGroup key={match} match={match} logins={loginsFor(match, remote)} onAdd={() => setAdding(match)} targetID={target?.id} feedback={feedback} dismissFeedback={dismissFeedback} />)}
-        <div><Button onClick={() => setAdding("")}><Plus aria-hidden className="size-3.5" />Add connection…</Button></div>
         <Sheet open={adding !== undefined} onOpenChange={(open) => !open && setAdding(undefined)}>
           {adding !== undefined && <AddConnection key={adding} initialURL={adding} remote={remote} installed={installed} callbackURL={connections.data.callbackURL} onDone={() => setAdding(undefined)} />}
         </Sheet>
-        {connections.data.credentials.some((connection) => connection.kind === "oauth") && <RevokeAll />}
-      </div>)}
+      </div>, !empty || oauth ? <div className="flex items-center gap-(--s2)">{!empty && add}{oauth && <RevokeAll />}</div> : undefined)}
       <SecretsGroup secrets={local}>
         {local.map((connection) => <ConnectionRow key={connection.id} connection={connection} single />)}
       </SecretsGroup>
@@ -147,7 +146,6 @@ function ServerGroup({ match, logins, onAdd, targetID, feedback, dismissFeedback
     <FormGroup
       title={<>{name}<span className="font-normal text-(--fg3)"> · {new URL(match).host}</span></>}
       action={oauth && <Button size="sm" onClick={onAdd}><Plus aria-hidden className="size-3.5" />Add login…</Button>}
-      footer={logins.length > 1 && "The first login added is the default. Pick another for a project in New session."}
     >
       <ul>{logins.map((connection, index) => (
         <ConnectionRow key={connection.id} connection={connection} single={logins.length === 1} first={index === 0} feedback={targetID === connection.id ? feedback : undefined} dismissFeedback={dismissFeedback} />
@@ -289,19 +287,22 @@ function RevokeAll() {
     onError: (error) => hud.error(`Couldn't sign out of the logins: ${errorText(error)}`, () => revoke.mutate()),
   })
   return (
-    <FormGroup title="Removed a machine?" footer="Rotate token headers and variables at their providers.">
-      <FormRow label="Sign out of all OAuth logins" description="A machine that left the mesh keeps the logins it received. Sign out, then reconnect the ones you use.">
-        <Button variant="destructive" disabled={revoke.isPending} onClick={() => setConfirming(true)}>Sign out of all…</Button>
-      </FormRow>
+    <>
+      <Menu>
+        <MenuTrigger render={<RowMoreButton aria-label="MCP connection actions" className="opacity-100" />} />
+        <MenuContent align="end" className="w-max">
+          <MenuItem danger disabled={revoke.isPending} onClick={() => setConfirming(true)}>Sign out of all OAuth logins…</MenuItem>
+        </MenuContent>
+      </Menu>
       <ConfirmAlert open={confirming} onOpenChange={setConfirming}>
         {confirming && <ConfirmAlertContent
           title="Sign out of all MCP logins?"
-          description="Sign out of this account’s OAuth logins on every machine and revoke their tokens where the provider supports it. Reconnect each login before agents can use it again."
+          description="Sign out of this account’s OAuth logins on every machine and revoke their tokens where the provider supports it. Use this after removing a machine, which keeps the logins it received. Rotate token headers and variables at their providers."
           destructiveLabel="Sign out everywhere"
           onConfirm={() => { setConfirming(false); revoke.mutate() }}
         />}
       </ConfirmAlert>
-    </FormGroup>
+    </>
   )
 }
 

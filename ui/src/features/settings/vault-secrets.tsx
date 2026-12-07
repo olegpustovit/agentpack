@@ -14,11 +14,12 @@ import { AGENTS_MODULE, changesAgent, refusedForAgents } from "./vault-model"
 // Shared secrets are the mesh's env credentials; the pane passes one row per secret.
 export function SecretsGroup({ secrets, children }: { secrets: Connection[]; children: ReactNode }) {
   const [adding, setAdding] = useState(false)
+  const add = <Button size="sm" onClick={() => setAdding(true)}><Plus aria-hidden className="size-3.5" />Add secret…</Button>
   return (
     <>
-      <Section title="Shared secrets" action={<Button size="sm" onClick={() => setAdding(true)}><Plus aria-hidden className="size-3.5" />Add secret…</Button>}>
-        <FormGroup footer="Agents see names through MCP; values only as environment variables.">
-          {secrets.length ? <ul>{children}</ul> : <FormRow label="No shared secrets" description="Add variables that local MCP servers, and agents you allow, can use on every machine." />}
+      <Section title="Shared secrets" action={secrets.length > 0 && add}>
+        <FormGroup>
+          {secrets.length ? <ul>{children}</ul> : <FormRow label={<span className="text-(--fg2)">No shared secrets</span>}>{add}</FormRow>}
         </FormGroup>
       </Section>
       <Sheet open={adding} onOpenChange={setAdding}>

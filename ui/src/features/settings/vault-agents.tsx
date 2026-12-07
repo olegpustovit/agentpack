@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react"
+import { Plus } from "lucide-react"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { AgentTile } from "@/components/kit/agent-tile"
 import { Section } from "@/components/kit/data"
@@ -25,19 +26,31 @@ export function VaultAgents() {
   const now = useNow(true, 60_000)
   const [signingIn, setSigningIn] = useState<string>()
   const machineID = (node: string) => (node === localNode ? LOCAL : node)
-  const group = (children: ReactNode) => <Section title="Agent sign-ins"><FormGroup>{children}</FormGroup></Section>
+  const group = (children: ReactNode, action?: ReactNode) => <Section title="Agent sign-ins" action={action}><FormGroup>{children}</FormGroup></Section>
 
   if (routeMissing(shared.error)) return group(<FormRow label={<StatusDot state="needsUpdate" />} description="Update Agentpack on this machine to see agent sign-ins." />)
   if (shared.error instanceof ApiError && shared.error.status === 403) return group(<FormRow label="Only the gateway owner can see agent sign-ins." />)
   if (shared.error) return <LoadError what="agent sign-ins" error={shared.error} retry={() => void shared.refetch()} />
   if (!shared.data) return <RowSkeleton lines={2} />
+  // Only working or expired sign-ins get a row; the rest wait in the Sign in menu.
+  const rows = shared.data.filter((item) => item.state === "shared" || item.state === "expired")
+  const listed = vaultAgents.filter((harness) => rows.some((item) => item.harness === harness))
+  const others = vaultAgents.filter((harness) => !listed.includes(harness))
+  const more = others.length > 0 && (
+    <Menu>
+      <MenuTrigger render={<Button size="sm" aria-label="Sign in to another agent…"><Plus aria-hidden className="size-3.5" />Sign in…</Button>} />
+      <MenuContent align="end">
+        {others.map((harness) => <MenuItem key={harness} onClick={() => setSigningIn(harness)}>{harnessName(harness)}</MenuItem>)}
+      </MenuContent>
+    </Menu>
+  )
   return (
     <>
-      {group(vaultAgents.map((harness) => {
-        const row = shared.data.find((item) => item.harness === harness)
+      {listed.length ? group(listed.map((harness) => {
+        const row = rows.find((item) => item.harness === harness)
         return <AgentRow key={harness} harness={harness} row={row} status={signInStatus(row, now)} machines={machines}
           publisher={row?.publisher ? machineID(row.publisher) : undefined} onSignIn={() => setSigningIn(harness)} />
-      }))}
+      }), more) : group(<FormRow label={<span className="text-(--fg2)">No agents signed in</span>}>{more}</FormRow>)}
       <Sheet open={signingIn !== undefined} onOpenChange={(open) => !open && setSigningIn(undefined)}>
         {signingIn && <SignInSheet key={signingIn} harness={signingIn} />}
       </Sheet>

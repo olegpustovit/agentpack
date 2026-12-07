@@ -33,27 +33,18 @@ export function GitIdentities() {
   if (identities.error) return group(<Banner tone="warn" action={<Button size="sm" onClick={() => void identities.refetch()}>Retry</Button>}>Couldn't load git identities.</Banner>)
   if (!identities.data) return group(<RowSkeleton lines={2} />)
   const data = identities.data
-  const fallback = data.identities.find((identity) => identity.id === data.defaultId)
+  const actions = <span className="flex flex-wrap justify-end gap-(--s2)">
+    <Button size="sm" variant="ghost" onClick={() => setSheet("import")}>Import from machines…</Button>
+    <Button size="sm" onClick={() => setSheet("add")}><Plus aria-hidden data-icon="inline-start" />Add identity…</Button>
+  </span>
   return (
-    <Section title="Git identities">
-      {data.identities.length > 0 && (
-        <div className="mb-(--s3) flex flex-wrap justify-end gap-(--s2)">
-          <Button size="sm" variant="ghost" onClick={() => setSheet("import")}>Import from machines…</Button>
-          <Button size="sm" onClick={() => setSheet("add")}><Plus aria-hidden data-icon="inline-start" />Add identity…</Button>
-        </div>
-      )}
+    <Section title="Git identities" action={data.identities.length > 0 && actions}>
       {data.identities.length === 0 ? (
         <FormGroup>
-          <Empty title="No git identities">
-            Agents commit with each machine's own git settings. Add an identity to use the same one on every machine.
-            <span className="mt-(--s4) flex flex-wrap justify-center gap-(--s3)">
-              <Button size="sm" variant="primary" onClick={() => setSheet("import")}>Import from machines…</Button>
-              <Button size="sm" onClick={() => setSheet("add")}>Add identity…</Button>
-            </span>
-          </Empty>
+          <FormRow label={<span className="text-(--fg2)">No git identities</span>}>{actions}</FormRow>
         </FormGroup>
       ) : (
-        <FormGroup footer={fallback ? `Agents commit as ${fallback.label} unless a project or session picks another.` : "No default: agents use each machine's git settings unless a project picks an identity."}>
+        <FormGroup>
           {data.identities.map((identity) => (
             <IdentityRow key={identity.id} identity={identity} isDefault={identity.id === data.defaultId} onSignIn={() => setSheet({ signIn: identity.id })} />
           ))}
