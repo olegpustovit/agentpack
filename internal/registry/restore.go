@@ -471,7 +471,7 @@ func restoreOne(path string, data []byte, exists bool, mode os.FileMode) error {
 	return writeAtomic(path, data, mode)
 }
 
-// PackFold records a forward-only fold after its Library snapshot is durable.
+// PackFold records a forward-only fold before capture so recovery can finish it.
 // The two source files remain in the journal until Git has staged their removal.
 type PackFold struct {
 	Key, Directory, Revision string
@@ -493,12 +493,33 @@ func (s *Store) BeginPackFold(fold PackFold, revision Revision) error {
 	if !hadManifest || !hadLock {
 		return fmt.Errorf("fold needs agentpack.toml and pack.lock")
 	}
-	expectedManifest, expectedLock, err := s.restoreBytes(revision)
-	if err != nil {
-		return err
-	}
-	if !sameTOML(manifest, expectedManifest) || !sameTOML(lock, expectedLock) {
-		return ErrPreviewChanged
+	if revision.ID != "" {
+		expectedManifest, expectedLock, err := s.restoreBytes(revision)
+		if err != nil {
+			return err
+		}
+		if !sameTOML(manifest, expectedManifest) || !sameTOML(lock, expectedLock) {
+			return ErrPreviewChanged
+		}
+		hash, err := paths.ProjectPathHash(root)
+		if err != nil {
+			return err
+		}
+		old, err := readRegular(filepath.Join(s.root, transactionsDir, hash+".json"))
+		if err != nil {
+			return err
+		}
+		var pending restoreJournal
+		if err := json.Unmarshal(old, &pending); err != nil {
+			return err
+		}
+		if err := validateJournal(old, pending, root); err != nil {
+			return err
+		}
+		if pending.PackFold == nil || pending.PackFold.Key != fold.Key || !bytes.Equal(manifest, pending.Manifest) || !bytes.Equal(lock, pending.Lock) {
+			return ErrPreviewChanged
+		}
+		fold.Revision = revision.ID
 	}
 	journal := restoreJournal{Project: root, Manifest: manifest, Lock: lock, HadManifest: true, HadLock: true, ManifestMode: manifestMode, LockMode: lockMode, PackFold: &fold}
 	_, err = s.writeJournal(root, journal)

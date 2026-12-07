@@ -35,6 +35,11 @@ func ResolveContext(projectRoot, definitionRoot, workspaceRoot string, boundDefi
 		return Context{}, err
 	}
 
+	if definitionRoot == "" && boundDefinition != "" {
+		if checkout, repo := CheckoutDefinition(ws); checkout != "" && repo != "" {
+			return Context{DefinitionRoot: repo, WorkspaceRoot: ws}, nil
+		}
+	}
 	if definition == "" {
 		if _, root := CheckoutDefinition(ws); root != "" {
 			return Context{DefinitionRoot: root, WorkspaceRoot: ws}, nil

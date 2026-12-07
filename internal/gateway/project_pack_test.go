@@ -34,11 +34,11 @@ func TestProjectPackMoveAndRecover(t *testing.T) {
 		t.Fatalf("key=%s, %v", key, err)
 	}
 	row := state.ProjectPack{Key: key, AgentpackID: registry.KeyedProjectID(key), Name: "example"}
-	revision, err := capturePack(t.Context(), library, row, checkout, checkout, "")
-	if err != nil {
+	if err := library.BeginPackFold(registry.PackFold{Key: key, Directory: checkout}, registry.Revision{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := library.BeginPackFold(registry.PackFold{Key: key, Directory: checkout, Revision: revision.ID}, revision); err != nil {
+	revision, err := capturePack(t.Context(), library, row, checkout, checkout, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	g.recoverPackFolds(t.Context())
@@ -109,6 +109,7 @@ func TestFoldedProjectPacksMergeAcrossNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	write(t, paths.ManifestPath(paths.FoldedPackRoot(b.options.Home, key)), "name='demo'\n[modes.review]\nbase='all'\n")
 	if err := b.options.Library.Store.EnrollPeer("a"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestFoldedProjectPacksMergeAcrossNodes(t *testing.T) {
 			t.Fatalf("pack=%+v head=%+v error=%v", pack, head, err)
 		}
 		data, err := os.ReadFile(paths.ManifestPath(paths.FoldedPackRoot(g.options.Home, key)))
-		if err != nil || !strings.Contains(string(data), "1.0.0") || !strings.Contains(string(data), "modes.review") {
+		if err != nil || !strings.Contains(string(data), "1.0.0") || !strings.Contains(string(data), "base = 'all'") {
 			t.Fatalf("materialized=%s %v", data, err)
 		}
 	}
