@@ -38,8 +38,8 @@ export default function SessionView({
 
   return (
     <Popover open={open} onOpenChange={(next, details) => {
-      // The lazy popup uses an external anchor. Let the button handle its own presses.
-      if (details.reason === "outside-press" && details.event.target instanceof Node && anchor.current?.contains(details.event.target)) {
+      // Let the external phone trigger handle its own presses.
+      if (details.reason === "outside-press" && details.event.target instanceof Node && anchor.current instanceof HTMLButtonElement && anchor.current.contains(details.event.target)) {
         details.cancel()
         return
       }

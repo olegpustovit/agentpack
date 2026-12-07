@@ -49,7 +49,7 @@ Components live in `ui/src/components/kit/` (shell pieces in `ui/src/features/sh
 |---|---|---|
 | `AppWindow` | CSS grid | 3 rows: toolbar, content, phone tab bar on `--canvas`. No bottom status bar |
 | `ListDetail` | `ResizablePanelGroup` | Desktop wraps content in one raised `[data-slot=page]` (`bg-(--page)`, `--r-page`, `--e-page`, inset by `--gutter`). Phone switches pane by route |
-| `Toolbar`, `ToolbarButton` | `Button` | Unified with `--canvas`, pads for `--safe-*` and Chrome/Edge `display-mode: window-controls-overlay` (`app-region: drag` / `no-drag`). Leading: sidebar toggle for Sessions and Library, capsule view switcher (Sessions, Library, System; ⌘1–3 or ⌥⌘1–3, Ctrl off Mac), title (`--t-title`). Trailing: connection indicator, activity viewer, route tools, Command palette |
+| `Toolbar`, `ToolbarButton` | `Button` | Unified with `--canvas`, pads for `--safe-*` and Chrome/Edge `display-mode: window-controls-overlay` (`app-region: drag` / `no-drag`). Leading: sidebar toggle for Sessions and Library, capsule view switcher (Sessions, Library, System; ⌘1–3 or ⌥⌘1–3, Ctrl off Mac), title (`--t-title`). Trailing: connection indicator, activity viewer, route tools, Command palette button on phones |
 | `ConnectionItem` | `Popover` | Appears when the gateway is unreachable, a machine is offline, or live updates pause. The menu shows the last live update and offers Reconnect alongside the machine list |
 | `ActivityViewer` | `Button` + lazy `Popover` | Success shows for 4 s then folds into a history icon. The history keeps the last 20 successes below unresolved failures, with Retry and Dismiss. Undo appears on reversible successes and applies to the whole batch |
 | `SourceList`, `SourceRow`, `GroupHeader` | plain + roving tabindex | Row is `<Link>` or button. Selected row rises to `--page` with `--e-ctl` when unfocused and `--accent-fill` when the list is focused. Trailing `⋯` visible on hover or selection. Finder-style marking (⌘/Ctrl-click, Shift-click, Esc clears). `NotifyOffer` sits on the Needs-you header. `SystemSidebar` (`features/system/`) uses a fixed 80 px desktop rail with icons above labels, a divider before Settings, and dot badges. Phones use the full-width list with a Settings heading and inline badge text |
@@ -112,8 +112,7 @@ items. The ⋯ menu dims them. Keep Close last.
 Work's **History** section shows the latest three closed chats with **Reopen**.
 **Show all** opens the full History view. It groups chats by date and offers
 live text search and suggested Project, Machine and Agent filter tokens. Open
-a row to read the chat or use Reopen where available. The New session sheet also
-keeps its per-project History tab.
+a row to read the chat or use Reopen where available.
 
 **Project settings…** opens the project page in the main pane. **Install
 package…** opens the same page with search focused. One field searches installed

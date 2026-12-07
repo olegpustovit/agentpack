@@ -68,13 +68,12 @@ export function useFolderBrowser(machine: Machine | undefined, needsUpdate: bool
   }
 }
 
-export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, tools, filters, children, className, done }: {
+export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, filters, children, className, done }: {
   browser: ReturnType<typeof useFolderBrowser>
   query: string
   setQuery: (query: string) => void
   setBrowsing: (browse: boolean) => void
   pick: (machine: string, row: ProjectRow) => void
-  tools?: ReactNode
   filters: ReactNode
   children: ReactNode
   className?: string
@@ -149,7 +148,7 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, too
 
   return (
     <aside ref={aside} className={cn("flex min-h-0 flex-col gap-(--s3) border-r-[0.5px] border-(--sep) bg-(--sidebar) pt-(--s5) max-[760px]:border-r-0", className)}>
-      {/* One field: search projects, or type a path (/ or ~/) to browse folders. The filter button and tokens come from the caller. */}
+      {/* One field: search projects, or type a path (/ or ~/) to browse folders. */}
       <div className="flex min-w-0 items-center gap-(--s2) px-(--s5)">
         {browsing && (
           <Button type="button" variant="ghost" size="icon" aria-label="Back to projects" title="Back to projects (Esc)" disabled={creation.isPending} onClick={() => {
@@ -174,7 +173,6 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, too
           }}
           onKeyDown={onKeyDown}
         />
-        {tools}
         {done && <Button type="button" size="sm" className="min-[761px]:hidden" disabled={creation.isPending} onClick={done}>Done</Button>}
       </div>
       {filters}

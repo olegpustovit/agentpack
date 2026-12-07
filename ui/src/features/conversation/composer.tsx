@@ -554,8 +554,8 @@ export function Composer({
               title="Attach files"
               disabled={uploadingFiles.length > 0 || needsUpdate}
               onClick={() => fileInputRef.current?.click()}
-              // Desktop attaches by paste or drop; phones keep the button.
-              className="hidden text-(--fg2) max-[760px]:inline-flex"
+              // Desktop attaches by paste or drop; touch devices keep the button.
+              className="hidden text-(--fg2) max-[760px]:inline-flex pointer-coarse:inline-flex"
             >
               <Plus aria-hidden />
             </Button>

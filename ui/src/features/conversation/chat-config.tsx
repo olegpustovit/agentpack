@@ -175,6 +175,8 @@ export type ContinueWith = {
   onPick: (id: string) => void
 }
 
+const optionUsage = { fast: "composer.fast" } as const
+
 // Model and effort: one button ("Opus 5.5 High"). It opens the effort slider with the model above it;
 // the model opens the model list, which also holds the agent's other options and Continue with.
 export function ModelEffortControl({ config, harness, starting, needsYou, needsUpdate, continueWith }: {
@@ -280,7 +282,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
                   {resettable && (
                     <>
                       {modelOption && menuSeparator}
-                      <MenuItem icon={<RotateCcw aria-hidden />} data-ui="composer.effort-default" onClick={() => setConfigValue(effortOption!.id, "default")}>Default effort</MenuItem>
+                      <MenuItem icon={<RotateCcw aria-hidden />} data-ui="composer.effort-default" disabled={locked} onClick={() => setConfigValue(effortOption!.id, "default")}>Default effort</MenuItem>
                     </>
                   )}
                   {extraOptions.map((option, index) => {
@@ -291,6 +293,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
                         {option.type === "boolean" ? (
                           <MenuItem
                             role="menuitemcheckbox"
+                            data-ui={option === fast ? optionUsage.fast : undefined}
                             aria-checked={current === true}
                             closeOnClick={false}
                             icon={current === true ? <Check aria-hidden /> : spacer}

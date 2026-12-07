@@ -16,7 +16,6 @@ import { MACHINE } from "@/features/git-identities/model"
 import { FieldError, PopupSelect } from "@/components/kit/forms"
 import { StatusGlyph } from "@/components/kit/status-dot"
 import { Kbd, Spinner } from "@/components/kit/feedback"
-import { FilterToken } from "@/components/kit/filters"
 import { GroupHeader, SegmentedControl, SegmentedControlItem, SourceList, SourceRow } from "@/components/kit/list"
 import { ChevronRight, FolderSearch, History, Plus, SquareSlash } from "lucide-react"
 import { isFolderPath } from "./folder-path"
@@ -136,7 +135,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const online = machines.filter((machine) => machine.online)
   // Default to the requested folder or the newest startable project.
   // A sheet opened from a machine lists that machine's projects until the token is removed.
-  const [filters, setFilters] = useState({ machine: initialMachine ?? "all" })
+  const [projectMachine, setProjectMachine] = useState(initialMachine ?? "all")
   const [picked, setPicked] = useState<{ machine: string; row: ProjectRow; browsed?: boolean } | undefined>(() =>
     initialMachine && initialDirectory ? { machine: initialMachine, row: stubRow(initialDirectory) } : undefined,
   )
@@ -185,8 +184,7 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   const check = useMutation({ mutationFn: start.check })
 
   const now = Date.now()
-  const machineFilter = machines.some((machine) => machine.id === filters.machine) ? filters.machine : "all"
-  const agentFilter = "all"
+  const machineFilter = machines.some((machine) => machine.id === projectMachine) ? projectMachine : "all"
   const filteredMachine = machines.find((machine) => machine.id === machineFilter)
   const browserMachine = machines.find((machine) => machine.id === browseOn && machine.online)
     ?? filteredMachine
@@ -214,9 +212,9 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
   )
   const projectRows = Object.fromEntries(machines.map(({ id }) => [id, [...rows[id] ?? [], ...foundRows[id] ?? []]]))
   const projects = mergeProjects(machines, projectRows)
-  const groups = projectGroups(projects, machineFilter, agentFilter, query, now)
+  const groups = projectGroups(projects, machineFilter, query, now)
   const shown = groups.flatMap((group) => group.rows)
-  const githubAccounts = useGithubAccounts(true)
+  const githubAccounts = useGithubAccounts()
   const githubSearchEnabled = !githubAccounts.needsUpdate && githubAccounts.accounts.length > 0
   const githubSearch = useGithubRepoSearch({
     enabled: githubSearchEnabled,
@@ -412,13 +410,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
     setChooseProjectOnPhone(false)
   }
 
-  function changeFilters(next: typeof filters) {
+  function clearMachineFilter() {
     if (isPhone) setChooseProjectOnPhone(true)
-    if (filters.machine !== next.machine) {
-      setBrowseOn(null)
-      setFolderPath("~/")
-    }
-    setFilters(next)
+    setBrowseOn(null)
+    setFolderPath("~/")
+    setProjectMachine("all")
     resetProject()
     setPicked(undefined)
     setPickedGithub(null)
@@ -755,11 +751,11 @@ function NewSessionForm({ initialMachine, initialDirectory, initialPrompt, start
             </div>
           ) : showFilterTokens ? (
             <div role="group" aria-label="Active filters" className="flex min-w-0 flex-wrap items-center gap-(--s2) px-(--s5)">
-              {machineFilter !== "all" && <FilterToken label="Machine" value={filteredMachine?.name ?? machineFilter} onOpen={() => changeFilters({ machine: "all" })} onRemove={() => changeFilters({ machine: "all" })} />}
+              {filtered && <span className="truncate text-(--fg2)">{filteredMachine?.name ?? machineFilter}</span>}
               <span className="ms-auto flex items-center gap-(--s2) text-(length:--fs-xs) text-(--fg2) tabular-nums">
                 {`${listShown} of ${listTotal}`}
                 {filtered && (
-                  <button type="button" onClick={() => changeFilters({ machine: "all" })} className="rounded-(--r-xs) font-medium text-(--accent) hover:underline">Clear</button>
+                  <button type="button" aria-label="Clear machine filter" onClick={clearMachineFilter} className="rounded-(--r-xs) font-medium text-(--accent) hover:underline">Clear</button>
                 )}
               </span>
             </div>

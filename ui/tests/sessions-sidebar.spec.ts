@@ -21,8 +21,14 @@ test("the find shortcut opens View options with search focused; desktop shows no
   await expect(search).toBeFocused()
   await page.keyboard.press("Escape")
   await expect(options(page)).toBeHidden()
+  const sidebar = page.getByRole("button", { name: "Toggle sidebar" })
+  await sidebar.click()
+  await expect(sidebar).toHaveAttribute("aria-expanded", "false")
   await page.keyboard.press("Control+f")
+  await expect(sidebar).toHaveAttribute("aria-expanded", "true")
   await expect(search).toBeFocused()
+  await page.getByRole("link", { name: "Work", exact: true }).click()
+  await expect(options(page)).toBeHidden()
 })
 
 async function mockFacets(page: Page) {
