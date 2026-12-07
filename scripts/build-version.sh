@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 
+# Builds rewrite files with identical content; refresh stat data so only real edits count as dirty.
+git update-index -q --refresh >/dev/null 2>&1 || true
+
 if tag=$(git describe --tags --exact-match --match 'v[0-9]*' --exclude '*-hotfix*' HEAD 2>/dev/null) &&
     git diff-index --quiet HEAD --; then
     printf '%s\n' "${tag#v}"
