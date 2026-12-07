@@ -18,6 +18,9 @@ go test ./internal/sync -run '^$' -bench '^(BenchmarkCodexSetup|BenchmarkMateria
 ```
 
 
+A focused rerun of `warm-packages` with `-cpu=2 -benchtime=300ms -count=5`
+measured 6.011 ms before and 6.221 ms after.
+
 ## Codex ACP generation lease (2026-12-04)
 
 The ACP worker now releases the Codex home after the adapter exits. Five runs
