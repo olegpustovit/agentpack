@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"golang.org/x/sync/singleflight"
 )
@@ -105,14 +107,84 @@ func NormalizeProjectOrigin(raw string) string {
 	return remote(match[1], match[2])
 }
 
-// ProjectOrigin reads only Git metadata. It works for linked worktrees and honors Git URL rewrites.
+// ProjectOrigin is a checkout's RemoteOrigin under the name GitHub last reported for it.
 func ProjectOrigin(ctx context.Context, git, directory string) string {
+	return CanonicalOrigin(RemoteOrigin(ctx, git, directory))
+}
+
+// RemoteOrigin reads only Git metadata. It works for linked worktrees and honors Git URL rewrites.
+func RemoteOrigin(ctx context.Context, git, directory string) string {
 	raw := projectGitLine(ctx, git, directory, "remote", "get-url", "origin")
 	origin := ResolveProjectOrigin(ctx, raw)
 	if strings.HasPrefix(origin, "file://") {
 		return ""
 	}
 	return origin
+}
+
+const (
+	originNameTTL   = 24 * time.Hour
+	originNameRetry = time.Hour
+)
+
+var githubOrigin = regexp.MustCompile(`^github\.com/([a-z0-9_.-]+)/([a-z0-9_.-]+)$`)
+
+type originName struct {
+	name    string
+	checked time.Time
+}
+
+var (
+	originNames    sync.Map // origin → originName; index.db is read once per process
+	pendingOrigins sync.Map // GitHub origins whose current name is unknown or stale
+)
+
+// CanonicalOrigin follows a GitHub rename or transfer that GitHub reported earlier, so a repository
+// cloned under an old name gets the same project key. It never contacts GitHub: an unknown or stale
+// origin waits for ResolvePendingOrigins, which the gateway runs in the background.
+func CanonicalOrigin(origin string) string {
+	match := githubOrigin.FindStringSubmatch(origin)
+	if match == nil {
+		return origin
+	}
+	known, ok := originNames.Load(origin)
+	if !ok {
+		name, checked := github.CachedRepoName(match[1], match[2])
+		known, _ = originNames.LoadOrStore(origin, originName{name, checked})
+	}
+	current := known.(originName)
+	if time.Since(current.checked) > originNameTTL {
+		pendingOrigins.Store(origin, struct{}{})
+	}
+	if current.name == "" {
+		return origin
+	}
+	return "github.com/" + current.name
+}
+
+// ResolvePendingOrigins asks GitHub for the current name of each queued origin and reports whether any
+// CanonicalOrigin answer changed. A failed lookup is retried an hour later.
+func ResolvePendingOrigins(ctx context.Context, client *http.Client) bool {
+	changed := false
+	pendingOrigins.Range(func(key, _ any) bool {
+		origin := key.(string)
+		match := githubOrigin.FindStringSubmatch(origin)
+		before := CanonicalOrigin(origin)
+		name, err := github.RepoName(ctx, client, match[1], match[2])
+		if ctx.Err() != nil {
+			return false
+		}
+		pendingOrigins.Delete(origin)
+		if err != nil {
+			previous, _ := originNames.Load(origin)
+			originNames.Store(origin, originName{previous.(originName).name, time.Now().Add(originNameRetry - originNameTTL)})
+			return true
+		}
+		originNames.Store(origin, originName{name, time.Now()})
+		changed = changed || "github.com/"+name != before
+		return true
+	})
+	return changed
 }
 
 // ResolveProjectOrigin normalizes a Git remote after applying local OpenSSH host aliases.

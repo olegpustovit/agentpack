@@ -178,6 +178,38 @@ func RepoFile(ctx context.Context, client *http.Client, owner, repo, path string
 	return content, nil
 }
 
+var repoNameBucket = []byte("github_repo_name")
+
+type cachedRepoName struct {
+	Name          string `json:"name"`
+	CheckedAtUnix int64  `json:"checked_at_unix"`
+}
+
+// CachedRepoName is the owner/name GitHub last reported for owner/repo and when, without contacting GitHub.
+func CachedRepoName(owner, repo string) (string, time.Time) {
+	var cached cachedRepoName
+	if found, err := readMetadata(repoNameBucket, repoCacheKey(owner, repo), &cached); err != nil || !found {
+		return "", time.Time{}
+	}
+	return cached.Name, time.Unix(cached.CheckedAtUnix, 0)
+}
+
+// RepoName asks GitHub for a repository's current lower-case owner/name, which follows renames and
+// transfers, and caches the answer for CachedRepoName.
+func RepoName(ctx context.Context, client *http.Client, owner, repo string) (string, error) {
+	var body struct {
+		FullName string `json:"full_name"`
+	}
+	if err := githubJSON(ctx, client, "/repos/"+owner+"/"+repo, &body); err != nil {
+		return "", withAccessHint(err, owner, repo)
+	}
+	name := strings.ToLower(body.FullName)
+	if before, after, ok := strings.Cut(name, "/"); !ok || before == "" || after == "" || strings.Contains(after, "/") {
+		return "", fmt.Errorf("GitHub API: unexpected repository name %q", body.FullName)
+	}
+	return name, writeMetadata(repoNameBucket, repoCacheKey(owner, repo), cachedRepoName{Name: name, CheckedAtUnix: time.Now().Unix()})
+}
+
 func resolveRefWithGit(ctx context.Context, owner, repo, gitRef string) (string, error) {
 	output, err := gitLSRemote(ctx, owner, repo, gitRef)
 	if err != nil {
