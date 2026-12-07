@@ -58,7 +58,19 @@ export function UsedRow({ ids }: { ids: string[] }) {
 export function SaveRow({ id, who, action, fallbackText }: { id: string; who: string; action?: string; fallbackText?: string }) {
   const memory = useThreadMemories().find((row) => row.id === id)
   const memoryAction = useMemoryAction()
+  const [kept, setKept] = useState(false)
+  if (memory && action === "forget_requested") {
+    if (kept) return null
+    return (
+      <p className={cn(line, "border-l-6 border-(--signal) ps-(--s5)")}>
+        <span className="min-w-0">{who} wants to forget: {memory.text}</span>
+        <button type="button" className={cn(act, "font-bold text-(--text)")} onClick={() => memoryAction.mutate({ id: memory.live, op: "forget" })}>Forget</button>
+        <button type="button" className={act} onClick={() => { setKept(true); memoryAction.mutate({ id: memory.live, op: "dismiss" }) }}>Keep</button>
+      </p>
+    )
+  }
   if (!memory) {
+    if (action === "forget_requested") return null
     if (!fallbackText) return null
     return <p className={cn(line, "text-(--text2)")}><span className="min-w-0">{who} {action === "proposed" ? "proposed" : "remembered"}: {fallbackText}</span></p>
   }

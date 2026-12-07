@@ -363,7 +363,8 @@ export function applyMemoryOp(list: CrewMemory[], id: string, op: MemoryOp, text
     case "approve":
       return list.map((m) => (m.id === id ? { ...m, status: "active" } : m))
     case "dismiss":
-      return list.filter((m) => m.id !== id)
+      // On an active memory it only declines a forget request.
+      return list.filter((m) => m.id !== id || m.status === "active")
     case "pin":
       return list.map((m) => (m.id === id ? { ...m, pinned: true } : m))
     case "unpin":

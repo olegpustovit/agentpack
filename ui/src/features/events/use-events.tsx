@@ -23,15 +23,15 @@ export const STATE_FAMILIES: Record<string, string[][]> = {
   issues: [["diagnostics"]],
   issue_counts: [["diagnostics"]],
   conversation_events: [],
-  crew_agents: [["crew"]],
-  crew_authority: [["crew"]],
-  crew_items: [["crew"]],
-  crew_members: [["crew"]],
-  crew_memories: [["crew"]],
-  crew_threads: [["crew"]],
-  crew_turns: [["crew"]],
+  crew_agents: [["crew", "agents"]],
+  crew_threads: [["crew", "threads"], ["crew", "thread"]],
+  crew_members: [["crew", "threads"], ["crew", "thread"]],
+  crew_items: [["crew", "threads"], ["crew", "thread-items"]],
+  crew_turns: [["crew", "threads"], ["crew", "thread-items"], ["crew", "receipt"]],
+  crew_memories: [["crew", "memories"]],
+  crew_wakes: [["crew", "wakes"]],
   crew_wake_runs: [["crew"]],
-  crew_wakes: [["crew"]],
+  crew_authority: [["crew"]],
   // Native chat ownership is read only by resume checks on the gateway.
   acp_session_owners: [],
   archive_blobs: [],
@@ -58,18 +58,9 @@ export const STATE_FAMILIES: Record<string, string[][]> = {
   push_keys: [],
   push_subscriptions: [],
 }
-const CREW_STATE_FAMILIES: Record<string, string[][]> = {
-  crew_agents: [["crew", "agents"]],
-  crew_threads: [["crew", "threads"], ["crew", "thread"]],
-  crew_members: [["crew", "threads"], ["crew", "thread"]],
-  crew_items: [["crew", "threads"], ["crew", "thread-items"]],
-  crew_turns: [["crew", "threads"], ["crew", "thread-items"], ["crew", "receipt"]],
-  crew_memories: [["crew", "memories"]],
-  crew_wakes: [["crew", "wakes"]],
-  crew_authority: [["crew"]],
-}
 const ALL_STATE_FAMILIES = [
-  ...new Map([...Object.values(STATE_FAMILIES).flat(), ["crew"]].map((key) => [key.join("\0"), key])).values(),
+  // ["crew"] is the prefix of every narrower crew key.
+  ...new Map([...Object.values(STATE_FAMILIES).flat().filter((key) => key[0] !== "crew"), ["crew"]].map((key) => [key.join("\0"), key])).values(),
 ]
 
 // Unknown tables, or an older gateway that sends none, refetch every family.
@@ -77,7 +68,8 @@ export function stateFamilies(tables: string[] | undefined): string[][] {
   if (!tables || tables.some((table) => !(table in STATE_FAMILIES) && !table.startsWith("crew_"))) return ALL_STATE_FAMILIES
   const keys = new Map<string, string[]>()
   for (const table of tables) {
-    const families = table.startsWith("crew_") ? (CREW_STATE_FAMILIES[table] ?? [["crew"]]) : STATE_FAMILIES[table]!
+    // A newer gateway's crew table refetches the crew queries, not everything.
+    const families = STATE_FAMILIES[table] ?? [["crew"]]
     for (const key of families) keys.set(key.join("\0"), key)
   }
   return [...keys.values()]
