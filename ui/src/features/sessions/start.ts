@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useRouter } from "@tanstack/react-router"
 import { api, ApiError, LOCAL } from "@/lib/api"
-import { assignChat } from "@/features/crew/store"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import type { SessionInfo } from "@/lib/api-types"
@@ -52,7 +51,6 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
       }, ...(current ?? []).filter((row) => row.id !== id && row.id !== info.id)]
     })
     review?.onAccepted?.(input)
-    if (input.crew) assignChat(info.id, input.crew)
     if (review) {
       // Remove the sheet from the history entry that Back will return to.
       if (router.state.location.search.new === "1" || router.state.location.search.new === 1) {

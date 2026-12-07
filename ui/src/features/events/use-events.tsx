@@ -58,13 +58,28 @@ export const STATE_FAMILIES: Record<string, string[][]> = {
   push_keys: [],
   push_subscriptions: [],
 }
-const ALL_STATE_FAMILIES = [...new Map(Object.values(STATE_FAMILIES).flat().map((key) => [key.join("\0"), key])).values()]
+const CREW_STATE_FAMILIES: Record<string, string[][]> = {
+  crew_agents: [["crew", "agents"]],
+  crew_threads: [["crew", "threads"], ["crew", "thread"]],
+  crew_members: [["crew", "threads"], ["crew", "thread"]],
+  crew_items: [["crew", "threads"], ["crew", "thread-items"]],
+  crew_turns: [["crew", "threads"], ["crew", "thread-items"], ["crew", "receipt"]],
+  crew_memories: [["crew", "memories"]],
+  crew_wakes: [["crew", "wakes"]],
+  crew_authority: [["crew"]],
+}
+const ALL_STATE_FAMILIES = [
+  ...new Map([...Object.values(STATE_FAMILIES).flat(), ["crew"]].map((key) => [key.join("\0"), key])).values(),
+]
 
 // Unknown tables, or an older gateway that sends none, refetch every family.
 export function stateFamilies(tables: string[] | undefined): string[][] {
-  if (!tables || tables.some((table) => !(table in STATE_FAMILIES))) return ALL_STATE_FAMILIES
+  if (!tables || tables.some((table) => !(table in STATE_FAMILIES) && !table.startsWith("crew_"))) return ALL_STATE_FAMILIES
   const keys = new Map<string, string[]>()
-  for (const table of tables) for (const key of STATE_FAMILIES[table]!) keys.set(key.join("\0"), key)
+  for (const table of tables) {
+    const families = table.startsWith("crew_") ? (CREW_STATE_FAMILIES[table] ?? [["crew"]]) : STATE_FAMILIES[table]!
+    for (const key of families) keys.set(key.join("\0"), key)
+  }
   return [...keys.values()]
 }
 

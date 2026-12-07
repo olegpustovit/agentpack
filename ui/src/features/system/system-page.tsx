@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react"
 import { Ledger } from "@/features/crew/ledger"
-import { useCrew } from "@/features/crew/store"
+import { useHasCrew } from "@/features/crew/queries"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { MachinesSection } from "@/features/machines/topology"
 import { Attention, SettingsSection } from "@/features/settings/settings-view"
@@ -19,7 +19,7 @@ function useSection() {
 
 export function SectionNav() {
   const { section } = useSection()
-  const crew = useCrew().agents.length > 0
+  const crew = useHasCrew()
   return (
     <nav aria-label="System" className="flex flex-col max-[760px]:flex-row max-[760px]:gap-(--s6) max-[760px]:px-(--margin)">
       {sections.filter((id) => crew || id !== "memory").map((id) => (

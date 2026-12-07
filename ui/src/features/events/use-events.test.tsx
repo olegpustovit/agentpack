@@ -132,6 +132,13 @@ describe("event stream", () => {
     expect(calls.sort()).toEqual(["diagnostics/issues", "m/local/projects", "m/local/sessions", "nodes", "topology"])
   })
 
+  it("invalidates crew queries when a crew_ table changes", async () => {
+    const keys = [["crew", "threads"], ["crew", "thread-items", "t1"], ["crew", "agents"]]
+    for (const key of keys) client.setQueryData(key, [])
+    await act(async () => FakeEventSource.instances[0]!.emit({ topic: "state", tables: ["crew_items"] }))
+    expect(keys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true, false])
+  })
+
   it("invalidates only the affected peer and the local Library when registry state changes", async () => {
     const keys = [LOCAL, "peer-1", "peer-2"].map((machine) => ["m", machine, "library", "packages"])
     for (const key of keys) client.setQueryData(key, [])
@@ -277,7 +284,12 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["drafts"]])
     expect(stateFamilies(["node_settings"])).toContainEqual(["settings"])
     expect(stateFamilies(["agent_defaults"])).toEqual([["agent-defaults"]])
-    expect(stateFamilies(["crew_items", "crew_turns"])).toEqual([["crew"]])
+    expect(stateFamilies(["crew_agents"])).toEqual([["crew", "agents"]])
+    expect(stateFamilies(["crew_items", "crew_turns"])).toEqual([["crew", "threads"], ["crew", "thread-items"], ["crew", "receipt"]])
+    expect(stateFamilies(["crew_memories"])).toEqual([["crew", "memories"]])
+    expect(stateFamilies(["crew_wakes"])).toEqual([["crew", "wakes"]])
+    expect(stateFamilies(["crew_authority"])).toEqual([["crew"]])
+    expect(stateFamilies(["crew_future_table"])).toEqual([["crew"]])
     expect(stateFamilies(undefined)).toHaveLength(21)
     expect(stateFamilies(["a_future_table"])).toHaveLength(21)
   })

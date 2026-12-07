@@ -1,32 +1,40 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
-import { AttachmentRow } from "@/features/conversation/attachment-row"
+import { FieldError } from "@/components/kit/forms"
 import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
 import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
-import { useCrew } from "@/features/crew/store"
-import { hero, pane, pick, primary, word } from "@/features/sessions/galley"
+import { crewErrorText, useCrewAgents } from "@/features/crew/queries"
+import { hero, pane, pick, primary } from "@/features/sessions/galley"
 import { Picker } from "@/features/sessions/picker"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { cn } from "@/lib/utils"
 import { mentioned, mentionHints } from "./context"
 import { Face } from "./faces"
-import { addThread } from "./store"
+import { useCreateThread } from "./queries"
 
 export function NewThread({ first: wanted }: { first?: string }) {
-  const { agents } = useCrew()
+  const { agents, isPending } = useCrewAgents()
+  if (isPending && agents.length === 0) return null
+  return <NewThreadForm key={wanted ?? agents[0]?.id ?? "none"} wanted={wanted} />
+}
+
+function NewThreadForm({ wanted }: { wanted?: string }) {
+  const { agents } = useCrewAgents()
+  const createThread = useCreateThread()
   const navigate = useNavigate()
   const phone = useIsPhone()
-  const fileRef = useRef<HTMLInputElement>(null)
-  const [picked, setPicked] = useState(() => agents.some((agent) => agent.id === wanted) ? [wanted!] : agents.slice(0, 1).map((agent) => agent.id))
+  const [picked, setPicked] = useState<string[]>(() =>
+    wanted && agents.some((agent) => agent.id === wanted) ? [wanted] : agents.slice(0, 1).map((agent) => agent.id),
+  )
   const [text, setText] = useState("")
-  const [files, setFiles] = useState<File[]>([])
   const [tried, setTried] = useState(false)
+  const [submitError, setSubmitError] = useState<string>()
   const [to, setTo] = useState("")
   const [caret, setCaret] = useState(0)
   const [hint, setHint] = useState(0)
   const [closed, setClosed] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const members = picked.map((id) => agents.find((row) => row.id === id)!)
+  const members = picked.map((id) => agents.find((row) => row.id === id)).filter((row) => row !== undefined)
   const named = mentioned(text, members)
   const recipient = named[0] ?? (picked.includes(to) ? to : picked[0])
   const hints = closed ? [] : mentionHints(text.slice(0, caret), members.map((agent) => agent.name))
@@ -39,24 +47,35 @@ export function NewThread({ first: wanted }: { first?: string }) {
   }
   const missing = !picked.length ? "Choose an agent first." : !text.trim() ? "Write a message first." : ""
   const choice = (id: string) => {
-    const agent = agents.find((row) => row.id === id)!
-    return { value: id, label: agent.name, detail: agent.job, icon: <Face agent={agent} size={20} /> }
+    const agent = agents.find((row) => row.id === id)
+    return { value: id, label: agent?.name ?? id, detail: agent?.job, icon: agent ? <Face agent={agent} size={20} /> : undefined }
   }
   const rest = agents.filter((agent) => !picked.includes(agent.id)).map((agent) => agent.id)
+
+  async function onSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    const first = text.trim()
+    if (missing) return setTried(true)
+    if (createThread.isPending) return
+    setSubmitError(undefined)
+    const targetIds = named.length ? named : recipient ? [recipient] : undefined
+    try {
+      const { thread } = await createThread.mutateAsync({
+        title: first.split("\n")[0]!.slice(0, 48),
+        agents: picked,
+        lead: picked[0],
+        text: first,
+        to: targetIds,
+      })
+      void navigate({ to: "/agents/t/$threadId", params: { threadId: thread.id } })
+    } catch (error) {
+      setSubmitError(crewErrorText(error, "Couldn't start thread."))
+    }
+  }
+
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <form aria-label="New thread" className={cn(pane, "gap-(--s6)")}
-        onSubmit={(event) => {
-          event.preventDefault()
-          const first = text.trim()
-          if (missing) return setTried(true)
-          const id = `thread-${Date.now()}`
-          addThread({ id, title: first.split("\n")[0]!.slice(0, 48), agents: picked, at: Date.now(), items: [
-            { kind: "user_message_chunk", seq: 1, data: { text: { text: first } } },
-            { kind: "agent_message_chunk", seq: 2, data: { by: recipient, text: { text: "On it." } } },
-          ] })
-          void navigate({ to: "/agents/t/$threadId", params: { threadId: id } })
-        }}>
+      <form aria-label="New thread" className={cn(pane, "gap-(--s6)")} onSubmit={(event) => void onSubmit(event)}>
         <h1 className={hero}>New thread</h1>
         <p className="flex flex-wrap items-baseline gap-x-(--s4) text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2)">
           With
@@ -94,10 +113,7 @@ export function NewThread({ first: wanted }: { first?: string }) {
               }}
               className="block field-sizing-content max-h-[40dvh] min-h-[118px] w-full resize-none bg-transparent p-(--s4) text-(length:--t-chat) outline-none placeholder:text-(--text2)" />
           </div>
-          {files.map((file, index) => <AttachmentRow key={index} name={file.name} previewUrl="" onRemove={() => setFiles(files.filter((row) => row !== file))} />)}
           <div className="flex items-center gap-(--s6) pt-(--s3)">
-            <input ref={fileRef} type="file" multiple className="sr-only" aria-label="Files" onChange={(event) => setFiles([...files, ...(event.currentTarget.files ?? [])])} />
-            <button type="button" className={cn(word, "self-center")} onClick={() => fileRef.current?.click()}>Attach</button>
             {recipient && (
               <span className="me-auto flex items-center gap-(--s2) text-(length:--t-small)">To
                 {members.length > 1 && !named.length
@@ -105,9 +121,10 @@ export function NewThread({ first: wanted }: { first?: string }) {
                   : <span>{(named.length ? named : [recipient]).map((id) => choice(id).label).join(", ")}</span>}
               </span>
             )}
-            <button type="submit" aria-disabled={Boolean(missing)} className={primary}>Start</button>
+            <button type="submit" disabled={createThread.isPending} aria-disabled={Boolean(missing) || createThread.isPending} className={primary}>Start</button>
           </div>
           {tried && missing && <p role="status" className="pt-(--s2) text-end text-(length:--t-meta) text-(--text2)">{missing}</p>}
+          {submitError && <FieldError className="pt-(--s2)">{submitError}</FieldError>}
         </div>
       </form>
     </div>

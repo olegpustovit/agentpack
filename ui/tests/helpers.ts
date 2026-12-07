@@ -128,6 +128,12 @@ export async function mockAPI(page: Page, { authenticated = true, unclaimed = fa
       if (url.pathname.includes("/blobs/")) return route.fulfill({ body: conversationImage, contentType: "image/png" })
       return route.fulfill({ json: {} })
     } else if (url.pathname === "/api/agent-sessions") data = { sessions: [] }
+    // --- /api/crew mocks (personal agents) ---
+    else if (url.pathname === "/api/crew/agents") data = { agents: [] }
+    else if (url.pathname === "/api/crew/threads") data = { threads: [] }
+    else if (url.pathname === "/api/crew/memories") data = { memories: [] }
+    else if (url.pathname === "/api/crew/wakes") data = { wakes: [] }
+    // --- end /api/crew mocks ---
     await route.fulfill({ json: data })
   })
   return requests

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
-import { useCrew } from "@/features/crew/store"
+import { useCrewAvailable, useHasCrew } from "@/features/crew/queries"
 import { cn } from "@/lib/utils"
 import { useMachines } from "@/features/machines/queries"
 import { plural } from "@/lib/format"
@@ -60,7 +60,7 @@ const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font
 
 function BackWord() {
   const { view } = useRoutePosition()
-  const crew = useCrew().agents.length > 0
+  const crew = useHasCrew()
   const path = useRouterState({ select: (state) => state.location.pathname })
   // A subagent view and the agent builder draw their own way back.
   if (view === "sessions" && new URLSearchParams(location.hash.split("?")[1]).has("sub")) return null
@@ -75,12 +75,13 @@ function BackWord() {
 // Where else there is to go. Offline machines are named beside it only when there are some.
 function ColumnFoot() {
   const { view } = useRoutePosition()
+  const crewAvailable = useCrewAvailable()
   const crewPage = useRouterState({ select: (state) => state.location.pathname.startsWith("/agents/crew") })
   const here = (on: boolean) => ({ "aria-current": on ? "page" as const : undefined, className: cn(word, "border-b-2 border-transparent", on && "border-(--text)"), activeProps: {} })
   const offline = useMachines().filter((machine) => !machine.online).length
   return (
     <nav aria-label="Views" className="flex shrink-0 items-center gap-(--s6) border-t border-(--edge) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
-      <Link to="/agents/crew" data-ui="toolbar.crew" {...here(crewPage)}>Crew</Link>
+      {crewAvailable && <Link to="/agents/crew" data-ui="toolbar.crew" {...here(crewPage)}>Crew</Link>}
       <Link to="/usage" data-ui="toolbar.view-system" {...here(view === "system")}>System</Link>
       {offline > 0 && (
         <Link to="/machines/topology" className="ms-auto inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:bg-(--press)">

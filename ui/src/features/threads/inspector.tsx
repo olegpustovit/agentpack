@@ -1,11 +1,12 @@
 import type { ReactNode } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { head, label, meta, quiet, value as underlined } from "@/features/sessions/galley"
+import { crewErrorText, type CrewAgent } from "@/features/crew/queries"
 import { harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import type { CrewAgent } from "@/features/crew/store"
-import { estimate, measured, receipt, tokens } from "./context"
+import { estimate, measured, tokens } from "./context"
 import { Fact, useThreadMemories } from "./memory"
-import { updateThread, type Context, type Thread } from "./store"
+import { crewReceiptQuery, type ThreadTurnRef } from "./queries"
 
 function Section({ title, size, children }: { title: string; size?: number; children: ReactNode }) {
   return (
@@ -23,14 +24,42 @@ const Row = ({ name, value }: { name: string; value: string }) => (
 )
 
 /** The receipt of one turn: what agentpack sent the member for that reply. */
-export function Inspector({ thread, members, agent, turn, onPick, onClose }: { thread: Thread; members: CrewAgent[]; agent: CrewAgent; turn: number; onPick: (id: string) => void; onClose: () => void }) {
-  const context = thread.context![agent.id]!
-  // Memory text comes from the one crew store; the thread keeps ids only.
+export function Inspector({
+  threadId,
+  members,
+  agent,
+  turn,
+  onPick,
+  onClose,
+}: {
+  threadId: string
+  members: CrewAgent[]
+  agent: CrewAgent
+  turn: ThreadTurnRef
+  onPick: (id: string) => void
+  onClose: () => void
+}) {
+  const receiptQuery = useQuery(crewReceiptQuery(threadId, turn.turnId))
+  const receipt = receiptQuery.data
   const remembered = useThreadMemories()
-  const { posts, memories, results, summary, covered, sizes } = receipt({ ...thread, memories: remembered }, context, turn)
-  const edit = (change: Partial<Context>) => updateThread(thread.id, (row) => ({ ...row, context: { ...row.context, [agent.id]: { ...context, ...change } } }))
-  const size = measured(context.used?.[turn], context.size)
-  const reply = (thread.items.find((item) => item.seq === turn)?.data as { text?: { text?: string } } | undefined)?.text?.text
+  const size = measured(receipt?.usage?.used, receipt?.usage?.size)
+  const instructions = receipt?.instructions ?? agent.instructions
+  const instructionsTokens = receipt?.instructions_tokens ?? (instructions ? estimate(instructions) : undefined)
+  const loadedMemories = (receipt?.memories ?? []).map((entry) => {
+    const live = remembered.find((m) => m.id === entry.id)
+    if (live) return live
+    return {
+      id: entry.id,
+      live: entry.id,
+      text: entry.text ?? entry.id,
+      scope: entry.scope ?? "memory",
+      source: "loaded",
+    }
+  })
+  const memoriesTokens = receipt?.memories_tokens ?? loadedMemories.reduce((sum, m) => sum + estimate(m.text), 0)
+  const summaryTokens = receipt?.summary ? receipt.summary_tokens ?? estimate(receipt.summary) : undefined
+  const resultsTokens = receipt?.results_tokens ?? (receipt?.results ?? []).reduce((sum, r) => sum + (r.tokens ?? Math.ceil((r.bytes ?? 0) / 4)), 0)
+
   return (
     <aside aria-label={`${agent.name}'s context`} className="flex w-80 shrink-0 flex-col overflow-y-auto border-l border-(--edge) bg-(--bg) px-(--s6) pb-(--s6) max-[1100px]:absolute max-[1100px]:inset-0 max-[1100px]:z-30 max-[1100px]:w-auto max-[1100px]:border-0 max-[760px]:px-(--margin)">
       <div className="flex min-h-10 shrink-0 items-center gap-(--s5) max-[760px]:min-h-11">
@@ -45,31 +74,44 @@ export function Inspector({ thread, members, agent, turn, onPick, onClose }: { t
           ))}
         </div>
       )}
-      <p className={cn(meta, "truncate")}>Sent for “{reply}”</p>
-      <p className="text-(length:--t-body) tabular-nums">
-        {size ? <>{size}<span className={meta}> · measured</span></> : `${harnessName(agent.harness)} doesn't report context size`}
-      </p>
-
-      <Section title="Instructions" size={estimate(agent.instructions)}>
-        <p className="pt-(--s2) text-(length:--t-small) leading-5">{agent.instructions}</p>
-      </Section>
-      <Section title="Memory" size={sizes.memories}>
-        <ul>{memories.map((memory) => <Fact key={memory.id} memory={memory} removed={context.removed?.includes(memory.id)}
-          onRemove={() => edit({ removed: [...(context.removed ?? []), memory.id] })} />)}</ul>
-      </Section>
-      {summary && (
-        <Section title="Summary" size={estimate(summary)}>
-          <p className="pt-(--s2) text-(length:--t-small) leading-5">{summary}</p>
-          <p className={meta}>Covers {plural(covered, "earlier post")}</p>
-        </Section>
-      )}
-      <Section title="Posts" size={sizes.posts}>
-        <ul><Row name={`From “${agent.name}'s context starts here”`} value={String(posts.length)} /></ul>
-      </Section>
-      {results.length > 0 && (
-        <Section title="Build results" size={sizes.results}>
-          <ul>{results.map((result) => <Row key={result.name} name={result.name} value={`≈${tokens(result.tokens)}`} />)}</ul>
-        </Section>
+      {turn.text && <p className={cn(meta, "truncate")}>Sent for “{turn.text}”</p>}
+      {receiptQuery.isPending ? (
+        <p className={cn(meta, "pt-(--s4)")}>Loading receipt…</p>
+      ) : receiptQuery.error ? (
+        <p className={cn(meta, "pt-(--s4)")}>Couldn't load receipt: {crewErrorText(receiptQuery.error)}</p>
+      ) : receipt && (
+        <>
+          <p className="text-(length:--t-body) tabular-nums">
+            {size ? <>{size}<span className={meta}> · measured</span></> : `${harnessName(receipt.harness ?? agent.harness)} doesn't report context size`}
+          </p>
+          {instructions && (
+            <Section title="Instructions" size={instructionsTokens}>
+              <p className="pt-(--s2) text-(length:--t-small) leading-5">{instructions}</p>
+            </Section>
+          )}
+          {(loadedMemories.length > 0 || receipt.not_loaded.length > 0) && (
+            <Section title="Memory" size={memoriesTokens}>
+              <ul>{loadedMemories.map((memory) => <Fact key={memory.id} memory={memory} />)}</ul>
+              {receipt.not_loaded.length > 0 && (
+                <p className={cn(meta, "pt-(--s2)")}>{plural(receipt.not_loaded.length, "memory")} not loaded (2,000-token cap)</p>
+              )}
+            </Section>
+          )}
+          {receipt.summary && (
+            <Section title="Summary" size={summaryTokens}>
+              <p className="pt-(--s2) text-(length:--t-small) leading-5">{receipt.summary}</p>
+              {receipt.covered_posts !== undefined && <p className={meta}>Covers {plural(receipt.covered_posts, "earlier post")}</p>}
+            </Section>
+          )}
+          <Section title="Posts" size={receipt.posts_tokens}>
+            <ul><Row name={`From “${agent.name}'s context starts here”`} value={String(receipt.posts_count)} /></ul>
+          </Section>
+          {receipt.results.length > 0 && (
+            <Section title="Build results" size={resultsTokens}>
+              <ul>{receipt.results.map((result) => <Row key={result.session_id ?? result.name} name={result.name} value={`≈${tokens(result.tokens ?? Math.ceil((result.bytes ?? 0) / 4))}`} />)}</ul>
+            </Section>
+          )}
+        </>
       )}
     </aside>
   )

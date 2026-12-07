@@ -1,0 +1,481 @@
+import { expect, test, type Page } from "@playwright/test"
+import { mockAPI } from "./helpers"
+
+type MockAgent = {
+  id: string
+  name: string
+  seed: number
+  traits: Record<string, unknown>
+  harness: string
+  model: string
+  instructions: string
+  job: string
+  handles: string[]
+  hands_off: string
+  done_when: string
+  builds: "never" | "ask" | "auto"
+  builds_max: number
+  projects: { project_key: string; machines: string[] }[]
+  connectors: string[]
+  budget_replies: number
+  used_today: number
+  rev: number
+}
+
+type MockItem = {
+  id: string
+  seq: number
+  at: string
+  author_kind: "owner" | "agent" | "system"
+  author_id: string
+  kind: string
+  body: Record<string, unknown>
+  to: string[]
+  reply_to?: number
+  op_id?: string
+  turn_id?: string
+}
+
+type MockThread = {
+  id: string
+  title: string
+  lead: string
+  project_key: string
+  members: string[]
+  asks: number
+  asking_agent?: string
+  working: boolean
+  builds: { session_id: string; agent_id?: string }[]
+  rev: number
+  created_at: string
+  updated_at: string
+  last_item?: { seq: number; at: string; author_kind: "owner" | "agent" | "system"; author_id: string; kind: string; text?: string }
+}
+
+type MockMemory = {
+  id: string
+  scope: "owner" | "agent" | "project" | "thread"
+  scope_id: string
+  kind: "preference" | "fact" | "decision" | "lesson"
+  text: string
+  stated: boolean
+  status: "proposed" | "active" | "unsure" | "superseded" | "forgotten"
+  pinned: boolean
+  author: string
+  source_thread?: string
+  recorded_at: string
+}
+
+const pip: MockAgent = {
+  id: "pip",
+  name: "Pip",
+  seed: 7,
+  traits: {},
+  harness: "claude",
+  model: "Opus 5.5",
+  instructions: "Review before you write. Keep diffs small.",
+  job: "Ships agentpack releases",
+  handles: ["Cutting a version", "Rollout to your machines"],
+  hands_off: "Release notes to Honey",
+  done_when: "Every machine shows Synced",
+  builds: "ask",
+  builds_max: 2,
+  projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
+  connectors: [],
+  budget_replies: 60,
+  used_today: 23,
+  rev: 1,
+}
+
+const honey: MockAgent = {
+  id: "honey",
+  name: "Honey",
+  seed: 12,
+  traits: {},
+  harness: "codex",
+  model: "GPT-6.2 Sol",
+  instructions: "Write release notes and docs in plain English.",
+  job: "Writes release notes and docs",
+  handles: ["Release notes drafts"],
+  hands_off: "Code changes to Pip",
+  done_when: "Draft is in the thread",
+  builds: "never",
+  builds_max: 1,
+  projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
+  connectors: [],
+  budget_replies: 30,
+  used_today: 6,
+  rev: 1,
+}
+
+async function mockCrew(page: Page, initial: {
+  agents?: MockAgent[]
+  threads?: MockThread[]
+  items?: Record<string, MockItem[]>
+  memories?: MockMemory[]
+  receipts?: Record<string, unknown>
+  postStatus?: number
+} = {}) {
+  await mockAPI(page)
+  const agents = [...(initial.agents ?? [])]
+  const threads = [...(initial.threads ?? [])]
+  const items: Record<string, MockItem[]> = Object.fromEntries(
+    Object.entries(initial.items ?? {}).map(([k, v]) => [k, [...v]]),
+  )
+  const memories = [...(initial.memories ?? [])]
+  const receipts = initial.receipts ?? {}
+  const calls: { method: string; path: string; body: unknown }[] = []
+
+  await page.route("**/api/crew/**", async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    const method = req.method()
+    const body = method === "GET" || method === "DELETE" ? undefined : req.postDataJSON()
+    calls.push({ method, path: url.pathname, body })
+
+    if (url.pathname === "/api/crew/agents") {
+      if (method === "GET") return route.fulfill({ json: { agents } })
+      if (method === "POST") {
+        const input = body as Partial<MockAgent>
+        const created: MockAgent = {
+          id: `${(input.name ?? "agent").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-1`,
+          name: input.name ?? "",
+          seed: input.seed ?? 1,
+          traits: input.traits ?? {},
+          harness: input.harness ?? "claude",
+          model: input.model ?? "",
+          instructions: input.instructions ?? "",
+          job: input.job ?? "",
+          handles: input.handles ?? [],
+          hands_off: input.hands_off ?? "",
+          done_when: input.done_when ?? "",
+          builds: input.builds ?? "ask",
+          builds_max: input.builds_max ?? 1,
+          projects: input.projects ?? [],
+          connectors: input.connectors ?? [],
+          budget_replies: input.budget_replies ?? 40,
+          used_today: 0,
+          rev: 1,
+        }
+        agents.push(created)
+        return route.fulfill({ json: created })
+      }
+    }
+
+    if (url.pathname === "/api/crew/threads") {
+      if (method === "GET") return route.fulfill({ json: { threads } })
+      if (method === "POST") {
+        const input = body as { title?: string; agents?: string[]; lead?: string }
+        const now = new Date().toISOString()
+        const id = `thread-${threads.length + 1}`
+        const members = input.agents ?? []
+        const created: MockThread = {
+          id,
+          title: input.title ?? "New thread",
+          lead: input.lead ?? members[0] ?? "",
+          project_key: "",
+          members,
+          asks: 0,
+          working: false,
+          builds: [],
+          rev: 1,
+          created_at: now,
+          updated_at: now,
+        }
+        threads.unshift(created)
+        items[id] = []
+        return route.fulfill({ json: created })
+      }
+    }
+
+    const threadMatch = /^\/api\/crew\/threads\/([^/]+)$/.exec(url.pathname)
+    if (threadMatch) {
+      const id = decodeURIComponent(threadMatch[1]!)
+      const found = threads.find((t) => t.id === id)
+      if (!found) return route.fulfill({ status: 404, json: { error: "not found" } })
+      if (method === "GET") return route.fulfill({ json: found })
+      if (method === "DELETE") {
+        const idx = threads.indexOf(found)
+        if (idx >= 0) threads.splice(idx, 1)
+        return route.fulfill({ status: 204 })
+      }
+    }
+
+    const itemsMatch = /^\/api\/crew\/threads\/([^/]+)\/items$/.exec(url.pathname)
+    if (itemsMatch) {
+      const id = decodeURIComponent(itemsMatch[1]!)
+      const list = (items[id] ??= [])
+      if (method === "GET") {
+        return route.fulfill({ json: { items: list, high_water: list.at(-1)?.seq ?? 0 } })
+      }
+      if (method === "POST") {
+        if (initial.postStatus === 503) {
+          return route.fulfill({ status: 503, json: { error: "main_unavailable" } })
+        }
+        const input = body as { op_id?: string; text: string; to?: string[]; reply_to?: number }
+        const existing = input.op_id ? list.find((item) => item.op_id === input.op_id) : undefined
+        if (existing) return route.fulfill({ json: { item: existing } })
+        const seq = (list.at(-1)?.seq ?? 0) + 1
+        const created: MockItem = {
+          id: `item-${seq}`,
+          seq,
+          at: new Date().toISOString(),
+          author_kind: "owner",
+          author_id: "owner",
+          kind: "message",
+          body: { text: input.text },
+          to: input.to ?? [],
+          reply_to: input.reply_to,
+          op_id: input.op_id,
+        }
+        list.push(created)
+        const thread = threads.find((t) => t.id === id)
+        if (thread) {
+          thread.updated_at = created.at
+          thread.last_item = { seq, at: created.at, author_kind: "owner", author_id: "owner", kind: "message", text: input.text }
+        }
+        return route.fulfill({ json: { item: created, turn: { id: `turn-${seq}`, agent_id: input.to?.[0] ?? thread?.lead ?? "pip", trigger_seq: seq, status: "queued" } } })
+      }
+    }
+
+    const answerMatch = /^\/api\/crew\/threads\/([^/]+)\/items\/(\d+)\/answer$/.exec(url.pathname)
+    if (answerMatch && method === "POST") {
+      const id = decodeURIComponent(answerMatch[1]!)
+      const seq = Number(answerMatch[2]!)
+      const input = body as { op_id?: string; value: string }
+      const list = (items[id] ??= [])
+      const nextSeq = (list.at(-1)?.seq ?? seq) + 1
+      list.push({
+        id: `ans-${nextSeq}`,
+        seq: nextSeq,
+        at: new Date().toISOString(),
+        author_kind: "owner",
+        author_id: "owner",
+        kind: "answer",
+        body: { value: input.value, reply_to: seq },
+        to: [],
+        reply_to: seq,
+        op_id: input.op_id,
+      })
+      const thread = threads.find((t) => t.id === id)
+      if (thread) thread.asks = Math.max(0, thread.asks - 1)
+      return route.fulfill({ json: { ok: true } })
+    }
+
+    const receiptMatch = /^\/api\/crew\/threads\/([^/]+)\/turns\/([^/]+)\/receipt$/.exec(url.pathname)
+    if (receiptMatch && method === "GET") {
+      const turnId = decodeURIComponent(receiptMatch[2]!)
+      const found = receipts[turnId]
+      if (!found) return route.fulfill({ status: 404, json: { error: "not found" } })
+      return route.fulfill({ json: found })
+    }
+
+    if (url.pathname === "/api/crew/memories" && method === "GET") {
+      return route.fulfill({ json: { memories } })
+    }
+
+    const memMatch = /^\/api\/crew\/memories\/([^/]+)$/.exec(url.pathname)
+    if (memMatch && method === "PATCH") {
+      const id = decodeURIComponent(memMatch[1]!)
+      const input = body as { op: string; text?: string }
+      const mem = memories.find((m) => m.id === id)
+      if (!mem) return route.fulfill({ status: 404, json: { error: "not found" } })
+      if (input.op === "approve") mem.status = "active"
+      if (input.op === "dismiss") memories.splice(memories.indexOf(mem), 1)
+      if (input.op === "forget") { mem.status = "forgotten"; mem.pinned = false }
+      if (input.op === "pin") mem.pinned = true
+      if (input.op === "unpin") mem.pinned = false
+      return route.fulfill({ json: mem })
+    }
+
+    if (url.pathname === "/api/crew/wakes" && method === "GET") {
+      return route.fulfill({ json: { wakes: [] } })
+    }
+
+    return route.fulfill({ status: 404, json: { error: "not found" } })
+  })
+
+  return { calls, agents, threads, items, memories }
+}
+
+test("older gateway (404) hides Agents and Crew, showing Build only", async ({ page }) => {
+  await mockAPI(page)
+  await page.route("**/api/crew/**", (route) => route.fulfill({ status: 404, json: { error: "not found" } }))
+  await page.goto("/")
+  await expect(page).toHaveURL(/\/sessions$/)
+  await expect(page.getByRole("heading", { name: "Build" })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Agents" })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Crew" })).toHaveCount(0)
+  await page.goto("/agents/crew")
+  await expect(page).toHaveURL(/\/sessions$/)
+})
+
+test("no agents hides Agents tab but keeps Crew to create the first agent", async ({ page }) => {
+  const crew = await mockCrew(page)
+  await page.goto("/")
+  await expect(page).toHaveURL(/\/sessions$/)
+  await expect(page.getByRole("heading", { name: "Build" })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Agents" })).toHaveCount(0)
+
+  await page.getByRole("link", { name: "Crew" }).click()
+  await expect(page.getByRole("heading", { name: "Crew" })).toBeVisible()
+  await page.getByRole("link", { name: "New agent" }).click()
+  await page.getByRole("textbox", { name: "Name" }).fill("Pip")
+  await page.getByRole("textbox", { name: "Job" }).fill("Ships agentpack releases")
+  await page.getByRole("textbox", { name: "Handles" }).fill("Cutting a version\nInstaller breakage")
+  await page.getByRole("button", { name: "Save" }).click()
+
+  await expect(page.getByRole("link", { name: "New thread with Pip" })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Agents" })).toBeVisible()
+  expect(crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/agents")?.body).toMatchObject({
+    name: "Pip",
+    job: "Ships agentpack releases",
+    handles: ["Cutting a version", "Installer breakage"],
+    connectors: [],
+  })
+})
+
+test("start thread and send a message with @mention", async ({ page }) => {
+  const crew = await mockCrew(page, { agents: [pip, honey] })
+  await page.goto("/agents/new-thread")
+  await page.getByRole("button", { name: /Add agent/ }).click()
+  await page.getByRole("button", { name: /Honey/ }).click()
+  await page.getByRole("textbox", { name: "First message" }).fill("Ship v0.14.7 this week")
+  await page.getByRole("button", { name: "Start" }).click()
+
+  await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
+  const conversation = page.getByLabel("Conversation")
+  await expect(conversation.getByText("Ship v0.14.7 this week")).toBeVisible()
+
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("@Honey draft the release notes")
+  await expect(page.locator('[data-slot="composer-controls"]')).toContainText("To Honey")
+  await page.getByRole("button", { name: "Send" }).click()
+
+  await expect(conversation.getByText("@Honey draft the release notes")).toBeVisible()
+  const posts = crew.calls.filter((c) => c.method === "POST" && c.path === "/api/crew/threads/thread-1/items")
+  expect(posts).toHaveLength(2)
+  const mentionPost = posts[1]!.body as { op_id?: string; text?: string; to?: string[] }
+  expect(mentionPost.text).toBe("@Honey draft the release notes")
+  expect(mentionPost.to).toEqual(["honey"])
+  expect(mentionPost.op_id).toMatch(/^[0-9a-f]{32}$/)
+})
+
+test("approve memory, answer build request, and open turn receipt", async ({ page }) => {
+  const now = new Date().toISOString()
+  const crew = await mockCrew(page, {
+    agents: [pip, honey],
+    threads: [{
+      id: "weekly",
+      title: "Weekly release",
+      lead: "pip",
+      project_key: "github.com/acme/agentpack",
+      members: ["pip", "honey"],
+      asks: 1,
+      asking_agent: "pip",
+      working: false,
+      builds: [],
+      rev: 1,
+      created_at: now,
+      updated_at: now,
+      last_item: { seq: 4, at: now, author_kind: "agent", author_id: "pip", kind: "build_request", text: "Publish v0.14.7 and roll it out" },
+    }],
+    items: {
+      weekly: [
+        { id: "i1", seq: 1, at: now, author_kind: "owner", author_id: "owner", kind: "message", body: { text: "Ship v0.14.7 this week." }, to: ["pip"] },
+        { id: "i2", seq: 2, at: now, author_kind: "agent", author_id: "pip", kind: "message", body: { text: "Starting the changelog build." }, to: [], turn_id: "turn-pip-1" },
+        { id: "i3", seq: 3, at: now, author_kind: "agent", author_id: "honey", kind: "memory", body: { memory_id: "m-friday", action: "proposed" }, to: [] },
+        {
+          id: "i4", seq: 4, at: now, author_kind: "agent", author_id: "pip", kind: "build_request",
+          body: { project_key: "github.com/acme/agentpack", machine: "gateway", harness: "claude", objective: "Publish v0.14.7 and roll it out", done_when: "every machine shows Synced" },
+          to: [],
+        },
+      ],
+    },
+    memories: [{
+      id: "m-friday",
+      scope: "project",
+      scope_id: "github.com/acme/agentpack",
+      kind: "fact",
+      text: "Releases go out on Fridays.",
+      stated: false,
+      status: "proposed",
+      pinned: false,
+      author: "honey",
+      source_thread: "weekly",
+      recorded_at: now,
+    }],
+    receipts: {
+      "turn-pip-1": {
+        turn_id: "turn-pip-1",
+        agent_id: "pip",
+        harness: "claude",
+        model: "Opus 5.5",
+        instructions: "Review before you write. Keep diffs small.",
+        instructions_tokens: 11,
+        memories: [{ id: "m-friday", text: "Releases go out on Fridays.", scope: "agentpack", tokens: 8 }],
+        memories_tokens: 8,
+        not_loaded: [],
+        context_start_seq: 1,
+        posts_count: 1,
+        posts_tokens: 17,
+        results: [{ session_id: "s1", name: "Installer check", tokens: 300 }],
+        results_tokens: 300,
+        usage: { used: 82000, size: 200000, input: 1200, output: 300, cost: null },
+      },
+    },
+  })
+
+  await page.goto("/agents/t/weekly")
+  // 1. Approve proposed memory inline.
+  await expect(page.getByText("Honey wants to remember: Releases go out on Fridays.")).toBeVisible()
+  await page.getByRole("button", { name: "Approve" }).click()
+  await expect(page.getByText("Honey will remember: Releases go out on Fridays.")).toBeVisible()
+  expect(crew.calls.find((c) => c.method === "PATCH" && c.path === "/api/crew/memories/m-friday")?.body).toEqual({ op: "approve" })
+
+  // 2. Answer build request in the lime dock.
+  await expect(page.getByText("Pip wants to start a build")).toBeVisible()
+  await expect(page.getByText("Publish v0.14.7 and roll it out")).toBeVisible()
+  await page.getByRole("button", { name: "Start" }).click()
+  await expect(page.getByText("Allowed: Publish v0.14.7 and roll it out")).toBeVisible()
+  const answerCall = crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/threads/weekly/items/4/answer")
+  expect(answerCall?.body).toMatchObject({ value: "allow" })
+  expect((answerCall?.body as { op_id?: string }).op_id).toMatch(/^[0-9a-f]{32}$/)
+
+  // 3. Open turn receipt in the Context inspector.
+  await page.getByRole("button", { name: "Context" }).click()
+  const aside = page.getByRole("complementary", { name: "Pip's context" })
+  await expect(aside).toBeVisible()
+  await expect(aside).toContainText("41% of 200k")
+  await expect(aside).toContainText("Review before you write. Keep diffs small.")
+  await expect(aside).toContainText("Installer check")
+  await expect(page.getByText("Pip's context starts here", { exact: true })).toBeVisible()
+})
+
+test("503 main_unavailable disables thread composer and reports why", async ({ page }) => {
+  const now = new Date().toISOString()
+  await mockCrew(page, {
+    agents: [pip],
+    threads: [{
+      id: "readonly",
+      title: "Read only check",
+      lead: "pip",
+      project_key: "",
+      members: ["pip"],
+      asks: 0,
+      working: false,
+      builds: [],
+      rev: 1,
+      created_at: now,
+      updated_at: now,
+    }],
+    items: { readonly: [] },
+    postStatus: 503,
+  })
+  await page.goto("/agents/t/readonly")
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("Ping")
+  await page.getByRole("button", { name: "Send" }).click()
+  await expect(composer).toBeDisabled()
+  await expect(page.getByText(/Main is unavailable/)).toBeVisible()
+})
