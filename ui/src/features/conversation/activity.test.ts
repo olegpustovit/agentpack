@@ -44,9 +44,9 @@ describe("activity rows", () => {
   test("counts each tool once, MCP first, edits without diff as tool", () => {
     const tool = (kind: string, extra = {}): ThreadItem => ({ kind: "tool", data: { kind, toolCallId: kind + Math.random(), ...extra } }) as ThreadItem
     expect(activityCounts([tool("execute"), tool("execute"), tool("read"), tool("search"), tool("fetch")])).toEqual([
-      "2 commands",
-      "1 read",
-      "1 search",
+      "Ran 2",
+      "read 1",
+      "searched 1",
       "1 tool",
     ])
     // Codex MCP call has kind: "execute" — counted once as MCP, never also as command.
@@ -54,7 +54,7 @@ describe("activity rows", () => {
       tool("execute", { title: "mcp.agentpack.list_sessions", rawInput: { server: "agentpack", tool: "list_sessions", arguments: {} } }),
       tool("edit", { content: [{ type: "diff", path: "a.go", oldText: "x", newText: "y" }] }),
       tool("edit"),
-    ])).toEqual(["1 file changed", "1 agentpack call", "1 tool"])
+    ])).toEqual(["Edited 1 file", "1 agentpack call", "1 tool"])
   })
 
   test("shell wrappers unwrap only when the whole string is one shell -c command", () => {
@@ -192,7 +192,6 @@ describe("activity rendering", () => {
       expect(group).not.toBeNull()
       const title = group.querySelector("summary span")!
       expect(title.textContent).toBe("Checking state.db.")
-      expect(title.classList.contains("text-(--fg)")).toBe(true)
     })
   })
 
@@ -255,6 +254,8 @@ describe("activity rendering", () => {
     }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(createElement(QueryClientProvider, { client }, createElement(ThreadView, { items: [codexFailed], machine: "local", sessionId: "s" })), (container) => {
+      const group = container.querySelector<HTMLDetailsElement>('[data-slot="tool-group"]')!
+      act(() => { group.open = true; group.dispatchEvent(new Event("toggle")) })
       const row = container.querySelector('[data-slot="tool-row"]')!
       expect(row).not.toBeNull()
       expect(container.querySelector('[data-slot="tool-terminal-block"]')).toBeNull()

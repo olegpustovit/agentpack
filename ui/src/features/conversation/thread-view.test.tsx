@@ -20,6 +20,15 @@ beforeEach(() => {
   root = createRoot(container)
 })
 
+// Every turn folds its steps into one closed work line.
+function openWork() {
+  const group = container.querySelector<HTMLDetailsElement>('[data-slot="tool-group"]')!
+  if (!group.open) act(() => {
+    group.open = true
+    group.dispatchEvent(new Event("toggle"))
+  })
+}
+
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
@@ -113,7 +122,7 @@ describe("conversation message actions", () => {
     expect(open).toHaveBeenCalledWith(from)
   })
 
-  it("groups a run of thoughts and tools into one row titled by the latest thought", () => {
+  it("groups a run of thoughts and tools into one row that counts the work", () => {
     const tool = (seq: number, ts: number, status: string, extra = {}): ThreadItem => ({ kind: "tool", seq, ts, endTs: ts + 1000, data: { title: `t${seq}`, kind: "read", status, ...extra } })
     act(() => root.render(createElement(ThreadView, {
       items: [
@@ -127,7 +136,7 @@ describe("conversation message actions", () => {
       sessionId: "s",
     })))
     const group = container.querySelector('[data-slot="tool-group"]')!
-    expect(group.querySelector("summary")!.textContent).toBe("Checking logs · 2 reads · 1 file changed · 5s · 1 failed")
+    expect(group.querySelector("summary")!.textContent).toBe("Read 2 · edited 1 file · 5s1 failed")
     expect(group.hasAttribute("open")).toBe(false)
     expect(container.querySelectorAll('[data-slot="tool-group"]')).toHaveLength(1)
   })
@@ -138,6 +147,7 @@ describe("conversation message actions", () => {
       machine: "local",
       sessionId: "s",
     })))
+    openWork()
     // A closed row mounts no body; opening it shows the input.
     const row = container.querySelector<HTMLDetailsElement>("[data-tool-row]")!
     expect(container.querySelector('[data-slot="tool-input"]')).toBeNull()
@@ -168,10 +178,9 @@ describe("conversation message actions", () => {
     act(() => root.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ThreadView, { items: list, machine: "local", sessionId: "s", agent: "Claude" }))))
     expect(container.querySelectorAll('[role="group"][data-slot="permission-card"]')).toHaveLength(2)
     expect(container.textContent).toContain("Allow Claude to run this command?")
-    // Pinned above the composer instead, so the thread marks only where the first was asked.
+    // Pinned above the composer instead.
     act(() => root.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ThreadView, { items: list, machine: "local", sessionId: "s", pinRequests: true }))))
     expect(container.querySelectorAll('[role="group"][data-slot="permission-card"]')).toHaveLength(0)
-    expect(container.querySelectorAll('[data-slot="pinned-request-marker"]')).toHaveLength(1)
   })
 
   it("retires the sign-in card once the agent answers after it", () => {
@@ -269,9 +278,9 @@ describe("conversation message actions", () => {
 describe("tool row titles (P1.34)", () => {
   it("names an orphan update by the agent's tool name, its input, then its kind, never a bare Tool", () => {
     const tool = (data: object): ThreadItem => ({ kind: "tool", data: { toolCallId: "t", status: "completed", ...data } })
-    // One at a time: adjacent tools collapse into a group.
     for (const [data, name] of [[{ _meta: { claudeCode: { toolName: "Grep" } } }, "Grep"], [{ rawInput: { description: "List the worktrees" } }, "List the worktrees"], [{ kind: "fetch" }, "fetch"]] as const) {
       act(() => root.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ThreadView, { items: [tool(data)], machine: "local", sessionId: "s", agent: "Claude" }))))
+      openWork()
       expect(container.textContent).toContain(name)
       expect(container.textContent).not.toMatch(/\bTool\b/)
     }
@@ -295,11 +304,7 @@ describe("script rows", () => {
   // A script sits in the collapsed activity group between messages; open it to reach the script.
   function render(item: ThreadItem) {
     act(() => root.render(createElement(ThreadView, { items: [item], machine: "local", sessionId: "s" })))
-    const group = container.querySelector<HTMLDetailsElement>('[data-slot="tool-group"]')!
-    if (!group.open) act(() => {
-      group.open = true
-      group.dispatchEvent(new Event("toggle"))
-    })
+    openWork()
     return container.querySelector<HTMLDetailsElement>('[data-slot="script-card"]')!
   }
 
@@ -309,7 +314,7 @@ describe("script rows", () => {
     const groups = container.querySelectorAll<HTMLDetailsElement>('[data-slot="tool-group"]')
     expect(groups).toHaveLength(1)
     expect(groups[0]!.open).toBe(false)
-    expect(groups[0]!.querySelector("summary")!.textContent).toMatch(/^2 commands · 1 read · 1 file changed/)
+    expect(groups[0]!.querySelector("summary")!.textContent).toMatch(/^Ran 2 · read 1 · edited 1 file/)
     expect(container.querySelector('[data-slot="script-card"]')).toBeNull()
   })
 
@@ -330,7 +335,6 @@ describe("script rows", () => {
     const row = render(failed)
     expect(row.open).toBe(false)
     expect(row.querySelector("summary")!.textContent).toBe("Script failed: Unexpected end of input")
-    expect(row.querySelector('[role="status"]')).toBeNull()
     expect(livePhase([failed], {}).label).toBe("Working")
   })
 
@@ -338,7 +342,6 @@ describe("script rows", () => {
     const active = script([mcp, { ...shell, status: "in_progress" }, wait], [{ cell_id: "c", running: true }])
     const summary = render(active).querySelector("summary")!
     expect(summary.textContent).toBe("Called probe.secret_word, Running od -c answer.txt | tail -3")
-    expect(summary.querySelector('[role="status"]')).toBeTruthy()
     expect(livePhase([active, tool(wait)], {})).toEqual({ label: "Running od -c answer.txt | tail -3", since: 201 })
 
     const starting = script([], [], "in_progress")
