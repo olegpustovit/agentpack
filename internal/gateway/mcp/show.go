@@ -29,7 +29,7 @@ type mcpShowInput struct {
 }
 
 func (m *Server) showTool(server *mcp.Server, cat *catalog) {
-	addTool(m, server, cat, "show", "Show a card in this chat for the person: a title with Markdown, a table and/or an image (a screenshot, a chart). Use it for results worth seeing at a glance; it does not reach the agent or other chats.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpShowInput) (*mcp.CallToolResult, struct {
+	addTool(m, server, cat, "show", "Show a card in this chat for the person with Markdown, a table, an image, or interactive HTML. For HTML, call show({title, html, height?}) before your final text reply. Supply a self-contained UTF-8 document (1 to 524,288 bytes) with inline CSS and scripts and embedded assets. Browser requests for external resources are blocked. Use a fluid width, let content determine its height, and use the frame CSS variables --background, --foreground, and --primary for theming. The optional integer height is an initial hint in CSS pixels (default 320, clamped to 80–2000).", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpShowInput) (*mcp.CallToolResult, struct {
 		Shown bool `json:"shown"`
 	}, error) {
 		var out struct {
