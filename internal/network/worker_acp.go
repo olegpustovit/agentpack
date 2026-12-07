@@ -256,7 +256,10 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		return nil, nil, err
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	// The agent outlives the request that started it: a reload's has a 90 s deadline. Only the
+	// handshake below stays bounded by it.
+	request := ctx
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	agentDone := make(chan struct{})
 	var stopping atomic.Bool
 	exitCode := &atomic.Int32{}
@@ -348,7 +351,11 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		return nil
 	}
 	done := startStep(ctx, "acp_handshake")
-	setup, err := initializeACPSession(ctx, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, acpLaunch.AuthenticateMethodID, launch.tools, launch.replaceMissingACP, beforeSession)
+	handshake, endHandshake := context.WithCancel(ctx)
+	stopHandshake := context.AfterFunc(request, endHandshake)
+	setup, err := initializeACPSession(handshake, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, acpLaunch.AuthenticateMethodID, launch.tools, launch.replaceMissingACP, beforeSession)
+	stopHandshake()
+	endHandshake()
 	done(err)
 	log.SetReplaying(false)
 	if err != nil {
