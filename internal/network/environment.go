@@ -86,10 +86,7 @@ func writeEnvironment(path string, environment Environment) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return paths.WriteAtomic(path, data, 0600)
 }
 
 // launchEnvironment is the project, mode and agent a session runs, which its environment is computed for.

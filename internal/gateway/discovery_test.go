@@ -84,9 +84,11 @@ func TestSlowTailnetRequestsUseExtendedTransport(t *testing.T) {
 	}
 }
 
-func TestAgentSessionRouteUsesBoundedProbeTransport(t *testing.T) {
-	if got := (&Gateway{}).RequestTransport("GET", "/api/agent-sessions"); got != mesh.ProbeTransport {
-		t.Fatal("agent session probe should use its 60-second response timeout")
+func TestAgentRoutesUseBoundedProbeTransport(t *testing.T) {
+	for _, path := range []string{"/api/agent-sessions", "/api/agents"} {
+		if got := (&Gateway{}).RequestTransport("GET", path); got != mesh.ProbeTransport {
+			t.Errorf("%s should use the probe response timeout", path)
+		}
 	}
 	if got := (&Gateway{}).RequestTransport("GET", "/api/projects"); got != mesh.Transport {
 		t.Fatal("ordinary read should retain the five-second response timeout")
