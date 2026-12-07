@@ -2,7 +2,6 @@ import "@xterm/xterm/css/xterm.css"
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react"
 import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ChevronDown, Maximize2, Minimize2, Plus, SquareTerminal, X } from "lucide-react"
 import { Banner, Spinner } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, SheetTitle } from "@/components/kit/overlays"
 import { DropdownMenuGroup, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
@@ -17,7 +16,7 @@ import { TerminalScreen } from "./terminal-screen"
 
 const defaultHeight = 260
 const heightKey = "agentpack.terminal-panel-height"
-const control = "grid h-(--ctl-h-sm) w-(--ctl-h) shrink-0 place-items-center rounded-(--r-ctl) text-(--fg2) hover:bg-(--hover) hover:text-(--fg) disabled:opacity-35 [&_svg]:size-3.5"
+const control = "min-h-(--ctl) shrink-0 font-semibold text-(--text) underline-offset-4 hover:underline"
 type Place = "chat" | "main" | "home"
 
 function shellName(shell: SessionInfo) {
@@ -155,7 +154,7 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
   const error = start.error ?? finish.error ?? shells.error
   const body = (
     <>
-      <header className="flex min-h-[30px] shrink-0 items-center gap-(--s2) border-b-[0.5px] border-(--sep) bg-(--chrome) ps-(--s4) pe-(--s3)">
+      <header className="flex min-h-(--ctl) shrink-0 items-center gap-(--s5) bg-(--surface) px-(--s5) text-(length:--t-meta)">
         <div role="tablist" aria-label="Terminals" className="flex min-w-0 items-center gap-px overflow-x-auto rounded-(--r-ctl)">
           {rows.map((shell, index) => (
             <ShellTab key={shell.id} shell={shell} machine={machine} machineName={machineName} id={tabId(shell.id)} panel={panelId(shell.id)}
@@ -166,18 +165,18 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
         <Menu>
           <MenuTrigger disabled={offline || starting || !ready} aria-label="New terminal" title="New terminal (Ctrl+Shift+`)"
             className="flex h-(--ctl-h-sm) shrink-0 items-center gap-px rounded-(--r-ctl) ps-(--s2) pe-(--s1) text-(--fg2) hover:bg-(--hover) disabled:opacity-35">
-            <Plus className="size-3.5" aria-hidden /><ChevronDown className="size-2.5" aria-hidden />
+            New
           </MenuTrigger>
           <MenuContent side="top" className="min-w-72">
             <DropdownMenuGroup>
               <DropdownMenuLabel className="ps-(--s4) text-(length:--fs-xs) text-(--fg3)">New terminal on {machineName}</DropdownMenuLabel>
-              <MenuItem icon={<SquareTerminal />} shortcut="⌃⇧`" onClick={() => startShell("chat")}>
+              <MenuItem shortcut="⌃⇧`" onClick={() => startShell("chat")}>
                 {basename(chat.directory)} <span className="text-(--fg2)">{worktree ? "this chat’s worktree" : "this chat’s folder"}</span>
               </MenuItem>
-              <MenuItem icon={<SquareTerminal />} onClick={() => startShell("main")}>
+              <MenuItem onClick={() => startShell("main")}>
                 {basename(chat.worktree_of || chat.directory)} <span className="text-(--fg2)">main folder</span>
               </MenuItem>
-              <MenuItem icon={<SquareTerminal />} onClick={() => startShell("home")}>~ <span className="text-(--fg2)">home folder</span></MenuItem>
+              <MenuItem onClick={() => startShell("home")}>~ <span className="text-(--fg2)">home folder</span></MenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <MenuItem disabled={!active || finish.isPending} onClick={() => active && finish.mutate({ shell: active, promote: true })}>Open as session</MenuItem>
@@ -185,8 +184,8 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
         </Menu>
         <span className="flex-1" />
         {!phone && <button type="button" className={control} aria-label={maximized ? "Restore terminal" : "Maximize terminal"} title={maximized ? "Restore terminal" : "Maximize terminal"}
-          onClick={() => { setMaximized(!maximized); terminal?.focus() }}>{maximized ? <Minimize2 /> : <Maximize2 />}</button>}
-        <button type="button" className={control} aria-label="Hide terminal" title="Hide terminal (⌘J)" onClick={onHide}><ChevronDown /></button>
+          onClick={() => { setMaximized(!maximized); terminal?.focus() }}>{maximized ? "Restore" : "Maximize"}</button>}
+        <button type="button" className={control} aria-label="Hide terminal" title="Hide terminal (⌘J)" onClick={onHide}>Hide</button>
       </header>
       {offline ? <Banner>{machineName} is offline. Its shells come back when it reconnects.</Banner>
         : error ? <Banner>{routeMissing(error) ? "Update this machine to use chat terminals." : error.message}</Banner>
@@ -221,7 +220,7 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
           </SheetContent>
         </Sheet>
       ) : (
-        <section aria-label="Terminal" hidden={!open} className={cn("flex min-h-0 shrink-0 flex-col border-t-[0.5px] border-(--sep) bg-(--terminal-bg) [&[hidden]]:hidden",
+        <section aria-label="Terminal" hidden={!open} className={cn("flex min-h-0 shrink-0 flex-col border-t-2 border-(--edge) bg-(--terminal-bg) [&[hidden]]:hidden",
           maximized && open ? "absolute inset-0 z-30" : "relative max-h-[calc(100%-120px)]")}
           style={maximized && open ? undefined : { height }}>
           {!maximized && <div role="separator" tabIndex={0} aria-orientation="horizontal" aria-label="Resize terminal" aria-valuemin={120} aria-valuenow={height}
@@ -270,18 +269,18 @@ function ShellTab({ shell, machine, machineName, id, panel, terminal: selectedTe
   const running = (snapshot?.shellCommand ?? shell.state.shell_command) === "running"
   return (
     <div role="presentation" className={cn("group flex h-(--ctl-h-sm) max-w-55 shrink-0 items-center rounded-(--r-row) pe-(--s2) text-(length:--fs-sm) text-(--fg2) hover:bg-(--hover)",
-      active && "bg-(--control) text-(--fg) shadow-(--shadow-ctl)")}>
+      active && "font-bold text-(--text)")}>
       <button type="button" role="tab" id={id} aria-selected={active} aria-controls={panel} tabIndex={active ? 0 : -1}
         aria-description={`${machineName} · ${shell.directory}${running ? " · Running command" : ""}`}
         title={`${machineName} · ${shell.directory}`} onClick={select} onKeyDown={move}
         className="flex min-w-0 items-center gap-(--s2) whitespace-nowrap ps-(--s3)">
-        <SquareTerminal className="size-[13px] shrink-0 opacity-75" aria-hidden /><span className="truncate">{name}</span>
-        {running ? <span className="size-[6px] shrink-0 rounded-full bg-(--ok)" title="Running command" />
+        <span className="truncate">{name}</span>
+        {running ? <span className="text-(--text2)">running</span>
           : shell.worktree_of && <span className="text-(--fg3)">· worktree</span>}
       </button>
       <button type="button" aria-label={`Close ${name} terminal`} title={`Close ${machineName} · ${shell.directory}`} tabIndex={active ? 0 : -1} disabled={offline} onClick={close}
         className={cn("grid min-h-(--ctl-h-sm) min-w-(--ctl-h-sm) shrink-0 place-items-center rounded-(--r-row) text-(--fg3) hover:bg-(--press) hover:text-(--fg) disabled:opacity-35",
-          !active && "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100")}><X className="size-3" aria-hidden /></button>
+          !active && "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100")}>×</button>
     </div>
   )
 }

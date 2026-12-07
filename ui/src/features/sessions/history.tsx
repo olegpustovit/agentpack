@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
 import { projectDirectory } from "./git"
 import { sessionLabel, type ListedSession } from "./group"
 import { useSessionHistory } from "./queries"
-import { meta, word } from "./signal"
+import { meta, word } from "./galley"
 
 // Find is history: every word must match the chat's name, project, machine or agent.
 export function matchesFind(session: ListedSession, find: string): boolean {
@@ -36,7 +36,7 @@ export function OlderChats({ find, shown }: { find: string; shown: ReadonlySet<s
       <ul>
         {[...rows.values()].map((row) => (
           <li key={row.id}>
-            <Link to="/sessions/$machine/$sessionId" params={{ machine: row.machine, sessionId: row.id }} className="flex min-h-16 flex-col justify-center px-(--margin) py-(--s2) hover:bg-(--press)">
+            <Link to="/sessions/$machine/$sessionId" params={{ machine: row.machine, sessionId: row.id }} className="flex min-h-(--row-h-2) flex-col justify-center px-(--margin) py-(--s2) hover:bg-(--press)">
               <span className="truncate text-(length:--t-body)">{sessionLabel(row)}</span>
               <span className={cn(meta, "truncate")}>{[row.last_used && shortAge(new Date(row.last_used), now), basename(projectDirectory(row)), machines.length > 1 && row.machineName, harnessName(row.harness)].filter(Boolean).join(" · ")}</span>
             </Link>

@@ -66,7 +66,7 @@ function MoveForm({ row, onDone }: { row: ListedSession; onDone: () => void }) {
           const has = query?.data?.some((item) => (sourceOrigin && item.git?.origin ? item.git.origin === sourceOrigin : basename(item.directory) === project))
           const disabled = !machine.online || outdated || move.isPending
           return (
-            <label key={machine.id} className="flex min-h-6 min-w-0 items-center gap-(--s3) text-(length:--fs) max-[760px]:min-h-11">
+            <label key={machine.id} className="flex min-h-6 min-w-0 items-center gap-(--s3) text-(length:--fs) max-[760px]:min-h-(--ctl)">
               <input type="radio" name="move-to" data-ui="move.to" className="size-4 shrink-0 accent-(--accent)" checked={to === machine.id} disabled={disabled} onChange={() => setTo(machine.id)} />
               <span className={machine.online ? "min-w-0 flex-1 truncate" : "min-w-0 flex-1 truncate text-(--fg3)"}>{machine.name}</span>
               <span className="shrink-0 text-(length:--fs-sm) text-(--fg2)">{!machine.online ? "Offline" : outdated ? "Needs update" : has === undefined ? "" : has ? `Has ${project}` : `Clones ${project}`}</span>

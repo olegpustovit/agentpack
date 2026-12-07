@@ -15,7 +15,7 @@ export function ConnectionWords() {
   return (
     <p role="status" className="flex shrink-0 items-center gap-(--s2) px-(--margin) text-(length:--t-meta) font-semibold">
       {unreachable ? "offline" : "live updates paused"} ·
-      <button type="button" className="min-h-11 underline underline-offset-4"
+      <button type="button" className="min-h-(--ctl) underline underline-offset-4"
         onClick={() => { paused?.reconnect(); void queryClient.invalidateQueries() }}>
         retry
       </button>

@@ -125,9 +125,9 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
   return (
     <RowContextMenu>
       <RowContextMenuTrigger render={<div className="group/row relative" onKeyDown={openFromKeyboard} onDoubleClick={onDoubleClick} />}>
-        {(needs || selected) && <span aria-hidden className={cn("absolute inset-y-1 left-0", needs ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
+        {(needs || selected) && <span aria-hidden className={cn("absolute inset-y-0.5 left-0", needs ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
         {renaming ? (
-          <div className="flex min-h-16 items-center px-(--margin)">
+          <div className="flex min-h-(--row-list) items-center px-(--s5) max-[760px]:px-(--margin)">
             <InlineRename row={session} onDone={() => onRenameEnd?.()} onCancel={() => onRenameEnd?.()} />
           </div>
         ) : (
@@ -139,17 +139,17 @@ export function SessionRow({ session, selected, tabStop, stopping, machine, acti
             tabIndex={tabStop ? 0 : -1}
             data-row-key={rowKey(session)}
             data-ui="row.open"
-            className="block min-h-16 px-(--margin) py-2 hover:bg-(--press) focus-visible:bg-(--press)"
+            className="flex min-h-(--row-list) flex-col justify-center px-(--s5) max-[760px]:px-(--margin) max-[760px]:py-2 hover:bg-(--press) focus-visible:bg-(--press)"
           >
-            <span className={cn("line-clamp-2 text-[18px] leading-6 [overflow-wrap:anywhere]", needs ? "font-[650]" : selected && "font-semibold")}>{sessionLabel(session)}</span>
-            <span className="block truncate text-(length:--t-meta) leading-5 text-(--text2) tabular-nums">
+            <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}>{sessionLabel(session)}</span>
+            <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
               {needs && <><strong className="font-semibold text-(--signal-text)">needs you</strong> · </>}{meta}
             </span>
           </Link>
         )}
         {!renaming && (
           <Menu>
-            <MenuTrigger render={<button type="button" aria-label={`More actions for ${sessionLabel(session)}`} className="absolute top-1/2 right-2 grid size-11 -translate-y-1/2 place-items-center bg-(--press) text-xl opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:hidden" />}>⋯</MenuTrigger>
+            <MenuTrigger render={<button type="button" aria-label={`More actions for ${sessionLabel(session)}`} className="absolute top-1/2 right-2 grid size-(--ctl) -translate-y-1/2 max-[760px]:size-11 place-items-center bg-(--press) text-(length:--t-body) opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100 pointer-coarse:hidden" />}>⋯</MenuTrigger>
             <MenuContent align="end">{renderEntries(entries, false)}</MenuContent>
           </Menu>
         )}

@@ -58,7 +58,7 @@ function IssueList({ status, highlighted, select }: { status: IssueFilter; highl
   const issues = useQuery({ ...issuesQuery(status), refetchInterval: pollUnlessLive(useEventsConnected()) })
   if (issues.error) return <LoadError what="diagnostic issues" error={issues.error} retry={() => void issues.refetch()} />
   if (!issues.data) return <RowSkeleton lines={2} />
-  if (!issues.data.length) return <p className="py-(--s3) text-[18px] text-(--text2)">{status === "all" ? "No recorded problems." : `No ${status} problems.`}</p>
+  if (!issues.data.length) return <p className="py-(--s3) text-(length:--t-body) text-(--text2)">{status === "all" ? "No recorded problems." : `No ${status} problems.`}</p>
   return (
     <SourceList aria-label="Diagnostic issues">
       {issues.data.map((issue) => (

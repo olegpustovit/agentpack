@@ -134,7 +134,7 @@ export function Vault() {
   const oauth = connections.data.credentials.some((connection) => connection.kind === "oauth")
   return frame(
     <>
-      {feedback && !target && <p className="flex flex-wrap items-center gap-(--s4) text-[18px]" role={feedback.retry ? "alert" : "status"}>
+      {feedback && !target && <p className="flex flex-wrap items-center gap-(--s4) text-(length:--t-body)" role={feedback.retry ? "alert" : "status"}>
         {feedback.message}
         {feedback.retry && <Word onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Word>}
         <Word onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Word>
@@ -185,9 +185,9 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
   const plugins = connection.plugins.filter((module) => module !== AGENTS_MODULE).map((module) => module.split("/").pop() ?? module)
   const moduleName = (module: string) => (module === AGENTS_MODULE ? "agent access" : module.split("/").pop())
   return (
-    <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="group/row flex min-h-16 min-w-0 flex-wrap items-center gap-x-(--s4)">
+    <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
       <div className="min-w-0 flex-1">
-        <p className="text-[18px] wrap-anywhere">{connection.label}</p>
+        <p className="text-(length:--t-body) wrap-anywhere">{connection.label}</p>
         <p className="text-(length:--t-meta) text-(--text2) wrap-anywhere" title={connection.plugins.join(", ")}>
           {[
             connection.match && serverName(connection.match),
@@ -255,9 +255,9 @@ function InstalledRow({ server }: { server: InstalledServer }) {
     onError: (error) => hud.error(`Couldn't sign in to ${server.name}: ${errorText(error)}`, () => signIn.mutate()),
   })
   return (
-    <li className="flex min-h-16 min-w-0 items-center gap-(--s4)">
+    <li className="flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[18px]">{server.name}</p>
+        <p className="truncate text-(length:--t-body)">{server.name}</p>
         <p className="truncate text-(length:--t-meta) text-(--text2)">{`not signed in · ${new URL(server.url).host}`}</p>
       </div>
       <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`Sign in to ${server.name}`} disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in</Word>

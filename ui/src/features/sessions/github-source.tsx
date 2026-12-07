@@ -6,7 +6,7 @@ import { array, boolean, object, optional, string } from "@/lib/validate"
 
 import { cn } from "@/lib/utils"
 import { Picker } from "./picker"
-import { meta, quiet } from "./signal"
+import { meta, quiet } from "./galley"
 
 export type GithubAccount = { id: string; login: string; name: string; owners: string[] }
 export type GithubRepo = {

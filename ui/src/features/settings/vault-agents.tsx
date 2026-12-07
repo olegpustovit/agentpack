@@ -31,7 +31,7 @@ export function ExpiredSignIns() {
                 <span className="block text-(length:--t-meta)">{signInStatus(row, now)}</span>
               </span>
               <button type="button" aria-label={`Sign in to ${harnessName(row.harness)}`} onClick={() => setSigningIn(row.harness)}
-                className="min-h-14 bg-(--on-signal) px-(--s5) text-[18px] font-semibold text-(--signal) outline-offset-2 focus-visible:outline-2 focus-visible:outline-(--on-signal)">
+                className="min-h-(--row-h-2) bg-(--on-signal) px-(--s5) text-(length:--t-body) font-semibold text-(--signal) outline-offset-2 focus-visible:outline-2 focus-visible:outline-(--on-signal)">
                 Sign in
               </button>
             </li>

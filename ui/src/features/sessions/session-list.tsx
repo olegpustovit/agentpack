@@ -18,7 +18,7 @@ import { sessionGlyphState } from "./session-status"
 type Confirm = { kind: "stop" | "restart" | "close"; rows: ListedSession[] }
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
-const word = "inline-flex min-h-11 items-center text-[18px] font-semibold text-(--text) hover:underline underline-offset-4"
+const word = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-semibold text-(--text) hover:underline underline-offset-4"
 
 // Needs you, then working, then by last activity: the app sorts, so nobody has to.
 function rank(session: ListedSession): number {
@@ -142,10 +142,9 @@ export function SessionList() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
-      <header className="shrink-0 px-(--margin) pt-3 pb-2">
-        <h1 className="text-(length:--t-hero) leading-none font-[650] tracking-[-0.035em]">Chats</h1>
-        <div className="mt-3 flex items-center gap-6">
-          <Link to="." search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} replace data-ui="sidebar.new-session" className={word}>New</Link>
+      <header className="flex shrink-0 flex-wrap items-baseline gap-x-(--s6) px-(--s5) pb-(--s3) max-[760px]:px-(--margin)">
+        <h1 className="me-auto text-(length:--t-hero) leading-[1.15] font-bold tracking-[-.03em]">Chats</h1>
+        <Link to="." search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} replace data-ui="sidebar.new-session" className={word}>New</Link>
           {find === null ? (
             <button type="button" data-ui="sidebar.view-options" className={word} onClick={() => { setFind(""); requestAnimationFrame(() => findRef.current?.focus()) }}>Find</button>
           ) : (
@@ -153,12 +152,11 @@ export function SessionList() {
               onChange={(event) => setFind(event.currentTarget.value)}
               onKeyDown={(event) => { if (event.key === "Escape") setFind(null) }}
               onBlur={() => { if (!find) setFind(null) }}
-              className="min-h-11 min-w-0 flex-1 border-0 border-b-2 border-(--edge) bg-transparent text-[18px] outline-none placeholder:text-(--text2)" />
+              className="order-last min-h-(--ctl) w-full min-w-0 border-0 border-b-2 border-(--edge) bg-transparent text-(length:--t-body) outline-none placeholder:text-(--text2)" />
           )}
-        </div>
       </header>
 
-      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-4" onKeyDown={onKeyDown}>
+      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s4)" onKeyDown={onKeyDown}>
         <PendingInstalls />
         {rows.map((session) => {
           const key = rowKey(session)
@@ -177,7 +175,7 @@ export function SessionList() {
           )
         })}
         {!queries.firstLoadPending && rows.length === 0 && (
-          <p className="px-(--margin) py-3 text-[18px] text-(--text2)">{find ? "No open chat matches." : "No chats yet."}</p>
+          <p className="px-(--s5) py-3 text-(length:--t-body) max-[760px]:px-(--margin) text-(--text2)">{find ? "No open chat matches." : "No chats yet."}</p>
         )}
         {find && <OlderChats find={find} shown={new Set(rows.map((row) => row.id))} />}
       </nav>
