@@ -202,7 +202,7 @@ administration forms. See `docs/src/guides/gateway-deployment.md`.
 The gateway's browser app lives in `ui/` (Vite, Bun only; no Node or npm). `make ui-stage` builds it and copies `ui/dist` into `internal/gateway/webdist`, which the Go gateway embeds and serves at `/`.
 
 - **Stack:** React 19, TanStack Router (file routes in `ui/src/routes/`) and TanStack Query, Tailwind CSS v4, shadcn components on `@base-ui/react` (`ui/src/components/ui/`), and xterm.js 6 for the terminal, loaded lazily. Tokens live in `ui/src/index.css`. React Compiler handles memoization: never hand-write `useMemo`, `useCallback` or `memo`.
-- **Kit:** macOS composition in `ui/src/components/kit/`, specified in `ui/DESIGN.md`. Components use only kit tokens.
+- **Kit:** Galley, specified in `ui/DESIGN.md`: square, flat, Source Sans 3, a rule-only composer, lime only for needs-you, three button levels. Shared parts live in `ui/src/components/kit/`; components use only kit tokens.
 - **Composer:** Enter on an empty composer sends the oldest queued message now. Owner requirement; UX audits must not remove it.
 - **CSS traps:** base rules stay inside `@layer base`, because an unlayered rule beats every Tailwind utility. Font-size utilities must name their type (`text-(length:--fs-sm)`); plain `text-(--fs-sm)` is a color. The `data-selected:` variant needs `data-selected="true"`, and Base UI toggles expose `aria-pressed`, not `data-state`. `ui/tests/visual.spec.ts` asserts computed styles, because role-based tests cannot see any of this.
 - **Placeholder:** `internal/gateway/webdist/placeholder.html` is the only tracked file there, so `make ui-stage` never dirties the checkout. The gateway serves it when no build was staged, and `agentpack deploy` refuses to build without one.
@@ -210,25 +210,24 @@ The gateway's browser app lives in `ui/` (Vite, Bun only; no Node or npm). `make
 
 | Path | Search params |
 |---|---|
-| `/` | none (redirects to `/sessions`) |
+| `/` | none (redirects to `/agents` with agents, else `/sessions`) |
 | `/login` | `return_to` |
-| `/sessions` | `q`, `group`, `new`, `view` (`history`), `find` (text), `project` (folder name), `on` (node ID), `by` (agent) |
+| `/agents` | none (opens the first thread; a gateway without `/api/crew` redirects to `/sessions`) |
+| `/agents/t/$threadId` | `context` (agent, or `agent@seq`, open in the context inspector) |
+| `/agents/new-thread` | `with` (agent ID) |
+| `/agents/crew` | `saved` |
+| `/agents/crew/$id` | `edit` (`$id` = `new` builds an agent) |
+| `/sessions` (Build) | `q`, `group`, `new`, `view` (`history`), `find` (text), `project` (folder name), `on` (node ID), `by` (agent) |
 | `/sessions/$machine/$sessionId` | same, plus `sub` (the subagent open in the main view), `review` (`1`, opens the changes review overlay), `file` (focused file path in review) |
-| `/sessions/project/$machine/$folder` | same, plus `install` (focuses project search); `find` prefills project search |
-| `/library`, `/library/*` | redirect to `/sessions` (Library view removed; packages are managed on the project page) |
-| `/system` | none. Desktop redirects to `/usage`; phones show the System list |
-| `/usage` | `range` (`day`, `week`, `month`), `back`, `metric`, and the filters `project` (folder name), `machine` (node ID), `agent` |
-| `/usage/$kind/$id` | redirects to `/usage` with that filter (`machine`, `agent`; old `project` links open unfiltered) |
-| `/limits`, `/usage/limits` | redirect to `/usage` |
-| `/machines` | none (redirects to `/machines/topology`; phones to `/system`) |
-| `/machines/topology` | none (Machines list) |
-| `/machines/$machine` | none (machine details) |
-| `/settings` | none (redirects to `/settings/general`; phones to `/system`) |
-| `/settings/$pane` | `general`, `notifications`, `sharing`, `connections`, `agents`, `omp`, `diagnostics`. Diagnostics accepts `issue`, `status`. `connections` is the Vault pane and accepts `callback`, `oauth_login`, `connection`. |
-| `/settings/account`, `/settings/appearance`, `/settings/accessibility` | redirect to `/settings/general` |
-| `/settings/replication` | redirects to `/machines/topology` |
+| `/sessions/project/$machine/$folder` | `install` (focuses project search), `find` (prefills it) |
+| `/system` | `range`, `issue`, `status`, `callback`, `oauth_login`, `connection`. The hash picks the section: `#usage` (default), `#machines`, `#memory`, `#settings`; any other anchor (`#vault`, `#problems`, `#notifications`, `#sharing`, `#agents`, `#omp`) is a place inside Settings |
+| `/machines/$machine` | none (machine details, under Machines) |
+| `/usage`, `/usage/limits`, `/limits` | redirect to `/system#usage` |
+| `/machines`, `/machines/topology` | redirect to `/system#machines` |
+| `/settings`, `/settings/$pane` | redirect to `/system#settings` or the pane's anchor, keeping the search |
+| `/library`, `/library/*` | redirect to `/sessions` (packages are managed on the project page) |
 
-The toolbar and phone tab bar hold two views, Sessions and System (⌘1–2 or ⌥⌘1–2, since Safari keeps ⌘1–9, with Ctrl off Mac). System (`ui/src/features/system/`) uses a fixed 80 px icon rail on desktop and a full-width list on phones. Both show Usage and Machines, then General, Vault and Notifications under Settings. Usage includes agent limits. The sidebar toggle is available on Sessions. Open machine details by selecting its name in Machines. Package install, remove and MCP sign-in live on the project page (`/sessions/project/…`).
+The list column is headed by the Agents / Build switch and footed by Crew and System (⌘1–3 or ⌥⌘1–3 for Agents, Build, System, since Safari keeps ⌘1–9, with Ctrl off Mac); there is no toolbar, tab bar or rail. System (`ui/src/features/system/`) is one page with the words Usage, Machines, Memory (only with agents) and Settings. Usage includes agent limits. Open machine details by selecting its name in Machines. Package install, remove and MCP sign-in live on the project page (`/sessions/project/…`).
 
 - **Session lifecycle:** Close records `closed_at` and keeps the chat in History. Reopen clears it. Chats moved to cold storage show Read-only.
 - **Peers update on their own schedule.** The gateway routinely talks to older peers, so API reads tolerate them: a 404 means `Needs update`, never a raw error, and a response shape that changed is normalized in its query. This is runtime interoperability and is not covered by the pre-release rule. Test new endpoints against a peer without them.
