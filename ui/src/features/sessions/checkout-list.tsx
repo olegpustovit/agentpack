@@ -1,13 +1,10 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
-import { CornerDownRight } from "lucide-react"
-import { SourceList, SourceRow } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { api, ApiError, errorText } from "@/lib/api"
 import type { ProjectRow } from "@/lib/api-types"
 import { basename, plural } from "@/lib/format"
 import { hud, useCopied } from "@/lib/hud"
-import { cn } from "@/lib/utils"
 import { array, boolean, object, optional, string } from "@/lib/validate"
 import { selectCheckout } from "./checkout-selection"
 import { foundQuery, projectsQuery, sessionsQuery } from "./queries"
@@ -150,16 +147,17 @@ export function CheckoutList({ label, rows, active, onSelect, onNewSession, remo
     }
   }
 
-  return <SourceList aria-label={label} tabIndex={-1} onKeyDown={keyDown}>
+  return <div role="group" aria-label={label} tabIndex={-1} onKeyDown={keyDown}>
     {visible.map((row) => {
       const checkout = row.checkout
       const worktree = checkout?.kind === "worktree"
       const directory = row.row.directory
       const targets = selected.has(row.key) ? removable.filter((item) => selected.has(item.key)) : removable.filter((item) => item.key === row.key)
       const name = worktree ? checkout.branch || basename(directory) : directory
+      const about = [worktree ? "worktree" : checkout?.branch, checkout?.sessions && plural(checkout.sessions, "chat"), showMachine && row.machineName, !row.online && "offline"].filter(Boolean).join(" · ")
       return <RowContextMenu key={row.key}>
-        <RowContextMenuTrigger render={<SourceRow type="button" title={[directory, checkout?.branch, showMachine && row.machineName].filter(Boolean).join(" · ")} selected={selected.has(row.key)}
-          className={cn(worktree && "ps-(--s6)", !canStart(row) && "opacity-50")}
+        <RowContextMenuTrigger render={<button type="button" title={directory} aria-pressed={selected.has(row.key)}
+          className="-ml-[16px] flex min-h-16 w-[calc(100%+16px)] cursor-pointer flex-col justify-center border-l-[3px] border-transparent pl-[13px] text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold"
           onClick={(event) => {
             const gesture = event.shiftKey ? "range" : event.metaKey || event.ctrlKey ? "toggle" : "single"
             if (gesture === "single") {
@@ -169,15 +167,11 @@ export function CheckoutList({ label, rows, active, onSelect, onNewSession, remo
             } else setMarked(selectCheckout(visible.map((item) => item.key), selected, anchor ?? active, row.key, gesture))
             if (gesture !== "range") setAnchor(row.key)
           }} />}>
-          {worktree && <CornerDownRight aria-hidden className="size-3 shrink-0" />}
-          <span className="min-w-0 flex-1 truncate">{name}</span>
-          {!worktree && checkout?.branch && <span className="max-w-[30%] truncate text-(length:--fs-xs) opacity-75">{checkout.branch}</span>}
-          {Boolean(checkout?.sessions) && <span className="shrink-0 text-(length:--fs-xs) tabular-nums" aria-label={plural(checkout?.sessions ?? 0, "session")}>● {checkout?.sessions}</span>}
-          {showMachine && <span className="max-w-[34%] truncate text-(length:--fs-xs) opacity-75">{row.machineName}</span>}
+          <span className="max-w-full truncate text-(length:--t-body)">{name}</span>
+          {about && <span className="max-w-full truncate text-(length:--t-meta) font-normal text-(--text2)">{about}</span>}
         </RowContextMenuTrigger>
         <RowContextMenuContent>
-          <RowContextMenuItem disabled={!canStart(row)} onClick={() => onNewSession(row)}>New session here</RowContextMenuItem>
-          <RowContextMenuItem onClick={() => copy(directory)}>{copied ? "Copied" : "Reveal path (copy)"}</RowContextMenuItem>
+          {canStart(row) && <RowContextMenuItem onClick={() => onNewSession(row)}>New chat here</RowContextMenuItem>}
           <RowContextMenuItem onClick={() => copy(directory)}>{copied ? "Copied" : "Copy path"}</RowContextMenuItem>
           <RowContextMenuItem disabled={!targets.length || removal.busy} onClick={() => removal.request(targets)}>
             {removal.old.has(row.machine) || !checkout ? "Needs update" : targets.some((item) => item.checkout?.kind === "worktree") ? "Remove…" : "Forget…"}
@@ -186,5 +180,5 @@ export function CheckoutList({ label, rows, active, onSelect, onNewSession, remo
       </RowContextMenu>
     })}
     {children}
-  </SourceList>
+  </div>
 }

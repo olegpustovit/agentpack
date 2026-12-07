@@ -1,16 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
-import { ChevronLeft } from "lucide-react"
-import { Empty, Spinner } from "@/components/kit/feedback"
-import { FieldError, FormGroup } from "@/components/kit/forms"
+import { Link, useNavigate } from "@tanstack/react-router"
+import { FieldError } from "@/components/kit/forms"
 import { ProjectGitGroup } from "@/features/git-identities/commits-as"
-import { SearchField } from "@/components/kit/list"
+import { identitiesQuery } from "@/features/git-identities/model"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import { installMCP, installPackage } from "@/features/sessions/package-mutations"
 import type { LibraryProject, PackageItem } from "@/features/sessions/package-model"
 import { agentpacksQuery, catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
@@ -20,7 +17,7 @@ import { connectionsQuery, serverName } from "@/features/settings/connections-mo
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, routeMissing } from "@/lib/api"
 import type { CatalogItem, MCPServerInput, ProjectMCP, ProjectPackage } from "@/lib/api-types"
-import { basename, plural } from "@/lib/format"
+import { basename, harnessName, shortAge } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
@@ -28,7 +25,11 @@ import { loginPatch, putSettings, type Patch } from "./project-settings"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { useProjectPack } from "./project-pack"
 import { mergeProjects, placeKey } from "./rules"
-import { projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
+import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions } from "./queries"
+import { projectDirectory } from "./git"
+import { lastActivity, sessionLabel } from "./group"
+import { sessionGlyphState, sessionStatusWord } from "./session-status"
+import { head, hero, meta as metaText, pane, quiet, word } from "./signal"
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
@@ -97,14 +98,12 @@ type Entry = {
 
 const kindLabel = { skill: "Skill", plugin: "Plugin", mcp: "MCP server" }
 
-// A project's page in the main pane, as VS Code's Extensions view: one search over what is installed here, what the
-// mesh already pins and the public catalogs, with the same row for each. Installed rows carry their
-// controls (Remove, the server switch and its login); the rest carry Install. Nothing to save; Remove offers Undo.
+// A project: start a chat here, what it loads (plain rows plus one field that adds more), and its chats.
+// Nothing to save; Remove offers Undo.
 export function ProjectPage({ machine, directory: initialDirectory, install, find }: { machine: string; directory: string; install: boolean; find?: string }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const isPhone = useIsPhone()
-  const origin = useRouterState({ select: (state) => state.location.state.sectionOrigin })
   const targetMachine = useMachines().find((item) => item.id === machine)
   const machineName = targetMachine?.name ?? machine
   const projects = useQuery(projectsQuery(machine))
@@ -134,7 +133,9 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
   const [editing, setEditing] = useState<string>()
   const [confirm, setConfirm] = useState<ProjectMCP>()
-  const [more, setMore] = useState(false)
+  const [allChats, setAllChats] = useState(false)
+  const identities = useQuery(identitiesQuery)
+  const sessions = useListedSessions().sessions
 
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: projectsQuery(machine).queryKey }),
@@ -229,7 +230,6 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
   const taken = servers.map((server) => server.name)
   const all = [...entries.values()]
-  const available = (entry: Entry) => !entry.pkg && !entry.server && !entry.included
   // Pinned in the mesh first (already downloaded and verified), then the catalogs.
   const rank = (entry: Entry) => entry.pkg || entry.server || entry.included ? 0 : entry.elsewhere.length > 0 ? 1 : 2
   // Catalog servers (`add`) were already matched by the registry, which searches more than it returns.
@@ -239,9 +239,6 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   if (spec && !entries.has(`pkg:${moduleOf(spec)}`)) results.unshift({ key: `source:${spec}`, kind: "plugin", name: shortSource(spec), description: "Install from this GitHub source", from: "GitHub", elsewhere: [], spec, pasted: true })
   const pasted = pastedServer(text, taken)
   if (pasted) results.unshift({ key: `add:${pasted.name}`, kind: "mcp", name: pasted.name, description: pasted.url ?? [pasted.command, ...(pasted.args ?? [])].join(" "), from: pasted.url ? new URL(pasted.url).host : "Command", elsewhere: [], add: pasted, pasted: true })
-  const suggestions = all.filter(available).sort((a, b) => rank(a) - rank(b))
-  // At rest show a few of each kind, so servers aren't buried under the plugin list.
-  const firstSuggestions = [...suggestions.filter((entry) => entry.kind !== "mcp").slice(0, 5), ...suggestions.filter((entry) => entry.kind === "mcp").slice(0, 3)]
 
   // A found entry turns into its installed row in place; a pasted one clears the search, since its new row is
   // named differently from what was typed. A failure stays on the row with the text kept.
@@ -294,17 +291,14 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
   function row(entry: Entry) {
     const { key, pkg, server } = entry
-    const elsewhere = entry.elsewhere.length > 0 ? (entry.pkg || entry.server ? `also in ${plural(entry.elsewhere.length, "project")}` : `in ${plural(entry.elsewhere.length, "project")}`) : undefined
-    // The MCP servers list says what its rows are; mixed results and suggestions say it per row.
-    const meta = [server && !needle ? undefined : kindLabel[entry.kind], entry.from, elsewhere].filter(Boolean).join(" · ")
-    const tooltip = entry.elsewhere.map((place) => `${place.name} on ${place.machine}`).join("\n") || undefined
-    const common = { title: entry.name, meta, tooltip, description: entry.description, busy: busy[key], error: errors[key] }
+    // Installed rows say where it comes from; results also say what it is.
+    const meta = [needle || server ? kindLabel[entry.kind] : undefined, entry.from].filter(Boolean).join(" · ")
+    const common = { title: entry.name, meta, description: needle ? entry.description : undefined, busy: busy[key], error: errors[key] }
     if (pkg) {
       return (
-        <Row key={key} {...common} action={<Button type="button" variant="ghost" size="sm" aria-label={`Remove ${entry.name}`}
-          onClick={() => removePackage(key, pkg, entry.name)}>Remove</Button>}>
-          {/* Among search results, say which ones are already here; the Packages list needs no such word. */}
-          {needle && <span className="text-(length:--fs-sm) text-(--fg2)">Installed</span>}
+        <Row key={key} {...common} action={<button type="button" aria-label={`Remove ${entry.name}`} className={quiet}
+          onClick={() => removePackage(key, pkg, entry.name)}>Remove</button>}>
+          {needle && <span className={metaText}>Installed</span>}
         </Row>
       )
     }
@@ -320,15 +314,15 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
             apply(key, { rename_mcp, servers: next ? [next] : [] }, undefined, false, () => setEditing(undefined))
           }} />
       }
-      const action = manifest && <Button type="button" variant="ghost" size="sm" aria-label={`Edit ${server.name}`} onClick={() => setEditing(server.name)}>Edit…</Button>
+      const action = manifest && <button type="button" aria-label={`Edit ${server.name}`} className={quiet} onClick={() => setEditing(server.name)}>Edit</button>
       return (
         <Row key={key} {...common} dim={!on} action={action}>
           {url && on && <ServerLogin server={server} url={url} credentials={credentials} canConnect={connections.isSuccess}
             signIn={signIn} busy={busy[key]} onChoose={(id, afterSignIn) => setLogin(server, url, id, afterSignIn)} />}
-          <Switch checked={on} aria-label={`Use ${server.name}`} onCheckedChange={(checked) => {
-            setToggled((current) => ({ ...current, [key]: checked }))
-            apply(key, { mcp_enabled: { [server.name]: checked } })
-          }} />
+          <button type="button" role="switch" aria-checked={on} aria-label={`Use ${server.name}`} className={cn(word, "min-w-11 justify-end self-center", !on && "font-normal text-(--text2)")} onClick={() => {
+            setToggled((current) => ({ ...current, [key]: !on }))
+            apply(key, { mcp_enabled: { [server.name]: !on } })
+          }}>{on ? "On" : "Off"}</button>
         </Row>
       )
     }
@@ -336,8 +330,8 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       const server = entry.add
       return <PastedServerRow key={text} {...common} name={server.name} taken={taken} onInstall={(name) => installEntry(entry, { ...server, name })} />
     }
-    if (entry.included) return <Row key={key} {...common}><span className="text-(length:--fs-sm) text-(--fg2)">Included by a plugin</span></Row>
-    return <Row key={key} {...common}><Button type="button" size="sm" disabled={busy[key]} aria-label={`Install ${entry.name}`} onClick={() => installEntry(entry)}>{busy[key] ? "Installing…" : "Install"}</Button></Row>
+    if (entry.included) return <Row key={key} {...common}><span className={metaText}>Included by a plugin</span></Row>
+    return <Row key={key} {...common}><button type="button" disabled={busy[key]} aria-label={`Install ${entry.name}`} className={cn(word, "self-center")} onClick={() => installEntry(entry)}>Install</button></Row>
   }
 
   const ready = project?.available && !project.error
@@ -348,34 +342,53 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const catalogProblem = catalog.isError
     ? routeMissing(catalog.error) || (catalog.error instanceof ApiError && catalog.error.status === 404) ? "This gateway needs an update to search the catalog." : "Couldn't reach the catalog, so only this project and packages pinned elsewhere were searched."
     : catalog.data?.sources.filter((source) => source.error).map((source) => `Couldn't reach ${source.name}. ${source.error}`).join(" ")
-  const catalogNote = (catalogProblem || (catalog.isFetching && needle)) && (
-    <p role="status" className="flex items-center gap-(--s3) px-(--s2) text-(length:--fs-sm) text-(--fg2)">
-      {catalogProblem ? <>{catalogProblem}<Button type="button" variant="ghost" size="sm" onClick={() => void catalog.refetch()}>Retry</Button></> : <><Spinner /> Searching the catalog…</>}
-    </p>
-  )
+  const installed = all.filter((entry) => entry.pkg || entry.server)
+  // Needs-you first, then the latest.
+  const chats = sessions.filter((session) => session.machine === machine && !session.closed_at && !session.parent_id &&
+    [directory, ...(checkouts?.map((entry) => entry.row.directory) ?? [])].includes(projectDirectory(session)))
+    .sort((a, b) => Number(sessionGlyphState(b) === "needsYou") - Number(sessionGlyphState(a) === "needsYou") || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
+  const now = Date.now()
 
   return (
-    <div className="h-full min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex max-w-[52rem] flex-col gap-(--s8) px-(--s8) py-(--s8) max-[760px]:px-(--s5) max-[760px]:py-(--s6)">
-        <header className="flex items-start gap-(--s3)">
-          {!isPhone && (
-            <Link to="/sessions" href={origin} aria-label="Back" title="Back" className="-ms-(--s3) mt-[2px] grid size-(--ctl-h) shrink-0 place-items-center rounded-(--r-ctl) hover:bg-(--hover)">
-              <ChevronLeft aria-hidden className="size-4" />
-            </Link>
+    <div className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)">
+      <div className={cn(pane, "gap-[4rem] min-[761px]:pt-[8vh] max-[760px]:pt-(--s5)")}>
+        <header className="flex flex-col gap-(--s3)">
+          <h1 className={cn(hero, "pt-(--s3)")}>{name}</h1>
+          <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>
+          {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}
+          {ready && targetMachine?.online !== false && (
+            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className="mt-(--s3) inline-flex h-14 items-center self-start bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">New chat here</Link>
           )}
-          <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
-            <div className="flex flex-wrap items-center gap-x-(--s3) gap-y-(--s1)">
-              <h2 className="min-w-0 truncate text-(length:--fs-lg) font-semibold">{name}</h2>
-              {pack.chip}
-            </div>
-            <p className="truncate text-(length:--fs-sm) text-(--fg2)" title={directory}>{`${machineName} · ${directory}`}</p>
-          </div>
         </header>
 
-        {active.isPending && <p role="status" className="flex items-center gap-(--s3) text-(--fg2)"><Spinner /> Reading {name} on {machineName}…</p>}
-        {unavailable && <FieldError>{unavailable}</FieldError>}
+        {unavailable && <div className="flex flex-col">
+          <p role="alert" className="text-(length:--t-head) leading-snug">{unavailable}</p>
+          <button type="button" className={word} onClick={() => void active.refetch()}>Try again</button>
+        </div>}
 
-        {Boolean(checkouts?.length) && <FormGroup title="Checkouts">
+        {ready && (
+          <section aria-label="Packages" className="flex flex-col">
+            <h2 className={cn(head, "pb-(--s3)")}>Packages</h2>
+            {pack.banner}
+            {installed.map(row)}
+            <ProjectSignInStatus signIn={signIn} />
+            <input type="search" autoFocus={install} aria-label="Add a package or MCP server" placeholder="Add a package or MCP server" value={text} autoComplete="off" spellCheck={false}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Escape" && text) { event.preventDefault(); setText("") } }}
+              className="mt-(--s3) h-14 w-full bg-(--surface) px-(--s4) text-(length:--t-body) outline-none placeholder:text-(--text2) focus:shadow-[inset_0_-3px_0_var(--ring)]" />
+            {needle && (
+              <section aria-label="Results">
+                {results.filter((entry) => !entry.pkg && !entry.server).slice(0, 7).map(row)}
+                {catalogProblem ? <p role="status" className={cn(metaText, "flex flex-wrap items-center gap-(--s3)")}>{catalogProblem}<button type="button" className={quiet} onClick={() => void catalog.refetch()}>Retry</button></p>
+                  : catalog.isFetching ? <p role="status" className={cn(metaText, "py-(--s3)")}>Searching…</p>
+                  : results.length === 0 && <p className={cn(metaText, "py-(--s3)")}>Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.</p>}
+              </section>
+            )}
+          </section>
+        )}
+
+        {(checkouts?.length ?? 0) > 1 && <section aria-label="Folders">
+          <h2 className={head}>Folders</h2>
           <CheckoutList label="Project checkouts" rows={checkouts ?? []} active={placeKey(machine, directory)} removal={removal}
             onSelect={(entry) => {
               if (entry.row.directory !== directory) {
@@ -385,52 +398,30 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
               }
             }}
             onNewSession={(entry) => void navigate({ to: "/sessions", search: { new: "1", machine: entry.machine, folder: entry.row.directory } })} />
-        </FormGroup>}
-        {ready && (
-          <>
-            <SearchField autoFocus={install} aria-label="Search skills, plugins and MCP servers" placeholder={isPhone ? "Search skills, plugins and servers" : "Search skills, plugins and MCP servers, or paste a GitHub source or server URL"}
-              className="max-[760px]:h-11" value={text} onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Escape" && text) { event.preventDefault(); setText("") } }} />
+        </section>}
 
-            {needle ? (
-              <section aria-label="Results" className="flex flex-col gap-(--s3)">
-                {pack.banner}
-                {results.length > 0 && <FormGroup title={plural(results.length, "result")}>{results.map(row)}</FormGroup>}
-                {catalogNote}
-                {results.length === 0 && !catalog.isFetching && !catalogProblem && (
-                  <Empty title={`Nothing matches “${text.trim()}”`}>Paste a GitHub source, like owner/repo, or an MCP server's URL or command.</Empty>
-                )}
-              </section>
-            ) : (
-              <>
-                <ProjectGitGroup machine={machine} machineName={machineName} directory={directory} />
-                <FormGroup title="Packages" footer={dependencies.length > 0 && `Plugins also load ${dependencies.map((pkg) => pkg.name || basename(pkg.module)).join(", ")}.`}>
-                  {pack.banner}
-                  {all.filter((entry) => entry.pkg).map(row)}
-                  {!all.some((entry) => entry.pkg) && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">No skills or plugins yet. Search above to add one.</p>}
-                </FormGroup>
-                <div className="flex flex-col gap-(--s3)">
-                  <FormGroup title="MCP servers" footer="Paste a server's URL or command into the search to add your own.">
-                    {all.filter((entry) => entry.server).map(row)}
-                    {servers.length === 0 && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">No MCP servers yet. Search above to add one.</p>}
-                  </FormGroup>
-                  <ProjectSignInStatus signIn={signIn} />
-                </div>
-                <section aria-label="Discover" className="flex flex-col gap-(--s3)">
-                  <FormGroup title="Discover" action={suggestions.length > firstSuggestions.length && (
-                    <button type="button" onClick={() => setMore(!more)} className="text-(length:--fs-sm) text-(--accent) hover:underline">{more ? "Show fewer" : `Show all ${suggestions.length}`}</button>
-                  )}>
-                    {(more ? suggestions : firstSuggestions).map(row)}
-                    {suggestions.length === 0 && !catalog.isPending && <p className="px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)">Everything pinned elsewhere and in the catalog is already here.</p>}
-                    {catalog.isPending && <p className="flex items-center gap-(--s3) px-(--s5) py-(--s4) text-(length:--fs-sm) text-(--fg2)"><Spinner /> Loading the catalog…</p>}
-                  </FormGroup>
-                  {catalogNote}
-                </section>
-              </>
-            )}
-            <p className="text-(length:--fs-sm) text-(--fg2)">Changes reach agents in {name} when they're idle.</p>
-          </>
-        )}
+        {ready && Boolean(identities.data?.identities.length) && <ProjectGitGroup machine={machine} machineName={machineName} directory={directory} />}
+
+        {chats.length > 0 && <section aria-label="Chats">
+          <h2 className={head}>Chats</h2>
+          <ul>
+            {(allChats ? chats : chats.slice(0, 7)).map((session) => {
+              const state = sessionGlyphState(session)
+              const when = lastActivity(session)
+              const status = state === "needsYou" ? "needs you" : sessionStatusWord(session, false)?.toLowerCase()
+              return (
+                <li key={session.id}>
+                  <Link to="/sessions/$machine/$sessionId" params={{ machine, sessionId: session.id }}
+                    className={cn("-ml-[16px] flex min-h-16 flex-col justify-center border-l-[6px] border-transparent pl-[10px] hover:bg-(--press)", state === "needsYou" && "border-(--signal)")}>
+                    <span className={cn("truncate text-(length:--t-body)", state === "needsYou" && "font-[650]")}>{sessionLabel(session)}</span>
+                    <span className={cn(metaText, "truncate")}>{[status, when && shortAge(new Date(when), now), harnessName(session.harness)].filter(Boolean).join(" · ")}</span>
+                  </Link>
+                </li>
+              )
+            })}
+          </ul>
+          {!allChats && chats.length > 7 && <button type="button" className={word} onClick={() => setAllChats(true)}>{`All ${chats.length}`}</button>}
+        </section>}
 
         {removal.alert}
         {pack.overlays}
@@ -449,12 +440,11 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   )
 }
 
-// Two lines: the name with what it is and where it comes from, then its description. `action` is the rarer
-// control and shows on hover or focus (on touch, once the row is tapped); `children` always show.
-function Row({ title, meta, tooltip, description, dim, busy, error, action, children }: {
+// Name, then where it is from. `action` is the rarer control and shows on hover or focus (on touch, once the
+// row is tapped); `children` always show.
+function Row({ title, meta, description, dim, busy, error, action, children }: {
   title: ReactNode
   meta?: string
-  tooltip?: string
   description?: string
   dim?: boolean
   busy?: boolean
@@ -464,20 +454,18 @@ function Row({ title, meta, tooltip, description, dim, busy, error, action, chil
 }) {
   return (
     // On touch the action waits for a tap on its row, so a stray tap on an unseen Remove does nothing.
-    <div tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center gap-(--s1) border-t-[0.5px] border-(--sep-soft) px-(--s5) py-(--s3) outline-none first:border-t-0 pointer-coarse:focus-within:bg-(--hover)">
-      <div className="flex min-w-0 items-center gap-(--s3)">
-        <span className={cn("flex min-w-0 flex-1 flex-col", dim && "opacity-50")}>
-          <span className="flex min-w-0 items-baseline gap-(--s3)" title={tooltip}>
-            <span className="shrink-0 truncate font-medium">{title}</span>
-            {meta && <span className="min-w-0 truncate text-(length:--fs-sm) text-(--fg2)">{meta}</span>}
-          </span>
-          {description && <span className="truncate text-(length:--fs-sm) text-(--fg2) max-[760px]:line-clamp-2 max-[760px]:whitespace-normal">{description}</span>}
+    <div tabIndex={action ? -1 : undefined} className="group/row flex min-h-16 min-w-0 flex-col justify-center py-(--s2) outline-none">
+      <div className="flex min-w-0 items-center gap-(--s4)">
+        <span className={cn("flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
+          <span className="truncate text-(length:--t-body)">{title}</span>
+          {meta && <span className={cn(metaText, "truncate")}>{meta}</span>}
+          {description && <span className={cn(metaText, "line-clamp-2")}>{description}</span>}
         </span>
-        {busy && <Spinner />}
+        {busy && <span role="status" className={metaText}>Working…</span>}
         {action && !busy && (
-          <span className="opacity-0 transition-opacity duration-(--dur-1) group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:invisible pointer-coarse:group-focus-within/row:visible">{action}</span>
+          <span className="opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:invisible pointer-coarse:group-focus-within/row:visible">{action}</span>
         )}
-        {children}
+        {!busy && children}
       </div>
       {error && <FieldError>{error}</FieldError>}
     </div>
@@ -591,7 +579,7 @@ function ServerForm({ server, machine, directory, machineName, busy, error, onCa
 
   return (
     <form onSubmit={submit} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel() } }}
-      aria-label={`Edit ${server.name}`} className="flex flex-col gap-(--s3) border-t-[0.5px] border-(--sep-soft) bg-(--raised) px-(--s5) py-(--s4) first:border-t-0">
+      aria-label={`Edit ${server.name}`} className="flex flex-col gap-(--s3) bg-(--surface) p-(--s4)">
       <label className="flex flex-col gap-(--s1)">Name
         <Input autoFocus disabled={busy} value={name} onChange={(event) => setName(event.target.value)} />
       </label>
@@ -617,7 +605,7 @@ function ServerForm({ server, machine, directory, machineName, busy, error, onCa
         <label className="flex flex-col gap-(--s1)">Arguments
           <textarea disabled={busy} rows={2} spellCheck={false} value={commandDraft.args}
             onChange={(event) => setCommandDraft({ ...commandDraft, args: event.target.value })}
-            className="w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) outline-none focus:ring-2 focus:ring-(--accent-soft)" />
+            className="w-full resize-y border-b-2 border-(--edge) bg-(--bg) px-(--s3) py-(--s2) outline-none focus:border-(--ring)" />
           <span className="text-(length:--fs-sm) text-(--fg2)">JSON array, for example <code>["--port", "3000"]</code></span>
         </label>
         <label className="flex flex-col gap-(--s1)">Working directory

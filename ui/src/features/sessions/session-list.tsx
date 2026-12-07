@@ -5,7 +5,8 @@ import { terminalPool } from "@/features/terminal/pool"
 import { use as trackUse } from "@/lib/telemetry"
 import { projectPage, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
-import { lastActivity, matchesSession, rowKey, treeSessions, type ListedSession } from "./group"
+import { lastActivity, rowKey, treeSessions, type ListedSession } from "./group"
+import { matchesFind, OlderChats } from "./history"
 import { PendingInstalls } from "./pending-installs"
 import { useListedSessions } from "./queries"
 import { sessionRules } from "./rules"
@@ -49,9 +50,9 @@ export function SessionList() {
   })
   const routeKey = params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
 
-  // Finding reaches closed chats too, so History needs no screen of its own.
+  // Finding reaches closed chats too (and OlderChats the cold ones), so History needs no screen of its own.
   const rows = treeSessions(sessions)
-    .filter((session) => !closing.has(rowKey(session)) && (find ? matchesSession(session, find) : !session.closed_at))
+    .filter((session) => !closing.has(rowKey(session)) && (find ? matchesFind(session, find) : !session.closed_at))
     .toSorted((a, b) => rank(a) - rank(b) || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
   const manyMachines = new Set(sessions.map((session) => session.machine)).size > 1
   const tabStop = rows.some((row) => rowKey(row) === routeKey) ? routeKey : rows[0] && rowKey(rows[0])
@@ -176,8 +177,9 @@ export function SessionList() {
           )
         })}
         {!queries.firstLoadPending && rows.length === 0 && (
-          <p className="px-(--margin) py-3 text-[18px] text-(--text2)">{find ? "No chat matches." : "No chats yet."}</p>
+          <p className="px-(--margin) py-3 text-[18px] text-(--text2)">{find ? "No open chat matches." : "No chats yet."}</p>
         )}
+        {find && <OlderChats find={find} shown={new Set(rows.map((row) => row.id))} />}
       </nav>
 
       <RowSheet sheet={sheet} onClose={() => setSheet(null)} />

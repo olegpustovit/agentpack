@@ -1,10 +1,12 @@
-import { useDeferredValue, useState, type ReactNode } from "react"
+import { useDeferredValue, useState } from "react"
 import { useQueries, useQuery } from "@tanstack/react-query"
-import { Spinner } from "@/components/kit/feedback"
-import { PopupSelect } from "@/components/kit/forms"
 import type { Machine } from "@/features/machines/queries"
 import { api, routeMissing } from "@/lib/api"
 import { array, boolean, object, optional, string } from "@/lib/validate"
+
+import { cn } from "@/lib/utils"
+import { Picker } from "./picker"
+import { meta, quiet } from "./signal"
 
 export type GithubAccount = { id: string; login: string; name: string; owners: string[] }
 export type GithubRepo = {
@@ -228,74 +230,31 @@ export function useGithubSelection(opts: {
   }
 }
 
-export function GithubSourceDetail({
-  repo,
-  accounts,
-  selection,
-  disabled,
-  machineControl,
-}: {
+export function GithubSourceDetail({ repo, accounts, selection, disabled }: {
   repo: GithubTarget
   accounts: GithubAccount[]
   selection: ReturnType<typeof useGithubSelection>
   disabled?: boolean
-  machineControl: ReactNode
 }) {
   const accountChoices = accounts.filter((account) => repo.accounts.includes(account.id))
   const account = accountChoices.find((item) => item.id === selection.accountId) ?? accountChoices[0]
   return (
-    <div className="flex min-h-0 min-w-0 flex-col gap-(--s6)">
-      <header className="flex min-w-0 flex-wrap items-start gap-(--s4)">
-        <div className="flex min-w-0 flex-1 flex-col gap-(--s1)">
-          <h2 className="truncate text-(length:--fs-lg) font-semibold">{repo.name}</h2>
-          <p className="truncate text-(length:--fs-sm) text-(--fg2)">{`github.com/${repoKey(repo)}`}</p>
-        </div>
-        {accountChoices.length > 1 && (
-          <PopupSelect
-            label="Account"
-            value={selection.accountId ?? ""}
-            disabled={disabled}
-            onValueChange={selection.setAccountId}
-            items={accountChoices.map((item) => ({ value: item.id, label: `@${item.login}` }))}
-          />
-        )}
-        {machineControl}
-      </header>
-      <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-(--s4) gap-y-(--s3) text-(length:--fs-sm)">
-        <dt className="text-(--fg2)">Branch</dt>
-        <dd>
-          <PopupSelect
-            label="Branch"
-            value={selection.branch ?? ""}
-            disabled={disabled || !selection.branchChoices.length}
-            onValueChange={selection.setBranch}
-            items={selection.branchChoices.map((name) => ({
-              value: name,
-              label: name,
-              detail: name === selection.defaultBranch ? "Default branch" : undefined,
-            }))}
-          />
-        </dd>
-        <dt className="text-(--fg2)">Folder</dt>
-        <dd className="min-w-0">
-          {selection.checkoutPending && !selection.checkout ? (
-            <span role="status" className="inline-flex items-center gap-(--s2) text-(--fg2)"><Spinner /> Resolving folder…</span>
-          ) : (
-            <span className="block truncate font-(family-name:--mono) text-(length:--fs-xs)" title={selection.checkout?.path}>
-              {selection.checkout?.path ?? "—"}
-            </span>
-          )}
-        </dd>
-      </dl>
-      {selection.needsUpdate ? (
-        <p role="status" className="text-(length:--fs-sm) text-(--fg2)">Update Agentpack to load this repository.</p>
-      ) : selection.error ? (
-        <p role="status" className="text-(length:--fs-sm) text-(--fg2)">{selection.error.message}</p>
-      ) : account && selection.checkout && selection.machine && (
-        <p className="text-(length:--fs-sm) text-(--fg2)">
-          {githubNote(selection.checkout.reuse, selection.machine.name, account.login)}
-        </p>
+    <div className={cn(meta, "flex min-w-0 flex-wrap items-center gap-x-(--s4)")}>
+      <span className="min-w-0 truncate">{`github.com/${repoKey(repo)}`}</span>
+      {selection.branch && !disabled && (
+        <Picker label="Branch" className={quiet} value={selection.branch} current={selection.branch} onPick={selection.setBranch}
+          items={selection.branchChoices.map((name) => ({ value: name, label: name, detail: name === selection.defaultBranch ? "default" : undefined }))} />
       )}
+      {accountChoices.length > 1 && account && !disabled && (
+        <Picker label="Account" className={quiet} value={`@${account.login}`} current={account.id} onPick={selection.setAccountId}
+          items={accountChoices.map((item) => ({ value: item.id, label: `@${item.login}` }))} />
+      )}
+      <span role="status" className="basis-full wrap-anywhere">
+        {selection.needsUpdate ? "Update agentpack to load this repository."
+          : selection.error ? selection.error.message
+          : account && selection.checkout && selection.machine ? githubNote(selection.checkout.reuse, selection.machine.name, account.login)
+          : "Resolving folder…"}
+      </span>
     </div>
   )
 }
