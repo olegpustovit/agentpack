@@ -1071,12 +1071,12 @@ export function ThreadView({
       )
     }
     if ("cards" in entry) {
-      const running = entry.cards.filter(({ subagent }) => subagentRunning(subagent)).length
+      const running = entry.cards.some(({ subagent }) => subagentRunning(subagent))
       return (
         <div key={entry.cards[0]!.item.seq ?? index} data-slot="subagent-group" className={`flex flex-col gap-(--s2) ${fresh(entry.cards[0]!.item) ? "thread-enter" : ""}`}>
           {entry.cards.length > 1 && (
             <p className="text-(length:--fs-xs) text-(--fg3)">
-              {running > 0 ? `${entry.cards.length} helpers working in parallel` : `${entry.cards.length} helpers`}
+              {`${entry.cards.length} helpers${running ? " in parallel" : ""}`}
             </p>
           )}
           {entry.cards.map(({ subagent, item }) => (

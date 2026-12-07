@@ -211,7 +211,9 @@ input[type=radio]{border-radius:50%!important}
 
 /* One content origin and one title: every work-pane page starts here (see DESIGN.md). */
 @layer components{
-  .page{width:100%;max-width:calc(var(--measure) + 2 * var(--origin));padding:24px var(--origin) var(--s9)}
+  /* One centred column: every measure-capped block shares its left edge. */
+  .max-w-\(--measure\){width:100%;margin-inline:auto}
+  .page{margin-inline:auto;width:100%;max-width:calc(var(--measure) + 2 * var(--origin));padding:24px var(--origin) var(--s9)}
   .page-title{font-size:var(--t-hero);line-height:32px;font-weight:700;letter-spacing:-.03em;margin:0;overflow-wrap:anywhere}
   .section-title{font-size:var(--t-head);line-height:24px;font-weight:650;letter-spacing:-.01em}
 }
@@ -240,7 +242,10 @@ input[type=radio]{border-radius:50%!important}
 }
 @media (pointer:coarse) and (min-width:761px){:root,:root[data-theme]{--column:360px}}
 @media (max-width:760px),(pointer:coarse){:root,:root[data-theme]{
-  --t-hero:44px;--t-head:20px;--origin:20px;--t-small:14px;--t-body:17px;--t-chat:17px;--t-meta:14px;--t-number:64px;
+  --t-hero:28px;--t-head:20px;--origin:20px;--t-small:14px;--t-body:17px;--t-chat:17px;--t-meta:14px;--t-number:64px;
   --row-list:64px;--ctl:44px;--margin:20px;--measure:100%;
   --t-caption:14px;--t-footnote:14px;--t-title:20px;--t-large:28px;--lh:1.5;
   --ctl-h:44px;--ctl-h-sm:44px;--row-h:44px;--row-h-2:64px;--head-h:32px}}
+
+/* Phone: form and fact labels stack over their values. */
+@media (max-width:760px){.grid-cols-\[120px_minmax\(0\,1fr\)\]{grid-template-columns:minmax(0,1fr)}}

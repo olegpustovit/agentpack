@@ -1,6 +1,8 @@
 import type { ReactNode } from "react"
 import { clock } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
+import { quiet, word } from "@/features/sessions/galley"
+import { cn } from "@/lib/utils"
 import type { Subagent, ThreadItem } from "./model"
 
 export function compactCount(value: number): string {
@@ -34,7 +36,6 @@ function subagentStats(subagent: Subagent, now: number): string {
   return parts.filter(Boolean).join(" · ")
 }
 
-const act = "min-h-(--ctl) shrink-0 text-(length:--t-meta) font-bold text-(--text) hover:bg-(--press)"
 
 // Shown where the subagent was spawned. Approvals it waits on render inside the card.
 export function SubagentCard({
@@ -65,8 +66,8 @@ export function SubagentCard({
             {[running ? (subagent.lastTool ? `now: ${subagent.lastTool}` : "working") : failed ? "failed" : cancelled ? "stopped" : "done", subagentStats(subagent, now)].filter(Boolean).join(" · ")}
           </p>
         </div>
-        {running && onStop && subagent.cancellable && <button type="button" aria-label={`Stop ${title}`} className={act} onClick={onStop}>Stop</button>}
-        {onOpen && <button type="button" aria-label={`Open ${title}`} className={act} onClick={onOpen}>Open</button>}
+        {onOpen && <button type="button" aria-label={`Open ${title}`} className={cn(word, "shrink-0 self-center")} onClick={onOpen}>Open</button>}
+        {running && onStop && subagent.cancellable && <button type="button" aria-label={`Stop ${title}`} className={cn(quiet, "shrink-0")} onClick={onStop}>Stop</button>}
       </div>
       {pending && <div className="py-(--s3)">{renderPermission(pending)}</div>}
     </div>

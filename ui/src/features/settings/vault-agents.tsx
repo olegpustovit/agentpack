@@ -10,11 +10,12 @@ import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
 import { harnessName } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { useNow } from "@/lib/use-now"
+import { word } from "@/features/sessions/galley"
 import { Row } from "@/features/system/row"
 import { LoadError } from "./panes"
 import { sharedSignInsQuery, signInStatus, vaultAgents } from "./vault-model"
 
-// An expired sign-in blocks work, so it sits at the top of the page, on the one lime fill.
+// An expired sign-in is one plain line at the top of the page; the numbers below stay the loudest thing.
 export function ExpiredSignIns() {
   const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired")
   const [signingIn, setSigningIn] = useState<string>()
@@ -22,16 +23,11 @@ export function ExpiredSignIns() {
   return (
     <>
       {expired.length > 0 && (
-        <ul aria-label="Needs you" className="mt-(--s6) bg-(--signal) text-(--on-signal)">
+        <ul aria-label="Needs you" className="mt-(--s4)">
           {expired.map((row) => (
-            <li key={row.harness} className="flex flex-wrap items-center gap-(--s4) p-(--s5)">
-              <span className="min-w-0 flex-1">
-                <span className="block text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{`${harnessName(row.harness)} is signed out`}</span>
-              </span>
-              <button type="button" aria-label={`Sign in to ${harnessName(row.harness)}`} onClick={() => setSigningIn(row.harness)}
-                className="min-h-(--row-h-2) bg-(--on-signal) px-(--s5) text-(length:--t-body) font-semibold text-(--signal) outline-offset-2 focus-visible:outline-2 focus-visible:outline-(--on-signal)">
-                Sign in
-              </button>
+            <li key={row.harness} className="flex flex-wrap items-center gap-(--s5) text-(length:--t-body)">
+              <span>{`${harnessName(row.harness)} is signed out`}</span>
+              <button type="button" aria-label={`Sign in to ${harnessName(row.harness)}`} onClick={() => setSigningIn(row.harness)} className={word}>Sign in</button>
             </li>
           ))}
         </ul>

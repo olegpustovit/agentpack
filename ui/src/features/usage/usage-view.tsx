@@ -18,7 +18,7 @@ const next: Record<Range, Range> = { week: "month", month: "day", day: "week" }
 const columns = "grid grid-cols-[minmax(0,1fr)_8rem_13rem] items-center gap-x-(--s6) max-[760px]:grid-cols-[minmax(0,1fr)_auto] max-[760px]:gap-y-(--s2)"
 
 // Am I about to run out, and where did it go: one total, its shape by CLI, each CLI, three projects.
-export function UsageSection({ quiet, notice }: { quiet: boolean; notice?: ReactNode }) {
+export function UsageSection({ notice }: { notice?: ReactNode }) {
   const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired").map((row) => row.harness)
   const { range, win, query, rows } = useUsage()
   const { rows: limits, now } = useAgentLimits()
@@ -52,7 +52,7 @@ export function UsageSection({ quiet, notice }: { quiet: boolean; notice?: React
         </div>
       )}
       {tightest && tightest.left! < LOW && !expired.includes(tightest.provider) && (
-        <p className={cn("mt-(--s4) text-(length:--t-body)", !quiet && "bg-(--signal) px-(--s5) py-(--s4) text-(--on-signal)")}>
+        <p className="mt-(--s4) text-(length:--t-body)">
           <span>{`Tightest limit: ${harnessName(tightest.provider)}, ${Math.round(tightest.left!)}% left`}</span>
           {limitNote(tightest, now) && ` · ${limitNote(tightest, now)}`}
         </p>

@@ -6,7 +6,7 @@ import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { useEventsConnected } from "@/features/events/use-events"
 import { replicationQuery } from "@/features/sessions/package-queries"
 import { useListedSessions } from "@/features/sessions/queries"
-import { Button } from "@/components/ui/button"
+import { word } from "@/features/sessions/galley"
 import { Word } from "@/features/system/row"
 import { Chapter } from "@/features/system/system-page"
 import { useGatewayActions } from "@/features/settings/actions"
@@ -89,7 +89,7 @@ export function MachinesSection() {
     }>
       {topology.error && <p className="text-(length:--t-meta)">{`Couldn't refresh machines: ${topology.error.message}`}</p>}
       {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Tailscale in Settings to add machines.</p>}
-      <div aria-hidden className={cn(table, "mt-(--s5) text-(length:--t-meta) text-(--text2)")}><span>Name</span><span>Online</span><span>Running</span><span className="max-[760px]:hidden">Version</span></div>
+      <div aria-hidden className={cn(table, "mt-(--s5) text-(length:--t-meta) text-(--text2) max-[760px]:hidden")}><span>Name</span><span>Online</span><span>Running</span><span className="max-[760px]:hidden">Version</span></div>
       <ul aria-label="Machines">
         {rows.map((row) => (
           <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)} version={versionOf(row.node.id).version}
@@ -100,7 +100,7 @@ export function MachinesSection() {
   )
 }
 
-const table = "grid min-h-(--row-h) grid-cols-[minmax(0,1fr)_4rem_4.5rem_5rem_8rem] items-center gap-x-(--s5) max-[760px]:grid-cols-[minmax(0,1fr)_3.5rem_2rem_auto] min-h-(--row-h-2)!"
+const table = "grid min-h-(--row-h) grid-cols-[minmax(0,1fr)_4rem_4.5rem_5rem_8rem] items-center gap-x-(--s5) min-h-(--row-h-2)! max-[760px]:flex max-[760px]:flex-wrap max-[760px]:py-(--s4)"
 
 function MachineLine({ node, schema, mesh, running, version, enrolled, outdated, canAdd }: {
   node: TailnetNode
@@ -128,16 +128,16 @@ function MachineLine({ node, schema, mesh, running, version, enrolled, outdated,
   const name = cn("truncate", !node.online && "text-(--text2)")
   return (
     <li className={cn(table, "text-(length:--t-body)")}>
-      <span className="min-w-0" title={mesh.detail}>
+      <span className="min-w-0 max-[760px]:w-full" title={mesh.detail}>
         {linked
           ? <Link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "block font-bold hover:bg-(--press)")}>{node.name}</Link>
           : <span className={cn(name, "block")}>{node.name}</span>}
         {words && <span className="block truncate text-(length:--t-meta) text-(--text2)">{words}</span>}
       </span>
       <span className={node.online ? undefined : "text-(--text2)"}>{node.online ? "Online" : "Offline"}</span>
-      <span className="tabular-nums">{running || ""}</span>
+      <span className="tabular-nums">{running || ""}{running ? <span className="min-[761px]:hidden"> running</span> : null}</span>
       <span className="truncate text-(--text2) tabular-nums max-[760px]:hidden">{version}</span>
-      <span className="justify-self-end">{!local && !enrolled && canAdd && node.online && <Button size="sm" aria-label={`${mesh.member ? "Approve" : "Add to sync"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add to sync"}</Button>}</span>
+      <span className="justify-self-end max-[760px]:ms-auto">{!local && !enrolled && canAdd && node.online && <button type="button" className={word} aria-label={`${mesh.member ? "Approve" : "Add to sync"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add to sync"}</button>}</span>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         {confirm && <ConfirmAlertContent
           title={`Add ${node.name} to this mesh?`}

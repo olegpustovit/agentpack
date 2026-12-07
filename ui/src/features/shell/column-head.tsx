@@ -1,10 +1,12 @@
 import { Link } from "@tanstack/react-router"
 import { useEffect, useRef, type ReactNode } from "react"
 import { useCrew } from "@/features/crew/store"
+import { quiet, word } from "@/features/sessions/galley"
+import { useIsPhone } from "./use-is-phone"
 import { use as trackUse } from "@/lib/telemetry"
 import { cn } from "@/lib/utils"
 
-export const headWord = "inline-flex min-h-(--ctl) items-center text-(length:--t-body) font-bold text-(--text) hover:bg-(--press)"
+export const headWord = quiet
 
 /** The Agents / Build switch, a plain "Build" title with no agents. Neither is current in System. */
 export function ViewTabs({ view }: { view?: "agents" | "sessions" }) {
@@ -20,10 +22,12 @@ export function ViewTabs({ view }: { view?: "agents" | "sessions" }) {
 export const columnHead = "mt-[20px] mb-(--s3) flex min-h-10 shrink-0 flex-wrap items-center gap-x-(--s5) px-(--s5) max-[760px]:mt-(--s3) max-[760px]:px-(--margin)"
 
 /** The one sticky line over a chat or thread: avatar, name, meta; its actions end where the content column ends. */
-export function StickyHead({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+export function StickyHead({ children, actions, back }: { children: ReactNode; actions?: ReactNode; back?: "/sessions" | "/agents" }) {
+  const phone = useIsPhone()
   return (
-    <header data-motion="continuum" className="shrink-0 bg-(--bg) px-(--origin)">
+    <header data-motion="continuum" data-head className="shrink-0 bg-(--bg) px-(--origin) max-[760px]:border-b max-[760px]:border-(--edge)">
       <div className="flex min-h-10 w-full max-w-(--measure) items-center gap-(--s5) max-[760px]:min-h-11">
+        {phone && back && <Link to={back} data-ui="toolbar.back" aria-label={back === "/agents" ? "Back to Agents" : "Back to Build"} className={cn(word, "min-w-6 self-center text-(length:--t-head)")}>‹</Link>}
         <div className="flex min-w-0 flex-1 items-center gap-(--s4)">{children}</div>
         {actions}
       </div>

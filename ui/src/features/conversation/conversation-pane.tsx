@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowLeft, RotateCcw, Square } from "lucide-react"
 import { useSessionCommands } from "@/features/sessions/actions"
 import { RowSheet, type SheetState } from "@/features/sessions/session-sheets"
 import { Section } from "@/components/kit/data"
@@ -38,6 +37,7 @@ import { latestUserPrompt, quoteMessage, signInNotice, ThreadView } from "./thre
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { FromThread } from "@/features/threads/from-thread"
 import { StickyHead } from "@/features/shell/column-head"
+import { quiet, word } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import { GoalPill, parseGoalCommand, useGoalActions, type GoalAction } from "./goal-sheet"
 import { SubagentCard, subagentRunning } from "./subagent-card"
@@ -121,7 +121,6 @@ export function RequestDock({ items, machine, sessionId, agent, who, scope }: { 
   )
 }
 
-const headWord = "inline-flex min-h-(--ctl) cursor-pointer items-center text-(length:--t-small) font-bold text-(--text) hover:bg-(--press)"
 
 // Loaded on demand so the conversation UI stays out of the initial bundle.
 export default function ConversationPane({
@@ -267,6 +266,15 @@ export default function ConversationPane({
   const helperList = Object.values({ ...parent.subagents, ...helperSubagents(parent.items, helpers) })
   const helpersWorking = helperList.filter(subagentRunning).length
   const [helpersOpen, setHelpersOpen] = useState(false)
+  // The header word points at the helpers where they are; the list is only for a group not on the page.
+  // shortcut: a virtualised-away group counts as not loaded; scroll by index if that bites.
+  function showHelpers() {
+    const group = threadScrollRef.current?.querySelector('[data-slot="subagent-group"]')
+    if (!group) return setHelpersOpen(!helpersOpen)
+    stickToBottomRef.current = false
+    group.scrollIntoView({ block: "center", behavior: "smooth" })
+    group.animate?.([{ background: "var(--press)" }, { background: "var(--press)", offset: 0.6 }, { background: "transparent" }], 1600)
+  }
   const plan = currentPlan(parent.items)
   // The live record is the log; the session row is the fallback for chats whose loaded log has no goal yet.
   // Once the log has one, its last word wins, so a goal just cleared never comes back from a stale row.
@@ -468,19 +476,19 @@ export default function ConversationPane({
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <StickyHead actions={<>
-          {live && parent.working && !readOnly && !subagentId && <button type="button" data-ui="composer.stop" title="Stop turn (⌘. / Ctrl+.)" disabled={stopping} onClick={() => stopTurn()} className={cn(headWord, "shrink-0")}>{stopping ? "Stopping" : "Stop"}</button>}
+        <StickyHead back={subagentId ? undefined : "/sessions"} actions={<>
+          {live && parent.working && !readOnly && !subagentId && <button type="button" data-ui="composer.stop" title="Stop turn (⌘. / Ctrl+.)" disabled={stopping} onClick={() => stopTurn()} className={cn(word, "shrink-0 self-center")}>{stopping ? "Stopping" : "Stop"}</button>}
           {!subagentId && changedFiles > 0 && !needsUpdate && (
-            <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className={cn(headWord, "shrink-0")}>
+            <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className={cn(word, "shrink-0 self-center max-[760px]:hidden")}>
               {plural(changedFiles, "file")} changed
             </button>
           )}
           {!subagentId && helperList.length > 0 && (
-            <button type="button" aria-pressed={helpersOpen} aria-expanded={helpersOpen} onClick={() => setHelpersOpen(!helpersOpen)} className={cn(headWord, "shrink-0 aria-pressed:bg-(--press)")}>
-              {helpersWorking ? `${plural(helpersWorking, "helper")} working` : plural(helperList.length, "helper")}
+            <button type="button" onClick={showHelpers} className={cn(word, "shrink-0 self-center")}>
+              {helpersWorking ? `${plural(helpersWorking, "helper")}${phone ? "" : " working"}` : plural(helperList.length, "helper")}
             </button>
           )}
-          {terminalAvailable && !phone && <button type="button" aria-pressed={terminalOpen} title="Terminal (⌘J)" onClick={toggleTerminal} className={cn(headWord, "shrink-0 aria-pressed:bg-(--press)")}>Terminal</button>}
+          {terminalAvailable && !phone && <button type="button" aria-pressed={terminalOpen} title="Terminal (⌘J)" onClick={toggleTerminal} className={cn(quiet, "shrink-0")}>Terminal</button>}
           {!subagentId && (
             <ChatActionsMenu machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate}>
               {canRename && <MenuItem onClick={() => setRenaming(true)}>Rename</MenuItem>}
@@ -492,7 +500,7 @@ export default function ConversationPane({
             </ChatActionsMenu>
           )}
         </>}>
-          {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ {title ?? agentName}</button>}
+          {subagentId && <button type="button" className={cn(quiet, "min-w-0 shrink")} aria-label="Back to the conversation" onClick={closeSubagent}><span className="truncate">‹ {phone ? "" : title ?? agentName}</span></button>}
             {renaming && listed ? (
               <InlineRename row={listed} className="h-(--ctl) w-full text-(length:--t-body) font-[650]" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
             ) : (
@@ -503,9 +511,9 @@ export default function ConversationPane({
             {info?.archived_at ? <span className="shrink-0 text-(length:--t-meta) text-(--text2)">In History · read-only</span> : offline ? (
               <>
                 <span className="min-w-0 truncate text-(length:--t-meta) text-(--text2)">Offline · saved history{lastSync ? ` · last seen ${relativeTime(new Date(lastSync), waitNow)}` : ""}</span>
-                <button type="button" className={headWord} disabled={retryingOffline} onClick={() => void retryOffline()}>{retryingOffline ? "Checking" : "Retry"}</button>
+                <button type="button" className={word} disabled={retryingOffline} onClick={() => void retryOffline()}>{retryingOffline ? "Checking" : "Retry"}</button>
               </>
-            ) : info?.closed_at && <button type="button" className={headWord} onClick={reopen}>Closed · reopen</button>}
+            ) : info?.closed_at && <button type="button" className={word} onClick={reopen}>Closed · reopen</button>}
         </StickyHead>
         {helpersOpen && !subagentId && (
           <div className="shrink-0 border-b border-(--edge) px-(--origin) py-(--s3)">
@@ -517,7 +525,6 @@ export default function ConversationPane({
             </div>
           </div>
         )}
-        {phone && <div className="flex shrink-0 px-(--origin)"><FromThread sessionId={sessionId} /></div>}
         {archiveUnavailable && <p className="px-(--origin) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p>}
         <div
           ref={threadScrollRef}
@@ -538,6 +545,7 @@ export default function ConversationPane({
           }}
           tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div ref={threadContentRef} className="w-full max-w-(--measure)">
+            {phone && <div className="flex"><FromThread sessionId={sessionId} /></div>}
             {needsUpdate ? (
               <Banner tone="warn">
                 {machine === LOCAL ? "The gateway needs an update to show this conversation." : "This peer needs an update to show this conversation."}
@@ -558,7 +566,7 @@ export default function ConversationPane({
                       </>
                     )
                   ) : hasOlder ? (
-                    <Button size="sm" variant="ghost" onClick={() => void loadOlder()}>Load earlier messages</Button>
+                    <button type="button" className={quiet} onClick={() => void loadOlder()}>Load earlier messages</button>
                   ) : (
                     <span className="text-(--fg3)">Beginning of conversation</span>
                   )}
@@ -576,9 +584,9 @@ export default function ConversationPane({
                     actions: readOnly ? undefined : (
                       <>
                         {/* Stop first: the resent prompt waits in the queue until the stopped turn ends. */}
-                        <Button type="button" size="sm" variant="ghost" disabled={!canRetry || stopping} onClick={() => cancelTurn.mutate(undefined, undefined, { onSuccess: retryLastPrompt })}><RotateCcw aria-hidden /> Retry now</Button>
-                        {chatConfig.modelOption && <Button type="button" size="sm" variant="ghost" onClick={() => document.querySelector<HTMLElement>('[data-slot="model-effort"]')?.click()}>Change model</Button>}
-                        <Button type="button" size="sm" variant="ghost" disabled={stopping} onClick={() => stopTurn()}><Square aria-hidden className="fill-current" /> Stop</Button>
+                        <button type="button" className={word} disabled={!canRetry || stopping} onClick={() => cancelTurn.mutate(undefined, undefined, { onSuccess: retryLastPrompt })}>Retry now</button>
+                        {chatConfig.modelOption && <button type="button" className={word} onClick={() => document.querySelector<HTMLElement>('[data-slot="model-effort"]')?.click()}>Change model</button>}
+                        <button type="button" className={quiet} disabled={stopping} onClick={() => stopTurn()}>Stop</button>
                       </>
                     ),
                   } : undefined}
@@ -609,16 +617,11 @@ export default function ConversationPane({
             )}
           </div>
         </div>
-      {!readOnly && subagent && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-(--s4) pb-(--s5)">
-          <div className="pointer-events-auto mx-auto flex w-full max-w-180 items-center gap-(--s3)  bg-(--window) px-(--s4) py-(--s2) text-(length:--fs-sm) shadow-(--shadow-composer)">
-            <span className="min-w-0 flex-1 truncate text-(--fg2)">{`${agentName} owns this conversation. Approvals and Stop work here.`}</span>
-            {subagentRunning(subagent) && subagent.cancellable && !subagent.id.startsWith("tool:") && (
-              <Button type="button" size="sm" disabled={stopSubagent.isPending} onClick={() => stopSubagent.mutate(subagent.id)}>
-                <Square aria-hidden className="fill-current" /> Stop
-              </Button>
-            )}
-            <Button type="button" size="sm" variant="ghost" onClick={closeSubagent}><ArrowLeft aria-hidden /> Back</Button>
+      {!readOnly && subagent && subagentRunning(subagent) && subagent.cancellable && !subagent.id.startsWith("tool:") && (
+        <div data-slot="subagent-foot" className="shrink-0 bg-(--bg) px-(--origin) pb-(--s5)">
+          <div className="flex w-full max-w-(--measure) items-center justify-between gap-(--s5) border-t-2 border-(--edge) pt-(--s2)">
+            <span className="text-(length:--t-meta) text-(--text2)">{`${agentName}'s helper · working`}</span>
+            <button type="button" className={quiet} disabled={stopSubagent.isPending} onClick={() => stopSubagent.mutate(subagent.id)}>Stop</button>
           </div>
         </div>
       )}

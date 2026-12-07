@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { useCrew } from "@/features/crew/store"
+import { cn } from "@/lib/utils"
 import { useMachines } from "@/features/machines/queries"
 import { plural } from "@/lib/format"
 import { ActivityViewer } from "./activity"
@@ -31,7 +32,7 @@ export function ListDetail({ list, children }: { list: ReactNode; children: Reac
   // System keeps the Agents / Build switch instead of a back word.
   const back = detail || view === "system"
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col pt-(--safe-t) pb-(--safe-b)">
+    <div className="flex h-full min-h-0 min-w-0 flex-col pt-(--safe-t) pb-(--safe-b) [&:has([data-head])>[data-back]]:hidden">
       {view === "system" ? <div className={columnHead}><ViewTabs /></div> : back && <BackWord />}
       <ConnectionWords />
       {back && <ActivityViewer />}
@@ -65,7 +66,7 @@ function BackWord() {
   if (view === "sessions" && new URLSearchParams(location.hash.split("?")[1]).has("sub")) return null
   if (path.startsWith("/agents/crew/")) return null
   return (
-    <div className="shrink-0 px-(--margin)">
+    <div data-back className="shrink-0 px-(--margin)">
       <Link to={view === "agents" && crew ? "/agents" : "/sessions"} data-ui="toolbar.back" className={word}>‹ {view === "agents" && crew ? "Agents" : "Build"}</Link>
     </div>
   )
@@ -74,13 +75,13 @@ function BackWord() {
 // Where else there is to go. Offline machines are named beside it only when there are some.
 function ColumnFoot() {
   const { view } = useRoutePosition()
+  const crewPage = useRouterState({ select: (state) => state.location.pathname.startsWith("/agents/crew") })
+  const here = (on: boolean) => ({ "aria-current": on ? "page" as const : undefined, className: cn(word, "border-b-2 border-transparent", on && "border-(--text)"), activeProps: {} })
   const offline = useMachines().filter((machine) => !machine.online).length
-  // System's own column already lists these.
-  if (view === "system") return null
   return (
-    <nav aria-label="Views" className="flex shrink-0 items-center gap-(--s4) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
-      <Link to="/agents/crew" data-ui="toolbar.crew" className={word}>Crew</Link>
-      <Link to="/usage" data-ui="toolbar.view-system" className={word}>System</Link>
+    <nav aria-label="Views" className="flex shrink-0 items-center gap-(--s6) border-t border-(--edge) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
+      <Link to="/agents/crew" data-ui="toolbar.crew" {...here(crewPage)}>Crew</Link>
+      <Link to="/usage" data-ui="toolbar.view-system" {...here(view === "system")}>System</Link>
       {offline > 0 && (
         <Link to="/machines/topology" className="ms-auto inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:bg-(--press)">
           {plural(offline, "machine")} offline

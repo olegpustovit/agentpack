@@ -1,11 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react"
-import { useQuery } from "@tanstack/react-query"
 import { Ledger } from "@/features/crew/ledger"
 import { useCrew } from "@/features/crew/store"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { MachinesSection } from "@/features/machines/topology"
 import { Attention, SettingsSection } from "@/features/settings/settings-view"
-import { sharedSignInsQuery } from "@/features/settings/vault-model"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { UsageSection } from "@/features/usage/usage-view"
 import { cn } from "@/lib/utils"
@@ -27,7 +25,7 @@ export function SectionNav() {
       {sections.filter((id) => crew || id !== "memory").map((id) => (
         // The router marks every link to /system as current, whatever its hash.
         <Link key={id} to="/system" hash={id} activeProps={{}} aria-current={id === section ? "true" : undefined}
-          className={cn("flex min-h-(--row-list) items-center border-l-[3px] border-transparent px-[9px] text-(length:--t-body) font-medium capitalize hover:bg-(--press) max-[760px]:border-b-[3px] max-[760px]:border-l-0 max-[760px]:px-0",
+          className={cn("flex min-h-(--row-list) items-center border-l-[3px] border-transparent px-[9px] text-(length:--t-body) font-medium capitalize hover:bg-(--press) max-[760px]:min-h-(--ctl) max-[760px]:border-b-[3px] max-[760px]:border-l-0 max-[760px]:px-0",
             id === section && "border-(--text) font-bold")}>
           {id}
         </Link>
@@ -39,8 +37,8 @@ export function SectionNav() {
 export function Chapter({ id, title, action, children }: { id: string; title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="min-w-0">
-      <div className="flex items-center gap-(--s4)">
-        <h1 id={`${id}-title`} tabIndex={-1} className="page-title min-w-0 flex-1">{title}</h1>
+      <div className="flex items-center justify-end gap-(--s4)">
+        <h1 id={`${id}-title`} tabIndex={-1} className="page-title min-w-0 flex-1 max-[760px]:sr-only">{title}</h1>
         {action}
       </div>
       {children}
@@ -53,7 +51,6 @@ export function SystemPage() {
   const { hash, section } = useSection()
   const phone = useIsPhone()
   const ref = useRef<HTMLDivElement>(null)
-  const expired = useQuery(sharedSignInsQuery).data?.some((row) => row.state === "expired") ?? false
   useEffect(() => {
     const box = ref.current
     if (!box) return
@@ -71,7 +68,7 @@ export function SystemPage() {
     <div ref={ref} className="h-full min-h-0 overflow-y-auto">
       <div className="page max-[760px]:pt-3!">
         {phone && <div className="-mx-(--margin) mb-(--s6)"><SectionNav /></div>}
-        {section === "usage" ? <UsageSection quiet={expired} notice={<Attention />} /> : section === "machines" ? <MachinesSection /> : section === "memory" ? <Ledger title={<h1 id="memory-title" tabIndex={-1} className="page-title">Memory</h1>} /> : <SettingsSection />}
+        {section === "usage" ? <UsageSection notice={<Attention />} /> : section === "machines" ? <MachinesSection /> : section === "memory" ? <Ledger title={<h1 id="memory-title" tabIndex={-1} className="page-title">Memory</h1>} /> : <SettingsSection />}
       </div>
     </div>
   )
