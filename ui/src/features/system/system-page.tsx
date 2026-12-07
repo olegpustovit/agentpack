@@ -1,5 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
+import { Ledger } from "@/features/crew/ledger"
+import { useCrew } from "@/features/crew/store"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { MachinesSection } from "@/features/machines/topology"
 import { Attention, SettingsSection } from "@/features/settings/settings-view"
@@ -8,7 +10,7 @@ import { useIsPhone } from "@/features/shell/use-is-phone"
 import { UsageSection } from "@/features/usage/usage-view"
 import { cn } from "@/lib/utils"
 
-const sections = ["usage", "machines", "settings"] as const
+const sections = ["usage", "machines", "memory", "settings"] as const
 
 // Any other anchor (vault, problems, …) is a place inside Settings. A machine's own page belongs to Machines.
 function useSection() {
@@ -19,9 +21,10 @@ function useSection() {
 
 export function SectionNav() {
   const { section } = useSection()
+  const crew = useCrew().agents.length > 0
   return (
     <nav aria-label="System" className="flex flex-col max-[760px]:flex-row max-[760px]:gap-(--s6) max-[760px]:px-(--margin)">
-      {sections.map((id) => (
+      {sections.filter((id) => crew || id !== "memory").map((id) => (
         // The router marks every link to /system as current, whatever its hash.
         <Link key={id} to="/system" hash={id} activeProps={{}} aria-current={id === section ? "true" : undefined}
           className={cn("flex min-h-(--row-list) items-center border-l-[3px] border-transparent px-[9px] text-(length:--t-body) font-medium capitalize hover:bg-(--press) max-[760px]:border-b-[3px] max-[760px]:border-l-0 max-[760px]:px-0",
@@ -68,7 +71,7 @@ export function SystemPage() {
     <div ref={ref} className="h-full min-h-0 overflow-y-auto">
       <div className="page max-[760px]:pt-3!">
         {phone && <div className="-mx-(--margin) mb-(--s6)"><SectionNav /></div>}
-        {section === "usage" ? <UsageSection quiet={expired} notice={<Attention />} /> : section === "machines" ? <MachinesSection /> : <SettingsSection />}
+        {section === "usage" ? <UsageSection quiet={expired} notice={<Attention />} /> : section === "machines" ? <MachinesSection /> : section === "memory" ? <Ledger title={<h1 id="memory-title" tabIndex={-1} className="page-title">Memory</h1>} /> : <SettingsSection />}
       </div>
     </div>
   )

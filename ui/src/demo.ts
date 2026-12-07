@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test"
 import blobImage from "../tests/fixtures/blank-terminal.png?inline"
 import transcript from "../../testdata/acp/full.jsonl?raw"
 import { CREW } from "./features/crew/squish"
-import { assignChat, seedCrew } from "./features/crew/store"
+import { assignChat, seedCrew, seedMemory, type CrewAgent, type Memory, type Wake } from "./features/crew/store"
 import { getThreads, seedThreads, updateThread } from "./features/threads/store"
 import { fleetNodes, fleetProjects, fleetSessions, identity, machineInfo, mockAPI, session } from "../tests/helpers"
 
@@ -74,12 +74,7 @@ const chats = [session, ...["local", ...fleetNodes.map((node) => node.id)].flatM
 const noAgents = location.hash.includes("noagents")
 
 // Personal agents (crew lane): three seeded, some chats started with them.
-if (!noAgents) seedCrew([
-  // The lab's own Pip, Honey and Orbie: same seeds and traits.
-  { id: "pip", name: "Pip", seed: 7, traits: CREW[0]!, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.", project: "alpha" },
-  { id: "honey", name: "Honey", seed: 12, traits: CREW[1]!, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.", project: "" },
-  { id: "orbie", name: "Orbie", seed: 64, traits: CREW[6]!, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.", project: "" },
-], { "local-one": "pip" })
+if (!noAgents) seedCrew(CREW_SEEDS(), { "local-one": "pip" })
 
 // The builds the agents' threads started.
 const builds = [
@@ -365,4 +360,46 @@ window.fetch = async (input, init) => {
       abort: async () => reject(new TypeError("Failed to fetch")),
     })
   })
+}
+
+// v6 agent seeds
+// A function declaration so the call above can reach it.
+function CREW_SEEDS(): CrewAgent[] {
+  const here = "Gateway machine"
+  return [
+    // The lab's own Pip, Honey and Orbie: same seeds and traits.
+    { id: "pip", name: "Pip", seed: 7, traits: CREW[0]!, harness: "claude", model: "Opus 5.5", instructions: "Review before you write. Keep diffs small.",
+      job: "Ships agentpack releases", brings: ["Cutting a version", "Installer and deploy breakage", "Rollout to your machines"], passes: "Release notes to Honey, red CI to Orbie",
+      done: "Every machine shows Synced on the new version", projects: [{ name: "agentpack", machines: [here, "Build server"] }], builds: "ask", max: 2, connectors: ["GitHub"], budget: 60, used: 23 },
+    { id: "honey", name: "Honey", seed: 12, traits: CREW[1]!, harness: "codex", model: "GPT-6.2 Sol", instructions: "Write release notes and docs in plain English.",
+      job: "Writes release notes and docs", brings: ["Release notes drafts", "Docs that drifted from the code"], passes: "Code changes to Pip",
+      done: "Draft is in the thread for you to read", projects: [{ name: "agentpack", machines: [here] }], builds: "never", max: 1, connectors: ["GitHub", "Notion"], budget: 30, used: 6 },
+    { id: "orbie", name: "Orbie", seed: 64, traits: CREW[6]!, harness: "claude", model: "Sonnet 5.5", instructions: "Run the checks overnight and report only failures.",
+      job: "Watches CI overnight and reports failures", brings: ["Red CI", "Flaky tests", "Expired sign-ins"], passes: "Fixes to Pip",
+      done: "Each failure has a cause or a retry result", projects: [{ name: "agentpack", machines: ["Build server"] }], builds: "ask", max: 1, connectors: ["GitHub", "Linear"], budget: 40, used: 31 },
+  ]
+}
+
+if (!noAgents) {
+  const fact = (id: string, scope: Memory["scope"], of: string, text: string, rest: Partial<Memory> = {}): Memory =>
+    ({ id, scope, of, text, stated: true, from: "weekly-release", age: "3 d", used: 4, status: "active", ...rest })
+  seedMemory([
+    fact("m1", "owner", "", "Answer in plain English, shortest first.", { pinned: true, used: 41, age: "26 d", from: "galley" }),
+    fact("m2", "owner", "", "Never publish a release without asking.", { pinned: true, used: 12, age: "12 d" }),
+    fact("m3", "owner", "", "Quiet hours are 23:00 to 08:00 Kyiv time.", { stated: false, used: 2, age: "5 d", from: "inbox" }),
+    fact("m4", "owner", "", "Prefer one summary in the morning over messages overnight.", { stated: false, status: "proposed", used: 0, age: "19 h", from: "inbox" }),
+    fact("m5", "agent", "pip", "Ship to machines locally, not through GitHub.", { pinned: true, used: 9 }),
+    fact("m6", "agent", "pip", "Run installer checks on Windows before tagging.", { pinned: true, used: 3, age: "2 h" }),
+    fact("m7", "agent", "pip", "kyiv-win-1 is updated through PowerShell over OpenSSH.", { stated: false, used: 5 }),
+    fact("m8", "project", "agentpack", "The CSS budget is 30 KB gzip and is never raised.", { from: "galley", used: 7, age: "1 h" }),
+    fact("m9-old", "project", "agentpack", "Releases are published from GitHub Actions.", { status: "superseded", age: "40 d" }),
+    fact("m9", "project", "agentpack", "Releases are built locally with make local-release.", { replaces: "m9-old", age: "9 d", used: 6 }),
+    fact("m10", "project", "agentpack", "A release page starts with the install commands.", { status: "proposed", stated: false, used: 0, age: "12 min" }),
+    fact("m11", "thread", "weekly-release", "Keep the sync line in the notes short.", { used: 1, age: "20 min" }),
+    fact("m12", "thread", "inbox", "The Cursor sign-in has expired; remind me.", { used: 2, age: "19 h", from: "inbox" }),
+  ], [
+    { id: "w1", agent: "pip", kind: "build finished", when: "in agentpack", thread: "weekly-release", next: "when one ends", last: "40 min ago, ok", on: true },
+    { id: "w2", agent: "orbie", kind: "CI", when: "agentpack dev turns red", thread: "inbox", next: "check in 3 min", last: "19 h ago, ok", on: true },
+    { id: "w3", agent: "orbie", kind: "schedule", when: "daily 07:00", thread: "inbox", next: "07:00", last: "yesterday, failed", on: false, failures: 3 },
+  ] satisfies Wake[])
 }

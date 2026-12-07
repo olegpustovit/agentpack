@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { FieldError } from "@/components/kit/forms"
-import { useMachineQueries } from "@/features/machines/queries"
+import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { hero, meta, pane, pick, primary, word } from "@/features/sessions/galley"
 import { Picker } from "@/features/sessions/picker"
 import { projectsQuery } from "@/features/sessions/queries"
@@ -9,7 +9,7 @@ import { basename, harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
 import { BODY, EYES, MOUTHS, generate, type Traits } from "./generator"
-import { MASCOTS, removeAgent, saveAgent, useCrew, type CrewAgent } from "./store"
+import { CONNECTORS, MASCOTS, overlap, removeAgent, saveAgent, useCrew, type CrewAgent } from "./store"
 
 const MODELS: Record<string, string[]> = {
   claude: ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
@@ -42,8 +42,13 @@ const words = (values: readonly string[]) => values.map((value) => ({ value, lab
 export function AgentBuilder({ id }: { id?: string }) {
   const { agents } = useCrew()
   const saved = agents.find((agent) => agent.id === id)
-  const [draft, setDraft] = useState<CrewAgent>(() => saved ?? { id: "", name: "", seed: randomSeed(), traits: {}, harness: "claude", model: "Opus 5.5", instructions: "", project: "" })
-  const [missing, setMissing] = useState(false)
+  const [draft, setDraft] = useState<CrewAgent>(() => saved ?? {
+    id: "", name: "", seed: randomSeed(), traits: {}, harness: "claude", model: "Opus 5.5", instructions: "",
+    job: "", brings: [], passes: "", done: "", projects: [], builds: "ask", max: 1, connectors: [], budget: 40, used: 0,
+  })
+  const [tried, setTried] = useState(false)
+  const machines = useMachines().map((machine) => machine.name)
+  const clash = overlap(draft, agents)
   const navigate = useNavigate()
   const projects = Object.values(useMachineQueries(projectsQuery).byMachine).flatMap((query) => query?.data ?? []).map((row) => basename(row.directory))
   const look = generate(draft.seed, draft.traits)
@@ -68,20 +73,68 @@ export function AgentBuilder({ id }: { id?: string }) {
         onSubmit={(event) => {
           event.preventDefault()
           const name = draft.name.trim()
-          if (!name) return setMissing(true)
-          const agent = { ...draft, name, id: draft.id || `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${draft.seed}` }
+          const job = draft.job.trim()
+          if (!name || !job) return setTried(true)
+          const brings = draft.brings.map((line) => line.trim()).filter(Boolean).slice(0, 5)
+          const agent = { ...draft, name, job, brings, id: draft.id || `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${draft.seed}` }
           saveAgent(agent)
-          void navigate({ to: "/agents/crew", search: { saved: agent.id } })
+          if (saved) void navigate({ to: "/agents/crew/$id", params: { id: agent.id } })
+          else void navigate({ to: "/agents/crew", search: { saved: agent.id } })
         }}>
         <div className="flex flex-col items-start gap-(--s2)">
-          <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>
+          {saved ? <Link to="/agents/crew/$id" params={{ id: saved.id }} data-ui="toolbar.back" className={word}>‹ {saved.name}</Link>
+            : <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>}
           <h1 tabIndex={-1} className={hero}>{saved ? saved.name : "New agent"}</h1>
         </div>
         <div className="flex flex-col gap-(--s2)">
           <Row label="Name">
-            <input autoFocus={!saved} aria-label="Name" aria-invalid={missing || undefined} maxLength={18} value={draft.name}
-              onChange={(event) => { setMissing(false); set({ name: event.target.value }) }} className={cn(field, "h-(--ctl)")} />
-            {missing && <FieldError className="pt-(--s1)">Give the agent a name.</FieldError>}
+            <input autoFocus={!saved} aria-label="Name" aria-invalid={(tried && !draft.name.trim()) || undefined} maxLength={18} value={draft.name}
+              onChange={(event) => set({ name: event.target.value })} className={cn(field, "h-(--ctl)")} />
+            {tried && !draft.name.trim() && <FieldError className="pt-(--s1)">Give the agent a name.</FieldError>}
+          </Row>
+          <Row label="Job">
+            <input aria-label="Job" aria-invalid={(tried && !draft.job.trim()) || undefined} maxLength={80} value={draft.job} placeholder="One sentence"
+              onChange={(event) => set({ job: event.target.value })} className={cn(field, "h-(--ctl)")} />
+            {tried && !draft.job.trim() && <FieldError className="pt-(--s1)">Give the agent a job.</FieldError>}
+            {clash && <p role="status" className="pt-(--s1) text-(length:--t-meta)">Overlaps {clash.name}: “{clash.line}”</p>}
+          </Row>
+          <Row label="Brings me">
+            <textarea aria-label="Brings me" rows={3} value={draft.brings.join("\n")} placeholder="One per line, 2 to 5"
+              onChange={(event) => set({ brings: event.target.value.split("\n").slice(0, 5) })} className={cn(field, "block field-sizing-content resize-none py-(--s2)")} />
+          </Row>
+          <Row label="Passes on">
+            <input aria-label="Passes on" value={draft.passes} onChange={(event) => set({ passes: event.target.value })} className={cn(field, "h-(--ctl)")} />
+          </Row>
+          <Row label="Done when">
+            <input aria-label="Done when" value={draft.done} onChange={(event) => set({ done: event.target.value })} className={cn(field, "h-(--ctl)")} />
+          </Row>
+          <Choose label="Builds" value={draft.builds} options={["never", "ask", "auto"].map((value) => ({ value, label: value }))}
+            onPick={(builds) => set({ builds: builds as CrewAgent["builds"] })} />
+          {draft.builds !== "never" && <Choose label="At once" value={String(draft.max)} options={["1", "2", "3", "4"].map((value) => ({ value, label: value }))} onPick={(max) => set({ max: Number(max) })} />}
+          <Row label="Projects">
+            {draft.projects.map((entry) => (
+              <div key={entry.name} className="flex min-h-(--ctl) flex-wrap items-center gap-x-(--s3) text-(length:--t-body)">
+                {entry.name} <span className="text-(--text2)">on</span>
+                <Picker label={`Machines for ${entry.name}`} className={pick} value={entry.machines.join(", ") || "no machine"}
+                  items={machines.map((name) => ({ value: name, label: name, detail: entry.machines.includes(name) ? "on" : undefined }))}
+                  onPick={(name) => set({ projects: draft.projects.map((p) => p !== entry ? p : { ...p, machines: p.machines.includes(name) ? p.machines.filter((m) => m !== name) : [...p.machines, name] }) })} />
+                <button type="button" aria-label={`Remove ${entry.name}`} className="min-h-(--ctl) cursor-pointer px-(--s3) hover:bg-(--press)" onClick={() => set({ projects: draft.projects.filter((p) => p !== entry) })}>×</button>
+              </div>
+            ))}
+            <Picker label="Add project" className={cn(pick, "min-h-(--ctl)")} value="add"
+              items={[...new Set(projects)].filter((name) => !draft.projects.some((p) => p.name === name)).map((name) => ({ value: name, label: name }))}
+              onPick={(name) => set({ projects: [...draft.projects, { name, machines: machines.slice(0, 1) }] })} />
+          </Row>
+          <Row label="Connectors">
+            <Picker label="Connectors" className={cn(pick, "min-h-(--ctl)")} value={draft.connectors.join(", ") || "none"}
+              items={CONNECTORS.map((name) => ({ value: name, label: name, detail: draft.connectors.includes(name) ? "on" : undefined }))}
+              onPick={(name) => set({ connectors: draft.connectors.includes(name) ? draft.connectors.filter((c) => c !== name) : [...draft.connectors, name] })} />
+          </Row>
+          <Row label="Daily budget">
+            <span className="flex items-center gap-(--s3) text-(length:--t-body)">
+              <input type="number" min={1} aria-label="Daily budget in turns" value={draft.budget} onChange={(event) => set({ budget: Math.max(1, event.target.valueAsNumber || 1) })} className={cn(field, "h-(--ctl) w-20!")} />
+              turns <span className={meta}>{draft.used} used today</span>
+            </span>
           </Row>
           <Choose label="Base CLI" value={draft.harness} options={Object.keys(MASCOTS).map((value) => ({ value, label: harnessName(value) }))}
             onPick={(harness) => set({ harness, model: MODELS[harness]?.[0] ?? "" })} />
@@ -90,9 +143,6 @@ export function AgentBuilder({ id }: { id?: string }) {
             <textarea aria-label="Instructions" value={draft.instructions} placeholder="Sent ahead of the first message"
               onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "block h-24 resize-none py-(--s3)")} />
           </Row>
-          <Choose label="Default project" value={draft.project}
-            options={[{ value: "", label: "Last used" }, ...[...new Set([...projects, ...(draft.project ? [draft.project] : [])])].map((value) => ({ value, label: value }))]}
-            onPick={(project) => set({ project })} />
         </div>
         <div className="flex items-center gap-(--s6)">
           <Crew seed={draft.seed} traits={draft.traits} harness={draft.harness} size={120} label={draft.name || "New agent"} />

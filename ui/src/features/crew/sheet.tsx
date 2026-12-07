@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router"
 import { hero, meta, pane, primary } from "@/features/sessions/galley"
-import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
 import { useCrew } from "./store"
@@ -22,7 +21,7 @@ export function CrewSheet({ saved }: { saved?: string }) {
                 <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={40} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-(length:--t-body) font-[650]">{agent.name}</span>
-                  <span className={cn(meta, "block truncate")}>{[harnessName(agent.harness), agent.model].filter(Boolean).join(" · ")}</span>
+                  <span className={cn(meta, "block truncate")}>{agent.job}</span>
                 </span>
               </Link>
             </li>

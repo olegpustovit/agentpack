@@ -207,7 +207,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const shownProject = shown.find((item) => item.places.some(canStart)) ?? shown[0]
   const selected = pickedProject ?? shown.find((item) => item.key === selectedProject)
     ?? projects.find((item) => item.key === selectedProject)
-    ?? projects.find((item) => item.name === own?.project) ?? shownProject
+    ?? projects.find((item) => item.name === own?.projects[0]?.name) ?? shownProject
   const listedProject = projects.find((item) => item.key === selected?.key)
   const project = pickedGithub ? undefined : pickedProject && !listedProject?.places.some((entry) => entry.key === requested)
     ? pickedProject
@@ -607,7 +607,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
           <span data-ui="sidebar.pick-agent">{" "}with{" "}
             <Picker label="Agent" className={pick} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
               shown={20} items={[
-                ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: harnessName(agent.harness), icon: <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={20} /> })),
+                ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: agent.job, icon: <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={20} /> })),
                 ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id), icon: <Crew {...(MASCOTS[id] ?? MASCOTS.claude!)} harness={id} size={20} /> })),
               ]}
               onPick={(id) => {

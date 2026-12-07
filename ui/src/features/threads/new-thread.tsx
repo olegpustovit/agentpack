@@ -21,7 +21,7 @@ export function NewThread() {
   const missing = !picked.length ? "Choose an agent first." : !text.trim() ? "Write a message first." : ""
   const choice = (id: string) => {
     const agent = agents.find((row) => row.id === id)!
-    return { value: id, label: agent.name, icon: <Face agent={agent} size={20} /> }
+    return { value: id, label: agent.name, detail: agent.job, icon: <Face agent={agent} size={20} /> }
   }
   const rest = agents.filter((agent) => !picked.includes(agent.id)).map((agent) => agent.id)
   return (
