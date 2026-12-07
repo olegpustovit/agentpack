@@ -543,7 +543,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
   const bold = "font-[650] underline decoration-[3px] underline-offset-[7px] decoration-(--edge) hover:decoration-(--text) aria-expanded:decoration-(--text)"
 
   return (
-    <div className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)"
+    <div data-motion="pane" className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)"
       onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !projectOpen) onClose?.() }}>
       <form
         aria-label="New chat"

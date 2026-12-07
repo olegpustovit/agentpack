@@ -3,7 +3,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { menuRow, menuSurface } from "@/components/kit/overlays";
 import { cn } from "@/lib/utils";
 
-// Label column is 120 px (w-30) and right-aligned; stacks on phone widths.
+// Label above its control, one column.
 export function FieldGrid({ className, ...props }: ComponentProps<"div">) {
   return <div data-slot="field-grid" className={cn("flex flex-col gap-(--s5) max-[760px]:gap-(--s6)", className)} {...props} />;
 }
@@ -91,7 +91,7 @@ export function FormGroup({ title, action, footer, className, children }: { titl
     <section data-slot="form-group" className={cn("flex min-w-0 flex-col gap-(--s3)", className)}>
       {(title || action) && (
         <div className="flex min-h-(--ctl-h) items-end gap-(--s3)">
-          <h3 className="min-w-0 flex-1 text-(length:--t-head) leading-tight font-semibold tracking-[-.02em]">{title}</h3>
+          <h3 className="min-w-0 flex-1 text-(length:--t-head) leading-tight font-[650] tracking-[-.015em]">{title}</h3>
           {action}
         </div>
       )}

@@ -476,7 +476,7 @@ export default function ConversationPane({
           }}
           tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--margin) pt-(--s6) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div ref={threadContentRef} className="mx-auto w-full max-w-(--measure)">
-            <header className="mb-(--s8)">
+            <header data-motion="continuum" className="mb-(--s8)">
               {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>}
               {renaming && listed ? (
                 <InlineRename row={listed} className="h-(--ctl) w-full text-(length:--t-head) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />

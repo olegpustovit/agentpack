@@ -1093,7 +1093,7 @@ export function ThreadView({
     // The compaction block is the one divider for a compaction; the notice would repeat it.
     const isLastAgent = entry === lastAgent
     return (
-      <div key={entry.seq ?? index} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
+      <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
         <ThreadItemView
           item={entry === signIn && authHarness && !(entry.data as NoticePayload).harness
             ? { ...entry, data: { ...(entry.data as NoticePayload), harness: authHarness, description: "Sign in again to continue this chat." } }

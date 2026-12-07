@@ -67,6 +67,9 @@ function override(url: URL, method: string): Reply | undefined {
     const node = url.searchParams.get("node")
     return { json: node ? chats.filter((row) => "node_id" in row && row.node_id === node) : chats }
   }
+  const issue = { fingerprint: "f1", title: "Peer pull timed out", status: "open", count: 14, first_seen: new Date(Date.now() - 864e5 * 3).toISOString(), last_seen: new Date(Date.now() - 36e5).toISOString(), counts: [{ node_id: "gateway", count: 14, last_version: "0.14.6" }] }
+  if (path === "/api/logs/issues") return { json: [issue] }
+  if (path === "/api/logs/issues/f1") return { json: issue }
   if (path === "/api/usage") {
     const hour = Math.floor(Date.now() / 3_600_000) * 3600
     // A week with a shape, over three projects.

@@ -1,0 +1,45 @@
+/* Galley motion. Three durations (--dur-1/2/3), one curve (--ease), at most 8px (--enter-shift),
+   opacity and transform only, nothing on hover. Loops: the progress line and visible characters.
+   Unlayered on purpose: it replaces the older utility and layer animations. index.css stops all
+   of it under prefers-reduced-motion. Specimen: /motion. */
+:root{--shift-s:4px;--dur-loop:1.2s;--dur-breathe:2.8s;--dur-bounce:550ms}
+
+@keyframes m-rise{from{opacity:0;translate:0 var(--enter-shift)}}
+@keyframes m-from-list{from{opacity:0;translate:calc(-1 * var(--enter-shift)) 0}}
+@keyframes m-bar{from{translate:-100% 0}}
+@keyframes m-drop{from{opacity:0;translate:0 calc(-1 * var(--shift-s))}}
+@keyframes m-lift{from{opacity:0;translate:0 var(--shift-s)}}
+
+/* pane: a page that replaced the work column. page: Chats ↔ System (shell.tsx plays the same frames). */
+[data-motion=pane],[data-motion=page]{animation:m-rise var(--dur-2) var(--ease) both}
+/* continuum: the chat's title arrives from the list's side. Replays when a warm chat is shown again. */
+[data-motion=continuum]{animation:m-from-list var(--dur-2) var(--ease) both}
+/* send: only a message newer than the first paint (.thread-enter); history never moves. */
+.thread-enter[data-motion=send],.m-send{animation:m-rise var(--dur-2) var(--ease) both}
+.thread-enter,.tool-enter{animation:m-lift var(--dur-2) var(--ease) both}
+/* request: the slab is the one slow arrival. */
+[data-slot=permission-card],[data-slot=elicitation-card],[data-motion=request]{animation:m-rise var(--dur-3) var(--ease) both}
+/* needs-you bar. shortcut: also plays on the list's first paint; gate on a state change if that grates. */
+[data-motion=needs]{animation:m-bar var(--dur-3) var(--ease) both}
+/* picker: every list opened from a word, out of that word. Closing keeps the stock fade. */
+:is([data-slot=popover-content],[data-slot=dropdown-menu-content],[data-slot=context-menu-content])[data-open],[data-motion=picker]{animation:m-drop var(--dur-1) var(--ease) both}
+:is([data-slot=popover-content],[data-slot=dropdown-menu-content],[data-slot=context-menu-content])[data-open][data-side=top],.menu-enter{animation:m-lift var(--dur-1) var(--ease) both}
+
+/* progress: one line for every wait. */
+.progress-line::after{animation-duration:var(--dur-loop)}
+.signal-progress{overflow:hidden}
+.signal-progress::after{width:40%;animation:progress-line var(--dur-loop) var(--ease) infinite}
+/* Stillness must not hide the wait: without this the late fade-in never runs. */
+@media (prefers-reduced-motion:reduce){.progress-line{opacity:1}}
+
+/* Characters. data-char on the svg; .char-body and .char-eyes inside it. */
+@keyframes c-breathe{50%{scale:1.03 .97}}
+@keyframes c-bounce{from{translate:0 0;scale:1.06 .94}to{translate:0 -8%;scale:.97 1.03}}
+@keyframes c-look{to{translate:0 -4px;scale:1.15}}
+@keyframes c-done{40%{scale:1.1 .86}}
+[data-char] .char-body{transform-origin:50% 100%;transform-box:fill-box}
+[data-char] .char-eyes{transform-origin:50% 50%;transform-box:fill-box}
+[data-char=idle] .char-body{animation:c-breathe var(--dur-breathe) ease-in-out infinite}
+[data-char=working] .char-body{animation:c-bounce var(--dur-bounce) var(--ease) infinite alternate}
+[data-char=needs] .char-eyes{animation:c-look var(--dur-3) var(--ease) forwards}
+[data-char=done] .char-body{animation:c-done var(--dur-3) var(--ease)}
