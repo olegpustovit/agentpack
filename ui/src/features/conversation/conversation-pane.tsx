@@ -171,8 +171,11 @@ export default function ConversationPane({
     const observer = new ResizeObserver(() => {
       if (thread.clientHeight === 0) return // hidden by Activity
       const last = lastScrollRef.current
+      const top = thread.scrollTop
+      // The reader can scroll up before this frame's scroll event arrives.
+      if (top < last.top && thread.scrollHeight - top - thread.clientHeight >= 8) stickToBottomRef.current = false
       // A reader who reached the end in the same frame the output grew has no scroll event yet: follow too.
-      if (stickToBottomRef.current || Math.abs(last.height - thread.scrollTop - thread.clientHeight) < 8) {
+      if (stickToBottomRef.current || top >= last.top && Math.abs(last.height - top - thread.clientHeight) < 8) {
         stickToBottomRef.current = true
         thread.scrollTop = thread.scrollHeight
       }
@@ -542,7 +545,7 @@ export default function ConversationPane({
             else if (el.scrollTop > last.top && Math.abs(last.height - el.scrollTop - el.clientHeight) < 8) {
               stickToBottomRef.current = true
               el.scrollTop = el.scrollHeight
-            } else if (el.scrollTop < last.top && el.scrollHeight === last.height) stickToBottomRef.current = false
+            } else if (el.scrollTop < last.top) stickToBottomRef.current = false
             lastScrollRef.current = { top: el.scrollTop, height: el.scrollHeight }
             // Fetch the previous page a screen before the reader reaches the top.
             if (el.scrollTop < el.clientHeight) void loadOlder()
