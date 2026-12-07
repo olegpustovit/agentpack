@@ -1,62 +1,84 @@
 import type { ReactNode } from "react"
-import { useEffect } from "react"
-import { useDefaultLayout } from "react-resizable-panels"
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
+import { Link } from "@tanstack/react-router"
+import { useMachines } from "@/features/machines/queries"
+import { plural } from "@/lib/format"
+import { ActivityViewer } from "./activity"
+import { ConnectionWords } from "./connection"
+import { PageHead } from "./toolbar-slot"
 import { useIsPhone } from "./use-is-phone"
 import { useRoutePosition } from "./views"
-import { useSidebar } from "./sidebar"
-import { cn } from "@/lib/utils"
 
-const sidebarWidth = 264
-
-// On phones the route decides which pane shows; panels are not used there.
+// The app frame. `list` fills the left column (the whole screen on a phone), `children` the work.
+// The frame owns the words around them (offline, activity, System / ‹ Chats); routes never draw them.
 export function ListDetail({ list, children }: { list: ReactNode; children: ReactNode }) {
-  return useIsPhone() ? <PhoneListDetail list={list}>{children}</PhoneListDetail> : <SidebarListDetail list={list}>{children}</SidebarListDetail>
-}
-
-function PhoneListDetail({ list, children }: { list: ReactNode; children: ReactNode }) {
-  const { detail } = useRoutePosition()
-  return <div className="flex h-full min-h-0 min-w-0 flex-col">{detail ? children : list}</div>
-}
-
-function SidebarListDetail({ list, children }: { list: ReactNode; children: ReactNode }) {
-  const sidebar = useSidebar()
-  const layout = useDefaultLayout({ id: "agentpack-sidebar", panelIds: ["sidebar", "content"] })
-  const sync = () => sidebar.setCollapsed(sidebar.panelRef.current?.isCollapsed() ?? false)
-
-  // A restored layout can start collapsed; the toggle must reflect that from the first render.
-  useEffect(sync, [])
-
+  const phone = useIsPhone()
+  const { view, detail } = useRoutePosition()
+  if (!phone) {
+    return (
+      <div className="grid h-full min-h-0 grid-cols-[360px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
+        <div role="region" aria-label="Sidebar" className="flex min-h-0 min-w-0 flex-col pt-(--s5)">
+          <ConnectionWords />
+          <div className="flex min-h-0 flex-1 flex-col">{list}</div>
+          <ActivityViewer />
+          <ColumnFoot />
+        </div>
+        <Work>{children}</Work>
+      </div>
+    )
+  }
+  const back = detail || view === "system"
   return (
-    <ResizablePanelGroup
-      id="agentpack-sidebar"
-      className="min-h-0"
-      defaultLayout={layout.defaultLayout}
-      onLayoutChanged={layout.onLayoutChanged}
-    >
-      <ResizablePanel
-        id="sidebar"
-        role="region"
-        aria-label="Sidebar"
-        panelRef={sidebar.panelRef}
-        defaultSize={sidebarWidth}
-        minSize={220}
-        maxSize={420}
-        collapsible
-        collapsedSize={0}
-        onResize={sync}
-        className="min-w-0"
-      >
-        {list}
-      </ResizablePanel>
-      <ResizableHandle
-        className="w-(--s2) cursor-col-resize bg-transparent after:w-[7px]"
-        onDoubleClick={() => sidebar.panelRef.current?.resize(sidebarWidth)}
-      />
-      <ResizablePanel id="content" className={cn("min-w-0 pe-(--gutter)", sidebar.collapsed && "ps-(--gutter)")}>
-        {/* The page: the one raised surface. Everything around it is canvas. */}
-        <div data-slot="page" className="h-full min-h-0 overflow-hidden rounded-(--r-page) bg-(--page) shadow-(--e-page)">{children}</div>
-      </ResizablePanel>
-    </ResizablePanelGroup>
+    <div className="flex h-full min-h-0 min-w-0 flex-col pt-(--safe-t) pb-(--safe-b)">
+      {back && <BackWord />}
+      <ConnectionWords />
+      {back && <ActivityViewer />}
+      {detail ? <Work>{children}</Work> : (
+        <>
+          <PageHead />
+          <div className="flex min-h-0 flex-1 flex-col">{list}</div>
+          {!back && <><ActivityViewer /><ColumnFoot /></>}
+        </>
+      )}
+    </div>
+  )
+}
+
+function Work({ children }: { children: ReactNode }) {
+  return (
+    <div data-slot="page" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      <PageHead />
+      <div className="min-h-0 flex-1">{children}</div>
+    </div>
+  )
+}
+
+const word = "inline-flex min-h-11 items-center text-(length:--t-head) font-[650] tracking-[-.035em] hover:underline underline-offset-4"
+
+function BackWord() {
+  // A subagent view keeps its own way back to the chat.
+  const { view } = useRoutePosition()
+  if (view === "sessions" && new URLSearchParams(location.hash.split("?")[1]).has("sub")) return null
+  return (
+    <div className="shrink-0 px-(--margin)">
+      <Link to="/sessions" data-ui="toolbar.back" className={word}>‹ Chats</Link>
+    </div>
+  )
+}
+
+// The view switch: one word. Offline machines are named beside it only when there are some.
+function ColumnFoot() {
+  const { view } = useRoutePosition()
+  const offline = useMachines().filter((machine) => !machine.online).length
+  return (
+    <nav aria-label="Views" className="flex shrink-0 items-baseline justify-between gap-(--s4) px-(--margin) py-(--s5) max-[760px]:py-(--s2)">
+      {view === "system"
+        ? <Link to="/sessions" data-ui="toolbar.view-sessions" className={word}>‹ Chats</Link>
+        : <Link to="/usage" data-ui="toolbar.view-system" className={word}>System</Link>}
+      {offline > 0 && view !== "system" && (
+        <Link to="/machines/topology" className="inline-flex min-h-11 items-center text-(length:--t-meta) text-(--text2) hover:underline">
+          {plural(offline, "machine")} offline
+        </Link>
+      )}
+    </nav>
   )
 }

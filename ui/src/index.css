@@ -2,152 +2,56 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* ───────────────────────── Folio tokens ─────────────────────────
-   Three layers. Components read layers 2 and 3 only.
-   1 Primitives   raw values, named by scale, never used by components
-   2 Semantic     what a value is for; each resolves per color-scheme with light-dark()
-   3 Density      metrics; one switch (pointer, width or data-density) moves compact → touch
-   Legacy names at the end alias layer 2 so existing components keep working. */
+/* ───────────────────────── Signal tokens ─────────────────────────
+   Spec: ui/DESIGN.md. Use the first block. The names after it are aliases for older call sites. */
 :root{
   color-scheme:light dark;
-
-  /* 1 · Primitives ───────────────────────────────────────────── */
-  /* Neutral: hue 265, chroma under .01 so it reads as graphite, not blue. */
-  --n-0:oklch(1 0 0);--n-25:oklch(.988 .001 265);--n-50:oklch(.972 .003 265);--n-75:oklch(.955 .004 265);
-  --n-100:oklch(.93 .005 265);--n-150:oklch(.9 .005 265);--n-200:oklch(.86 .006 265);--n-300:oklch(.75 .007 265);
-  --n-400:oklch(.64 .007 265);--n-500:oklch(.525 .008 265);--n-600:oklch(.45 .008 265);--n-700:oklch(.37 .007 265);
-  --n-750:oklch(.32 .006 265);--n-800:oklch(.275 .005 265);--n-850:oklch(.235 .004 265);--n-900:oklch(.205 .004 265);
-  --n-950:oklch(.175 .003 265);--n-1000:oklch(.145 .003 265);
-  --blue-500:oklch(.56 .19 258);--blue-300:oklch(.68 .15 258);
-  --green-500:oklch(.6 .15 150);--green-300:oklch(.74 .15 150);
-  --amber-500:oklch(.73 .15 70);--amber-300:oklch(.81 .14 75);
-  --red-500:oklch(.58 .21 27);--red-300:oklch(.7 .18 25);
-  --ink:oklch(.2 .01 265);
-
-  /* 2 · Semantic ─────────────────────────────────────────────── */
-  /* Two surfaces, one window: the canvas carries navigation; the page carries the work. */
-  --canvas:light-dark(var(--n-50),var(--n-1000));
-  --page:light-dark(var(--n-0),var(--n-900));
-  --raised:light-dark(var(--n-0),var(--n-850));             /* popovers, menus, sheets */
-  --sunken:light-dark(oklch(.2 .01 265 / 6%),oklch(1 0 0 / 7%)); /* tracks, search, code; translucent so it works on both surfaces */
-  --control-fill:light-dark(var(--n-0),var(--n-700));
-  --field-fill:light-dark(var(--n-0),oklch(1 0 0 / 5%));
-  --text-1:light-dark(var(--n-900),var(--n-25));
-  --text-2:light-dark(var(--n-600),var(--n-300));
-  --text-3:light-dark(var(--n-500),var(--n-400));            /* AA at 11 px on both surfaces */
-  --line:light-dark(oklch(.2 .01 265 / 11%),oklch(1 0 0 / 10%));
-  --line-soft:light-dark(oklch(.2 .01 265 / 6%),oklch(1 0 0 / 6%));
-  --hover:light-dark(oklch(.2 .01 265 / 5%),oklch(1 0 0 / 6%));
-  --press:light-dark(oklch(.2 .01 265 / 9%),oklch(1 0 0 / 11%));
-  --accent:light-dark(var(--blue-500),var(--blue-300));      /* text, links, glyphs and bars */
-  --accent-fill:light-dark(var(--blue-500),oklch(.52 .17 258)); /* fills under --on-accent text: ≥ 4.5:1 in both schemes */
-  --on-accent:var(--n-0);
-  --control-edge:light-dark(var(--n-400),var(--n-500));     /* checkbox and field boundaries: ≥ 3:1 on page and canvas */
-  --accent-tint:light-dark(oklch(.56 .19 258 / 11%),oklch(.68 .15 258 / 20%));
-  --ok:light-dark(var(--green-500),var(--green-300));
-  --warn:light-dark(var(--amber-500),var(--amber-300));
-  --danger:light-dark(var(--red-500),var(--red-300));
-  --idle:light-dark(var(--n-300),var(--n-500));
-  /* Elevation: a rim plus a contact shadow. No blur on surfaces content scrolls under. */
-  --e-ctl:0 .5px 1px light-dark(oklch(0 0 0 / 16%),oklch(0 0 0 / 45%)),0 0 0 .5px light-dark(oklch(0 0 0 / 9%),oklch(1 0 0 / 10%));
-  --e-page:0 0 0 .5px light-dark(oklch(0 0 0 / 9%),oklch(1 0 0 / 8%)),0 1px 2px light-dark(oklch(0 0 0 / 4%),oklch(0 0 0 / 40%)),0 6px 24px light-dark(oklch(0 0 0 / 3%),oklch(0 0 0 / 22%));
-  --e-pop:0 10px 30px light-dark(oklch(0 0 0 / 16%),oklch(0 0 0 / 50%)),0 0 0 .5px light-dark(oklch(0 0 0 / 12%),oklch(1 0 0 / 14%));
-  --e-sheet:0 24px 64px light-dark(oklch(0 0 0 / 22%),oklch(0 0 0 / 60%)),0 0 0 .5px light-dark(oklch(0 0 0 / 12%),oklch(1 0 0 / 14%));
-
-  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+  --bg:light-dark(#fff,#000);
+  --surface:light-dark(#f2f2f0,#141414);
+  --press:light-dark(#e6e6e3,#262626);
+  --text:light-dark(#0a0a0a,#fff);
+  --text2:light-dark(#545454,#a8a8a8);
+  --edge:light-dark(#0a0a0a,#fff);
+  --signal:#c6f432;
+  --on-signal:#0a0a0a;
+  --signal-text:light-dark(#0a0a0a,#c6f432);
+  --ring:light-dark(#0a0a0a,#c6f432);
+  --danger:light-dark(#c4220f,#ff6a4d);
+  --add:light-dark(rgb(22 150 70/.16),rgb(60 200 120/.2));
+  --del:light-dark(rgb(196 34 15/.14),rgb(255 106 77/.2));
+  --add-strong:light-dark(rgb(22 150 70/.32),rgb(60 200 120/.38));
+  --del-strong:light-dark(rgb(196 34 15/.3),rgb(255 106 77/.38));
+  --font:"Source Sans 3 Variable","Segoe UI",system-ui,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  /* Type roles, not sizes. Compact matches macOS; touch matches iOS minus one step. */
-  --t-caption:11px;--t-footnote:12px;--t-body:13px;--t-title:15px;--t-large:20px;--lh:1.38;
-  /* Space: 2 px steps up to 8, then 4. */
+  --t-hero:64px;--t-head:28px;--t-body:18px;--t-meta:14px;--lh:1.5;
+  --margin:48px;--measure:720px;
   --s1:2px;--s2:4px;--s3:6px;--s4:8px;--s5:12px;--s6:16px;--s7:20px;--s8:24px;--s9:32px;
-  /* Radius: concentric. A child's radius is its parent's minus the gap between them. */
-  --r-xs:4px;--r-row:6px;--r-ctl:7px;--r-pop:10px;--r-page:12px;--r-sheet:16px;--r-pill:999px;
-  --gutter:8px;
-  /* Dialogs: one inset everywhere (header, body, footer, every column), one gap between sections. */
-  --dlg-pad:20px;--dlg-gap:16px;
-  --dur-1:120ms;--dur-2:200ms;--dur-3:320ms;--ease:cubic-bezier(.2,.8,.2,1);
-  /* Entry motion for popups and panes: a hint of scale and lift, never more. */
-  --enter-scale:.98;--enter-shift:4px;
-
-  /* 3 · Density: compact ─────────────────────────────────────── */
-  --bar-h:48px;--status-h:26px;--ctl-h:26px;--ctl-h-sm:22px;--row-h:28px;--row-h-2:40px;--head-h:26px;--tab-h:52px;
-  --sidebar-w:264px;--list-w:300px;
+  --dur-1:120ms;--dur-2:200ms;--dur-3:320ms;--ease:cubic-bezier(.1,.9,.2,1);
+  --enter-scale:1;--enter-shift:8px;
+  --ctl-h:36px;--ctl-h-sm:32px;--row-h:40px;--row-h-2:64px;--head-h:32px;--bar-h:48px;
   --safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);--safe-r:env(safe-area-inset-right,0px);
+  --dlg-pad:24px;--dlg-gap:16px;--gutter:0px;
 
-  /* Legacy names → semantic. Migrate components, then delete this block. */
-  --window:var(--page);--chrome:var(--canvas);--sidebar:var(--canvas);--control:var(--control-fill);--field:var(--field-fill);--track:var(--sunken);
-  --fg:var(--text-1);--fg2:var(--text-2);--fg3:var(--text-3);--sep:var(--line);--sep-soft:var(--line-soft);
-  --accent-fg:var(--on-accent);--accent-soft:var(--accent-tint);--sel-inactive:light-dark(oklch(.2 .01 265 / 8%),oklch(1 0 0 / 10%));
-  --fs:var(--t-body);--fs-sm:var(--t-footnote);--fs-xs:var(--t-caption);--fs-lg:var(--t-title);
-  --shadow-ctl:var(--e-ctl);--shadow-pop:var(--e-pop);--shadow-card:var(--e-page);
-  --shadow-composer:0 4px 16px light-dark(oklch(0 0 0 / 8%),oklch(0 0 0 / 40%)),0 0 0 .5px light-dark(oklch(0 0 0 / 12%),oklch(1 0 0 / 15%));
-  --glass:light-dark(oklch(.985 .001 265 / 84%),oklch(.22 .001 265 / 84%));--code:var(--sunken);
-  --scrim:light-dark(oklch(0 0 0 / 32%),oklch(0 0 0 / 50%));
-  --terminal-bg:light-dark(#ffffff,#16181d);--terminal-fg:light-dark(#202124,#e6e8ed);
+  /* Aliases */
+  --canvas:var(--bg);--page:var(--bg);--raised:var(--bg);--sunken:var(--surface);--window:var(--bg);--chrome:var(--bg);--sidebar:var(--bg);
+  --control:var(--bg);--control-fill:var(--bg);--field:var(--surface);--field-fill:var(--surface);--track:var(--surface);--code:var(--surface);--glass:var(--bg);
+  --fg:var(--text);--fg2:var(--text2);--fg3:var(--text2);--text-1:var(--text);--text-2:var(--text2);--text-3:var(--text2);
+  --sep:transparent;--sep-soft:transparent;--line:transparent;--line-soft:transparent;--hover:var(--press);--control-edge:var(--edge);
+  --accent:var(--text);--accent-fill:var(--text);--accent-fg:var(--bg);--on-accent:var(--bg);--accent-tint:var(--press);--accent-soft:var(--press);--sel-inactive:var(--press);
+  --ok:var(--text2);--warn:var(--signal);--idle:var(--text2);--ok-word:var(--text2);--warn-word:var(--text);--danger-word:var(--danger);
+  --e-ctl:none;--e-page:none;--e-pop:0 0 0 2px var(--edge);--e-sheet:0 0 0 2px var(--edge);
+  --shadow-ctl:none;--shadow-card:none;--shadow-composer:none;--shadow-pop:var(--e-pop);--shadow-menu:var(--e-pop);
+  --menu:var(--bg);--menu-sep:transparent;--menu-danger:var(--danger);--hud:var(--text);--hud-fg:var(--bg);
+  --r-xs:0;--r-row:0;--r-ctl:0;--r-pop:0;--r-page:0;--r-sheet:0;--r-pill:0;--r-menu:0;
+  --fs:var(--t-body);--fs-sm:var(--t-meta);--fs-xs:var(--t-meta);--fs-lg:var(--t-body);--t-caption:var(--t-meta);--t-footnote:var(--t-meta);--t-title:var(--t-body);--t-large:var(--t-head);
+  --scrim:light-dark(rgb(255 255 255/.88),rgb(0 0 0/.85));
+  --terminal-bg:light-dark(#fff,#000);--terminal-fg:light-dark(#0a0a0a,#fff);
+  --series-1:var(--text);--series-2:var(--text2);--series-3:var(--text2);--series-4:var(--text2);--series-5:var(--text2);--series-6:var(--text2);
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
-/* Touch density: the same roles, one step up, every control a thumb target. */
 @media (max-width:760px),(pointer:coarse){:root{
-  --t-caption:12px;--t-footnote:14px;--t-body:16px;--t-title:17px;--t-large:24px;--lh:1.4;
-  --bar-h:52px;--ctl-h:40px;--ctl-h-sm:32px;--row-h:44px;--row-h-2:58px;--head-h:34px;--r-ctl:10px;--r-row:10px}}
-:root[data-density=touch]{
-  --t-caption:12px;--t-footnote:14px;--t-body:16px;--t-title:17px;--t-large:24px;--lh:1.4;
-  --bar-h:52px;--ctl-h:40px;--ctl-h-sm:32px;--row-h:44px;--row-h-2:58px;--head-h:34px;--r-ctl:10px;--r-row:10px}
-/* Phone: one surface, full bleed; bars keep a faint tint like iOS bars. */
-@media (max-width:760px){:root{--canvas:var(--page);--chrome:light-dark(var(--n-25),var(--n-950))}}
-
-:root {
-  --hud: oklch(.2 .004 260 / 92%);
-  --hud-fg: oklch(.98 0 0);
-  --ok-word: oklch(.42 .13 150);
-  --warn-word: oklch(.47 .11 70);
-  --danger-word: oklch(.5 .2 27);
-  --add: oklch(.57 .19 150 / 16%);
-  --del: oklch(.58 .21 27 / 16%);
-  --add-strong: oklch(.57 .19 150 / 32%);
-  --del-strong: oklch(.58 .21 27 / 32%);
-  /* Menus: macOS 26 NSMenu material, 13 pt corners (12 at 13 px type), hairline + inner rim. */
-  --menu: oklch(.975 .002 260 / 80%);
-  --menu-sep: oklch(0 0 0 / 10%);
-  --menu-danger: oklch(.58 .21 27);
-  --r-menu: 12px;
-  --shadow-menu: 0 6px 20px oklch(0 0 0 / 17%), 0 0 0 .5px oklch(0 0 0 / 16%), inset 0 0 0 .5px oklch(1 0 0 / 70%);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) {
-    --hud: oklch(.32 .002 260 / 94%);
-    --ok-word: oklch(.78 .15 150);
-    --warn-word: oklch(.83 .13 75);
-    --danger-word: oklch(.76 .16 25);
-    --add: oklch(.72 .15 150 / 18%);
-    --del: oklch(.7 .18 25 / 18%);
-    --add-strong: oklch(.72 .15 150 / 34%);
-    --del-strong: oklch(.7 .18 25 / 34%);
-  --menu: oklch(.25 .002 260 / 82%);
-  --menu-sep: oklch(1 0 0 / 12%);
-  --menu-danger: oklch(.6 .19 25);
-  --shadow-menu: 0 6px 20px oklch(0 0 0 / 45%), 0 0 0 .5px oklch(0 0 0 / 85%), inset 0 0 0 .5px oklch(1 0 0 / 22%);
-  }
-}
-:root[data-theme=dark] {
-  --hud: oklch(.32 .002 260 / 94%);
-  --ok-word: oklch(.78 .15 150);
-  --warn-word: oklch(.83 .13 75);
-  --danger-word: oklch(.76 .16 25);
-  --add: oklch(.72 .15 150 / 18%);
-  --del: oklch(.7 .18 25 / 18%);
-  --add-strong: oklch(.72 .15 150 / 34%);
-  --del-strong: oklch(.7 .18 25 / 34%);
-  --menu: oklch(.25 .002 260 / 82%);
-  --menu-sep: oklch(1 0 0 / 12%);
-  --menu-danger: oklch(.6 .19 25);
-  --shadow-menu: 0 6px 20px oklch(0 0 0 / 45%), 0 0 0 .5px oklch(0 0 0 / 85%), inset 0 0 0 .5px oklch(1 0 0 / 22%);
-}
-/* Chart series (Usage): one fixed colour per agent, Screen Time style; 6 is "other". */
-:root { --series-1: #eb6834; --series-2: #2a78d6; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: var(--fg3); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --series-1: #d95926; --series-2: #3987e5; --series-3: #199e70; --series-4: #c98500; --series-5: #d0679a; } }
-:root[data-theme=dark] { --series-1: #d95926; --series-2: #3987e5; --series-3: #199e70; --series-4: #c98500; --series-5: #d0679a; }
+  --t-hero:44px;--margin:20px;--ctl-h:44px;--ctl-h-sm:44px;--row-h:48px}}
 :root {
   --background: var(--window); --foreground: var(--fg);
   --card: var(--window); --card-foreground: var(--fg);
@@ -157,8 +61,8 @@
   --muted: var(--track); --muted-foreground: var(--fg2);
   --accent-ui: var(--accent-soft);
   --destructive: var(--danger);
-  --border: var(--sep); --input: var(--sep); --ring: var(--accent);
-  --radius: var(--r-ctl);
+  --border: var(--sep); --input: var(--sep); 
+  --radius: 0px;
 }
 @theme inline {
   --color-background: var(--background);
@@ -199,17 +103,17 @@
 /* base */
 *{box-sizing:border-box}
 html,body{height:100%;overflow:hidden}
-body{margin:0;background:var(--window);color:var(--fg);font:var(--fs)/var(--lh) var(--font);letter-spacing:-.006em;-webkit-font-smoothing:antialiased;overscroll-behavior:none}
+body{margin:0;background:var(--bg);color:var(--text);font:var(--t-body)/var(--lh) var(--font);-webkit-font-smoothing:antialiased;overscroll-behavior:none;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
 h1,h2,h3,p,dl,dd,ol,ul{margin:0}
-h2{font-size:var(--fs);font-weight:600}
+h2{font-size:var(--t-head);font-weight:600;letter-spacing:-.02em;line-height:1.2}
 button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
 svg{display:block;flex:none}
-.lucide{width:14px;height:14px}
-code,.mono{font-family:var(--mono);font-size:var(--fs-xs)}
+.lucide{width:16px;height:16px;stroke-linecap:square;stroke-linejoin:miter}
+code,.mono{font-family:var(--mono);font-size:var(--t-meta)}
 a{color:inherit;text-decoration:none;text-underline-offset:2px}
-::selection{background:var(--accent-soft)}
-:focus-visible{outline:2px solid color-mix(in oklab,var(--accent) 70%,transparent);outline-offset:-1px;border-radius:var(--r-ctl)}
+::selection{background:var(--signal);color:var(--on-signal)}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 
 /* chrome selection and scrollbars */
 /* Desktop chrome: arrow cursor, unselectable labels. Content (terminal, notes, code) stays selectable. */
@@ -217,27 +121,13 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 * {scrollbar-width:thin;scrollbar-color:var(--sep) transparent}
 
 /* Code tokens (highlight.js) in replies, diffs and tool output. Kit tokens only, so both themes follow. */
-.hljs-keyword,.hljs-built_in,.hljs-title,.hljs-selector-tag,.hljs-section,.hljs-tag,.hljs-name{color:var(--accent)}
-.hljs-string,.hljs-regexp,.hljs-addition,.hljs-attr,.hljs-attribute,.hljs-symbol{color:var(--ok-word)}
-.hljs-number,.hljs-literal,.hljs-type,.hljs-variable,.hljs-template-variable,.hljs-meta{color:var(--warn-word)}
-.hljs-comment,.hljs-quote{color:var(--fg3);font-style:italic}
-.hljs-deletion{color:var(--danger-word)}
+.hljs-keyword,.hljs-built_in,.hljs-title,.hljs-selector-tag,.hljs-section,.hljs-tag,.hljs-name{font-weight:700}
+.hljs-string,.hljs-regexp,.hljs-attr,.hljs-attribute,.hljs-symbol,.hljs-number,.hljs-literal,.hljs-type,.hljs-variable,.hljs-template-variable,.hljs-meta,.hljs-comment,.hljs-quote{color:var(--text2)}
+.hljs-comment,.hljs-quote{font-style:italic}
+.hljs-deletion{color:var(--danger)}
 .hljs-emphasis{font-style:italic}.hljs-strong{font-weight:600}
 }
 
-
-@layer components {
-  /* Toolbar: unified with the window, pads under a translucent status bar and around window-controls-overlay. */
-  [data-slot=toolbar]{min-height:calc(var(--bar-h) + var(--safe-t));flex-wrap:wrap;padding-top:var(--safe-t);padding-left:max(var(--s5),var(--safe-l));padding-right:max(var(--s5),var(--safe-r));-webkit-app-region:drag;app-region:drag}
-  [data-slot=toolbar] :is(a,button,input,select,[role=button],[role=combobox]){-webkit-app-region:no-drag;app-region:no-drag}
-  @media (display-mode:window-controls-overlay){
-    [data-slot=toolbar]{height:max(var(--bar-h),env(titlebar-area-height,0px));padding-left:calc(env(titlebar-area-x,0px) + var(--s4));padding-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) + var(--s4))}
-  }
-  [data-slot=tab-bar]{height:calc(var(--tab-h) + var(--safe-b));padding:0 var(--safe-r) var(--safe-b) var(--safe-l)}
-  @media (max-width:760px){
-    [data-slot=source-list]{padding-left:max(var(--s4),var(--safe-l));padding-right:max(var(--s4),var(--safe-r))}
-  }
-}
 
 @layer components {
   /* A sheet's description belongs to its title: 4 px under it, not a full section gap. Only where the sheet's grid spaces them. */
@@ -287,12 +177,12 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
   .thread-enter{animation:thread-enter .28s ease-out both}
   .tool-enter{animation:tool-enter .28s ease-out both}
   .menu-enter{animation:menu-enter .16s ease-out both;transform-origin:bottom left}
-  .shimmer{background:linear-gradient(90deg,var(--fg3) 0%,var(--fg) 50%,var(--fg3) 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shimmer 1.6s linear infinite}
+  .shimmer{color:var(--text2)}
 
   /* Reply markdown: tables and code headers. */
   .md table{border-collapse:collapse;margin:var(--s4) 0;font-size:var(--fs-sm);display:block;overflow-x:auto;max-width:100%}
-  .md th,.md td{border:.5px solid var(--sep);padding:var(--s2) var(--s4);text-align:left;vertical-align:top}
-  .md th{background:var(--code);font-weight:600;user-select:text;-webkit-user-select:text;cursor:auto}
+  .md th,.md td{padding:var(--s2) var(--s6) var(--s2) 0;text-align:left;vertical-align:top}
+  .md th{font-weight:700;user-select:text;-webkit-user-select:text;cursor:auto}
 }
 
 /* Motion: three durations, one curve, at most 8 px of travel. Motion says where something came from or that it changed; it never loops except for progress. */
@@ -308,56 +198,16 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 @keyframes thread-enter { from { opacity: 0; transform: translateY(4px) } }
 @keyframes tool-enter { from { opacity: 0; transform: translateX(-3px) } }
 @keyframes menu-enter { from { opacity: 0; transform: scale(.97) translateY(4px) } }
-@keyframes shimmer { to { background-position: -200% 0 } }
 
 
-/* ───────────────────────── Signal tokens (prototype) ─────────────────────────
-   Overrides Folio values so the whole app moves at once. Spec: ~/.cache/art-metro/out/SPEC.md */
-:root,:root[data-theme]{
-  --bg:light-dark(#fff,#000);
-  --surface:light-dark(#f2f2f0,#141414);
-  --press:light-dark(#e6e6e3,#262626);
-  --text:light-dark(#0a0a0a,#fff);
-  --text2:light-dark(#545454,#a8a8a8);
-  --edge:light-dark(#0a0a0a,#fff);
-  --signal:#c6f432;
-  --on-signal:#0a0a0a;
-  --signal-text:light-dark(#0a0a0a,#c6f432);
-  --ring:light-dark(#0a0a0a,#c6f432);
-  --danger:light-dark(#c4220f,#ff6a4d);
-  --font:"Source Sans 3 Variable","Segoe UI",system-ui,sans-serif;
-  --t-hero:64px;--t-head:28px;--t-meta:14px;
-  --margin:48px;--measure:720px;
 
-  /* Folio names → Signal values */
-  --canvas:var(--bg);--page:var(--bg);--raised:var(--bg);--sunken:var(--surface);
-  --control-fill:var(--bg);--field-fill:var(--surface);
-  --text-1:var(--text);--text-2:var(--text2);--text-3:var(--text2);
-  --line:transparent;--line-soft:transparent;--hover:var(--press);
-  --accent:var(--text);--accent-fill:var(--text);--on-accent:var(--bg);--accent-tint:var(--press);
-  --control-edge:var(--edge);
-  --ok:var(--text2);--warn:var(--signal);--idle:var(--text2);
-  --ok-word:var(--text2);--warn-word:var(--text);--danger-word:var(--danger);
-  --e-ctl:none;--e-page:none;--e-pop:0 0 0 2px var(--edge);--e-sheet:0 0 0 2px var(--edge);
-  --shadow-composer:none;--shadow-menu:0 0 0 2px var(--edge);
-  --menu:var(--bg);--menu-sep:transparent;--menu-danger:var(--danger);
-  --r-xs:0;--r-row:0;--r-ctl:0;--r-pop:0;--r-page:0;--r-sheet:0;--r-menu:0;--radius:0;
-  --gutter:0px;
-  --glass:var(--bg);--code:var(--surface);--hud:var(--text);--hud-fg:var(--bg);
-  --scrim:light-dark(rgb(255 255 255/.88),rgb(0 0 0/.85));
-  --terminal-bg:var(--bg);--terminal-fg:var(--text);
-  --series-1:var(--text);--series-2:var(--text2);--series-3:var(--text2);--series-4:var(--text2);--series-5:var(--text2);
-  --ease:cubic-bezier(.1,.9,.2,1);
-  --t-caption:14px;--t-footnote:14px;--t-body:16px;--t-title:20px;--t-large:28px;--lh:1.5;
-  --ctl-h:36px;--ctl-h-sm:28px;--row-h:36px;--row-h-2:56px;--head-h:32px;--bar-h:56px;
-}
-@media (max-width:760px),(pointer:coarse){:root,:root[data-theme]{
-  --t-hero:44px;--margin:20px;--t-body:17px;--ctl-h:44px;--ctl-h-sm:36px;--row-h:44px;--row-h-2:64px}}
-@layer base{
-  body{letter-spacing:0;font-feature-settings:"tnum" 0}
-  .lucide{stroke-linecap:square;stroke-linejoin:miter}
-  :focus-visible{outline:2px solid var(--ring);outline-offset:2px;border-radius:0}
-  ::selection{background:var(--signal);color:var(--on-signal)}
-  .hljs-keyword,.hljs-built_in,.hljs-title,.hljs-selector-tag,.hljs-section,.hljs-tag,.hljs-name{color:var(--text);font-weight:600}
-  .hljs-string,.hljs-regexp,.hljs-addition,.hljs-attr,.hljs-attribute,.hljs-symbol,.hljs-number,.hljs-literal,.hljs-type,.hljs-variable,.hljs-template-variable,.hljs-meta{color:var(--text2)}
+/* Square, everywhere. Unlayered and important on purpose: utilities and Base UI defaults must not round anything. */
+*,*::before,*::after{border-radius:0!important}
+input[type=radio]{border-radius:50%!important}
+
+/* The only loop: a 2px line for a wait longer than 400ms. */
+@keyframes progress-line{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+@layer components{
+  .progress-line{position:relative;display:block;height:2px;overflow:hidden;opacity:0;animation:pane-loading 0s .4s forwards}
+  .progress-line::after{content:"";position:absolute;inset:0;width:40%;background:var(--text);animation:progress-line 1.2s var(--ease) infinite}
 }
