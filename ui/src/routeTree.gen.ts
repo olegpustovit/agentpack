@@ -16,7 +16,6 @@ import { Route as AppAgentsRouteImport } from './routes/_app/agents'
 import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppLimitsRouteImport } from './routes/_app/limits'
 import { Route as AppMachinesRouteImport } from './routes/_app/machines'
-import { Route as AppMotionRouteImport } from './routes/_app/motion'
 import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AppSystemRouteImport } from './routes/_app/system'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
@@ -70,11 +69,6 @@ const AppLimitsRoute = AppLimitsRouteImport.update({
 const AppMachinesRoute = AppMachinesRouteImport.update({
   id: '/machines',
   path: '/machines',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppMotionRoute = AppMotionRouteImport.update({
-  id: '/motion',
-  path: '/motion',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSessionsRoute = AppSessionsRouteImport.update({
@@ -187,7 +181,6 @@ export interface FileRoutesByFullPath {
   '/library': typeof AppLibraryRouteWithChildren
   '/limits': typeof AppLimitsRoute
   '/machines': typeof AppMachinesRouteWithChildren
-  '/motion': typeof AppMotionRoute
   '/sessions': typeof AppSessionsRouteWithChildren
   '/system': typeof AppSystemRoute
   '/usage': typeof AppUsageRouteWithChildren
@@ -213,7 +206,6 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/limits': typeof AppLimitsRoute
-  '/motion': typeof AppMotionRoute
   '/system': typeof AppSystemRoute
   '/agents/new-thread': typeof AppAgentsNewThreadRoute
   '/library/$': typeof AppLibrarySplatRoute
@@ -242,7 +234,6 @@ export interface FileRoutesById {
   '/_app/library': typeof AppLibraryRouteWithChildren
   '/_app/limits': typeof AppLimitsRoute
   '/_app/machines': typeof AppMachinesRouteWithChildren
-  '/_app/motion': typeof AppMotionRoute
   '/_app/sessions': typeof AppSessionsRouteWithChildren
   '/_app/system': typeof AppSystemRoute
   '/_app/usage': typeof AppUsageRouteWithChildren
@@ -273,7 +264,6 @@ export interface FileRouteTypes {
     | '/library'
     | '/limits'
     | '/machines'
-    | '/motion'
     | '/sessions'
     | '/system'
     | '/usage'
@@ -299,7 +289,6 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/limits'
-    | '/motion'
     | '/system'
     | '/agents/new-thread'
     | '/library/$'
@@ -327,7 +316,6 @@ export interface FileRouteTypes {
     | '/_app/library'
     | '/_app/limits'
     | '/_app/machines'
-    | '/_app/motion'
     | '/_app/sessions'
     | '/_app/system'
     | '/_app/usage'
@@ -405,13 +393,6 @@ declare module '@tanstack/react-router' {
       path: '/machines'
       fullPath: '/machines'
       preLoaderRoute: typeof AppMachinesRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/motion': {
-      id: '/_app/motion'
-      path: '/motion'
-      fullPath: '/motion'
-      preLoaderRoute: typeof AppMotionRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/sessions': {
@@ -642,7 +623,6 @@ interface AppRouteChildren {
   AppLibraryRoute: typeof AppLibraryRouteWithChildren
   AppLimitsRoute: typeof AppLimitsRoute
   AppMachinesRoute: typeof AppMachinesRouteWithChildren
-  AppMotionRoute: typeof AppMotionRoute
   AppSessionsRoute: typeof AppSessionsRouteWithChildren
   AppSystemRoute: typeof AppSystemRoute
   AppUsageRoute: typeof AppUsageRouteWithChildren
@@ -655,7 +635,6 @@ const AppRouteChildren: AppRouteChildren = {
   AppLibraryRoute: AppLibraryRouteWithChildren,
   AppLimitsRoute: AppLimitsRoute,
   AppMachinesRoute: AppMachinesRouteWithChildren,
-  AppMotionRoute: AppMotionRoute,
   AppSessionsRoute: AppSessionsRouteWithChildren,
   AppSystemRoute: AppSystemRoute,
   AppUsageRoute: AppUsageRouteWithChildren,
