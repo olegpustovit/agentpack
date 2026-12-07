@@ -125,7 +125,8 @@ if (!noAgents) {
       said("honey", "Draft notes are ready: install commands first, then four fixes and one change to peer sync."),
       said(undefined, "Keep the sync line short."),
       said("honey", "Done. It now reads: “Peers pair on first contact.” Publishing is all that's left."),
-      { kind: "permission", data: { by: "honey", scope: "in agentpack on Gateway machine", requestId: "publish", tool: "Bash", summary: "gh release publish v0.14.7", options: [{ id: "deny", label: "Deny", kind: "reject_once" }, { id: "allow", label: "Allow once", kind: "allow_once" }] } },
+      // Agents never run commands: publishing is a build, and Pip's charter says builds = ask.
+      { kind: "permission", data: { by: "pip", scope: "agentpack on Gateway machine · Claude · done when every machine shows Synced", requestId: "publish", tool: "start_build", summary: "Publish v0.14.7 and roll it out", options: [{ id: "deny", label: "Not now", kind: "reject_once" }, { id: "allow", label: "Start build", kind: "allow_once" }] } },
     ]),
     thread("galley", "Plan the Galley rollout", ["pip"], hours(1), [
       said(undefined, "Plan the Galley rollout. Nothing may get slower."),

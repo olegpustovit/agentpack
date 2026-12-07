@@ -254,6 +254,7 @@ function answerSummary(ask: ElicitationPayload, value?: string): string {
 function permissionVerb(tool?: string): string {
   switch (tool) {
     case "execute": case "terminal": case "Bash": return "run this command"
+    case "start_build": return "start this build"
     case "edit": return "edit this file"
     case "read": return "read this file"
     case "fetch": return "fetch this page"
