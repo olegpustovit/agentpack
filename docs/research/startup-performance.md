@@ -1,5 +1,23 @@
 # Home-workspace startup performance
 
+## Folded project packs (2026-12-07)
+
+Five runs per revision with the 32 MiB history fixture on Linux amd64
+(Intel Core i9-12900K), against `eb343ef6`. Other builds ran during the
+measurements. The setup benchmarks begin after CLI definition discovery.
+
+| Benchmark | Before | After |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.372 ms | 0.372 ms |
+| `BenchmarkCodexSetup/cold` | 10.698 ms | 10.838 ms |
+| `BenchmarkCodexSetup/warm` | 0.134 ms | 0.128 ms |
+| `BenchmarkCodexSetup/warm-packages` | 6.510 ms | 8.157 ms |
+
+```sh
+go test ./internal/sync -run '^$' -bench '^(BenchmarkCodexSetup|BenchmarkMaterializationHome)$' -count=5
+```
+
+
 ## Codex ACP generation lease (2026-12-04)
 
 The ACP worker now releases the Codex home after the adapter exits. Five runs
