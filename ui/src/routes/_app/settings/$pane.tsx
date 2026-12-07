@@ -1,20 +1,12 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
-import { SettingsView } from "@/features/settings/settings-view"
 import { search } from "@/lib/search"
 
-// Account and Appearance live in General now; mesh enrollment lives on Topology.
-function redirectMoved({ params }: { params: { pane: string } }): void {
-  if (params.pane === "replication") throw redirect({ to: "/machines/topology", replace: true })
-  if (["account", "appearance", "accessibility"].includes(params.pane)) throw redirect({ to: "/settings/$pane", params: { pane: "general" }, replace: true })
-}
+const anchors: Record<string, string> = { connections: "vault", diagnostics: "problems", replication: "machines", agents: "agents", omp: "omp", notifications: "notifications", sharing: "sharing" }
 
+// Panes are sections of System; the query (Vault's sign-in return, a problem) travels with the link.
 export const Route = createFileRoute("/_app/settings/$pane")({
   validateSearch: search({ issue: "text", status: "text", callback: "text", oauth_login: "text", connection: "text" }),
-  beforeLoad: redirectMoved,
-  component: SettingsRoute,
+  beforeLoad: ({ params, search }) => {
+    throw redirect({ to: "/system", hash: anchors[params.pane] ?? "settings", search, replace: true })
+  },
 })
-
-function SettingsRoute() {
-  const { pane } = Route.useParams()
-  return <SettingsView pane={pane} />
-}

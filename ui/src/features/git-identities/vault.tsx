@@ -6,7 +6,7 @@ import { Banner, Empty, RowSkeleton, Spinner } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { StatusDot, StatusGlyph } from "@/components/kit/status-dot"
+import { Row, Word } from "@/features/system/row"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -23,39 +23,27 @@ const LOGIN = "/api/git-identities/github/login"
 const bindings = (count: number) => plural(count, "binding")
 const countIdentities = (count: number) => `${count} ${count === 1 ? "identity" : "identities"}`
 
-// Vault → Git identities: who agents commit as, on every machine.
-export function GitIdentities() {
+export type GitSheet = "add" | "import" | { signIn: string } | undefined
+
+// Vault's git rows: who agents commit as, on every machine. Vault's Add opens the sheets.
+export function GitIdentities({ sheet, setSheet }: { sheet: GitSheet; setSheet: (sheet: GitSheet) => void }) {
   const identities = useQuery(identitiesQuery)
-  const [sheet, setSheet] = useState<"add" | "import" | { signIn: string }>()
-  const group = (children: React.ReactNode) => <Section title="Git identities">{children}</Section>
-  if (needsGitUpdate(identities.error)) return group(<FormGroup><FormRow label={<StatusDot state="needsUpdate" />} description="Update Agentpack on this machine to manage git identities." /></FormGroup>)
-  if (identities.error instanceof ApiError && identities.error.status === 403) return group(<FormGroup><FormRow label="Only the gateway owner can manage git identities." /></FormGroup>)
-  if (identities.error) return group(<Banner tone="warn" action={<Button size="sm" onClick={() => void identities.refetch()}>Retry</Button>}>Couldn't load git identities.</Banner>)
-  if (!identities.data) return group(<RowSkeleton lines={2} />)
+  if (needsGitUpdate(identities.error)) return <Row label="Git identities need an update of this machine." />
+  if (identities.error instanceof ApiError && identities.error.status === 403) return <Row label="Only the gateway owner can manage git identities." />
+  if (identities.error) return <Row label="Couldn't load git identities."><Word onClick={() => void identities.refetch()}>Retry</Word></Row>
+  if (!identities.data) return null
   const data = identities.data
-  const actions = <span className="flex flex-wrap justify-end gap-(--s2)">
-    <Button size="sm" variant="ghost" onClick={() => setSheet("import")}>Import from machines…</Button>
-    <Button size="sm" onClick={() => setSheet("add")}><Plus aria-hidden data-icon="inline-start" />Add identity…</Button>
-  </span>
   return (
-    <Section title="Git identities" action={data.identities.length > 0 && actions}>
-      {data.identities.length === 0 ? (
-        <FormGroup>
-          <FormRow label={<span className="text-(--fg2)">No git identities</span>}>{actions}</FormRow>
-        </FormGroup>
-      ) : (
-        <FormGroup>
-          {data.identities.map((identity) => (
-            <IdentityRow key={identity.id} identity={identity} isDefault={identity.id === data.defaultId} onSignIn={() => setSheet({ signIn: identity.id })} />
-          ))}
-        </FormGroup>
-      )}
+    <>
+      {data.identities.map((identity) => (
+        <IdentityRow key={identity.id} identity={identity} isDefault={identity.id === data.defaultId} onSignIn={() => setSheet({ signIn: identity.id })} />
+      ))}
       <Sheet open={sheet !== undefined} onOpenChange={(open) => !open && setSheet(undefined)}>
         {sheet === "add" && <AddIdentitySheet onDone={() => setSheet(undefined)} />}
         {sheet === "import" && <ImportSheet known={data.identities.map((identity) => identity.email.toLowerCase())} onDone={() => setSheet(undefined)} />}
         {typeof sheet === "object" && <ReauthSheet identity={data.identities.find((identity) => identity.id === sheet.signIn)} onDone={() => setSheet(undefined)} />}
       </Sheet>
-    </Section>
+    </>
   )
 }
 
@@ -66,10 +54,6 @@ function useIdentityAction<T>(run: (input: T) => Promise<unknown>, failure: stri
     accepted: () => queryClient.invalidateQueries({ queryKey: ["git-identities"] }),
     failed: (error, _, retry) => hud.error(`${failure}. ${errorText(error)}`, retry),
   })
-}
-
-function Avatar({ name }: { name: string }) {
-  return <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-full bg-(--track) text-(length:--fs-sm) font-semibold text-(--fg2)">{name.trim().charAt(0).toUpperCase() || "?"}</span>
 }
 
 function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity; isDefault: boolean; onSignIn: () => void }) {
@@ -91,39 +75,20 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
     query: removeGitHubKey ? { remove_github_key: "true" } : undefined,
   }), `Couldn't delete ${identity.label}`)
   const canRemoveGitHubKey = Boolean(identity.github && identity.key?.onGitHub)
-  const facts = [`${identity.name} <${identity.email}>`, identity.github && `@${identity.github.login}`, !identity.key && "no key", identity.uses > 0 && bindings(identity.uses)].filter(Boolean).join(" · ")
+  const facts = ["commits as " + identity.email, isDefault && "default", state === "notVerified" && stateWord.notVerified.toLowerCase(), !identity.key && "no key", identity.key && identity.github && !identity.key.onGitHub && "key not on GitHub"].filter(Boolean).join(" · ")
   return (
-    <FormRow
-      label={<span className="flex items-center gap-(--s4)">
-        <Avatar name={identity.label} />
-        <span className="min-w-0 font-medium wrap-anywhere">{identity.label}</span>
-        {isDefault && <span className="rounded-(--r-xs) bg-(--accent-tint) px-(--s2) text-(length:--fs-xs) font-medium text-(--accent)">Default</span>}
-      </span>}
-      description={<span className="flex flex-wrap items-center gap-x-(--s3) ps-[calc(28px+var(--s4))]">
-        <span className="wrap-anywhere">{facts}</span>
-        {state === "notVerified" && <span className="flex items-center gap-(--s2)"><StatusGlyph state="needsYou" />{stateWord.notVerified}</span>}
-        {identity.key && <Hash value={identity.key.fingerprint} className="text-(--fg3)" />}
-        {identity.key && identity.github && !identity.key.onGitHub && <span className="text-(--warn-word)">Key not on GitHub</span>}
-      </span>}
-      detail={state === "notVerified" && identity.github && (
-        <div className="flex min-w-0 flex-col gap-(--s2) ps-[calc(28px+var(--s4))] text-(length:--fs-sm) text-(--fg2) wrap-anywhere">
-          <span>To show Verified on GitHub, use an email verified by @{identity.github.login}.</span>
-          <span className="flex flex-wrap gap-(--s2)">
-            {identity.github.noreply && <Button size="sm" disabled={useNoreply.isPending} onClick={() => useNoreply.mutate(identity.github!.noreply)}>Use noreply</Button>}
-            <a className={buttonVariants({ size: "sm", variant: "ghost" })} href="https://github.com/settings/emails" target="_blank" rel="noreferrer noopener"><ExternalLink aria-hidden data-icon="inline-start" />Add email on GitHub</a>
-          </span>
+    <Row label={identity.label} note={facts}
+      detail={state === "notVerified" && identity.github && identity.github.noreply && (
+        <div className="text-(length:--t-meta) text-(--text2)">
+          <Word onClick={() => useNoreply.mutate(identity.github!.noreply)} disabled={useNoreply.isPending}>Use noreply to show Verified</Word>
           {useNoreply.error && <FieldError>{errorText(useNoreply.error)}</FieldError>}
         </div>
       )}
     >
-      {identity.key && (
-        <Button size="sm" variant="ghost" aria-label={copied ? "Copied" : "Copy public key"} onClick={() => copy(identity.key!.publicKey)}>
-          {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-        </Button>
-      )}
       <Menu>
         <MenuTrigger render={<RowMoreButton aria-label={`${identity.label} actions`} className="opacity-100" />} />
         <MenuContent align="end">
+          {identity.key && <MenuItem onClick={() => copy(identity.key!.publicKey)}>{copied ? "Copied" : "Copy public key"}</MenuItem>}
           <MenuItem disabled={makeDefault.isPending} onClick={() => makeDefault.mutate(isDefault ? "" : identity.id)}>
             {isDefault ? "Clear default" : "Use by default"}
           </MenuItem>
@@ -151,7 +116,7 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
           onConfirm={() => { setDeleting(false); remove.mutate(canRemoveGitHubKey && removeKey) }}
         />}
       </ConfirmAlert>
-    </FormRow>
+    </Row>
   )
 }
 
@@ -255,7 +220,7 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
     return (
       <div className="flex flex-col gap-(--dlg-gap)">
         <p className="text-(length:--fs-sm)">Add this key to GitLab, or your host, for push and signing.</p>
-        <code className="block rounded-(--r-ctl) bg-(--track) p-(--s4) font-(family-name:--mono) text-(length:--fs-sm) break-all select-all">{created}</code>
+        <code className="block bg-(--track) p-(--s4) font-(family-name:--mono) text-(length:--fs-sm) break-all select-all">{created}</code>
         <SheetActions cancelLabel="Done">
           <Button type="button" variant="primary" onClick={() => copy(created)}>{copied ? <Check aria-hidden /> : <Copy aria-hidden />}{copied ? "Copied" : "Copy public key"}</Button>
         </SheetActions>
@@ -283,7 +248,7 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
           <FieldLabel htmlFor="git-other-key">Private key</FieldLabel>
           <textarea id="git-other-key" rows={4} spellCheck={false} autoComplete="off" value={privateKey} onChange={(event) => setPrivateKey(event.target.value)}
             placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-            className="w-full rounded-(--r-ctl) bg-(--track) p-(--s3) font-(family-name:--mono) text-(length:--fs-sm) outline-none focus:ring-2 focus:ring-(--accent-soft)" />
+            className="w-full bg-(--track) p-(--s3) font-(family-name:--mono) text-(length:--fs-sm) outline-none focus:ring-2 focus:ring-(--accent-soft)" />
           <p className="text-(length:--fs-sm) text-(--fg2)">Keys with a passphrase can't be used: agents can't type it.</p>
         </Field>
       )}

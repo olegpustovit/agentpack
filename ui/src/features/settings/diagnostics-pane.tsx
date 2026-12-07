@@ -24,7 +24,7 @@ const issueQuery = (fingerprint: string) => queryOptions({
 
 // State events refetch diagnostics; the poll covers only a dropped stream.
 const pollUnlessLive = (live: boolean) => (live ? false : 30_000)
-const route = getRouteApi("/_app/settings/$pane")
+const route = getRouteApi("/_app/system")
 
 export function DiagnosticsPane() {
   const { issue: selected, status: statusParam } = route.useSearch()
@@ -152,7 +152,7 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
             {issue.counts.map((count) => <KeyValue key={count.node_id} label={machineName(count.node_id) ?? "Machine"}><code className="break-all">{count.node_id}</code> · {plural(count.count, "occurrence")} · {count.last_version || "Version unknown"}</KeyValue>)}
           </dl>
         </Section>
-        {issue.sample && <details className="min-w-0 rounded-(--r-pop) border-[0.5px] border-(--sep) p-(--s4)">
+        {issue.sample && <details className="min-w-0 border-[0.5px] border-(--sep) p-(--s4)">
           <summary className="cursor-pointer font-medium">Sample event</summary>
           <p className="mt-(--s3) break-all text-(length:--fs-sm) text-(--fg2)">Fingerprint <code>{issue.fingerprint}</code></p>
           <pre className="mt-(--s3) max-w-full overflow-auto whitespace-pre-wrap break-words text-(length:--fs-sm)">{JSON.stringify(issue.sample, null, 2)}</pre>

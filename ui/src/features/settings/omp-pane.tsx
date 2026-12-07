@@ -147,7 +147,7 @@ function SettingsList({ settings, items, searching, query, empty }: { settings: 
 }
 
 function ChangedDot() {
-  return <span aria-hidden="true" title="Set for every machine" className="me-(--s2) inline-block size-1.5 shrink-0 rounded-full bg-(--accent) align-middle" />
+  return <span aria-hidden="true" title="Set for every machine" className="me-(--s2) inline-block size-1.5 shrink-0 bg-(--accent) align-middle" />
 }
 
 function valueLabel(value: unknown) {
@@ -298,7 +298,7 @@ function ValueEditor({ setting, value, save, onDone }: { setting: OmpSetting; va
           placeholder={lines ? "One item per line" : undefined}
           value={text}
           onChange={(event) => setText(event.currentTarget.value)}
-          className="w-full resize-y rounded-(--r-ctl) border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
+          className="w-full resize-y border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
         />
         {(invalid || save.error) && <FieldError>{invalid || errorText(save.error)}</FieldError>}
         <SheetActions>
@@ -349,7 +349,7 @@ function Level({ level }: { level: string }) {
   return (
     <span className="inline-flex items-center gap-1 text-(length:--fs-sm) text-(--fg2)">
       {rank > 0 && levelScale.slice(1).map((step, index) => (
-        <span key={step} aria-hidden className={`size-1.5 rounded-full bg-(--accent) ${index < rank ? "" : "opacity-35"}`} />
+        <span key={step} aria-hidden className={`size-1.5 bg-(--accent) ${index < rank ? "" : "opacity-35"}`} />
       ))}
       {level}
     </span>
@@ -461,7 +461,7 @@ function ModelBrowser({ role, settings, catalog, availability, onDone }: { role:
                           )}
                         </button>
                         {users.filter((item) => item.model === model.selector).map((item) => (
-                          <span key={item.id} className="ms-(--s2) rounded-(--r-row) bg-(--track) px-1 text-(length:--fs-xs) font-semibold text-(--fg2) uppercase group-aria-selected/model:bg-transparent group-aria-selected/model:text-(--accent-fg)">
+                          <span key={item.id} className="ms-(--s2) bg-(--track) px-1 text-(length:--fs-xs) font-semibold text-(--fg2) uppercase group-aria-selected/model:bg-transparent group-aria-selected/model:text-(--accent-fg)">
                             {item.id}
                           </span>
                         ))}

@@ -2,15 +2,17 @@ import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Button } from "@/components/ui/button"
-import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Inspector, KeyValue, Meter, Section } from "@/components/kit/data"
-import { Banner, Empty, RowSkeleton } from "@/components/kit/feedback"
-import { StatusGlyph } from "@/components/kit/status-dot"
+import { Empty, RowSkeleton } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { useEventsConnected } from "@/features/events/use-events"
 import { agentsQuery, signOutConfirm } from "@/features/agents/queries"
 import { SignIn } from "@/features/agents/sign-in"
 import { sessionsQuery } from "@/features/sessions/queries"
+import { replicationQuery } from "@/features/sessions/package-queries"
+import { useGatewayActions } from "@/features/settings/actions"
+import { settingsQuery } from "@/features/settings/queries"
+import { Row, Word } from "@/features/system/row"
+import type { TailnetNode } from "@/lib/api-types"
 import { api, LOCAL, routeMissing } from "@/lib/api"
 import { harnessName, plural, relativeTime } from "@/lib/format"
 import { hud } from "@/lib/hud"
@@ -41,7 +43,7 @@ export function MachineDetail({ id }: { id: string }) {
       <Empty title="Not on this mesh">
         <p>{`${id} isn't on this mesh.`}</p>
         <p className="mt-(--s3)">
-          <Link to="/machines/topology" className="text-(--accent) hover:underline">Machines</Link>
+          <Link to="/system" hash="machines" className="underline">Machines</Link>
         </p>
       </Empty>
     )
@@ -94,109 +96,79 @@ function MachineView({ machine }: { machine: Machine }) {
 
   const peer = topology.data?.peers.find((item) => item.id === machine.id)
   const running = sessions.filter((session) => session.state.running && !session.archived_at && !session.ended_at).length
-  const status = needsUpdate ? "Needs update" : machine.online ? "Online" : "Offline"
-  const route = machine.id === LOCAL ? "this machine" : peer?.connection && [peer.connection, peer.rtt_ms !== undefined && `${peer.rtt_ms} ms`].filter(Boolean).join(", ")
-  const subtitle = [status, route, running ? `${plural(running, "session")} running` : undefined].filter(Boolean).join(" · ")
-
-  const updateButton = (outdated || needsUpdate || updating) && (
-    <Button size="sm" disabled={!machine.online || updating || update.isPending} onClick={() => update.mutate()}>
-      {updating || update.isPending ? "Updating…" : latest ? `Update to ${latest}` : "Update"}
-    </Button>
-  )
+  const settings = useQuery(settingsQuery).data
+  const replication = useQuery({ ...replicationQuery, enabled: machine.id !== LOCAL }).data
+  const { sync, remove, stopAgents, stopGateway } = useGatewayActions()
+  const [confirm, setConfirm] = useState<"agents" | "gateway" | "remove" | null>(null)
+  const [about, setAbout] = useState(false)
+  const local = machine.id === LOCAL
+  const canManage = settings?.can_manage !== false
+  const enrolled = replication?.peers.find((item) => item.node === machine.id)?.mesh === true
+  const node = { id: machine.id, name: machine.name, online: machine.online } as TailnetNode
+  const confirms = {
+    agents: { title: `Stop all agents on ${machine.name}?`, description: `${plural(running, "running session")} on ${machine.name} may stop, including in-progress turns. Shells and chats owned by another device keep running.`, destructiveLabel: "Stop all agents" },
+    gateway: { title: `Stop the gateway on ${machine.name}?`, description: `Browser access to ${machine.name} disconnects. ${plural(running, "running session")} keep running in the CLI. Run ap gateway start on ${machine.name} to reconnect.`, destructiveLabel: "Stop gateway" },
+    remove: { title: `Remove ${machine.name} from the mesh?`, description: `Stops syncing with ${machine.name}. Both machines keep what they already have, including MCP logins: sign out of OAuth logins in Vault and rotate other credentials at their providers.`, destructiveLabel: "Remove" },
+  }
+  const state = [
+    local ? "this one" : machine.online ? undefined : peer?.last_seen ? `offline · last seen ${relativeTime(new Date(peer.last_seen))}` : "offline",
+    needsUpdate || outdated ? "needs update" : undefined,
+  ].filter(Boolean).join(" · ")
+  const lowDisk = info.data?.disk_total && (info.data.disk_free ?? 0) / info.data.disk_total < 0.1
+  const failed = updateJob?.phase === "failed" || (!updateJob && updateStatus.data?.state === "failed")
+  const canUpdate = (outdated || needsUpdate || updating || failed || updateJob?.phase === "timed_out") && machine.online
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <ToolbarTitle title={machine.name} subtitle={subtitle} />
-      {updateButton && <ToolbarSlot>{updateButton}</ToolbarSlot>}
-      <Inspector>
-        {!machine.online && (
-          <Banner className="col-span-full">
-            {peer?.last_seen ? `${machine.name} is offline. Last seen ${relativeTime(new Date(peer.last_seen))}.` : `${machine.name} is offline.`}
-          </Banner>
-        )}
-        {needsUpdate && !updating && (
-          <Banner tone="warn" className="col-span-full">{`Update Agentpack on ${machine.name} to see its agents and system details.`}</Banner>
-        )}
-        {updateJob && isUpdateJobActive(updateJob) && (
-          <Banner className="col-span-full">
-            {`Updating ${machine.name} to ${updateJob.targetVersion} · ${updateJobLabel(updateJob)}`}
-          </Banner>
-        )}
-        {updateJob?.phase === "verified" && (
-          <Banner
-            className="col-span-full"
-            action={<Button type="button" size="sm" variant="ghost" onClick={() => dismissUpdateJob(machine.id)}>Dismiss</Button>}
-          >
-            {`Verified ${machine.name} is running ${updateJob.targetVersion}.`}
-          </Banner>
-        )}
-        {updateJob?.phase === "timed_out" && (
-          <Banner
-            tone="warn"
-            className="col-span-full"
-            action={(
-              <span className="flex items-center gap-(--s2)">
-                <Button type="button" size="sm" disabled={!machine.online || update.isPending} onClick={() => update.mutate()}>Retry</Button>
-                <Link to="/settings/$pane" params={{ pane: "diagnostics" }} className="text-(length:--fs-sm) text-(--accent) hover:underline">View logs</Link>
-              </span>
-            )}
-          >
-            {`${machine.name} hasn't reported a new version · Timed out.`}
-          </Banner>
-        )}
-        {(updateJob?.phase === "failed" || (!updateJob && updateStatus.data?.state === "failed")) && (
-          <Banner
-            tone="danger"
-            className="col-span-full"
-            action={<Button type="button" size="sm" disabled={!machine.online || update.isPending} onClick={() => update.mutate()}>Retry</Button>}
-          >
-            {`Couldn't update ${machine.name}: ${updateJob?.error || updateStatus.data?.error || "Update failed"}`}
-          </Banner>
-        )}
-        {info.error && !needsUpdate && (
-          <Banner tone="danger" className="col-span-full">{`Couldn't read details from ${machine.name}: ${info.error.message}`}</Banner>
-        )}
+      <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-(--s5) pb-(--s6)">
+        <h1 tabIndex={-1} className="text-(length:--t-hero) leading-none font-[650] tracking-[-0.035em] wrap-anywhere">{machine.name}</h1>
+        <p className="mt-(--s3) flex flex-wrap items-center gap-x-(--s3) text-[18px]">
+          {running > 0 && <Link to="/sessions" search={{ on: machine.id }} className="inline-flex min-h-11 items-center font-semibold underline decoration-2 underline-offset-4">{`${running} running`}</Link>}
+          {state && <span className="text-(--text2)">{state}</span>}
+        </p>
+        <div aria-live="polite" className="text-[18px]">
+          {updateJob && isUpdateJobActive(updateJob) && <p>{`Updating to ${updateJob.targetVersion} · ${updateJobLabel(updateJob)}`}</p>}
+          {updateJob?.phase === "verified" && <p className="flex items-center gap-(--s4)">{`Now running ${updateJob.targetVersion}.`}<Word onClick={() => dismissUpdateJob(machine.id)}>Dismiss</Word></p>}
+          {updateJob?.phase === "timed_out" && <p>No new version reported yet. <Link to="/system" hash="problems" className="underline">Problems</Link></p>}
+          {failed && <p className="text-(--danger)">{`Couldn't update: ${updateJob?.error || updateStatus.data?.error || "Update failed"}`}</p>}
+          {info.error && !needsUpdate && <p className="text-(--danger)">{`Couldn't read details: ${info.error.message}`}</p>}
+          {lowDisk ? <p className="font-semibold">{`Disk almost full: ${formatBytes(info.data!.disk_free ?? 0)} free`}</p> : null}
+        </div>
+        {canUpdate && <Button variant="primary" className="my-(--s3)" disabled={updating || update.isPending} onClick={() => update.mutate()}>{updating || update.isPending ? "Updating…" : latest ? `Update to ${latest}` : "Update"}</Button>}
 
-        <Section title="Agents" action={info.data?.os === "darwin" && machine.online && (
-          <Button type="button" size="sm" disabled={checkAgents.isPending} onClick={() => checkAgents.mutate()}>
-            {checkAgents.isPending ? "Checking…" : "Check agents"}
-          </Button>
-        )}>
-          {machine.online && info.isPending && <RowSkeleton lines={2} />}
-          {info.data && <AgentsGrid machine={machine} agents={info.data.agents} />}
-          {!machine.online && !info.data && <p className="text-(--fg2)">Agents are shown while {machine.name} is online.</p>}
-        </Section>
+        {info.data && <Agents machine={machine} agents={info.data.agents} />}
+        <WorktreesSection machine={machine.id} online={machine.online} settings={about} />
 
-        <Section title="Machine">
-          <dl className="grid gap-(--s2)">
-            {info.data && (
-              <KeyValue label="System">
-                {[`${info.data.os} ${info.data.arch}`, plural(info.data.cores, "core"), info.data.memory && formatBytes(info.data.memory)].filter(Boolean).join(" · ")}
-              </KeyValue>
-            )}
-            {info.data?.disk_total ? (
-              <KeyValue label="Disk">
-                <span className="flex items-center gap-(--s3)">
-                  <span className="w-16 shrink-0"><Meter value={info.data.disk_free ?? 0} max={info.data.disk_total} label="Free disk space" /></span>
-                  {`${formatBytes(info.data.disk_free ?? 0)} free of ${formatBytes(info.data.disk_total)}`}
-                </span>
-              </KeyValue>
-            ) : null}
-            <KeyValue label="agentpack">
-              {version ?? "—"}
-              {outdated && <span className="text-(--fg2)">{` · ${latest} available`}</span>}
-            </KeyValue>
-          </dl>
-        </Section>
-
-        <WorktreesSection machine={machine.id} online={machine.online} />
-      </Inspector>
-
+        <div className="mt-(--s5)">
+          <Word aria-expanded={about} className="text-(--text2)" onClick={() => setAbout(!about)}>About</Word>
+          {about && (
+            <div className="min-w-0">
+              {info.data && <Row label="System" note={[`${info.data.os} ${info.data.arch}`, plural(info.data.cores, "core"), info.data.memory && formatBytes(info.data.memory), info.data.disk_total && `${formatBytes(info.data.disk_free ?? 0)} free of ${formatBytes(info.data.disk_total)}`].filter(Boolean).join(" · ")} />}
+              {version && <Row label="agentpack" note={[version, outdated && `${latest} available`, !local && peer?.connection].filter(Boolean).join(" · ")} />}
+              {info.data?.os === "darwin" && machine.online && <Row label="Agent accounts"><Word disabled={checkAgents.isPending} onClick={() => checkAgents.mutate()}>{checkAgents.isPending ? "Checking…" : "Check"}</Word></Row>}
+              {!local && enrolled && canManage && machine.online && <Row label="Sync"><Word disabled={sync.isPending} onClick={() => sync.mutate(node)}>Sync now</Word></Row>}
+              {!local && enrolled && canManage && <Row label="Mesh"><Word className="text-(--danger)" onClick={() => setConfirm("remove")}>Remove…</Word></Row>}
+              {local && canManage && settings?.running && <>
+                <Row label="Agents"><Word className="text-(--danger)" onClick={() => setConfirm("agents")}>Stop all…</Word></Row>
+                <Row label="Gateway"><Word className="text-(--danger)" onClick={() => setConfirm("gateway")}>Stop…</Word></Row>
+              </>}
+            </div>
+          )}
+        </div>
+        <ConfirmAlert open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+          {confirm && <ConfirmAlertContent {...confirms[confirm]} onConfirm={() => {
+            setConfirm(null)
+            if (confirm === "agents") stopAgents.mutate()
+            else if (confirm === "gateway") stopGateway.mutate()
+            else remove.mutate(node)
+          }} />}
+        </ConfirmAlert>
+      </div>
     </div>
   )
 }
 
-function AgentsGrid({ machine, agents }: { machine: Machine; agents: MachineAgent[] }) {
+function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] }) {
   // A peer without /api/agents falls back to what its limit probes imply.
   const queryClient = useQueryClient()
   const accounts = useQuery({ ...agentsQuery(machine.id), enabled: machine.online }).data
@@ -212,46 +184,23 @@ function AgentsGrid({ machine, agents }: { machine: Machine; agents: MachineAgen
   const signingInAccount = accounts?.find((account) => account.harness === signingIn)
   return (
     <>
-      <DataGrid aria-label="Agents" className="min-w-100 max-[760px]:min-w-0">
-        <DataGridHead>
-          <DataGridRow>
-            <DataGridHeaderCell className="w-28">Agent</DataGridHeaderCell>
-            <DataGridHeaderCell className="w-28">Version</DataGridHeaderCell>
-            <DataGridHeaderCell>Account</DataGridHeaderCell>
-          </DataGridRow>
-        </DataGridHead>
-        <tbody>
-          {agents.map((agent) => {
-            const account = accounts?.find((item) => item.harness === agent.harness)
-            return (
-              <DataGridRow key={agent.harness}>
-                <DataGridCell className="font-medium">{harnessName(agent.harness)}</DataGridCell>
-                <DataGridCell className={agent.installed ? "tabular-nums" : "text-(--fg3)"}>{agent.installed ? agent.version || "—" : "Not installed"}</DataGridCell>
-                <DataGridCell>
-                  {account?.installed ? (
-                    account.signedIn ? (
-                      <span className="flex min-w-0 items-center gap-(--s2)">
-                        <span className="truncate" title={account.label}>{account.label || "Signed in"}</span>
-                        {account.signOut && (
-                          <Button type="button" size="sm" variant="ghost" className="shrink-0" disabled={signOut.isPending && signOut.variables === agent.harness} onClick={() => setSigningOut(agent.harness)}>Sign out…</Button>
-                        )}
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-(--s2)">
-                        {!account.checkRequired && <StatusGlyph state="needsYou" />}
-                        <span className="text-(--fg2)">{account.checkRequired ? "Unchecked" : "Not signed in"}</span>
-                        {account.methods.length > 0 && (
-                          <Button type="button" size="sm" variant="ghost" onClick={() => setSigningIn(agent.harness)}>Sign in…</Button>
-                        )}
-                      </span>
-                    )
-                  ) : agent.installed && <span className="text-(--fg3)">—</span>}
-                </DataGridCell>
-              </DataGridRow>
-            )
-          })}
-        </tbody>
-      </DataGrid>
+      <ul aria-label="Agents" className="mt-(--s5)">
+        {agents.filter((agent) => agent.installed).map((agent) => {
+          const account = accounts?.find((item) => item.harness === agent.harness)
+          const signedOut = account?.installed && !account.signedIn && !account.checkRequired
+          const name = harnessName(agent.harness)
+          return (
+            <li key={agent.harness} className="flex min-h-14 min-w-0 items-center gap-(--s4)">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{name}</span>
+                <span className="block truncate text-(length:--t-meta) text-(--text2)">{[agent.version, account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : signedOut ? "signed out" : undefined].filter(Boolean).join(" · ")}</span>
+              </span>
+              {signedOut && account.methods.length > 0 && <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`Sign in to ${name}`} onClick={() => setSigningIn(agent.harness)}>Sign in</Word>}
+              {account?.signedIn && account.signOut && <Word className="text-(--text2)" aria-label={`Sign out of ${name}`} disabled={signOut.isPending && signOut.variables === agent.harness} onClick={() => setSigningOut(agent.harness)}>Sign out…</Word>}
+            </li>
+          )
+        })}
+      </ul>
       <ConfirmAlert open={signingOut !== undefined} onOpenChange={(open) => { if (!open) setSigningOut(undefined) }}>
         {signingOut && (
           <ConfirmAlertContent

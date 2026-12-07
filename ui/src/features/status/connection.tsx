@@ -35,17 +35,17 @@ export function ConnectionItem() {
   return (
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          render={<button type="button" aria-label={label} title={title} className="activity-in inline-flex size-(--ctl-h) shrink-0 items-center justify-center rounded-full hover:bg-(--hover)" />}
+          render={<button type="button" aria-label={label} title={title} className="activity-in inline-flex size-(--ctl-h) shrink-0 items-center justify-center hover:bg-(--hover)" />}
         >
           <span
             aria-hidden
             className={cn(
-              "inline-block size-(--s3) shrink-0 rounded-full border",
+              "inline-block size-(--s3) shrink-0 border",
               "border-dashed border-(--fg3)", // shown only when something is down
             )}
           />
         </PopoverTrigger>
-        <PopoverContent side="bottom" align="end" className="w-70 rounded-(--r-pop) bg-(--raised) p-(--s4) shadow-(--e-pop) ring-0">
+        <PopoverContent side="bottom" align="end" className="w-70 bg-(--raised) p-(--s4) shadow-(--e-pop) ring-0">
           {paused && (
             <div className="flex flex-col items-start gap-(--s2)">
               <p className="text-(length:--fs-sm) text-(--fg2)">
