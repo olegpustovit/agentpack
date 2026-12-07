@@ -240,11 +240,12 @@ func TestExecOnAnotherMachineSwitchIsReadOnEveryCall(t *testing.T) {
 	}
 }
 
-func TestExecOnAnotherMachineMapsAnOldAndAnUnreachablePeer(t *testing.T) {
-	for status, want := range map[int]string{http.StatusNotFound: "kyiv-grid needs update", http.StatusBadGateway: "kyiv-grid is offline", http.StatusServiceUnavailable: "kyiv-grid is offline"} {
+func TestExecOnAnotherMachineReportsDeliveryFailures(t *testing.T) {
+	const ambiguous = "The machine stopped responding. The request may have gone through."
+	for status, want := range map[int]string{http.StatusNotFound: "kyiv-grid needs update", http.StatusBadGateway: ambiguous, http.StatusServiceUnavailable: "kyiv-grid is offline"} {
 		one, _, idTwo, calls := remoteExec(t)
 		one.gateway.mcpNodes = func(string) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "from the peer", status) })
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, ambiguous, status) })
 		}
 		if _, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "ls", Cwd: "/tmp", Node: idTwo}); err == nil || err.Error() != want {
 			t.Fatalf("status %d: error = %v, want %q", status, err, want)

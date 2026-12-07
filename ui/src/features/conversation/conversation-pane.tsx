@@ -185,7 +185,8 @@ export default function ConversationPane({
     observer.observe(thread)
     return () => observer.disconnect()
   }, [])
-  const readOnly = unavailable || info?.reachable === false || Boolean(info?.archived_at)
+  const offline = unavailable || info?.reachable === false
+  const readOnly = offline || Boolean(info?.archived_at)
   // A starting chat accepts text before the worker completes its handshake.
   const starting = !readOnly && info?.conversation_state === "starting" && !info.ended_at
   const live = !readOnly && !starting && info?.state.running === true
@@ -342,7 +343,7 @@ export default function ConversationPane({
     if (resumable) resume.mutate(text)
     else submitPrompt({ text, attachments: [], clearComposer: false })
   }
-  const { git, canLoad: canLoadGit, details: gitDetails } = useSessionGit(machine, sessionId, info)
+  const { git, canLoad: canLoadGit, details: gitDetails } = useSessionGit(machine, sessionId, info, offline)
   const branch = branchLine(git)
   const [renaming, setRenaming] = useState(false)
   const machineName = machines.find((candidate) => candidate.id === machine)?.name ?? machine
@@ -350,7 +351,7 @@ export default function ConversationPane({
     ...info,
     machine,
     machineName,
-    offline: unavailable || info.reachable === false,
+    offline,
   }
   const canRename = Boolean(listed && sessionRules(listed).rename && !subagentId)
   const changedFiles = new Set(listDiffChanges(parent.items).map((change) => change.path)).size
@@ -692,6 +693,7 @@ export default function ConversationPane({
           info={info}
           machine={machine}
           open={inspectorOpen}
+          offline={offline}
           sessionId={sessionId}
           readOnly={readOnly || needsUpdate}
           onOpenReview={(path) => openReview(path)}

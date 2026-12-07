@@ -190,8 +190,20 @@ func (g *Gateway) serveSessions(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) serveSessionRow(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	node := r.URL.Query().Get("node")
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		meshReadError(w, r, err)
+		return
+	}
 	info, err := session.ScanSession(g.store.Reader.QueryRowContext(ctx, "SELECT "+session.SessionColumns+" FROM sessions WHERE id=? AND hidden=0", r.PathValue("id")))
 	if errors.Is(err, sql.ErrNoRows) {
+		// A newly started chat may be visible on its owner before the row arrives here.
+		if node != "" && node != local {
+			w.Header().Del("Cache-Control")
+			g.tailnet.Proxy(w, r, g.store, g, node)
+			return
+		}
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
@@ -199,21 +211,12 @@ func (g *Gateway) serveSessionRow(w http.ResponseWriter, r *http.Request) {
 		meshReadError(w, r, err)
 		return
 	}
-	if node := r.URL.Query().Get("node"); node != "" && node != info.NodeID {
+	if node != "" && node != info.NodeID {
 		http.Error(w, "session belongs to another node", http.StatusBadRequest)
 		return
 	}
-	local, err := g.store.NodeID(ctx)
-	if err != nil {
-		meshReadError(w, r, err)
-		return
-	}
-	info.Reachable, info.LastSync = g.nodeContact(info.NodeID, local)
-	if !info.EndedAt.IsZero() {
-		info.State.Running, info.State.Restarting = false, false
-	}
 	info.ResumePending = g.ResumePending(info.ID)
-	network.WriteJSON(w, publicSession(info))
+	network.WriteJSON(w, g.listedSession(info, local))
 }
 
 func (g *Gateway) meshRecent(ctx context.Context, node string) ([]network.RecentFolder, error) {
@@ -278,14 +281,6 @@ func (g *Gateway) routeMeshRequest(w http.ResponseWriter, r *http.Request) (*htt
 		return r, true, nil
 	}
 	history := r.Pattern == "GET /api/sessions/{id}/conversation"
-	if history && (!info.ArchivedAt.IsZero() || !network.IsConversationStream(r)) {
-		if node != "" && node != info.NodeID {
-			http.Error(w, "session belongs to another node", http.StatusBadRequest)
-			return r, true, nil
-		}
-		g.serveStoredSessionConversation(w, r, info, false)
-		return r, true, nil
-	}
 	if r.Pattern == "GET /api/sessions/{id}/blobs/{sha}" {
 		g.serveBlob(w, r)
 		return r, true, nil
@@ -293,9 +288,23 @@ func (g *Gateway) routeMeshRequest(w http.ResponseWriter, r *http.Request) (*htt
 	if r.Pattern == "GET /api/sessions/{id}/blobs/{sha}/held" {
 		return r, false, nil
 	}
+	if node != "" && node != info.NodeID {
+		http.Error(w, "session belongs to another node", http.StatusBadRequest)
+		return r, true, nil
+	}
+	if history && (!info.ArchivedAt.IsZero() || !network.IsConversationStream(r)) {
+		g.serveStoredSessionConversation(w, r, info, false)
+		return r, true, nil
+	}
 	local, err := g.nodeID(r.Context())
 	if err != nil {
 		return r, false, err
+	}
+	localPatch := r.Pattern == "PATCH /api/sessions/{id}"
+	if node != "" && (info.NodeID == local || localPatch) {
+		query := r.URL.Query()
+		query.Del("node")
+		r.URL.RawQuery = query.Encode()
 	}
 	if info.NodeID == local {
 		if history {
@@ -304,25 +313,10 @@ func (g *Gateway) routeMeshRequest(w http.ResponseWriter, r *http.Request) (*htt
 		}
 		return r, false, nil
 	}
-	if node != "" && node != info.NodeID {
-		http.Error(w, "session belongs to another node", http.StatusBadRequest)
-		return r, true, nil
-	}
-	if r.Pattern == "PATCH /api/sessions/{id}" {
-		query := r.URL.Query()
-		query.Del("node")
-		r.URL.RawQuery = query.Encode()
+	if localPatch {
 		return r, false, nil
 	}
-	online, _ := g.nodeContact(info.NodeID, local)
-	if history && !online {
-		g.serveStoredSessionConversation(w, r, info, false)
-		return r, true, nil
-	}
-	if !online {
-		http.Error(w, "owning machine is offline", http.StatusServiceUnavailable)
-		return r, true, nil
-	}
+	// Replication can be stale during a restart. The peer proxy checks live reachability.
 	g.tailnet.Proxy(w, r, g.store, g, info.NodeID)
 	return r, true, nil
 }

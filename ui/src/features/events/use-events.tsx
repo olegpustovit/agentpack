@@ -117,6 +117,7 @@ function dispatch(queryClient: QueryClient, msg: EventMessage) {
     invalidate(queryClient, ["nodes"])
     invalidate(queryClient, ["topology"])
     invalidate(queryClient, ["replication"])
+    for (const key of STATE_FAMILIES.sessions!) invalidate(queryClient, key)
     return
   }
   // Chat shells are sessions of the chat's machine; they live outside the sessions key.

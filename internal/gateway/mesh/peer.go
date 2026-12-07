@@ -49,7 +49,10 @@ func (c *Cache) Proxy(w http.ResponseWriter, r *http.Request, store *state.Store
 	}
 	target, err := c.Target(r.Context(), store, id)
 	if err != nil {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/conversation") && host.MeshPeer(id) {
+		if r.Context().Err() != nil {
+			return
+		}
+		if canServeSavedConversation(r, host, id) {
 			host.ServeConversation(w, r)
 			return
 		}
@@ -57,7 +60,12 @@ func (c *Cache) Proxy(w http.ResponseWriter, r *http.Request, store *state.Store
 		if host.MeshPeer(id) {
 			status = http.StatusServiceUnavailable
 		}
-		http.Error(w, err.Error(), status)
+		w.Header().Set("Cache-Control", "no-store")
+		if event := obs.From(r.Context()); event != nil {
+			event.Set("peer", id)
+			event.Fail(err)
+		}
+		http.Error(w, "The machine is unavailable. Try again when it reconnects.", status)
 		return
 	}
 	ProxyTo(w, r, host, id, target)
@@ -66,6 +74,7 @@ func (c *Cache) Proxy(w http.ResponseWriter, r *http.Request, store *state.Store
 // ProxyTo forwards r to the gateway at target, carrying the caller's account but never its credentials.
 func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, target *url.URL) {
 	address := target.Host
+	savedConversation := canServeSavedConversation(r, host, id)
 	proxy := &httputil.ReverseProxy{}
 	proxy.Rewrite = func(out *httputil.ProxyRequest) {
 		out.SetURL(target)
@@ -100,19 +109,31 @@ func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, targe
 	}
 	proxy.Transport = host.RequestTransport(r.Method, r.URL.Path)
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
-		if event := obs.From(r.Context()); event != nil {
-			event.Fail(err)
+		if r.Context().Err() != nil {
+			return
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/conversation") && host.MeshPeer(id) {
+		if savedConversation {
 			host.ServeConversation(w, r)
 			return
 		}
-		log.Printf("tailnet proxy failed for node %s: %v", id, err)
+		if event := obs.From(r.Context()); event != nil {
+			event.Set("peer", id)
+			event.Fail(err)
+		}
 		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "remote node connection failed; the gateway logged the network error", http.StatusBadGateway)
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			http.Error(w, "The machine is offline or restarting. Try again when it reconnects.", http.StatusServiceUnavailable)
+			return
+		}
+		message := "The machine stopped responding. Try again in a moment."
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			message = "The machine stopped responding. The request may have gone through."
+		}
+		http.Error(w, message, http.StatusBadGateway)
 	}
 	proxy.ModifyResponse = func(response *http.Response) error {
-		if response.StatusCode >= 500 && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/conversation") && host.MeshPeer(id) {
+		if response.StatusCode >= 500 && savedConversation {
 			return errors.New("remote conversation is temporarily unavailable")
 		}
 
@@ -128,6 +149,10 @@ func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, targe
 		return nil
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+func canServeSavedConversation(r *http.Request, host Host, id string) bool {
+	return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/conversation") && host.MeshPeer(id)
 }
 
 // closeUpgradeOnEnd holds an upgraded proxy connection open until its request ends, and closes it

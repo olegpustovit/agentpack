@@ -16,6 +16,9 @@ describe("api errors", () => {
     await expect(api("/api/agent-sessions", { machine: "node-123" })).rejects.toThrow(
       "The gateway didn't answer. It may be restarting; try again in a moment.",
     )
+    await expect(api("/api/sessions/s1/conversation/prompt", { body: { text: "hello" } })).rejects.toThrow(
+      "The gateway stopped responding. The request may have gone through.",
+    )
     respond(page, 524)
     await expect(api("/api/projects")).rejects.toThrow(
       "The machine took too long to answer. Try again in a moment.",

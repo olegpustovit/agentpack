@@ -676,6 +676,9 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 					Schema: update.Schema, Version: update.Next, Lag: update.lag,
 				}
 				g.replicaStatus.Store(peer, contact)
+				if !prior.Reachable {
+					g.emitEvent(eventMessage{Topic: "nodes"})
+				}
 				if !known || prior.Error != "" || !prior.Reachable || prior.Lag != contact.Lag || prior.Schema != contact.Schema {
 					g.emitEvent(eventMessage{Topic: "replication"})
 				}
@@ -703,6 +706,9 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 			delay = time.Second
 		}
 		g.replicaStatus.Store(peer, contact)
+		if prior.Reachable != contact.Reachable {
+			g.emitEvent(eventMessage{Topic: "nodes"})
+		}
 		if !known || prior.Reachable != contact.Reachable || peerPullFailureMessage(prior.Error) != failure ||
 			prior.NeedsUpdate != contact.NeedsUpdate || prior.Schema != contact.Schema || prior.Lag != contact.Lag {
 			g.emitEvent(eventMessage{Topic: "replication"})

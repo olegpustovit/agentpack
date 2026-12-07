@@ -1,12 +1,15 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"tailscale.com/client/local"
 )
 
 func TestMeshReadsSurviveOwnerShutdownAndRefuseWrites(t *testing.T) {
@@ -79,6 +83,10 @@ func TestMeshReadsSurviveOwnerShutdownAndRefuseWrites(t *testing.T) {
 			t.Fatalf("offline read %s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
+	row := request("GET", "/api/sessions/session-remote?node=remote", "")
+	if row.Code != 200 || !strings.Contains(row.Body.String(), `"reachable":false`) || !strings.Contains(row.Body.String(), "Saved chat") {
+		t.Fatalf("offline session row: %d %s", row.Code, row.Body)
+	}
 	for _, suffix := range []string{"", "?node=remote", "?node=remote&stream=1"} {
 		w := request("GET", "/api/sessions/session-remote/conversation"+suffix, "")
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "persisted history") {
@@ -125,6 +133,79 @@ func TestMeshReadsSurviveOwnerShutdownAndRefuseWrites(t *testing.T) {
 				t.Fatalf("closed=%t in %s: %d %s", closed, path, w.Code, w.Body)
 			}
 		}
+	}
+}
+
+func TestMeshSessionWriteUsesReachableOwnerWithoutRecentReplication(t *testing.T) {
+	const id = "session-remote"
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	owner := session.BrowserActor(testBrowserEmail)
+	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, StartedBy: &owner}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.Exec("UPDATE sessions SET node_id='remote' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mesh.WriteSharingConfig(g.store, mesh.SharingConfig{Enabled: true, Allow: []string{"remote"}}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/sessions/" + id + "/conversation/prompt"
+	var calls atomic.Int32
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path || r.URL.Query().Has("node") || r.Header.Get("X-Agentpack-User") != testBrowserEmail || r.Header.Get("Authorization") != "" {
+			t.Error("request did not preserve the path and trusted actor")
+		}
+		if calls.Add(1) == 1 {
+			http.Error(w, "peer handled the request", http.StatusConflict)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(peer.Close)
+	var dialer net.Dialer
+	tailnet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"BackendState":"Running","Self":{"ID":"local"},"Peer":{"nodekey:%s":{"ID":"remote","Online":true,"TailscaleIPs":["100.64.0.2"]}}}`, strings.Repeat("1", 64))
+	}))
+	t.Cleanup(tailnet.Close)
+	mesh.Tailscale = local.Client{UseSocketOnly: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", tailnet.Listener.Addr().String())
+	}}
+	transport := mesh.MutationTransport
+	isolated := transport.Clone()
+	isolated.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		if addr != net.JoinHostPort("100.64.0.2", mesh.Port) {
+			return nil, fmt.Errorf("unexpected peer address %s", addr)
+		}
+		return dialer.DialContext(ctx, "tcp", peer.Listener.Addr().String())
+	}
+	mesh.MutationTransport = isolated
+	t.Cleanup(func() {
+		isolated.CloseIdleConnections()
+		mesh.MutationTransport, mesh.Tailscale = transport, noTailscale()
+	})
+	request := func(node string, status int, message string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, origin.String()+path+"?node="+node, strings.NewReader(`{"text":"hello"}`))
+		r.Header.Set("Authorization", "Bearer "+g.local.Secret)
+		w := httptest.NewRecorder()
+		g.Handler().ServeHTTP(w, r.WithContext(session.WithActor(r.Context(), owner)))
+		if w.Code != status || !strings.Contains(w.Body.String(), message) {
+			t.Fatalf("session write: got %d %s, want %d %q", w.Code, w.Body, status, message)
+		}
+	}
+	request("wrong", http.StatusBadRequest, "session belongs to another node")
+	request("remote", http.StatusConflict, "peer handled the request")
+	request("remote", http.StatusBadGateway, "The request may have gone through")
+	peer.Close()
+	request("remote", http.StatusServiceUnavailable, "The machine is offline or restarting")
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("peer saw %d calls, want 2", got)
 	}
 }
 

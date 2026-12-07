@@ -279,7 +279,7 @@ func TestExecCancelledRequestKillsTheCommandAndFailsTheRow(t *testing.T) {
 	f.waitFor(t, "tool_call_update", func(update map[string]any) bool { return update["status"] == "failed" })
 }
 
-func TestExecWithoutARunningAgentIsRefused(t *testing.T) {
+func TestExecWithoutChatShellAsksToRestart(t *testing.T) {
 	f := newShellFixture(t)
 	conv := NewConversationSession(nil, nil)
 	worker, err := WorkerHandler(t.Context(), nil, conv, strings.Repeat("s", 64), t.TempDir())
@@ -289,7 +289,7 @@ func TestExecWithoutARunningAgentIsRefused(t *testing.T) {
 	server := httptest.NewServer(worker)
 	defer server.Close()
 	f.url = server.URL
-	if status, _, body := f.exec(t, ExecRequest{Cmd: "true"}); status != http.StatusConflict || !strings.Contains(body, "not running") {
+	if status, _, body := f.exec(t, ExecRequest{Cmd: "true"}); status != http.StatusConflict || !strings.Contains(body, "Restart the chat") {
 		t.Fatalf("status=%d body=%q", status, body)
 	}
 }

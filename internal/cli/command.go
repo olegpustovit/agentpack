@@ -253,7 +253,7 @@ func addGatewayCommands(root *cobra.Command, leaf func(use, short string) *cobra
 		command.Hidden = true
 		gateway.AddCommand(command)
 	}
-	for _, action := range []string{"start", "stop", "status", "stop-agents", "serve", "passwd EMAIL", "whoami EMAIL", "join NODE", "reset-owner"} {
+	for _, action := range []string{"start", "stop", "restart", "status", "stop-agents", "serve", "passwd EMAIL", "whoami EMAIL", "join NODE", "reset-owner"} {
 		command := leaf(action, "Gateway "+action)
 		if action == "serve" {
 			addStringFlag(command, "listen", "ADDRESS", "listen address (default 127.0.0.1:7420)")

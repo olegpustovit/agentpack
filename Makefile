@@ -21,7 +21,7 @@ help:
 	@echo "  build           build agentpack"
 	@echo "  install         release, then copy binary to INSTALL_DIR ($(INSTALL_DIR))"
 	@echo "  uninstall       remove binary from INSTALL_DIR"
-	@echo "  dev-deploy      ui-stage + install and restart the gateway here, deploy the checkout to oracle-vm and install its CLI there"
+	@echo "  dev-deploy      install here, deploy to oracle-vm, then schedule the local gateway restart"
 	@echo "  local-release   build every platform locally here and install on HOSTS=\"host ...\""
 	@echo ""
 	@echo "Quality gates (local; CI only builds releases):"
@@ -125,10 +125,9 @@ dev-deploy:
 	$(MAKE) ui-stage
 	./scripts/local-release.sh --check-cutover-only oracle-vm $(HOSTS)
 	$(MAKE) install
-	"$(INSTALL_DIR)/$(BINARY)" gateway stop
-	"$(INSTALL_DIR)/$(BINARY)" gateway start
 	"$(INSTALL_DIR)/$(BINARY)" deploy
 	ssh -o BatchMode=yes oracle-vm "sh -c 'set -e; cd ~/.local/bin; for t in ap agentpack; do [ \$$t = agentpack ] && [ ! -f agentpack ] && continue; cp ~/.local/lib/agentpack/agentpack .\$$t.new; mv -f .\$$t.new \$$t; done; ./ap --version'"
+	"$(INSTALL_DIR)/$(BINARY)" gateway restart
 
 local-release:
 	./scripts/local-release.sh $(HOSTS)

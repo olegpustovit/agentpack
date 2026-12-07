@@ -63,7 +63,7 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 		return runner.runSharing(ctx, arguments[1:])
 	}
 	if len(arguments) == 0 {
-		return 2, errors.New("expected gateway serve, install, uninstall, start, stop, status, stop-agents, passwd, user, or reset-owner")
+		return 2, errors.New("expected gateway serve, install, uninstall, start, stop, restart, status, stop-agents, passwd, user, or reset-owner")
 	}
 	home, err := paths.UserAgentpackHome()
 	if err != nil {
@@ -119,6 +119,12 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 			return 1, err
 		}
 		return 0, runner.printGatewayClaim(ctx, home)
+	case "restart":
+		if err := scheduleGatewayRestart(home, executable); err != nil {
+			return 1, err
+		}
+		fmt.Fprintln(runner.Stdout, "Gateway restart scheduled")
+		return 0, nil
 	case "restart-after-update":
 		// The public deployment owns its fixed listener and service environment.
 		if runtime.GOOS == "linux" && os.Getenv("AGENTPACK_PUBLIC_URL") != "" {
@@ -129,7 +135,7 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 				return 0, gateway.WaitForGateway(ctx, home)
 			}
 		}
-		if !gatewayServiceAvailable(ctx, runtime.GOOS) {
+		if _, err := gateway.NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
 			if err := gateway.StopGateway(ctx, home); err != nil {
 				return 1, err
 			}

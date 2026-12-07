@@ -5,6 +5,7 @@ test("replicated offline chat survives reload, keeps history and refuses all inp
   await mockAPI(page)
   const reads: string[] = []
   const writes: string[] = []
+  const gitReads: string[] = []
   await page.route("**/api/nodes*", (route) => route.fulfill({ json: [{ id: "asleep", name: "Sleeping computer", online: false, main: true }] }))
   await page.route("**/api/sessions", (route) => {
     reads.push(route.request().url())
@@ -16,6 +17,10 @@ test("replicated offline chat survives reload, keeps history and refuses all inp
       {seq: 1, kind: "agent_message_chunk", payload: {text: {text: "Saved while online"}}},
       {seq: 2, kind: "permission_request", payload: {requestId: "p1", tool: "Read file", options: [{id: "allow", label: "Allow once"}]}},
     ].map((row) => JSON.stringify(row)).join("\n") })
+  })
+  await page.route("**/api/sessions/*/git**", (route) => {
+    gitReads.push(route.request().url())
+    return route.fulfill({ json: { available: false } })
   })
   await page.goto("/sessions/asleep/saved-chat")
   await expect(page.getByText("Saved while online", { exact: true })).toBeVisible()
@@ -31,6 +36,7 @@ test("replicated offline chat survives reload, keeps history and refuses all inp
   await expect(page.getByText("Saved while online", { exact: true })).toBeVisible()
   await expect(page.getByText(/Offline · saved history · Last seen/)).toBeVisible()
   expect(writes).toEqual([])
+  expect(gitReads).toEqual([])
 })
 
 test("legacy Library peers require explicit mesh approval", async ({ page }) => {

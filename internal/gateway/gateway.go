@@ -491,6 +491,7 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 			}
 		}
 		if node := r.URL.Query().Get("node"); node != "" && strings.HasPrefix(r.URL.Path, "/api/") &&
+			row.pattern != "GET /api/sessions/{id}" &&
 			!(r.Method == http.MethodGet && meshListRoute(r.URL.Path) && (isSessionHistory(r) || g.peer(node).Mesh)) {
 			w.Header().Del("Cache-Control") // the peer's Cache-Control passes through unchanged
 			g.tailnet.Proxy(w, r, g.store, g, node)
@@ -533,6 +534,9 @@ func badRequest(w http.ResponseWriter, message string) {
 }
 
 func fail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
 	if event := obs.From(r.Context()); event != nil {
 		event.Fail(err)
 	}
