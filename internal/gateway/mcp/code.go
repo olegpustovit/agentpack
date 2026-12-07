@@ -731,10 +731,11 @@ func cellError(message, stack string) codeExecuteOut {
 }
 
 type codeShellInput struct {
-	Cmd       string `json:"cmd"`
-	Cwd       string `json:"cwd,omitempty"`
-	TimeoutMS int    `json:"timeout_ms,omitempty"`
-	Node      string `json:"node,omitempty"`
+	Cmd                   string `json:"cmd"`
+	Cwd                   string `json:"cwd,omitempty"`
+	TimeoutMS             int    `json:"timeout_ms,omitempty"`
+	Node                  string `json:"node,omitempty"`
+	RequireCompleteOutput bool   `json:"require_complete_output,omitempty" jsonschema:"Fail if the shell output was truncated. Use for exact data such as base64."`
 }
 
 // codeShellOut is sh's result for scripts: network.ExecResult without Output, which repeats
@@ -744,9 +745,10 @@ type codeShellOut struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated"`
+	Warning   string `json:"warning,omitempty"`
 }
 
-const codeShellDescription = "Run a shell command through the chat's worker, in the chat folder unless cwd; returns {exit_code, stdout, stderr, truncated}"
+const codeShellDescription = "Run a shell command through the chat's worker, in the chat folder unless cwd; returns {exit_code, stdout, stderr, truncated, warning?}. Use require_complete_output=true for exact data such as base64, and read large files in chunks."
 
 func codeTools(cat *catalog) []toolCatalogEntry {
 	sh := toolCatalogEntry{
@@ -889,8 +891,15 @@ func (c *codeCell) callShell(ctx context.Context, data json.RawMessage) (json.Ra
 	if out.Stdout == "" && out.Stderr == "" {
 		out.Stdout = out.Output // An older peer answers with the combined output only.
 	}
+	var warning string
+	if out.Truncated {
+		warning = fmt.Sprintf("shell output is incomplete (capture limit: %d bytes); read large files in chunks", network.ShellOutputLimit)
+		if input.RequireCompleteOutput {
+			return nil, errors.New(warning)
+		}
+	}
 	// Color codes only cost the agent tokens.
-	return json.Marshal(codeShellOut{ExitCode: out.ExitCode, Stdout: ansiEscape.ReplaceAllString(out.Stdout, ""), Stderr: ansiEscape.ReplaceAllString(out.Stderr, ""), Truncated: out.Truncated})
+	return json.Marshal(codeShellOut{ExitCode: out.ExitCode, Stdout: ansiEscape.ReplaceAllString(out.Stdout, ""), Stderr: ansiEscape.ReplaceAllString(out.Stderr, ""), Truncated: out.Truncated, Warning: warning})
 }
 
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)

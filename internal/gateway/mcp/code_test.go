@@ -1,13 +1,18 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,12 +31,16 @@ type recordingHost struct {
 	fakeHost
 	execs        []network.ExecRequest
 	legacyOutput bool
+	execDir      string
 	start        func(string, network.CellToolStart) func(json.RawMessage, error)
 	script       func(network.CellScriptUpdate)
 }
 
-func (h *recordingHost) Exec(_ context.Context, _ string, in network.ExecRequest) (network.ExecResult, error) {
+func (h *recordingHost) Exec(ctx context.Context, _ string, in network.ExecRequest) (network.ExecResult, error) {
 	h.execs = append(h.execs, in)
+	if h.execDir != "" {
+		return network.RunCommand(ctx, h.execDir, nil, in)
+	}
 	if h.legacyOutput {
 		return network.ExecResult{Output: "ok"}, nil
 	}
@@ -584,6 +593,71 @@ func TestToolsShPassesCellID(t *testing.T) {
 	}
 	if len(h.execs) != 1 || h.execs[0].Cell == "" {
 		t.Fatalf("execs=%v", h.execs)
+	}
+}
+
+func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("fixture uses Unix shell commands")
+	}
+	m, h := testCodeServer(t)
+	h.execDir = t.TempDir()
+	// This generated LibreOffice PDF can be padded before startxref without moving any objects.
+	pdf, err := os.ReadFile("testdata/shell-capture.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailer := bytes.LastIndex(pdf, []byte("startxref"))
+	if trailer < 0 {
+		t.Fatal("PDF has no startxref")
+	}
+	const size = 5 << 20
+	padded := make([]byte, 0, size)
+	padded = append(padded, pdf[:trailer]...)
+	padded = append(padded, bytes.Repeat([]byte("\n"), size-len(pdf))...)
+	padded = append(padded, pdf[trailer:]...)
+	if err := os.WriteFile(filepath.Join(h.execDir, "proof.pdf"), padded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.codeCat.add(toolCatalogEntry{
+		name: "upload", call: func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
+			var in struct {
+				ContentBase64 string `json:"content_base64"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			data, err := base64.StdEncoding.DecodeString(in.ContentBase64)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(fmt.Sprintf("%x", sha256.Sum256(data)))
+		},
+	})
+	ctx := withChatActor(t, m, "chat-pdf")
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
+		const cmd = "base64 < proof.pdf | tr -d '\\n'";
+		const tail = await tools.sh(cmd);
+		if (!tail.truncated || !tail.warning.includes("1048576 bytes")) throw new Error("missing limit");
+		try {
+			await tools.sh({cmd, require_complete_output: true});
+			throw new Error("incomplete output was accepted");
+		} catch (e) {
+			if (!e.message.includes("1048576 bytes")) throw e;
+		}
+		const parts = [];
+		for (let i = 0; i < 9; i++) {
+			const chunk = await tools.sh({
+				cmd: "dd if=proof.pdf bs=600000 skip=" + i + " count=1 2>/dev/null | base64 | tr -d '\\n'",
+				require_complete_output: true,
+			});
+			if (chunk.exit_code !== 0 || chunk.truncated) throw new Error("failed chunk " + i);
+			parts.push(chunk.stdout);
+		}
+		return await tools.upload({content_base64: parts.join("")});
+	`})
+	if want := fmt.Sprintf("%x", sha256.Sum256(padded)); err != nil || out.Error != "" || out.Result != want {
+		t.Fatalf("result=%v error=%q err=%v, want hash %s", out.Result, out.Error, err, want)
 	}
 }
 

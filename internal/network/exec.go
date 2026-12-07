@@ -78,7 +78,7 @@ func (r ExecResult) ForLog() ExecLogResult {
 const ExecLoggedOutputLimit = 64 << 10
 
 const (
-	shellOutputLimit    = 1 << 20
+	ShellOutputLimit    = 1 << 20
 	defaultShellTimeout = 10 * time.Minute
 	maxShellTimeout     = 30 * time.Minute
 )
@@ -131,7 +131,7 @@ func RunCommand(ctx context.Context, dir string, env []string, req ExecRequest) 
 	return ExecResult{
 		ExitCode: command.ProcessState.ExitCode(),
 		Output:   combined.tail(), Stdout: stdout.tail(), Stderr: stderr.tail(),
-		Truncated: cut || len(combined.data) > shellOutputLimit,
+		Truncated: cut || len(combined.data) > ShellOutputLimit,
 	}, nil
 }
 
@@ -152,13 +152,13 @@ func (w shellWriter) Write(p []byte) (int, error) {
 type shellTail struct{ data []byte }
 
 func (t *shellTail) append(p []byte) {
-	p = p[max(0, len(p)-shellOutputLimit-1):]
-	if len(t.data)+len(p) > 2*shellOutputLimit {
-		t.data = t.data[:copy(t.data, t.data[len(t.data)-shellOutputLimit:])]
+	p = p[max(0, len(p)-ShellOutputLimit-1):]
+	if len(t.data)+len(p) > 2*ShellOutputLimit {
+		t.data = t.data[:copy(t.data, t.data[len(t.data)-ShellOutputLimit:])]
 	}
 	t.data = append(t.data, p...)
 }
 
 func (t *shellTail) tail() string {
-	return string(t.data[max(0, len(t.data)-shellOutputLimit):])
+	return string(t.data[max(0, len(t.data)-ShellOutputLimit):])
 }
