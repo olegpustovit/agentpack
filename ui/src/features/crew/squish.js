@@ -36,7 +36,7 @@ const CREW=[
  [64,{name:'Orbie',hue:232,lobes:0,sats:1,satMode:'orbit',accent:true,lid:.4,mouth:'smile',tilt:10,lumpy:0,ears:'none',peak:0,arms:false,legs:false,antenna:false,squash:0,top:'none',muzzle:false}]
 ].map(([seed,t])=>cute({...generate(seed),...t,seed}));
 // The only change from the lab: saturated colours instead of pastels. Yellows stay light or they turn olive.
-const vivid=(h,d)=>'oklch('+(.7+.15*Math.max(0,Math.cos((h-95)*Math.PI/180))+d).toFixed(3)+' .21 '+h+')';
+const vivid=(h,d)=>'oklch('+(.66+.19*Math.max(0,Math.cos((h-95)*Math.PI/180))+d).toFixed(3)+' .24 '+h+')';
 const tones=(p,id)=>id?['var(--id-'+id+')','color-mix(in oklab,var(--id-'+id+') 72%,#000)','color-mix(in oklab,var(--id-'+id+') 25%,#fff)']
  :[vivid(p.hue,0),vivid(p.hue,-.14),'oklch(.96 .04 '+p.hue+')'];
 let uid=0;

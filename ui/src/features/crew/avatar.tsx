@@ -28,7 +28,7 @@ export function Avatar({ session }: { session: ListedSession }) {
 export function CrewRow() {
   const { agents } = useCrew()
   return (
-    <nav aria-label="Your agents" className="flex shrink-0 flex-wrap items-center gap-(--s1) px-(--margin) pb-(--s2)">
+    <nav aria-label="Your agents" className="flex shrink-0 flex-wrap items-center gap-(--s1) px-(--s5) pb-(--s2) max-[760px]:px-(--margin)">
       {agents.map((agent) => (
         <Link key={agent.id} to="/sessions" search={{ new: "1", with: agent.id }} aria-label={`New chat with ${agent.name}`} title={agent.name}
           className="grid h-(--ctl) min-w-(--ctl) place-items-center hover:bg-(--press) focus-visible:bg-(--press)">
