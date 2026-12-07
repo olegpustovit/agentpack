@@ -1,8 +1,8 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
-import { phoneQuery } from "@/features/shell/use-is-phone"
 
+// Machines are a section of System.
 export const Route = createFileRoute("/_app/machines/")({
   beforeLoad: () => {
-    throw redirect({ to: window.matchMedia(phoneQuery).matches ? "/system" : "/machines/topology", replace: true })
+    throw redirect({ to: "/system", hash: "machines", replace: true })
   },
 })

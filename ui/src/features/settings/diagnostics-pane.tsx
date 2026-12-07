@@ -10,10 +10,8 @@ import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { api, LOCAL, routeMissing } from "@/lib/api"
-import { array, number, object, optional, string } from "@/lib/validate"
 import { plural, relativeTime } from "@/lib/format"
 import { hud } from "@/lib/hud"
-import catalog from "@/generated/ui-catalog.json"
 import { issuesQuery, issueFilters, issueLabels, issueStatus, resolutionError, type DiagnosticIssue, type IssueFilter } from "./diagnostics-model"
 import { LoadError, Pane } from "./panes"
 
@@ -24,7 +22,7 @@ const issueQuery = (fingerprint: string) => queryOptions({
 
 // State events refetch diagnostics; the poll covers only a dropped stream.
 const pollUnlessLive = (live: boolean) => (live ? false : 30_000)
-const route = getRouteApi("/_app/settings/$pane")
+const route = getRouteApi("/_app/system")
 
 export function DiagnosticsPane() {
   const { issue: selected, status: statusParam } = route.useSearch()
@@ -50,7 +48,6 @@ export function DiagnosticsPane() {
             setHighlighted(issue)
             void navigate({ search: (previous) => ({ ...previous, issue }) })
           }} />
-          <InterfaceUsage />
         </div>
       )}
     </Pane>
@@ -61,7 +58,7 @@ function IssueList({ status, highlighted, select }: { status: IssueFilter; highl
   const issues = useQuery({ ...issuesQuery(status), refetchInterval: pollUnlessLive(useEventsConnected()) })
   if (issues.error) return <LoadError what="diagnostic issues" error={issues.error} retry={() => void issues.refetch()} />
   if (!issues.data) return <RowSkeleton lines={2} />
-  if (!issues.data.length) return <Empty title={status === "all" ? "No recorded issues" : `No ${status} issues`}>Recorded failures appear here. Choose another status to see earlier issues.</Empty>
+  if (!issues.data.length) return <p className="py-(--s3) text-[18px] text-(--text2)">{status === "all" ? "No recorded problems." : `No ${status} problems.`}</p>
   return (
     <SourceList aria-label="Diagnostic issues">
       {issues.data.map((issue) => (
@@ -152,7 +149,7 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
             {issue.counts.map((count) => <KeyValue key={count.node_id} label={machineName(count.node_id) ?? "Machine"}><code className="break-all">{count.node_id}</code> · {plural(count.count, "occurrence")} · {count.last_version || "Version unknown"}</KeyValue>)}
           </dl>
         </Section>
-        {issue.sample && <details className="min-w-0 rounded-(--r-pop) border-[0.5px] border-(--sep) p-(--s4)">
+        {issue.sample && <details className="min-w-0 border-[0.5px] border-(--sep) p-(--s4)">
           <summary className="cursor-pointer font-medium">Sample event</summary>
           <p className="mt-(--s3) break-all text-(length:--fs-sm) text-(--fg2)">Fingerprint <code>{issue.fingerprint}</code></p>
           <pre className="mt-(--s3) max-w-full overflow-auto whitespace-pre-wrap break-words text-(length:--fs-sm)">{JSON.stringify(issue.sample, null, 2)}</pre>
@@ -160,88 +157,5 @@ function IssueDetail({ fingerprint, back }: { fingerprint: string; back: () => v
         {!!issue.recent_traces?.length && <Section title="Recent traces"><ul className="flex flex-col gap-(--s2)">{issue.recent_traces.map((trace) => <li key={trace}><code className="break-all">{trace}</code></li>)}</ul></Section>}
       </>}
     </div>
-  )
-}
-
-type UsageRow = { id: string; area: string; label: string; uses: number; days: number }
-const catalogIds = catalog as string[]
-
-const usageQuery = queryOptions({
-  queryKey: ["diagnostics", "ui-usage"],
-  // Go sends null for an empty list; a peer with another shape fails this section only.
-  queryFn: async () => {
-    const data = object(await api<unknown>("/api/ui-usage", { query: { days: "30" } }), "ui usage")
-    return {
-      days: number(data.days, "days"),
-      rows: (optional(data.rows, "rows", array) ?? []).map((value, index) => {
-        const row = object(value, `rows[${index}]`)
-        return { id: string(row.id, "id"), uses: number(row.uses, "uses"), days: number(row.days, "days") }
-      }),
-      viewed: (optional(data.viewed, "viewed", array) ?? []).map((value) => string(value, "viewed")),
-    }
-  },
-  staleTime: 5 * 60_000,
-})
-
-function controlName(id: string) {
-  const [area, ...rest] = id.split(".")
-  return { area: area || id, label: rest.join(" ").replace(/-/g, " ") || id }
-}
-
-function screenOf(id: string) {
-  if (id.startsWith("toolbar.") || id.startsWith("key.")) return "*"
-  if (id.startsWith("settings.") || id.startsWith("machine.")) return "system"
-  if (id.startsWith("sidebar.library") || id.includes("library")) return "library"
-  return "sessions"
-}
-
-function viewedScreens(viewed: string[]) {
-  const screens = new Set<string>()
-  for (const id of viewed) {
-    if (id.includes("sessions")) screens.add("sessions")
-    if (id.includes("library")) screens.add("library")
-    if (id.includes("settings") || id.includes("usage") || id.includes("machines") || id.includes("system")) screens.add("system")
-  }
-  return screens
-}
-
-// What this gateway's browsers use, by control: the evidence for keeping, moving or removing one.
-function InterfaceUsage() {
-  const usage = useQuery(usageQuery)
-  const [all, setAll] = useState(false)
-  if (usage.error) {
-    if (routeMissing(usage.error)) return <Empty title="Needs update">Update agentpack on this gateway to see interface use.</Empty>
-    return <LoadError what="interface usage" error={usage.error} retry={() => void usage.refetch()} />
-  }
-  if (!usage.data) return <RowSkeleton lines={2} />
-  const { days, rows, viewed } = usage.data
-  const enriched: UsageRow[] = rows.map((row) => ({ id: row.id, ...controlName(row.id), uses: row.uses, days: row.days }))
-  const used = new Set(rows.map((row) => row.id))
-  const screens = viewedScreens(viewed)
-  // shortcut: unused only checks coarse sessions/library/system screens, upgrade when catalog carries routes
-  const unused = catalogIds.filter((id) => {
-    if (used.has(id)) return false
-    const screen = screenOf(id)
-    return screen === "*" || screens.has(screen)
-  }).map((id) => ({ id, ...controlName(id) }))
-  const top = all ? enriched : enriched.slice(0, 8)
-  return (
-    <>
-      <FormGroup title={`Interface use · last ${plural(days, "day")}`}
-        action={enriched.length > 8 && <Button type="button" size="sm" variant="ghost" onClick={() => setAll(!all)}>{all ? "Show less" : `Show all ${enriched.length}`}</Button>}
-        footer="Clicks and shortcuts per control on browsers signed in here. No text, titles, prompts or paths are recorded.">
-        {top.map((row) => (
-          <FormRow key={row.id} label={row.label} description={row.area}>
-            <span className="tabular-nums">{row.uses}</span>
-            <span className="w-24 text-end text-(length:--fs-sm) tabular-nums text-(--fg3)">{`${row.days} of ${days} days`}</span>
-          </FormRow>
-        ))}
-      </FormGroup>
-      {unused.length > 0 && (
-        <FormGroup title={`Not used · ${unused.length}`} footer="Shown on screen but never clicked in this window: candidates to remove or fold into a menu.">
-          {unused.map((row) => <FormRow key={row.id} label={row.label} description={row.area} />)}
-        </FormGroup>
-      )}
-    </>
   )
 }

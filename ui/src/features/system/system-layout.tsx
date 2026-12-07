@@ -1,19 +1,25 @@
 import type { ReactNode } from "react"
+import { Link, useRouterState } from "@tanstack/react-router"
 import { ListDetail } from "@/features/shell/list-detail"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { SystemSidebar } from "./system-sidebar"
+import { cn } from "@/lib/utils"
 
-// Usage, machines and settings beside one rail. Five fixed destinations need no resizable sidebar;
-// phones keep the list that leads to each page.
+const sections = ["usage", "machines", "settings"] as const
+
+// Desktop: the section words are the left column. A phone shows the page itself and scrolls.
 export default function SystemLayout({ children }: { children: ReactNode }) {
-  if (useIsPhone()) return <ListDetail list={<SystemSidebar />}>{children}</ListDetail>
-  return (
-    <div className="flex h-full min-h-0">
-      <SystemSidebar />
-      <div className="min-w-0 flex-1 pe-(--gutter)">
-        {/* The page: the one raised surface. Everything around it is canvas. */}
-        <div data-slot="page" className="h-full min-h-0 overflow-hidden rounded-(--r-page) bg-(--page) shadow-(--e-page)">{children}</div>
-      </div>
-    </div>
+  const phone = useIsPhone()
+  const { path, hash } = useRouterState({ select: (state) => ({ path: state.location.pathname, hash: state.location.hash }) })
+  const current = path !== "/system" ? "machines" : sections.find((id) => id === hash) ?? (hash ? "settings" : "usage")
+  const words = (
+    <nav aria-label="System" className="flex flex-col items-start px-(--margin) pt-8">
+      {sections.map((id) => (
+        <Link key={id} to="/system" hash={id} aria-current={id === current ? "true" : undefined}
+          className={cn("min-h-14 text-[40px] leading-tight tracking-[-0.03em] capitalize", id === current ? "font-[650] text-(--text)" : "text-(--text2) hover:text-(--text)")}>
+          {id}
+        </Link>
+      ))}
+    </nav>
   )
+  return <ListDetail list={phone && path === "/system" ? children : words}>{children}</ListDetail>
 }

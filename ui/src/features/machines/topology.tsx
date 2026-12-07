@@ -1,29 +1,25 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
 import { hud } from "@/lib/hud"
-import { useIsPhone } from "@/features/shell/use-is-phone"
-import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow, Inspector } from "@/components/kit/data"
-import { Banner, RowSkeleton } from "@/components/kit/feedback"
-import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
-import { StatusGlyph } from "@/components/kit/status-dot"
+import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { useEventsConnected } from "@/features/events/use-events"
 import { replicationQuery } from "@/features/sessions/package-queries"
+import { useListedSessions } from "@/features/sessions/queries"
+import { Word } from "@/features/system/row"
+import { Chapter } from "@/features/system/system-page"
 import { useGatewayActions } from "@/features/settings/actions"
 import { settingsQuery } from "@/features/settings/queries"
-import { ToolbarSlot, ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { api, errorText, LOCAL } from "@/lib/api"
 import type { TailnetNode } from "@/lib/api-types"
 import { useNow } from "@/lib/use-now"
+import { cn } from "@/lib/utils"
 import { machinesToUpdate, nodesQuery, topologyQuery, useAgentpackVersions, useMachines } from "./queries"
-import { getUpdateJob, isUpdateJobActive, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
+import { getUpdateJob, isUpdateJobActive, restoreUpdateJobs, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
 import { machinePeers, meshState, type MeshState } from "./topology-model"
 
-// The mesh on one page: every machine with its version and sync, where it is enrolled and removed.
-export function TopologyView() {
-  const isPhone = useIsPhone()
+// Is everything up and joined: each machine's name and the one phrase about it.
+export function MachinesSection() {
   const live = useEventsConnected()
   const queryClient = useQueryClient()
   const topology = useQuery(topologyQuery(live))
@@ -32,8 +28,9 @@ export function TopologyView() {
   const replication = useQuery({ ...replicationQuery, refetchInterval: live ? false : 30_000 }).data
   const settings = useQuery(settingsQuery).data
   const versionOf = useAgentpackVersions()
+  const sessions = useListedSessions().sessions
+  useEffect(() => restoreUpdateJobs(queryClient), [queryClient])
   const now = useNow(true, 15_000)
-  const [removed, setRemoved] = useState("")
   const data = topology.data
   const targets = machinesToUpdate(machines)
   const updateAll = useMutation({
@@ -55,14 +52,13 @@ export function TopologyView() {
 
   if (!data) {
     return (
-      <div className="p-(--s6)">
-        {topology.error ? <Banner tone="danger">{`Couldn't load topology: ${topology.error.message}`}</Banner> : <RowSkeleton lines={2} />}
-      </div>
+      <Chapter id="machines" title="Machines">
+        {topology.error && <p className="text-[18px]">{`Couldn't load machines: ${topology.error.message}`}</p>}
+      </Chapter>
     )
   }
 
   const peers = machinePeers(data.peers, machines.filter((machine) => machine.id !== LOCAL))
-  const reachable = peers.filter((peer) => peer.state === "reachable").length
   const enrolled = new Map((replication?.peers ?? []).map((peer) => [peer.node, peer] as const))
   const sharing = settings?.sharing_enabled !== false
   const canManage = settings?.can_manage !== false
@@ -85,128 +81,64 @@ export function TopologyView() {
     })),
   ]
 
+  const running = (id: string) => sessions.filter((session) => session.machine === id && session.state.running).length
   return (
-    <div className="h-full min-h-0 overflow-y-auto">
-      <Inspector className="min-[1260px]:grid-cols-1">
-        <ToolbarTitle title="Machines" subtitle={`${reachable} reachable · ${peers.length - reachable} offline`} />
-        <ToolbarSlot>
-          {(targets.length > 0 || updateAll.isPending) && (
-            <Button size="sm" disabled={updateAll.isPending} onClick={() => updateAll.mutate()}>
-              {updateAll.isPending ? "Updating…" : `Update all (${targets.length})`}
-            </Button>
-          )}
-        </ToolbarSlot>
-        {topology.error && <Banner tone="danger">{`Couldn't refresh topology: ${topology.error.message}`}</Banner>}
-        {!sharing && <Banner tone="warn" action={<Link className="text-(--accent)" to="/settings/$pane" params={{ pane: "sharing" }}>Open Sharing</Link>}>Turn on Tailscale sharing to add machines.</Banner>}
-        {removed && (
-          <Banner tone="warn" action={<Link className="text-(--accent)" to="/settings/$pane" params={{ pane: "connections" }}>Open Vault</Link>}>
-            {`${removed} keeps the MCP logins it already received. Sign out of OAuth logins in Vault and rotate other credentials at their providers.`}
-          </Banner>
-        )}
-        <DataGrid aria-label="Machines" className="max-[760px]:min-w-0">
-          {!isPhone && (
-            <DataGridHead>
-              <DataGridRow>
-                <DataGridHeaderCell className="w-56">Machine</DataGridHeaderCell>
-                <DataGridHeaderCell className="w-56">Version</DataGridHeaderCell>
-                <DataGridHeaderCell>Sync</DataGridHeaderCell>
-                <th className="w-24 border-b-[0.5px] border-(--sep)"><span className="sr-only">Actions</span></th>
-              </DataGridRow>
-            </DataGridHead>
-          )}
-          <tbody>
-            {rows.map((row) => (
-              <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} enrolled={enrolled.get(row.node.id)?.mesh === true} version={versionOf(row.node.id)} sharing={sharing} canManage={canManage} phone={isPhone} onRemoved={() => setRemoved(row.node.name)} />
-            ))}
-          </tbody>
-        </DataGrid>
-      </Inspector>
-    </div>
+    <Chapter id="machines" title="Machines" action={(targets.length > 0 || updateAll.isPending) &&
+      <Word disabled={updateAll.isPending} onClick={() => updateAll.mutate()}>{updateAll.isPending ? "Updating…" : `Update all (${targets.length})`}</Word>
+    }>
+      {topology.error && <p className="text-(length:--t-meta)">{`Couldn't refresh machines: ${topology.error.message}`}</p>}
+      {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Sharing below to add machines.</p>}
+      <ul aria-label="Machines" className="mt-6">
+        {rows.map((row) => (
+          <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)}
+            enrolled={enrolled.get(row.node.id)?.mesh === true} outdated={versionOf(row.node.id).outdated} canAdd={sharing && canManage} />
+        ))}
+      </ul>
+    </Chapter>
   )
 }
 
-function MachineLine({ node, schema, mesh, enrolled, version, sharing, canManage, phone, onRemoved }: {
+function MachineLine({ node, schema, mesh, running, enrolled, outdated, canAdd }: {
   node: TailnetNode
   schema?: string
   mesh: MeshState
+  running: number
   enrolled: boolean
-  version: { version?: string; latest?: string; outdated: boolean }
-  sharing: boolean
-  canManage: boolean
-  phone: boolean
-  onRemoved: () => void
+  outdated: boolean
+  canAdd: boolean
 }) {
-  const queryClient = useQueryClient()
-  const { enroll, sync, remove } = useGatewayActions()
+  const { enroll } = useGatewayActions()
   const job = useUpdateJob(node.id)
-  const [confirm, setConfirm] = useState<"enroll" | "remove" | null>(null)
-  const update = useMutation({
-    mutationFn: () => api<{ version?: string }>("/api/node/update", { machine: node.id, method: "POST" }),
-    onSuccess: (result) => startUpdateJob(queryClient, { machineId: node.id, machineName: node.name, targetVersion: result.version ?? version.latest ?? "the latest version" }),
-    onError: (error) => hud.error(`Couldn't update ${node.name}: ${errorText(error)}`, () => update.mutate()),
-  })
+  const [confirm, setConfirm] = useState(false)
   const local = node.id === LOCAL
-  const busy = enroll.isPending || sync.isPending || remove.isPending
-  const blocked = !canManage || !sharing || !node.online
-  const name = (
-    <span className="inline-flex min-w-0 items-center gap-(--s2)">
-      <StatusGlyph state={mesh.glyph} />
-      {!mesh.member && !local ? <span className="truncate">{node.name}</span> : <Link to="/machines/$machine" params={{ machine: node.id }} className="truncate font-medium hover:underline">{node.name}</Link>}
-      {node.main && <Badge variant="secondary">Main</Badge>}
-    </span>
-  )
-  const versionText = job && isUpdateJobActive(job) ? `Updating · ${updateJobLabel(job)}` : [version.version ?? node.version ?? "—", schema].filter(Boolean).join(" · ")
-  const versionCell = (
-    <span className="inline-flex flex-wrap items-center gap-(--s3)">
-      {versionText}
-      {version.outdated && !isUpdateJobActive(job) && <Button size="sm" disabled={!node.online || update.isPending} onClick={() => update.mutate()}>Update</Button>}
-    </span>
-  )
-  const actions = local ? null : enrolled ? (
-    <Menu>
-      <MenuTrigger render={<RowMoreButton aria-label={`${node.name} actions`} className="opacity-100" />} />
-      <MenuContent align="end">
-        <MenuItem disabled={blocked || busy} onClick={() => sync.mutate(node)}>Sync now</MenuItem>
-        <MenuItem danger disabled={!canManage || busy} onClick={() => setConfirm("remove")}>Remove from mesh…</MenuItem>
-      </MenuContent>
-    </Menu>
-  ) : (
-    <Button size="sm" disabled={blocked || busy} onClick={() => setConfirm("enroll")}>{mesh.member ? "Approve" : "Add"}</Button>
-  )
-  const alerts = (
-    <ConfirmAlert open={confirm !== null} onOpenChange={(next) => !next && setConfirm(null)}>
-      {confirm === "enroll" && <ConfirmAlertContent
-        title={`Add ${node.name} to this mesh?`}
-        description={`${node.name} gets shared accounts and password hashes, chat history, limits, Library data and MCP logins. Add this machine on ${node.name} too to start syncing.`}
-        destructiveLabel="Add"
-        destructive={false}
-        onConfirm={() => { setConfirm(null); enroll.mutate(node) }}
-      />}
-      {confirm === "remove" && <ConfirmAlertContent
-        title={`Remove ${node.name} from the mesh?`}
-        description={`Stops syncing with ${node.name}. Both machines keep what they already have, including MCP logins: sign out of OAuth logins in Vault and rotate other credentials at their providers.`}
-        destructiveLabel="Remove"
-        onConfirm={() => { setConfirm(null); remove.mutate(node, { onSuccess: onRemoved }) }}
-      />}
-    </ConfirmAlert>
-  )
-  if (phone) {
-    return (
-      <tr className="border-b-[0.5px] border-(--sep-soft)">
-        <td className="py-(--s3)">
-          <div className="flex min-w-0 items-center justify-between gap-(--s3)">{name}{actions}</div>
-          <p className="text-(length:--fs-sm) text-(--fg2)">{versionCell} · {mesh.text}</p>
-          {alerts}
-        </td>
-      </tr>
-    )
-  }
+  const linked = local || mesh.member
+  // Healthy sync is silent; only what needs a look is written.
+  const words = [
+    local && "this one",
+    node.main && "main",
+    job && isUpdateJobActive(job) ? `updating · ${updateJobLabel(job)}` : outdated && "needs update",
+    !node.online && "offline",
+    running > 0 && `${running} running`,
+    !local && !mesh.member && "not added",
+    mesh.warn && mesh.text.toLowerCase(),
+    schema,
+  ].filter(Boolean).join(" · ")
+  const name = <><span className={cn("block truncate text-[18px]", !node.online && "text-(--text2)")}>{node.name}</span><span className="block text-(length:--t-meta) text-(--text2)" title={mesh.detail}>{words || (mesh.member ? "up to date" : "not added")}</span></>
   return (
-    <DataGridRow>
-      <DataGridCell>{name}</DataGridCell>
-      <DataGridCell>{versionCell}</DataGridCell>
-      <DataGridCell className={mesh.warn ? "text-(--warn-word)" : "text-(--fg2)"} title={mesh.detail}>{mesh.text}</DataGridCell>
-      <DataGridCell className="text-right">{actions}{alerts}</DataGridCell>
-    </DataGridRow>
+    <li className="flex min-w-0 items-center gap-(--s4)">
+      {linked
+        ? <Link to="/machines/$machine" params={{ machine: node.id }} className="block min-h-16 min-w-0 flex-1 content-center hover:bg-(--press)">{name}</Link>
+        : <div className="min-h-16 min-w-0 flex-1 content-center">{name}</div>}
+      {!local && !enrolled && canAdd && node.online && <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`${mesh.member ? "Approve" : "Add"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add"}</Word>}
+      <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
+        {confirm && <ConfirmAlertContent
+          title={`Add ${node.name} to this mesh?`}
+          description={`${node.name} gets shared accounts and password hashes, chat history, limits, Library data and MCP logins. Add this machine on ${node.name} too to start syncing.`}
+          destructiveLabel="Add"
+          destructive={false}
+          onConfirm={() => { setConfirm(false); enroll.mutate(node) }}
+        />}
+      </ConfirmAlert>
+    </li>
   )
 }

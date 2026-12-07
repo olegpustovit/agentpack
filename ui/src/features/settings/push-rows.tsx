@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
-import { FieldError, FormRow } from "@/components/kit/forms"
-import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
+import { FieldError } from "@/components/kit/forms"
+import { LIMIT_WARN, loadNotifyPrefs, notificationPermission, saveNotifyPrefs, type AlertKind } from "@/features/shell/attention"
+import { OnOff, Row, Word } from "@/features/system/row"
 import { errorText, routeMissing } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { currentPushSubscription, pushBlocker, pushBlockerText, subscribePush, testPush, unsubscribePush } from "./push"
@@ -13,23 +13,22 @@ function pushError(error: unknown): string {
   return errorText(error)
 }
 
-// "Push to this device": notifications that arrive with every gateway tab closed.
-export function PushRows({ permission, onPermissionChange }: { permission: NotificationPermission | "unsupported"; onPermissionChange: (permission: NotificationPermission) => void }) {
+// What may interrupt me. One switch for this device (push where it can, the open tab otherwise), then which events.
+export function NotificationRows() {
+  const [permission, setPermission] = useState(notificationPermission)
+  const [prefs, setPrefs] = useState(loadNotifyPrefs)
+  const [more, setMore] = useState(false)
   const blocker = pushBlocker()
   const [subscription, setSubscription] = useState<PushSubscription | null | undefined>(undefined)
   useEffect(() => {
     let live = true
     void currentPushSubscription()
       .catch(() => null)
-      .then((found) => {
-        if (live) setSubscription(found)
-      })
-    return () => {
-      live = false
-    }
+      .then((found) => { if (live) setSubscription(found) })
+    return () => { live = false }
   }, [])
   const change = useMutation({
-    mutationFn: async ({ permission }: { on: boolean; permission?: Promise<NotificationPermission> }) => {
+    mutationFn: async ({ permission }: { permission?: Promise<NotificationPermission> }) => {
       if (permission) return subscribePush(permission)
       await unsubscribePush()
       return null
@@ -40,29 +39,38 @@ export function PushRows({ permission, onPermissionChange }: { permission: Notif
     mutationFn: (target: PushSubscription) => testPush(target),
     onSuccess: () => hud.success("Test sent"),
   })
-  const on = Boolean(subscription)
+  const ask = () => Notification.requestPermission().then((result) => { setPermission(result); return result })
+  const on = blocker ? permission === "granted" : Boolean(subscription)
   const failure = change.error ?? test.error
+  const toggle = (kind: AlertKind, label: string) => (
+    <Row label={label} indent>
+      <OnOff label={label} on={prefs[kind]} onChange={(next) => {
+        const updated = { ...prefs, [kind]: next }
+        saveNotifyPrefs(updated)
+        setPrefs(updated)
+      }} />
+    </Row>
+  )
+  if (permission === "denied") return <Row label="Blocked" note="Allow notifications in the browser's site settings, then reload." />
+  if (permission === "unsupported") return <Row label="Not available here" note={blocker ? pushBlockerText[blocker] : undefined} />
   return (
-    <FormRow
-      label="Push to this device"
-      htmlFor="push-device"
-      description={blocker ? (permission !== "denied" && !(permission === "unsupported" && blocker === "unsupported") ? pushBlockerText[blocker] : "Unavailable") : on ? "Arrives even with every tab closed" : "Off"}
-      detail={failure && permission !== "denied" ? <FieldError>{pushError(failure)}</FieldError> : undefined}
-    >
-      {subscription && !blocker && (
-        <Button variant="ghost" disabled={test.isPending} onClick={() => test.mutate(subscription)}>
-          Send test
-        </Button>
+    <>
+      <Row label="Notify this device" note={blocker ? "Only while a tab is open." : on ? "Arrives with every tab closed." : undefined}
+        detail={failure && <FieldError>{pushError(failure)}</FieldError>}>
+        <OnOff label="Notify this device" on={on} busy={change.isPending}
+          // A tab permission cannot be taken back from the page, so there is no switch to turn off.
+          onChange={blocker ? (on ? undefined : () => void ask()) : (next) => change.mutate({ permission: next ? ask() : undefined })} />
+      </Row>
+      {on && (
+        <>
+          {toggle("needs", "Needs you")}
+          {toggle("finished", "Turn finishes")}
+          {more && toggle("limit", `A limit drops below ${LIMIT_WARN}%`)}
+          {more && toggle("offline", "A machine goes offline")}
+          <Word aria-expanded={more} className="ms-(--s5) text-(--text2)" onClick={() => setMore(!more)}>{more ? "Less" : "More"}</Word>
+          {subscription && !blocker && <Word className="ms-(--s4) text-(--text2)" disabled={test.isPending} onClick={() => test.mutate(subscription)}>Send test</Word>}
+        </>
       )}
-      <Switch
-        id="push-device"
-        checked={change.isPending ? Boolean(change.variables?.on) : on}
-        disabled={Boolean(blocker) || subscription === undefined || change.isPending}
-        onCheckedChange={(next) => change.mutate({
-          on: next,
-          permission: next ? Notification.requestPermission().then((result) => { onPermissionChange(result); return result }) : undefined,
-        })}
-      />
-    </FormRow>
+    </>
   )
 }

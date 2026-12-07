@@ -29,7 +29,6 @@ import { Route as AppSettingsPaneRouteImport } from './routes/_app/settings/$pan
 import { Route as AppUsageIndexRouteImport } from './routes/_app/usage/index'
 import { Route as AppUsageLimitsRouteImport } from './routes/_app/usage/limits'
 import { Route as AppSessionsMachineSessionIdRouteImport } from './routes/_app/sessions/$machine/$sessionId'
-import { Route as AppUsageKindIdRouteImport } from './routes/_app/usage/$kind/$id'
 import { Route as AppSessionsProjectMachineFolderRouteImport } from './routes/_app/sessions/project/$machine/$folder'
 
 const IndexRoute = IndexRouteImport.update({
@@ -132,11 +131,6 @@ const AppSessionsMachineSessionIdRoute =
     path: '/$machine/$sessionId',
     getParentRoute: () => AppSessionsRoute,
   } as any)
-const AppUsageKindIdRoute = AppUsageKindIdRouteImport.update({
-  id: '/$kind/$id',
-  path: '/$kind/$id',
-  getParentRoute: () => AppUsageRoute,
-} as any)
 const AppSessionsProjectMachineFolderRoute =
   AppSessionsProjectMachineFolderRouteImport.update({
     id: '/project/$machine/$folder',
@@ -164,7 +158,6 @@ export interface FileRoutesByFullPath {
   '/settings/': typeof AppSettingsIndexRoute
   '/usage/': typeof AppUsageIndexRoute
   '/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
-  '/usage/$kind/$id': typeof AppUsageKindIdRoute
   '/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
 }
 export interface FileRoutesByTo {
@@ -183,7 +176,6 @@ export interface FileRoutesByTo {
   '/settings': typeof AppSettingsIndexRoute
   '/usage': typeof AppUsageIndexRoute
   '/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
-  '/usage/$kind/$id': typeof AppUsageKindIdRoute
   '/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
 }
 export interface FileRoutesById {
@@ -208,7 +200,6 @@ export interface FileRoutesById {
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/usage/': typeof AppUsageIndexRoute
   '/_app/sessions/$machine/$sessionId': typeof AppSessionsMachineSessionIdRoute
-  '/_app/usage/$kind/$id': typeof AppUsageKindIdRoute
   '/_app/sessions/project/$machine/$folder': typeof AppSessionsProjectMachineFolderRoute
 }
 export interface FileRouteTypes {
@@ -233,7 +224,6 @@ export interface FileRouteTypes {
     | '/settings/'
     | '/usage/'
     | '/sessions/$machine/$sessionId'
-    | '/usage/$kind/$id'
     | '/sessions/project/$machine/$folder'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -252,7 +242,6 @@ export interface FileRouteTypes {
     | '/settings'
     | '/usage'
     | '/sessions/$machine/$sessionId'
-    | '/usage/$kind/$id'
     | '/sessions/project/$machine/$folder'
   id:
     | '__root__'
@@ -276,7 +265,6 @@ export interface FileRouteTypes {
     | '/_app/settings/'
     | '/_app/usage/'
     | '/_app/sessions/$machine/$sessionId'
-    | '/_app/usage/$kind/$id'
     | '/_app/sessions/project/$machine/$folder'
   fileRoutesById: FileRoutesById
 }
@@ -428,13 +416,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSessionsMachineSessionIdRouteImport
       parentRoute: typeof AppSessionsRoute
     }
-    '/_app/usage/$kind/$id': {
-      id: '/_app/usage/$kind/$id'
-      path: '/$kind/$id'
-      fullPath: '/usage/$kind/$id'
-      preLoaderRoute: typeof AppUsageKindIdRouteImport
-      parentRoute: typeof AppUsageRoute
-    }
     '/_app/sessions/project/$machine/$folder': {
       id: '/_app/sessions/project/$machine/$folder'
       path: '/project/$machine/$folder'
@@ -494,13 +475,11 @@ const AppSessionsRouteWithChildren = AppSessionsRoute._addFileChildren(
 interface AppUsageRouteChildren {
   AppUsageLimitsRoute: typeof AppUsageLimitsRoute
   AppUsageIndexRoute: typeof AppUsageIndexRoute
-  AppUsageKindIdRoute: typeof AppUsageKindIdRoute
 }
 
 const AppUsageRouteChildren: AppUsageRouteChildren = {
   AppUsageLimitsRoute: AppUsageLimitsRoute,
   AppUsageIndexRoute: AppUsageIndexRoute,
-  AppUsageKindIdRoute: AppUsageKindIdRoute,
 }
 
 const AppUsageRouteWithChildren = AppUsageRoute._addFileChildren(

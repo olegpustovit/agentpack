@@ -1,10 +1,9 @@
-import { createFileRoute, redirect } from "@tanstack/react-router"
-import { phoneQuery } from "@/features/shell/use-is-phone"
+import { createFileRoute } from "@tanstack/react-router"
+import { SystemPage } from "@/features/system/system-page"
+import { looseSearch } from "@/lib/search"
 
-// A phone shows the System list here (the layout's sidebar); a desktop already has it, so it opens Usage.
+// range is Usage's day, week or month; the rest belong to Vault's sign-in return and Problems.
 export const Route = createFileRoute("/_app/system")({
-  beforeLoad: () => {
-    if (!window.matchMedia(phoneQuery).matches) throw redirect({ to: "/usage", replace: true })
-  },
-  component: () => null,
+  validateSearch: looseSearch({ range: "text", issue: "text", status: "text", callback: "text", oauth_login: "text", connection: "text" }),
+  component: SystemPage,
 })

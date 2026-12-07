@@ -28,7 +28,7 @@ export function publicHost(origin: string): string {
 export function PublicAccessBanner({ access }: { access: PublicAccess | undefined }) {
   if (!access || access.enabled || !access.candidate) return null
   return (
-    <Banner className="mb-(--s5) rounded-(--r-pop) border-b-0 bg-(--accent-soft)">
+    <Banner className="mb-(--s5) border-b-0 bg-(--accent-soft)">
       Detected <b>{publicHost(access.candidate)}</b> forwarding to this gateway. Check the address if you own the domain.
     </Banner>
   )
