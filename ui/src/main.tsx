@@ -1,3 +1,4 @@
+import "./demo" // prototype only: must run before anything touches fetch or storage
 import "./index.css"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"

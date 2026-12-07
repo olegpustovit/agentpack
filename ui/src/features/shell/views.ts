@@ -1,4 +1,4 @@
-import { createBrowserHistory, useRouterState, type RouterHistory } from "@tanstack/react-router"
+import { createHashHistory, useRouterState, type RouterHistory } from "@tanstack/react-router"
 import { MonitorCog, Terminal } from "lucide-react"
 import { onSignOut } from "@/lib/persist"
 
@@ -65,7 +65,7 @@ declare module "@tanstack/history" {
 // Store the section landing URL on each detail entry. Search changes and replacements inside
 // that detail keep the same origin, and browser Back and Forward restore it with the entry.
 export function createViewHistory() {
-  const history = createBrowserHistory()
+  const history = createHashHistory()
   const withSectionOrigin = (write: RouterHistory["push"]): RouterHistory["push"] => (href, state, options) => {
     const current = history.location
     const from = routePosition(current.pathname)
