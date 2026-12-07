@@ -606,7 +606,8 @@ export function Composer({
                 type="button"
                 data-ui="composer.send"
                 title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
-                className="min-h-11 shrink-0 bg-(--signal) px-5 text-[18px] font-semibold text-(--on-signal)"
+                // An open request already owns the one lime region.
+                className={`min-h-11 shrink-0 px-5 text-[18px] font-semibold ${held ? "bg-(--text) text-(--bg)" : "bg-(--signal) text-(--on-signal)"}`}
                 onClick={() => submit()}
               >
                 {starting || working || held ? "Queue" : "Send"}
