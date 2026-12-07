@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { word } from "@/features/sessions/galley"
 import { Button } from "@/components/ui/button"
 import type { SessionInfo } from "@/lib/api-types"
 import { harnessName, plural } from "@/lib/format"
@@ -162,7 +163,8 @@ export function ReviewPane({
 
   return (
     <section data-slot="review-pane" aria-label="Review changes" className="absolute inset-0 z-40 grid grid-rows-[auto_minmax(0,1fr)] bg-(--page)">
-      <header className="flex flex-wrap items-center gap-4 px-(--margin) pt-5 pb-3">
+      <header className="px-(--origin)">
+        <div className="flex min-h-10 w-full max-w-(--measure) flex-wrap items-center gap-4">
         <h2 className="flex min-w-0 flex-1 items-baseline gap-3 text-(length:--t-head) font-[650] tracking-[-.015em]">
           <span className="truncate">{plural(files.length, "file")} changed</span>
           {files.length > 0 && (
@@ -183,9 +185,11 @@ export function ReviewPane({
             Send {comments.length} {comments.length === 1 ? "comment" : "comments"} to {agentName}
           </Button>
         )}
-        <button type="button" data-ui="review.done" onClick={onClose} className="min-h-(--ctl) text-(length:--t-body) font-semibold">Done</button>
+        <button type="button" data-ui="review.done" onClick={onClose} className={cn(word, "self-center")}>Done</button>
+        </div>
       </header>
-        <div ref={diffsRef} tabIndex={0} data-slot="review-diffs" aria-label="File diffs" className="min-h-0 overflow-auto px-(--margin) pb-10">
+        <div ref={diffsRef} tabIndex={0} data-slot="review-diffs" aria-label="File diffs" className="min-h-0 overflow-auto px-(--origin) pb-10">
+          <div className="w-full max-w-(--measure)">
           {files.length === 0 ? (
             <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No changes.</p>
           ) : files.map((file) => {
@@ -232,6 +236,7 @@ export function ReviewPane({
               </details>
             )
           })}
+          </div>
         </div>
     </section>
   )
