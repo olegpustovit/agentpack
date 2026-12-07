@@ -250,7 +250,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     const { key } = entry
     const done = () => { if (entry.pasted) setText("") }
     // The install routes, not a settings edit: they resolve and record the pin (npm version, commit) in pack.lock.
-    const install = server ? installMCP(machine, directory, server, false) : entry.spec ? installPackage(machine, directory, entry.spec, false) : undefined
+    const install = server ? installMCP(machine, directory, server, true) : entry.spec ? installPackage(machine, directory, entry.spec, true) : undefined
     if (install) {
       setBusy((current) => ({ ...current, [key]: true }))
       setErrors((current) => without(current, key))

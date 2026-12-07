@@ -795,11 +795,13 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 		return
 	}
 	background := context.WithoutCancel(ctx)
-	g.startingChats.Store(info.ID, struct{}{})
+	stopCtx, stop := context.WithCancelCause(background)
+	g.startingChats.Store(info.ID, stop)
 	obs.Go("gateway.start_session", func() {
 		defer g.starting.Done()
 		defer g.startingChats.Delete(info.ID)
-		startCtx, cancel := context.WithTimeout(background, sessionStartTimeout)
+		defer stop(nil)
+		startCtx, cancel := context.WithTimeout(stopCtx, sessionStartTimeout)
 		defer cancel()
 		var err error
 		if request != nil && request.Worktree != "" {
@@ -826,7 +828,15 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 		if err == nil {
 			_, err = g.options.Start(startCtx, info, forkSessionID)
 		}
-		if err != nil {
+		if err != nil && errors.Is(context.Cause(stopCtx), errStartStopped) {
+			// Stopped on purpose (Close, Move): end the row without a failure notice.
+			if err := session.EndSession(background, g.store.DB, info.ID, session.TerminalState{}); err != nil {
+				_, event := obs.Start(background, "gateway", "end_stopped_start")
+				event.Set("session_id", info.ID)
+				event.Fail(err)
+				event.End()
+			}
+		} else if err != nil {
 			_, event := obs.Start(background, "gateway", "start_session")
 			event.Set("session_id", info.ID)
 			event.Set("harness", info.Harness)
@@ -837,9 +847,24 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 	})
 }
 
+var errStartStopped = errors.New("stopped while starting")
+
+// stopWorker stops a chat's worker. A chat still launching here has its launch cancelled, which also
+// kills a worker that has not announced itself; such a worker refuses /stop while its agent starts.
+func (g *Gateway) stopWorker(ctx context.Context, id string) error {
+	stop, starting := g.startingChats.Load(id)
+	if cancel, ok := stop.(context.CancelCauseFunc); ok {
+		cancel(errStartStopped)
+	}
+	if err := network.StopWorker(ctx, g.options.Home, id); err != nil && !(starting && errors.Is(err, network.ErrWorkerControlRejected)) {
+		return err
+	}
+	return nil
+}
+
 func (g *Gateway) stopSession(ctx context.Context, id, requestID string) error {
 	if requestID == "" {
-		if err := network.StopWorker(ctx, g.options.Home, id); err != nil {
+		if err := g.stopWorker(ctx, id); err != nil {
 			return err
 		}
 		g.closeCodeMCP(ctx, id, false)
@@ -975,7 +1000,7 @@ func (g *Gateway) stopAndWait(ctx context.Context, info session.SessionInfo) (se
 	if !info.EndedAt.IsZero() {
 		return info, nil
 	}
-	if err := network.StopWorker(ctx, g.options.Home, info.ID); err != nil {
+	if err := g.stopWorker(ctx, info.ID); err != nil {
 		return info, err
 	}
 	for deadline := time.Now().Add(15 * time.Second); info.EndedAt.IsZero() && time.Now().Before(deadline); {

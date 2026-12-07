@@ -831,3 +831,29 @@ func TestCloseRunningSessionStopsWorkerAndStaysClosedWhenItEnds(t *testing.T) {
 		t.Fatalf("closed session changed on end: ended=%v closed=%v want=%v err=%v", after.EndedAt, after.ClosedAt, closedAt, err)
 	}
 }
+
+func TestStopCancelsChatStillStarting(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	info := session.SessionInfo{ID: "session-starting-stop", Harness: "claude", Transport: "acp", ConversationState: "starting", StartedAt: time.Now(), LastUsed: time.Now()}
+	if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+		t.Fatal(err)
+	}
+	launched := make(chan struct{})
+	g.options.Start = func(ctx context.Context, _ session.SessionInfo, _ string) (string, error) {
+		close(launched)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	g.startInBackground(ctx, info, "", nil)
+	<-launched
+	stopped, err := g.stopAndWait(ctx, info)
+	if err != nil || stopped.EndedAt.IsZero() {
+		t.Fatalf("starting chat did not stop: ended=%v err=%v", stopped.EndedAt, err)
+	}
+	g.starting.Wait()
+	var notices int
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT count(*) FROM conversation_events WHERE session_id=? AND kind='notice'", info.ID).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("deliberate stop recorded %d failure notices (err %v)", notices, err)
+	}
+}

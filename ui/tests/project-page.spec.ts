@@ -43,9 +43,9 @@ test("project search finds installed, mesh-pinned and catalog items and installs
   await results.getByRole("button", { name: "Install Docs Remote" }).click()
   await expect(results.getByRole("switch", { name: "Use docs-remote" })).toBeChecked()
   expect(requests.filter((request) => request.method === "POST").map(({ path, body }) => [path, body])).toEqual([
-    ["/api/packages", { directory, spec: `${library.module}@${library.commit}`, restart: false }],
-    ["/api/packages", { directory, spec: plugin.spec, restart: false }],
-    ["/api/mcp/servers", { directory, ...server, restart: false }],
+    ["/api/packages", { directory, spec: `${library.module}@${library.commit}`, restart: true }],
+    ["/api/packages", { directory, spec: plugin.spec, restart: true }],
+    ["/api/mcp/servers", { directory, ...server, restart: true }],
   ])
 })
 
@@ -64,7 +64,7 @@ test("a catalog outage leaves installed results and pasted GitHub installs avail
   await page.getByRole("button", { name: "Install acme/pasted" }).click()
   await expect(search).toHaveValue("")
   expect(requests.find(({ method, path }) => method === "POST" && path === "/api/packages")?.body)
-    .toEqual({ directory, spec: "github.com/acme/pasted", restart: false })
+    .toEqual({ directory, spec: "github.com/acme/pasted", restart: true })
 })
 
 test("a pasted MCP URL can be named before install and renamed in Edit", async ({ page }) => {
@@ -98,7 +98,7 @@ test("a pasted MCP URL can be named before install and renamed in Edit", async (
   await results.getByRole("button", { name: "Install team-docs" }).click()
   await expect(search).toHaveValue("")
   expect(requests.find(({ method, path }) => method === "POST" && path === "/api/mcp/servers")?.body)
-    .toEqual({ directory, name: "team-docs", url, type: "http", restart: false })
+    .toEqual({ directory, name: "team-docs", url, type: "http", restart: true })
 
   await page.getByRole("button", { name: "Edit team-docs" }).click()
   const edit = page.getByRole("form", { name: "Edit team-docs" })
