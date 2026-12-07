@@ -69,7 +69,8 @@ const LOW = 20
 // When it comes back, or that the reading is old, or that this pace runs out first.
 function note({ window, observed }: AgentLimit, now: number): string {
   if (!window) return ""
-  const reset = resetText(window, now).text
+  const { text } = resetText(window, now)
+  const reset = text.startsWith("refreshing") ? "" : text
   if (isWindowStale(window, observed, now)) return observed > 0 && now - observed > 3_600_000 ? `As of ${relativeTime(new Date(observed), now)}` : reset
   const pace = paceText(window, now)
   return pace.warn ? `${pace.text} · ${reset}` : reset

@@ -88,7 +88,7 @@ export function MachinesSection() {
     }>
       {topology.error && <p className="text-(length:--t-meta)">{`Couldn't refresh machines: ${topology.error.message}`}</p>}
       {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Sharing below to add machines.</p>}
-      <ul aria-label="Machines">
+      <ul aria-label="Machines" className="mt-6">
         {rows.map((row) => (
           <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)}
             enrolled={enrolled.get(row.node.id)?.mesh === true} outdated={versionOf(row.node.id).outdated} canAdd={sharing && canManage} />
@@ -119,6 +119,7 @@ function MachineLine({ node, schema, mesh, running, enrolled, outdated, canAdd }
     job && isUpdateJobActive(job) ? `updating · ${updateJobLabel(job)}` : outdated && "needs update",
     !node.online && "offline",
     running > 0 && `${running} running`,
+    !local && !mesh.member && "not added",
     mesh.warn && mesh.text.toLowerCase(),
     schema,
   ].filter(Boolean).join(" · ")
