@@ -127,8 +127,12 @@ export function WorktreesSection({ machine, online }: { machine: string; online:
         </Menu>
       )}
     >
-      {/* With nothing to show, the section is one line. */}
-      {!needsUpdate && rows.length > 0 && <WorktreeSettingsRows machine={machine} online={online} />}
+      {!needsUpdate && (online || rows.length > 0) && (
+        <details className="mb-(--s3)">
+          <summary className="cursor-pointer rounded-(--r-xs) py-(--s2) text-(--fg2)">Worktree settings</summary>
+          <WorktreeSettingsRows machine={machine} online={online} />
+        </details>
+      )}
       {needsUpdate ? (
         <p className="text-(--fg2)">Needs update</p>
       ) : rows.length === 0 ? (
