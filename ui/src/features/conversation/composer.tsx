@@ -20,7 +20,7 @@ import { reduceThread } from "./reducer"
 import { userImageSrc } from "./thread-view"
 import { parseGoalCommand } from "./goal-sheet"
 import { QueueChips, sendNowDismisses } from "./queue-chips"
-import { primary, quiet } from "@/features/sessions/galley"
+import { quiet } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
@@ -453,7 +453,7 @@ export function Composer({
               <p key={index} role="status" className="truncate px-(--s2) text-(length:--fs-xs) text-(--fg2)">Attaching {file.name}…</p>
             ))}
             <ComposerHintsMenu id="composer-hints-list" activeIndex={activeHint} title={hintTitle} hints={composerHints} onPick={pickHint} query={slashQuery(beforeCaret)?.query ?? ""} agentName={agentName} />
-            <div className="flex items-end gap-(--s4) border-b-2 border-(--edge) bg-(--surface) py-(--s1) pr-(--s1) pl-(--s4)">
+            <div className="flex items-end gap-(--s4) border-b-2 border-transparent bg-(--surface) py-(--s1) pr-(--s1) pl-(--s4) focus-within:border-(--edge)">
             <div className="relative min-w-0 flex-1">
               {spans.some((span) => span.command) && (
                 // Marks commands behind the transparent textarea, which cannot style its own text.
@@ -542,7 +542,8 @@ export function Composer({
               data-ui="composer.send"
               aria-disabled={!canSend}
               title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
-              className={primary}
+              // The fill is the field; no outline. Send is a word, so Send is text that darkens when there is something to send.
+              className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s4) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
               onClick={() => submit()}
             >
               Send
@@ -550,7 +551,7 @@ export function Composer({
             </div>
           </div>
           {asked && !draft && !attachments.length && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
-          <div data-slot="composer-controls" className="flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
+          <div data-slot="composer-controls" className="mt-(--s2) flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
             <input
               ref={fileInputRef}
               type="file"

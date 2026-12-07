@@ -101,7 +101,7 @@ const helper = chats[8]!
 Object.assign(helper, { parent_id: lead.id, title: "Run the release checks on Windows", conversation_state: "working", harness: "codex", closed_at: undefined, state: { ...helper.state, running: true } })
 const fanOut = (title: string) => [
   { kind: "prompt", payload: { text: { text: title } } },
-  { kind: "agent_message_chunk", payload: { text: { text: "Splitting this: two subagents read and group the commits, a Codex helper runs the release checks." } } },
+  { kind: "agent_message_chunk", payload: { text: { text: "Splitting this: two helpers read and group the commits, a Codex helper runs the release checks." } } },
   { kind: "subagent_update", payload: { sessionUpdate: "subagent_update", sessionId: "sub-commits", title: "Read the commits since v0.14.6", capabilities: { cancel: {} }, state: { state: "running" } } },
   { kind: "tool_call", payload: { sessionUpdate: "tool_call", toolCallId: "t-commits", title: "Task: Read the commits since v0.14.6", kind: "think", status: "in_progress", content: [{ type: "session", sessionId: "sub-commits" }] } },
   { kind: "subagent_update", payload: { sessionUpdate: "subagent_update", sessionId: "sub-notes", title: "Group the fixes by area", capabilities: { cancel: {} }, state: { state: "running" } } },
