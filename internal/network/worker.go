@@ -146,6 +146,7 @@ func RunWorker(ctx context.Context, home, version string, launch WorkerLaunch, r
 	ctx = obs.WithSink(ctx, spool, metadata)
 	startCtx = obs.WithSink(startCtx, spool, metadata)
 	started.NodeID = nodeID
+	launch.Session.NodeID = nodeID
 	restoreNode := obs.SetDefault(spool, metadata)
 	defer restoreNode()
 	launch.Session.ID = filepath.Base(directory)
@@ -401,9 +402,9 @@ func (worker *workerRuntime) sessionRecord(ctx context.Context) (WorkerRecord, e
 		launch.Session.Transport = "acp"
 	}
 	if launch.Session.Directory != "" && launch.Transport != "shell" {
-		if git, err := paths.LookPathForBackground("git"); err == nil {
-			launch.Session.ProjectOrigin = ProjectOrigin(ctx, git, launch.Session.Directory)
-		}
+		git, _ := paths.LookPathForBackground("git")
+		launch.Session.ProjectOrigin = ProjectOrigin(ctx, git, launch.Session.Directory)
+		launch.Session.ProjectKey = projectKey(ctx, git, launch.Session.NodeID, launch.Session.Directory, launch.Session.ProjectOrigin)
 	}
 	pending := launch.Session
 	// A new claim on an agent session is recorded only once its owner is verified; a resumed chat's
