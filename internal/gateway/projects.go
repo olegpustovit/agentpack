@@ -739,7 +739,8 @@ func (g *Gateway) saveProjectSettings(w http.ResponseWriter, r *http.Request) {
 	if !network.ReadJSON(w, r, &input) {
 		return
 	}
-	if !g.knownDirectory(r.Context(), input.Directory) {
+	// New session may pick any folder a browser can start in, not only folders with a launch.
+	if actor, _ := session.ActorFrom(r.Context()); !g.startableDirectory(r.Context(), actor, input.Directory) {
 		badRequest(w, "choose an available project folder")
 		return
 	}

@@ -25,15 +25,18 @@ export function useProjectSignIn(refresh: () => Promise<unknown>) {
   useEffect(() => () => active.current?.abort(), [])
 
   async function connect(name: string, url: string, label: string, onConnected?: (id: string) => void) {
-    const tab = window.open("about:blank", "_blank")
+    // A docked web app keeps about:blank in its own window; only an outside URL reaches the system browser.
+    const docked = matchMedia("(display-mode: standalone)").matches
+    const tab = docked ? null : window.open("about:blank", "_blank")
     if (tab) tab.opener = null
     const request = new AbortController()
     active.current = request
     setError("")
     setPending({ name })
     function openProvider(authorizeURL: string) {
-      if (tab && !tab.closed) tab.location.href = authorizeURL
-      else setPending({ name, authorizeURL })
+      if (tab && !tab.closed) return void (tab.location.href = authorizeURL)
+      if (docked) window.open(authorizeURL, "_blank", "noopener,noreferrer")
+      setPending({ name, authorizeURL })
     }
     try {
       const started = await startSignIn({ url, label })

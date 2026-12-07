@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -385,6 +386,25 @@ func testProjects(t *testing.T, home string, contents func(context.Context, stri
 	}
 	g := &Gateway{options: GatewayOptions{Home: home, Packages: contents}, store: statetest.Open(t, home)}
 	return g.projectRows(t.Context(), network.RecentFolders(recent), nil, "")
+}
+
+func TestSaveProjectSettingsAcceptsBrowserFolderWithoutLaunches(t *testing.T) {
+	home := projectsHome(t)
+	g, _ := identityGateway(t, home, nil)
+	saved := false
+	g.options.SaveProject = func(context.Context, ProjectSettingsInput) error { saved = true; return nil }
+	body := strings.NewReader(`{"directory":` + strconv.Quote(t.TempDir()) + `}`)
+	request := httptest.NewRequest(http.MethodPut, "/api/projects/settings", body)
+	rec := httptest.NewRecorder()
+	g.saveProjectSettings(rec, request.WithContext(session.WithActor(request.Context(), session.Actor{Kind: "browser"})))
+	if rec.Code != http.StatusNoContent || !saved {
+		t.Fatalf("browser folder without launches: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	g.saveProjectSettings(rec, httptest.NewRequest(http.MethodPut, "/api/projects/settings", strings.NewReader(`{"directory":"/nonexistent-agentpack"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing folder: %d", rec.Code)
+	}
 }
 
 func TestSaveProjectSettingsReportsRenameRejection(t *testing.T) {
