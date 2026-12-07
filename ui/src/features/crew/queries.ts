@@ -239,11 +239,12 @@ export function projectLabel(projectKey: string): string {
 
 export function wakeWhen(wake: CrewWake): string {
   const project = wake.spec.project_key ? projectLabel(wake.spec.project_key) : undefined
+  const build = project ? `${/^[aeiou]/i.test(project) ? "an" : "a"} ${project} build` : "a build"
   switch (wake.kind) {
     case "build_finished":
-      return project ? `when a ${project} build ends` : "when a build ends"
+      return `when ${build} ends`
     case "build_needs_you":
-      return project ? `when a ${project} build needs you` : "when a build needs you"
+      return `when ${build} needs you`
     case "daily":
       return wake.spec.time ? `daily ${wake.spec.time}${wake.spec.tz ? ` ${wake.spec.tz}` : ""}` : "daily"
     case "once":

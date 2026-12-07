@@ -141,7 +141,7 @@ describe("crew readers", () => {
         },
       ],
     })
-    expect(wakeWhen(wakes[0]!)).toBe("when a agentpack build ends")
+    expect(wakeWhen(wakes[0]!)).toBe("when an agentpack build ends")
     expect(wakeWhen(wakes[1]!)).toBe("daily 07:00 Europe/Kyiv")
     expect(wakeWhen(wakes[2]!)).toBe("when acme/agentpack main turns red")
     expect(projectLabel("folder:agentpack")).toBe("agentpack")
