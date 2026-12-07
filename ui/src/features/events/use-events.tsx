@@ -44,6 +44,7 @@ export const STATE_FAMILIES: Record<string, string[][]> = {
   registry_drafts: [["m", LOCAL, "library"], ["drafts"]],
   cache_locations: [],
   omp_settings: [["omp-settings"]],
+  project_packs: [["m", LOCAL, "projects"], ["m", LOCAL, "project-details"]],
   // Web Push state feeds no query: this device reads its subscription from the browser.
   push_keys: [],
   push_subscriptions: [],

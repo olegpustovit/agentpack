@@ -54,6 +54,7 @@ var fieldPolicies = map[string]fieldPolicy{
 	"mesh_settings":            {},
 	"node_settings":            {owner: "node_id"},
 	"omp_settings":             {},
+	"project_packs":            {},
 	"push_keys":                {},
 	"push_subscriptions":       {},
 	"registry_drafts":          {},

@@ -129,7 +129,7 @@ describe("event stream", () => {
       FakeEventSource.instances[0]!.emit({ topic: "state", node: "peer-1" })
       await flush()
     })
-    expect(calls.sort()).toEqual(["diagnostics/issues", "m/local/sessions", "nodes", "topology"])
+    expect(calls.sort()).toEqual(["diagnostics/issues", "m/local/projects", "m/local/sessions", "nodes", "topology"])
   })
 
   it("invalidates only the affected peer and the local Library when registry state changes", async () => {
@@ -274,8 +274,8 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["drafts"]])
     expect(stateFamilies(["node_settings"])).toContainEqual(["settings"])
     expect(stateFamilies(["agent_defaults"])).toEqual([["agent-defaults"]])
-    expect(stateFamilies(undefined)).toHaveLength(18)
-    expect(stateFamilies(["a_future_table"])).toHaveLength(18)
+    expect(stateFamilies(undefined)).toHaveLength(20)
+    expect(stateFamilies(["a_future_table"])).toHaveLength(20)
   })
 
   // internal/state TestReplicatedTablesMatchUIList keeps the JSON in step with the schema.
