@@ -15,10 +15,10 @@ import { sessionGitQuery, type SessionGit } from "@/features/sessions/git"
 const gitPath = (sessionId: string, action: string): `/api/${string}` => `/api/sessions/${encodeURIComponent(sessionId)}/git/${action}`
 
 // The session's branch, how far it is from its base, and its pull request.
-export function useSessionGit(machine: string, sessionId: string, info?: SessionInfo) {
-  const summary = useQuery({ ...sessionGitQuery(machine, sessionId), enabled: Boolean(info?.directory) })
+export function useSessionGit(machine: string, sessionId: string, info: SessionInfo | undefined, offline: boolean) {
+  const summary = useQuery({ ...sessionGitQuery(machine, sessionId), enabled: !offline && Boolean(info?.directory) })
   const details = useQuery({ ...sessionGitQuery(machine, sessionId, true), enabled: false, retry: false })
-  return { git: summary.data?.deferred ? details.data : summary.data, canLoad: Boolean(summary.data?.deferred), details }
+  return { git: summary.data?.deferred ? details.data : summary.data, canLoad: !offline && Boolean(summary.data?.deferred), details }
 }
 
 // "⑂ ap/replay-offset ↑2", for the toolbar subtitle.

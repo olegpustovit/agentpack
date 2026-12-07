@@ -131,7 +131,9 @@ func observeHTTP(mux *http.ServeMux, next http.Handler, sink obs.Sink, metadata 
 				}
 			} else {
 				event.Status = int(metrics.code.Load())
-				if event.Status == 0 {
+				if r.Context().Err() != nil {
+					event.Set("aborted", true)
+				} else if event.Status == 0 {
 					event.Status = http.StatusOK
 				}
 				if event.Status >= 500 && event.Level != "error" {

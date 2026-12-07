@@ -147,13 +147,16 @@ describe("event stream", () => {
     expect(calls).toEqual(["diagnostics/issues"])
   })
 
-  it("refreshes nodes and topology for a nodes event", async () => {
+  it("refreshes nodes, topology, and saved session reachability for a nodes event", async () => {
+    const rowKey = ["m", LOCAL, "session-row", "peer-1", "s1"]
+    client.setQueryData(rowKey, { id: "s1", reachable: false })
     const source = FakeEventSource.instances[0]!
     await act(async () => {
       source.emit({ topic: "nodes", node: "" })
       await flush()
     })
-    expect(calls.sort()).toEqual(["nodes", "topology"])
+    expect(calls.sort()).toEqual(["m/local/sessions", "nodes", "topology"])
+    expect(client.getQueryState(rowKey)?.isInvalidated).toBe(true)
   })
 
   it("catches up every live query after a reconnect, including per-machine ones", async () => {

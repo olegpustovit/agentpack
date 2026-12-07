@@ -34,6 +34,7 @@ func (*diagnosticExitAgent) Prompt(context.Context, sdkacp.PromptRequest) (sdkac
 // A reload starts the agent inside a request that ends right after; code mode's shell must outlive it.
 func TestACPChatShellOutlivesStartRequest(t *testing.T) {
 	request, endRequest := context.WithCancel(context.Background())
+	defer endRequest()
 	directory := t.TempDir()
 	command := exec.Command(os.Args[0], "-test.run=^TestACPAdapterExitRecordsCodeAndStderr$")
 	launch := WorkerLaunch{Session: session.SessionInfo{Harness: "fixture"}, Environment: append(os.Environ(), "AGENTPACK_TEST_DIAGNOSTIC_ADAPTER=1")}
@@ -43,8 +44,13 @@ func TestACPChatShellOutlivesStartRequest(t *testing.T) {
 	}
 	defer cleanup()
 	endRequest()
-	if shell := conv.shell; shell == nil || shell.life.Err() != nil {
-		t.Fatal("chat shell ended with the request that started the agent")
+	worker := &WorkerHTTP{Conversation: conv, Diagnostics: t.Context()}
+	mux := http.NewServeMux()
+	worker.RegisterExec(mux)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/exec/script", strings.NewReader(`{"cell_id":"0123456789abcdef","code":"true"}`)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("chat shell after start request ended: %d %s", response.Code, response.Body)
 	}
 }
 

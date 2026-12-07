@@ -19,6 +19,7 @@ export function ConversationInspector({
   info,
   machine,
   open,
+  offline = false,
   sessionId,
   readOnly,
   onOpenReview,
@@ -28,6 +29,7 @@ export function ConversationInspector({
   info?: SessionInfo
   machine: string
   open: boolean
+  offline?: boolean
   sessionId?: string
   readOnly?: boolean
   onOpenReview?: (path: string) => void
@@ -125,7 +127,7 @@ export function ConversationInspector({
         )}
         {git}
         {all.length === 0 && !git && <p className="py-(--s6) text-center text-(--fg3)">Files {agentName} edits appear here.</p>}
-        {sessionId && info?.transport === "acp" && <SessionGitSection machine={machine} sessionId={sessionId} readOnly={readOnly} />}
+        {sessionId && info?.transport === "acp" && !offline && <SessionGitSection machine={machine} sessionId={sessionId} readOnly={readOnly} />}
       </div>
     </aside>
   )

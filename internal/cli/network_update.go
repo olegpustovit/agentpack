@@ -15,7 +15,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/network"
-	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // updateGateway installs version with the release installer and restarts the gateway service.
@@ -71,19 +71,31 @@ func (runner Runner) updateGateway(ctx context.Context, version string, progress
 	}
 	// Another process must wait for the old gateway to exit before restarting it.
 	progress(gateway.UpdateRestarting)
+	home, err := paths.UserAgentpackHome()
+	if err != nil {
+		return err
+	}
+	return scheduleGatewayRestart(home, executable)
+}
+
+func scheduleGatewayRestart(home, executable string) error {
+	dir := filepath.Join(home, "network")
+	if err := paths.EnsurePrivateDirectory(dir); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(dir, "gateway.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
 	restart := exec.Command(executable, "gateway", "restart-after-update")
 	network.ConfigureDetached(restart)
-	restart.Stdout, restart.Stderr = runner.Stdout, runner.Stderr
+	// The calling gateway or tool's pipes close while the restart is in flight.
+	restart.Stdout, restart.Stderr = log, log
 	if err := restart.Start(); err != nil {
-		return fmt.Errorf("schedule gateway restart after update: %w", err)
+		return fmt.Errorf("schedule gateway restart: %w", err)
 	}
-	obs.Go("gateway.update.restart", func() {
-		if err := restart.Wait(); err != nil {
-			_, event := obs.Start(obs.WithRecording(context.Background(), ctx), "gateway", "restart after update")
-			event.Fail(err)
-			event.End()
-		}
-	})
+	go func() { _ = restart.Wait() }()
 	return nil
 }
 

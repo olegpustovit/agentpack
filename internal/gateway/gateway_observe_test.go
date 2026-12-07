@@ -356,10 +356,16 @@ func TestGatewayPersistsPanicObservation(t *testing.T) {
 }
 
 // Healthy replication pulls are not recorded: peers poll every few seconds and filled the day budget.
-func TestHTTPObservationSkipsHealthySyncPulls(t *testing.T) {
+func TestHTTPObservationSkipsHealthyAndCancelledSyncPulls(t *testing.T) {
 	status := http.StatusOK
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/sync/log", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
+	mux.HandleFunc("GET /api/sync/log", func(w http.ResponseWriter, r *http.Request) {
+		if status == http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		fail(w, r, fmt.Errorf("sqlite3: interrupted"))
+	})
 	queue := obs.NewQueue()
 	handler := observeHTTP(mux, mux, queue, obs.Metadata{})
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/api/sync/log", nil))
@@ -367,6 +373,12 @@ func TestHTTPObservationSkipsHealthySyncPulls(t *testing.T) {
 		t.Fatalf("healthy pull recorded %d events", n)
 	}
 	status = http.StatusInternalServerError
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/sync/log", nil))
+	if n := len(queue.Events); n != 0 {
+		t.Fatalf("cancelled pull recorded %d events", n)
+	}
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://localhost/api/sync/log", nil))
 	if event := observedEvent(t, queue); event.Status != http.StatusInternalServerError {
 		t.Fatalf("failed pull not recorded: %+v", event)

@@ -52,8 +52,9 @@ func (worker *WorkerHTTP) RegisterExec(mux *http.ServeMux) {
 			shell := conv.shell
 			conv.mu.Unlock()
 			if shell == nil || shell.life.Err() != nil {
+				event.Status = http.StatusConflict
 				event.Fail(errors.New("chat agent is not running"))
-				http.Error(w, "the chat's agent is not running", http.StatusConflict)
+				http.Error(w, "Code-mode shell is unavailable. Restart the chat and try again.", http.StatusConflict)
 				return
 			}
 			ctx, cancel := context.WithCancel(r.Context())

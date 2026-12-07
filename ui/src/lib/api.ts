@@ -25,7 +25,8 @@ export function setUnauthorizedHandler(handler: () => void) {
   onUnauthorized = handler
 }
 
-function unreachableMessage(status: number) {
+function unreachableMessage(status: number, method: string) {
+  if (status >= 502 && method !== "GET" && method !== "HEAD") return "The gateway stopped responding. The request may have gone through."
   return status === 524 ? "The machine took too long to answer. Try again in a moment." : "The gateway didn't answer. It may be restarting; try again in a moment."
 }
 
@@ -37,7 +38,7 @@ export function readableError(text: string, status: number): string {
 }
 
 // The error a failed response carries: the gateway's JSON error, or its plain text.
-export function responseError(res: Response, text: string): ApiError {
+export function responseError(res: Response, text: string, method = "GET"): ApiError {
   let error = ""
   try {
     const data: unknown = JSON.parse(text)
@@ -46,7 +47,7 @@ export function responseError(res: Response, text: string): ApiError {
     // Not JSON.
   }
   // A proxy in front of the gateway can answer with its own error page.
-  if (!error) error = /^\s*<(!doctype|html)/i.test(text) ? unreachableMessage(res.status) : text.slice(0, 200) || res.statusText
+  if (!error) error = /^\s*<(!doctype|html)/i.test(text) ? unreachableMessage(res.status, method) : text.slice(0, 200) || res.statusText
   return new ApiError(readableError(error.trim(), res.status), res.status, res.headers)
 }
 
@@ -83,7 +84,7 @@ async function send(path: `/api/${string}`, opts: ApiOptions) {
   }
   recordAPI(method, path, traceparent, res.status)
   if (res.status === 401 && path !== "/api/login" && path !== "/api/claim") onUnauthorized()
-  if (!res.ok) throw responseError(res, await res.text().catch(() => ""))
+  if (!res.ok) throw responseError(res, await res.text().catch(() => ""), method)
   const text = () =>
     res.text().catch((error: unknown) => {
       recordAPI(method, path, traceparent, 0, error)

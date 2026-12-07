@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 const remoteShellLimit = 4 * time.Minute
 
 var errOldExecWorker = errors.New("the chat needs a restart to run sh")
+var errChatWorkerUnavailable = errors.New("the chat's worker is unavailable. Restart the chat and try again")
 
 // Headers keep /api/exec's strict JSON contract compatible with older peers.
 const (
@@ -41,7 +43,10 @@ func (g *Gateway) registerExec(mux routeRegistrar) {
 func (g *Gateway) Exec(ctx context.Context, chat string, in network.ExecRequest) (result network.ExecResult, err error) {
 	record, err := g.workerRecord(ctx, chat)
 	if err != nil {
-		return network.ExecResult{}, errors.New("the chat is not running on this machine")
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		return result, errChatWorkerUnavailable
 	}
 	// The worker normally opens the shell row, including permission and hook failures.
 	// Log a refusal here only if the shell request never reached that stage.
@@ -168,10 +173,10 @@ func (g *Gateway) execOn(ctx context.Context, in network.ExecRequest, chat sessi
 		return result, ctx.Err()
 	case response.Code == http.StatusNotFound:
 		return result, errors.New(in.Machine + " needs update")
-	case response.Code == http.StatusBadGateway || response.Code == http.StatusServiceUnavailable:
+	case response.Code == http.StatusServiceUnavailable:
 		return result, errors.New(in.Machine + " is offline")
 	case response.Code != http.StatusOK:
-		return result, errors.New(strings.TrimSpace(response.Body.String()))
+		return result, errors.New(cmp.Or(strings.TrimSpace(response.Body.String()), http.StatusText(response.Code)))
 	}
 	return result, json.Unmarshal(response.Body.Bytes(), &result)
 }
@@ -248,7 +253,6 @@ func workerExec(ctx context.Context, record network.WorkerRecord, path string, b
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+record.Secret)
-	request.Header.Set("traceparent", obs.TraceParent(ctx))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("traceparent", obs.TraceParent(ctx))
 	// A command may run for minutes: only ctx ends it.
@@ -259,7 +263,11 @@ func workerExec(ctx context.Context, record network.WorkerRecord, path string, b
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("the chat is not running on this machine")
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return errChatWorkerUnavailable
+		}
+		return errors.New("the chat's worker stopped responding. The request may have gone through")
 	}
 	defer response.Body.Close()
 	switch response.StatusCode {
@@ -269,5 +277,8 @@ func workerExec(ctx context.Context, record network.WorkerRecord, path string, b
 		return errOldExecWorker
 	}
 	message, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
-	return errors.New(strings.TrimSpace(string(message)))
+	if text := strings.TrimSpace(string(message)); text != "" {
+		return errors.New(text)
+	}
+	return errors.New("the chat's worker returned " + response.Status)
 }
