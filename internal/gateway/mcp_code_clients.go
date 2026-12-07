@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -13,10 +14,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -29,6 +33,7 @@ const (
 	codeMCPDiscovery   = 10 * time.Second
 	codeMCPMaxTools    = 1024
 	codeMCPResultSize  = 1 << 20
+	codeMCPErrorSize   = 1024
 	codeMCPWireSize    = 2 << 20
 	codeMCPCatalogSize = 8 << 20
 )
@@ -58,6 +63,8 @@ type codeMCPClient struct {
 
 	secretMu sync.Mutex
 	sent     [][]byte // JSON-escaped values that must not be copied out of this connection
+	// Staged values used to filter error messages. Published with the connection.
+	errorSecrets []string
 }
 
 func (c *codeMCPClient) remember(secret mcpBridgeSecret) {
@@ -234,7 +241,14 @@ func (c *codeMCPClient) list(ctx context.Context, server string) error {
 // and HTTP errors may contain arbitrary text, including reflected headers.
 func (g *Gateway) CallCodeMCPTool(ctx context.Context, name string, input json.RawMessage) (_ json.RawMessage, callErr error) {
 	ctx, event := obs.Start(ctx, "gateway.code_mcp", "call")
-	defer func() { event.Fail(callErr); event.End() }()
+	defer func() {
+		if errors.Is(callErr, errCodeMCPToolFailed) {
+			event.Fail(errCodeMCPToolFailed) // Upstream text belongs in the cell, not diagnostics.
+		} else {
+			event.Fail(callErr)
+		}
+		event.End()
+	}()
 	actor, snapshot, bindings, err := g.codeMCPBindings(ctx)
 	if err != nil {
 		return nil, err
@@ -255,13 +269,106 @@ func (g *Gateway) CallCodeMCPTool(ctx context.Context, name string, input json.R
 	result, err := c.conn.CallTool(ctx, &sdk.CallToolParams{Name: tool.Name, Arguments: input})
 	if err != nil || result.IsError {
 		g.dropCodeMCP(ctx, codeMCPKey{actor.Chat, server}, c, err)
-		return nil, errCodeMCPToolFailed
+		return nil, c.toolError(result, err, input)
 	}
 	data, err := json.Marshal(codeMCPValue(result))
 	if err != nil || len(data) > codeMCPResultSize || c.containsSecret(data) {
 		return nil, errCodeMCPToolFailed
 	}
 	return data, nil
+}
+
+func (c *codeMCPClient) toolError(result *sdk.CallToolResult, err error, input json.RawMessage) error {
+	var suffix string
+	var detail string
+	var rpcErr *jsonrpc.Error
+	switch {
+	case errors.As(err, &rpcErr):
+		suffix = fmt.Sprintf(" (JSON-RPC %d)", rpcErr.Code)
+		detail = rpcErr.Message
+	case err == nil:
+		var texts []string
+		for _, content := range result.Content {
+			if text, ok := content.(*sdk.TextContent); ok {
+				texts = append(texts, text.Text)
+			}
+		}
+		detail = strings.Join(texts, "\n")
+	}
+	detail = strings.TrimSpace(detail)
+	if detail != "" {
+		encoded, _ := json.Marshal(detail)
+		if !c.containsSecret(encoded) && !c.containsSecret([]byte(detail)) {
+			detail = redactCodeMCPError(detail, input, c.errorSecrets)
+			if len(detail) > codeMCPErrorSize {
+				end := codeMCPErrorSize - len("…")
+				for !utf8.RuneStart(detail[end]) {
+					end--
+				}
+				detail = detail[:end] + "…"
+			}
+			suffix += ": " + detail
+		}
+	}
+	if suffix == "" {
+		return errCodeMCPToolFailed
+	}
+	return fmt.Errorf("%w%s", errCodeMCPToolFailed, suffix)
+}
+
+func redactCodeMCPError(detail string, input json.RawMessage, staged []string) string {
+	var arguments any
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.UseNumber()
+	if decoder.Decode(&arguments) != nil {
+		return "[redacted]"
+	}
+	var matches []string
+	add := func(value string) {
+		if value != "" && strings.Contains(detail, value) {
+			matches = append(matches, value)
+		}
+	}
+	addString := func(value string) {
+		add(value)
+		quoted := strconv.Quote(value)
+		add(quoted[1 : len(quoted)-1])
+		encoded, _ := json.Marshal(value)
+		add(string(encoded[1 : len(encoded)-1]))
+	}
+	for _, value := range staged {
+		addString(value)
+	}
+	var walk func(any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for _, child := range value {
+				walk(child)
+			}
+		case []any:
+			for _, child := range value {
+				walk(child)
+			}
+		case string:
+			addString(value)
+		case json.Number:
+			add(value.String())
+		case bool:
+			add(strconv.FormatBool(value))
+		}
+	}
+	walk(arguments)
+	if len(matches) == 0 {
+		return detail
+	}
+	// Prefer the whole value when one argument is a prefix of another.
+	slices.SortFunc(matches, func(a, b string) int { return len(b) - len(a) })
+	var replacements []string
+	for _, value := range matches {
+		replacements = append(replacements, value, "[redacted]")
+	}
+	return strings.NewReplacer(replacements...).Replace(detail)
 }
 
 // codeMCPValue is what a script receives: the structured result, else the text of an all-text
@@ -385,6 +492,12 @@ func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mc
 	if err != nil || endpoint.User != nil || endpoint.Host == "" || endpoint.Scheme != "https" && endpoint.Scheme != "http" {
 		return nil
 	}
+	for _, value := range binding.Headers {
+		c.errorSecrets = append(c.errorSecrets, value)
+		if token, ok := strings.CutPrefix(value, "Bearer "); ok {
+			c.errorSecrets = append(c.errorSecrets, token)
+		}
+	}
 	client := mcpOutboundClient()
 	base := client.Transport.(*http.Transport)
 	client.Transport = &bridgeTransport{
@@ -444,7 +557,9 @@ func (g *Gateway) connectCodeMCPCommand(ctx context.Context, binding mcp.CodeSer
 	command.Dir = binding.Cwd
 	command.Env = os.Environ()
 	for key, value := range binding.Env {
-		command.Env = append(command.Env, key+"="+expand(value))
+		value = expand(value)
+		command.Env = append(command.Env, key+"="+value)
+		c.errorSecrets = append(c.errorSecrets, value)
 	}
 	if credential != nil {
 		secret, err := credential.get(ctx)

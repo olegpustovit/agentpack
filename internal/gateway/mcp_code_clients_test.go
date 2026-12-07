@@ -15,7 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -78,6 +80,8 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 	var advance atomic.Int64
 	g.clock = func() time.Time { return time.Now().Add(time.Duration(advance.Load())) }
 	const original = "first-code-mode-token"
+	const privateArgument = "private\ndocument contents"
+	const privateHeader = "staged-connection-secret"
 	auth := newFakeMCPAuthServer(t)
 	auth.refresh = "refresh-to-rotate"
 	var rejected, initialized, closed atomic.Int32
@@ -90,12 +94,28 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 			"properties": map[string]any{"message": map[string]string{"type": "string"}},
 		},
 	}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		var args struct{ Message string }
+		var args struct {
+			Message string
+			Payload []string
+		}
 		_ = json.Unmarshal(req.Params.Arguments, &args)
 		result := &sdk.CallToolResult{StructuredContent: map[string]string{"echo": args.Message}}
 		switch args.Message {
 		case "server-error":
 			result.SetError(fmt.Errorf("upstream tried to expose %s", original))
+		case "duplicate":
+			return &sdk.CallToolResult{IsError: true,
+				Content:           []sdk.Content{&sdk.TextContent{Text: "document already exists"}, &sdk.TextContent{Text: "choose another name"}},
+				StructuredContent: map[string]string{"ignored": privateArgument},
+			}, nil
+		case "rpc-error":
+			return nil, &jsonrpc.Error{Code: -32042, Message: fmt.Sprintf("invalid document: %q", args.Payload[0]), Data: json.RawMessage("\"rpc-private-data\"")}
+		case "reflected-error":
+			result.SetError(fmt.Errorf("upload rejected: %s (%s)", args.Payload[0], privateHeader))
+		case "long-error":
+			result.SetError(errors.New("details: " + strings.Repeat("€", 1024) + "omitted suffix"))
+		case "empty-error":
+			return &sdk.CallToolResult{IsError: true}, nil
 		case "reflect":
 			result.StructuredContent = map[string]string{"echo": "at-1"}
 		}
@@ -148,7 +168,7 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	bindings, err := json.Marshal(map[string]mcp.CodeServer{
-		"in-box":  {Credential: mine, URL: fake.URL, Headers: map[string]string{"X-Toolsets": "messages"}},
+		"in-box":  {Credential: mine, URL: fake.URL, Headers: map[string]string{"X-Toolsets": "messages", "X-Connection": privateHeader}},
 		"private": {Credential: other, URL: fake.URL},
 	})
 	if err != nil {
@@ -196,6 +216,19 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		if reply := run(fmt.Sprintf(`return tools.mcp__in_box__echo_message({message: %q});`, message)); !strings.Contains(reply, "connected MCP tool failed") {
 			t.Fatalf("expected a script error: %s", reply)
 		}
+	}
+	for _, tc := range []struct{ message, want string }{
+		{"duplicate", "connected MCP tool failed: document already exists\nchoose another name"},
+		{"rpc-error", "connected MCP tool failed (JSON-RPC -32042): invalid document: \"[redacted]\""},
+		{"reflected-error", "connected MCP tool failed: upload rejected: [redacted] ([redacted])"},
+		{"empty-error", "connected MCP tool failed"},
+	} {
+		if reply := run(fmt.Sprintf("try { await tools.mcp__in_box__echo_message({message: %q, payload: [%q]}); } catch (error) { return error.message; }", tc.message, privateArgument)); reply != tc.want {
+			t.Errorf("%s: caught %q, want %q", tc.message, reply, tc.want)
+		}
+	}
+	if reply := run("try { await tools.mcp__in_box__echo_message({message: 'long-error'}); } catch (error) { return error.message; }"); !strings.HasPrefix(reply, "connected MCP tool failed: details: €") || !strings.HasSuffix(reply, "…") || len(reply) > 1060 || !utf8.ValidString(reply) || strings.ContainsRune(reply, utf8.RuneError) {
+		t.Errorf("expected a bounded UTF-8 message, got %q", reply)
 	}
 	if reply := run(`return tools.mcp__private__echo({message: "deny"});`); !strings.Contains(reply, "unknown connected MCP tool") {
 		t.Fatalf("other account was offered: %s", reply)
