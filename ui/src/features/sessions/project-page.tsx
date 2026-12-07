@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { FieldError } from "@/components/kit/forms"
 import { ProjectGitGroup } from "@/features/git-identities/commits-as"
 import { identitiesQuery } from "@/features/git-identities/model"
@@ -29,7 +29,7 @@ import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions }
 import { projectDirectory } from "./git"
 import { lastActivity, sessionLabel } from "./group"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
-import { back, head, hero, meta as metaText, pane, quiet, word } from "./signal"
+import { head, hero, meta as metaText, pane, quiet, word } from "./signal"
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
@@ -104,7 +104,6 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const isPhone = useIsPhone()
-  const origin = useRouterState({ select: (state) => state.location.state.sectionOrigin })
   const targetMachine = useMachines().find((item) => item.id === machine)
   const machineName = targetMachine?.name ?? machine
   const projects = useQuery(projectsQuery(machine))
@@ -352,9 +351,8 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)">
-      <div className={cn(pane, "gap-[4rem] min-[761px]:pt-[8vh]")}>
+      <div className={cn(pane, "gap-[4rem] min-[761px]:pt-[8vh] max-[760px]:pt-(--s5)")}>
         <header className="flex flex-col gap-(--s3)">
-          {isPhone && <Link to="/sessions" href={origin} className={back}>‹ Chats</Link>}
           <h1 className={cn(hero, "pt-(--s3)")}>{name}</h1>
           <p className={cn(metaText, "wrap-anywhere")}>{`on ${machineName} · ${directory}`}</p>
           {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}

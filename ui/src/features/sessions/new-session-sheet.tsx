@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { FieldError } from "@/components/kit/forms"
 import { basename, harnessName, plural } from "@/lib/format"
 import { Picker, type Choice } from "./picker"
-import { back, hero, meta, pane, quiet, word } from "./signal"
+import { hero, meta, pane, quiet, word } from "./signal"
 import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
@@ -554,9 +554,9 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
           event.preventDefault()
           void attachFiles(Array.from(event.dataTransfer.files))
         }}
-        className={cn(pane, "gap-(--s6) min-[761px]:pt-[16vh]")}
+        className={cn(pane, "gap-(--s8) min-[761px]:pt-[16vh] max-[760px]:pt-[max(var(--s5),var(--safe-t))]")}
       >
-        {isPhone && onClose && <button type="button" onClick={onClose} className={back}>‹ Chats</button>}
+        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s6) inline-flex min-h-11 items-center self-start text-(length:--t-head) font-[650] tracking-[-.035em]">‹ Chats</button>}
         <h1 className={hero}>New chat</h1>
         <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-(length:--t-head) leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
