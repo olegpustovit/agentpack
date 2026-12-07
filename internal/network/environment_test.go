@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,23 @@ func TestReadEnvironmentIgnoresDigestsFromAnotherBinary(t *testing.T) {
 		if got, err := readEnvironment(path, true); err != nil || got.Digest != "" {
 			t.Fatalf("%s: got %+v, %v; want absent", name, got, err)
 		}
+	}
+}
+
+func TestConcurrentEnvironmentWritesLeaveACompleteRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "environment")
+	digest := strings.Repeat("ab", 32)
+	var writers sync.WaitGroup
+	for range 16 {
+		writers.Go(func() {
+			if err := writeEnvironment(path, Environment{Digest: digest}); err != nil {
+				t.Errorf("write environment: %v", err)
+			}
+		})
+	}
+	writers.Wait()
+	if got, err := readEnvironment(path, true); err != nil || got.Digest != digest {
+		t.Fatalf("read environment: %+v, %v", got, err)
 	}
 }
 
