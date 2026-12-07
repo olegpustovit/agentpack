@@ -214,7 +214,7 @@ func TestColdPeerHTMLBlobRendersAndCachesOriginal(t *testing.T) {
 		fmt.Fprintf(w, "{\"BackendState\":\"Running\",\"Self\":{\"ID\":\"receiver\"},\"Peer\":{\"nodekey:%s\":{\"ID\":\"source\",\"Online\":true,\"TailscaleIPs\":[\"100.64.0.2\"]}}}", strings.Repeat("1", 64))
 	}))
 	t.Cleanup(tailnet.Close)
-	transport, localAPI := mesh.Transport, mesh.Tailscale
+	transport := mesh.Transport
 	mesh.Tailscale = local.Client{UseSocketOnly: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", tailnet.Listener.Addr().String())
 	}}
@@ -228,7 +228,7 @@ func TestColdPeerHTMLBlobRendersAndCachesOriginal(t *testing.T) {
 	mesh.Transport = isolated
 	t.Cleanup(func() {
 		isolated.CloseIdleConnections()
-		mesh.Transport, mesh.Tailscale = transport, localAPI
+		mesh.Transport, mesh.Tailscale = transport, noTailscale()
 	})
 
 	const cookie = "remote-html-browser"
