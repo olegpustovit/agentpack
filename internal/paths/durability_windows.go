@@ -2,7 +2,12 @@
 
 package paths
 
-import "golang.org/x/sys/windows"
+import (
+	"golang.org/x/sys/windows"
+	"os"
+)
+
+const metadataReadFlags = os.O_RDONLY
 
 func RenameDurable(source, target string, replace bool) error {
 	from, err := windows.UTF16PtrFromString(source)

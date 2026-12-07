@@ -64,6 +64,10 @@ func runGit(ctx context.Context, timeout time.Duration, dir string, args ...stri
 
 // runGitEnv is runGit with extra environment variables (for a temporary GIT_INDEX_FILE).
 func runGitEnv(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
+	return runGitInput(ctx, timeout, dir, env, nil, args...)
+}
+
+func runGitInput(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
@@ -80,6 +84,7 @@ func runGitEnv(ctx context.Context, timeout time.Duration, dir string, env []str
 	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
+	command.Stdin = input
 	out, err := command.Output()
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())

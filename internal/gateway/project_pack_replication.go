@@ -2,8 +2,7 @@ package gateway
 
 import (
 	"context"
-	"errors"
-	"os"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,6 +64,15 @@ func (g *Gateway) recoverPackFold(ctx context.Context, fold registry.PackFold) e
 		row.AgentpackID, row.Name = registry.KeyedProjectID(key), filepath.Base(checkout)
 	}
 	if fold.Revision == "" {
+		if _, clean, err := materializedPack(root); err != nil || !clean {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("Restore the materialized pack before retrying the interrupted fold (%w)", registry.ErrPreviewChanged)
+		}
+		if _, err := library.CheckPackFold(fold, false); err != nil {
+			return err
+		}
 		if _, err := gitLine(held, checkout, "rm", "-n", "--", paths.ManifestName, paths.LockfileName); err != nil {
 			return err
 		}
@@ -91,6 +99,7 @@ func (g *Gateway) reconcileProjectPacks(ctx context.Context) {
 		return
 	}
 	g.recoverPackFolds(ctx)
+	g.recoverPackEjects(ctx)
 	packs, err := g.store.ProjectPacks(ctx)
 	if err != nil {
 		recordPackError(ctx, "list folded packs", err)
@@ -119,52 +128,26 @@ func (g *Gateway) reconcileProjectPack(ctx context.Context, row state.ProjectPac
 	library := g.options.Library.Store
 	changed := false
 	if err := editPackDefinition(ctx, root, func(ctx context.Context, _ string) error {
-		stamp, err := os.ReadFile(packStamp(root))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		row, err := g.store.ProjectPack(ctx, row.Key)
+		if err != nil || row.AgentpackID == "" {
 			return err
 		}
-		parent, previous, _ := strings.Cut(strings.TrimSpace(string(stamp)), " ")
-		if parent != "" && row.Location == "agentpack" {
-			digest, err := registry.PackDigest(root, parent)
-			if err != nil {
+		parent, err := preservePackEdits(ctx, library, row, root)
+		if err != nil {
+			return err
+		}
+		pack, head, err := packHead(library, row.AgentpackID)
+		if err != nil {
+			return err
+		}
+		if len(pack.Heads) > 1 {
+			if err := library.MergeHeads(); err != nil {
 				return err
 			}
-			if digest != previous {
-				_, target, err := packHead(library, row.AgentpackID)
-				if err != nil {
-					return err
-				}
-				if target.ID != "" && target.ID != parent {
-					if _, err := library.CheckPackDestination(target, root); err == nil {
-						return markPackMaterialized(root, target.ID)
-					}
-				}
-				revision, err := capturePack(ctx, library, row, root, root, parent)
-				if err != nil {
-					return err
-				}
-				if err := markPackMaterialized(root, revision.ID); err != nil {
-					return err
-				}
-				parent = revision.ID
-				if err := library.MergeHeads(); err != nil {
-					return err
-				}
-			}
+			_, head, err = packHead(library, row.AgentpackID)
 		}
-		_, head, err := packHead(library, row.AgentpackID)
 		if err != nil || head.ID == "" || head.ID == parent {
 			return err
-		}
-		if parent == "" && paths.IsRegularFile(paths.ManifestPath(root)) {
-			same, _, err := registry.ComparePack(root, head)
-			if err != nil {
-				return err
-			}
-			if !same {
-				return packRefusal("The environment changed without a recorded materialized revision")
-			}
-			return markPackMaterialized(root, head.ID)
 		}
 		if err := writePackRevision(library, root, head); err != nil {
 			return err
@@ -185,7 +168,6 @@ func (g *Gateway) runProjectPacks(ctx context.Context) {
 		return
 	}
 	g.reconcileProjectPacks(ctx)
-	g.captureRepoPacks(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -193,82 +175,9 @@ func (g *Gateway) runProjectPacks(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			g.captureRepoPacks(ctx)
 			g.reconcileProjectPacks(ctx)
 		}
 	}
-}
-
-// captureRepoPacks snapshots the active checkout for each repository; the copy in Git still wins.
-func (g *Gateway) captureRepoPacks(ctx context.Context) {
-	recent, err := network.RecentIn(ctx, g.store.Reader)
-	if err != nil {
-		recordPackError(ctx, "list checkout packs", err)
-		return
-	}
-	seen := map[string]bool{}
-	for _, entry := range recent {
-		if ctx.Err() != nil {
-			return
-		}
-		if paths.RequiresUserAccess(entry.Directory) || backgroundGitDeferred(entry.Directory) {
-			continue
-		}
-		_, definition := paths.CheckoutDefinition(entry.Directory)
-		if definition == "" || !paths.IsRegularFile(paths.ManifestPath(definition)) || !paths.IsRegularFile(paths.LockPath(definition)) {
-			continue
-		}
-		key, checkout, _, err := packIdentity(ctx, g.store, entry.Directory)
-		if err != nil || key == "" || seen[key] || checkout != "" && definition != checkout {
-			continue
-		}
-		seen[key] = true
-		if err := g.captureRepoPack(ctx, key, definition); err != nil {
-			recordPackError(ctx, "capture checkout pack", err)
-		}
-	}
-}
-
-func (g *Gateway) captureRepoPack(ctx context.Context, key, definition string) error {
-	library := g.options.Library.Store
-	row, err := g.store.ProjectPack(ctx, key)
-	if err != nil || row.Location == "agentpack" {
-		return err
-	}
-	_, head, err := packHead(library, registry.KeyedProjectID(key))
-	if err != nil {
-		return err
-	}
-	if head.ID != "" {
-		same, _, err := registry.ComparePack(definition, head)
-		if err != nil || same {
-			return err
-		}
-	}
-	root := paths.FoldedPackRoot(g.options.Home, key)
-	if err := paths.EnsurePrivateDirectory(root); err != nil {
-		return err
-	}
-	return editPackDefinition(ctx, root, func(ctx context.Context, _ string) error {
-		current, err := g.store.ProjectPack(ctx, key)
-		if err != nil || current.Location == "agentpack" {
-			return err
-		}
-		return editPackDefinition(ctx, definition, func(ctx context.Context, _ string) error {
-			current.Location = "repo"
-			if current.AgentpackID == "" {
-				current.AgentpackID, current.Name = registry.KeyedProjectID(key), filepath.Base(definition)
-			}
-			revision, err := capturePack(ctx, library, current, definition, definition, "")
-			if err != nil {
-				return err
-			}
-			if err := writePackRevision(library, root, revision); err != nil {
-				return err
-			}
-			return g.store.PutProjectPack(ctx, current)
-		})
-	})
 }
 
 func (g *Gateway) promoteLocalPack(ctx context.Context, key, directory string) error {

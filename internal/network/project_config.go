@@ -1,7 +1,6 @@
 package network
 
 import (
-	"context"
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -18,7 +17,7 @@ func ProjectOriginFromConfig(checkout string) string {
 		return ""
 	}
 	if !info.IsDir() {
-		data, err := os.ReadFile(gitDir)
+		data, err := paths.ReadRegularMetadata(gitDir)
 		path, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
 		if err != nil || !ok {
 			return ""
@@ -28,14 +27,14 @@ func ProjectOriginFromConfig(checkout string) string {
 		}
 		gitDir = path
 	}
-	if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+	if data, err := paths.ReadRegularMetadata(filepath.Join(gitDir, "commondir")); err == nil {
 		common := strings.TrimSpace(string(data))
 		if !filepath.IsAbs(common) {
 			common = filepath.Join(gitDir, common)
 		}
 		gitDir = common
 	}
-	data, err := os.ReadFile(filepath.Join(gitDir, "config"))
+	data, err := paths.ReadRegularMetadata(filepath.Join(gitDir, "config"))
 	if err != nil {
 		return ""
 	}
@@ -44,7 +43,7 @@ func ProjectOriginFromConfig(checkout string) string {
 		return ""
 	}
 	if origin := cfg.Remotes["origin"]; origin != nil && len(origin.URLs) > 0 {
-		key := ResolveProjectOrigin(context.Background(), origin.URLs[0])
+		key := NormalizeProjectOrigin(origin.URLs[0])
 		if !strings.HasPrefix(key, "file://") {
 			return key
 		}
@@ -73,7 +72,7 @@ func ProjectDefinition(home, workspace string, autoBind bool) (definition, bound
 		if err != nil {
 			return "", "", err
 		}
-		if found {
+		if found && BindingMatchesCheckout(binding, directory) {
 			return "", binding.DefinitionRoot, nil
 		}
 		if abs == checkout {
@@ -84,7 +83,11 @@ func ProjectDefinition(home, workspace string, autoBind bool) (definition, bound
 		if key := ProjectOriginFromConfig(checkout); key != "" {
 			root := paths.FoldedPackRoot(home, key)
 			if paths.IsRegularFile(paths.ManifestPath(root)) {
-				binding := environment.Binding{Environment: filepath.Base(root), DefinitionRoot: root, WorkspaceRoot: checkout}
+				id, err := FolderIdentity(checkout)
+				if err != nil {
+					return "", "", err
+				}
+				binding := environment.Binding{Environment: filepath.Base(root), DefinitionRoot: root, WorkspaceRoot: checkout, FolderID: id}
 				if err := environment.SaveBinding(binding); err != nil {
 					return "", "", err
 				}
@@ -93,4 +96,13 @@ func ProjectDefinition(home, workspace string, autoBind bool) (definition, bound
 		}
 	}
 	return "", "", nil
+}
+
+// BindingMatchesCheckout validates the identity attached to an automatic binding.
+func BindingMatchesCheckout(binding environment.Binding, directory string) bool {
+	if binding.FolderID == "" {
+		return true
+	}
+	current, err := FolderIdentity(directory)
+	return err == nil && SameFolder(binding.FolderID, current)
 }

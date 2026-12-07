@@ -16,6 +16,15 @@ import (
 
 // Restore writes the selected definition, runs apply, and restores both original files on any failure.
 func (s *Store) Restore(id, revisionID, directory, previewDigest string, apply func() error) error {
+	return s.restore(id, revisionID, directory, previewDigest, nil, apply, nil)
+}
+
+// RestorePackEject keeps the Git index snapshot in the working-file journal.
+func (s *Store) RestorePackEject(id, revisionID, directory, previewDigest string, eject PackEject, apply, rollbackIndex func() error) error {
+	return s.restore(id, revisionID, directory, previewDigest, &eject, apply, rollbackIndex)
+}
+
+func (s *Store) restore(id, revisionID, directory, previewDigest string, eject *PackEject, apply, rollbackIndex func() error) error {
 	if err := s.Recover(directory); err != nil {
 		return err
 	}
@@ -32,6 +41,9 @@ func (s *Store) Restore(id, revisionID, directory, previewDigest string, apply f
 	}
 	if target == nil {
 		return ErrNotFound
+	}
+	if eject != nil && target.NeedsLocalConfiguration {
+		return fmt.Errorf("pack needs local configuration")
 	}
 	manifestData, lockData, err := s.restoreBytes(*target)
 	if err != nil {
@@ -63,8 +75,21 @@ func (s *Store) Restore(id, revisionID, directory, previewDigest string, apply f
 			return ErrPreviewChanged
 		}
 	}
-	journal := restoreJournal{Project: root, Manifest: oldManifest, Lock: oldLock, HadManifest: hadManifest, HadLock: hadLock, ManifestMode: oldManifestMode, LockMode: oldLockMode}
-	transactionPath, err := s.writeJournal(root, journal)
+	transactionPath, err := s.journalPath(root)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(transactionPath); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		return ErrPreviewChanged
+	}
+	journal := restoreJournal{PackEject: eject, Project: root, Manifest: oldManifest, Lock: oldLock, HadManifest: hadManifest, HadLock: hadLock, ManifestMode: oldManifestMode, LockMode: oldLockMode}
+	if eject != nil {
+		journal.EjectManifest, journal.EjectLock = manifestData, lockData
+	}
+	transactionPath, err = s.writeJournal(root, journal)
 	if err != nil {
 		return err
 	}
@@ -82,6 +107,9 @@ func (s *Store) Restore(id, revisionID, directory, previewDigest string, apply f
 		}
 		if err := restoreOne(lockPath, oldLock, hadLock, oldLockMode); err != nil {
 			errs = append(errs, err)
+		}
+		if rollbackIndex != nil {
+			errs = append(errs, rollbackIndex())
 		}
 		joined := errors.Join(errs...)
 		if joined == nil {
@@ -281,22 +309,32 @@ type optionalFile struct {
 }
 
 type restoreJournal struct {
-	PackFold     *PackFold   `json:"pack_fold,omitempty"`
-	Project      string      `json:"project"`
-	Manifest     []byte      `json:"manifest"`
-	Lock         []byte      `json:"lock"`
-	HadManifest  bool        `json:"had_manifest"`
-	HadLock      bool        `json:"had_lock"`
-	ManifestMode os.FileMode `json:"manifest_mode"`
-	LockMode     os.FileMode `json:"lock_mode"`
+	PackEject     *PackEject  `json:"pack_eject,omitempty"`
+	EjectManifest []byte      `json:"eject_manifest,omitempty"`
+	EjectLock     []byte      `json:"eject_lock,omitempty"`
+	PackFold      *PackFold   `json:"pack_fold,omitempty"`
+	Project       string      `json:"project"`
+	Manifest      []byte      `json:"manifest"`
+	Lock          []byte      `json:"lock"`
+	HadManifest   bool        `json:"had_manifest"`
+	HadLock       bool        `json:"had_lock"`
+	ManifestMode  os.FileMode `json:"manifest_mode"`
+	LockMode      os.FileMode `json:"lock_mode"`
 }
 
-func (s *Store) writeJournal(project string, journal restoreJournal) (string, error) {
+func (s *Store) journalPath(project string) (string, error) {
 	hash, err := paths.ProjectPathHash(project)
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(s.root, transactionsDir, hash+".json")
+	return filepath.Join(s.root, transactionsDir, hash+".json"), nil
+}
+
+func (s *Store) writeJournal(project string, journal restoreJournal) (string, error) {
+	path, err := s.journalPath(project)
+	if err != nil {
+		return "", err
+	}
 	data, err := json.Marshal(journal)
 	if err != nil {
 		return "", err
@@ -365,7 +403,7 @@ func (s *Store) Recover(directory string) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("restore destination must be a real directory")
 	}
-	if journal.PackFold != nil {
+	if journal.PackFold != nil || journal.PackEject != nil {
 		return nil
 	}
 	if err := restoreOne(paths.ManifestPath(root), journal.Manifest, journal.HadManifest, journal.ManifestMode); err != nil {
@@ -432,7 +470,7 @@ func PendingRestore(home, directory string) (bool, error) {
 	if err := validateJournal(data, journal, project); err != nil {
 		return false, err
 	}
-	return journal.PackFold == nil, nil
+	return journal.PackFold == nil && journal.PackEject == nil, nil
 }
 
 func readRegularOptional(path string) ([]byte, bool, os.FileMode, error) {
@@ -493,7 +531,18 @@ func (s *Store) BeginPackFold(fold PackFold, revision Revision) error {
 	if !hadManifest || !hadLock {
 		return fmt.Errorf("fold needs agentpack.toml and pack.lock")
 	}
-	if revision.ID != "" {
+	if revision.ID == "" {
+		path, err := s.journalPath(root)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			if err != nil {
+				return err
+			}
+			return ErrPreviewChanged
+		}
+	} else {
 		expectedManifest, expectedLock, err := s.restoreBytes(revision)
 		if err != nil {
 			return err
@@ -527,6 +576,28 @@ func (s *Store) BeginPackFold(fold PackFold, revision Revision) error {
 }
 
 func (s *Store) PendingPackFolds() ([]PackFold, error) {
+	journals, err := s.pendingPackJournals()
+	var folds []PackFold
+	for _, j := range journals {
+		if j.PackFold != nil {
+			folds = append(folds, *j.PackFold)
+		}
+	}
+	return folds, err
+}
+
+func (s *Store) PendingPackEjects() ([]PackEject, error) {
+	journals, err := s.pendingPackJournals()
+	var ejects []PackEject
+	for _, j := range journals {
+		if j.PackEject != nil {
+			ejects = append(ejects, *j.PackEject)
+		}
+	}
+	return ejects, err
+}
+
+func (s *Store) pendingPackJournals() ([]restoreJournal, error) {
 	entries, err := os.ReadDir(filepath.Join(s.root, transactionsDir))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -534,7 +605,7 @@ func (s *Store) PendingPackFolds() ([]PackFold, error) {
 	if err != nil {
 		return nil, err
 	}
-	var folds []PackFold
+	var journals []restoreJournal
 	for _, entry := range entries {
 		if filepath.Ext(entry.Name()) != ".json" {
 			continue
@@ -550,46 +621,54 @@ func (s *Store) PendingPackFolds() ([]PackFold, error) {
 		if err := json.Unmarshal(data, &journal); err != nil {
 			return nil, err
 		}
-		if journal.PackFold != nil {
-			folds = append(folds, *journal.PackFold)
+		if journal.PackFold != nil || journal.PackEject != nil {
+			journals = append(journals, journal)
 		}
 	}
-	return folds, nil
+	return journals, nil
 }
 
-func (s *Store) FinishPackFold(fold PackFold, stage func() error) error {
+func (s *Store) CheckPackFold(fold PackFold, published bool) (string, error) {
 	hash, err := paths.ProjectPathHash(fold.Directory)
 	if err != nil {
-		return err
+		return "", err
 	}
 	path := filepath.Join(s.root, transactionsDir, hash+".json")
 	data, err := readRegular(path)
 	if os.IsNotExist(err) {
-		return nil
+		return "", ErrPreviewChanged
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	var journal restoreJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
-		return err
+		return "", err
 	}
 	root, err := canonicalDirectory(fold.Directory)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := validateJournal(data, journal, root); err != nil {
-		return err
+		return "", err
 	}
 	if journal.PackFold == nil || *journal.PackFold != fold {
-		return ErrPreviewChanged
+		return "", ErrPreviewChanged
 	}
 	snapshot, err := readReviewSnapshot(root)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if snapshot.hadManifest && !bytes.Equal(snapshot.manifest, journal.Manifest) || snapshot.hadLock && !bytes.Equal(snapshot.lock, journal.Lock) {
-		return ErrPreviewChanged
+	if !published && (!snapshot.hadManifest || !snapshot.hadLock) || snapshot.hadManifest && !bytes.Equal(snapshot.manifest, journal.Manifest) || snapshot.hadLock && !bytes.Equal(snapshot.lock, journal.Lock) {
+		return "", ErrPreviewChanged
+	}
+	return path, nil
+}
+
+func (s *Store) FinishPackFold(fold PackFold, stage func() error) error {
+	path, err := s.CheckPackFold(fold, true)
+	if err != nil {
+		return err
 	}
 	if err := stage(); err != nil {
 		return err
@@ -603,12 +682,82 @@ func (s *Store) CheckPackDestination(revision Revision, directory string) (strin
 	if err != nil {
 		return "", err
 	}
-	manifest, lock, err := s.restoreBytes(revision)
+	if err := s.checkPackFiles(revision, current); err != nil {
+		return "", err
+	}
+	return current.digest(directory, "restore:"+revision.AgentpackID+":"+revision.ID), nil
+}
+
+// MaterializedPackDigest stamps the snapshot that was checked against its revision.
+func (s *Store) MaterializedPackDigest(revision Revision, directory string) (string, error) {
+	current, err := readReviewSnapshot(directory)
 	if err != nil {
 		return "", err
 	}
-	if current.hadManifest && !sameTOML(current.manifest, manifest) || current.hadLock && !sameTOML(current.lock, lock) {
-		return "", fmt.Errorf("This checkout already has different pack files")
+	if !current.hadManifest || !current.hadLock {
+		return "", ErrPreviewChanged
 	}
-	return current.digest(directory, "restore:"+revision.AgentpackID+":"+revision.ID), nil
+	if err := s.checkPackFiles(revision, current); err != nil {
+		return "", err
+	}
+	return current.digest(directory, revision.ID), nil
+}
+
+func (s *Store) checkPackFiles(revision Revision, current reviewSnapshot) error {
+	manifest, lock, err := s.restoreBytes(revision)
+	if err != nil {
+		return err
+	}
+	if current.hadManifest && !sameTOML(current.manifest, manifest) || current.hadLock && !sameTOML(current.lock, lock) {
+		return fmt.Errorf("This checkout already has different pack files")
+	}
+	return nil
+}
+
+// PackEject records the original Git index entries and the location commit receipt.
+type PackEject struct {
+	Directory, FolderID, Token, Index string
+}
+
+func (s *Store) RecoverPackEject(eject PackEject, committed bool, restoreIndex func() error) error {
+	path, err := s.journalPath(eject.Directory)
+	if err != nil {
+		return err
+	}
+	data, err := readRegular(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var journal restoreJournal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		return err
+	}
+	if err := validateJournal(data, journal, eject.Directory); err != nil {
+		return err
+	}
+	if journal.PackEject == nil || *journal.PackEject != eject {
+		return ErrPreviewChanged
+	}
+	if !committed {
+		current, err := readReviewSnapshot(eject.Directory)
+		if err != nil {
+			return err
+		}
+		if !unchangedEjectFile(current.manifest, current.hadManifest, journal.Manifest, journal.HadManifest, journal.EjectManifest) || !unchangedEjectFile(current.lock, current.hadLock, journal.Lock, journal.HadLock, journal.EjectLock) {
+			return ErrPreviewChanged
+		}
+		if err := errors.Join(restoreIndex(),
+			restoreOne(paths.ManifestPath(eject.Directory), journal.Manifest, journal.HadManifest, journal.ManifestMode),
+			restoreOne(paths.LockPath(eject.Directory), journal.Lock, journal.HadLock, journal.LockMode)); err != nil {
+			return err
+		}
+	}
+	return removeDurable(path)
+}
+
+func unchangedEjectFile(current []byte, present bool, original []byte, existed bool, target []byte) bool {
+	return present == existed && bytes.Equal(current, original) || present && bytes.Equal(current, target)
 }
