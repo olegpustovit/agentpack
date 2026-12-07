@@ -197,6 +197,48 @@ func TestConversationProgressMigrationPreservesSession(t *testing.T) {
 	}
 }
 
+func TestProjectKeyBackfillIsLocal(t *testing.T) {
+	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	previous := fstest.MapFS{}
+	names, err := fs.Glob(migrationFiles, "migrations/00[0-5][0-9]_*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	more, _ := fs.Glob(migrationFiles, "migrations/006[0-5]_*.sql")
+	for _, name := range append(names, more...) {
+		body, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous[name] = &fstest.MapFile{Data: body}
+	}
+	if err := migrate(context.Background(), db, previous); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sessions(id,project_origin) VALUES ('old','github.com/o/r'),('plain','');
+ INSERT INTO sessions(id,project_origin,project_key) VALUES ('keyed','github.com/o/r','github.com/o/r')`); err != nil {
+		t.Fatal(err)
+	}
+	var before, after int
+	db.QueryRow("SELECT count(*) FROM sync_batches").Scan(&before)
+	if err := migrate(context.Background(), db, migrationFiles); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow("SELECT count(*) FROM sync_batches").Scan(&after)
+	var keys string
+	if err := db.QueryRow("SELECT group_concat(id||'='||project_key, ' ') FROM (SELECT * FROM sessions ORDER BY id)").Scan(&keys); err != nil || keys != "keyed=github.com/o/r old=github.com/o/r plain=" {
+		t.Fatalf("keys = %q, %v", keys, err)
+	}
+	var applying int
+	if err := db.QueryRow("SELECT applying FROM sync_meta WHERE id=1").Scan(&applying); err != nil || applying != 0 || after != before {
+		t.Fatalf("backfill was captured: applying=%d batches %d -> %d, %v", applying, before, after, err)
+	}
+}
+
 func TestPushMigrationKeepsSubscriptionsWithTheirKey(t *testing.T) {
 	db, err := openStateWriter("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "state.db")))
 	if err != nil {
