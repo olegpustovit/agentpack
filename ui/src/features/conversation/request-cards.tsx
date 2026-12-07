@@ -57,7 +57,7 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer }
   const link = ask.agentElicitationId ? ask.url ?? ask.prompt : undefined
   const stacked = (ask.choices ?? []).some(long)
   return (
-    <div data-slot="elicitation-card" data-ui="request.ask" className="slab px-(--margin) py-6">
+    <div data-slot="elicitation-card" data-ui="request.ask" className="slab px-(--margin) py-(--s6)">
       <div className="mx-auto max-w-(--measure)">
       <p className="text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">{ask.prompt ?? "Input needed"}</p>
       {ask.resolved ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Answered: {answerSummary(ask, result?.value)}</p> : ask.inactive ? <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">No longer active</p> : submitted !== undefined ? (
@@ -334,25 +334,25 @@ export function PermissionCard({
   const outline = "border-2 border-(--on-signal)"
   const choice = (option: PermissionOption, className: string, describedBy?: string) => (
     <button key={option.id} type="button" disabled={!perm.requestId} aria-describedby={describedBy} onClick={() => answer.mutate(option.id)}
-      className={`min-h-14 min-w-36 px-6 text-[18px] font-semibold ${className}`}>
+      className={`min-h-8 min-w-28 px-(--s6) max-[760px]:min-h-14 pointer-coarse:min-h-14 text-(length:--t-body) font-semibold ${className}`}>
       {optionLabel(option)}
     </button>
   )
   return (
-    <div data-slot="permission-card" data-ui="request.permission" role="group" aria-label={`Permission request: ${perm.tool ?? "Permission"}`} tabIndex={-1} className="slab px-(--margin) py-6">
-      <div className="mx-auto flex max-w-(--measure) flex-col gap-4">
+    <div data-slot="permission-card" data-ui="request.permission" role="group" aria-label={`Permission request: ${perm.tool ?? "Permission"}`} tabIndex={-1} className="slab px-(--margin) py-(--s6)">
+      <div className="mx-auto flex max-w-(--measure) flex-col gap-(--s4)">
         <p className="text-(length:--t-head) leading-tight font-semibold tracking-[-0.02em]">Allow {agent || "the agent"} to {permissionVerb(perm.tool)}?</p>
-        {perm.summary && <pre data-slot="permission-command" className="max-h-40 overflow-auto font-(family-name:--mono) text-[16px] whitespace-pre-wrap break-words">{perm.summary}</pre>}
+        {perm.summary && <pre data-slot="permission-command" className="max-h-40 overflow-auto font-(family-name:--mono) text-(length:--t-meta) whitespace-pre-wrap break-words">{perm.summary}</pre>}
         {readOnly ? <p>Saved request · read-only</p> : (
           <>
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-(--s4)">
               {deny && choice(deny, outline)}
               {allow && choice(allow, "bg-(--on-signal) text-(--signal)")}
               {!deny && !allow && rest.map((option) => choice(option, outline))}
             </div>
             {(deny || allow) && rest.length > 0 && (
               <details>
-                <summary className="flex min-h-11 cursor-pointer list-none items-center font-semibold underline underline-offset-4 [&::-webkit-details-marker]:hidden">More options</summary>
+                <summary className="flex min-h-(--ctl) cursor-pointer list-none items-center font-semibold underline underline-offset-4 [&::-webkit-details-marker]:hidden">More options</summary>
                 <div className="flex flex-wrap items-start gap-3">
                   {rest.map((option, index) => {
                     const id = remembersPermission(optionKind(option)) ? `${scopeId}-${index}` : undefined

@@ -32,7 +32,7 @@ export function ContextMeter({ used, limit, items, hasOlder, compact, compactRea
         render={
           <button
             type="button"
-            className="min-h-11 shrink-0 tabular-nums hover:text-(--text) data-popup-open:text-(--text)"
+            className="min-h-(--ctl) shrink-0 tabular-nums hover:text-(--text) data-popup-open:text-(--text)"
           />
         }
       >

@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Check, ChevronRight, Circle, CircleDot, Flag, Pause, Pencil, Play, X } from "lucide-react"
-import { Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton } from "@/components/kit/overlays"
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { api, LOCAL } from "@/lib/api"
 import type { GoalLimits, GoalState } from "@/lib/api-types"
@@ -90,11 +89,11 @@ export function GoalPill({
   const parked = goal && goal.state !== "active"
   const tone = !goal ? "" : goal.state === "active" ? "text-(--accent)" : goal.state === "met" ? "text-(--ok-word)" : goal.state === "paused" ? "text-(--fg3)" : "text-(--warn-word)"
   const primary = goal && !readOnly && (goal.state === "paused" || goal.state === "blocked")
-    ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}><Play aria-hidden /> Resume</Button>
+    ? <Button type="button" size="sm" variant="ghost" data-ui="goal.resume" {...resumeGate(goal, signInOpen)} onClick={() => onAction("resume")}>Resume</Button>
     : null
   return (
     <section data-slot={goal ? "goal-pill" : "plan-pill"} aria-label={goal ? "Goal" : "Plan"} className="overflow-hidden px-(--margin) text-(length:--t-meta) text-(--text2)">
-      <div className="mx-auto flex min-h-11 w-full max-w-(--measure) items-center gap-3">
+      <div className="mx-auto flex min-h-(--ctl) w-full max-w-(--measure) items-center gap-3">
         <button type="button" aria-expanded={open} data-ui="goal.details" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-(--s3) self-stretch text-start outline-none focus-visible:ring-2 focus-visible:ring-(--accent)">
           {goal ? (
             <>
@@ -105,30 +104,29 @@ export function GoalPill({
             </>
           ) : (
             <>
-              <span className="shrink-0 font-medium">{done} of {plan.length}</span>
-              <span className="min-w-0 flex-1 truncate text-(--fg2)">{step?.content}</span>
+              <span className="shrink-0 font-semibold text-(--text)">Plan {done} of {plan.length}</span>
+              <span className="min-w-0 flex-1 truncate">{step?.content}</span>
             </>
           )}
-          <ChevronRight aria-hidden className={`size-(--s4) shrink-0 text-(--fg3) transition-transform ${open ? "rotate-90" : ""}`} />
         </button>
         {primary}
         {goal && !readOnly && (
           <Menu>
-            <MenuTrigger render={<RowMoreButton aria-label="Goal actions" className="opacity-100" />} />
+            <MenuTrigger render={<button type="button" aria-label="Goal actions" className="min-h-(--ctl) shrink-0 font-semibold text-(--text)" />}>More</MenuTrigger>
             <MenuContent align="end">
-              {goal.state === "active" && <MenuItem icon={<Pause />} data-ui="goal.pause" onClick={() => onAction("pause")}>Pause</MenuItem>}
+              {goal.state === "active" && <MenuItem data-ui="goal.pause" onClick={() => onAction("pause")}>Pause</MenuItem>}
               {goal.state === "limited" ? (
-                <MenuItem icon={<Pencil />} data-ui="goal.raise-limit" onClick={onEdit}>Raise limit…</MenuItem>
+                <MenuItem data-ui="goal.raise-limit" onClick={onEdit}>Raise limit…</MenuItem>
               ) : (
-                <MenuItem icon={<Pencil />} data-ui="goal.edit" onClick={onEdit}>Edit…</MenuItem>
+                <MenuItem data-ui="goal.edit" onClick={onEdit}>Edit…</MenuItem>
               )}
-              <MenuItem icon={<X />} data-ui="goal.clear" onClick={() => onAction("clear")}>Clear</MenuItem>
+              <MenuItem data-ui="goal.clear" onClick={() => onAction("clear")}>Clear</MenuItem>
             </MenuContent>
           </Menu>
         )}
       </div>
       {open && goal && (
-        <div className="flex flex-col gap-(--s2) border-t-[0.5px] border-(--sep) px-(--s4) py-(--s3) text-(length:--fs-sm)">
+        <div className="mx-auto flex w-full max-w-(--measure) flex-col gap-(--s2) py-(--s3)">
           <p className="whitespace-pre-wrap text-(--fg) [overflow-wrap:anywhere]">{goal.objective}</p>
           {goal.checks && <p className="text-(--fg2)"><span className="text-(--fg3)">Done when: </span>{goal.checks}</p>}
           {goal.last_reason && <p className="text-(--fg2)"><span className="text-(--fg3)">Last check: </span>{goal.last_reason}</p>}
@@ -136,7 +134,7 @@ export function GoalPill({
         </div>
       )}
       {open && plan.length > 0 && (
-        <ol className="flex flex-col border-t-[0.5px] border-(--sep) px-(--s4) py-(--s2)">
+        <ol className="mx-auto flex w-full max-w-(--measure) flex-col py-(--s2)">
           {plan.map((entry, index) => {
             const completed = entry.status === "completed"
             const active = entry.status === "in_progress"
@@ -147,9 +145,6 @@ export function GoalPill({
                 aria-label={`${label}: ${entry.content ?? "Plan step"}`}
                 className={`flex min-h-(--row-h) items-center gap-(--s3) text-(length:--fs-sm) ${completed ? "text-(--fg3) line-through" : active ? "font-medium text-(--fg)" : "text-(--fg2)"}`}
               >
-                <span className={`grid size-(--s4) shrink-0 place-items-center ${completed ? "text-(--ok-word)" : active ? "text-(--accent)" : "text-(--fg3)"}`}>
-                  {completed ? <Check aria-hidden className="size-(--s4)" /> : active ? <CircleDot aria-hidden className="size-(--s4) animate-spin motion-reduce:animate-none" /> : <Circle aria-hidden className="size-(--s3)" />}
-                </span>
                 <span className="min-w-0">{entry.content}</span>
               </li>
             )

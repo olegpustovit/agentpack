@@ -53,7 +53,7 @@ export function MachinesSection() {
   if (!data) {
     return (
       <Chapter id="machines" title="Machines">
-        {topology.error && <p className="text-[18px]">{`Couldn't load machines: ${topology.error.message}`}</p>}
+        {topology.error && <p className="text-(length:--t-body)">{`Couldn't load machines: ${topology.error.message}`}</p>}
       </Chapter>
     )
   }
@@ -123,12 +123,12 @@ function MachineLine({ node, schema, mesh, running, enrolled, outdated, canAdd }
     mesh.warn && mesh.text.toLowerCase(),
     schema,
   ].filter(Boolean).join(" · ")
-  const name = <><span className={cn("block truncate text-[18px]", !node.online && "text-(--text2)")}>{node.name}</span><span className="block text-(length:--t-meta) text-(--text2)" title={mesh.detail}>{words || (mesh.member ? "up to date" : "not added")}</span></>
+  const name = <><span className={cn("block truncate text-(length:--t-body)", !node.online && "text-(--text2)")}>{node.name}</span><span className="block text-(length:--t-meta) text-(--text2)" title={mesh.detail}>{words || (mesh.member ? "up to date" : "not added")}</span></>
   return (
     <li className="flex min-w-0 items-center gap-(--s4)">
       {linked
-        ? <Link to="/machines/$machine" params={{ machine: node.id }} className="block min-h-16 min-w-0 flex-1 content-center hover:bg-(--press)">{name}</Link>
-        : <div className="min-h-16 min-w-0 flex-1 content-center">{name}</div>}
+        ? <Link to="/machines/$machine" params={{ machine: node.id }} className="block min-h-(--row-h-2) min-w-0 flex-1 content-center hover:bg-(--press)">{name}</Link>
+        : <div className="min-h-(--row-h-2) min-w-0 flex-1 content-center">{name}</div>}
       {!local && !enrolled && canAdd && node.online && <Word className="font-semibold underline decoration-2 underline-offset-4" aria-label={`${mesh.member ? "Approve" : "Add"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add"}</Word>}
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         {confirm && <ConfirmAlertContent

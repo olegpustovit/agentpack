@@ -8,7 +8,7 @@ function Switch({ className, size = "default", ...props }: SwitchPrimitive.Root.
       data-slot="switch"
       data-size={size}
       className={cn(
-        "group/switch peer inline-flex min-h-11 min-w-11 shrink-0 cursor-default items-center justify-end text-(length:--fs) text-(--text2) data-checked:font-bold data-checked:text-(--text) data-disabled:opacity-40",
+        "group/switch peer inline-flex min-h-(--ctl) min-w-(--ctl) shrink-0 cursor-default items-center justify-end text-(length:--fs) text-(--text2) data-checked:font-bold data-checked:text-(--text) data-disabled:opacity-40",
         className
       )}
       {...props}

@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { FieldError } from "@/components/kit/forms"
 import { basename, harnessName, plural } from "@/lib/format"
 import { Picker, type Choice } from "./picker"
-import { hero, meta, pane, quiet, word } from "./signal"
+import { hero, meta, pane, quiet, word } from "./galley"
 import { loadStartChoices } from "./choices"
 import {
   GithubSourceDetail,
@@ -556,7 +556,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
         }}
         className={cn(pane, "gap-(--s8) min-[761px]:pt-[16vh] max-[760px]:pt-[max(var(--s5),var(--safe-t))]")}
       >
-        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s6) inline-flex min-h-11 items-center self-start text-(length:--t-head) font-[650] tracking-[-.035em]">‹ Chats</button>}
+        {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s6) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-head) font-[650] tracking-[-.015em]">‹ Chats</button>}
         <h1 className={hero}>New chat</h1>
         <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-(length:--t-head) leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
@@ -715,7 +715,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
                   : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
               </div>
               {!start.isPending && !start.outcomeUnknown && !blocked && (
-                <button type="submit" data-ui="sidebar.start-chat" className="mt-(--s2) inline-flex h-14 shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">{startLabel}</button>
+                <button type="submit" data-ui="sidebar.start-chat" className="mt-(--s2) inline-flex h-(--row-h-2) shrink-0 cursor-pointer items-center bg-(--text) px-(--s6) text-(length:--t-body) font-[650] text-(--bg)">{startLabel}</button>
               )}
             </div>
           </fieldset>
@@ -726,7 +726,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
             <p className="flex flex-wrap items-center gap-x-(--s3)">
               <span>{view === "chat" && prompt.trim() ? `New branch ${branchName}.` : "A new branch, named after your first message."}</span>
               {dirty > 0 && (
-                <label className="flex min-h-11 items-center gap-(--s2)">
+                <label className="flex min-h-(--ctl) items-center gap-(--s2)">
                   <input type="checkbox" checked={carry} onChange={(event) => setCarry(event.currentTarget.checked)} className="accent-(--text)" />
                   {`Bring ${plural(dirty, "uncommitted change")}`}
                 </label>
@@ -765,7 +765,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialPrompt, onPrompt
                   {pastSessions.data.map((item) => (
                     <li key={item.id}>
                       <button type="button" aria-pressed={resumeId === item.id} onClick={() => setResumeId(item.id)}
-                        className="flex min-h-11 w-full cursor-pointer items-center border-l-[3px] border-transparent pl-(--s3) text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold">
+                        className="flex min-h-(--ctl) w-full cursor-pointer items-center border-l-[3px] border-transparent pl-(--s3) text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold">
                         <span className="truncate">{item.title?.trim() || item.id}</span>
                       </button>
                     </li>

@@ -121,12 +121,12 @@ function MachineView({ machine }: { machine: Machine }) {
   return (
     <div className="h-full min-h-0 overflow-y-auto">
       <div className="w-full max-w-[calc(var(--measure)+var(--margin)*2)] px-(--margin) pt-(--s5) pb-(--s6)">
-        <h1 tabIndex={-1} className="text-(length:--t-hero) leading-none font-[650] tracking-[-0.035em] wrap-anywhere">{machine.name}</h1>
-        <p className="mt-(--s3) flex flex-wrap items-center gap-x-(--s3) text-[18px]">
-          {running > 0 && <Link to="/sessions" search={{ on: machine.id }} className="inline-flex min-h-11 items-center font-semibold underline decoration-2 underline-offset-4">{`${running} running`}</Link>}
+        <h1 tabIndex={-1} className="text-(length:--t-hero) leading-none font-[650] tracking-[-.015em] wrap-anywhere">{machine.name}</h1>
+        <p className="mt-(--s3) flex flex-wrap items-center gap-x-(--s3) text-(length:--t-body)">
+          {running > 0 && <Link to="/sessions" search={{ on: machine.id }} className="inline-flex min-h-(--ctl) items-center font-semibold underline decoration-2 underline-offset-4">{`${running} running`}</Link>}
           {state && <span className="text-(--text2)">{state}</span>}
         </p>
-        <div aria-live="polite" className="text-[18px]">
+        <div aria-live="polite" className="text-(length:--t-body)">
           {updateJob && isUpdateJobActive(updateJob) && <p>{`Updating to ${updateJob.targetVersion} · ${updateJobLabel(updateJob)}`}</p>}
           {updateJob?.phase === "verified" && <p className="flex items-center gap-(--s4)">{`Now running ${updateJob.targetVersion}.`}<Word onClick={() => dismissUpdateJob(machine.id)}>Dismiss</Word></p>}
           {updateJob?.phase === "timed_out" && <p>No new version reported yet. <Link to="/system" hash="problems" className="underline">Problems</Link></p>}

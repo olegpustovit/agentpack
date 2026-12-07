@@ -120,7 +120,7 @@ export function ReviewPane({
             rows={2}
             autoFocus
             value={editing.text}
-            className="min-h-12 w-full resize-y  border-[0.5px] border-(--sep) bg-(--control) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg) outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="min-h-(--row-h) w-full resize-y  border-[0.5px] border-(--sep) bg-(--control) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg) outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             onChange={(event) => setEditing({ ...editing, text: event.currentTarget.value })}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -163,7 +163,7 @@ export function ReviewPane({
   return (
     <section data-slot="review-pane" aria-label="Review changes" className="absolute inset-0 z-40 grid grid-rows-[auto_minmax(0,1fr)] bg-(--page)">
       <header className="flex flex-wrap items-center gap-4 px-(--margin) pt-5 pb-3">
-        <h2 className="flex min-w-0 flex-1 items-baseline gap-3 text-(length:--t-head) font-[650] tracking-[-0.035em]">
+        <h2 className="flex min-w-0 flex-1 items-baseline gap-3 text-(length:--t-head) font-[650] tracking-[-.015em]">
           <span className="truncate">{plural(files.length, "file")} changed</span>
           {files.length > 0 && (
             <span className="shrink-0 font-(family-name:--mono) text-(length:--t-meta) font-normal tracking-normal tabular-nums">
@@ -183,7 +183,7 @@ export function ReviewPane({
             Send {comments.length} {comments.length === 1 ? "comment" : "comments"} to {agentName}
           </Button>
         )}
-        <button type="button" data-ui="review.done" onClick={onClose} className="min-h-11 text-[18px] font-semibold">Done</button>
+        <button type="button" data-ui="review.done" onClick={onClose} className="min-h-(--ctl) text-(length:--t-body) font-semibold">Done</button>
       </header>
         <div ref={diffsRef} tabIndex={0} data-slot="review-diffs" aria-label="File diffs" className="min-h-0 overflow-auto px-(--margin) pb-10">
           {files.length === 0 ? (
@@ -206,7 +206,7 @@ export function ReviewPane({
                     setCollapsed((current) => ({ ...current, [file.path]: open }))
                   }}
                   className={cn(
-                    "sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-3 bg-(--bg) text-[18px] [&::-webkit-details-marker]:hidden",
+                    "sticky top-0 z-10 flex min-h-(--ctl) cursor-pointer list-none items-center gap-3 bg-(--bg) text-(length:--t-body) [&::-webkit-details-marker]:hidden",
                   )}
                 >
                   <span className="shrink-0 font-medium text-(--fg)">{name}</span>

@@ -9,7 +9,7 @@ import { object, string } from "@/lib/validate"
 import { isFolderPath, matchingFolders, parentFolderInput, splitFolderPath } from "./folder-path"
 import { foldersQuery } from "./queries"
 import { placeKey, stubRow } from "./rules"
-import { meta, quiet } from "./signal"
+import { meta, quiet } from "./galley"
 
 type FolderChoice = { name: string; go?: string; row?: ProjectRow; git?: string; pack?: boolean; recent?: boolean }
 
@@ -149,26 +149,26 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, mac
       </div>
       <input type="text" aria-label="Folder path" autoComplete="off" spellCheck={false} aria-controls={id} disabled={creation.isPending} value={query}
         onChange={(event) => { reset(); setQuery(event.target.value) }} onKeyDown={onKeyDown}
-        className="mx-(--s4) min-h-11 shrink-0 border-b-2 border-(--edge) bg-transparent outline-none focus:border-(--ring)" />
+        className="mx-(--s4) min-h-(--ctl) shrink-0 border-b-2 border-(--edge) bg-transparent outline-none focus:border-(--ring)" />
       <div id={id} className="py-(--s2)">
         <p aria-label="Current folder" className={cn(meta, "px-(--s4) wrap-anywhere")}>{machineName} · {data?.path ?? dir}</p>
         {error ? <>
           <p role="alert" className="px-(--s4) py-(--s2) wrap-anywhere">{error}</p>
-          {browser.retry && <button type="button" disabled={browser.loading} onClick={() => void browser.retry?.()} className="flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">Retry</button>}
+          {browser.retry && <button type="button" disabled={browser.loading} onClick={() => void browser.retry?.()} className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">Retry</button>}
         </> : <>
           {!data && <p role="status" className={cn(meta, "px-(--s4)")}>Loading folders…</p>}
           {choices.map((choice, index) => (
             <button key={choice.name + index} id={`${id}-${index}`} type="button" aria-current={active === index || undefined} disabled={creation.isPending} onClick={() => commit(choice)}
-              className="flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press) aria-[current]:bg-(--press)">
+              className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press) aria-[current]:bg-(--press)">
               <span className="min-w-0 flex-1 truncate">{!choice.go && <strong>Use this folder </strong>}{choice.name}</span>
               <span className={cn(meta, "shrink-0 truncate")}>{[choice.git, choice.recent && "project"].filter(Boolean).join(" · ")}</span>
             </button>
           ))}
-          {canCreate && <button type="button" disabled={creation.isPending} onClick={createFolder} className="flex min-h-11 w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">{creation.isPending ? "Creating folder…" : `Create folder “${segment}”`}</button>}
+          {canCreate && <button type="button" disabled={creation.isPending} onClick={createFolder} className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">{creation.isPending ? "Creating folder…" : `Create folder “${segment}”`}</button>}
           {createError && <p role="alert" className="px-(--s4)">{routeMissing(createError) ? `Update agentpack on ${machineName} to create folders.` : createError.message}</p>}
           {data && !choices.length && <p className={cn(meta, "px-(--s4) wrap-anywhere")}>{segment ? `No folder starting with “${segment}”.` : "No folders here."}</p>}
           {data?.entries.some((entry) => entry.hidden) && (
-            <label className={cn(meta, "flex min-h-11 items-center gap-(--s2) px-(--s4)")}>
+            <label className={cn(meta, "flex min-h-(--ctl) items-center gap-(--s2) px-(--s4)")}>
               <input type="checkbox" checked={browser.showHidden} onChange={(event) => browser.setShowHidden(event.target.checked)} />
               Show hidden folders
             </label>

@@ -157,7 +157,7 @@ export function CheckoutList({ label, rows, active, onSelect, onNewSession, remo
       const about = [worktree ? "worktree" : checkout?.branch, checkout?.sessions && plural(checkout.sessions, "chat"), showMachine && row.machineName, !row.online && "offline"].filter(Boolean).join(" · ")
       return <RowContextMenu key={row.key}>
         <RowContextMenuTrigger render={<button type="button" title={directory} aria-pressed={selected.has(row.key)}
-          className="-ml-[16px] flex min-h-16 w-[calc(100%+16px)] cursor-pointer flex-col justify-center border-l-[3px] border-transparent pl-[13px] text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold"
+          className="-ml-[16px] flex min-h-(--row-h-2) w-[calc(100%+16px)] cursor-pointer flex-col justify-center border-l-[3px] border-transparent pl-[13px] text-left hover:bg-(--press) aria-pressed:border-(--text) aria-pressed:font-semibold"
           onClick={(event) => {
             const gesture = event.shiftKey ? "range" : event.metaKey || event.ctrlKey ? "toggle" : "single"
             if (gesture === "single") {

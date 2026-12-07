@@ -2,7 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* ───────────────────────── Signal tokens ─────────────────────────
+/* ───────────────────────── Galley tokens ─────────────────────────
    Spec: ui/DESIGN.md. Use the first block. The names after it are aliases for older call sites. */
 :root{
   color-scheme:light dark;
@@ -23,12 +23,11 @@
   --del-strong:light-dark(rgb(196 34 15/.3),rgb(255 106 77/.38));
   --font:"Source Sans 3 Variable","Segoe UI",system-ui,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --t-hero:64px;--t-head:28px;--t-body:18px;--t-meta:14px;--lh:1.5;
-  --margin:48px;--measure:720px;
+  --lh:1.45;
   --s1:2px;--s2:4px;--s3:6px;--s4:8px;--s5:12px;--s6:16px;--s7:20px;--s8:24px;--s9:32px;
   --dur-1:120ms;--dur-2:200ms;--dur-3:320ms;--ease:cubic-bezier(.1,.9,.2,1);
   --enter-scale:1;--enter-shift:8px;
-  --ctl-h:36px;--ctl-h-sm:32px;--row-h:40px;--row-h-2:64px;--head-h:32px;--bar-h:48px;
+  --bar-h:48px;
   --safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);--safe-r:env(safe-area-inset-right,0px);
   --dlg-pad:24px;--dlg-gap:16px;--gutter:0px;
 
@@ -43,15 +42,13 @@
   --shadow-ctl:none;--shadow-card:none;--shadow-composer:none;--shadow-pop:var(--e-pop);--shadow-menu:var(--e-pop);
   --menu:var(--bg);--menu-sep:transparent;--menu-danger:var(--danger);--hud:var(--text);--hud-fg:var(--bg);
   --r-xs:0;--r-row:0;--r-ctl:0;--r-pop:0;--r-page:0;--r-sheet:0;--r-pill:0;--r-menu:0;
-  --fs:var(--t-body);--fs-sm:var(--t-meta);--fs-xs:var(--t-meta);--fs-lg:var(--t-body);--t-caption:var(--t-meta);--t-footnote:var(--t-meta);--t-title:var(--t-body);--t-large:var(--t-head);
+  --fs:var(--t-body);--fs-sm:var(--t-meta);--fs-xs:var(--t-meta);--fs-lg:var(--t-body);
   --scrim:light-dark(rgb(255 255 255/.88),rgb(0 0 0/.85));
   --terminal-bg:light-dark(#fff,#000);--terminal-fg:light-dark(#0a0a0a,#fff);
   --series-1:var(--text);--series-2:var(--text2);--series-3:var(--text2);--series-4:var(--text2);--series-5:var(--text2);--series-6:var(--text2);
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
-@media (max-width:760px),(pointer:coarse){:root{
-  --t-hero:44px;--margin:20px;--ctl-h:44px;--ctl-h-sm:44px;--row-h:48px}}
 :root {
   --background: var(--window); --foreground: var(--fg);
   --card: var(--window); --card-foreground: var(--fg);
@@ -106,7 +103,7 @@ html,body{height:100%;overflow:hidden}
 body{margin:0;background:var(--bg);color:var(--text);font:var(--t-body)/var(--lh) var(--font);-webkit-font-smoothing:antialiased;overscroll-behavior:none;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
 h1,h2,h3,p,dl,dd,ol,ul{margin:0}
-h2{font-size:var(--t-head);font-weight:600;letter-spacing:-.02em;line-height:1.2}
+h2{font-size:var(--t-head);font-weight:650;letter-spacing:-.015em;line-height:1.2}
 button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
 svg{display:block;flex:none}
 .lucide{width:16px;height:16px;stroke-linecap:square;stroke-linejoin:miter}
@@ -221,11 +218,11 @@ input[type=radio]{border-radius:50%!important}
 @media (prefers-reduced-motion:reduce){.signal-progress::after{animation:none}}
 
 
-/* ───────── Galley v2: desktop metrics and identity colours (prototype) ─────────
+/* ───────── Galley: desktop metrics and identity colours ─────────
    Desktop (fine pointer, > 760px) is the default; touch keeps the v1 sizes below. */
 :root,:root[data-theme]{
   --t-hero:32px;--t-head:20px;--t-body:14px;--t-chat:15px;--t-meta:12px;--t-number:56px;
-  --list-w:288px;--row-list:44px;--ctl:28px;--margin:24px;--measure:760px;
+  --list-w:288px;--system-w:288px;--row-list:44px;--ctl:28px;--margin:24px;--measure:760px;
   --t-caption:12px;--t-footnote:12px;--t-title:16px;--t-large:20px;--lh:1.45;
   --ctl-h:28px;--ctl-h-sm:24px;--row-h:32px;--row-h-2:44px;--head-h:28px;
   /* Identity: characters and per-agent data only. Never on controls; lime stays "your move". */
@@ -233,8 +230,9 @@ input[type=radio]{border-radius:50%!important}
   --id-claude:var(--id-tangerine);--id-codex:var(--id-cobalt);--id-cursor:var(--id-violet);--id-grok:var(--id-sun);
   --id-opencode:var(--id-aqua);--id-omp:var(--id-pink);--id-agy:var(--id-tomato);
 }
+@media (pointer:coarse) and (min-width:761px){:root,:root[data-theme]{--column:360px}}
 @media (max-width:760px),(pointer:coarse){:root,:root[data-theme]{
   --t-hero:44px;--t-head:28px;--t-body:17px;--t-chat:17px;--t-meta:14px;--t-number:64px;
-  --list-w:100%;--row-list:64px;--ctl:44px;--margin:20px;--measure:100%;
+  --row-list:64px;--ctl:44px;--margin:20px;--measure:100%;
   --t-caption:14px;--t-footnote:14px;--t-title:20px;--t-large:28px;--lh:1.5;
-  --ctl-h:44px;--ctl-h-sm:36px;--row-h:44px;--row-h-2:64px;--head-h:32px}}
+  --ctl-h:44px;--ctl-h-sm:44px;--row-h:44px;--row-h-2:64px;--head-h:32px}}

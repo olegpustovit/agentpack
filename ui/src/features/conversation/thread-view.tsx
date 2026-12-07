@@ -85,7 +85,7 @@ function UserMessageBody({
       <Attachments slot="user-attachments" items={chunkAttachments(body)} machine={machine} sessionId={sessionId} />
       {text ? (
         <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork}>
-          <p data-slot="user-bubble" className="w-full text-[18px] leading-[1.55] font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <p data-slot="user-bubble" className="w-full text-(length:--t-body) leading-[1.55] font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]">
             {text}
           </p>
         </MessageContextMenu>
@@ -122,7 +122,7 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
         const href = item.kind === "file" ? src : safeLink(item.uri)
         const name = item.name || item.uri
         if (!name) return null
-        const chip = "inline-flex min-h-11 max-w-full items-center gap-2 bg-(--surface) px-3 text-(length:--fs-sm) text-(--fg)"
+        const chip = "inline-flex min-h-(--ctl) max-w-full items-center gap-2 bg-(--surface) px-3 text-(length:--fs-sm) text-(--fg)"
         return href ? (
           <a key={`${item.blob ?? item.uri}-${index}`} data-slot="attachment-link" href={href} download={item.kind === "file" ? label : undefined} target={item.kind === "file" ? undefined : "_blank"} rel="noopener noreferrer" className={cn(chip, "hover:bg-(--hover)")}>
             <span className="truncate">{name}</span>
@@ -310,7 +310,7 @@ function scriptSummary(rows: ThreadItem[], running: boolean, error?: string) {
   return labels.join(", ")
 }
 
-const toolSummaryClass = "flex min-h-11 cursor-pointer list-none items-center gap-3 marker:content-none hover:bg-(--press) [&::-webkit-details-marker]:hidden"
+const toolSummaryClass = "flex min-h-(--ctl) cursor-pointer list-none items-center gap-3 marker:content-none hover:bg-(--press) [&::-webkit-details-marker]:hidden"
 
 // Inside a group, the group shows the images instead, so they stay visible while it is closed.
 function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?: boolean; machine?: string; sessionId?: string }) {
@@ -868,7 +868,7 @@ function LiveLine({ items, subagents, turnStarted, retry }: { items: ThreadItem[
   const phase = retry ? retryPhase(retry.status, retry.model, now) : livePhase(items, subagents)
   const since = retry ? phase.since : phase.since ?? turnStarted
   const line = (
-    <p data-slot="thread-working" className="signal-progress flex min-h-11 min-w-0 items-center gap-3 text-(length:--t-meta) text-(--text2)">
+    <p data-slot="thread-working" className="signal-progress flex min-h-(--ctl) min-w-0 items-center gap-3 text-(length:--t-meta) text-(--text2)">
       <span className="min-w-0 truncate">{phase.label}</span>
       {since !== undefined && <span className="shrink-0 tabular-nums">{clock(Math.max(0, now - since))}</span>}
     </p>

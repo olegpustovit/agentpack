@@ -108,7 +108,7 @@ export function SheetDescription({ className, ...props }: ComponentProps<typeof 
 // Pinned: the footer stays on the sheet's bottom edge while the body scrolls. Sheets with their own footer bar pass pinned={false}.
 export function SheetActions({ cancelLabel = "Cancel", status, pinned = true, children }: { cancelLabel?: string; status?: ReactNode; pinned?: boolean; children: ReactNode }) {
   return (
-    <DialogFooter data-slot="sheet-actions" className={cn("mt-(--s2) gap-(--s3) sm:justify-end [&_[data-slot=button]]:min-w-20 max-[760px]:flex-col max-[760px]:[&_[data-slot=button]]:h-11", pinned && "sticky bottom-[calc(-1*var(--dlg-pad))] z-10 -mx-(--dlg-pad) -mb-(--dlg-pad) bg-(--raised) px-(--dlg-pad) py-(--s6) max-[760px]:bottom-[calc(-1*(var(--dlg-pad)+var(--safe-b)))] max-[760px]:-mb-[calc(var(--dlg-pad)+var(--safe-b))] max-[760px]:pb-[calc(var(--s6)+var(--safe-b))]")}>
+    <DialogFooter data-slot="sheet-actions" className={cn("mt-(--s2) gap-(--s3) sm:justify-end [&_[data-slot=button]]:min-w-20 max-[760px]:flex-col max-[760px]:[&_[data-slot=button]]:h-(--ctl)", pinned && "sticky bottom-[calc(-1*var(--dlg-pad))] z-10 -mx-(--dlg-pad) -mb-(--dlg-pad) bg-(--raised) px-(--dlg-pad) py-(--s6) max-[760px]:bottom-[calc(-1*(var(--dlg-pad)+var(--safe-b)))] max-[760px]:-mb-[calc(var(--dlg-pad)+var(--safe-b))] max-[760px]:pb-[calc(var(--s6)+var(--safe-b))]")}>
       {status && <span className="me-auto min-w-0 truncate text-(length:--fs-sm) text-(--fg2) max-[760px]:order-last max-[760px]:text-center" aria-live="polite">{status}</span>}
       <DialogClose render={<Button variant="default">{cancelLabel}</Button>} />
       {children}
@@ -139,7 +139,7 @@ export function ConfirmAlertContent({
     <AlertDialogContent className="w-110 max-w-[calc(100vw-var(--s6)*2)] gap-(--s3) bg-(--raised) p-(--dlg-pad) shadow-(--e-sheet) ring-0" ref={guardOpeningTab} initialFocus={cancelRef} onKeyDown={wrapDialogTab}>
       <AlertDialogTitle className="line-clamp-2 text-(length:--t-head) leading-tight font-semibold tracking-[-.02em]">{title}</AlertDialogTitle>
       <AlertDialogDescription className="text-(length:--fs) text-pretty text-(--fg2)">{description}</AlertDialogDescription>
-      <AlertDialogFooter className="mt-(--s5) flex flex-row flex-wrap justify-end gap-(--s5) [&_button]:h-11">
+      <AlertDialogFooter className="mt-(--s5) flex flex-row flex-wrap justify-end gap-(--s5) [&_button]:h-(--ctl)">
         <AlertDialogCancel ref={cancelRef} >
           {cancelLabel}
         </AlertDialogCancel>
