@@ -599,7 +599,7 @@ func TestInitializeACPWaitsForStagingBeforeCreatingSession(t *testing.T) {
 	conn, cleanup := authReplayConnection(agent)
 	defer cleanup()
 	stageErr := errors.New("staging rejected")
-	_, err := initializeACPSession(t.Context(), conn, t.TempDir(), "", "", "", chatTools{}, false, func(context.Context, sdkacp.InitializeResponse) error {
+	_, err := initializeACPSession(t.Context(), conn, t.TempDir(), "", "", "", chatTools{}, func(context.Context, sdkacp.InitializeResponse) error {
 		if strings.Join(agent.calls, ",") != "initialize" {
 			t.Fatalf("ACP calls before verified staging = %v", agent.calls)
 		}
@@ -610,30 +610,31 @@ func TestInitializeACPWaitsForStagingBeforeCreatingSession(t *testing.T) {
 	}
 }
 
-func TestReloadReplacesOnlyAnUnsavedNativeSession(t *testing.T) {
+func TestMissingNativeSessionIsReplaced(t *testing.T) {
 	missing := &sdkacp.RequestError{Code: -32002, Message: "Resource not found"}
 	for _, tc := range []struct {
 		name        string
 		loadError   error
-		replace     bool
 		wantSession string
 		wantCalls   string
 	}{
-		{"pristine chat", missing, true, "test-session", "initialize,load_session,new_session"},
-		{"existing history", missing, false, "", "initialize,load_session"},
-		{"other load error", sdkacp.NewAuthRequired(nil), true, "", "initialize,load_session"},
-		{"existing native session", nil, true, "native", "initialize,load_session"},
+		{"missing session", missing, "test-session", "initialize,load_session,new_session"},
+		{"other load error", sdkacp.NewAuthRequired(nil), "", "initialize,load_session"},
+		{"existing native session", nil, "native", "initialize,load_session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &authReplayAgent{ReplayAgent: acptest.NewReplayAgent(nil), loadError: tc.loadError}
 			conn, cleanup := authReplayConnection(agent)
 			defer cleanup()
-			setup, err := initializeACPSession(t.Context(), conn, t.TempDir(), "native", "", "", chatTools{}, tc.replace, nil)
+			setup, err := initializeACPSession(t.Context(), conn, t.TempDir(), "native", "", "", chatTools{}, nil)
 			if setup.AgentSessionID != tc.wantSession || (err != nil) != (tc.wantSession == "") {
 				t.Fatalf("session = %q, error = %v", setup.AgentSessionID, err)
 			}
 			if calls := strings.Join(agent.calls, ","); calls != tc.wantCalls {
 				t.Fatalf("ACP calls = %s, want %s", calls, tc.wantCalls)
+			}
+			if setup.Replaced != (tc.loadError == missing) {
+				t.Fatalf("replaced = %v", setup.Replaced)
 			}
 		})
 	}
@@ -661,7 +662,7 @@ func TestInitializeACPSessionAuthenticatesBeforeNewSession(t *testing.T) {
 	}
 	clientConn, cleanup := authReplayConnection(agent)
 	defer cleanup()
-	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "", "grok.com", chatTools{}, false, nil)
+	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "", "grok.com", chatTools{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +714,7 @@ func TestInitializeACPSessionForksWhenAdvertised(t *testing.T) {
 	}
 	clientConn, cleanup := authReplayConnection(agent)
 	defer cleanup()
-	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, false, nil)
+	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +748,7 @@ func TestInitializeACPSessionForkLoadsTranscriptWhenAdvertised(t *testing.T) {
 	}
 	clientConn, cleanup := authReplayConnection(agent)
 	defer cleanup()
-	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, false, nil)
+	setup, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +767,7 @@ func TestInitializeACPSessionRejectsForkWithoutCapability(t *testing.T) {
 	agent := &authReplayAgent{ReplayAgent: acptest.NewReplayAgent(nil)}
 	clientConn, cleanup := authReplayConnection(agent)
 	defer cleanup()
-	_, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, false, nil)
+	_, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "source-session", "", chatTools{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not advertise session.fork") {
 		t.Fatalf("unadvertised fork error = %v", err)
 	}
@@ -788,7 +789,7 @@ func TestInitializeACPSessionRejectsUnadvertisedAuthMethod(t *testing.T) {
 	agent := &authReplayAgent{ReplayAgent: acptest.NewReplayAgent(nil)}
 	clientConn, cleanup := authReplayConnection(agent)
 	defer cleanup()
-	_, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "", "grok.com", chatTools{}, false, nil)
+	_, err := initializeACPSession(context.Background(), clientConn, t.TempDir(), "", "", "grok.com", chatTools{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "was not advertised") {
 		t.Fatalf("unadvertised auth method error = %v", err)
 	}
@@ -1371,7 +1372,7 @@ func newFakeAntigravitySession(t *testing.T, agent *fakeAntigravityAgent) (*Conv
 			_ = pipe.Close()
 		}
 	})
-	setup, err := initializeACPSession(t.Context(), clientConn, dir, "", "", "", chatTools{}, false, nil)
+	setup, err := initializeACPSession(t.Context(), clientConn, dir, "", "", "", chatTools{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

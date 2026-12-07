@@ -43,8 +43,7 @@ type WorkerLaunch struct {
 	Rows          uint16              `json:"rows"`
 	Columns       uint16              `json:"columns"`
 
-	tools             chatTools
-	replaceMissingACP bool
+	tools chatTools
 	// secretsHome is set by the worker that launches an agent, so only agents get shared secrets.
 	secretsHome string
 }
@@ -214,8 +213,7 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 	var starting atomic.Bool
 	starting.Store(launch.Session.ConversationState == "starting")
 	if launch.Transport == "acp" {
-		agent = &acpAgent{home: worker.home, store: store, launch: launch, record: record, directory: directory, cancel: worker.cancel,
-			createdNativeSession: launch.Session.AgentSessionID == "" && launch.ForkSessionID == ""}
+		agent = &acpAgent{home: worker.home, store: store, launch: launch, record: record, directory: directory, cancel: worker.cancel}
 		prepared, err := prepareACPWorker(ctx, store, record, directory, &starting, worker.cancel, serve, &readyHTTP)
 		if err != nil {
 			return 1, err
@@ -661,8 +659,6 @@ type acpAgent struct {
 	handler   *WorkerHTTP
 	wire      func(*ConversationSession) error
 	cleanup   func()
-
-	createdNativeSession bool
 }
 
 func (agent *acpAgent) recordInitialEnvironment(ctx context.Context) {
@@ -768,17 +764,6 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 			agent.hold(ctx, result)
 		}
 	}()
-	if agent.createdNativeSession && launch.Session.AgentSessionID != "" {
-		// An adapter may not save its session until the first prompt. Only replace a missing ID
-		// when this worker created it and the durable chat has no messages to resume.
-		err := store.Reader.QueryRowContext(ctx, `SELECT conversation_truncated=0 AND NOT EXISTS (
-			SELECT 1 FROM conversation_events WHERE session_id=sessions.id
-			AND kind IN ('prompt','user_prompt','user_message_chunk','agent_message_chunk')
-		) FROM sessions WHERE id=?`, launch.Session.ID).Scan(&reload.replaceMissingACP)
-		if err != nil {
-			return fmt.Errorf("check chat history before reload: %w", err)
-		}
-	}
 	log, err := NewConversationLog(ctx, store, launch.Session.ID, agent.cancel, nil)
 	if err != nil {
 		return err

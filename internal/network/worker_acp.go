@@ -174,7 +174,7 @@ func startACPReplayAgent(ctx context.Context, launch WorkerLaunch, sessionDir st
 		_ = a2cR.Close()
 		finishACPConversation(ctx, conv, client, clientConn)
 	}
-	setup, err := initializeACPSession(ctx, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, "", launch.tools, false, nil)
+	setup, err := initializeACPSession(ctx, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, "", launch.tools, nil)
 	log.SetReplaying(false)
 	if err != nil {
 		cleanup()
@@ -207,11 +207,11 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	}()
 	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness}
 	// A fresh agent on a chat with history took it over from another agent: it gets that history once.
+	reader := ""
+	if launch.Session.Tools && launch.tools.token != "" {
+		reader = launch.Session.ID
+	}
 	if launch.Session.AgentSessionID == "" && launch.ForkSessionID == "" {
-		reader := ""
-		if launch.Session.Tools && launch.tools.token != "" {
-			reader = launch.Session.ID
-		}
 		prompter.handoff = handoffContext(log.Snapshot(), reader)
 	}
 	broker := prompter.broker()
@@ -219,7 +219,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	conv.broker = broker
 	conv.workspace = workspace
 	conv.agentExited = false
-	replaying := launch.Session.AgentSessionID != "" && conv.lastSeq > 0 && !launch.replaceMissingACP
+	replaying := launch.Session.AgentSessionID != "" && conv.lastSeq > 0
 	conv.mu.Unlock()
 	log.SetReplaying(replaying)
 	defer log.SetReplaying(false)
@@ -353,7 +353,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	done := startStep(ctx, "acp_handshake")
 	handshake, endHandshake := context.WithCancel(ctx)
 	stopHandshake := context.AfterFunc(request, endHandshake)
-	setup, err := initializeACPSession(handshake, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, acpLaunch.AuthenticateMethodID, launch.tools, launch.replaceMissingACP, beforeSession)
+	setup, err := initializeACPSession(handshake, clientConn, workspace, launch.Session.AgentSessionID, launch.ForkSessionID, acpLaunch.AuthenticateMethodID, launch.tools, beforeSession)
 	stopHandshake()
 	endHandshake()
 	done(err)
@@ -361,6 +361,13 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	if err != nil {
 		cleanup()
 		return nil, nil, explainACPAuthRequired(err, target)
+	}
+	if setup.Replaced {
+		// The agent lost (or never saved) its session: the new one gets the chat's transcript instead.
+		prompter.handoff = handoffContext(log.Snapshot(), reader)
+		_, event := obs.Start(ctx, "worker", "acp_session_replaced")
+		event.Set("session_id", launch.Session.ID)
+		event.End()
 	}
 	conv.setShell(newChatShell(ctx, client, process.shellEnv, launch, launchCtx, target))
 	prompter.ready(setup)
@@ -468,7 +475,9 @@ func startStep(ctx context.Context, name string) func(error) {
 }
 
 type acpSessionSetup struct {
-	AgentSessionID    string
+	AgentSessionID string
+	// Replaced is set when the agent no longer had the session the chat named, so a new one took its place.
+	Replaced          bool
 	ConfigOptions     json.RawMessage
 	Modes             json.RawMessage
 	AgentCapabilities *session.AgentCapabilities
@@ -523,7 +532,7 @@ func initializeACPClient(ctx context.Context, conn *sdkacp.ClientSideConnection,
 	return initialize, nil
 }
 
-func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection, workspace, loadID, forkSessionID, authenticateMethodID string, tools chatTools, replaceMissing bool, beforeSession func(context.Context, sdkacp.InitializeResponse) error) (acpSessionSetup, error) {
+func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection, workspace, loadID, forkSessionID, authenticateMethodID string, tools chatTools, beforeSession func(context.Context, sdkacp.InitializeResponse) error) (acpSessionSetup, error) {
 	initCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if loadID != "" && forkSessionID != "" {
@@ -596,11 +605,14 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 			setup.Modes = marshalSessionModes(resp.Modes)
 			return setup, nil
 		}
+		// An adapter saves a session only after its first prompt, and a transcript can be deleted or
+		// left on another machine; a chat must never be stuck on an ID its agent cannot find.
 		var requestErr *sdkacp.RequestError
 		const resourceNotFound = -32002
-		if !replaceMissing || !errors.As(err, &requestErr) || requestErr.Code != resourceNotFound {
+		if !errors.As(err, &requestErr) || requestErr.Code != resourceNotFound {
 			return acpSessionSetup{}, fmt.Errorf("acp session/load: %w", err)
 		}
+		setup.Replaced = true
 	}
 	resp, err := conn.NewSession(initCtx, sdkacp.NewSessionRequest{
 		Cwd:        workspace,

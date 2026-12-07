@@ -134,7 +134,7 @@ func connectGoalWire(t *testing.T, log *acp.EventLog, agent *goalWireAgent, load
 	conv := NewConversationSession(log, prompter.broker())
 	conv.steer = prompter.steer
 	log.SetReplaying(loadID != "")
-	setup, err := initializeACPSession(t.Context(), client, t.TempDir(), loadID, "", "", chatTools{}, false,
+	setup, err := initializeACPSession(t.Context(), client, t.TempDir(), loadID, "", "", chatTools{},
 		func(_ context.Context, init sdkacp.InitializeResponse) error {
 			conv.configureACPGoal(init.Meta, prompter.pauseGoal)
 			return nil
