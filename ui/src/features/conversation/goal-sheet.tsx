@@ -118,7 +118,11 @@ export function GoalPill({
             <MenuTrigger render={<RowMoreButton aria-label="Goal actions" className="opacity-100" />} />
             <MenuContent align="end">
               {goal.state === "active" && <MenuItem icon={<Pause />} data-ui="goal.pause" onClick={() => onAction("pause")}>Pause</MenuItem>}
-              <MenuItem icon={<Pencil />} data-ui={goal.state === "limited" ? "goal.raise-limit" : "goal.edit"} onClick={onEdit}>{goal.state === "limited" ? "Raise limit…" : "Edit…"}</MenuItem>
+              {goal.state === "limited" ? (
+                <MenuItem icon={<Pencil />} data-ui="goal.raise-limit" onClick={onEdit}>Raise limit…</MenuItem>
+              ) : (
+                <MenuItem icon={<Pencil />} data-ui="goal.edit" onClick={onEdit}>Edit…</MenuItem>
+              )}
               <MenuItem icon={<X />} data-ui="goal.clear" onClick={() => onAction("clear")}>Clear</MenuItem>
             </MenuContent>
           </Menu>

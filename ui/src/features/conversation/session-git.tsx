@@ -137,7 +137,7 @@ export function ChatActionsMenu({ machine, sessionId, info, git, readOnly, child
                 {changed === 0 ? "Nothing to commit" : "Commit…"}
               </MenuItem>
               {link ? (
-                <MenuItem icon={<GitPullRequest />} data-ui="toolbar.pull-request" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}>
+                <MenuItem icon={<GitPullRequest />} data-ui="toolbar.pull-request" render={<a href={link} target="_blank" rel="noreferrer" />}>
                   {openPR ? `Pull request #${openPR.number}` : pr.link?.created ? "Open pull request" : "Open GitHub compare"}
                 </MenuItem>
               ) : (

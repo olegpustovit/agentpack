@@ -321,14 +321,14 @@ test("ACP mode fallback shows and updates only actual mode state when configOpti
   expect(posted).toEqual({ key: "mode", value: "default" })
 })
 
-test("boolean ACP config options send a JSON boolean", async ({ page }) => {
+test("Fast mode keeps its telemetry ID and sends a JSON boolean", async ({ page }) => {
   let posted: Record<string, unknown> | undefined
   await page.route("**/api/sessions/*/conversation**", (route) =>
     route.fulfill({ body: "", contentType: "application/x-ndjson" }),
   )
   await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({
     json: {
-      configOptions: [{ type: "boolean", id: "verbose", name: "Verbose output", currentValue: false }],
+      configOptions: [{ type: "boolean", id: "fast", name: "Fast mode", currentValue: false }],
     },
   }))
   await page.route("**/api/sessions/*/conversation/config", (route) => {
@@ -338,11 +338,12 @@ test("boolean ACP config options send a JSON boolean", async ({ page }) => {
   await page.goto("/sessions/local/chat-one")
   await page.locator('[data-slot="composer-controls"] [data-slot="model-effort"]').click()
   await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Options" }).click()
-  const toggle = page.getByRole("menuitemcheckbox", { name: "Verbose output" })
+  const toggle = page.getByRole("menuitemcheckbox", { name: "Fast mode" })
+  await expect(toggle).toHaveAttribute("data-ui", "composer.fast")
   await expect(toggle).toHaveAttribute("aria-checked", "false")
   await toggle.click()
   await expect.poll(() => posted).toBeDefined()
-  expect(posted).toEqual({ key: "verbose", value: true })
+  expect(posted).toEqual({ key: "fast", value: true })
 })
 
 test("only a named choice can answer a permission request", async ({ page }) => {
@@ -790,7 +791,11 @@ test("attached images survive switching chats and coming back", async ({ page })
   await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/blobs", (route) => route.fulfill({ json: { sha: "b".repeat(64) } }))
   await page.goto("/sessions/local/chat-one")
-  await page.locator('input[type="file"]').setInputFiles({ name: "diagram.png", mimeType: "image/png", buffer: conversationImage })
+  await page.getByRole("textbox", { name: "Message" }).evaluate((input, bytes) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([Uint8Array.from(bytes)], "diagram.png", { type: "image/png" }))
+    input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }))
+  }, [...conversationImage])
   await expect(page.getByText("Image attached · diagram.png")).toBeVisible()
   await page.goto("/sessions/local/chat-two")
   await expect(page.getByText("Image attached")).toHaveCount(0)
@@ -816,7 +821,14 @@ test("a PDF can be attached and sent without a message", async ({ page }) => {
     return route.fulfill({ json: { accepted: true } })
   })
   await page.goto("/sessions/local/chat-one")
-  await page.locator('input[type="file"]').setInputFiles({ name: "report.pdf", mimeType: "application/pdf", buffer: pdf })
+  const dataTransfer = await page.evaluateHandle(() => {
+    const data = new DataTransfer()
+    data.items.add(new File(["%PDF-1.7\n"], "report.pdf", { type: "application/pdf" }))
+    return data
+  })
+  const message = page.getByRole("textbox", { name: "Message" })
+  await message.dispatchEvent("dragover", { dataTransfer })
+  await message.dispatchEvent("drop", { dataTransfer })
   await expect(page.getByText("File attached · report.pdf")).toBeVisible()
   await page.getByRole("button", { name: "Send", exact: true }).click()
   await expect.poll(() => posted).toMatchObject({ text: "", images: [{ sha, name: "report.pdf", width: 0, height: 0 }] })
@@ -1095,7 +1107,7 @@ test("creating a pull request confirms the push and leaves a link after reload",
   await expect.poll(() => pushes).toBe(1)
   await page.reload()
   await page.getByRole("button", { name: "Chat actions" }).click()
-  await expect(page.getByRole("menuitem", { name: "Open GitHub compare" })).toBeVisible()
+  await expect(page.getByRole("menuitem", { name: "Open GitHub compare" })).toHaveAttribute("href", url)
   expect(pushes).toBe(1)
 })
 

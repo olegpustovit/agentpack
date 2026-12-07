@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { lazy, Suspense, useEffect, useState } from "react"
 import { Link, useNavigate, useParams, useRouter, useRouterState } from "@tanstack/react-router"
-import { ChevronLeft, PanelLeft } from "lucide-react"
+import { ChevronLeft, Command, PanelLeft } from "lucide-react"
 import { Announcement } from "@/components/kit/feedback"
 import { slidingThumb, useSlidingThumb } from "@/components/kit/list"
 import { ActivityViewer } from "./activity"
@@ -50,7 +50,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           Skip to content
         </a>
-        <AppToolbar />
+        <AppToolbar onCommands={() => setPalette("")} />
         <main id="main" tabIndex={-1} className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] outline-none">{children}</main>
         <TabBar />
         <ShellCommands palette={palette} setPalette={setPalette} />
@@ -201,7 +201,7 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
   )
 }
 
-function AppToolbar() {
+function AppToolbar({ onCommands }: { onCommands: () => void }) {
   const { view, detail } = useRoutePosition()
   const origin = useRouterState({ select: (state) => state.location.state.sectionOrigin })
   const subagent = useRouterState({ select: (state) => view === "sessions" && Boolean(state.location.search.sub) })
@@ -265,6 +265,11 @@ function AppToolbar() {
       <ConnectionItem />
       <ActivityViewer />
       <ToolbarTarget />
+      {isPhone && (
+        <ToolbarButton aria-label="Command palette" aria-haspopup="dialog" data-ui="toolbar.commands" onClick={onCommands} className="size-11">
+          <Command aria-hidden />
+        </ToolbarButton>
+      )}
     </Toolbar>
   )
 }

@@ -113,20 +113,16 @@ export function filterGithubRepos(
   return visible
 }
 
-export function useGithubAccounts(enabled: boolean) {
+export function useGithubAccounts() {
   const query = useQuery({
     queryKey: ["github", "accounts"],
     queryFn: async () => readGithubAccounts(await api<unknown>("/api/github/accounts")),
-    enabled,
     staleTime: 60 * 1000,
     retry: false,
   })
   return {
     accounts: query.data ?? [],
-    pending: query.isPending,
-    error: query.error,
     needsUpdate: routeMissing(query.error),
-    empty: query.isSuccess && (query.data?.length ?? 0) === 0,
   }
 }
 
