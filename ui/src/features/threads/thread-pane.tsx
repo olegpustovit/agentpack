@@ -99,7 +99,7 @@ function Conversation({ thread }: { thread: Thread }) {
   return (
     <div className="relative flex h-full min-h-0">
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-(--window)">
-      <StickyHead actions={<>
+      <StickyHead back="/agents" actions={<>
         {members.length > 0 && <button type="button" aria-pressed={Boolean(shown)} className={cn(quiet, "shrink-0 max-[760px]:hidden")} onClick={toggle}>Context</button>}
         {busy.length > 0 && <button type="button" className={cn(bold, "shrink-0 self-center max-[760px]:hidden")} onClick={stop}>Stop</button>}
         <Menu>
