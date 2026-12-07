@@ -177,7 +177,7 @@ export function Hash({ value, className }: { value: string; className?: string }
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<button type="button" className={cn("rounded-(--r-row) text-left", className)} />}
+        render={<button type="button" className={cn(" text-left", className)} />}
         onClick={() => void copyText(value, "Couldn't copy. Select the value and copy it manually.")}
       >
         <code className="font-(family-name:--mono) text-(length:--fs-sm)">{shortHash(value)}</code>

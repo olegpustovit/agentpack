@@ -52,7 +52,7 @@ function Work({ children }: { children: ReactNode }) {
   )
 }
 
-const word = "inline-flex min-h-11 items-center text-[18px] font-semibold hover:underline underline-offset-4"
+const word = "inline-flex min-h-11 items-center text-(length:--t-head) font-[650] tracking-[-.035em] hover:underline underline-offset-4"
 
 function BackWord() {
   // A subagent view keeps its own way back to the chat.
