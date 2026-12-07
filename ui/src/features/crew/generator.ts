@@ -21,5 +21,5 @@ export const EYES = {
 } satisfies Record<string, Traits>
 export const MOUTHS = ["smile", "cat", "o", "wavy", "blep", "smirk"] as const
 
-// Flat Galley drawing: no leaves, one colour (satellites too), the same single shade on every character.
-export const generate = (seed: number, traits: Traits = {}) => cute({ ...roll(seed), ...traits, seed, top: "none", accent: false, shade: 0.7 })
+// Flat Galley drawing: no leaves, one solid colour (satellites too), no shaded edge.
+export const generate = (seed: number, traits: Traits = {}) => cute({ ...roll(seed), ...traits, seed, top: "none", accent: false, shade: 0 })
