@@ -4,18 +4,15 @@ import { isOpenRequest } from "@/features/conversation/reducer"
 import type { ThreadItem } from "@/features/conversation/model"
 
 export type Memory = { id: string; text: string; scope: string; source: string; proposed?: boolean }
-// What one member's hidden session holds. No `used`: its harness reports no context size.
+// What agentpack sends one member. Every turn is a fresh session; a turn's seq is the first post of its reply.
 export type Context = {
-  used?: number
   size?: number
-  rebuilt: string
-  charter: string
+  used?: Record<number, number> // measured, per turn; absent when its harness reports no context size
   memories: string[]
   removed?: string[]
   summary?: string
-  start: number // seq of the first post it holds
-  tools: { name: string; tokens: number; cleared?: boolean }[]
-  files: { path: string; tokens: number }[]
+  start: number // seq of the first post sent whole; the summary covers what is above
+  results: { name: string; tokens: number; seq: number }[]
 }
 export type Thread = { id: string; title: string; agents: string[]; items: ThreadItem[]; at: number; memories?: Memory[]; context?: Record<string, Context> }
 
@@ -31,6 +28,7 @@ const subscribe = (listener: () => void) => {
 }
 
 export const useThreads = () => useSyncExternalStore(subscribe, () => threads)
+export const onThreads = subscribe
 export const getThreads = () => threads
 export const seedThreads = set
 export const addThread = (thread: Thread) => set([thread, ...threads])

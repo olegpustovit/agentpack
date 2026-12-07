@@ -14,7 +14,7 @@ type Said = { by?: string; text?: { text?: string } }
 
 export function ThreadList() {
   const threads = useThreads()
-  const { agents } = useCrew()
+  const { agents, chats } = useCrew()
   const { sessions } = useListedSessions()
   const { threadId } = useParams({ strict: false }) as { threadId?: string }
   const [find, setFind] = useState<string | null>(null)
@@ -31,10 +31,10 @@ export function ThreadList() {
         {rows.map((thread) => {
           const ask = asking(thread)
           const asker = ask && (ask.data as Said).by
-          const busy = buildIds(thread).filter((id) => sessions.some((session) => session.id === id && sessionGlyphState(session) === "running")).length
+          const busy = buildIds(thread).filter((id) => sessions.some((session) => session.id === id && sessionGlyphState(session) === "running"))
           const said = thread.items.findLast((item) => item.kind === "agent_message_chunk" || item.kind === "user_message_chunk")?.data as Said | undefined
           // Always who · state or last line · age.
-          const meta = [name(asker ?? said?.by) ?? "You", ask ? "asks you" : busy ? `working on ${plural(busy, "build")}` : said?.text?.text]
+          const meta = [name(asker ?? (busy.length ? chats[busy.at(-1)!] : said?.by)) ?? "You", ask ? "asks you" : busy.length ? `working on ${plural(busy.length, "build")}` : said?.text?.text]
           const selected = thread.id === threadId
           return (
             <div key={thread.id} className="relative">

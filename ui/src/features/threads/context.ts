@@ -1,39 +1,50 @@
 // What an agent's context holds, and the edits a person can make to it.
+import { atQuery, filterAtHints } from "@/features/conversation/composer-hints"
 import type { Context, Thread } from "./store"
 
-export const REBUILD_AT = 0.7
 export const estimate = (text: string) => Math.ceil(text.length / 4)
-export const tokens = (n: number) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`)
-export const percent = (context?: Context) => context?.used !== undefined && context.size ? `${Math.round((context.used / context.size) * 100)}%` : "not reported"
+export const tokens = (n: number) => (n < 1000 ? String(n) : `${+(n / 1000).toFixed(1)}k`)
+export const measured = (used?: number, size?: number) => used !== undefined && size ? `${Math.round((used / size) * 100)}% of ${tokens(size)}` : undefined
+
+/** Members the text names with @Name, in member order. */
+export const mentioned = (text: string, members: { id: string; name: string }[]) =>
+  members.filter(({ name }) => new RegExp(`(^|\\s)@${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(text)).map((member) => member.id)
+
+/** The @fragment being typed, completed to member names; a finished name offers nothing, so Enter sends. */
+export const mentionHints = (before: string, names: string[]) =>
+  filterAtHints(before, names).filter((hint) => hint.value.slice(1).toLowerCase() !== atQuery(before)).map((hint) => ({ ...hint, description: "" }))
 
 const postText = (data: unknown) => (data as { text?: { text?: string } }).text?.text ?? ""
+const isPost = (kind: string) => kind.endsWith("_message_chunk")
 
-export function parts(thread: Thread, context: Context) {
-  const posts = thread.items.filter((item) => item.seq! >= context.start && item.kind.endsWith("_message_chunk"))
-  const memories = (thread.memories ?? []).filter((memory) => context.memories.includes(memory.id))
-  const sum = (list: number[]) => list.reduce((a, b) => a + b, 0)
-  const sizes = {
-    memories: sum(memories.map((memory) => estimate(memory.text))),
-    summary: estimate(context.summary ?? ""),
-    posts: sum(posts.map((item) => estimate(postText(item.data)))),
-    tools: sum(context.tools.filter((tool) => !tool.cleared).map((tool) => tool.tokens)),
-    files: sum(context.files.map((file) => file.tokens)),
-  }
-  // The harness prompt and tool schemas: what is left of the measured total.
-  const unseen = context.used === undefined ? undefined : Math.max(0, context.used - sum(Object.values(sizes)))
-  return { posts, memories, sizes, unseen }
+/** The seq of each reply: the first message of each unbroken run by one member. */
+export function turns(thread: Thread): { agent: string; seq: number }[] {
+  let speaker: string | undefined
+  return thread.items.flatMap((item) => {
+    if (item.kind === "user_message_chunk") speaker = undefined
+    const by = (item.data as { by?: string }).by
+    if (item.kind !== "agent_message_chunk" || !by || by === speaker) return []
+    speaker = by
+    return [{ agent: by, seq: item.seq! }]
+  })
 }
 
-/** A fresh session from summary and memory: tool results and removed facts do not come along. */
-export function rebuild(thread: Thread, agent: string): Thread {
-  const context = thread.context?.[agent]
-  if (!context) return thread
-  const memories = context.memories.filter((id) => !context.removed?.includes(id))
-  const dropped = parts(thread, context).sizes.tools + (thread.memories ?? []).filter((m) => context.removed?.includes(m.id)).reduce((n, m) => n + estimate(m.text), 0)
-  const next: Context = {
-    ...context, memories, removed: [], rebuilt: "just now",
-    used: context.used === undefined ? undefined : Math.max(0, context.used - dropped),
-    tools: context.tools.map((tool) => ({ ...tool, cleared: true })),
+/** What went into the turn at `seq`. */
+export function receipt(thread: Thread, context: Context, seq: number) {
+  const summarized = Boolean(context.summary) && seq > context.start
+  const before = thread.items.filter((item) => isPost(item.kind) && item.seq! < seq)
+  const posts = summarized ? before.filter((item) => item.seq! >= context.start) : before
+  const memories = (thread.memories ?? []).filter((memory) => context.memories.includes(memory.id))
+  const results = context.results.filter((result) => result.seq < seq)
+  const sum = (list: number[]) => list.reduce((x, y) => x + y, 0)
+  return {
+    posts, memories, results,
+    summary: summarized ? context.summary : undefined,
+    covered: before.length - posts.length,
+    sizes: {
+      memories: sum(memories.map((memory) => estimate(memory.text))),
+      posts: sum(posts.map((item) => estimate(postText(item.data)))),
+      results: sum(results.map((result) => result.tokens)),
+    },
   }
-  return { ...thread, context: { ...thread.context, [agent]: next } }
 }

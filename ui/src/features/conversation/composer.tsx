@@ -28,6 +28,7 @@ import { ContextMeter } from "./context-meter"
 import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
+import { mentionHints } from "@/features/threads/context"
 import { loadAttachments, revokePreview, saveAttachments, uploadConversationBlob, type PendingAttachment } from "./upload-blob"
 import { filesFromClipboard, promptRequest } from "./composer-attach"
 
@@ -214,7 +215,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
 export function Composer({
   composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact,
   starting, resumable, awaitingSignIn, needsUpdate, onFork, onSwitchTerminal, onGoalCommand,
-  threadScrollRef, stickToBottomRef, children, to,
+  threadScrollRef, stickToBottomRef, children, to, mentions,
 }: {
   composer: ReturnType<typeof useComposer>
   machine: string
@@ -226,6 +227,8 @@ export function Composer({
   /** Absent in an agent thread, which shows `to` instead of the model controls. */
   chatConfig?: ReturnType<typeof useChatConfig>
   to?: ReactNode
+  /** An agent thread's members: @ completes their names instead of files. */
+  mentions?: string[]
   commands: AgentCommand[]
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
@@ -350,11 +353,11 @@ export function Composer({
   const caretAt = caret?.draft === draft ? caret.at : draft.length
   const beforeCaret = draft.slice(0, caretAt)
   const slashHints = filterSlashHints(beforeCaret, commands).filter((hint) => hint.value !== "/fork" || onFork)
-  const atHints = filterAtHints(beforeCaret, diffPaths)
+  const atHints = mentions ? mentionHints(beforeCaret, mentions) : filterAtHints(beforeCaret, diffPaths)
   const spans = draft.includes("/") ? commandSpans(draft, commands) : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))
-  const hintTitle = slashHints.length > 0 ? "Commands" : "Files in this thread"
+  const hintTitle = slashHints.length > 0 ? "Commands" : mentions ? "Agents" : "Files in this thread"
   // Up on an empty composer walks back through the prompts typed in this project, newest first.
   async function recallPrompt(direction: -1 | 1, input: HTMLTextAreaElement) {
     const current = recalledPromptRef.current

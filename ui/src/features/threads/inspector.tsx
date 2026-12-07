@@ -1,14 +1,16 @@
 import type { ReactNode } from "react"
-import { head, label, meta, primary, word } from "@/features/sessions/galley"
+import { head, label, meta, quiet, value as underlined } from "@/features/sessions/galley"
+import { harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { parts, rebuild, REBUILD_AT, tokens } from "./context"
+import type { CrewAgent } from "@/features/crew/store"
+import { estimate, measured, receipt, tokens } from "./context"
 import { Fact, useThreadMemories } from "./memory"
 import { updateThread, type Context, type Thread } from "./store"
 
-function Section({ title, certainty, children }: { title: string; certainty?: string; children: ReactNode }) {
+function Section({ title, size, children }: { title: string; size?: number; children: ReactNode }) {
   return (
     <section aria-label={title} className="pt-(--s6)">
-      <h3 className={cn(label, "flex justify-between gap-(--s4) border-b border-(--edge)")}>{title}<span className="font-normal">{certainty}</span></h3>
+      <h3 className={cn(label, "flex justify-between gap-(--s4) border-b border-(--edge)")}>{title}{size !== undefined && <span className="font-normal">≈{tokens(size)}</span>}</h3>
       {children}
     </section>
   )
@@ -20,56 +22,55 @@ const Row = ({ name, value }: { name: string; value: string }) => (
   </li>
 )
 
-/** What one member knows right now. */
-export function Inspector({ thread, agent, name, context, onClose }: { thread: Thread; agent: string; name: string; context: Context; onClose: () => void }) {
+/** The receipt of one turn: what agentpack sent the member for that reply. */
+export function Inspector({ thread, members, agent, turn, onPick, onClose }: { thread: Thread; members: CrewAgent[]; agent: CrewAgent; turn: number; onPick: (id: string) => void; onClose: () => void }) {
+  const context = thread.context![agent.id]!
+  // Memory text comes from the one crew store; the thread keeps ids only.
   const remembered = useThreadMemories()
-  const { posts, memories, sizes, unseen } = parts({ ...thread, memories: remembered }, context)
-  const edit = (change: Partial<Context>) => updateThread(thread.id, (row) => ({ ...row, context: { ...row.context, [agent]: { ...context, ...change } } }))
-  const measured = context.used !== undefined && context.size !== undefined
+  const { posts, memories, results, summary, covered, sizes } = receipt({ ...thread, memories: remembered }, context, turn)
+  const edit = (change: Partial<Context>) => updateThread(thread.id, (row) => ({ ...row, context: { ...row.context, [agent.id]: { ...context, ...change } } }))
+  const size = measured(context.used?.[turn], context.size)
+  const reply = (thread.items.find((item) => item.seq === turn)?.data as { text?: { text?: string } } | undefined)?.text?.text
   return (
-    <aside aria-label={`${name}'s context`} className="flex w-80 shrink-0 flex-col overflow-y-auto border-l border-(--edge) bg-(--bg) px-(--s6) pb-(--s6) max-[1100px]:absolute max-[1100px]:inset-0 max-[1100px]:z-30 max-[1100px]:w-auto max-[1100px]:border-0 max-[760px]:px-(--margin)">
-      <div className="flex min-h-10 shrink-0 items-center justify-between max-[760px]:min-h-11">
-        <h2 className={head}>{name}</h2>
-        <button type="button" className={cn(word, "self-center")} onClick={onClose}>Close</button>
+    <aside aria-label={`${agent.name}'s context`} className="flex w-80 shrink-0 flex-col overflow-y-auto border-l border-(--edge) bg-(--bg) px-(--s6) pb-(--s6) max-[1100px]:absolute max-[1100px]:inset-0 max-[1100px]:z-30 max-[1100px]:w-auto max-[1100px]:border-0 max-[760px]:px-(--margin)">
+      <div className="flex min-h-10 shrink-0 items-center gap-(--s5) max-[760px]:min-h-11">
+        <h2 className={head}>Context</h2>
+        <button type="button" className={cn(quiet, "ms-auto")} onClick={onClose}>Close</button>
       </div>
-      <p className="text-(length:--t-body) tabular-nums">{measured ? `${tokens(context.used!)} of ${tokens(context.size!)}` : "Context size not reported"}{measured && <span className={meta}> · measured</span>}</p>
-      {measured && (
-        // The rule is the window; the tick is where a rebuild happens.
-        <div aria-hidden className="relative my-(--s3) h-1.5 border-b-2 border-(--text2)">
-          <div className="absolute bottom-[-2px] left-0 h-1.5 bg-(--text)" style={{ width: `${Math.min(100, (context.used! / context.size!) * 100)}%` }} />
-          <div className="absolute bottom-[-2px] h-2.5 w-0.5 bg-(--text)" style={{ left: `${REBUILD_AT * 100}%` }} />
+      {members.length > 1 && (
+        <div className="flex gap-(--s5)">
+          {members.map((member) => (
+            <button key={member.id} type="button" aria-pressed={member.id === agent.id} onClick={() => onPick(member.id)}
+              className={cn("min-h-(--ctl) cursor-pointer text-(length:--t-small) font-bold", member.id === agent.id ? underlined : "text-(--text2)")}>{member.name}</button>
+          ))}
         </div>
       )}
-      <p className={meta}>{measured && `Rebuilds at ${REBUILD_AT * 100}% · `}Rebuilt {context.rebuilt}</p>
-      <p className={meta}>Charter {context.charter}</p>
-      <button type="button" className={cn(primary, "mt-(--s4) self-start")} onClick={() => updateThread(thread.id, (row) => rebuild({ ...row, memories: remembered }, agent))}>Rebuild now</button>
+      <p className={cn(meta, "truncate")}>Sent for “{reply}”</p>
+      <p className="text-(length:--t-body) tabular-nums">
+        {size ? <>{size}<span className={meta}> · measured</span></> : `${harnessName(agent.harness)} doesn't report context size`}
+      </p>
 
-      <Section title="Memory" certainty={`≈${tokens(sizes.memories)} estimated`}>
+      <Section title="Instructions" size={estimate(agent.instructions)}>
+        <p className="pt-(--s2) text-(length:--t-small) leading-5">{agent.instructions}</p>
+      </Section>
+      <Section title="Memory" size={sizes.memories}>
         <ul>{memories.map((memory) => <Fact key={memory.id} memory={memory} removed={context.removed?.includes(memory.id)}
           onRemove={() => edit({ removed: [...(context.removed ?? []), memory.id] })} />)}</ul>
       </Section>
-      {context.summary && (
-        <Section title="Summary" certainty={`≈${tokens(sizes.summary)} estimated`}>
-          <p className="pt-(--s2) text-(length:--t-small) leading-5">{context.summary}</p>
-          <p className={meta}>Covers everything above the mark</p>
+      {summary && (
+        <Section title="Summary" size={estimate(summary)}>
+          <p className="pt-(--s2) text-(length:--t-small) leading-5">{summary}</p>
+          <p className={meta}>Covers {plural(covered, "earlier post")}</p>
         </Section>
       )}
-      <Section title="Posts" certainty={`≈${tokens(sizes.posts)} estimated`}>
-        <ul><Row name="From the mark to now" value={String(posts.length)} /></ul>
+      <Section title="Posts" size={sizes.posts}>
+        <ul><Row name={`From “${agent.name}'s context starts here”`} value={String(posts.length)} /></ul>
       </Section>
-      {context.tools.length > 0 && (
-        <Section title="Tool results" certainty="estimated">
-          <ul>{context.tools.map((tool) => <Row key={tool.name} name={tool.name} value={`≈${tokens(tool.tokens)} · ${tool.cleared ? "cleared" : "kept"}`} />)}</ul>
+      {results.length > 0 && (
+        <Section title="Build results" size={sizes.results}>
+          <ul>{results.map((result) => <Row key={result.name} name={result.name} value={`≈${tokens(result.tokens)}`} />)}</ul>
         </Section>
       )}
-      {context.files.length > 0 && (
-        <Section title="Files" certainty="estimated">
-          <ul>{context.files.map((file) => <Row key={file.path} name={file.path} value={`≈${tokens(file.tokens)}`} />)}</ul>
-        </Section>
-      )}
-      <Section title="Not visible" certainty={unseen === undefined ? "not reported" : "estimated"}>
-        <ul><Row name="Harness prompt, tools" value={unseen === undefined ? "" : `≈${tokens(unseen)}`} /></ul>
-      </Section>
     </aside>
   )
 }
