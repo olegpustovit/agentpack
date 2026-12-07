@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react"
-import { useQuery } from "@tanstack/react-query"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
-import { useEventsConnected } from "@/features/events/use-events"
-import { nodesQuery } from "@/features/machines/queries"
-import { NotifyOffer } from "@/features/shell/attention"
 import { rememberSession } from "@/features/shell/views"
 import { terminalPool } from "@/features/terminal/pool"
 import { use as trackUse } from "@/lib/telemetry"
@@ -30,8 +26,7 @@ function rank(session: ListedSession): number {
 }
 
 export function SessionList() {
-  const { machines, queries, sessions } = useListedSessions()
-  const discovery = useQuery(nodesQuery(useEventsConnected()))
+  const { queries, sessions } = useListedSessions()
   const params = useParams({ strict: false })
   const navigate = useNavigate()
   const router = useRouter()
@@ -60,7 +55,6 @@ export function SessionList() {
     .toSorted((a, b) => rank(a) - rank(b) || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
   const manyMachines = new Set(sessions.map((session) => session.machine)).size > 1
   const tabStop = rows.some((row) => rowKey(row) === routeKey) ? routeKey : rows[0] && rowKey(rows[0])
-  const offline = machines.filter((machine) => queries.errors[machine.id] || machine.online === false)
 
   useEffect(() => {
     function onFind(event: globalThis.KeyboardEvent) {
@@ -147,7 +141,7 @@ export function SessionList() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
-      <header className="shrink-0 px-(--margin) pt-6 pb-2">
+      <header className="shrink-0 px-(--margin) pt-3 pb-2">
         <h1 className="text-(length:--t-hero) leading-none font-[650] tracking-[-0.035em]">Chats</h1>
         <div className="mt-3 flex items-center gap-6">
           <Link to="." search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} replace data-ui="sidebar.new-session" className={word}>New</Link>
@@ -161,11 +155,6 @@ export function SessionList() {
               className="min-h-11 min-w-0 flex-1 border-0 border-b-2 border-(--edge) bg-transparent text-[18px] outline-none placeholder:text-(--text2)" />
           )}
         </div>
-        {(discovery.error || offline.length > 0) && (
-          <p role="status" className="text-(length:--t-meta) text-(--text2)">
-            {offline.length === 1 ? `${offline[0]!.name} is offline` : offline.length ? `${offline.length} machines offline` : "Can't look for other machines"}
-          </p>
-        )}
       </header>
 
       <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-4" onKeyDown={onKeyDown}>
@@ -190,11 +179,6 @@ export function SessionList() {
           <p className="px-(--margin) py-3 text-[18px] text-(--text2)">{find ? "No chat matches." : "No chats yet."}</p>
         )}
       </nav>
-
-      <footer className="flex shrink-0 items-center justify-between gap-4 px-(--margin) py-2">
-        <Link to="/system" className={word}>System</Link>
-        <NotifyOffer />
-      </footer>
 
       <RowSheet sheet={sheet} onClose={() => setSheet(null)} />
       {confirm && (

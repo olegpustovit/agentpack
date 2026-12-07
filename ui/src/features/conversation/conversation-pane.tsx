@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowLeft, RotateCcw, Square } from "lucide-react"
 import { useSessionCommands } from "@/features/sessions/actions"
@@ -477,9 +477,7 @@ export default function ConversationPane({
           tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--margin) pt-8 pb-[calc(var(--composer-h,0px)+24px)] text-[18px] leading-[1.55] [&_.md]:text-[18px] [&_.md]:leading-[1.55]">
           <div ref={threadContentRef} className="mx-auto w-full max-w-(--measure)">
             <header className="mb-10">
-              {subagentId
-                ? <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>
-                : phone && <Link to="/sessions" search={true} className={headWord}>‹ Chats</Link>}
+              {subagentId && <button type="button" className={headWord} aria-label="Back to the conversation" onClick={closeSubagent}>‹ Back</button>}
               {renaming && listed ? (
                 <InlineRename row={listed} className="h-12 w-full text-(length:--t-head) font-semibold" onDone={() => setRenaming(false)} onCancel={() => setRenaming(false)} />
               ) : (

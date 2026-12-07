@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react"
-import { ChevronRight } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { SessionInfo } from "@/lib/api-types"
 import { harnessName, plural } from "@/lib/format"
@@ -163,12 +162,12 @@ export function ReviewPane({
 
   return (
     <section data-slot="review-pane" aria-label="Review changes" className="absolute inset-0 z-40 grid grid-rows-[auto_minmax(0,1fr)] bg-(--page)">
-      <header className="flex flex-wrap items-center gap-(--s4) border-b-[0.5px] border-(--sep) px-(--s6) py-(--s3)">
-        <h2 className="flex min-w-0 flex-1 items-baseline gap-(--s2) text-(length:--fs) font-semibold">
-          <span className="truncate">Changes · {plural(files.length, "file")}</span>
+      <header className="flex flex-wrap items-center gap-4 px-(--margin) pt-5 pb-3">
+        <h2 className="flex min-w-0 flex-1 items-baseline gap-3 text-(length:--t-head) font-[650] tracking-[-0.035em]">
+          <span className="truncate">{plural(files.length, "file")} changed</span>
           {files.length > 0 && (
-            <span className="shrink-0 font-(family-name:--mono) text-(length:--fs-xs) font-normal tabular-nums">
-              <span className="text-(--ok-word)">+{totalAdd}</span> <span className="text-(--danger-word)">−{totalDel}</span>
+            <span className="shrink-0 font-(family-name:--mono) text-(length:--t-meta) font-normal tracking-normal tabular-nums">
+              <span className="text-(--text2)">+{totalAdd} −{totalDel}</span>
             </span>
           )}
         </h2>
@@ -184,35 +183,9 @@ export function ReviewPane({
             Send {comments.length} {comments.length === 1 ? "comment" : "comments"} to {agentName}
           </Button>
         )}
-        <Button type="button" size="sm" data-ui="review.done" onClick={onClose}>
-          Done
-        </Button>
+        <button type="button" data-ui="review.done" onClick={onClose} className="min-h-11 text-[18px] font-semibold">Done</button>
       </header>
-      <div className="grid min-h-0 grid-cols-[240px_minmax(0,1fr)] max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_minmax(0,1fr)]">
-        <nav aria-label="Changed files" className="flex min-h-0 flex-col gap-0.5 overflow-auto border-r-[0.5px] border-(--sep) bg-(--sidebar) p-(--s4) max-[760px]:max-h-36 max-[760px]:border-r-0 max-[760px]:border-b-[0.5px]">
-          {files.map((file) => {
-            const { name } = fileLabel(file.path, info?.directory)
-            const current = activeFile === file.path
-            return (
-              <button
-                key={file.path}
-                type="button"
-                data-ui="review.file"
-                data-file={file.path}
-                aria-current={current ? "true" : undefined}
-                title={file.path}
-                onClick={() => selectFile(file.path)}
-                className="flex w-full min-w-0 items-center gap-(--s2)  px-(--s3) py-(--s2) text-left text-(length:--fs-sm) text-(--fg) hover:bg-(--hover) aria-[current=true]:bg-(--page) aria-[current=true]:shadow-(--e-ctl)"
-              >
-                <span className="min-w-0 flex-1 truncate">{name}</span>
-                <span className="shrink-0 font-(family-name:--mono) text-(length:--fs-xs) tabular-nums">
-                  <span className="text-(--ok-word)">+{file.add}</span> <span className="text-(--danger-word)">−{file.del}</span>
-                </span>
-              </button>
-            )
-          })}
-        </nav>
-        <div ref={diffsRef} tabIndex={0} data-slot="review-diffs" aria-label="File diffs" className="min-h-0 overflow-auto px-(--s6) py-(--s5) pb-10 outline-none">
+        <div ref={diffsRef} tabIndex={0} data-slot="review-diffs" aria-label="File diffs" className="min-h-0 overflow-auto px-(--margin) pb-10">
           {files.length === 0 ? (
             <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No changes.</p>
           ) : files.map((file) => {
@@ -225,7 +198,7 @@ export function ReviewPane({
                 open={open}
                 data-slot="review-file"
                 data-file={file.path}
-                className="mb-(--s5) scroll-mt-(--s4)  border-[0.5px] border-(--sep) bg-(--window)"
+                className="mb-6 scroll-mt-2"
               >
                 <summary
                   onClick={(event) => {
@@ -233,11 +206,9 @@ export function ReviewPane({
                     setCollapsed((current) => ({ ...current, [file.path]: open }))
                   }}
                   className={cn(
-                    "sticky top-0 z-10 flex cursor-default list-none items-center gap-(--s2)  bg-(--sidebar) px-(--s4) py-(--s2) text-(length:--fs-sm) [&::-webkit-details-marker]:hidden",
-                    open ? "border-b-[0.5px] border-(--sep)" : "",
+                    "sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-3 bg-(--bg) text-[18px] [&::-webkit-details-marker]:hidden",
                   )}
                 >
-                  <ChevronRight aria-hidden className={cn("size-(--s4) shrink-0 text-(--fg3) transition-transform duration-(--dur-1)", open && "rotate-90")} />
                   <span className="shrink-0 font-medium text-(--fg)">{name}</span>
                   {folder && <span className="min-w-0 truncate text-(--fg2)">{folder}</span>}
                   <span className="ml-auto shrink-0 font-(family-name:--mono) text-(length:--fs-xs) tabular-nums">
@@ -262,7 +233,6 @@ export function ReviewPane({
             )
           })}
         </div>
-      </div>
     </section>
   )
 }
