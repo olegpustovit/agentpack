@@ -203,6 +203,7 @@ var routeTable = []route{
 	{pattern: "POST /api/packages", peer: peerWrite},
 	{pattern: "DELETE /api/packages", peer: peerWrite},
 	{pattern: "GET /api/projects", peer: peerRead},
+	{pattern: "DELETE /api/projects/checkouts", policy: owner, peer: peerWrite, timeout: timeoutLong},
 	{pattern: "GET /api/projects/files", peer: peerRead},
 	{pattern: "GET /api/projects/mcp-command", policy: owner, peer: peerWrite, noETag: true},
 	{pattern: "PUT /api/projects/settings", policy: owner, peer: peerWrite, timeout: timeoutLong},

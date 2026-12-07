@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -161,8 +163,11 @@ type ProjectLaunch struct {
 	LastUsed time.Time `json:"last_used"`
 }
 
-// ProjectRow is one folder. Launches are unique per harness and mode, newest first.
+// ProjectRow represents one repository or standalone pack folder.
 type ProjectRow struct {
+	Key               string                   `json:"key"`
+	Pack              PackState                `json:"pack"`
+	Checkouts         []ProjectCheckout        `json:"checkouts"`
 	Directory         string                   `json:"directory"`
 	Name              string                   `json:"name"`
 	ProjectOrigin     string                   `json:"project_origin,omitempty"`
@@ -180,10 +185,41 @@ type ProjectRow struct {
 	Git *ProjectGit `json:"git,omitempty"`
 }
 
+type PackState struct {
+	Location       string `json:"location"`
+	State          string `json:"state"`
+	AgentpackID    string `json:"agentpack_id,omitempty"`
+	DefinitionRoot string `json:"definition_root,omitempty"`
+	Added          int    `json:"added,omitempty"`
+	Changed        int    `json:"changed,omitempty"`
+	Removed        int    `json:"removed,omitempty"`
+}
+
+func (g *Gateway) projectPackState(ctx context.Context, key, directory string) PackState {
+	if info, err := os.Stat(filepath.Join(directory, paths.ManifestName)); err == nil && info.Mode().IsRegular() {
+		return PackState{Location: "repo", State: "ejected", DefinitionRoot: directory}
+	}
+	return PackState{Location: "none", State: "none"}
+}
+
+type ProjectCheckout struct {
+	Directory         string `json:"directory"`
+	Kind              string `json:"kind"`
+	AgentpackWorktree bool   `json:"agentpack_worktree"`
+	Branch            string `json:"branch"`
+	Dirty             int    `json:"dirty"`
+	Sessions          int    `json:"sessions"`
+	Main              string `json:"main"`
+	Node              string `json:"node"`
+	lastUsed          time.Time
+	git               bool
+}
+
 type ProjectGit struct {
-	Branch string `json:"branch,omitempty"`
-	Head   string `json:"head"`
-	Dirty  int    `json:"dirty"`
+	Branch    string `json:"branch,omitempty"`
+	Head      string `json:"head"`
+	Dirty     int    `json:"dirty"`
+	untracked int
 }
 
 // projectGit caches a folder’s checkout metadata for 30 seconds.
@@ -191,13 +227,13 @@ func projectGit(ctx context.Context, directory string, full bool) *ProjectGit {
 	projectGitMu.Lock()
 	cached, ok := projectGitCache[directory]
 	projectGitMu.Unlock()
-	if ok && time.Since(cached.at) < 30*time.Second && (cached.full || !full) {
+	if ok && time.Since(cached.at) < projectGitTTL && (cached.full || !full) {
 		return cached.git
 	}
 	var git *ProjectGit
 	if full {
 		if status, err := readStatus(ctx, directory); err == nil && status.Head != "" {
-			git = &ProjectGit{Branch: status.Branch, Head: status.Head, Dirty: status.Dirty}
+			git = &ProjectGit{Branch: status.Branch, Head: status.Head, Dirty: status.Dirty, untracked: status.Untracked}
 		}
 	} else {
 		// Status can execute commands configured by a checkout. Browsing a folder
@@ -212,7 +248,7 @@ func projectGit(ctx context.Context, directory string, full bool) *ProjectGit {
 		return git
 	}
 	projectGitMu.Lock()
-	if cached := projectGitCache[directory]; !full && cached.full && time.Since(cached.at) < 30*time.Second {
+	if cached := projectGitCache[directory]; !full && cached.full && time.Since(cached.at) < projectGitTTL {
 		projectGitMu.Unlock()
 		return cached.git
 	}
@@ -234,32 +270,29 @@ var (
 	}{}
 )
 
-// withoutWorktrees drops agentpack's worktrees: they belong to their main folder's project.
-func withoutWorktrees(home string, folders []network.RecentFolder) []network.RecentFolder {
-	return slices.DeleteFunc(folders, func(folder network.RecentFolder) bool { return insideWorktrees(home, folder.Directory) })
-}
-
 const projectReadConcurrency = 4
 
 const projectGitWait = time.Second
+const projectGitTTL = 30 * time.Second
 
 var projectGitReads singleflight.Group
+var projectStatusSlots = make(chan struct{}, projectReadConcurrency)
 
 func sessionFilesDeferred(info session.SessionInfo) bool {
 	return paths.RequiresUserAccess(info.WorktreeOf) || environment.ProjectRequiresUserAccess(info.Directory, info.DefinitionRoot) || backgroundGitDeferred(info.Directory)
 }
 
 func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, error) {
+	if selected != "" {
+		selected = filepath.Clean(selected)
+	}
 	recent, err := network.RecentIn(ctx, g.store.Reader)
 	if err != nil {
 		return nil, err
 	}
-	explicit := selected != ""
 	var folders []network.RecentFolder
 	for _, info := range recent {
-		if explicit && filepath.Clean(info.Directory) != filepath.Clean(selected) {
-			continue
-		}
+		explicit := selected != "" && filepath.Clean(info.Directory) == filepath.Clean(selected)
 		folder := network.RecentFolder{SessionInfo: info}
 		folder.CheckAvailability(explicit)
 		if !explicit && folder.Available && !folder.DetailsDeferred {
@@ -267,113 +300,329 @@ func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, 
 		}
 		folders = append(folders, folder)
 	}
-	rows, err := projectRows(ctx, withoutWorktrees(g.options.Home, folders), g.options.Packages)
+	sessions, err := g.worktreeSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := g.projectRows(ctx, folders, sessions, selected)
 	if err != nil || !gitAvailable() {
 		return rows, err
 	}
-	slots := make(chan struct{}, projectReadConcurrency)
 	var wg sync.WaitGroup
 	for i := range rows {
-		if !rows[i].Available || rows[i].DetailsDeferred {
-			continue
+		row := &rows[i]
+		if row.Available && !row.DetailsDeferred {
+			wg.Go(func() { row.Git = projectStatus(ctx, row.Directory) })
 		}
-		wg.Add(1)
-		go func(row *ProjectRow) {
-			defer wg.Done()
-			// One big checkout on a busy machine must not hold the page: a folder read before answers with
-			// its last state while the read refreshes it in the background, and a new one waits at most
-			// projectGitWait.
-			read := projectGitReads.DoChan(row.Directory, func() (any, error) {
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				return projectGit(context.WithoutCancel(ctx), row.Directory, true), nil
+		for j := range row.Checkouts {
+			checkout := &row.Checkouts[j]
+			if !checkout.git || backgroundGitDeferred(checkout.Directory) {
+				continue
+			}
+			wg.Go(func() {
+				if status := projectStatus(ctx, checkout.Directory); status != nil {
+					checkout.Branch = status.Branch
+					checkout.Dirty = status.Dirty + status.untracked
+				}
 			})
-			projectGitMu.Lock()
-			last, known := projectGitCache[row.Directory]
-			projectGitMu.Unlock()
-			if known {
-				row.Git = last.git
-				return
-			}
-			select {
-			case result := <-read:
-				row.Git = result.Val.(*ProjectGit)
-			case <-time.After(projectGitWait):
-			}
-		}(&rows[i])
+		}
 	}
 	wg.Wait()
 	return rows, nil
 }
 
-func projectRows(ctx context.Context, folders []network.RecentFolder, contents func(context.Context, string) (network.ProjectContents, error)) ([]ProjectRow, error) {
-	slices.SortStableFunc(folders, func(a, b network.RecentFolder) int { return b.LastUsed.Compare(a.LastUsed) })
-	rows := []ProjectRow{}
-	index := map[string]int{}
-	for _, folder := range folders {
-		directory := filepath.Clean(folder.Directory)
-		i, ok := index[directory]
-		if !ok {
-			i = len(rows)
-			index[directory] = i
-			// The newest launch describes the folder's current identity and availability.
-			rows = append(rows, ProjectRow{
-				Directory:         directory,
-				Name:              filepath.Base(directory),
-				FolderID:          folder.FolderID,
-				ProjectOrigin:     folder.ProjectOrigin,
-				Available:         folder.Available,
-				UnavailableReason: folder.UnavailableReason,
-				DetailsDeferred:   folder.DetailsDeferred,
-				LastUsed:          folder.LastUsed,
-				Launches:          []ProjectLaunch{},
-				Packages:          []network.ProjectPackage{},
-				MCP:               []network.ProjectMCP{},
-				Modes:             []network.ProjectMode{},
-			})
+// Slow checkouts refresh their last known state in the background. New reads have a bounded wait.
+func projectStatus(ctx context.Context, directory string) *ProjectGit {
+	read := projectGitReads.DoChan(directory, func() (any, error) {
+		timer := time.NewTimer(projectGitWait)
+		defer timer.Stop()
+		select {
+		case projectStatusSlots <- struct{}{}:
+		case <-timer.C:
+			return (*ProjectGit)(nil), nil
 		}
-		row := &rows[i]
+		defer func() { <-projectStatusSlots }()
+		return projectGit(context.WithoutCancel(ctx), directory, true), nil
+	})
+	projectGitMu.Lock()
+	last, known := projectGitCache[directory]
+	projectGitMu.Unlock()
+	if known && last.full {
+		return last.git
+	}
+	timer := time.NewTimer(projectGitWait)
+	defer timer.Stop()
+	select {
+	case result := <-read:
+		return result.Val.(*ProjectGit)
+	case <-timer.C:
+		return last.git
+	case <-ctx.Done():
+		return last.git
+	}
+}
+
+type projectIdentityInput struct {
+	directory, folderID, node string
+}
+
+type projectIdentity struct {
+	key, common string
+}
+
+var projectIdentityCache = map[projectIdentityInput]struct {
+	at       time.Time
+	identity projectIdentity
+}{}
+
+func checkoutIdentity(ctx context.Context, git, node string, folder network.RecentFolder) projectIdentity {
+	if !folder.Available || folder.DetailsDeferred {
+		if folder.ProjectKey != "" {
+			return projectIdentity{key: folder.ProjectKey}
+		}
+		return projectIdentity{key: folder.ProjectOrigin}
+	}
+	input := projectIdentityInput{filepath.Clean(folder.Directory), folder.FolderID, node}
+	projectGitMu.Lock()
+	cached, ok := projectIdentityCache[input]
+	projectGitMu.Unlock()
+	if ok && time.Since(cached.at) < projectGitTTL {
+		return cached.identity
+	}
+	key := network.ProjectKey(ctx, git, node, input.directory)
+	identity := projectIdentity{key: key}
+	if common, ok := strings.CutPrefix(key, "local:"+node+":"); ok {
+		identity.common = common
+	} else if key != "" && !strings.HasPrefix(key, "dir:") {
+		identity.common = network.ProjectCommonDir(ctx, git, input.directory)
+	}
+	if ctx.Err() == nil {
+		projectGitMu.Lock()
+		projectIdentityCache[input] = struct {
+			at       time.Time
+			identity projectIdentity
+		}{time.Now(), identity}
+		projectGitMu.Unlock()
+	}
+	return identity
+}
+
+func projectIdentities(ctx context.Context, node string, folders []network.RecentFolder) map[string]projectIdentity {
+	git, _ := paths.LookPathForBackground("git")
+	identities := make(map[string]projectIdentity, len(folders))
+	seen := map[string]bool{}
+	var mu sync.Mutex
+	var reads errgroup.Group
+	reads.SetLimit(projectReadConcurrency)
+	for _, folder := range folders {
+		dir := filepath.Clean(folder.Directory)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		reads.Go(func() error {
+			identity := checkoutIdentity(ctx, git, node, folder)
+			mu.Lock()
+			identities[dir] = identity
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = reads.Wait()
+	return identities
+}
+
+func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolder, sessions []session.SessionInfo, selected string) ([]ProjectRow, error) {
+	node, err := g.store.NodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(folders, func(a, b network.RecentFolder) int { return b.LastUsed.Compare(a.LastUsed) })
+	identities := projectIdentities(ctx, node, folders)
+	repos := map[string]*[]worktreeEntry{}
+	var reads errgroup.Group
+	reads.SetLimit(projectReadConcurrency)
+	for _, folder := range folders {
+		common := identities[filepath.Clean(folder.Directory)].common
+		if common == "" || repos[common] != nil {
+			continue
+		}
+		entries := new([]worktreeEntry)
+		repos[common] = entries
+		reads.Go(func() error {
+			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			*entries, _ = listWorktrees(readCtx, folder.Directory)
+			return nil
+		})
+	}
+	_ = reads.Wait()
+
+	type projectGroup struct {
+		row       ProjectRow
+		checkouts map[string]int
+		folders   map[string]network.RecentFolder
+		repos     map[string]bool
+	}
+	groups := map[string]*projectGroup{}
+	roots := g.trustedWorkspaces(ctx)
+	for _, folder := range folders {
+		dir := filepath.Clean(folder.Directory)
+		identity := identities[dir]
+		if identity.key == "" && dir != selected && !folder.DetailsDeferred {
+			continue
+		}
+		if dir != selected && !folder.Available && !folder.DetailsDeferred && (folder.WorktreeOf != "" || identity.key != "" && !strings.HasPrefix(identity.key, "dir:")) {
+			// Removing a checkout leaves its chats in history. A vanished path is no longer a checkout.
+			if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		groupKey := identity.key
+		if groupKey == "" {
+			groupKey = dir
+		}
+		group := groups[groupKey]
+		if group == nil {
+			group = &projectGroup{row: ProjectRow{Key: identity.key, LastUsed: folder.LastUsed, Launches: []ProjectLaunch{},
+				Packages: []network.ProjectPackage{}, MCP: []network.ProjectMCP{}, Modes: []network.ProjectMode{}, Checkouts: []ProjectCheckout{},
+				Pack: PackState{Location: "none", State: "none"}}, checkouts: map[string]int{}, folders: map[string]network.RecentFolder{}, repos: map[string]bool{}}
+			groups[groupKey] = group
+		}
+		row := &group.row
 		if folder.Harness != "" && !slices.ContainsFunc(row.Launches, func(launch ProjectLaunch) bool {
 			return launch.Harness == folder.Harness && launch.Mode == folder.Mode
 		}) {
 			row.Launches = append(row.Launches, ProjectLaunch{Harness: folder.Harness, Mode: folder.Mode, LastUsed: folder.LastUsed})
 		}
+		if entries := repos[identity.common]; entries != nil && !group.repos[identity.common] {
+			group.repos[identity.common] = true
+			for i, entry := range *entries {
+				if _, present := group.checkouts[entry.path]; entry.bare || entry.prunable || present {
+					continue
+				}
+				checkout := ProjectCheckout{Directory: entry.path, Kind: "main", Main: (*entries)[0].path, Branch: entry.branch, Node: node, git: true}
+				if i != 0 {
+					checkout.Kind = "worktree"
+					checkout.AgentpackWorktree = slices.ContainsFunc(roots, func(root string) bool { return insideWorktrees(root, entry.path) })
+				}
+				group.checkouts[entry.path] = len(row.Checkouts)
+				row.Checkouts = append(row.Checkouts, checkout)
+			}
+		}
+		realDir := dir
+		if identity.common != "" {
+			if real, err := filepath.EvalSymlinks(dir); err == nil {
+				realDir = real
+			}
+		}
+		root := checkoutContaining(group.checkouts, realDir)
+		if root == "" && realDir != dir {
+			root = checkoutContaining(group.checkouts, dir)
+		}
+		if root == "" {
+			root = dir
+			group.checkouts[root] = len(row.Checkouts)
+			checkout := ProjectCheckout{Directory: root, Kind: "main", Main: root, Node: node}
+			if folder.WorktreeOf != "" {
+				checkout.Kind, checkout.Main, checkout.AgentpackWorktree = "worktree", folder.WorktreeOf, true
+			}
+			row.Checkouts = append(row.Checkouts, checkout)
+		}
+		if _, ok := group.folders[root]; !ok {
+			group.folders[root] = folder
+			row.Checkouts[group.checkouts[root]].lastUsed = folder.LastUsed
+		}
 	}
 
-	git, _ := paths.LookPathForBackground("git")
-	slots := make(chan struct{}, projectReadConcurrency)
-	var wg sync.WaitGroup
-	for i := range rows {
-		if !rows[i].Available || rows[i].DetailsDeferred || contents == nil && git == "" {
+	rows := make([]ProjectRow, 0, len(groups))
+	selectedIndex := slices.IndexFunc(folders, func(folder network.RecentFolder) bool { return filepath.Clean(folder.Directory) == selected })
+	for _, group := range groups {
+		row := &group.row
+		slices.SortStableFunc(row.Checkouts, func(a, b ProjectCheckout) int {
+			if (a.Kind == "worktree") != (b.Kind == "worktree") {
+				if a.Kind == "worktree" {
+					return 1
+				}
+				return -1
+			}
+			return b.lastUsed.Compare(a.lastUsed)
+		})
+		for i := 1; i < len(row.Checkouts); i++ {
+			if row.Checkouts[i].Kind == "main" {
+				row.Checkouts[i].Kind = "clone"
+			}
+		}
+		primaryDir := row.Checkouts[0].Directory
+		primary, recorded := group.folders[primaryDir]
+		if !recorded {
+			primary = network.RecentFolder{SessionInfo: session.SessionInfo{Directory: primaryDir}, DetailsDeferred: backgroundGitDeferred(primaryDir)}
+			if !primary.DetailsDeferred {
+				primary, _ = browsableFolder(primaryDir)
+			}
+		}
+		if selected != "" {
+			_, checkout := group.checkouts[selected]
+			switch {
+			case selectedIndex >= 0 && (checkout || row.Key != "" && row.Key == identities[selected].key):
+				primary = folders[selectedIndex]
+			case checkout:
+				primary, _ = browsableFolder(selected)
+			default:
+				continue
+			}
+		}
+		row.Directory = filepath.Clean(primary.Directory)
+		row.Name = filepath.Base(row.Directory)
+		row.FolderID = primary.FolderID
+		row.Available = primary.Available
+		row.UnavailableReason = primary.UnavailableReason
+		row.DetailsDeferred = primary.DetailsDeferred
+		if row.Key != "" && !strings.HasPrefix(row.Key, "dir:") && !strings.HasPrefix(row.Key, "local:") {
+			row.ProjectOrigin = row.Key
+			row.Name = path.Base(row.Key)
+		}
+		rows = append(rows, *row)
+	}
+
+	counts := map[string]int{}
+	for _, row := range rows {
+		for _, checkout := range row.Checkouts {
+			counts[checkout.Directory] = 0
+		}
+	}
+	for _, info := range sessions {
+		if info.Transport == "shell" {
 			continue
 		}
-		wg.Add(1)
-		go func(row *ProjectRow) {
-			defer wg.Done()
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-slots }()
-			if git != "" {
-				row.ProjectOrigin = network.ProjectOrigin(ctx, git, row.Directory)
-			}
-			if contents == nil {
-				return
-			}
-			read, err := contents(ctx, row.Directory)
-			if err != nil {
-				row.Error = err.Error()
-				return
-			}
-			row.Packages = append([]network.ProjectPackage{}, read.Packages...)
-			row.MCP = append([]network.ProjectMCP{}, read.MCP...)
-			row.Modes = append([]network.ProjectMode{}, read.Modes...)
-		}(&rows[i])
+		if root := checkoutContaining(counts, info.Directory); root != "" {
+			counts[root]++
+		}
 	}
-	wg.Wait()
-
+	for i := range rows {
+		row := &rows[i]
+		for j := range row.Checkouts {
+			row.Checkouts[j].Sessions = counts[row.Checkouts[j].Directory]
+		}
+		if !row.Available || row.DetailsDeferred {
+			continue
+		}
+		reads.Go(func() error {
+			row.Pack = g.projectPackState(ctx, row.Key, row.Directory)
+			if g.options.Packages != nil {
+				contents, err := g.options.Packages(ctx, row.Directory)
+				if err != nil {
+					row.Error = err.Error()
+					return nil
+				}
+				row.Packages = append(row.Packages, contents.Packages...)
+				row.MCP = append(row.MCP, contents.MCP...)
+				row.Modes = append(row.Modes, contents.Modes...)
+			}
+			return nil
+		})
+	}
+	_ = reads.Wait()
 	slices.SortFunc(rows, func(a, b ProjectRow) int {
 		if c := strings.Compare(a.Name, b.Name); c != 0 {
 			return c
@@ -381,6 +630,53 @@ func projectRows(ctx context.Context, folders []network.RecentFolder, contents f
 		return strings.Compare(a.Directory, b.Directory)
 	})
 	return rows, nil
+}
+
+func checkoutContaining(checkouts map[string]int, dir string) string {
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		if _, ok := checkouts[dir]; ok {
+			return dir
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// Browser project actions can select checkouts discovered through a verified recent repository.
+func (g *Gateway) knownProjectCheckout(ctx context.Context, directory string) bool {
+	actor, _ := session.ActorFrom(ctx)
+	if !actor.CanStartNewFolder() || !folderMarker(directory, ".git") {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	git, _ := paths.LookPathForBackground("git")
+	common := network.ProjectCommonDir(ctx, git, directory)
+	if common == "" {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return false
+	}
+	entries, err := listWorktrees(ctx, directory)
+	if err != nil || !slices.ContainsFunc(entries, func(entry worktreeEntry) bool {
+		return !entry.bare && !entry.prunable && (entry.path == root || entry.path == directory)
+	}) {
+		return false
+	}
+	recent, err := network.RecentIn(ctx, g.store.Reader)
+	if err != nil {
+		return false
+	}
+	for _, folder := range network.RecentFolders(recent) {
+		if folder.Available && !folder.DetailsDeferred && !backgroundGitDeferred(folder.Directory) &&
+			network.ProjectCommonDir(ctx, git, folder.Directory) == common {
+			return true
+		}
+	}
+	return false
 }
 
 type ProjectSettingsInput struct {

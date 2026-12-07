@@ -27,6 +27,7 @@ import (
 func (g *Gateway) registerWorktrees(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/worktrees", g.serveWorktrees)
 	mux.HandleFunc("POST /api/worktrees/remove", g.serveWorktreeRemove)
+	mux.HandleFunc("DELETE /api/projects/checkouts", g.serveRemoveCheckouts)
 	mux.HandleFunc("POST /api/worktrees/push", g.serveWorktreePush)
 	mux.HandleFunc("GET /api/worktrees/settings", g.serveWorktreeSettings)
 	mux.HandleFunc("PUT /api/worktrees/settings", g.serveWorktreeSettingsPut)
@@ -473,6 +474,128 @@ func (g *Gateway) serveWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	network.WriteJSON(w, map[string]bool{"removed": true})
+}
+
+type checkoutRemoval struct {
+	Directory string `json:"directory"`
+	Removed   bool   `json:"removed"`
+	Forgotten bool   `json:"forgotten"`
+	Error     string `json:"error"`
+}
+
+var errCheckoutDirty = errors.New("dirty")
+var errCheckoutOpenChat = errors.New("open_chat")
+
+func (g *Gateway) serveRemoveCheckouts(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Directories []string `json:"directories"`
+		Force       bool     `json:"force"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	ctx := r.Context()
+	sessions, err := g.allLocalSessions(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	results := make([]checkoutRemoval, 0, len(input.Directories))
+	removed := false
+	for _, directory := range input.Directories {
+		result := checkoutRemoval{Directory: directory}
+		if err := g.removeProjectCheckout(ctx, &result, sessions, input.Force); err != nil {
+			// Git errors can carry absolute paths; record a failure without including them.
+			if errors.Is(err, errCheckoutDirty) || errors.Is(err, errCheckoutOpenChat) || errors.Is(err, errFolderPath) {
+				result.Error = err.Error()
+			} else {
+				result.Error = "Couldn't remove or forget the checkout."
+			}
+			obs.From(ctx).Fail(errors.New(result.Error))
+		}
+		removed = removed || result.Removed
+		results = append(results, result)
+	}
+	if removed {
+		g.found.mu.Lock()
+		g.found.at = time.Time{}
+		g.found.mu.Unlock()
+		g.emitEvent(eventMessage{Topic: "projects"})
+	}
+	network.WriteJSON(w, struct {
+		Results []checkoutRemoval `json:"results"`
+	}{results})
+}
+
+func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRemoval, sessions []session.SessionInfo, force bool) error {
+	if !filepath.IsAbs(result.Directory) || strings.ContainsRune(result.Directory, 0) {
+		return errFolderPath
+	}
+	directory := filepath.Clean(result.Directory)
+	root, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return err
+	}
+	var main string
+	if gitAvailable() {
+		// Only an exact linked entry in its own repository can reach the filesystem mutation.
+		entries, err := listWorktrees(ctx, root)
+		if err != nil && folderMarker(root, ".git") {
+			return err
+		}
+		for i, entry := range entries {
+			if i > 0 && !entry.prunable && (root == entry.path || directory == entry.path) {
+				main = entries[0].path
+				break
+			}
+		}
+	}
+	if !force && (g.openChatsIn(directory, sessions) || root != directory && g.openChatsIn(root, sessions)) {
+		return errCheckoutOpenChat
+	}
+	if main == "" {
+		if err := network.ForgetRecent(ctx, g.store, session.SessionInfo{Directory: directory}); err != nil {
+			return err
+		}
+		result.Forgotten = true
+		return nil
+	}
+	if !force {
+		status, err := readStatus(ctx, root)
+		if err != nil {
+			return err
+		}
+		if status.Dirty+status.Untracked > 0 {
+			return errCheckoutDirty
+		}
+	}
+	block := g.worktreeParkBlockers(ctx, root, sessions)
+	if block.moving {
+		return errParkMoving
+	}
+	if block.terminal {
+		return errParkTerminal
+	}
+	if force {
+		if err := g.stopIdleWorktreeAgents(ctx, root, block.sessions); err != nil {
+			return err
+		}
+	}
+	if g.insideTrustedWorktrees(ctx, directory) {
+		if err := g.park(ctx, directory); err != nil {
+			return err
+		}
+	} else {
+		args := []string{"worktree", "remove"}
+		if force {
+			args = append(args, "--force")
+		}
+		if _, err := runGit(ctx, gitTimeout, main, append(args, "--", root)...); err != nil {
+			return err
+		}
+	}
+	result.Removed = true
+	return nil
 }
 
 func (g *Gateway) serveWorktreePush(w http.ResponseWriter, r *http.Request) {
