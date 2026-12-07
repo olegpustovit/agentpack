@@ -23,6 +23,7 @@ import (
 // lives only in the worker's private tools.token and the agent's own session configuration.
 type chatTools struct {
 	URL, token string
+	name       string
 	bridge     *sdkacp.McpServerStdio // for agents without HTTP MCP; nil when this binary can't be found
 	Close      func()
 }
@@ -88,7 +89,7 @@ func (tools chatTools) servers(capabilities sdkacp.McpCapabilities) []sdkacp.Mcp
 	case tools.token == "":
 		return []sdkacp.McpServer{}
 	case capabilities.Http:
-		return []sdkacp.McpServer{{Http: &sdkacp.McpServerHttpInline{Type: "http", Name: "agentpack", Url: tools.URL, Headers: tools.headers()}}}
+		return []sdkacp.McpServer{{Http: &sdkacp.McpServerHttpInline{Type: "http", Name: CmpOr(tools.name, "agentpack"), Url: tools.URL, Headers: tools.headers()}}}
 	case tools.bridge != nil:
 		return []sdkacp.McpServer{{Stdio: tools.bridge}}
 	}
@@ -100,7 +101,7 @@ func (tools chatTools) unstableServers(capabilities sdkacp.McpCapabilities) []sd
 	case tools.token == "":
 		return []sdkacp.UnstableMcpServer{}
 	case capabilities.Http:
-		return []sdkacp.UnstableMcpServer{{Http: &sdkacp.UnstableMcpServerHttp{Type: "http", Name: "agentpack", Url: tools.URL, Headers: tools.headers()}}}
+		return []sdkacp.UnstableMcpServer{{Http: &sdkacp.UnstableMcpServerHttp{Type: "http", Name: CmpOr(tools.name, "agentpack"), Url: tools.URL, Headers: tools.headers()}}}
 	case tools.bridge != nil:
 		return []sdkacp.UnstableMcpServer{{Stdio: tools.bridge}}
 	}

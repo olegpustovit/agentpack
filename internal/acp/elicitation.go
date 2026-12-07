@@ -11,6 +11,9 @@ import (
 )
 
 func (c *HarnessClient) UnstableCreateElicitation(ctx context.Context, params sdkacp.UnstableCreateElicitationRequest) (sdkacp.UnstableCreateElicitationResponse, error) {
+	if c.Restricted {
+		return sdkacp.UnstableCreateElicitationResponse{}, errRestrictedClient
+	}
 	if params.Url != nil {
 		agentID := string(params.Url.ElicitationId)
 		if agentID == "" {

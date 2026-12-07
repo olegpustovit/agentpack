@@ -16,6 +16,9 @@ import (
 const claudeACPPackage = "@agentclientprotocol/claude-agent-acp@0.100.0"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
+	if ctx.Crew != nil {
+		return launchCrew(ctx)
+	}
 	binary, err := base.EnsureACPAdapterExecutable(context.Background(), claudeACPPackage)
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -125,37 +128,7 @@ func disallowedSessionTools(ctx base.LaunchContext) []string {
 }
 
 func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed []string) func([]byte) []byte {
-	return func(line []byte) []byte {
-		var envelope struct {
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(line, &envelope); err != nil {
-			return line
-		}
-		switch envelope.Method {
-		case "session/new", "session/load", "session/resume", "session/fork":
-		default:
-			return line
-		}
-		params := map[string]any{}
-		if len(envelope.Params) > 0 {
-			if err := json.Unmarshal(envelope.Params, &params); err != nil {
-				return line
-			}
-		}
-		meta, _ := params["_meta"].(map[string]any)
-		if meta == nil {
-			meta = map[string]any{}
-		}
-		claudeCode, _ := meta["claudeCode"].(map[string]any)
-		if claudeCode == nil {
-			claudeCode = map[string]any{}
-		}
-		options, _ := claudeCode["options"].(map[string]any)
-		if options == nil {
-			options = map[string]any{}
-		}
+	return rewriteSessionOptions(func(options map[string]any) {
 		// The SDK takes plugins as {type: "local", path}; a bare path is rejected.
 		seen := map[string]bool{}
 		var merged []any
@@ -188,6 +161,42 @@ func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed 
 			}
 			options["disallowedTools"] = existing
 		}
+	})
+}
+
+func rewriteSessionOptions(configure func(map[string]any)) func([]byte) []byte {
+	return func(line []byte) []byte {
+		var envelope struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(line, &envelope); err != nil {
+			return line
+		}
+		switch envelope.Method {
+		case "session/new", "session/load", "session/resume", "session/fork":
+		default:
+			return line
+		}
+		params := map[string]any{}
+		if len(envelope.Params) > 0 {
+			if err := json.Unmarshal(envelope.Params, &params); err != nil {
+				return line
+			}
+		}
+		meta, _ := params["_meta"].(map[string]any)
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		claudeCode, _ := meta["claudeCode"].(map[string]any)
+		if claudeCode == nil {
+			claudeCode = map[string]any{}
+		}
+		options, _ := claudeCode["options"].(map[string]any)
+		if options == nil {
+			options = map[string]any{}
+		}
+		configure(options)
 		claudeCode["options"] = options
 		meta["claudeCode"] = claudeCode
 		params["_meta"] = meta

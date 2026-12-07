@@ -41,6 +41,8 @@ func (ctx StageContext) StagingSubdir(segment string) (string, error) {
 }
 
 type LaunchContext struct {
+	Crew *CrewLaunch
+
 	ProjectRoot    string
 	WorkspaceRoot  string
 	Arguments      []string
@@ -55,6 +57,11 @@ type LaunchContext struct {
 	ReplaceSubagents bool
 	// CodeMode hides the agent's own shell and file tools; code mode scripts replace them.
 	CodeMode bool
+}
+
+// CrewLaunch contains operator-approved executables and the selected provider credential.
+type CrewLaunch struct {
+	Adapter, Claude, Model, Home, OAuthToken string
 }
 
 type MCPProjectedFile struct {

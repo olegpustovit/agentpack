@@ -763,3 +763,25 @@ using `go test ./internal/sync -run '^$' -bench '^(BenchmarkMaterializationHome|
 On the affected Mac mini, the gateway's `acp_adapter` span was 344 ms before
 and 350 ms after for new Claude chats in the same workspace. These are single
 live observations. The patched chat received a Claude reply.
+
+## Private crew ACP launch (2026-12-07)
+
+Linux amd64, Intel i9-12900K, Go 1.27.3. Baseline 6d230693. Built both
+internal/sync test binaries and alternated their execution order over five
+pairs with TMPDIR=/dev/shm and these flags on each binary:
+
+```sh
+/path/to/sync.test -test.run='^$' -test.bench='^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.cpu=2 -test.benchtime=20x
+```
+
+| Benchmark | Before (ms/op) | After (ms/op) |
+| --- | ---: | ---: |
+| BenchmarkMaterializationHome | 0.754 | 0.614 |
+| BenchmarkCodexSetup/cold | 14.040 | 14.549 |
+| BenchmarkCodexSetup/warm | 0.295 | 0.181 |
+| BenchmarkCodexSetup/warm-packages | 10.744 | 9.670 |
+
+Cold samples varied from 11.802 to 150.174 ms before and from 7.265 to
+41.707 ms after while fleet work continued on this host. These measurements
+cover ordinary launch setup. The Main host's live crew isolation and provider
+latency remain unmeasured.

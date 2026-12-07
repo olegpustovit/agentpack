@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	sdkacp "github.com/coder/acp-go-sdk"
+
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -34,6 +36,7 @@ type ConversationSession struct {
 	writes            sync.RWMutex // write side held while the agent is swapped out
 	configMu          sync.Mutex   // orders config requests with wiring a starting agent
 	Log               *acp.EventLog
+	crewPrompt        func(context.Context, []sdkacp.ContentBlock) (sdkacp.PromptResponse, error)
 	broker            *acp.Broker
 	fold              *conversationFold // the log's fold; read only while the log notifies or at start
 	state             string
