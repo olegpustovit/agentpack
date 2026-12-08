@@ -481,29 +481,35 @@ func (cs *ConversationSession) runTurns(ctx context.Context, input *acp.PromptIn
 			first = nil
 		}
 		cs.finishTurn(ctx, err)
-		cs.replaceLostAgent(err)
+		cs.replaceLostAgent(err, input.Text != historyRecoveryPrompt)
 		cs.retryAfterNetworkDrop(err)
 		input = nil
 	}
 }
 
-// replaceLostAgent stops sending to an agent whose process died or that forgot its session (an
-// adapter keeps running after its Claude Code child is killed), and has the worker start a new one
-// that loads the same session. Queued prompts stay queued for it.
-func (cs *ConversationSession) replaceLostAgent(err error) {
-	if !lostAgentSession(err) {
-		return
-	}
+const historyRecoveryPrompt = "Codex reloaded after an oversized tool call blocked the last turn. Continue where you left off. Check the original tool result before retrying changes, and use smaller chunks or files."
+
+var errOversizedAgentHistory = errors.New("Codex could not replay an oversized tool input")
+
+// Queued prompts stay queued while the worker replaces an agent that cannot use its session.
+func (cs *ConversationSession) replaceLostAgent(err error, retry bool) {
 	cs.mu.Lock()
+	oversized := cs.historyFailure != nil && (errors.Is(err, errOversizedAgentHistory) ||
+		err != nil && cs.historyFailure(err.Error()) || cs.historyFailure(string(cs.turnText)))
 	lost := cs.agentLost
-	if lost != nil {
+	replace := lost != nil && !cs.archived && (oversized && retry || lostAgentSession(err))
+	if replace {
 		cs.agentExited = true
 	}
+	continueTurn := oversized && retry && !cs.userCancelled
 	cs.mu.Unlock()
-	if lost != nil {
-		cs.logNotice("The agent stopped unexpectedly", "Restarting it on the same conversation.")
-		lost()
+	if !replace {
+		return
 	}
+	if !oversized {
+		cs.logNotice("The agent stopped unexpectedly", "Restarting it on the same conversation.")
+	}
+	lost(continueTurn)
 }
 
 // nextPrompt picks what to send after a turn, or releases the agent. It never sends while the

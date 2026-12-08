@@ -810,3 +810,22 @@ Cold samples varied from 11.802 to 150.174 ms before and from 7.265 to
 41.707 ms after while fleet work continued on this host. These measurements
 cover ordinary launch setup. The Main host's live crew isolation and provider
 latency remain unmeasured.
+
+### Codex rollout recovery (December 8, 2026)
+
+Staged Codex homes share the native thread writer locks so Agentpack can repair an inactive rollout safely. The rollout scan runs only when opening an existing ACP thread. It reads that thread's file after staging, outside the setup benchmarks.
+
+Medians of five alternating runs of 10 iterations on the Linux ARM64 reference host and on an Apple M1, in milliseconds. Baseline commit: 48a421cb.
+
+| Host | Benchmark | Before | After |
+| --- | --- | ---: | ---: |
+| Linux ARM64 | Materialization home | 0.972 | 0.911 |
+| Linux ARM64 | Codex setup, cold | 17.944 | 18.022 |
+| Linux ARM64 | Codex setup, warm | 0.544 | 0.717 |
+| Linux ARM64 | Codex setup, warm with packages | 18.900 | 18.981 |
+| Apple M1 | Materialization home | 0.780 | 0.811 |
+| Apple M1 | Codex setup, cold | 53.306 | 53.211 |
+| Apple M1 | Codex setup, warm | 0.687 | 0.746 |
+| Apple M1 | Codex setup, warm with packages | 23.289 | 23.052 |
+
+Build the benchmark binary with `go test -c ./internal/sync` on each revision, then alternate the two binaries five times with `GOMAXPROCS=2 ./sync.test -test.run '^$' -test.bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.cpu=2 -test.benchtime=10x` on the same host and a canonical temporary directory.

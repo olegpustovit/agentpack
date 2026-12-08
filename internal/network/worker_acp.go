@@ -3,6 +3,7 @@ package network
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -235,7 +236,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			}
 		}()
 	}
-	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness}
+	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness, historyFailure: acpLaunch.HistoryFailure}
 	// A fresh agent on a chat with history took it over from another agent: it gets that history once.
 	reader := ""
 	if launch.Session.Tools && launch.tools.token != "" {
@@ -247,6 +248,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	broker := prompter.broker()
 	conv.mu.Lock()
 	conv.broker = broker
+	conv.historyFailure = acpLaunch.HistoryFailure
 	conv.workspace = workspace
 	conv.agentExited = false
 	replaying := launch.Session.AgentSessionID != "" && conv.lastSeq > 0
@@ -363,6 +365,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		close(agentDone)
 	})
 
+	var repairNotice string
 	beforeSession := func(initCtx context.Context, initialize sdkacp.InitializeResponse) error {
 		if stageDone != nil {
 			select {
@@ -382,6 +385,15 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			rewriter.mu.Lock()
 			acpLaunch.Rewrite = rewrite
 			rewriter.mu.Unlock()
+		}
+		if id := cmp.Or(launch.Session.AgentSessionID, launch.ForkSessionID); acpLaunch.RepairSession != nil && id != "" {
+			done := startStep(initCtx, "acp_repair_history")
+			var err error
+			repairNotice, err = acpLaunch.RepairSession(initCtx, id)
+			done(err)
+			if err != nil {
+				return fmt.Errorf("repair native session history: %w", err)
+			}
 		}
 		if launch.Session.CodeMode && launchCtx.AgentpackTools {
 			if err := snapshotCodeServers(launchCtx, sessionDir, target); err != nil {
@@ -409,6 +421,10 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		done(err)
 	}
 	log.SetReplaying(false)
+	if repairNotice != "" {
+		conv.logNotice("Recovered Codex conversation history", repairNotice)
+		conv.historyRepaired = true
+	}
 	if err != nil {
 		cleanup()
 		return nil, nil, explainACPAuthRequired(err, target)
@@ -1150,9 +1166,10 @@ func listACPAgentSessions(ctx context.Context, launch WorkerLaunch, launchCtx ba
 // acpPrompter sends prompts over one ACP connection. An agent with QueuesPrompts answers each
 // prompt sent during another's turn separately, so the chat's turn ends with the last answer.
 type acpPrompter struct {
-	log        *acp.EventLog
-	sessionDir string
-	harness    string
+	historyFailure func(string) bool
+	log            *acp.EventLog
+	sessionDir     string
+	harness        string
 
 	mu           sync.Mutex
 	conn         *sdkacp.ClientSideConnection
@@ -1263,6 +1280,13 @@ func (p *acpPrompter) prompt(ctx context.Context, input acp.PromptInput) (result
 	_ = log.Flush()
 	acp.Accepted(ctx)
 	response, err := c.Prompt(ctx, sdkacp.PromptRequest{SessionId: sid, Prompt: blocks})
+	if p.historyFailure != nil && err == nil {
+		jetbrains, _ := response.Meta["jetbrains"].(map[string]any)
+		air, _ := jetbrains["air"].(map[string]any)
+		if failure := air["sessionFailure"]; failure != nil && p.historyFailure(string(MustRawJSON(failure))) {
+			err = errOversizedAgentHistory
+		}
+	}
 	p.answered(own, err, response)
 	return err
 }

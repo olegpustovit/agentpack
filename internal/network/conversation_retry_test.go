@@ -116,7 +116,7 @@ func waitReleased(session *ConversationSession) {
 func TestLostAgentSessionIsReplaced(t *testing.T) {
 	session, agent := newFakeAgentSession(t)
 	lost := make(chan struct{}, 4)
-	session.agentLost = func() { lost <- struct{}{} }
+	session.agentLost = func(bool) { lost <- struct{}{} }
 	if _, _, err := session.Submit(context.Background(), acp.PromptInput{Text: "work"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -157,5 +157,50 @@ func TestLostAgentSession(t *testing.T) {
 		if got := lostAgentSession(c.err); got != c.want {
 			t.Errorf("%v: got %v", c.err, got)
 		}
+	}
+}
+
+func TestOversizedHistoryReplacesAgentAndRequestsOneContinuation(t *testing.T) {
+	const failure = "Error running remote compact task:\n400 input[383].arguments string_above_max_length (maximum length 1048576)"
+	for _, input := range []string{"/compact", historyRecoveryPrompt} {
+		t.Run(input[:8], func(t *testing.T) {
+			conversation, agent := newFakeAgentSession(t)
+			lost := make(chan bool, 1)
+			conversation.historyFailure = func(message string) bool { return strings.Contains(message, "string_above_max_length") }
+			conversation.agentLost = func(retry bool) { lost <- retry }
+			if _, _, err := conversation.Submit(t.Context(), acp.PromptInput{Text: input}, false); err != nil {
+				t.Fatal(err)
+			}
+			agent.nextPrompt(t)
+			if input != historyRecoveryPrompt {
+				if _, _, err := conversation.Submit(t.Context(), acp.PromptInput{Text: "queued while compacting"}, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agent.turns <- replyTurn(failure)
+			if input == historyRecoveryPrompt {
+				waitReleased(conversation)
+				select {
+				case <-lost:
+					t.Fatal("recovery scheduled itself again")
+				default:
+					return
+				}
+			}
+			select {
+			case retry := <-lost:
+				if !retry {
+					t.Fatal("oversized history did not request continuation")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("oversized history did not trigger a restart")
+			}
+			waitReleased(conversation)
+			conversation.mu.Lock()
+			defer conversation.mu.Unlock()
+			if !conversation.agentExited || len(conversation.Queue) != 1 {
+				t.Fatalf("exited=%v queue=%d", conversation.agentExited, len(conversation.Queue))
+			}
+		})
 	}
 }

@@ -1,0 +1,7 @@
+{"timestamp":"2026-12-08T11:22:27.000Z","type":"session_meta","payload":{"id":"01a00000-0000-7000-8000-000000000001"},"ordinal":0}
+{"ordinal":1,"type":"response_item","payload":{"type":"function_call","name":"mcp__agentpack__execute","call_id":"fn","status":"incomplete","arguments":"{\"code\":\"OVERSIZED"}}
+{"ordinal":2,"type":"response_item","payload":{"type":"function_call_output","call_id":"fn","output":"EOF while parsing"}}
+{"ordinal":3,"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"custom","input":"OVERSIZED"}}
+{"ordinal":4,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"custom","output":"patch failed"}}
+{"ordinal":5,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"boundary","input":"AT_LIMIT"}}
+{"ordinal":6,"type":"compacted","payload":{"replacement_history":[{"type":"function_call","call_id":"compacted","arguments":"OVERSIZED"},{"type":"function_call_output","call_id":"compacted","output":"keep me"}]}}

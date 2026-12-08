@@ -262,9 +262,6 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 	if conversation != nil {
 		conversation.configMu.Lock()
 		err := wireConversation(conversation)
-		if err == nil {
-			conversation.ResumeTurns()
-		}
 		conversation.configMu.Unlock()
 		if err != nil {
 			return 1, err
@@ -291,6 +288,7 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		conversation.mu.Lock()
 		conversation.agentLost = handler.reloadLostAgent
 		conversation.mu.Unlock()
+		conversation.ResumeTurns()
 	}
 	if server == nil {
 		serve(handler)

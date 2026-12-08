@@ -51,7 +51,8 @@
     "skills/review-command/SKILL.md": "---\nname: review-command\ndescription: Review a change\ndisable-model-invocation: true\nmodel: sonnet\npermission: ask\n---\n\nReview it.\n",
     "skills/review/": "",
     "skills/review/SKILL.md": "---\nname: review\ndescription: Read a change\nlicense: MIT\n---\n\nRead it.\n",
-    "skills/review/example.txt": "Supporting file\n"
+    "skills/review/example.txt": "Supporting file\n",
+    "thread-writer-locks -\u003e": "$HOME/.codex/thread-writer-locks"
   },
   "stage": {}
 }

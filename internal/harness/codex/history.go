@@ -11,6 +11,7 @@ import (
 var durableDirectories = []string{"sessions", "archived_sessions"}
 
 const promptHistory = "history.jsonl"
+const writerLocks = "thread-writer-locks"
 
 func nativeHome() (string, bool) {
 	home, err := os.UserHomeDir()
@@ -28,6 +29,9 @@ func prepareHistory(staged, native string) error {
 			return err
 		}
 	}
+	if err := base.LinkDurableDirectory(filepath.Join(native, writerLocks), filepath.Join(staged, writerLocks)); err != nil {
+		return err
+	}
 	if err := base.LinkDurableFile(filepath.Join(native, promptHistory), filepath.Join(staged, promptHistory)); err != nil {
 		return err
 	}
@@ -38,7 +42,7 @@ func prepareHistory(staged, native string) error {
 	})
 }
 func verifyHistory(staged, native string) error {
-	for _, name := range append(append([]string{}, durableDirectories...), promptHistory) {
+	for _, name := range append(append([]string{}, durableDirectories...), promptHistory, writerLocks) {
 		if !base.DurablePathMatches(filepath.Join(staged, name), filepath.Join(native, name)) {
 			return fmt.Errorf("codex durable history link %s does not resolve to native state", name)
 		}

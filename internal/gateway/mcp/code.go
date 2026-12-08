@@ -38,6 +38,7 @@ const (
 	codeMaxCellsPerChat = 4
 	codeMaxPendingCalls = 1024
 	codeTSTypeBudget    = 16 << 10
+	codeSourceLimit     = 128 << 10 // Leave room for JSON escaping in model tool-call history.
 )
 
 var (
@@ -58,6 +59,7 @@ type codeEngine struct {
 
 // codeInstructions reach the agent's system prompt, so a chat without its own shell knows where it went.
 const codeInstructions = "execute is how you act: it runs JavaScript in which every tool is a function, tools.<name>(input). There is no separate shell or file tool. " +
+	"Keep execute scripts and apply_patch inputs within 128 KiB. For larger edits, use smaller chunks or read and process files on disk. " +
 	"tools.sh(cmd) runs a shell command and returns {exit_code, stdout, stderr}. tools.read(path) returns a file's text, tools.write({path, content}) replaces a file, " +
 	"tools.edit({path, old, new}) replaces exact text, and tools.apply_patch(patch) applies a patch in apply_patch format. Each takes cwd and node to act in another folder or on another machine. " +
 	"agentpack tools (run_helper, ask, reply, tasks, wait, list_sessions, show and the rest) and connected MCP tools are functions there too. " +
@@ -144,6 +146,7 @@ func (e *codeEngine) registerTools(m *Server, server *mcp.Server, cat *catalog) 
 func (e *codeEngine) executeDescription(cat *catalog) string {
 	var b strings.Builder
 	b.WriteString("Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. ")
+	b.WriteString("Code is limited to 128 KiB. Split larger changes into smaller chunks or work with files on disk. ")
 	b.WriteString("Call catalog tools as tools.<name>(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. ")
 	b.WriteString("text(value), image({image_url}) with up to 640 KiB of image bytes per response, notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. ")
 	b.WriteString("await answers(task_ids) waits for run_helper or ask tasks and returns [{task_id, state, result}]. ")
@@ -245,6 +248,9 @@ func (e *codeEngine) handleExecute(ctx context.Context, cat *catalog, in codeExe
 	actor, _ := session.ActorFrom(ctx)
 	if actor.Chat == "" {
 		return nil, codeExecuteOut{}, errors.New("execute is for a chat agent")
+	}
+	if len(in.Code) > codeSourceLimit {
+		return nil, codeExecuteOut{}, errors.New("execute code exceeds 128 KiB; split it into smaller chunks or work with files on disk")
 	}
 	limits, code := parseExecPragma(in.Code)
 	id, err := newCellID()
@@ -835,6 +841,9 @@ func (c *codeCell) callFile(op string) func(context.Context, json.RawMessage) (j
 				finish(nil, err)
 			}
 			return nil, err
+		}
+		if len(file.Patch) > codeSourceLimit {
+			return nil, errors.New("apply_patch input exceeds 128 KiB; split the patch into smaller chunks or work with files on disk")
 		}
 		done := c.track(file.Title())
 		out, err := c.e.m.host.Exec(ctx, c.chat, network.ExecRequest{Cmd: file.Title(), Cwd: in.Cwd, Node: in.Node, Cell: c.logID, File: &file})

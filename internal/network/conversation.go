@@ -48,10 +48,12 @@ type ConversationSession struct {
 	agentVersion      string
 	agentCapabilities *session.AgentCapabilities
 	agentSessionID    string
-	clientMode        string // Agentpack permission override; "" when unsupported
-	afterIdle         func() // one-shot, run when nothing would be cut off (readyToReload)
-	agentLost         func() // set by the worker: replaces an agent that lost its session
-	waiting           int    // background work items the idle agent will wake for
+	clientMode        string                 // Agentpack permission override; "" when unsupported
+	afterIdle         func()                 // one-shot, run when nothing would be cut off (readyToReload)
+	agentLost         func(recoverTurn bool) // set by the worker: replaces the agent on the same session
+	historyFailure    func(string) bool
+	historyRepaired   bool
+	waiting           int // background work items the idle agent will wake for
 	lastSeq           int64
 	toolCalls         uint64
 	permissions       uint64

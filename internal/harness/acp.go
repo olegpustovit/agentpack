@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"os/exec"
 	"time"
@@ -15,6 +16,10 @@ type ACPLaunch struct {
 	Rewrite              func([]byte) []byte
 	PrepareSession       func() (func([]byte) []byte, error)
 	AdaptAgent           func([]byte) AgentAdaptResult
+	// RepairSession runs before loading or forking a persisted native session. Its message is shown in chat.
+	RepairSession func(ctx context.Context, sessionID string) (string, error)
+	// HistoryFailure identifies a failed turn that requires replacing the agent to read the repaired history.
+	HistoryFailure func(string) bool
 	// ClientPermissionBypass lets Agentpack offer Bypass Permissions and answer ACP approval requests.
 	ClientPermissionBypass bool
 	// Refuse answers a permission request with a refusal before anyone is asked, even under

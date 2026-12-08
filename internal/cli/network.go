@@ -32,7 +32,13 @@ import (
 	"golang.org/x/term"
 )
 
-func (runner Runner) runSessionWorker(ctx context.Context, arguments []string) (int, error) {
+func (runner Runner) runSessionWorker(ctx context.Context, arguments []string) (code int, result error) {
+	var ready bool
+	defer func() {
+		if !ready && result != nil {
+			network.WriteWorkerStartupError(runner.Stdout, result)
+		}
+	}()
 	if err := noArgs(arguments); err != nil {
 		return 2, err
 	}
@@ -53,6 +59,7 @@ func (runner Runner) runSessionWorker(ctx context.Context, arguments []string) (
 	defer stop()
 	return network.RunWorker(ctx, home, Version, launch, func(id string) error {
 		_, err := fmt.Fprintln(runner.Stdout, id)
+		ready = err == nil
 		return err
 	})
 }
