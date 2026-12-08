@@ -37,6 +37,7 @@ import {
   useContinueThread,
   useCrewThreads,
   useDeleteThread,
+  useOlderThreadItems,
   usePostThreadItem,
   useStopThread,
   type CrewItem,
@@ -254,6 +255,8 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
   const answerItem = useAnswerThreadItem(thread.id, onMainUnavailable)
   const stopThread = useStopThread(thread.id)
   const continueThread = useContinueThread(thread.id)
+  const loadOlder = useOlderThreadItems(thread.id)
+  const firstSeq = items[0]?.seq ?? 1
   const deleteThread = useDeleteThread()
   const [confirmDelete, setConfirmDelete] = useState(false)
 
@@ -372,6 +375,11 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
         <div ref={scrollRef} tabIndex={0} aria-label="Conversation"
           className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
+            {firstSeq > 1 && (
+              <div data-slot="earlier-history" className="mb-(--s5) flex min-h-(--row-h) items-center justify-center">
+                <button type="button" className={quiet} disabled={loadOlder.isPending} onClick={() => loadOlder.mutate(firstSeq)}>Load earlier messages</button>
+              </div>
+            )}
             <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
               custom={(viewItem) => {
                 if (viewItem.kind === "context-start") {

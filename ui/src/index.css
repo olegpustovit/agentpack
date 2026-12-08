@@ -33,19 +33,19 @@
 
   /* Aliases */
   --canvas:var(--bg);--page:var(--bg);--raised:var(--bg);--sunken:var(--surface);--window:var(--bg);--chrome:var(--bg);--sidebar:var(--bg);
-  --control:var(--bg);--control-fill:var(--bg);--field:var(--surface);--field-fill:var(--surface);--track:var(--surface);--code:var(--surface);--glass:var(--bg);
+  --control:var(--bg);--control-fill:var(--bg);--field:var(--surface);--field-fill:var(--surface);--track:var(--surface);--code:var(--surface);
   --fg:var(--text);--fg2:var(--text2);--fg3:var(--text2);--text-1:var(--text);--text-2:var(--text2);--text-3:var(--text2);
   --sep:transparent;--sep-soft:transparent;--line:transparent;--line-soft:transparent;--hover:var(--press);--control-edge:var(--edge);
   --accent:var(--text);--accent-fill:var(--text);--accent-fg:var(--bg);--on-accent:var(--bg);--accent-tint:var(--press);--accent-soft:var(--press);--sel-inactive:var(--press);
   --ok:var(--text2);--warn:var(--signal);--idle:var(--text2);--ok-word:var(--text2);--warn-word:var(--text);--danger-word:var(--danger);
   --e-ctl:none;--e-page:none;--e-pop:0 0 0 2px var(--edge);--e-sheet:0 0 0 2px var(--edge);
-  --shadow-ctl:none;--shadow-card:none;--shadow-composer:none;--shadow-pop:var(--e-pop);--shadow-menu:var(--e-pop);
+  --shadow-ctl:none;--shadow-card:none;--shadow-pop:var(--e-pop);--shadow-menu:var(--e-pop);
   --menu:var(--bg);--menu-sep:transparent;--menu-danger:var(--danger);--hud:var(--text);--hud-fg:var(--bg);
   --r-xs:0;--r-row:0;--r-ctl:0;--r-pop:0;--r-page:0;--r-sheet:0;--r-pill:0;--r-menu:0;
   --fs:var(--t-body);--fs-sm:var(--t-meta);--fs-xs:var(--t-meta);--fs-lg:var(--t-body);
   --scrim:light-dark(rgb(255 255 255/.88),rgb(0 0 0/.85));
   --terminal-bg:light-dark(#fff,#000);--terminal-fg:light-dark(#0a0a0a,#fff);
-  --series-1:var(--text);--series-2:var(--text2);--series-3:var(--text2);--series-4:var(--text2);--series-5:var(--text2);--series-6:var(--text2);
+  --series-3:var(--text2);--series-4:var(--text2);--series-6:var(--text2);
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}

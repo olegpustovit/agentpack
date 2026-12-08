@@ -468,12 +468,41 @@ export const crewThreadQuery = (id: string) =>
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
   })
 
+const ITEMS_PAGE = 200
+
+/** Without a cursor the server answers with the latest page. */
+async function fetchItems(id: string, after?: number, limit = ITEMS_PAGE): Promise<ThreadItemsPage> {
+  const query: Record<string, string> = { limit: String(limit) }
+  if (after !== undefined) query.after = String(after)
+  return readItemsPage(await api<unknown>(`/api/crew/threads/${encodeURIComponent(id)}/items`, { query }))
+}
+
+// Re-reads the latest page, so items updated in place show, and fetches whatever arrived between it and the last loaded seq.
+export async function refreshThreadItems(id: string, loaded: () => CrewItem[]): Promise<ThreadItemsPage> {
+  const page = await fetchItems(id)
+  let seen = loaded().findLast((item) => !item.pending)?.seq
+  const missed: CrewItem[] = []
+  while (seen !== undefined && seen + 1 < (page.items[0]?.seq ?? 0)) {
+    const next = (await fetchItems(id, seen)).items
+    if (!next.length) break
+    missed.push(...next)
+    seen = next.at(-1)!.seq
+  }
+  const bySeq = new Map([...loaded().filter((item) => !item.pending), ...missed, ...page.items].map((item) => [item.seq, item]))
+  return { ...page, items: [...bySeq.values()].toSorted((a, b) => a.seq - b.seq) }
+}
+
+export async function olderThreadItems(id: string, first: number): Promise<CrewItem[]> {
+  const after = Math.max(0, first - 1 - ITEMS_PAGE)
+  return (await fetchItems(id, after, first - 1 - after)).items
+}
+
 export const crewThreadItemsQuery = (id: string) =>
   queryOptions({
     queryKey: ["crew", "thread-items", id] as const,
-    // shortcut: fetches up to 200 items from seq 0; add high_water cursor paging once threads routinely exceed 200 items.
-    queryFn: async (): Promise<ThreadItemsPage> =>
-      readItemsPage(await api<unknown>(`/api/crew/threads/${encodeURIComponent(id)}/items`, { query: { after: "0", limit: "200" } })),
+    // shortcut: items older than the latest page are not re-read, so a late in-place build update there stays stale; add a revision cursor if that shows up.
+    queryFn: ({ client, queryKey }): Promise<ThreadItemsPage> =>
+      refreshThreadItems(id, () => client.getQueryData<ThreadItemsPage>(queryKey)?.items ?? []),
     staleTime: 5_000,
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
   })
@@ -580,6 +609,20 @@ export function useDeleteThread() {
       queryClient.removeQueries({ queryKey: crewThreadItemsQuery(id).queryKey })
       void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
     },
+  })
+  return mutation
+}
+
+export function useOlderThreadItems(threadId: string) {
+  const queryClient = useQueryClient()
+  const mutation = useMutation({
+    mutationFn: (first: number) => olderThreadItems(threadId, first),
+    onSuccess: (older, first) => {
+      queryClient.setQueryData<ThreadItemsPage>(crewThreadItemsQuery(threadId).queryKey, (current) =>
+        current && { ...current, items: [...older, ...current.items.filter((item) => item.seq >= first)] },
+      )
+    },
+    onError: (error, first) => hud.error(`Couldn't load earlier messages: ${crewErrorText(error)}`, () => mutation.mutate(first)),
   })
   return mutation
 }
