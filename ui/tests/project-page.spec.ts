@@ -8,7 +8,7 @@ const library = { module: "github.com/acme/docs-library", name: "Docs Library", 
 const plugin = { kind: "plugin", name: "Docs Catalog", source: "Plugins", spec: "github.com/acme/docs-catalog" }
 const server = { name: "docs-remote", url: "https://example.com/mcp", type: "http" }
 const mcp = { kind: "mcp", name: "Docs Remote", source: "Servers", server }
-const searchName = "Search skills, plugins and MCP servers"
+const searchName = "Add a package or MCP server"
 
 test("project search finds installed, mesh-pinned and catalog items and installs them in place", async ({ page }) => {
   await page.clock.install()
@@ -35,13 +35,14 @@ test("project search finds installed, mesh-pinned and catalog items and installs
   await page.getByRole("searchbox", { name: searchName }).fill("docs")
   await page.clock.fastForward(310)
   const results = page.getByRole("region", { name: "Results" })
-  await expect(results.getByText("Installed", { exact: true })).toBeVisible()
+  const packageList = page.getByRole("region", { name: "Packages" })
+  await expect(packageList.getByText("Installed", { exact: true })).toBeVisible()
   await results.getByRole("button", { name: "Install Docs Library" }).click()
-  await expect(results.getByRole("button", { name: "Remove Docs Library" })).toBeAttached()
+  await expect(packageList.getByRole("button", { name: "Remove Docs Library" })).toBeAttached()
   await results.getByRole("button", { name: "Install Docs Catalog" }).click()
-  await expect(results.getByRole("button", { name: "Remove Docs Catalog" })).toBeAttached()
+  await expect(packageList.getByRole("button", { name: "Remove Docs Catalog" })).toBeAttached()
   await results.getByRole("button", { name: "Install Docs Remote" }).click()
-  await expect(results.getByRole("switch", { name: "Use docs-remote" })).toBeChecked()
+  await expect(packageList.getByRole("switch", { name: "Use docs-remote" })).toBeChecked()
   expect(requests.filter((request) => request.method === "POST").map(({ path, body }) => [path, body])).toEqual([
     ["/api/packages", { directory, spec: `${library.module}@${library.commit}`, restart: true }],
     ["/api/packages", { directory, spec: plugin.spec, restart: true }],
@@ -59,7 +60,7 @@ test("a catalog outage leaves installed results and pasted GitHub installs avail
   const search = page.getByRole("searchbox", { name: searchName })
   await search.fill("docs")
   await expect(page.getByText("Couldn't reach Plugins. Offline")).toBeVisible()
-  await expect(page.getByRole("region", { name: "Results" }).getByText("Docs Local")).toBeVisible()
+  await expect(page.getByRole("region", { name: "Packages" }).getByText("Docs Local")).toBeVisible()
   await search.fill("https://github.com/acme/pasted")
   await page.getByRole("button", { name: "Install acme/pasted" }).click()
   await expect(search).toHaveValue("")
@@ -130,8 +131,8 @@ test("a project package can be removed and reinstalled from Activity", async ({ 
   const remove = page.getByRole("button", { name: "Remove Docs Local" })
   await remove.click()
   await expect(remove).toHaveCount(0)
-  await page.getByRole("button", { name: /Removed Docs Local.*Show activity/ }).click()
-  await page.getByRole("listitem").filter({ hasText: "Removed Docs Local" }).getByRole("button", { name: "Undo" }).click()
+  await expect(page.getByText("Removed Docs Local from my-project", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
   await expect(remove).toBeVisible()
   expect(requests.filter(({ method, path }) => method !== "GET" && path === "/api/packages")
     .map(({ method, body }) => [method, body])).toEqual([
@@ -252,22 +253,18 @@ test("repository checkouts support range removal and the pack chip resolves a co
     pack = pack.state === "conflict" ? { ...pack, state: "folded", preview_digest: "folded" } : { ...pack, location: "repo", state: "ejected" }
     return route.fulfill({ json: { pack } })
   })
-  await page.goto("/sessions?new=1")
-  const disclosure = page.getByRole("button", { name: "Show Agentpack checkouts" })
-  await expect(disclosure).toHaveAttribute("aria-expanded", "false")
-  await disclosure.click()
-  const list = page.getByRole("navigation", { name: "Agentpack checkouts" })
-  await list.getByRole("button", { name: "feature-one" }).click()
-  const last = list.getByRole("button", { name: "feature-two" })
+  await page.goto(projectURL)
+  const list = page.getByRole("group", { name: "Project checkouts" })
+  await list.getByRole("button", { name: /^feature-one/ }).click({ modifiers: ["ControlOrMeta"] })
+  const last = list.getByRole("button", { name: /^feature-two/ })
   await last.click({ modifiers: ["Shift"] })
-  await expect(last).toHaveAttribute("aria-current", "true")
+  await expect(last).toHaveAttribute("aria-pressed", "true")
   await last.press("Backspace")
   const removal = page.getByRole("alertdialog", { name: "Remove 1 worktree?" })
   await expect(removal.getByText(/uncommitted changes/)).toBeVisible()
   await removal.getByRole("button", { name: "Remove", exact: true }).click()
   await expect(list.getByRole("button", { name: /feature-/ })).toHaveCount(0)
 
-  await page.goto(projectURL)
   await expect(page.getByRole("button", { name: "Conflict", exact: true })).toBeVisible()
   const conflict = page.getByRole("alert").filter({ hasText: "2 added, 1 changed" })
   await expect(conflict.getByRole("button", { name: "Use the repo's" })).toBeVisible()
@@ -276,8 +273,9 @@ test("repository checkouts support range removal and the pack chip resolves a co
   await page.getByRole("button", { name: "In agentpack", exact: true }).click()
   await page.getByRole("menuitem", { name: "Eject to repo…" }).click()
   await expect(page.getByRole("button", { name: "In repo", exact: true })).toBeVisible()
-  const projectCheckouts = page.getByRole("navigation", { name: "Project checkouts" })
+  const projectCheckouts = page.getByRole("group", { name: "Project checkouts" })
   await projectCheckouts.getByRole("button", { name: directory + " main", exact: true }).click({ button: "right" })
   await page.getByRole("menuitem", { name: "Forget…" }).click()
-  await expect(projectCheckouts.getByRole("button", { name: clone + " main", exact: true })).toHaveAttribute("aria-current", "true")
+  await expect(page.getByText(`Gateway machine · ${clone}`, { exact: true })).toBeVisible()
+  await expect(projectCheckouts).toBeHidden()
 })

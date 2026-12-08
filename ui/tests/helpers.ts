@@ -162,3 +162,18 @@ export async function openPalette(page: Page) {
   await expect(search).toBeVisible()
   return search
 }
+
+export function newChatPicker(page: Page, name: "Project" | "Agent" | "Machine" | "Branch") {
+  return page.getByRole("form", { name: "New chat" }).getByRole("button", { name: new RegExp("^" + name + ":") })
+}
+
+export async function setNewChatTransport(page: Page, transport: "terminal" | "chat") {
+  await newChatPicker(page, "Agent").click()
+  await page.getByRole("dialog", { name: "Agent", exact: true })
+    .getByRole("button", { name: transport === "terminal" ? "Open in a terminal instead" : "Open as a chat instead" }).click()
+}
+
+export async function pickNewChatProject(page: Page, name: string | RegExp) {
+  await newChatPicker(page, "Project").click()
+  await page.getByRole("dialog", { name: "Project", exact: true }).getByRole("button", { name, exact: true }).click()
+}
