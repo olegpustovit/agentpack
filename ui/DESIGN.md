@@ -7,7 +7,7 @@ Type is the interface. Content over chrome. Flat and square. Nothing without a j
 ## Laws
 1. One header per screen.
 2. No chrome bars: no toolbar, tab bar or rail.
-3. No boxes. Fills: the lime slab, the composer surface, menus. 2px edges: fields in focus, secondary buttons, floating things.
+3. No boxes. Fills: the lime slab, fields, menus. The composer is a rule with no fill. 2px edges: fields in focus, secondary buttons, floating things.
 4. At most one lime region, and none when nothing needs you.
 5. No icon beside a word, none without one (send, stop and ⋯ excepted).
 6. At most 7 choices per group.
@@ -20,7 +20,7 @@ Type is the interface. Content over chrome. Flat and square. Nothing without a j
 | Token | Use |
 |---|---|
 | `--bg` | paper white / true black |
-| `--surface` | composer, code, fields |
+| `--surface` | code, fields |
 | `--press` | hover and pressed |
 | `--text`, `--text2` | ink, quiet ink |
 | `--edge`, `--ring` | 2px edges, focus |
@@ -55,7 +55,11 @@ Actions are a button (ink fill or 2px outline) or a bold ink word. Underline mea
 120/200/320ms, `--ease`, at most 8px of travel (`src/motion.css`). The only loops are progress and visible character states.
 
 ## Frame (`features/shell/list-detail.tsx`)
-Desktop: the `--list-w` column and the work. Phone: one of them, with "‹ Chats" on the way back. The frame draws "offline · retry" at the top, the activity line, and "System" or "‹ Chats" at the column foot. ⌥⌘1/2 switch views, ⌘K opens the palette.
+Desktop: the `--list-w` column and the work. The column is headed by the Agents / Build switch; its foot holds Crew and System (and "n machines offline"). Agents shows only when the account has agents. Phone: one of the two, with "‹ Agents" or "‹ Build" on the way back; System keeps the switch instead. The frame draws "offline · retry" and the activity line. ⌥⌘1–3 open Agents, Build and System; ⌘K opens the palette.
+
+System is one page at `/system`: the column lists Usage, Machines, Memory and Settings (a phone shows them above the section), one section at a time, chosen by the hash.
+
+Buttons have three levels: ink fill (primary), 2px edge, plain word.
 
 ## Components
 - **Button:** primary is an ink fill, default a 2px edge, ghost a plain word, destructive red.

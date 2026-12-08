@@ -6,4 +6,4 @@ Primary tasks are selecting a session, typing alongside the local terminal, star
 
 Saved revisions exclude credential values; machine-local bindings supply missing configuration. Offline installs remain drafts until the user reviews a fresh destination check and confirms. A successful replica receipt concerns registry objects, not arbitrary project files or local-only package bytes.
 
-The interface follows the supplied version-9 reference. Preserve its compact desktop controls, light and dark themes, left source list, fixed host terminal grid, mobile pane switching, and destination previews. See `SURFACE.md` for the direction contract and `README.md` for the API contract and verification commands.
+The interface follows the Galley kit. Keep light and dark themes, the left list, the fixed host terminal grid, mobile pane switching and destination previews. See `DESIGN.md` for the kit and `README.md` for the API contract and verification commands.

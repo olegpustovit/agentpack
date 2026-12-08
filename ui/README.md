@@ -1,8 +1,8 @@
 # Gateway UI
 
 Static frontend embedded by the Go gateway. The Vite build in `ui/dist` is staged into
-`internal/gateway/webdist` by `make ui-stage` and served at `/`. It uses Agentnet's macOS system font,
-OKLCH color and spacing tokens, with light/dark modes and responsive navigation.
+`internal/gateway/webdist` by `make ui-stage` and served at `/`. Its look is the Galley kit
+([DESIGN.md](DESIGN.md)): Source Sans 3 (bundled), square, flat, light/dark.
 Terminal bytes are rendered by locally bundled MIT-licensed xterm.js; the terminal grid stays
 at the remote host dimensions while fit changes the font size. It never uses a CSS transform.
 The installable PWA manifest is `/manifest.webmanifest`; its SVG and PNG icons are
@@ -10,7 +10,7 @@ served from `/icon.svg`, `/icon-192.png`, and `/icon-512.png`. The service worke
 (`public/sw.js`) caches only the shell and hashed assets, never `/api/`. The query cache
 persists to IndexedDB per UI build (`src/lib/persist.ts`); a restore evicts other builds and
 expired entries, and sign-out clears it with per-account memory and drafts. No external
-script, CDN, font, analytics, localStorage credentials, or runtime Node server.
+script, CDN, remote font, analytics, localStorage credentials, or runtime Node server.
 
 Build with `bun install --frozen-lockfile && bun run build`; `make ui-stage` publishes it.
 Install browsers with `bunx playwright install chromium webkit`, then run `make ui-e2e` from the repository root. This also prepares the Go test fixture that verifies browser errors reach SQLite. Direct `bun run e2e` skips that integration case unless `AGENTPACK_TELEMETRY_TEST_BINARY` points to the compiled fixture. The test budgets are in the repository `AGENTS.md`.
@@ -104,7 +104,7 @@ Only the recorded user and stable peer node identity (or the same local user/hos
 - `POST /api/sessions/{id}/stop`: `{}`. Stop is explicit; detach is separate.
 - `POST /api/sessions/{id}/restart`: `{operation_id}`. Each user intent gets a UUID;
   transport failures and 5xx retry the same UUID, while success or 4xx ends that intent.
-- `GET /api/limits`: `{limits: [...]}` with one snapshot per harness (`codex`, `claude`, `agy`, `grok`, `omp`, `opencode`, `cursor`) of `{harness,state,source,observed_at,plan?,error?,windows: [{id,label,used_percent?,remaining_percent?,reset_at?,reset_text?}]}`. Reads query local replicated snapshots across nodes, with `node_id`, `reachable` and `last_sync`. `?node=<stable-id>` filters replicated reads; refreshes still route to that machine. The Limits view (`/usage/limits`) uses one local query, shows each agent's tightest window from its newest usable reading, and links to Vault for agents that only report a sign-in issue. Results are cached for 60 seconds; a failing harness reports its own `error` and does not hide the others.
+- `GET /api/limits`: `{limits: [...]}` with one snapshot per harness (`codex`, `claude`, `agy`, `grok`, `omp`, `opencode`, `cursor`) of `{harness,state,source,observed_at,plan?,error?,windows: [{id,label,used_percent?,remaining_percent?,reset_at?,reset_text?}]}`. Reads query local replicated snapshots across nodes, with `node_id`, `reachable` and `last_sync`. `?node=<stable-id>` filters replicated reads; refreshes still route to that machine. Usage (`/system#usage`) uses one local query, shows each agent's tightest window from its newest usable reading, and links to Vault for agents that only report a sign-in issue. Results are cached for 60 seconds; a failing harness reports its own `error` and does not hide the others.
 - `POST /api/limits/refresh`: `{}`, returns the same shape. Refresh is throttled to one collection per 10 seconds. While limits are on screen the UI sends this once to each online peer (at most every five minutes per tab); gateways also re-read an agent's limits after its turns, at most every five minutes per agent.
 - `GET /api/usage?from&to`: Unix seconds, at most 100 days apart. `{hourly, sessions, samples}`: `usage_hourly` rows that start in the range, sessions (with lifetime counters; `cost_micros` -1 when the agent reports none) active in it, and `limit_samples` for the burn line. Local replicated reads only. The Usage view buckets the hours into the viewer's local days.
 - `GET /api/packages?directory=...`: array (or `{packages: [...]}`) of `{module,commit?}`.
@@ -130,7 +130,7 @@ Only the recorded user and stable peer node identity (or the same local user/hos
   a stable peer ID; `DELETE /api/library/replication/peers/{id}` removes enrollment;
   `POST /api/library/replication/sync` with `{peer}` pulls bounded shared-state pages.
   Mesh sync requires Tailscale sharing. Allowed gateways can pair through discovery. For
-  peers that need manual approval, use **Add** or **Approve** in System → Topology.
+  peers that need manual approval, use **Add** or **Approve** in System → Machines.
 - The terminal grid is fixed to the host-reported `state.columns × state.rows`; browser
   resizing only changes its CSS scale.
 - `GET /api/sessions/{id}/terminal`: authenticated WebSocket. Binary messages carry raw
@@ -156,6 +156,10 @@ Native-stdio sessions set `state.interactive=false`; their metadata and stop act
 remain available, while terminal/restart controls are disabled. Login may redirect
 only to a same-origin `/oauth/authorize` return URL for MCP authorization.
 
+Personal agents use `/api/crew/{agents,threads,memories,wakes}` (readers in
+`src/features/crew/queries.ts` and `src/features/threads/queries.ts`); a gateway without these routes
+hides Agents and Crew. Contract: `docs/personal-agents.md`.
+
 Gateway settings use `GET /api/settings` (`running`, `platform`, `sharing_enabled`,
 `allowed_peers`) and `POST /api/settings/sharing` (`{enabled}`). Settings applies to the
 gateway machine even when another machine is selected for sessions. Stop-all and
@@ -165,7 +169,7 @@ waits up to 90 seconds, resets the emulator, and enables shared browser input af
 Antigravity desktop launcher presence cannot be launched or controlled remotely;
 detached desktop windows are not tracked.
 
-System → General → Diagnostics loads lazily. `GET /api/logs/issues?status=open|resolved|ignored`
+System → Settings → Problems (`/system#problems`) loads lazily. `GET /api/logs/issues?status=open|resolved|ignored`
 lists issues (`status=` includes all), and `GET /api/logs/issues/{fingerprint}`
 returns machine counts, the sample event and recent trace IDs. Resolve sends
 `POST /api/logs/issues/{fingerprint}/resolve` with `{version,note}`; reopen/ignore
@@ -175,7 +179,7 @@ The inline resolution form requires the fix version and reports success through
 the Hud. See [Diagnostics](../docs/src/guides/diagnostics.md) for recording and
 regression rules.
 
-Sessions is the initial active view. Package install and remove live on each project page. Gateway menu → Appearance settings selects System, Light, or Dark for this browser across views and reloads; the terminal background, default text, cursor, and fallback ANSI palette follow the choice. Explicit RGB colors emitted by agents remain intact.
+`/` opens Agents when the account has agents, else Build (`/sessions`). Package install and remove live on each project page. System → Settings → Theme selects Auto, Light, or Dark for this browser across views and reloads; the terminal background, default text, cursor, and fallback ANSI palette follow the choice. Explicit RGB colors emitted by agents remain intact.
 
 Terminal attachment shows an accessible loading indicator until replay finishes. A socket that fails to complete replay within 30 seconds is closed and retried with the existing backoff. Session polling preserves the dimmed last frame throughout reconnect. The WebSocket handshake starts before emulator initialization and layout.
 

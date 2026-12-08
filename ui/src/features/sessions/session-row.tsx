@@ -144,6 +144,8 @@ export function SessionRow({ session, selected, tabStop, stopping, helpers = 0, 
             aria-current={selected ? "true" : undefined}
             tabIndex={tabStop ? 0 : -1}
             data-row-key={rowKey(session)}
+            // The terminal leaves focus on a keyboard-focused row (terminal-session.ts).
+            data-source-row
             data-ui="row.open"
             className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) max-[760px]:px-(--margin) max-[760px]:py-2 hover:bg-(--press) focus-visible:bg-(--press)"
           >

@@ -51,7 +51,7 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
   const paused = !wake.enabled && wake.failures > 0
   const when = wakeWhen(wake)
   const name = `${wake.name} · ${when}`
-  const next = formatStamp(wake.next_due, now)
+  const next = formatStamp(wake.next_due, now) ?? (wake.enabled && wake.kind === "build_finished" ? "when one ends" : undefined)
   const lastAt = formatStamp(wake.last_slot, now)
   const last = [lastAt, wake.last_status].filter(Boolean).join(", ")
   return (
