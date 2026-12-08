@@ -91,3 +91,40 @@ func TestCredentialValidityAndFreshness(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleSyncedKeychainEntryIsCleared(t *testing.T) {
+	if got := keychainService("/Users/snowbear/.claude/."); got != "Claude Code-credentials-4996049f" {
+		t.Fatalf("service = %s", got)
+	}
+	// Attribute output of security find-generic-password on macOS 26 (secret not requested).
+	out := []byte("keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\n    \"mdat\"<timedate>=0x32303236313230383031303831345A00  \"20261208010814Z\\000\"\n")
+	modified, ok := parseKeychainModified(out)
+	if !ok || !modified.Equal(time.Date(2026, 12, 8, 1, 8, 14, 0, time.UTC)) {
+		t.Fatalf("modified = %v %t", modified, ok)
+	}
+	if _, ok := parseKeychainModified([]byte("no item")); ok {
+		t.Fatal("parsed a missing date")
+	}
+	oldModified, oldDelete := keychainItemModified, deleteKeychainItem
+	t.Cleanup(func() { keychainItemModified, deleteKeychainItem = oldModified, oldDelete })
+	var deleted []string
+	deleteKeychainItem = func(service string) error { deleted = append(deleted, service); return nil }
+	file := modified.Add(8*time.Second + 500*time.Millisecond)
+	for _, c := range []struct {
+		entry  time.Time
+		exists bool
+		clear  bool
+	}{
+		{modified, true, true},                    // written before the file was renewed: hides it
+		{file.Truncate(time.Second), true, false}, // same second: keep
+		{file.Add(time.Minute), true, false},      // Claude renewed after the sync: keep
+		{time.Time{}, false, false},               // no entry: nothing to do
+	} {
+		deleted = nil
+		keychainItemModified = func(string) (time.Time, bool) { return c.entry, c.exists }
+		clearStaleSyncedKeychain("/Users/snowbear/.claude/.", file)
+		if (len(deleted) == 1) != c.clear {
+			t.Errorf("entry %v exists=%t: deleted %v", c.entry, c.exists, deleted)
+		}
+	}
+}

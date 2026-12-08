@@ -2,11 +2,14 @@ package claude
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -74,7 +77,51 @@ func macSyncedCredentialEnv() []string {
 		return nil
 	}
 	// The trailing /. selects a separate Keychain entry while resolving to the same credential file.
-	return append(os.Environ(), "CLAUDE_SECURESTORAGE_CONFIG_DIR="+filepath.Dir(path)+"/.")
+	dir := filepath.Dir(path) + "/."
+	clearStaleSyncedKeychain(dir, info.ModTime())
+	return append(os.Environ(), "CLAUDE_SECURESTORAGE_CONFIG_DIR="+dir)
+}
+
+// clearStaleSyncedKeychain deletes the Keychain entry Claude Code keeps for dir when it is older than
+// the synced credential file. Claude reads that entry before the file, so once a Claude process
+// wrote it (a failed refresh writes a cleared sign-in) it hid every later renewal of the file and
+// every chat started with this fallback was signed out. Only the item's attributes are read, never
+// its secret, so macOS shows no password prompt.
+func clearStaleSyncedKeychain(dir string, fileModified time.Time) {
+	service := keychainService(dir)
+	if modified, ok := keychainItemModified(service); ok && modified.Before(fileModified.Truncate(time.Second)) {
+		_ = deleteKeychainItem(service)
+	}
+}
+
+// keychainService is Claude Code's Keychain service name for CLAUDE_SECURESTORAGE_CONFIG_DIR=dir
+// (checked against 2.1.336: the first 8 hex digits of the SHA-256 of the value as given).
+func keychainService(dir string) string {
+	sum := sha256.Sum256([]byte(dir))
+	return "Claude Code-credentials-" + hex.EncodeToString(sum[:])[:8]
+}
+
+var keychainModified = regexp.MustCompile(`"mdat"<timedate>=0x[0-9A-F]+\s+"(\d{14})Z`)
+
+var keychainItemModified = func(service string) (time.Time, bool) {
+	out, err := exec.Command("/usr/bin/security", "find-generic-password", "-s", service).Output()
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parseKeychainModified(out)
+}
+
+func parseKeychainModified(out []byte) (time.Time, bool) {
+	match := keychainModified.FindSubmatch(out)
+	if match == nil {
+		return time.Time{}, false
+	}
+	modified, err := time.Parse("20060102150405", string(match[1]))
+	return modified, err == nil
+}
+
+var deleteKeychainItem = func(service string) error {
+	return exec.Command("/usr/bin/security", "delete-generic-password", "-s", service).Run()
 }
 
 // Logout runs `claude auth logout`.
