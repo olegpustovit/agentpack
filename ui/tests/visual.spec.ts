@@ -265,6 +265,8 @@ test.describe("session list behaviour", () => {
       ws.send(JSON.stringify({ type: "replay_complete" }))
     })
     await page.goto("/sessions")
+    // The empty pane is New chat, which takes focus once; only then does the row keep it.
+    await expect(page.getByRole("textbox", { name: "First message" })).toBeFocused()
     await page.locator('[data-row-key="local:local-two"]').focus()
     await page.keyboard.press("ArrowUp")
     await expect(page).toHaveURL(/\/sessions\/local\/local-one$/)
