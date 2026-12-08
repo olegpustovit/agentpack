@@ -1,8 +1,10 @@
-//go:build crew_live && (amd64 || arm64)
+//go:build crew_live && (darwin || (linux && (amd64 || arm64)))
 
 package network
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,14 +24,23 @@ func TestCrewTurnLive(t *testing.T) {
 	if os.Getenv("AGENTPACK_TEST_LIVE_CREW") != "1" {
 		t.Skip("set AGENTPACK_TEST_LIVE_CREW=1 to run a real Claude turn")
 	}
-	for _, exe := range []string{"claude", "bwrap", "node"} {
+	for _, exe := range []string{"claude", "node"} {
 		if _, err := exec.LookPath(exe); err != nil {
 			t.Skipf("requires %s", exe)
 		}
 	}
+	if _, err := crew.Sandbox(); err != nil {
+		t.Skip(err)
+	}
 	credential, err := os.ReadFile(claude.CredentialFile())
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("requires a local Claude sign-in file")
+	}
 	if err != nil {
-		t.Fatal("a local Claude sign-in file is required for the live test")
+		t.Fatal("could not read the local Claude sign-in file")
+	}
+	if expires := claude.Freshness(credential); !claude.ValidCredential(credential) || (!expires.IsZero() && time.Until(expires) <= 0) {
+		t.Skip("requires a valid local Claude OAuth access token")
 	}
 	runtime, err := NewCrewRuntime(t.Context(), credential)
 	if err != nil {
@@ -49,9 +61,11 @@ func TestCrewTurnLive(t *testing.T) {
 	binding := crew.Binding{AccountID: "live-test", ThreadID: "thread", AgentID: "agent", TurnID: "turn", Attempt: 1}
 	access := crew.Access{Binding: binding, URL: httpServer.URL + crew.MCPPath, Token: crew.TokenPrefix + "test"}
 	blocks := []sdkacp.ContentBlock{sdkacp.TextBlock("Reply with only this word: ready")}
-	result, err := RunCrewTurn(t.Context(), t.TempDir(), "claude", "haiku", blocks, binding, access, runtime)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	result, err := RunCrewTurn(ctx, t.TempDir(), "claude", "haiku", blocks, binding, access, runtime)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Claude turn (authenticated MCP request: %t): %v", connected.Load(), err)
 	}
 	if !connected.Load() {
 		t.Fatal("Claude did not connect to authenticated loopback Crew MCP")
