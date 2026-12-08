@@ -481,8 +481,28 @@ func (cs *ConversationSession) runTurns(ctx context.Context, input *acp.PromptIn
 			first = nil
 		}
 		cs.finishTurn(ctx, err)
+		cs.replaceLostAgent(err)
 		cs.retryAfterNetworkDrop(err)
 		input = nil
+	}
+}
+
+// replaceLostAgent stops sending to an agent whose process died or that forgot its session (an
+// adapter keeps running after its Claude Code child is killed), and has the worker start a new one
+// that loads the same session. Queued prompts stay queued for it.
+func (cs *ConversationSession) replaceLostAgent(err error) {
+	if !lostAgentSession(err) {
+		return
+	}
+	cs.mu.Lock()
+	lost := cs.agentLost
+	if lost != nil {
+		cs.agentExited = true
+	}
+	cs.mu.Unlock()
+	if lost != nil {
+		cs.logNotice("The agent stopped unexpectedly", "Restarting it on the same conversation.")
+		lost()
 	}
 }
 

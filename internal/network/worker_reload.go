@@ -64,6 +64,21 @@ func (worker *WorkerHTTP) reloadLater() {
 	})
 }
 
+// reloadLostAgent replaces an agent that lost its session right away: nothing runs that a reload
+// could cut off. Pending survives a failed reload, so the next prompt retries it.
+func (worker *WorkerHTTP) reloadLostAgent() {
+	obs.Go("worker.replace_lost_agent", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := worker.setReloadPending(true); err != nil {
+			event := worker.observe(ctx, "replace_lost_agent")
+			event.Fail(err)
+			event.End()
+		}
+		_ = worker.Restart(ctx, rand.Text())
+	})
+}
+
 // reloadBeforePrompt reloads an idle chat before a prompt reaches it when a reload is pending or its
 // environment moved since the agent started: the safety net for edits nothing announced. The check
 // hashes content only after the launch fingerprint moved; a failed check never holds a prompt up.

@@ -1,6 +1,6 @@
 # Inline HTML renders
 
-An agent calls `show({title, html, height?})` before its final text reply. Provide a self-contained UTF-8 HTML document of 1–524,288 bytes, with inline CSS and JavaScript and embedded assets. Let the content determine its height and use a fluid width. Height is an integer hint in CSS pixels, defaults to 320 and clamps to 80–2,000. The existing card title rules apply.
+For an interactive chart or dashboard in the current Agentpack chat, run `await tools.show({title, html})` inside `execute` before the final text reply. In direct MCP, call `show` with `{"title": "Results", "html": "<!doctype html><p>Results</p>"}`. Both forms use the calling ACP chat’s credentials. Provide a self-contained UTF-8 HTML document of 1–524,288 bytes, with inline CSS and JavaScript and embedded assets. Let the content determine its height and use a fluid width. Height is an integer hint in CSS pixels, defaults to 320 and clamps to 80–2,000. The existing card title rules apply.
 
 The `rich_block` event keeps its existing title and adds `payload.html = {blob, title, height}`. The blob uses the existing `sha256:<hex>` reference. Verify the referenced bytes in the same session before appending the event. Archive retention follows the reference. The tool response contains only the existing success status.
 

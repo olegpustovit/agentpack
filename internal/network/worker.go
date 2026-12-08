@@ -288,6 +288,9 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		agent.wire = wireConversation
 		handler.stopACP = agent.stop
 		handler.restartACP = agent.restart
+		conversation.mu.Lock()
+		conversation.agentLost = handler.reloadLostAgent
+		conversation.mu.Unlock()
 	}
 	if server == nil {
 		serve(handler)
@@ -809,6 +812,7 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 	}
 	launch.Session = info
 	agent.cleanup = cleanup
+	next.agentLost = agent.handler.reloadLostAgent
 	if err := agent.wire(next); err != nil {
 		agent.close()
 		return err

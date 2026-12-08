@@ -50,6 +50,7 @@ type ConversationSession struct {
 	agentSessionID    string
 	clientMode        string // Agentpack permission override; "" when unsupported
 	afterIdle         func() // one-shot, run when nothing would be cut off (readyToReload)
+	agentLost         func() // set by the worker: replaces an agent that lost its session
 	waiting           int    // background work items the idle agent will wake for
 	lastSeq           int64
 	toolCalls         uint64

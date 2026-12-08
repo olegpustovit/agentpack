@@ -7,8 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -53,7 +57,7 @@ func TestShowAddsACardWithItsImageToTheCallingChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, err := network.ReadSessionBlob(directory, strings.TrimPrefix(block.Image.Blob, "sha256:"))
-	if err != nil || string(stored) != string(png) || block.Image.Mime != "image/png" || block.Title != "Nightly e2e" || block.Table.Rows[0][1] != "2" {
+	if err != nil || string(stored) != string(png) || block.Image.Mime != "image/png" || block.Title != "Nightly e2e" || block.Markdown != "**214** tests" || block.Table.Rows[0][1] != "2" {
 		t.Fatalf("card %+v, blob %q %v", block, stored, err)
 	}
 
@@ -72,6 +76,86 @@ func TestShowAddsACardWithItsImageToTheCallingChat(t *testing.T) {
 	}
 	if entries := conv.Log.Snapshot(); len(entries) != 1 {
 		t.Fatalf("refused cards were logged: %d", len(entries))
+	}
+}
+
+func TestInlineHTMLDiscoveryAndExecute(t *testing.T) {
+	h, token, directory, conv := showChatFixture(t)
+	const example = "await tools.show({title, html})"
+	direct := mcpClient(t, h, token)
+	listed, err := direct.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == "show" })
+	if index < 0 {
+		t.Fatal("show is missing from direct MCP tools/list")
+	}
+	show := listed.Tools[index]
+	if !strings.HasPrefix(show.Description, "Visualize data with interactive HTML") || !strings.Contains(show.Description, "In direct MCP, call show with title and html as arguments.") {
+		t.Fatalf("direct show description: %q", show.Description)
+	}
+	raw, err := json.Marshal(show.InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	html, height := schema.Properties["html"], schema.Properties["height"]
+	if !slices.Equal(schema.Required, []string{"title"}) || html == nil || height == nil ||
+		!slices.Equal(html.Types, []string{"null", "string"}) || !slices.Equal(height.Types, []string{"null", "integer"}) {
+		t.Fatalf("unexpected direct show schema: %s", raw)
+	}
+
+	if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id='session-a'"); err != nil {
+		t.Fatal(err)
+	}
+	client := mcpClient(t, h, token)
+	listed, err = client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index = slices.IndexFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == "execute" })
+	if index < 0 || !strings.Contains(listed.Tools[index].Description, example+" in execute.") {
+		t.Fatal("execute tools/list description omits the inline HTML example")
+	}
+	result, msg := callTool(t, client, "tool_search", map[string]any{
+		"query": "visualize disk usage interactive chart dashboard inline HTML", "limit": 1,
+	})
+	if result.IsError {
+		t.Fatal(msg)
+	}
+	declarations := result.StructuredContent.(map[string]any)["declarations"].(string)
+	for _, want := range []string{"/** Visualize data with interactive HTML", example, "declare function show(", "html?: null | string;", "height?: null | number;", "shown: boolean;"} {
+		if !strings.Contains(declarations, want) {
+			t.Fatalf("tool_search omitted %q from %s", want, declarations)
+		}
+	}
+
+	const doc = "<!doctype html><title>Results</title><button onclick='this.textContent=42'>Reveal value</button>"
+	code := "const title = 'Results', html = " + string(network.MustRawJSON(doc)) + "; return " + example
+	if result, msg := callTool(t, client, "execute", map[string]any{"code": code}); result.IsError || msg != `{"shown":true}` {
+		t.Fatalf("execute show: %s", msg)
+	}
+	var cards []network.RichBlock
+	for _, entry := range conv.Log.Snapshot() {
+		if entry.Kind == "rich_block" {
+			var block network.RichBlock
+			if err := json.Unmarshal(entry.Payload, &block); err != nil {
+				t.Fatal(err)
+			}
+			cards = append(cards, block)
+		}
+	}
+	if len(cards) != 1 || cards[0].Title != "Results" || cards[0].HTML == nil || cards[0].HTML.Height != 320 {
+		t.Fatalf("expected one rich HTML event with default height: %+v", cards)
+	}
+	sha, ok := strings.CutPrefix(cards[0].HTML.Blob, "sha256:")
+	stored, err := network.ReadSessionBlob(directory, sha)
+	if !ok || err != nil || string(stored) != doc {
+		t.Fatalf("HTML blob not stored verbatim: %v", err)
 	}
 }
 
