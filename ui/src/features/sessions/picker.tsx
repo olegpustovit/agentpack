@@ -27,7 +27,7 @@ export function Picker({ label, value, current, items, onPick, className, search
   // A caller that searches further (GitHub, paths) owns the text; otherwise labels are filtered here.
   search?: string
   onSearch?: (text: string) => void
-  foot?: { label: string; onClick: () => void }[]
+  foot?: { label: string; onClick: () => void; close?: boolean }[]
   // Replaces the list, e.g. the folder browser.
   panel?: ReactNode
   open?: boolean
@@ -70,7 +70,7 @@ export function Picker({ label, value, current, items, onPick, className, search
             </button>
           ))}
           {matched.length === 0 && <p className={cn(meta, "px-(--s4) py-(--s2)")}>Nothing matches.</p>}
-          {foot?.map((item) => <button key={item.label} type="button" onClick={item.onClick} className={cn(row, "text-(--text2)")}>{item.label}</button>)}
+          {foot?.map((item) => <button key={item.label} type="button" onClick={() => { if (item.close) setOpen(false); item.onClick() }} className={cn(row, "text-(--text2)")}>{item.label}</button>)}
         </>}
       </PopoverContent>
     </Popover>

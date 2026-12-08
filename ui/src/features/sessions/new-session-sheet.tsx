@@ -619,6 +619,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
               }}
               foot={[...(crew.available ? [{ label: crew.agents.length ? "New agent…" : "Create an agent", onClick: () => void navigate({ to: "/agents/crew/$id", params: { id: "new" } }) }] : []), ...(view === "terminal" && chatUnavailableHint ? [] : [{
                 label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
+                close: true,
                 onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
               }])]} />
           </span>
@@ -735,6 +736,9 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                   ? <button type="button" className={quiet} onClick={() => { setResume(false); setResumeId("") }}>Start fresh instead</button>
                   : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
               </div>
+              {!start.isPending && !start.outcomeUnknown && !blocked && resuming && hasMessage && (
+                <button type="button" className={quiet} onClick={() => launch()}>Resume only</button>
+              )}
               {!start.isPending && !start.outcomeUnknown && !blocked && (
                 <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty} className={primary}>{startLabel}</button>
               )}

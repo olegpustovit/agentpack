@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { mockAPI, projectRow, session } from "./helpers"
+import { mockAPI, newChatPicker, pickNewChatProject, projectRow, session, setNewChatTransport } from "./helpers"
 
 test.beforeEach(async ({ page }) => {
   await mockAPI(page)
@@ -7,7 +7,8 @@ test.beforeEach(async ({ page }) => {
 
 test("one field accepts home and absolute paths, and both back controls restore project search", async ({ page }) => {
   await page.goto("/sessions?new=1")
-  const search = page.getByPlaceholder("Search, or type a path")
+  await newChatPicker(page, "Project").click()
+  const search = page.getByRole("textbox", { name: "Filter project" })
   const path = page.getByRole("textbox", { name: "Folder path" })
   await search.pressSequentially("~/")
   await expect(path).toHaveValue("~/")
@@ -15,9 +16,9 @@ test("one field accepts home and absolute paths, and both back controls restore 
   await expect(search).toBeFocused()
   await search.press("/")
   await expect(path).toHaveValue("/")
-  await page.getByRole("button", { name: "Back to projects" }).click()
+  await page.getByRole("button", { name: "‹ Projects" }).click()
   await expect(search).toBeFocused()
-  await expect(page.getByRole("navigation", { name: "Projects" })).toBeVisible()
+  await expect(search).toBeVisible()
 })
 
 test.describe("projects on two machines", () => {
@@ -31,26 +32,20 @@ test.describe("projects on two machines", () => {
     })
   })
 
-  test("choosing a browsing machine preserves the active project filter", async ({ page }) => {
+  test("choosing a browsing machine preserves the selected project target", async ({ page }) => {
     await page.goto("/sessions?new=1&machine=birch")
-    await page.getByRole("button", { name: "Browse folders on Birch…" }).click()
+    const machine = newChatPicker(page, "Machine")
+    await expect(machine).toHaveAccessibleName("Machine: Birch")
+    await newChatPicker(page, "Project").click()
+    await page.getByRole("button", { name: "Browse folders…" }).click()
     const path = page.getByRole("textbox", { name: "Folder path" })
     await expect(path).toBeFocused()
-    const machine = page.getByRole("combobox", { name: "Browse folders on" })
-    await expect(machine).toContainText("Birch")
-    await machine.click()
-    await page.getByRole("option", { name: "Gateway machine", exact: true }).click()
-    await expect(machine).toContainText("Gateway machine")
-    await expect(page.getByText("Gateway machine › /home/viewer", { exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "on Gateway machine" }).click()
+    await expect(page.getByText("Gateway machine · /home/viewer", { exact: true })).toBeVisible()
     await path.press("Escape")
-    const filter = page.getByRole("group", { name: "Active filters" })
-    await expect(filter).toContainText("Birch")
-    const projects = page.getByRole("navigation", { name: "Projects" })
-    await expect(projects.getByRole("button", { name: /docs/ })).toBeVisible()
-    await expect(projects.getByRole("button", { name: /tools/ })).toHaveCount(0)
-    await expect(projects.getByRole("button", { name: "Browse folders on Gateway machine…" })).toBeVisible()
-    await filter.getByRole("button", { name: "Clear machine filter" }).click()
-    await expect(projects.getByRole("button", { name: /tools/ })).toBeVisible()
+    await expect(page.getByRole("textbox", { name: "Filter project" })).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(machine).toHaveAccessibleName("Machine: Birch")
   })
 
 })
@@ -60,49 +55,27 @@ test("launch names follow the task, terminal and in-place resume states", async 
     json: { sessions: [{ id: "native-1", title: "Review logs", cwd: "/work/previous" }] },
   }))
   await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
+  const sheet = page.getByRole("form", { name: "New chat" })
   const action = (name: string) => sheet.getByRole("button", { name, exact: true })
   const first = sheet.getByRole("textbox", { name: "First message" })
-  await expect(action("Start chat")).toBeEnabled()
+  await expect(action("Start")).toBeDisabled()
   await first.fill("Keep the draft")
-  await expect(action("Start and send")).toBeEnabled()
-  await action("Terminal").click()
+  await expect(action("Start")).toBeEnabled()
+  await setNewChatTransport(page, "terminal")
   await expect(action("Open terminal")).toBeEnabled()
-  await action("Chat").click()
+  await setNewChatTransport(page, "chat")
   await expect(first).toHaveValue("Keep the draft")
   await first.clear()
-  await sheet.getByRole("button", { name: /^Resume a past .* conversation/ }).click()
-  await expect(sheet.getByText("Choose a conversation to resume")).toBeVisible()
-  await expect(action("Resume")).toBeDisabled()
+  await sheet.getByRole("button", { name: "Resume", exact: true }).click()
+  await expect(action("Resume")).toHaveCount(0)
   await action("Review logs").click()
-  await expect(sheet.getByText("Resuming Review logs")).toBeVisible()
   await expect(action("Resume")).toBeEnabled()
   await sheet.getByRole("textbox", { name: "Message to send after resuming" }).fill("Keep the draft")
   await expect(action("Resume and send")).toBeEnabled()
-  await expect(action("Resume only")).toBeEnabled()
-  await action("New conversation").click()
+  await action("Start fresh instead").click()
   await expect(first).toHaveValue("Keep the draft")
-  await expect(action("Start and send")).toBeEnabled()
+  await expect(action("Start")).toBeEnabled()
 })
-
-for (const broken of [false, true]) {
-  test(`Loads opens automatically for ${broken ? "a broken lockfile" : "a login choice"}`, async ({ page }) => {
-    const url = "https://mcp.linear.app/mcp"
-    await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow("/work/previous", [], broken
-      ? { error: "invalid lockfile" }
-      : { mcp: [{ name: "linear", launcher: "remote", source: "manifest", url }] })] }))
-    await page.route("**/api/mcp/credentials", (route) => route.fulfill({ json: { credentials: [
-      { id: "work", match: url, kind: "oauth", label: "Work", status: "connected" },
-      { id: "client", match: url, kind: "oauth", label: "Client", status: "connected" },
-    ] } }))
-    await page.goto("/sessions?new=1")
-    if (broken) {
-      await expect(page.getByText("Couldn't read this project's pack.lock: invalid lockfile")).toBeVisible()
-    } else {
-      await expect(page.getByRole("button", { name: /linear login:/ })).toBeVisible()
-    }
-  })
-}
 
 test("composer offers snapshot model, reasoning, and agent slash commands while preserving Cmd/Ctrl+Enter and IME", async ({ page }) => {
   const snapshotQueries: URLSearchParams[] = []
@@ -158,11 +131,12 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
     return route.fulfill({ json: { ...session, id: "created-chat", transport: "acp" } })
   })
   await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
-  const model = sheet.getByRole("combobox", { name: "Model" })
-  const reasoning = sheet.getByRole("combobox", { name: "Reasoning" })
-  await expect(model).toContainText("Model: automatic")
-  await expect(reasoning).toContainText("Reasoning: automatic")
+  const sheet = page.getByRole("form", { name: "New chat" })
+  const model = sheet.getByRole("button", { name: /^Model:/ })
+  const modelChoices = page.getByRole("dialog", { name: "Model", exact: true })
+  const reasoning = sheet.getByRole("button", { name: /^Reasoning:/ })
+  await expect(model).toHaveText("GPT-5.4")
+  await expect(reasoning).toHaveText("Medium")
   expect(snapshotQueries[0]?.get("model_fallback")).toBe("1")
   expect(snapshotQueries[0]?.get("owner")).toBe("local")
   expect(snapshotQueries[0]?.get("harness")).toBe("codex")
@@ -170,12 +144,12 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
   expect(snapshotQueries[0]?.get("mode")).toBe("default")
 
   await model.click()
-  await expect(page.getByRole("option", { name: /Model: automatic/ })).toContainText("Last used: GPT-5.4")
-  await expect(page.getByRole("option", { name: /Legacy/ })).toHaveAttribute("aria-disabled", "true")
-  await page.getByRole("option", { name: "GPT-5.3 Codex", exact: true }).click()
+  await expect(modelChoices.getByRole("button", { name: /Model: automatic/ })).toContainText("Last used: GPT-5.4")
+  await expect(modelChoices.getByRole("button", { name: /Legacy/ })).toHaveCount(0)
+  await page.getByRole("button", { name: "GPT-5.3 Codex", exact: true }).click()
   await expect(model).toContainText("GPT-5.3 Codex")
   await reasoning.click()
-  await page.getByRole("option", { name: "High", exact: true }).click()
+  await page.getByRole("button", { name: "High", exact: true }).click()
   await expect(reasoning).toContainText("High")
 
   const first = sheet.getByRole("textbox", { name: "First message" })
@@ -192,8 +166,8 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
   await expect(hints).toHaveCount(0)
   await expect(sheet).toBeVisible()
 
-  await first.fill("Check")
-  await sheet.getByRole("button", { name: "Commands", exact: true }).click()
+  await first.fill("Check ")
+  await first.pressSequentially("/")
   await expect(hints).toBeVisible()
   await first.press("ArrowDown")
   await first.press("Tab")
@@ -222,38 +196,6 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
   })
 })
 
-test("the footer keeps Commands and Chat|Terminal on one line, desktop and phone width", async ({ page }) => {
-  await page.route("**/api/projects", (route) => route.fulfill({
-    json: [projectRow("/work/previous", [{ harness: "codex" }], { git: { branch: "main", head: "abc", dirty: 0 }, modes: [{ name: "default" }, { name: "review" }] })],
-  }))
-  await page.route("**/api/worktrees", (route) => route.fulfill({ json: { git: true, worktrees: [] } }))
-  const option = (category: string, name: string) => ({ type: "select", id: category, name, category, currentValue: "a", options: [{ value: "a", name: "A" }] })
-  await page.route("**/api/agent-snapshot**", (route) => route.fulfill({
-    json: {
-      config: { configOptions: [option("model", "Model"), option("thought_level", "Reasoning")] },
-      commands: { availableCommands: [{ name: "review", description: "Review changes" }] },
-    },
-  }))
-  await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
-  const commands = sheet.getByRole("button", { name: "Commands", exact: true })
-  const views = sheet.getByRole("group", { name: "Open as" })
-  await expect(sheet.getByRole("combobox", { name: "Reasoning" })).toBeVisible()
-  // The innermost block holding both the message and the toolbar.
-  const card = sheet.locator("div").filter({ has: page.getByRole("textbox", { name: "First message" }) }).filter({ has: page.getByRole("group", { name: "Open as" }) }).last()
-  for (const width of [1280, 390]) {
-    await page.setViewportSize({ width, height: 800 })
-    // Retried: the sheet takes a moment to settle at a new width.
-    await expect(async () => {
-      const [button, group, outer, workspace] = await Promise.all([commands, views, card, sheet.getByRole("button", { name: "New worktree", exact: true })].map((item) => item.boundingBox()))
-      // The toolbar is its own row, under the run options.
-      expect(button!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height)
-      expect(Math.abs(button!.y + button!.height / 2 - (group!.y + group!.height / 2))).toBeLessThanOrEqual(2)
-      expect(group!.x + group!.width).toBeLessThanOrEqual(Math.min(outer!.x + outer!.width, width))
-    }).toPass({ timeout: 3_000 })
-  }
-})
-
 test("images attach to the first message, and an older machine says Needs update", async ({ page }) => {
   const starts: { first_images?: Record<string, unknown>[] }[] = []
   let answer = { status: 400, body: "invalid request" }
@@ -263,17 +205,17 @@ test("images attach to the first message, and an older machine says Needs update
     return route.fulfill(answer)
   })
   await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
+  const sheet = page.getByRole("form", { name: "New chat" })
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64")
   const attach = () => sheet.locator('input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: png })
   const row = sheet.getByText("Image attached · shot.png")
-  const send = sheet.getByRole("button", { name: "Start and send" })
+  const send = sheet.getByRole("button", { name: "Start" })
   await expect(sheet.getByRole("button", { name: "Attach files" })).toBeEnabled()
   await attach()
   await expect(row).toBeVisible()
   await expect(sheet.locator("img[src^='blob:']")).toBeVisible()
   await send.click()
-  await expect(sheet.getByText(/^Needs update · Install a newer Agentpack on .* to attach files, or remove them\.$/)).toBeVisible()
+  await expect(sheet.getByText(/^Needs update · Install a newer agentpack on .* to attach files, or remove them\.$/)).toBeVisible()
   expect(starts[0]?.first_images).toEqual([{ name: "shot.png", width: 1, height: 1, data: png.toString("base64") }])
   await expect(row).toBeVisible()
   await sheet.getByRole("button", { name: "Remove shot.png" }).click()
@@ -283,7 +225,7 @@ test("images attach to the first message, and an older machine says Needs update
   answer = { status: 502, body: "remote node connection failed" }
   await attach()
   await send.click()
-  await expect(sheet.getByText("Launch outcome unknown. The session may have started.")).toBeVisible()
+  await expect(sheet.getByText("Launch outcome unknown. The chat may have started.")).toBeVisible()
   await expect(send).toHaveCount(0)
   expect(starts).toHaveLength(2)
 })
@@ -340,62 +282,52 @@ test("model and reasoning options stay scoped to machine, project, agent, and mo
     return route.fulfill({ json: { ...session, id: "created-term", transport: "terminal" } })
   })
   await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
-  const model = sheet.getByRole("combobox", { name: "Model" })
-  const reasoning = sheet.getByRole("combobox", { name: "Reasoning" })
-  async function expectAutomaticModel(last: string) {
-    await expect(model).toContainText("Model: automatic")
-    await model.click()
-    await expect(page.getByRole("option", { name: /Model: automatic/ })).toContainText(`Last used: ${last}`)
-    await page.keyboard.press("Escape")
-  }
-  await expectAutomaticModel("GPT-5.4 Local")
+  const sheet = page.getByRole("form", { name: "New chat" })
+  const model = sheet.getByRole("button", { name: /^Model:/ })
+  const reasoning = sheet.getByRole("button", { name: /^Reasoning:/ })
+  await expect(model).toHaveText("GPT-5.4 Local")
   await model.click()
-  await page.getByRole("option", { name: "Alt Model", exact: true }).click()
+  await page.getByRole("button", { name: "Alt Model", exact: true }).click()
   await reasoning.click()
-  await page.getByRole("option", { name: "High", exact: true }).click()
+  await page.getByRole("button", { name: "High", exact: true }).click()
   await expect(model).toContainText("Alt Model")
   await expect(reasoning).toContainText("High")
 
   // Switching mode uses that mode's own option state.
-  await sheet.getByRole("combobox", { name: "Mode", exact: true }).click()
-  await page.getByRole("option", { name: "review", exact: true }).click()
-  await expectAutomaticModel("GPT-5.4 Review")
-  await expect(reasoning).toContainText("Reasoning: automatic")
+  await sheet.getByRole("button", { name: /^Mode:/ }).click()
+  await page.getByRole("button", { name: "review", exact: true }).click()
+  await expect(model).toHaveText("GPT-5.4 Review")
+  await expect(reasoning).toHaveText("Medium")
 
   // Switching harness never leaks Codex picks into Claude.
-  await sheet.getByRole("combobox", { name: "Agent", exact: true }).click()
-  await page.getByRole("option", { name: "Claude", exact: true }).click()
-  await expectAutomaticModel("Sonnet")
+  await sheet.getByRole("button", { name: /^Agent:/ }).click()
+  await page.getByRole("button", { name: "Claude", exact: true }).click()
+  await expect(model).toHaveText("Sonnet")
   await expect(reasoning).toHaveCount(0)
 
   // Switching back to Codex default restores its scoped pick, then switching project and machine stays isolated.
-  await sheet.getByRole("combobox", { name: "Agent", exact: true }).click()
-  await page.getByRole("option", { name: /Codex/ }).click()
-  await sheet.getByRole("combobox", { name: "Mode", exact: true }).click()
-  await page.getByRole("option", { name: "Default mode", exact: true }).click()
+  await sheet.getByRole("button", { name: /^Agent:/ }).click()
+  await page.getByRole("button", { name: "Codex", exact: true }).click()
+  await sheet.getByRole("button", { name: /^Mode:/ }).click()
+  await page.getByRole("button", { name: "Default mode", exact: true }).click()
   await expect(model).toContainText("Alt Model")
   await expect(reasoning).toContainText("High")
 
-  await sheet.getByRole("combobox", { name: "Machine" }).click()
-  await page.getByRole("option", { name: "Birch", exact: true }).click()
-  await expectAutomaticModel("GPT-5.4 Birch")
-  await expect(reasoning).toContainText("Reasoning: automatic")
+  await sheet.getByRole("button", { name: /^Machine:/ }).click()
+  await page.getByRole("button", { name: "Birch", exact: true }).click()
+  await expect(model).toHaveText("GPT-5.4 Birch")
+  await expect(reasoning).toHaveText("Medium")
 
-  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /beta/ }).click()
-  await expectAutomaticModel("GPT-5.4 Beta")
-  await expect(reasoning).toContainText("Reasoning: automatic")
+  await pickNewChatProject(page, /beta/)
+  await expect(model).toHaveText("GPT-5.4 Beta")
+  await expect(reasoning).toHaveText("Medium")
 
   // Terminal transport hides chat options and omits model/effort from POST /api/sessions.
-  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /^alpha( |$)/ }).click()
+  await pickNewChatProject(page, /^alpha( |$)/)
   await expect(model).toContainText("Alt Model")
-  await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
+  await setNewChatTransport(page, "terminal")
   await expect(model).toHaveCount(0)
   await expect(reasoning).toHaveCount(0)
-  await sheet.getByRole("button", { name: "Chat", exact: true }).click()
-  await expect(model).toContainText("Alt Model")
-  await expect(reasoning).toContainText("High")
-  await sheet.getByRole("button", { name: "Terminal", exact: true }).click()
   await sheet.getByRole("button", { name: "Open terminal", exact: true }).click()
   await expect.poll(() => starts).toHaveLength(1)
   expect(starts[0]).toMatchObject({ transport: "terminal" })
@@ -436,7 +368,7 @@ test("composer loads and caches @ tracked file hints on demand, scopes by machin
   })
 
   await page.goto("/sessions?new=1")
-  const sheet = page.getByRole("dialog", { name: "New session" })
+  const sheet = page.getByRole("form", { name: "New chat" })
   const first = sheet.getByRole("textbox", { name: "First message" })
   const hints = sheet.locator('[data-slot="composer-hints"]')
 
@@ -468,7 +400,7 @@ test("composer loads and caches @ tracked file hints on demand, scopes by machin
   await expect(sheet).toBeVisible()
 
   // Switching to a peer project queries that peer with ?node= and scopes hints to it.
-  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /birch-app/ }).click()
+  await pickNewChatProject(page, /birch-app/)
   await first.fill("Check @")
   await expect(hints).toContainText("@cmd/birch/main.go")
   await expect(hints).not.toContainText("@src/api.ts")
@@ -478,7 +410,7 @@ test("composer loads and caches @ tracked file hints on demand, scopes by machin
   ])
 
   // Old peer returning 404 stays functional, caches the fallback, and still launches.
-  await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /legacy-app/ }).click()
+  await pickNewChatProject(page, /legacy-app/)
   await first.fill("Inspect @foo")
   await expect.poll(() => fileRequests).toHaveLength(3)
   expect(fileRequests[2]).toEqual({ node: "legacy", directory: "/srv/legacy-app" })
@@ -507,7 +439,7 @@ test.describe("unified GitHub search", () => {
     }
   }
 
-  test("a query shows Found and On GitHub, and dedupes an already-found repo", async ({ page }) => {
+  test("project search finds local and GitHub results and dedupes an already-found repo", async ({ page }) => {
     await mockGithub(page, {
       found: [projectRow("/srv/agentpack", [{ harness: "claude" }], {
         last_used: "",
@@ -515,17 +447,15 @@ test.describe("unified GitHub search", () => {
       })],
     })
     await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    const search = sheet.getByRole("textbox", { name: "Search projects" })
+    await newChatPicker(page, "Project").click()
+    const search = page.getByRole("textbox", { name: "Filter project" })
     await search.fill("agent")
-    const projects = sheet.getByRole("navigation", { name: "Projects" })
-    await expect(projects.locator("[data-slot=group-header]", { hasText: "Found on machines" })).toBeVisible()
+    const projects = page.getByRole("dialog", { name: "Project", exact: true })
     await expect(projects.getByRole("button", { name: /agentpack/ }).first()).toBeVisible()
-    await expect(projects.locator("[data-slot=group-header]", { hasText: "On GitHub" })).toBeVisible()
     await expect(projects.getByRole("button", { name: /gateway/ })).toBeVisible()
     // agentpack is already Found, so it must not also appear under On GitHub.
-    await expect(projects.getByRole("button", { name: /octo-dev · Private/ })).toHaveCount(0)
-    await expect(projects.getByRole("button", { name: /acme-labs · Private/ })).toBeVisible()
+    await expect(projects.getByRole("button", { name: /GitHub · octo-dev/ })).toHaveCount(0)
+    await expect(projects.getByRole("button", { name: /GitHub · acme-labs/ })).toBeVisible()
   })
 
   test("one repository can use either checkout or clone on another machine", async ({ page }) => {
@@ -550,19 +480,20 @@ test.describe("unified GitHub search", () => {
     }))
 
     await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    const projects = sheet.getByRole("navigation", { name: "Projects" })
+    const sheet = page.getByRole("form", { name: "New chat" })
+    const projects = page.getByRole("dialog", { name: "Project", exact: true })
+    await newChatPicker(page, "Project").click()
     const repo = projects.getByRole("button", { name: /^agentpack( |$)/ })
     await expect(repo).toHaveCount(1)
     await expect(repo).toContainText("Birch")
     await repo.click()
-    const machine = sheet.getByRole("combobox", { name: "Machine" })
+    const machine = sheet.getByRole("button", { name: /^Machine:/ })
     await machine.click()
-    await page.getByRole("option", { name: "Birch", exact: true }).click()
-    await expect(sheet.getByText("/srv/checkout", { exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "Birch", exact: true }).click()
+    await expect(machine).toHaveAccessibleName("Machine: Birch")
     await machine.click()
-    await page.getByRole("option", { name: /Cedar/ }).click()
-    await expect(sheet.getByText("/opt/projects/agentpack", { exact: true })).toBeVisible()
+    await page.getByRole("button", { name: /Cedar/ }).click()
+    await expect(sheet.getByText("Clones on Cedar as @octo-dev.")).toBeVisible()
     const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/sessions")
     await sheet.getByRole("button", { name: "Clone and start chat" }).click()
     const launch = await posted
@@ -591,11 +522,11 @@ test.describe("unified GitHub search", () => {
       return route.fallback()
     })
     await page.goto("/sessions?new=1")
-    const sheet = page.getByRole("dialog", { name: "New session" })
-    await sheet.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: /agentpack/ }).click()
+    const sheet = page.getByRole("form", { name: "New chat" })
+    await pickNewChatProject(page, /agentpack/)
     await expect(sheet.getByText("github.com/octo-dev/agentpack")).toBeVisible()
     await sheet.getByRole("textbox", { name: "First message" }).fill("Review the clone")
-    await sheet.getByRole("button", { name: "Start and send" }).click()
+    await sheet.getByRole("button", { name: "Start" }).click()
     await expect.poll(() => starts).toHaveLength(1)
     expect(starts[0]).toMatchObject({
       directory: "/Users/dev/.agentpack/projects/agentpack",

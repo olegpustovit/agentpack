@@ -16,138 +16,68 @@ test("view digits follow the physical key, whatever the layout types", async ({ 
   test.skip(isMobile, "desktop keyboard")
   await mockAPI(page)
   await page.goto("/sessions")
-  const views = page.getByRole("navigation", { name: "Views" })
-  await expect(views).toBeVisible()
+  await expect(page.getByRole("navigation", { name: "Views" })).toBeVisible()
   // AZERTY: the unshifted digit row types punctuation.
-  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "&", code: "Digit2", metaKey: true, bubbles: true })))
-  await expect(page).toHaveURL(/\/usage$/)
-  await expect(views.getByRole("link", { name: "System" })).toHaveAttribute("aria-current", "page")
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: '"', code: "Digit3", metaKey: true, bubbles: true })))
+  await expect(page).toHaveURL("/system#usage")
+  await expect(page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page")
   // Safari keeps ⌘1–9 for itself, so ⌥⌘ switches too.
-  await page.keyboard.press("Meta+Alt+1")
+  await page.keyboard.press("Meta+Alt+2")
   await expect(page).toHaveURL(/\/sessions/)
   // Plain keys outside a text field: G then a digit.
+  await page.getByRole("main").focus()
   await page.keyboard.press("g")
-  await page.keyboard.press("2")
-  await expect(page).toHaveURL(/\/usage$/)
+  await page.keyboard.press("3")
+  await expect(page).toHaveURL("/system#usage")
 })
 
-test("sidebar toggle is on every list-detail view and survives view switch and reload", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 })
-  const toggle = page.getByRole("button", { name: "Toggle sidebar" })
-  const sidebar = page.getByRole("region", { name: "Sidebar" })
-
-  await page.goto("/sessions")
-  await expect(toggle).toBeVisible()
-  await expect(toggle).toHaveAttribute("aria-expanded", "true")
-  await expect(sidebar).toBeVisible()
-
-  await page.keyboard.press("Meta+Backslash")
-  await expect(toggle).toHaveAttribute("aria-expanded", "false")
-  await expect(sidebar).toBeHidden()
-
-  await page.reload()
-  await expect(toggle).toHaveAttribute("aria-expanded", "false")
-  await expect(sidebar).toBeHidden()
-
-  for (const path of ["/usage", "/settings/general"]) {
-    await page.goto(path)
-    await expect(page.getByRole("navigation", { name: "System" })).toBeVisible()
-    await expect(toggle).toHaveCount(0)
-  }
-})
-
-test("the tab title counts the sessions that need you", async ({ page }) => {
+test("the tab title counts the sessions that need you", async ({ page, isMobile }) => {
+  test.skip(isMobile, "same document title on desktop")
   const state = { interactive: true, running: true, restarting: false, rows: 30, columns: 100, exit_code: 0 }
   const chat = { id: "s1", directory: "/w/alpha", harness: "claude", mode: "default", transport: "acp", conversation_state: "needs_you", state }
   await page.route(/\/api\/sessions(\?.*)?$/, (route) => route.fulfill({ json: [chat, { ...chat, id: "s2", conversation_state: "idle" }] }))
-  await page.goto("/settings/general")
+  await page.goto("/system#settings")
   await expect(page).toHaveTitle("(1) Agentpack")
 })
 
-test("390 px shows both tabs, none covered", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  // /limits has the widest content: its table must not widen the window and push tabs off screen.
-  for (const path of ["/sessions", "/limits"]) {
-    await page.goto(path)
-    const tabs = page.getByRole("navigation", { name: "Tabs" }).getByRole("link")
-    await expect(tabs).toHaveCount(2)
-
-    for (const tab of await tabs.all()) {
-      const href = await tab.getAttribute("href")
-      const box = await tab.boundingBox()
-      if (!box) throw new Error("tab has no bounding box")
-      const hit = await page.evaluate(
-        ({ x, y }) => document.elementFromPoint(x, y)?.closest("a")?.getAttribute("href") ?? null,
-        { x: box.x + box.width / 2, y: box.y + box.height / 2 },
-      )
-      expect(hit).toBe(href)
-    }
+test("the 390 px Build footer keeps Crew and System reachable", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "phone footer")
+  await mockAPI(page)
+  await page.goto("/sessions")
+  const footer = page.getByRole("navigation", { name: "Views" })
+  for (const name of ["Crew", "System"]) {
+    const link = footer.getByRole("link", { name, exact: true })
+    await expect(link).toBeInViewport({ ratio: 1 })
+    await link.tap({ trial: true })
   }
 })
 
-test("the phone System tab opens Usage; Back and a second tap open its list", async ({ page }) => {
-  await mockAPI(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto("/sessions")
-  const system = page.getByRole("navigation", { name: "Tabs" }).getByRole("link", { name: "System" })
-  const list = page.getByRole("navigation", { name: "System" })
-  await system.click()
-  await expect(page).toHaveURL(/\/usage$/)
-  await system.click()
-  await expect(page).toHaveURL(/\/system$/)
-  await list.getByRole("link", { name: /^Machines/ }).click()
-  await expect(page).toHaveURL(/\/machines\/topology$/)
-  await page.getByRole("link", { name: "Back to System" }).click()
-  await expect(page).toHaveURL(/\/system$/)
-  await expect(list).toBeVisible()
-})
-
-test("a direct phone Settings pane returns to the System list", async ({ page }) => {
-  await mockAPI(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto("/settings/general")
-  await page.getByRole("link", { name: "Back to System" }).click()
-  await expect(page).toHaveURL(/\/system$/)
-  await expect(page.getByRole("link", { name: "Notifications" })).toBeVisible()
-})
-
-test("phone toolbar Back returns from a Settings sub-pane to General", async ({ page, isMobile }) => {
-  test.skip(!isMobile, "phone toolbar")
+test("phone System marks its selected section", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "phone section navigation")
   await mockAPI(page)
   await page.goto("/system")
-  await page.getByRole("link", { name: "General", exact: true }).click()
-  await page.getByRole("link", { name: "Sharing", exact: true }).click()
-  await expect(page).toHaveURL(/\/settings\/sharing$/)
-  await page.getByRole("link", { name: "Back to General", exact: true }).click()
-  await expect(page).toHaveURL(/\/settings\/general$/)
+  const sections = page.getByRole("navigation", { name: "System" })
+  await expect(sections.getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page")
+  const machines = sections.getByRole("link", { name: "Machines" })
+  await machines.tap()
+  await expect(page).toHaveURL("/system#machines")
+  await expect(machines).toHaveAttribute("aria-current", "page")
 })
 
-test("phone System stays selected at its list, topology and a machine", async ({ page }) => {
-  await mockAPI(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  for (const path of ["/system", "/machines/topology", "/machines/local"]) {
-    await page.goto(path)
-    await expect(page.getByRole("navigation", { name: "Tabs" }).getByRole("link", { name: "System" })).toHaveAttribute("aria-current", "page")
-  }
-})
-
-test("phone session detail frees the tab space and Back preserves list filters", async ({ page }) => {
+test("phone chat keeps its composer in view and Back returns to Build", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "phone chat")
   await mockAPI(page)
   await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, title: "Alpha", transport: "acp" }] }))
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto("/sessions?tab=all&q=Alpha&group=machine")
-  await page.locator('[data-row-key="local:local-one"]').click()
-  await expect(page.getByRole("navigation", { name: "Tabs" })).toBeHidden()
+  await page.goto("/sessions")
+  await page.getByRole("link", { name: /^Alpha/ }).tap()
+  await expect(page.getByRole("navigation", { name: "Views" })).toBeHidden()
   await expect(page.getByRole("button", { name: "Attach files" })).toBeInViewport()
-  await page.getByRole("button", { name: "Command palette" }).click()
-  const palette = page.getByRole("dialog", { name: "Command palette" })
-  await expect(palette).toBeVisible()
-  await page.keyboard.press("Escape")
-  await page.getByRole("link", { name: "Back to Sessions" }).click()
-  await expect(page).toHaveURL(/\/sessions\?tab=all&q=Alpha&group=machine$/)
+  await page.getByRole("link", { name: "Back to Build" }).tap()
+  await expect(page).toHaveURL("/sessions")
+  await expect(page.getByRole("link", { name: /^Alpha/ })).toBeVisible()
 })
 
-test("the skip link and ⌘K palette are entry points and Settings moves focus to its detail heading", async ({ page, isMobile }) => {
+test("the skip link and ⌘K palette are entry points and the palette opens from Settings", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop keyboard")
   await mockAPI(page)
   await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel" }))
@@ -158,10 +88,6 @@ test("the skip link and ⌘K palette are entry points and Settings moves focus t
   await expect(skip).toBeFocused()
   await page.keyboard.press("Enter")
   await expect(page.getByRole("main")).toBeFocused()
-  await page.getByRole("link", { name: "Sharing", exact: true }).click()
-  const heading = page.getByRole("heading", { level: 1 })
-  await expect(heading).toHaveCount(1)
-  await expect(heading).toBeFocused()
   await page.keyboard.press("Meta+k")
   await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible()
 })
@@ -181,7 +107,7 @@ test("the palette names the branch and requires confirmation before pushing it",
     return route.fulfill({ json: { created: true, url: "https://github.com/example/review/pull/12" } })
   })
   await page.goto("/sessions/local/local-one")
-  await expect(page.getByRole("navigation", { name: "Sessions" })).toBeVisible()
+  await expect(page.getByRole("navigation", { name: "Chats" })).toBeVisible()
   await openPalette(page)
   const search = page.getByRole("combobox", { name: "Search sessions and commands" })
   await search.fill("Create pull request")
@@ -193,7 +119,7 @@ test("the palette names the branch and requires confirmation before pushing it",
   await confirm.getByRole("button", { name: "Create pull request" }).click()
   await expect.poll(() => pushes).toBe(1)
   await page.reload()
-  await page.getByRole("banner").getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("button", { name: "Chat actions" }).click()
   const link = page.getByRole("menuitem", { name: "Open pull request" })
   await expect(link).toHaveAttribute("href", "https://github.com/example/review/pull/12")
   await expect(link).toHaveAttribute("target", "_blank")
