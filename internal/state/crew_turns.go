@@ -170,7 +170,6 @@ type CrewTurnExecution struct {
 	Receipt   json.RawMessage `json:"receipt"`
 	Usage     CrewTurnUsage   `json:"usage"`
 	Rev       int64           `json:"rev"`
-	Visible   bool            `json:"-"`
 }
 
 type CrewTurnUsage struct {
