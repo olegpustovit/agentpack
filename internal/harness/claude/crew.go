@@ -81,6 +81,7 @@ func launchCrew(ctx base.LaunchContext) (base.ACPLaunch, error) {
 		"TMPDIR=" + setup.Home,
 		"TEMP=" + setup.Home,
 		"TMP=" + setup.Home,
+		"CLAUDE_CODE_TMPDIR=" + setup.Home,
 		"PWD=" + ctx.WorkspaceRoot,
 		"CLAUDE_CODE_EXECUTABLE=" + setup.Claude,
 		"CLAUDE_CODE_OAUTH_TOKEN=" + setup.OAuthToken,
