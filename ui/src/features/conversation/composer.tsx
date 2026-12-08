@@ -27,8 +27,8 @@ import { cn } from "@/lib/utils"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
 import { ContextMeter } from "./context-meter"
-import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
-import { ComposerHintsMenu } from "./composer-hints-menu"
+import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
 import { mentionHints } from "@/features/threads/context"
 import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadConversationBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
@@ -449,12 +449,10 @@ export function Composer({
       setDraft("")
       return
     }
-    const head = applyHint(beforeCaret, hint)
-    const tail = draft.slice(caretAt)
-    const next = head + (tail.startsWith(" ") ? tail.slice(1) : tail)
-    setDraft(next)
-    setCaret({ draft: next, at: head.length })
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(head.length, head.length))
+    insertComposerHint(inputRef.current, draft, caretAt, hint, (value, at) => {
+      setDraft(value)
+      setCaret({ draft: value, at })
+    })
   }
   return (
     <div

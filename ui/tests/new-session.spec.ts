@@ -395,12 +395,19 @@ test("composer loads and caches @ tracked file hints on demand, scopes by machin
   expect(fileRequests).toEqual([{ node: null, directory: "/work/local-app" }])
 
   await first.press("ArrowDown")
+  await page.clock.install()
+  await page.clock.pauseAt(Date.now() + 1_000)
   await first.press("Tab")
   await expect(first).toHaveValue("Contact dev@example.com about @src/api.ts ")
   await expect(hints).toHaveCount(0)
 
+  // Start the next mention before the browser paints the accepted one.
+  await first.pressSequentially("@")
+  await page.clock.runFor(32)
+  await first.pressSequentially("re")
+  await page.clock.resume()
+  await expect(first).toHaveValue("Contact dev@example.com about @src/api.ts @re")
   // Reopening @ reuses the cache; Escape dismisses only the hints menu.
-  await first.pressSequentially("@re")
   await expect(hints).toContainText("@README.md")
   expect(fileRequests).toHaveLength(1)
   await first.press("Escape")

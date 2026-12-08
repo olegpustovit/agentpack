@@ -24,8 +24,8 @@ import { MACHINE } from "@/features/git-identities/model"
 import { isFolderPath } from "./folder-path"
 import { useMachineQueries, useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { agentsQuery } from "@/features/agents/queries"
-import { applyHint, atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import { ModelEffortControl, PermissionControl, useConfigControls } from "@/features/conversation/chat-config"
 import { configRole, parseConfigOptions, type ConfigValues } from "@/features/conversation/config-options"
 import { agentSnapshotQuery } from "@/features/conversation/queries"
@@ -378,14 +378,9 @@ export function NewChat(props: {
 
   function pickHint(hint: ComposerHint) {
     setHintIndex(0)
-    const head = applyHint(beforeCaret, hint)
-    const tail = prompt.slice(caretAt)
-    const next = head + (tail.startsWith(" ") ? tail.slice(1) : tail)
-    setPrompt(next)
-    setCaret({ draft: next, at: head.length })
-    requestAnimationFrame(() => {
-      promptRef.current?.focus()
-      promptRef.current?.setSelectionRange(head.length, head.length)
+    insertComposerHint(promptRef.current, prompt, caretAt, hint, (draft, at) => {
+      setPrompt(draft)
+      setCaret({ draft, at })
     })
   }
 

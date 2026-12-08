@@ -1,8 +1,8 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { RowSkeleton } from "@/components/kit/feedback"
-import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import { crewErrorText, useCrewAgents } from "@/features/crew/queries"
 import { hero, pane, pick, primary } from "@/features/sessions/galley"
 import { Picker } from "@/features/sessions/picker"
@@ -36,10 +36,10 @@ export function NewThread({ first: wanted }: { first?: string }) {
   const hints = closed ? [] : mentionHints(text.slice(0, caret), members.map((agent) => agent.name))
   const active = Math.min(hint, Math.max(hints.length - 1, 0))
   const pickHint = (chosen: ComposerHint) => {
-    const head = applyHint(text.slice(0, caret), chosen)
-    changeText(head + text.slice(caret).replace(/^ /, ""))
-    setCaret(head.length)
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(head.length, head.length))
+    insertComposerHint(inputRef.current, text, caret, chosen, (value, at) => {
+      changeText(value)
+      setCaret(at)
+    })
   }
   const missing = !text.trim() ? "Write a message first." : !picked.length && !agentsQuery.isPending ? "Choose an agent first." : ""
   const choice = (id: string) => {

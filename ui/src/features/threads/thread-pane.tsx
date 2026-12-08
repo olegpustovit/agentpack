@@ -5,8 +5,8 @@ import { useEffect, useRef, useState } from "react"
 import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import type { ThreadItem } from "@/features/conversation/model"
 import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
 import { crewErrorText, projectLabel, useCrewAgents, type CrewAgent } from "@/features/crew/queries"
@@ -336,14 +336,10 @@ function Conversation({ threadId }: { threadId: string }) {
   const canSend = Boolean(draft.trim()) && !unavailable
 
   const pickHint = (chosen: ComposerHint) => {
-    const head = applyHint(draft.slice(0, caret), chosen)
-    const next = head + draft.slice(caret).replace(/^ /, "")
-    changeDraft(next)
-    setCaret(head.length)
     setHintIndex(0)
-    requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.setSelectionRange(head.length, head.length)
+    insertComposerHint(inputRef.current, draft, caret, chosen, (value, at) => {
+      changeDraft(value)
+      setCaret(at)
     })
   }
 

@@ -1,6 +1,22 @@
+import { flushSync } from "react-dom"
 import { menuSurface } from "@/components/kit/overlays"
 import { cn } from "@/lib/utils"
-import type { ComposerHint } from "./composer-hints"
+import { applyHint, type ComposerHint } from "./composer-hints"
+
+export function insertComposerHint(
+  field: HTMLTextAreaElement | null,
+  draft: string,
+  caret: number,
+  hint: ComposerHint,
+  update: (value: string, caret: number) => void,
+) {
+  const head = applyHint(draft.slice(0, caret), hint)
+  const next = head + draft.slice(caret).replace(/^ /, "")
+  // React must commit the value before we move the caret, in the same event as the pick.
+  flushSync(() => update(next, head.length))
+  field?.focus()
+  field?.setSelectionRange(head.length, head.length)
+}
 
 // The matched part of a command, underlined.
 function Match({ value, query }: { value: string; query: string }) {
