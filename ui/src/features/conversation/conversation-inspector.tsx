@@ -6,6 +6,7 @@ import type { SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
+import { word } from "@/features/sessions/galley"
 import type { ThreadState } from "./model"
 import { groupByPath, listDiffChanges } from "./diff-summary"
 import { SessionGitSection } from "@/features/git-identities/commits-as"
@@ -16,6 +17,7 @@ export function ConversationInspector({
   info,
   machine,
   open,
+  onClose,
   offline = false,
   sessionId,
   readOnly,
@@ -26,6 +28,7 @@ export function ConversationInspector({
   info?: SessionInfo
   machine: string
   open: boolean
+  onClose?: () => void
   offline?: boolean
   sessionId?: string
   readOnly?: boolean
@@ -51,6 +54,8 @@ export function ConversationInspector({
         open && "max-[1040px]:absolute max-[1040px]:inset-y-0 max-[1040px]:right-0 max-[1040px]:z-30 max-[1040px]:max-w-[calc(100vw-64px)]",
       )}
     >
+      {/* Overlaying a narrow window, it covers the chat menu that opened it. */}
+      <button type="button" className={cn(word, "self-end px-(--s5) min-[1041px]:hidden")} onClick={onClose}>Hide details</button>
       {/* Xcode-style inspector: dividers run the full width between sections, never above the first one,
           and every section carries the same inset, so the column reads as one ruled list. */}
       <div id="conversation-inspector-content" className="flex min-w-0 flex-col text-(length:--fs-sm) [&>*]:px-(--s5) [&>section]:py-(--s5) [&>section:first-of-type]:pt-(--s6)">

@@ -103,6 +103,8 @@ export function RequestDock({ items, machine, sessionId, agent, who, scope }: { 
         function onAnswer(active: boolean) {
           if (item.seq === undefined) return
           const seq = item.seq
+          // A failed answer rolls back: bring its card, with the error, back in front.
+          if (!active) setSelected(seq)
           setAnswered((current) => {
             const other = current.filter((id) => id !== seq)
             return active ? [...other, seq] : other
@@ -679,6 +681,7 @@ export default function ConversationPane({
           info={info}
           machine={machine}
           open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
           offline={offline}
           sessionId={sessionId}
           readOnly={readOnly || needsUpdate}

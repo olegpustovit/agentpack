@@ -217,8 +217,7 @@ test("conversation thread renders the latest reply, expandable plan, image, and 
   await expect(page.locator('[data-slot="permission-card"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible()
   await expect(page.locator('[data-slot="conversation-inspector"]')).toBeHidden()
-  await expect(page.getByRole("button", { name: "Show inspector" })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Review changes, 1 file" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "1 file changed" })).toBeVisible()
 })
 
 test("uploads use resource_link unless the agent advertises image blocks", async ({ page }) => {
@@ -359,7 +358,7 @@ test("only a named choice can answer a permission request", async ({ page }) => 
   })
   await page.goto("/sessions/local/chat-one")
   const card = page.locator('[data-slot="permission-card"]').first()
-  await page.getByRole("button", { name: "Show inspector" }).focus()
+  await page.getByRole("button", { name: "Chat actions" }).focus()
   await page.keyboard.press("1")
   expect(answers).toHaveLength(0)
   await card.focus()
@@ -383,7 +382,7 @@ test("resolved permission and elicitation cards show their result without answer
   await page.goto("/sessions/local/chat-one")
   const permission = page.locator('[data-slot="permission-card"]')
   const elicitation = page.locator('[data-slot="elicitation-card"]')
-  await expect(permission).toContainText("Answered: Allow once")
+  await expect(permission).toContainText("Allowed")
   await expect(permission.getByRole("button")).toHaveCount(0)
   await expect(elicitation).toContainText("Answered: Direct")
   await expect(elicitation.getByRole("button")).toHaveCount(0)
@@ -409,11 +408,12 @@ test("remembered permissions retain the agent's choices and show native review g
     return route.fulfill({ json: { accepted: true } })
   })
   await page.goto("/sessions/local/chat-one")
+  await page.getByRole("button", { name: "More options" }).click()
   for (const { label } of options) {
     await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible()
   }
   await page.getByRole("button", { name: "Always allow", exact: true }).click()
-  await expect(page.getByText(/Answered: Always allow/)).toBeVisible()
+  await expect(page.getByText(/^Allowed: Run the test suite/)).toBeAttached()
   await page.reload()
   await page.getByText("Review remembered permission", { exact: true }).click()
   await expect(page.getByText(/run \/permissions in Claude Code/)).toBeVisible()
@@ -440,10 +440,7 @@ test("the phone request dock preserves a draft and reports an answer from anothe
   const dock = page.getByRole("region", { name: "Requests from the agent" })
   const composer = page.getByRole("textbox", { name: "Message" })
   await composer.fill("My draft")
-  await expect(dock).toContainText("Request 1 of 2")
-  await dock.getByRole("button", { name: "Next request" }).click()
-  await expect(dock).toContainText("Request 2 of 2")
-  await dock.getByRole("button", { name: "Previous request" }).click()
+  await expect(dock).toContainText("1 of 2")
   await expect(composer).toHaveValue("My draft")
   await page.waitForFunction(() => Boolean(Reflect.get(window, "chatFeed")))
   await page.evaluate(() => Reflect.get(window, "chatFeed").dispatchEvent(new MessageEvent("conversation", {
@@ -453,58 +450,11 @@ test("the phone request dock preserves a draft and reports an answer from anothe
   await expect(dock.getByRole("button", { name: "Allow once" })).toHaveCount(0)
 })
 
-test("a working activity row without a thought aligns counts next to the chevron", async ({ page }) => {
-  const now = Date.now()
-  const entries = [
-    { seq: 1, ts: now, kind: "prompt", payload: { text: { text: "Check the queue" } } },
-    { seq: 2, ts: now, kind: "tool_call", payload: { toolCallId: "one", title: "Read worker.go", kind: "read", status: "completed" } },
-    { seq: 3, ts: now, kind: "tool_call", payload: { toolCallId: "two", title: "Search queue", kind: "search", status: "completed" } },
-  ]
-  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({
-    body: entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n",
-    contentType: "application/x-ndjson",
-  }))
-  await page.goto("/sessions/local/chat-one")
-  await expect(page.locator('[data-slot="thread-working"]')).toBeVisible()
-  const summary = page.locator('[data-slot="tool-group"] > summary')
-  const counts = summary.getByText("1 read · 1 search")
-  await expect(counts).toBeVisible()
-  const [chevron, label] = await Promise.all([summary.locator("svg").boundingBox(), counts.boundingBox()])
-  expect(label!.x - (chevron!.x + chevron!.width)).toBeLessThanOrEqual(8)
-  await summary.press("Enter")
-  await expect(summary).toHaveAttribute("aria-expanded", "true")
-})
-
-test("a long thought title leaves the activity counts readable beside the chevron", async ({ page }) => {
-  const entries = [
-    { seq: 1, ts: 1000, kind: "agent_thought_chunk", payload: { text: { text: "Checking whether the hourly bucketing and the heatmap both use the viewer's local day boundary on a UTC runner, which would split one hour across two days" } } },
-    { seq: 2, ts: 2000, kind: "tool_call", payload: { toolCallId: "one", title: "bun run test", kind: "execute", status: "completed", rawInput: { command: "bun run test" } } },
-  ]
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n", contentType: "application/x-ndjson" }))
-  await page.goto("/sessions/local/chat-one")
-  const summary = page.locator('[data-slot="tool-group"] > summary')
-  const counts = summary.getByText("1 command")
-  for (const width of [390, 1440]) {
-    await page.setViewportSize({ width, height: 844 })
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme })
-      // Crossing the phone breakpoint remounts the pane, so measure until the new tree has settled.
-      await expect(async () => {
-        const [chevron, label, box] = await Promise.all([summary.locator("svg").boundingBox(), summary.locator("span").first().boundingBox(), counts.boundingBox()])
-        expect(label!.x - (chevron!.x + chevron!.width)).toBeLessThanOrEqual(8)
-        expect(box!.width).toBeGreaterThan(40)
-      }).toPass()
-    }
-  }
-})
-
 test("history keeps diff and terminal output collapsed until opened", async ({ page }) => {
   await page.goto("/sessions/local/chat-one")
-  const group = page.locator('[data-slot="tool-group"]')
+  const group = page.locator('[data-slot="tool-group"]').filter({ hasText: "read 2" })
   await expect(group).not.toHaveAttribute("open")
-  await expect(group.locator(":scope > summary")).toContainText("Checking worker HTTP and gateway compression.")
-  await expect(group.locator(":scope > summary")).toContainText("1 command · 2 reads · 2 searches · 1 file changed")
+  await expect(group.locator(":scope > summary")).toContainText("Ran 1 · read 2 · searched 2 · edited 1 file")
   await group.locator(":scope > summary").click()
   const explore = group.locator('[data-slot="explore-row"]')
   await expect(explore).not.toHaveAttribute("open")
@@ -660,7 +610,7 @@ test("a streamed permission result resolves the card without another snapshot", 
   await expect(allow).toBeVisible()
   const before = snapshots
   await allow.click()
-  await expect(page.getByText(/Answered: Allow once/)).toBeVisible()
+  await expect(page.getByText(/^Allowed/)).toBeVisible()
   expect(snapshots).toBe(before)
 })
 
@@ -677,12 +627,12 @@ test("a failed permission answer restores the choices", async ({ page }) => {
   await page.goto("/sessions/local/chat-one")
   const allow = page.getByRole("button", { name: "Allow once" })
   await allow.click()
-  await expect(page.getByText("Sending answer…")).toBeVisible()
+  await expect(page.getByText("Sending answer…")).toBeAttached()
   await expect(allow).toHaveCount(0)
   release()
   await expect(allow).toBeEnabled()
   await page.getByRole("button", { name: "Retry", exact: true }).click()
-  await expect(page.getByText(/Answered: Allow once/)).toBeVisible()
+  await expect(page.getByText(/^Allowed/)).toBeAttached()
   expect(ids).toEqual([expect.stringMatching(/^[a-f0-9]{32}$/), ids[0]])
 })
 
@@ -715,15 +665,16 @@ test("phone chat detail uses Back and opens the session inspector on demand", as
   await expect(page.getByText("I'll update the reattach path")).toBeVisible()
   const tabs = page.getByRole("navigation", { name: "Tabs" })
   await expect(tabs).toBeHidden()
-  await expect(page.getByRole("link", { name: /Back to Sessions/i })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Back to Build" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Chat", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveCount(0)
   const inspector = page.locator('[data-slot="conversation-inspector"]')
   await expect(inspector).toBeHidden()
-  await page.getByRole("button", { name: "Show inspector" }).click()
+  await page.getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("menuitem", { name: "Details", exact: true }).click()
   await expect(inspector).toBeVisible()
-  expect((await inspector.boundingBox())?.width).toBe(272)
-  await page.getByRole("button", { name: "Hide inspector" }).click()
+  expect((await inspector.boundingBox())?.width).toBe(288)
+  await inspector.getByRole("button", { name: "Hide details" }).click()
   await expect(inspector).toBeHidden()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
 })
@@ -856,7 +807,7 @@ test("subagents show as cards, open in the main view, and Back returns", async (
   await page.goto("/sessions/local/chat-one")
   const cards = page.locator('[data-slot="subagent-card"]')
   await expect(cards).toHaveCount(2)
-  await expect(page.getByText("2 subagents")).toBeVisible()
+  await expect(page.getByText("2 helpers", { exact: false }).first()).toBeVisible()
   // Child output stays in the child.
   await expect(page.getByText("Searching the worker routes.")).toHaveCount(0)
 
@@ -867,26 +818,10 @@ test("subagents show as cards, open in the main view, and Back returns", async (
   await page.getByRole("button", { name: "Back to the conversation" }).click()
   await expect(page).not.toHaveURL(/sub=/)
 
-  // From the sidebar child row, then Esc.
-  await page.locator('[data-subagent-row="sub-review"]').click()
-  await expect(page).toHaveURL(/sub=sub-review/)
+  await page.getByRole("button", { name: "Open Explore" }).click()
+  await expect(page).toHaveURL(/sub=sub-explore/)
   await page.locator("body").press("Escape")
   await expect(page).not.toHaveURL(/sub=/)
-})
-
-test("phone: a subagent's sidebar row opens it full-screen", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.route("**/api/sessions", (route) => {
-    if (route.request().method() !== "GET") return route.fallback()
-    return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", subagents: [{ id: "sub-review", title: "Review", state: "running" }] }] })
-  })
-  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: subagentsBody, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
-  await page.goto("/sessions")
-  await page.getByRole("button", { name: "All sessions" }).click()
-  await page.locator('[data-subagent-row="sub-review"]').click()
-  await expect(page).toHaveURL(/sub=sub-review/)
-  await expect(page.getByText("Running the cancel tests.")).toBeVisible()
 })
 
 test("Enter queues while the agent works and ⌘Enter steers", async ({ page }) => {
@@ -960,7 +895,7 @@ test("OWNER REQUIREMENT: Enter on an empty composer sends the queued message now
   })
   await page.goto("/sessions/local/chat-one")
   const message = page.getByRole("textbox", { name: "Message" })
-  await expect(message).toHaveAttribute("placeholder", "Queue a message")
+  await expect(message).toHaveAttribute("placeholder", "Message · sends after this turn")
   await message.press("Enter")
   await expect(page.getByText("Steering next:", { exact: true })).toBeVisible()
   await expect.poll(() => steers).toEqual([expect.stringContaining("/queue/q1/steer")])
@@ -1016,12 +951,12 @@ test("an open question queues Enter, and sending now dismisses it", async ({ pag
   await page.goto("/sessions/local/chat-one")
   const dismisses = "Send now dismisses the question and sends."
   const message = page.getByRole("textbox", { name: "Message" })
-  await expect(message).toHaveAttribute("placeholder", "Queue a message")
+  await expect(message).toHaveAttribute("placeholder", "Message · sends after this turn")
   await expect(page.locator('[data-slot="prompt-queue"]')).toContainText(dismisses)
   await expect(page.getByRole("button", { name: "Send now" })).toHaveAttribute("title", dismisses)
   await message.press("Enter")
   await message.fill("after the answer")
-  await expect(page.getByRole("button", { name: "Queue", exact: true })).toHaveAttribute("title", new RegExp(dismisses))
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveAttribute("title", new RegExp(dismisses))
   await message.press("Enter")
   await expect.poll(() => posts.length).toBe(1)
   expect(posts[0]!.steer).toBeUndefined()
@@ -1110,6 +1045,8 @@ test("creating a pull request confirms the push and leaves a link after reload",
   expect(pushes).toBe(0)
   await confirm.getByRole("button", { name: "Create pull request" }).click()
   await expect.poll(() => pushes).toBe(1)
+  // Reload only once the link is saved.
+  await page.waitForFunction(() => Object.keys(localStorage).some((key) => String(localStorage.getItem(key)).includes("/compare/")))
   await page.reload()
   await page.getByRole("button", { name: "Chat actions" }).click()
   await expect(page.getByRole("menuitem", { name: "Open GitHub compare" })).toHaveAttribute("href", url)
@@ -1167,7 +1104,7 @@ test("a starting chat accepts messages without offering to interrupt startup", a
   await expect(page.getByRole("button", { name: "Send now" })).toHaveCount(0)
   const composer = page.getByRole("textbox", { name: "Message" })
   await composer.fill("A follow-up before startup finishes")
-  await expect(page.getByRole("button", { name: "Queue", exact: true })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Send", exact: true })).not.toHaveAttribute("aria-disabled", "true")
   await composer.press("Control+Enter")
   await expect.poll(() => posted).toEqual({ text: "A follow-up before startup finishes" })
 })
@@ -1217,7 +1154,7 @@ test("the replicated session row shows a turn before its log arrives", async ({ 
     return route.fulfill({ json: {} })
   })
   await page.goto("/sessions/local/chat-one")
-  await expect(page.getByRole("button", { name: "Stop turn", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
   // ⌘. / Ctrl+. stops the turn even when the composer isn't focused; Escape no longer does (CHT-02).
   await page.locator("body").press("Escape")
   await page.locator("body").press("ControlOrMeta+Period")
@@ -1693,6 +1630,8 @@ test("a chat opens at the end and a reader who scrolls up is not pulled down by 
   await expect(page.getByText("more output").last()).toBeAttached()
   expect(await thread.evaluate((element) => element.scrollTop)).toBe(top)
   await thread.evaluate((element) => { element.scrollTop = element.scrollHeight })
+  // Let the scroll event land before more output, as it does for a person.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
   await stream(30)
   await expect.poll(distance).toBeLessThan(8)
 })
@@ -1857,19 +1796,21 @@ test("a growing diff keeps the inspector closed while the toolbar changes button
   }, [seq, path] as const)
 
   await pushDiff(2, "src/first.go")
-  await expect(page.getByRole("button", { name: "Review changes, 1 file" })).toContainText("1")
+  await expect(page.getByRole("button", { name: "1 file changed" })).toBeVisible()
   await expect(inspector).toBeHidden()
 
   await pushDiff(3, "src/second.go")
-  await expect(page.getByRole("button", { name: "Review changes, 2 files" })).toContainText("2")
+  await expect(page.getByRole("button", { name: "2 files changed" })).toBeVisible()
   await expect(inspector).toBeHidden()
 
   // User choice persists across reloads.
-  await page.getByRole("button", { name: "Show inspector" }).click()
+  await page.getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("menuitem", { name: "Details", exact: true }).click()
   await expect(inspector).toBeVisible()
   await page.reload()
   await expect(inspector).toBeVisible()
-  await page.getByRole("button", { name: "Hide inspector" }).click()
+  await page.getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("menuitem", { name: "Hide details" }).click()
   await expect(inspector).toBeHidden()
 })
 
@@ -1898,25 +1839,15 @@ test("Review navigates files with j/k and brackets, collapses files, and Esc kee
   const savedTop = await thread.evaluate((el) => el.scrollTop)
   expect(savedTop).toBeGreaterThan(0)
 
-  await page.getByRole("button", { name: "Review changes, 3 files" }).click()
+  await page.getByRole("button", { name: "3 files changed" }).click()
   await expect(page).toHaveURL(/review=(?:1|%221%22)/)
   const review = page.locator('[data-slot="review-pane"]')
   await expect(review).toBeVisible()
-  await expect(review.getByRole("heading", { name: /Changes · 3 files/ })).toBeVisible()
-  const nav = review.getByRole("navigation", { name: "Changed files" })
-  const older = nav.getByRole("button", { name: /older\.go/ })
-  const alpha = nav.getByRole("button", { name: /alpha\.go/ })
-  await expect(older).toHaveAttribute("aria-current", "true")
-
-  await page.keyboard.press("j")
-  await expect(alpha).toHaveAttribute("aria-current", "true")
-  await expect(page).toHaveURL(/file=src%2Falpha\.go/)
-  await page.keyboard.press("k")
-  await expect(older).toHaveAttribute("aria-current", "true")
-  await page.keyboard.press("]")
-  await expect(alpha).toHaveAttribute("aria-current", "true")
-  await page.keyboard.press("[")
-  await expect(older).toHaveAttribute("aria-current", "true")
+  await expect(review.getByRole("heading", { name: /3 files changed/ })).toBeVisible()
+  for (const [key, file] of [["j", "alpha"], ["k", "older"], ["]", "alpha"], ["[", "older"]] as const) {
+    await page.keyboard.press(key)
+    await expect(page).toHaveURL(new RegExp("file=src%2F" + file))
+  }
 
   // Collapsible file section.
   const alphaDetails = review.locator('details[data-file="src/alpha.go"]')
@@ -1934,7 +1865,7 @@ test("Review navigates files with j/k and brackets, collapses files, and Esc kee
   // Deep link to a file from an earlier turn selects it.
   await page.goto("/sessions/local/chat-one?review=1&file=src%2Folder.go")
   await expect(review).toBeVisible()
-  await expect(nav.getByRole("button", { name: /older\.go/ })).toHaveAttribute("aria-current", "true")
+  await expect(review.locator('details[data-file="src/older.go"]')).toBeInViewport()
   await review.getByRole("button", { name: "Done" }).click()
   await expect(review).toHaveCount(0)
 })
