@@ -16,9 +16,9 @@ const sessionWriteColumns = `id,last_used,folder_id,name,directory,definition_ro
 	transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,title,worktree_of,project_origin,project_key`
 
 // goal, subagents, waiting and an ACP chat's conversation_state are written by its log's sink (storeConversationFold), so upserts never clobber them.
-// Upserts set worktree_of, parent_id, tools, keep_native_subagents, code_mode, replace_shell, git_identity, crew_link and account_private only on insert.
+// Upserts set worktree_of, parent_id, tools, keep_native_subagents, code_mode, replace_shell, git_identity, crew_link, account_private and origin_id only on insert.
 // Tools can change via POST /tools.
-const SessionColumns = sessionWriteColumns + ",node_id,ended_at,archived_at,goal,subagents,waiting,last_event_at,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private"
+const SessionColumns = sessionWriteColumns + ",node_id,ended_at,archived_at,goal,subagents,waiting,last_event_at,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private,origin_id"
 
 // VisibleSessionSQL takes the viewer's account incarnation, or an empty string for no account.
 const VisibleSessionSQL = `(crew_link='' AND account_private=0 OR
@@ -54,11 +54,11 @@ func SessionValues(info SessionInfo) ([]any, error) {
 	return []any{info.ID, SessionTimestamp(info.LastUsed), info.FolderID, info.Name, info.Directory,
 		info.DefinitionRoot, info.Harness, info.Mode, info.Transport, info.AgentSessionID,
 		string(capabilities), info.ConversationState, string(terminal), SessionTimestamp(info.StartedAt),
-		string(owner), info.Title, info.WorktreeOf, info.ProjectOrigin, info.ProjectKey, email, info.ParentID, info.Tools, info.KeepNativeSubagents, info.CodeMode, info.ReplaceShell, SessionTimestamp(info.ClosedAt), info.GitIdentity, crewLink, info.AccountPrivate}, nil
+		string(owner), info.Title, info.WorktreeOf, info.ProjectOrigin, info.ProjectKey, email, info.ParentID, info.Tools, info.KeepNativeSubagents, info.CodeMode, info.ReplaceShell, SessionTimestamp(info.ClosedAt), info.GitIdentity, crewLink, info.AccountPrivate, info.OriginID}, nil
 }
 
-const InsertSessionSQL = `INSERT INTO sessions (` + sessionWriteColumns + `,node_id,owner_email,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,` + state.LocalNodeSQL + `,?,?,?,?,?,?,?,?,?,?)`
+const InsertSessionSQL = `INSERT INTO sessions (` + sessionWriteColumns + `,node_id,owner_email,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private,origin_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,` + state.LocalNodeSQL + `,?,?,?,?,?,?,?,?,?,?,?)`
 
 func UpsertSession(ctx context.Context, db *sql.DB, info SessionInfo) error {
 	args, err := SessionValues(info)
@@ -93,7 +93,7 @@ func ScanSession(row interface{ Scan(...any) error }) (SessionInfo, error) {
 	err := row.Scan(&info.ID, &lastUsed, &info.FolderID, &info.Name, &info.Directory,
 		&info.DefinitionRoot, &info.Harness, &info.Mode, &info.Transport, &info.AgentSessionID,
 		&capabilities, &info.ConversationState, &terminal, &startedAt, &owner, &info.Title, &info.WorktreeOf, &info.ProjectOrigin, &info.ProjectKey, &info.NodeID, &endedAt, &archivedAt,
-		&goal, &subagents, &waiting, &lastEvent, &info.ParentID, &info.Tools, &info.KeepNativeSubagents, &info.CodeMode, &info.ReplaceShell, &closedAt, &info.GitIdentity, &crewLink, &info.AccountPrivate)
+		&goal, &subagents, &waiting, &lastEvent, &info.ParentID, &info.Tools, &info.KeepNativeSubagents, &info.CodeMode, &info.ReplaceShell, &closedAt, &info.GitIdentity, &crewLink, &info.AccountPrivate, &info.OriginID)
 	if err != nil {
 		return info, err
 	}

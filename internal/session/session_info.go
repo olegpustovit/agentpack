@@ -70,6 +70,8 @@ type SessionInfo struct {
 	Waiting []acp.WaitItem `json:"waiting,omitempty"`
 	// ParentID is the chat that owns this shell or whose agent started this helper session.
 	ParentID string `json:"parent_id,omitempty"`
+	// OriginID is the chat whose agent started this top-level chat. Display only: never grants access.
+	OriginID string `json:"origin_id,omitempty"`
 	// Tools lets the chat's agent call the agentpack MCP server.
 	Tools bool `json:"tools,omitempty"`
 	// KeepNativeSubagents is snapshotted at creation. Older sessions default to replacement.

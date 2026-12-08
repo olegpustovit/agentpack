@@ -16,6 +16,7 @@ import { chatShellsQuery } from "@/features/terminal/chat-shells"
 import { rememberChatTerminal, takeChatTerminalCommand, terminalCommandEvent, type TerminalCommand, type TerminalRequest } from "@/features/terminal/shortcuts"
 import { useStartSession } from "@/features/sessions/start"
 import { sessionLabel } from "@/features/sessions/group"
+import { FromChat } from "@/features/sessions/session-row"
 import { sessionsQuery } from "@/features/sessions/queries"
 import { openWaits, waitingDetail } from "@/features/sessions/session-status"
 import { useEventsConnected } from "@/features/events/use-events"
@@ -509,6 +510,7 @@ export default function ConversationPane({
               <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{subagentId ? subagent?.title || "Subagent" : title ?? agentName}</h1>
             )}
             <span className="min-w-0 shrink-[3] truncate text-(length:--t-meta) text-(--text2) max-[760px]:hidden">{[subtitle, branch].filter(Boolean).join(" · ")}</span>
+            {!subagentId && <FromChat id={sessionId} />}
             {!phone && <FromThread sessionId={sessionId} />}
             {info?.archived_at ? <span className="shrink-0 text-(length:--t-meta) text-(--text2)">In History · read-only</span> : offline ? (
               <>

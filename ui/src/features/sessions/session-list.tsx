@@ -1,4 +1,4 @@
-import { Fragment, useState, type KeyboardEvent } from "react"
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 import { label } from "./galley"
 import { projectPage, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
-import { helperCount, lastActivity, rowKey, treeSessions, type ListedSession } from "./group"
+import { buildList, rowKey, type Family, type ListedSession } from "./group"
 import { matchesFind, OlderChats } from "./history"
 import { PendingInstalls } from "./pending-installs"
 import { useListedSessions } from "./queries"
@@ -22,11 +22,23 @@ type Confirm = { kind: "stop" | "restart" | "close"; rows: ListedSession[] }
 
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 
-// Needs you, then working, then by last activity: the app sorts, so nobody has to.
-const groups = ["Needs you", "Working", "Earlier"]
-function rank(session: ListedSession): number {
-  const state = sessionGlyphState(session)
-  return state === "needsYou" ? 0 : state === "running" || state === "starting" || state === "waiting" ? 1 : 2
+const SHOWN = 7
+// No end padding: a folded count lines up with the rows' count words.
+const heading = cn(label, "ps-(--s5) pt-(--s4) max-[760px]:ps-(--margin)")
+const FOLDED_KEY = "agentpack.build.folded"
+// A phone unmounts the list behind a chat; coming back restores the query, open family and scroll.
+const kept: { find: string | null; open?: string; strays: boolean; scroll: number } = { find: null, strays: false, scroll: 0 }
+function keep(patch: Partial<typeof kept>) {
+  Object.assign(kept, patch)
+}
+
+function readFolded(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]")
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+  } catch {
+    return []
+  }
 }
 
 export function SessionList() {
@@ -35,7 +47,37 @@ export function SessionList() {
   const navigate = useNavigate()
   const router = useRouter()
   const search = useSearch({ strict: false }) as { q?: string; on?: string; new?: string }
-  const [find, setFind] = useState<string | null>(search.q ?? null)
+  const [find, setFindState] = useState<string | null>(search.q ?? kept.find)
+  const [open, setOpenState] = useState(kept.open)
+  const [showAll, setShowAll] = useState(false)
+  const [folded, setFolded] = useState(readFolded)
+  const [strays, setStraysState] = useState(kept.strays)
+  const nav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (nav.current) nav.current.scrollTop = kept.scroll
+  }, [])
+  function setFind(next: string | null) {
+    keep({ find: next })
+    setFindState(next)
+  }
+  function setOpen(next: string | undefined) {
+    keep({ open: next })
+    setOpenState(next)
+    setShowAll(false)
+  }
+  function setStrays(next: boolean) {
+    keep({ strays: next })
+    setStraysState(next)
+  }
+  function toggleFold(key: string) {
+    const next = folded.includes(key) ? folded.filter((item) => item !== key) : [...folded, key]
+    setFolded(next)
+    try {
+      localStorage.setItem(FOLDED_KEY, JSON.stringify(next))
+    } catch {
+      // Folds just reset on reload.
+    }
+  }
   const [sheet, setSheet] = useState<SheetState | null>(null)
   const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
@@ -53,14 +95,33 @@ export function SessionList() {
   // New chat covers the route's chat, so no row is selected then.
   const routeKey = search.new !== "1" && params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
 
-  // Finding reaches closed chats too (and OlderChats the cold ones), so History needs no screen of its own.
-  const tree = treeSessions(sessions)
-  // Helpers are a build's second level: counted on its row and opened inside it, never rows of their own.
-  const rows = tree
-    .filter((session) => !session.parent_id || !tree.some((row) => row.id === session.parent_id))
-    .filter((session) => !closing.has(rowKey(session)) && (!search.on || session.machine === search.on) && (find ? matchesFind(session, find) : !session.closed_at))
-    .toSorted((a, b) => rank(a) - rank(b) || (lastActivity(b) ?? "").localeCompare(lastActivity(a) ?? ""))
-  const tabStop = rows.some((row) => rowKey(row) === routeKey) ? routeKey : rows[0] && rowKey(rows[0])
+  const list = buildList(sessions)
+  const query = find?.trim() ?? ""
+  const busy = (session: ListedSession) => ["needsYou", "running", "starting"].includes(sessionGlyphState(session))
+  const listed = (session: ListedSession) => !closing.has(rowKey(session)) && (!search.on || session.machine === search.on)
+  // What a family shows now: while finding, only matches (closed ones too, as History); otherwise open
+  // roots, and a closed root while one of its chats still works. A hit inside a family opens it.
+  type Shown = { family: Family; chats: Family["chats"]; open: boolean }
+  function show(family: Family): Shown | undefined {
+    if (!listed(family.root)) return undefined
+    const chats = family.chats.filter((chat) => listed(chat.session))
+    if (query) {
+      const hits = chats.filter((chat) => matchesFind(chat.session, query, family.root))
+      return hits.length || matchesFind(family.root, query) ? { family, chats: hits.length ? hits : chats, open: hits.length > 0 } : undefined
+    }
+    if (family.root.closed_at && !chats.some((chat) => busy(chat.session))) return undefined
+    return { family, chats, open: open === rowKey(family.root) }
+  }
+  const projects = list.projects.map((project) => ({ ...project, shown: project.families.flatMap((family) => show(family) ?? []) })).filter((project) => project.shown.length)
+  const stray = list.strays.flatMap((family) => show(family) ?? [])
+  const waiting = sessions.filter((session) => listed(session) && !session.closed_at && sessionGlyphState(session) === "needsYou")
+  const titleOf = (session: ListedSession) => list.families.get(session.id)?.title ?? list.families.get(list.rootOf.get(session.id)?.id ?? "")?.chats.find((chat) => chat.session === session)?.title ?? session.title ?? ""
+  const visible = [...projects.flatMap((project) => project.shown), ...stray]
+  const byKey = new Map(sessions.map((session) => [rowKey(session), session]))
+  // The open chat is the tab stop, or its root while its family is closed.
+  const routeRow = routeKey ? byKey.get(routeKey) : undefined
+  const routeRoot = routeRow && list.rootOf.get(routeRow.id)
+  const tabStop = routeRoot && !query && open !== rowKey(routeRoot) ? rowKey(routeRoot) : routeRow ? routeKey : visible[0] && rowKey(visible[0].family.root)
 
   function openRow(row: ListedSession, replace = false) {
     void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: true, replace })
@@ -68,7 +129,7 @@ export function SessionList() {
 
   function closeRow(row: ListedSession) {
     if (routeKey === rowKey(row)) {
-      const next = rows.find((other) => rowKey(other) !== routeKey)
+      const next = visible.map((entry) => entry.family.root).find((other) => rowKey(other) !== routeKey)
       if (next) openRow(next, true)
       else void navigate({ to: "/sessions", search: true, replace: true })
     }
@@ -84,8 +145,9 @@ export function SessionList() {
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-row-key]"))
     const current = elements.indexOf(event.target as HTMLElement)
-    const row = rows[current]
+    const row = byKey.get((event.target as HTMLElement).dataset.rowKey ?? "")
     if (!row) return
+    const family = list.families.get(row.id)?.chats.length ? row : list.rootOf.get(row.id)
     if (event.key === "Enter") {
       event.preventDefault()
       ;(event.target as HTMLElement).blur()
@@ -101,7 +163,13 @@ export function SessionList() {
       event.preventDefault()
       const next = Math.min(Math.max(current + (event.key === "ArrowDown" ? 1 : -1), 0), elements.length - 1)
       elements[next]?.focus()
-      if (!event.repeat && rows[next]) openRow(rows[next], /^\/sessions\/[^/]+\/[^/]+/.test(router.history.location.pathname))
+      const target = byKey.get(elements[next]?.dataset.rowKey ?? "")
+      if (!event.repeat && target) openRow(target, /^\/sessions\/[^/]+\/[^/]+/.test(router.history.location.pathname))
+    } else if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && family) {
+      event.preventDefault()
+      const key = rowKey(family)
+      setOpen(event.key === "ArrowRight" ? key : undefined)
+      if (event.key === "ArrowLeft") requestAnimationFrame(() => nav.current?.querySelector<HTMLElement>(`[data-row-key="${key}"]`)?.focus())
     }
   }
 
@@ -132,48 +200,105 @@ export function SessionList() {
     }
   }
 
+  function row(session: ListedSession, title: string, extra: Partial<Parameters<typeof SessionRow>[0]> = {}): ReactNode {
+    const key = rowKey(session)
+    return (
+      <SessionRow
+        key={key}
+        session={session}
+        title={title}
+        selected={key === routeKey}
+        tabStop={key === tabStop}
+        stopping={stopping.has(key)}
+        machine={session.machine === LOCAL ? undefined : session.machineName}
+        actions={actionsFor(session, key === routeKey)}
+        renaming={renamingKey === key}
+        onRenameEnd={() => setRenamingKey(null)}
+        {...extra}
+      />
+    )
+  }
+
+  function familyRows({ family, chats, open: isOpen }: Shown): ReactNode {
+    const key = rowKey(family.root)
+    const all = showAll || Boolean(query)
+    // The open chat always stays in view.
+    const listedChats = all ? chats : chats.filter((chat, index) => index < SHOWN || rowKey(chat.session) === routeKey)
+    return (
+      <div key={key}>
+        {row(family.root, family.title, {
+          needsBelow: family.needsYou,
+          family: family.chats.length ? { count: family.chats.length, open: isOpen, toggle: () => setOpen(isOpen ? undefined : key) } : undefined,
+        })}
+        {isOpen && (
+          <div role="group" aria-label={`Chats started from ${family.title}`}>
+            {listedChats.map((chat) => row(chat.session, chat.title, { via: chat.via ?? "", started: chat.started }))}
+            {listedChats.length < chats.length && (
+              <button type="button" data-ui="row.family-more" onClick={() => setShowAll(true)}
+                className="flex h-(--row-h) w-full items-center ps-(--s8) text-(length:--t-small) font-bold hover:bg-(--press) max-[760px]:ps-[calc(var(--margin)+var(--s5))]">
+                Show {chats.length - listedChats.length} more
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  function fold(text: string, expanded: boolean, toggle: () => void, count?: number): ReactNode {
+    return (
+      <h2 className={heading}>
+        <button type="button" aria-expanded={expanded} data-ui="heading.fold" onClick={toggle} className="flex min-h-(--row-h) w-full items-center text-left hover:text-(--text)">
+          <span className="min-w-0 flex-1 truncate">{text}</span>
+          {count !== undefined && <span className="min-w-11 text-center tabular-nums">{count}</span>}
+        </button>
+      </h2>
+    )
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
       <ColumnHead view="sessions" find={find} onFind={setFind} findLabel="Find a chat" findHint="Name, project, machine"
         create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
 
-      <nav aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto" onKeyDown={onKeyDown}>
+      <nav ref={nav} aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s6)" onKeyDown={onKeyDown} onScroll={(event) => keep({ scroll: event.currentTarget.scrollTop })}>
         <PendingInstalls />
         {search.on && (
           <p className="flex items-center gap-(--s4) px-(--s5) text-(length:--t-meta) text-(--text2) max-[760px]:px-(--margin)">
-            On {rows[0]?.machineName ?? search.on}
+            On {sessions.find((session) => session.machine === search.on)?.machineName ?? search.on}
             <Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, on: undefined })} className={headWord}>Show all</Link>
           </p>
         )}
-        {rows.map((session, index) => {
-          const key = rowKey(session)
-          const group = groups[rank(session)]!
+        {waiting.length > 0 && !query && (
+          <section aria-label="Needs you">
+            <h2 className={heading}>Needs you</h2>
+            {waiting.map((session) => row(session, titleOf(session), { tabStop: false }))}
+          </section>
+        )}
+        {projects.map((project) => {
+          const isFolded = !query && folded.includes(project.key)
           return (
-            <Fragment key={key}>
-            {(index === 0 || rank(rows[index - 1]!) !== rank(session)) && <h2 className={cn(label, "px-(--s5) pt-(--s5) pb-(--s1) max-[760px]:px-(--margin)")}>{group}</h2>}
-            <SessionRow
-              session={session}
-              selected={key === routeKey}
-              tabStop={key === tabStop}
-              stopping={stopping.has(key)}
-              helpers={helperCount(session, tree)}
-              machine={session.machine === LOCAL ? undefined : session.machineName}
-              actions={actionsFor(session, key === routeKey)}
-              renaming={renamingKey === key}
-              onRenameEnd={() => setRenamingKey(null)}
-            />
-            </Fragment>
+            <section key={project.key} aria-label={project.label}>
+              {fold(project.label, !isFolded, () => toggleFold(project.key), isFolded ? project.shown.length : undefined)}
+              {!isFolded && project.shown.map(familyRows)}
+            </section>
           )
         })}
+        {stray.length > 0 && (
+          <section aria-label="From agents">
+            {fold("From agents", Boolean(query) || strays, () => setStrays(!strays), stray.length)}
+            {(query || strays) && stray.map(familyRows)}
+          </section>
+        )}
         {Object.entries(queries.errors).map(([id, error]) => (
           <p key={id} role="alert" className="px-(--s5) py-3 text-(length:--t-body) text-(--danger) max-[760px]:px-(--margin)">
             {`Couldn't load sessions from ${machines.find((machine) => machine.id === id)?.name ?? id}: ${error.message}`}
           </p>
         ))}
-        {!queries.firstLoadPending && rows.length === 0 && Object.keys(queries.errors).length === 0 && (
+        {!queries.firstLoadPending && visible.length === 0 && Object.keys(queries.errors).length === 0 && (
           <p className="px-(--s5) py-3 text-(length:--t-body) max-[760px]:px-(--margin) text-(--text2)">{find ? "No open chat matches." : "No chats yet."}</p>
         )}
-        {find && <OlderChats find={find} shown={new Set(rows.map((row) => row.id))} />}
+        {query && <OlderChats find={query} shown={new Set(sessions.map((row) => row.id))} />}
       </nav>
 
       <RowSheet sheet={sheet} onClose={() => setSheet(null)} />

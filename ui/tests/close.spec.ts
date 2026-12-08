@@ -59,6 +59,8 @@ test("Find reaches closed chats, and a closed one reopens from its header", asyn
   await page.goto("/sessions")
   const list = page.getByRole("navigation", { name: "Chats" })
   await expect(list.getByText("No chats yet.")).toBeVisible()
+  // The empty pane is New chat, which takes focus once; Find opens after it.
+  await expect(page.getByRole("textbox", { name: "First message" })).toBeFocused()
   await page.getByRole("button", { name: "Find", exact: true }).click()
   await page.getByRole("textbox", { name: "Find a chat" }).fill("release my-pro")
   await list.getByRole("link", { name: /Release review/ }).click()

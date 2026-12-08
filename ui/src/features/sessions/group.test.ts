@@ -1,205 +1,120 @@
 import { describe, expect, it } from "vitest"
-import { groupSessions, headerLabel, matchesSession, nestHelpers, sessionLabel, sessionSubtitle, treeSessions, type ListedSession } from "./group"
+import { buildList, sessionLabel, sessionSubtitle, shortTitle, type ListedSession } from "./group"
 
-function session(id: string, machine: string, machineName: string, directory: string, offline = false): ListedSession {
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 8, 6, minute)).toISOString()
+const idle = { interactive: false, running: true, restarting: false, rows: 0, columns: 0, exit_code: -1 }
+
+// Rows shaped like GET /api/sessions: agent starts carry started_by.agent, helpers a parent_id.
+function chat(id: string, extra: Partial<ListedSession> = {}): ListedSession {
   return {
-    id,
-    directory,
-    harness: "claude",
-    mode: "default",
-    state: { interactive: true, running: true, restarting: false, rows: 30, columns: 100, exit_code: 0 },
-    machine,
-    machineName,
-    offline,
+    id, directory: "/work/agentpack", harness: "claude", mode: "default", transport: "acp", conversation_state: "idle",
+    state: idle, started_at: at(0), started_by: { kind: "peer", user: "o@example.com" }, project_key: "github.com/o/agentpack",
+    machine: "local", machineName: "laptop", offline: false, ...extra,
   }
 }
+const byAgent = (id: string, extra: Partial<ListedSession> = {}) => chat(id, { started_by: { kind: "peer", user: "o@example.com", agent: "codex" }, ...extra })
 
-const laptop = "laptop"
-const vm = "vm"
+// The owner's Metro family: 10 helpers at depth 1, 36 below them, most ended, one still working.
+function metro(): ListedSession[] {
+  const rows = [chat("metro", { title: "Metro redesign", started_at: at(1) })]
+  for (let lane = 0; lane < 10; lane++) {
+    rows.push(byAgent(`lane-${lane}`, { parent_id: "metro", title: `Metro UI kit lane ${lane} brief`, started_at: at(2 + lane), ended_at: at(50) }))
+    for (let worker = 0; worker < (lane < 5 ? 4 : 3); worker++) {
+      rows.push(byAgent(`lane-${lane}-${worker}`, { parent_id: `lane-${lane}`, title: "Metro-inspired UI kit redesign", started_at: at(20 + lane * 3 + worker), ended_at: at(55) }))
+    }
+  }
+  rows.push(byAgent("lane-0-busy", { parent_id: "lane-0", title: "Go personal agent memory routes", started_at: at(3), conversation_state: "working", state: { ...idle, running: true } }))
+  return rows
+}
 
-describe("groupSessions", () => {
-  it("a worktree session groups under its main folder's project", () => {
-    const worktree = { ...session("w", laptop, "laptop", "/home/me/.local/share/agentpack/worktrees/0123456789abcdef/replay-offset"), definition_root: "/work/agentpack" }
-    const groups = groupSessions([session("a", laptop, "laptop", "/work/agentpack"), worktree], "project")
-    expect(groups.map((group) => group.label)).toEqual(["agentpack"])
-    expect(groups[0]?.subheads.map((head) => head.sessions.map((item) => item.id))).toEqual([["a", "w"]])
-    // A monorepo subfolder that names its parent as definition root keeps its own folder.
-    const sub = { ...session("s", laptop, "laptop", "/work/mono/web"), definition_root: "/work/mono" }
-    expect(groupSessions([sub], "project").map((group) => group.label)).toEqual(["web"])
+describe("buildList", () => {
+  it("nests every chat an agent started under the person's chat, at every depth, ended ones included", () => {
+    const rows = metro()
+    expect(rows.length).toBe(47)
+    const list = buildList(rows)
+    const family = list.families.get("metro")!
+    expect(family.chats).toHaveLength(46)
+    // Working first, then newest start; deeper chats name the chat that started them.
+    expect(family.chats[0]!.session.id).toBe("lane-0-busy")
+    expect(family.chats[0]!.via).toBe("UI kit lane 0 brief")
+    expect(family.chats[1]!.session.id).toBe("lane-9-2")
+    expect(family.chats.find((entry) => entry.session.id === "lane-3")!.via).toBeUndefined()
+    expect(list.rootOf.get("lane-4-1")?.id).toBe("metro")
+    expect(list.projects.map((project) => [project.label, project.families.map((entry) => entry.root.id)])).toEqual([["agentpack", ["metro"]]])
+    expect(list.strays).toEqual([])
   })
 
-  it("groups renamed clones by key and nests a worktree under its main checkout", () => {
-    const key = "github.com/owner/project"
-    const rows = [
-      { ...session("worktree", laptop, "Laptop", "/work/feature"), project_key: key, worktree_of: "/work/main" },
-      { ...session("main", laptop, "Laptop", "/work/main"), project_key: key },
-      { ...session("clone", vm, "VM", "/srv/renamed"), project_key: key },
-      { ...session("other", vm, "VM", "/another/renamed"), project_key: "github.com/another/project" },
-    ]
-    const groups = groupSessions(rows, "project")
-    const project = groups.find((group) => group.key.endsWith(key))
-    expect(groups).toHaveLength(2)
-    expect(project?.label).toBe("project")
-    expect(project?.subheads.map((head) => [head.label, head.directory])).toEqual([
-      ["main", "/work/main"], ["main › feature", "/work/feature"], ["renamed", "/srv/renamed"],
+  it("lists only the person's chats as roots: projects A–Z, newest start first, whatever the activity", () => {
+    const list = buildList([
+      chat("old", { started_at: at(1), last_event_at: at(59), conversation_state: "working" }),
+      chat("new", { started_at: at(9) }),
+      chat("paper", { project_key: "github.com/o/xtrackr", directory: "/w/xtrackr" }),
+      chat("loose", { project_key: undefined, directory: "/tmp/Beta/" }),
+    ])
+    expect(list.projects.map((project) => [project.label, project.families.map((entry) => entry.root.id)])).toEqual([
+      ["agentpack", ["new", "old"]], ["Beta", ["loose"]], ["xtrackr", ["paper"]],
     ])
   })
 
-  it("machine mode: one group per machine, project subheads under it", () => {
-    const groups = groupSessions(
-      [
-        session("a", laptop, "laptop", "/work/agentpack"),
-        session("b", laptop, "laptop", "/work/oracle"),
-        session("c", vm, "vm", "/srv/agentpack"),
-      ],
-      "machine",
-    )
-    expect(groups.map((group) => group.label)).toEqual(["laptop", "vm"])
-    expect(groups[0]?.subheads.map((head) => head.label)).toEqual(["agentpack", "oracle"])
-    expect(groups[1]?.subheads.map((head) => head.label)).toEqual(["agentpack"])
-  })
-
-  it("project mode merges one folder name across machines, with machine subheads", () => {
-    const groups = groupSessions(
-      [
-        session("a", laptop, "laptop", "/work/agentpack"),
-        session("c", vm, "vm", "/srv/agentpack"),
-        session("b", laptop, "laptop", "/work/oracle"),
-      ],
-      "project",
-    )
-    expect(groups.map((group) => group.label)).toEqual(["agentpack", "oracle"])
-    const agentpack = groups[0]
-    expect(agentpack?.subheads.map((head) => head.label)).toEqual(["laptop", "vm"])
-    expect(agentpack?.subheads.map((head) => head.sessions.map((item) => item.id))).toEqual([["a"], ["c"]])
-  })
-
-  it("shows the parent folder only where one machine has two directories with the same basename", () => {
-    const sessions = [
-      session("a", laptop, "laptop", "/home/me/work/agentpack"),
-      session("b", laptop, "laptop", "/home/me/oss/agentpack"),
-      session("c", vm, "vm", "/srv/agentpack"),
-    ]
-    const machineMode = groupSessions(sessions, "machine")
-    expect(machineMode[0]?.subheads.map((head) => head.parent)).toEqual(["oss", "work"])
-    expect(machineMode[1]?.subheads[0]?.parent).toBeNull()
-
-    const projectMode = groupSessions(sessions, "project")
-    const agentpack = projectMode.find((group) => group.label === "agentpack")
-    expect(agentpack?.subheads.map((head) => [head.label, head.parent])).toEqual([
-      ["laptop", "oss"],
-      ["laptop", "work"],
-      ["vm", null],
+  it("nests a top-level agent start under its origin and keeps legacy ones as strays", () => {
+    const list = buildList([
+      chat("lead", { title: "Session list jumping" }),
+      byAgent("made", { origin_id: "lead", title: "Fix linked build privacy leaks" }),
+      byAgent("legacy", { title: "Galley review fixes", started_at: at(5) }),
+      byAgent("orphan", { parent_id: "gone", title: "Audit catalog drift", started_at: at(2) }),
+      byAgent("orphan-kid", { parent_id: "orphan" }),
     ])
+    expect(list.families.get("lead")!.chats.map((entry) => entry.session.id)).toEqual(["made"])
+    expect(list.strays.map((family) => [family.root.id, family.chats.length])).toEqual([["legacy", 0], ["orphan", 1]])
   })
 
-  it("treats a trailing separator as the same directory", () => {
-    const groups = groupSessions(
-      [session("a", laptop, "laptop", "/work/agentpack/"), session("b", laptop, "laptop", "/work/agentpack")],
-      "machine",
-    )
-    expect(groups[0]?.subheads).toHaveLength(1)
-    expect(groups[0]?.subheads[0]?.sessions).toHaveLength(2)
+  it("lends a family member's needs-you to its root, and survives a creator loop", () => {
+    const list = buildList([chat("root"), byAgent("ask", { parent_id: "root", conversation_state: "needs_you" }), byAgent("a", { parent_id: "b" }), byAgent("b", { parent_id: "a" })])
+    expect(list.families.get("root")!.needsYou).toBe(true)
+    expect(list.strays.flatMap((family) => [family.root.id, ...family.chats.map((entry) => entry.session.id)]).sort()).toEqual(["a", "b"])
   })
 
-  it("keeps an offline machine's sessions and marks its group offline", () => {
-    const groups = groupSessions([session("a", vm, "vm", "/srv/agentpack", true)], "machine")
-    expect(groups[0]?.offline).toBe(true)
-    expect(groups[0]?.subheads[0]?.sessions[0]?.id).toBe("a")
+  it("tells exact sibling repeats apart by start time, and by order when they started together", () => {
+    const repeats = buildList(metro()).families.get("metro")!.chats.filter((entry) => entry.session.id.startsWith("lane-1-"))
+    expect(repeats.map((entry) => entry.title)).toEqual(Array(4).fill("Metro-inspired UI kit redesign"))
+    expect(new Set(repeats.map((entry) => entry.started)).size).toBe(4)
+    expect(buildList(metro()).families.get("metro")!.chats.find((entry) => entry.session.id === "lane-1")!.started).toBeUndefined()
+    const twins = buildList([chat("p"), byAgent("a", { parent_id: "p", title: "Same", started_at: "2026-12-08T06:00:01Z" }), byAgent("b", { parent_id: "p", title: "Same", started_at: "2026-12-08T06:00:01Z" })])
+    expect(twins.families.get("p")!.chats.map((entry) => entry.started?.replace(/^.* /, "")).sort()).toEqual(["#1", "#2"])
   })
 })
 
-describe("subhead targets", () => {
-  it("names the exact folder and machine a subhead starts in, without a trailing separator", () => {
-    const [group] = groupSessions([session("a", vm, "vm", "/srv/agentpack/", true)], "project")
-    expect(group!.subheads[0]).toMatchObject({ machine: vm, directory: "/srv/agentpack", offline: true })
+describe("shortTitle", () => {
+  const root = chat("root", { title: "Grokbot macOS desktop prototype" })
+  it.each([
+    ["VISUAL DESIGN critic (art-director level): hierarchy, typography, spacing rhyth…", "Visual design critic"],
+    ["ACCESSIBILITY + PERFORMANCE + AGENT-OPS critic: contrast of every text token vs…", "Accessibility + performance + agent-ops critic"],
+    ["UX / usability critic: cognitive walkthroughs as a first-time user", "UX / usability critic"],
+    ["Grokbot desktop visual design review", "Visual design review"],
+    ["Grokbot Computer DATUM UX review", "Computer DATUM UX review"],
+    ["Grokbot prototype", "Grokbot prototype"],
+    ["JIOS FPTA related work section", "JIOS FPTA related work section"],
+  ])("%s → %s", (title, short) => {
+    expect(shortTitle(chat("x", { title }), root)).toBe(short)
   })
-
-  it("gives a project on one machine a single subhead, which the list folds into the project row", () => {
-    const groups = groupSessions([session("a", laptop, "laptop", "/work/oracle"), session("b", laptop, "laptop", "/work/oracle")], "project")
-    expect(groups[0]?.subheads.map((head) => [head.label, head.sessions.length])).toEqual([["laptop", 2]])
-  })
-})
-
-describe("matchesSession", () => {
-  const row = { name: "feed-parser", harness: "claude", mode: "review", directory: "/home/o/rssdude", machineName: "oracle-vm" } as ListedSession
-  it.each(["", "FEED", "claude", "review", "rssdude", "oracle"])("matches %j", (query) => {
-    expect(matchesSession(row, query)).toBe(true)
-  })
-  it("rejects anything else", () => {
-    expect(matchesSession(row, "grok")).toBe(false)
+  it("keeps a name verbatim", () => {
+    expect(shortTitle(chat("x", { name: "VISUAL: mine", title: "Other" }), root)).toBe("VISUAL: mine")
   })
 })
 
 describe("sessionLabel", () => {
   it("prefers name, then title, then the harness", () => {
-    const base = session("a", laptop, "laptop", "/work/x")
+    const base = chat("a", { transport: undefined })
     expect(sessionLabel({ ...base, name: "Mine", title: "Fix it" })).toBe("Mine")
     expect(sessionLabel({ ...base, title: "Fix it" })).toBe("Fix it")
     expect(sessionLabel({ ...base, transport: "acp" })).toBe("Claude")
     expect(sessionLabel(base)).toBe("Terminal · Claude")
-    expect(matchesSession({ ...base, title: "Fix terminal replay" }, "replay")).toBe(true)
   })
 })
 
-describe("nestHelpers", () => {
-  it("lists helpers under the chat whose agent started them", () => {
-    const helper = { ...session("h", laptop, "laptop", "/w"), parent_id: "p", started_by: { kind: "browser", user: "a@b.c", agent: "claude" } }
-    const grandchild = { ...session("g", laptop, "laptop", "/w"), parent_id: "h" }
-    const orphan = { ...session("o", laptop, "laptop", "/w"), parent_id: "gone" }
-    const nested = nestHelpers([grandchild, helper, session("x", laptop, "laptop", "/w"), session("p", laptop, "laptop", "/w"), orphan])
-    expect(nested.map((entry) => `${entry.session.id}${entry.nested ? "+" : ""}`)).toEqual(["x", "p", "h+", "g+", "o"])
-    expect(sessionSubtitle(helper)).toBe("w · laptop")
-    expect(sessionSubtitle({ ...helper, machine: "local" })).toBe("w")
-  })
-
-  it("header labels name the machine only when it is not local", () => {
-    expect(headerLabel("agentpack", "MacBook", "local")).toEqual({ primary: "agentpack" })
-    expect(headerLabel("agentpack", "Build server", "peer-1")).toEqual({ primary: "agentpack", secondary: "Build server" })
-  })
-
-  it("places a helper with its parent whatever its agent, folder or machine", () => {
-    const parent = session("p", laptop, "laptop", "/repo")
-    const helper = { ...session("h", "desk", "desk", "/elsewhere/worktree"), harness: "codex", parent_id: "p" }
-    for (const mode of ["machine", "project"] as const) {
-      const groups = groupSessions([helper, parent], mode)
-      expect(groups).toHaveLength(1)
-      const heads = groups[0]!.subheads
-      expect(heads).toHaveLength(1)
-      expect(nestHelpers(heads[0]!.sessions).map((entry) => `${entry.session.id}${entry.nested ? "+" : ""}`)).toEqual(["p", "h+"])
-    }
-  })
-})
-
-describe("treeSessions", () => {
-  const lead = { ...session("p", laptop, "laptop", "/work/a"), transport: "acp", conversation_state: "idle" }
-  const helper = (state: string, extra: Partial<ListedSession> = {}) => ({ ...session("h", laptop, "laptop", "/work/a"), transport: "acp", parent_id: "p", conversation_state: state, ...extra })
-  const ids = (rows: ListedSession[]) => rows.map((row) => row.id)
-
-  it("lists a working, asking or starting helper", () => {
-    for (const state of ["working", "needs_you", "starting"]) expect(ids(treeSessions([lead, helper(state)]))).toEqual(["p", "h"])
-  })
-
-  it("drops a stopped or ended helper, so it never shows as a top-level row", () => {
-    const stopped = helper("working", { state: { ...lead.state, running: false } })
-    expect(ids(treeSessions([lead, stopped]))).toEqual(["p"])
-    expect(ids(treeSessions([stopped]))).toEqual([])
-    expect(ids(treeSessions([lead, helper("starting", { ended_at: "2026-01-01T00:00:00Z" })]))).toEqual(["p"])
-  })
-
-  it("keeps a stopped helper while its parent still waits on its reply", () => {
-    const stopped = helper("idle", { ended_at: "2026-01-01T00:00:00Z", state: { ...lead.state, running: false } })
-    expect(ids(treeSessions([{ ...lead, waiting: [{ kind: "reply", peer: "h" }] }, stopped]))).toEqual(["p", "h"])
-  })
-
-  it("keeps an idle helper only while the parent waits on its reply or it has background work", () => {
-    expect(ids(treeSessions([lead, helper("idle")]))).toEqual(["p"])
-    expect(ids(treeSessions([{ ...lead, waiting: [{ kind: "reply", peer: "h" }] }, helper("idle")]))).toEqual(["p", "h"])
-    expect(ids(treeSessions([lead, helper("idle", { waiting: [{ kind: "agent" }] })]))).toEqual(["p", "h"])
-  })
-
-  it("keeps running subagents and drops finished ones", () => {
-    const chat = { ...lead, subagents: [{ id: "a", state: "running" }, { id: "b", state: "idle" }, { id: "c", state: "requires_action" }] }
-    expect(treeSessions([chat])[0]?.subagents?.map((sub) => sub.id)).toEqual(["a", "c"])
+describe("sessionSubtitle", () => {
+  it("names the machine only when it is not this gateway", () => {
+    expect(sessionSubtitle(chat("a", { machine: "local" }))).toBe("agentpack")
+    expect(sessionSubtitle(chat("a", { machine: "peer", machineName: "vm" }))).toBe("agentpack · vm")
   })
 })

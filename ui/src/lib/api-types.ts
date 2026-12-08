@@ -85,6 +85,8 @@ export type SessionInfo = {
   waiting?: WaitItem[]
   // The chat whose agent started this helper, and whether this chat's agent may use agentpack tools.
   parent_id?: string
+  // The chat whose agent made this a top-level chat. Display only; older peers omit it.
+  origin_id?: string
   tools?: boolean
 }
 

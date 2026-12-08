@@ -7,11 +7,13 @@ import { cn } from "@/lib/utils"
 import { projectDirectory } from "./git"
 import { sessionLabel, type ListedSession } from "./group"
 import { useSessionHistory } from "./queries"
+import { sessionGlyphState } from "./session-status"
 import { meta, word } from "./galley"
 
-// Find is history: every word must match the chat's name, project, machine or agent.
-export function matchesFind(session: ListedSession, find: string): boolean {
-  const text = [sessionLabel(session), basename(projectDirectory(session)), session.machineName, harnessName(session.harness)].join(" ").toLowerCase()
+// Find is history: every word must match the chat's full title, project, machine, agent, "working", or the root it was started from.
+export function matchesFind(session: ListedSession, find: string, root?: ListedSession): boolean {
+  const text = [sessionLabel(session), session.title, session.project_key, basename(projectDirectory(session)), session.machineName, harnessName(session.harness),
+    sessionGlyphState(session) === "running" && "working", root && sessionLabel(root)].filter(Boolean).join(" ").toLowerCase()
   return find.toLowerCase().split(/\s+/).every((part) => text.includes(part))
 }
 

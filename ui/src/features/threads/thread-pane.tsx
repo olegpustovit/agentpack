@@ -12,7 +12,7 @@ import { projectLabel, useCrewAgents, type CrewAgent } from "@/features/crew/que
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
 import { projectDirectory } from "@/features/sessions/git"
-import { helperCount, sessionLabel, treeSessions } from "@/features/sessions/group"
+import { buildList, sessionLabel } from "@/features/sessions/group"
 import { Picker } from "@/features/sessions/picker"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
@@ -50,10 +50,9 @@ const settled = "flex min-h-(--row-h) items-center text-(length:--t-meta) text-(
 function BuildRow({ body }: { body: Record<string, unknown> }) {
   const sessionId = typeof body.session_id === "string" ? body.session_id : ""
   const { sessions } = useListedSessions()
-  const tree = treeSessions(sessions)
-  const session = sessionId ? tree.find((row) => row.id === sessionId) : undefined
+  const session = sessionId ? sessions.find((row) => row.id === sessionId) : undefined
   if (session) {
-    const helpers = helperCount(session, tree)
+    const chats = buildList(sessions).families.get(session.id)?.chats.length ?? 0
     const state = sessionGlyphState(session)
     const word = state === "needsYou" ? "needs you" : state === "running" ? "working" : "done"
     return (
@@ -62,7 +61,7 @@ function BuildRow({ body }: { body: Record<string, unknown> }) {
         <span className={cn("truncate font-[650]", underlined)}>{sessionLabel(session)}</span>
         <span className="truncate text-(length:--t-meta) text-(--text2)">
           Build · <span className={cn(word !== "done" && "font-bold text-(--text)")}>{word}</span>
-          {[helpers ? plural(helpers, "helper") : undefined, basename(projectDirectory(session)), session.machineName].filter(Boolean).map((part) => ` · ${part}`)}
+          {[chats ? plural(chats, "chat") : undefined, basename(projectDirectory(session)), session.machineName].filter(Boolean).map((part) => ` · ${part}`)}
         </span>
       </Link>
     )

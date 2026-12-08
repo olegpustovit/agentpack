@@ -60,3 +60,70 @@ test("inline rename saves on Enter, cancels on Esc, and starts from F2", async (
   await expect(row).toContainText("Ship sidebar")
   expect(name).toBe("Ship sidebar")
 })
+
+const chat = { ...session, transport: "acp", conversation_state: "idle", state: { ...session.state, interactive: false } }
+const byAgent = { kind: "peer", user: "o@example.com", agent: "codex" }
+const metro = [
+  { ...chat, title: "Metro redesign" },
+  ...Array.from({ length: 10 }, (_, lane) => ({ ...chat, id: `lane-${lane}`, title: `Metro UI kit lane ${lane} brief`, parent_id: "local-one", started_by: byAgent, started_at: new Date(Date.UTC(2026, 11, 8, 6, lane)).toISOString() })),
+]
+
+async function list(page: import("@playwright/test").Page, rows: unknown[]) {
+  await mockAPI(page)
+  await page.route((url) => url.pathname === "/api/sessions", (route) => route.request().method() === "GET" ? route.fulfill({ json: rows }) : route.fallback())
+}
+
+test("a family opens behind its count word, seven at a time, and arrows open and close it", async ({ page }) => {
+  await list(page, metro)
+  await page.goto("/sessions")
+  const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
+  await expect(rows).toHaveCount(1)
+  await page.getByRole("button", { name: "10 chats" }).click()
+  await expect(rows).toHaveCount(8)
+  // Newest start first; the root's own words are dropped.
+  await expect(rows.nth(1)).toContainText("UI kit lane 9 brief")
+  await page.getByRole("button", { name: "Show 3 more" }).click()
+  await expect(rows).toHaveCount(11)
+  await rows.first().focus()
+  await page.keyboard.press("ArrowLeft")
+  await expect(rows).toHaveCount(1)
+  await page.keyboard.press("ArrowRight")
+  await expect(rows).toHaveCount(8)
+  await rows.nth(1).click()
+  await expect(page.getByRole("link", { name: "from Metro redesign" })).toBeVisible()
+})
+
+test("Find opens the family around a hit, and Escape restores the list", async ({ page }) => {
+  await list(page, metro)
+  await page.goto("/sessions")
+  const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
+  await expect(rows).toHaveCount(1)
+  await page.getByRole("button", { name: "Find", exact: true }).click()
+  const find = page.getByRole("textbox", { name: "Find a chat" })
+  await find.fill("metro lane 3")
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(1)).toContainText("lane 3")
+  await find.press("Escape")
+  await expect(rows).toHaveCount(1)
+})
+
+test("agent starts nest under their creator, legacy ones fold under From agents, and a folded project stays folded", async ({ page }) => {
+  await list(page, [
+    { ...chat, title: "Session list jumping" },
+    { ...chat, id: "made", title: "Fix linked build privacy leaks", origin_id: "local-one", started_by: byAgent },
+    { ...chat, id: "legacy", title: "Galley review fixes", started_by: byAgent },
+  ])
+  await page.goto("/sessions")
+  const nav = page.getByRole("navigation", { name: "Chats" })
+  const rows = nav.locator("[data-row-key]")
+  await expect(nav.getByRole("button", { name: "1 chat" })).toBeVisible()
+  await expect(rows).toHaveCount(1)
+  const agents = nav.getByRole("button", { name: /From agents/ })
+  await expect(agents).toHaveAttribute("aria-expanded", "false")
+  await agents.click()
+  await expect(rows.filter({ hasText: "Galley review fixes" })).toBeVisible()
+  await nav.getByRole("button", { name: "my-project" }).click()
+  await expect(rows.filter({ hasText: "Session list jumping" })).toHaveCount(0)
+  await page.reload()
+  await expect(nav.getByRole("button", { name: /my-project/ })).toHaveAttribute("aria-expanded", "false")
+})

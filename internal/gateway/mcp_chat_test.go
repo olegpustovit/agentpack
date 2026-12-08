@@ -352,7 +352,7 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 	}
 	h.gateway.starting.Wait()
 	info, err := session.StoredSession(t.Context(), h.gateway.store.Reader, started.ID)
-	if err != nil || info.ParentID != "" || info.StartedBy == nil || info.StartedBy.User != testBrowserEmail || info.StartedBy.Agent != "claude" {
+	if err != nil || info.ParentID != "" || info.StartedBy == nil || info.StartedBy.User != testBrowserEmail || info.StartedBy.Agent != "claude" || info.OriginID != "session-caller" {
 		t.Fatalf("standalone chat: %+v, %v", info, err)
 	}
 	if info.GitIdentity == nil || *info.GitIdentity != identity.ID {

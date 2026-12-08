@@ -95,16 +95,17 @@ test("sidebar stays left and selection follows arrow keys", async ({ page }) => 
   const content = page.locator('[data-slot="page"]')
   expect(await sidebar.evaluate((el) => el.getBoundingClientRect().left)).toBeLessThan(await content.evaluate((el) => el.getBoundingClientRect().left))
 
-  await gwRow(page, "local:local-one").click()
+  // Projects run A–Z, so another-project (local-two) is above my-project (local-one).
+  await gwRow(page, "local:local-two").click()
   // Attaching the terminal takes focus, so the list is focused again before the arrow key.
   await expect(gwStage(page)).toHaveAttribute("aria-busy", "false")
-  await gwRow(page, "local:local-one").focus()
-  await page.keyboard.press("ArrowDown")
-  await expect(page).toHaveURL(/\/sessions\/local\/local-two$/)
-  await expect(gwStage(page)).toHaveAttribute("aria-busy", "false")
   await gwRow(page, "local:local-two").focus()
-  await page.keyboard.press("ArrowUp")
+  await page.keyboard.press("ArrowDown")
   await expect(page).toHaveURL(/\/sessions\/local\/local-one$/)
+  await expect(gwStage(page)).toHaveAttribute("aria-busy", "false")
+  await gwRow(page, "local:local-one").focus()
+  await page.keyboard.press("ArrowUp")
+  await expect(page).toHaveURL(/\/sessions\/local\/local-two$/)
 })
 
 test("context rename saves on the correct host and survives reload", async ({ page }) => {

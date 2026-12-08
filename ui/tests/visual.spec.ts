@@ -88,12 +88,29 @@ test.describe("kit styling", () => {
     const body = page.locator("body")
     const lime = await token(body, "--signal")
     const painted = () => page.evaluate((color) => [...document.querySelectorAll("*")].filter((element) => getComputedStyle(element).backgroundColor === color).length, lime)
-    const bar = (id: string) => page.locator(`[data-row-key="local:${id}"]`).locator("xpath=preceding-sibling::span[1]")
+    // The pinned Needs you group repeats the row, so its lime bar shows twice; take the project's row.
+    const bar = (id: string) => page.locator(`[data-row-key="local:${id}"]`).last().locator("xpath=../preceding-sibling::span[1]")
     await expect(bar("local-one")).toHaveCSS("background-color", lime)
     await expect(bar("local-one")).toHaveCSS("width", "6px")
     await expect(bar("local-two")).toHaveCSS("background-color", await token(body, "--text"))
     await expect(bar("local-two")).toHaveCSS("width", "3px")
-    expect(await painted()).toBe(1)
+    expect(await painted()).toBe(2)
+  })
+
+  test("a root row is 44 px with a full-height count word; a family row is one 32 px line", async ({ page }) => {
+    await desktop(page)
+    await page.route("**/api/sessions", (route) => route.request().method() === "GET" ? route.fulfill({ json: [
+      { ...session, transport: "acp", conversation_state: "idle", title: "Metro redesign" },
+      { ...session, id: "kid", transport: "acp", conversation_state: "idle", title: "Metro UI kit tokens", parent_id: "local-one", started_by: { kind: "peer", agent: "codex" } },
+    ] }) : route.fallback())
+    await page.goto("/sessions")
+    const count = page.getByRole("button", { name: "1 chat" })
+    await expect(page.locator('[data-row-key="local:local-one"]')).toHaveCSS("height", "44px")
+    await expect(count).toHaveCSS("height", "44px")
+    expect(await count.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44)
+    await count.click()
+    await expect(page.locator('[data-row-key="local:kid"]')).toHaveCSS("height", "32px")
+    await expect(page.locator('[data-row-key="local:kid"]')).toContainText("UI kit tokens")
   })
 
   test("a request is the one lime slab, with ink buttons", async ({ page }) => {
@@ -267,12 +284,13 @@ test.describe("session list behaviour", () => {
     await page.goto("/sessions")
     // The empty pane is New chat, which takes focus once; only then does the row keep it.
     await expect(page.getByRole("textbox", { name: "First message" })).toBeFocused()
-    await page.locator('[data-row-key="local:local-two"]').focus()
+    // Projects run A–Z: another-project (local-two) sits above my-project (local-one).
+    await page.locator('[data-row-key="local:local-one"]').focus()
     await page.keyboard.press("ArrowUp")
-    await expect(page).toHaveURL(/\/sessions\/local\/local-one$/)
+    await expect(page).toHaveURL(/\/sessions\/local\/local-two$/)
     await page.locator(".xterm-helper-textarea").waitFor({ state: "attached" })
     // Opening a row on the way must not steal focus, or the next arrow would be typed into the agent.
-    await expect(page.locator('[data-row-key="local:local-one"]')).toBeFocused()
+    await expect(page.locator('[data-row-key="local:local-two"]')).toBeFocused()
     await page.keyboard.press("Enter")
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused()
   })

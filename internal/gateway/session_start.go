@@ -546,6 +546,11 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		ParentID: input.ParentID, StartedBy: &actor, GitIdentity: input.GitIdentity,
 		ConversationState: "starting", Reachable: true, CrewLink: input.crewLink, ProjectKey: input.crewProjectKey,
 	}
+	// An agent's top-level start remembers its creator so the list can nest it.
+	// shortcut: a start on another machine loses actor.Chat over the mesh, so those stay unattributed; forward it if they matter.
+	if input.ParentID == "" {
+		info.OriginID = actor.Chat
+	}
 	if input.forkSessionID != "" {
 		info.Tools = input.Tools != nil && *input.Tools
 		info.KeepNativeSubagents = input.forkKeepNativeSubagents

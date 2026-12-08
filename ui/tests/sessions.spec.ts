@@ -396,7 +396,7 @@ test("the palette names what Close stops before sending the request", async ({ p
   await expect(row).toBeVisible()
 })
 
-test("a chat's row menu switches agentpack tools, and its row counts helpers", async ({ page }) => {
+test("a chat's row menu switches agentpack tools, and its count word opens the chats its agent started", async ({ page }) => {
   const chat = { ...sessions[0], id: "c1", name: "lead", transport: "acp", conversation_state: "idle", tools: true }
   const helper = { ...chat, id: "c2", name: "helper", parent_id: "c1", conversation_state: "working", started_by: { kind: "browser", user: "oleg@", agent: "claude" } }
   reply = [helper, sessions[1], chat]
@@ -407,8 +407,10 @@ test("a chat's row menu switches agentpack tools, and its row counts helpers", a
   })
   await page.goto("/sessions")
   const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
-  await expect(rows.filter({ hasText: "lead" })).toContainText("1 helper")
   await expect(rows).toHaveCount(2)
+  await page.getByRole("button", { name: "1 chat" }).click()
+  await expect(rows.filter({ hasText: "helper" })).toContainText("working")
+  await expect(rows).toHaveCount(3)
   await rows.filter({ hasText: "lead" }).click({ button: "right" })
   const toggle = page.getByRole("menuitemcheckbox", { name: "agentpack Tools" })
   await expect(toggle).toHaveAttribute("aria-checked", "true")
