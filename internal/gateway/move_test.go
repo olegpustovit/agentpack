@@ -15,6 +15,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // movePair is two gateways in temporary homes that reach each other the way ServePeer would let them.
@@ -172,11 +173,32 @@ func TestMoveReusesCheckoutWhenSourceAliasIsUnknownLocally(t *testing.T) {
 	if err := remember(home, session.SessionInfo{Directory: main, Harness: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := g.moveProject(t.Context(), moveOffer{
+	got, fromBundle, err := g.moveProject(t.Context(), moveOffer{
 		Origin: "git@source-only-alias:acme/tool.git", OriginKey: "github.com/acme/tool", Name: "tool",
-	})
-	if err != nil || got != main {
+	}, "")
+	if err != nil || got != main || fromBundle {
 		t.Fatalf("move reused %q, want %q (%v)", got, main, err)
+	}
+}
+
+func TestMoveUsesTheAccountsSavedGitHubIdentity(t *testing.T) {
+	p := newMovePair(t)
+	ctx := t.Context()
+	const token = "fixture-github-token"
+	_, err := p.b.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHLogin: "octo", GHToken: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := moveOffer{ID: "session-token", Origin: "https://github.com/octo/private.git"}
+	if got, err := p.b.moveGitHubToken(ctx, p.aID, testBrowserEmail, offer); got != token || err != nil {
+		t.Fatalf("saved account token selected: %t, %v", got == token, err)
+	}
+	if got, err := p.b.moveGitHubToken(ctx, p.aID, "other@example.com", offer); got != "" || err != nil {
+		t.Fatalf("other account received a token: %t, %v", got != "", err)
+	}
+	offer.Origin = "https://github.example.com/octo/private.git"
+	if got, err := p.b.moveGitHubToken(ctx, p.aID, testBrowserEmail, offer); got != "" || err != nil {
+		t.Fatalf("other host received a token: %t, %v", got != "", err)
 	}
 }
 
@@ -285,6 +307,28 @@ func TestMoveClonesTheProjectOnATargetWithoutIt(t *testing.T) {
 	fileIs(t, filepath.Join(row.Directory, "README.md"), "edited\n")
 }
 
+func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
+	p := newMovePair(t)
+	main, _ := moveRepo(t)
+	const origin = "https://github.com/acme/private.git"
+	git(t, main, "remote", "set-url", "origin", origin)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file") // Reject HTTPS without depending on the network.
+	write(t, filepath.Join(main, "README.md"), "edited")
+	p.chat(t, "session-move-private", main, "")
+
+	p.move(t, "session-move-private")
+
+	row := p.row(t, "session-move-private")
+	if row.NodeID != p.bID || p.fullRequests.Load() != 1 {
+		codes, notice := p.notices(t, "session-move-private")
+		t.Fatalf("handover=%t, full bundles=%d, notices=%v %v", row.NodeID == p.bID, p.fullRequests.Load(), codes, notice)
+	}
+	fileIs(t, filepath.Join(row.Directory, "README.md"), "edited")
+	if remote := git(t, row.WorktreeOf, "remote", "get-url", "origin"); remote != origin {
+		t.Errorf("the restored project's origin is %q, want %q", remote, origin)
+	}
+}
+
 func TestMoveRepositoryWithoutOriginSendsTheWholeHistory(t *testing.T) {
 	p := newMovePair(t)
 	main := gitRepo(t)
@@ -342,16 +386,14 @@ func TestMoveMissingPrerequisitesFallBackToTheFullBundle(t *testing.T) {
 
 func TestMoveFailureOnTheTargetLeavesTheChatOnTheSource(t *testing.T) {
 	p := newMovePair(t)
-	main, origin := moveRepo(t)
+	main, _ := moveRepo(t)
 	created, err := createWorktree(t.Context(), p.aHome, main, "stay", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(created.Path, "work.txt"), "work\n")
 	p.chat(t, "session-move6", created.Path, main)
-	if err := os.RemoveAll(origin); err != nil { // B has no project and cannot clone it
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(p.bHome, "projects"), "cannot create a checkout here")
 
 	p.move(t, "session-move6")
 

@@ -654,7 +654,11 @@ func (g *Gateway) receiveMove(ctx context.Context, from, account string, offer m
 
 // fetchMove brings the chat's work onto this machine: the project, the commits, a worktree, the files.
 func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer moveOffer) (moveReady, error) {
-	top, err := g.moveProject(ctx, offer)
+	token, err := g.moveGitHubToken(ctx, from, account, offer)
+	if err != nil {
+		return moveReady{}, err
+	}
+	top, fromBundle, err := g.moveProject(ctx, offer, token)
 	if err != nil {
 		return moveReady{}, err
 	}
@@ -690,9 +694,11 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		return moveReady{}, err
 	}
 	if verify() != nil {
-		// Commits the thin bundle leaves out: ask origin with this machine's credentials, then A.
-		if offer.Origin != "" {
-			_, _ = runGit(ctx, gitSlowTimeout, top, "fetch", "--quiet", "origin")
+		// Try to fill in the thin bundle's prerequisites before asking the source for the full history.
+		if !fromBundle && offer.Origin != "" {
+			remote, _ := gitLine(ctx, top, "remote", "get-url", "origin")
+			env := gitHubGitEnv(remote, offer.Origin, token)
+			_, _ = runGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin")
 		}
 		if verify() != nil {
 			if err := download("?full=1"); err != nil {
@@ -716,10 +722,15 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	if _, err := runGit(ctx, gitTimeout, top, "update-ref", snapshotRef, snap); err != nil {
 		return moveReady{}, err
 	}
-	if offer.Origin == "" {
+	if fromBundle {
 		// A project made from a bundle starts at the chat's commit, so it has a branch to make worktrees from.
 		if _, err := runGit(ctx, gitSlowTimeout, top, "reset", "--quiet", "--hard", offer.Head); err != nil {
 			return moveReady{}, err
+		}
+		if offer.Origin != "" {
+			if _, err := runGit(ctx, gitTimeout, top, "remote", "add", "--", "origin", offer.Origin); err != nil {
+				return moveReady{}, err
+			}
 		}
 	}
 	root, branch, err := addMoveWorktree(ctx, g.workspaceFolder(ctx), top, worktreeSlug(strings.TrimPrefix(offer.Branch, "ap/")), offer.Head)
@@ -797,13 +808,37 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 	return top, false, err
 }
 
-// moveProject is the repository the chat continues in: one here with the same origin (recent folders,
-// found folders, the workspace's projects), else a clone with this machine's own credentials; a
-// repository with no origin is rebuilt from the full bundle.
+// moveGitHubToken resolves the moving account's identity for an HTTPS GitHub origin.
+func (g *Gateway) moveGitHubToken(ctx context.Context, from, account string, offer moveOffer) (string, error) {
+	origin, err := url.Parse(offer.Origin)
+	if err != nil || origin.Scheme != "https" || !strings.EqualFold(origin.Host, "github.com") {
+		return "", nil
+	}
+	info, err := session.StoredSession(ctx, g.store.Reader, offer.ID)
+	if err != nil && !errors.Is(err, session.ErrSessionNotFound) {
+		return "", err
+	}
+	actor, _ := session.ActorFrom(ctx)
+	if info.NodeID != from || !actor.CanWriteSession(info) {
+		info = session.SessionInfo{}
+	}
+	info.ProjectOrigin = network.ResolveProjectOrigin(ctx, offer.Origin)
+	_, identity, err := g.resolveGitIdentity(ctx, account, info, false)
+	return identity.Secret.GHToken, err
+}
+
+// moveProject reuses a checkout, clones with the account's credentials, or initializes a repository
+// for the source's bundle when the remote is unavailable.
 // shortcut: a repository with no origin makes a new copy for every chat moved, as nothing identifies it.
-func (g *Gateway) moveProject(ctx context.Context, offer moveOffer) (string, error) {
-	top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.OriginKey, offer.Name, nil, nil)
-	return top, err
+func (g *Gateway) moveProject(ctx context.Context, offer moveOffer, token string) (top string, fromBundle bool, err error) {
+	if offer.Origin != "" {
+		env := gitHubGitEnv(offer.Origin, "https://github.com/", token)
+		if top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.OriginKey, offer.Name, env, nil); err == nil {
+			return top, false, nil
+		}
+	}
+	top, reused, err := g.ensureProjectCheckout(ctx, "", offer.OriginKey, offer.Name, nil, nil)
+	return top, !reused, err
 }
 
 func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) (string, bool) {
