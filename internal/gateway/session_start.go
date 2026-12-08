@@ -20,6 +20,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -66,6 +67,18 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	actor, ok := session.ActorFrom(r.Context())
 	if !ok {
 		actor = session.BrowserActor(g.auth.email(r))
+	}
+	// Only the verified peer hosting the chat can attest that its agent made the request.
+	if chat := r.Header.Get(mesh.StartChatHeader); callerOf(r.Context()) == callerPeer &&
+		actor.Account && !actor.ForwardedBrowser && input.Transport == "acp" && input.ParentID == "" && network.ValidSessionID(chat) {
+		origin, err := session.StoredSession(r.Context(), g.store.Reader, chat)
+		if err != nil && !errors.Is(err, session.ErrSessionNotFound) {
+			fail(w, r, err)
+			return
+		}
+		if err == nil && origin.NodeID == actor.StableNodeID && origin.Transport == "acp" && actor.CanWriteSession(origin) {
+			actor.Chat, actor.Agent = origin.ID, origin.Harness
+		}
 	}
 	if input.Transport == "shell" {
 		if input.GitHub != nil {
@@ -114,6 +127,9 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	info := session.SessionInfo{
 		Directory: input.Directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
 		Transport: input.Transport, AgentSessionID: input.AgentSessionID, ParentID: input.ParentID, GitIdentity: input.GitIdentity,
+	}
+	if info.Transport == "acp" && info.ParentID == "" {
+		info.OriginID = actor.Chat
 	}
 	if err := g.applyAgentDefaults(r.Context(), &info, input.Tools); err != nil {
 		fail(w, r, err)
@@ -547,7 +563,6 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		ConversationState: "starting", Reachable: true, CrewLink: input.crewLink, ProjectKey: input.crewProjectKey,
 	}
 	// An agent's top-level start remembers its creator so the list can nest it.
-	// shortcut: a start on another machine loses actor.Chat over the mesh, so those stay unattributed; forward it if they matter.
 	if input.ParentID == "" {
 		info.OriginID = actor.Chat
 	}

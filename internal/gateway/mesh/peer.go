@@ -71,6 +71,9 @@ func (c *Cache) Proxy(w http.ResponseWriter, r *http.Request, store *state.Store
 	ProxyTo(w, r, host, id, target)
 }
 
+// StartChatHeader carries the calling chat's ID on a proxied session start.
+const StartChatHeader = "X-Agentpack-Chat"
+
 // ProxyTo forwards r to the gateway at target, carrying the caller's account but never its credentials.
 func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, target *url.URL) {
 	address := target.Host
@@ -92,11 +95,15 @@ func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, targe
 		request.Header.Del("X-Agentpack-Incarnation")
 		request.Header.Del("X-Agentpack-Browser")
 		request.Header.Del("X-Agentpack-Agent")
+		request.Header.Del(StartChatHeader)
 		if actor, ok := session.ActorFrom(r.Context()); ok && (actor.Account || actor.Kind == "browser" || actor.Kind == "mcp") {
 			request.Header.Set("X-Agentpack-User", actor.User)
 			request.Header.Set("X-Agentpack-Incarnation", actor.Incarnation)
 			if actor.Agent != "" {
 				request.Header.Set("X-Agentpack-Agent", actor.Agent)
+			}
+			if actor.Chat != "" && r.Method == http.MethodPost && r.URL.Path == "/api/sessions" {
+				request.Header.Set(StartChatHeader, actor.Chat)
 			}
 			// An agent never carries the person's right to start in a new folder.
 			if actor.Agent == "" && actor.CanStartNewFolder() {
