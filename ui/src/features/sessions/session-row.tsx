@@ -178,12 +178,10 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
                 <span className="min-w-0 flex-1">
                   <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}>{title}</span>
                   <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
-                    {/* Working is the one state in ink, over a progress line: the list never regroups to say it. */}
-                    {working && <span className="font-semibold text-(--text)">Working{meta && " · "}</span>}
+                    {/* Working is the one state in ink, with a slow sweep: the list never regroups to say it. */}
+                    {working && <><span className="working font-semibold">Working</span>{meta && " · "}</>}
                     {meta}
                   </span>
-                  {/* Out of flow, so a row keeps its height as turns start and end. */}
-                  {working && <span aria-hidden className="progress-line absolute bottom-1 left-(--s5) w-16 max-[760px]:left-(--margin)" />}
                 </span>
               )}
             </Link>

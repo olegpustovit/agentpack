@@ -203,6 +203,12 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 input[type=radio]{border-radius:50%!important}
 
 /* The only loop: a 2px line for a wait longer than 400ms. */
+/* A running chat: a slow light sweeps across its "Working" word, so many running rows stay calm. */
+@keyframes working{from{background-position:100% 0}to{background-position:0 0}}
+@layer components{
+  .working{background:linear-gradient(90deg,var(--text) 35%,var(--text2) 50%,var(--text) 65%) 0 0/300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:working 2.4s linear infinite}
+  @media (prefers-reduced-motion:reduce){.working{animation:none;color:var(--text)}}
+}
 @keyframes progress-line{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 @layer components{
   .progress-line{position:relative;display:block;height:2px;overflow:hidden;opacity:0;animation:pane-loading 0s .4s forwards}
