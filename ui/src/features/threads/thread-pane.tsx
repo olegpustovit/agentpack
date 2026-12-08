@@ -377,7 +377,12 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
           <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
             {firstSeq > 1 && (
               <div data-slot="earlier-history" className="mb-(--s5) flex min-h-(--row-h) items-center justify-center">
-                <button type="button" className={quiet} disabled={loadOlder.isPending} onClick={() => loadOlder.mutate(firstSeq)}>Load earlier messages</button>
+                <button type="button" className={quiet} disabled={loadOlder.isPending} onClick={() => {
+                  // Keep the reader's place: Safari has no scroll anchoring for prepended rows.
+                  const el = scrollRef.current
+                  const from = el ? el.scrollHeight - el.scrollTop : 0
+                  loadOlder.mutate(firstSeq, { onSuccess: () => requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from }) })
+                }}>Load earlier messages</button>
               </div>
             )}
             <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
