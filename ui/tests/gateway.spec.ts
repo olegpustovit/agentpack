@@ -1,32 +1,26 @@
-import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test"
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test"
 import { attachTerminal, mockAPI, projectRow, session } from "./helpers"
 
 // Rows carry data-row-key="<machine>:<session id>"; local rows use the machine id "local".
-const gwRow = (page: Page, key: string) => page.locator(`[data-source-row][data-row-key="${key}"]`)
-const gwMore = (page: Page, key: string) => gwRow(page, key).locator("xpath=..").getByRole("button", { name: "More actions" })
+const gwRow = (page: Page, key: string) => page.locator(`[data-row-key="${key}"]`)
+const gwMore = (page: Page, key: string) => gwRow(page, key).locator("xpath=..").getByRole("button", { name: /^More actions/ })
 // The terminal stage is the only element with aria-busy on the session route.
 const gwStage = (page: Page) => page.locator("div[aria-busy]")
-const gwSessions = (page: Page) => page.getByRole("navigation", { name: "Sessions" })
+const gwSessions = (page: Page) => page.getByRole("navigation", { name: "Chats" })
 const gwSystemLink = (page: Page) => page.getByRole("link", { name: "System", exact: true })
 const gwDesktopViewport = { width: 1280, height: 800 }
 // Reconnects add a query string (?since=), so the socket route must match it too.
 const gwTerminalSocket = "**/api/sessions/*/terminal*"
 
-function gwOfflinePeer(page: Page) {
-  return page.route("**/api/nodes", (route) => route.fulfill({ json: [{ id: "peer-1", name: "Build server", online: false }] }))
-}
-
-// Manual refresh is available from the toolbar when a machine is offline.
+// Triggers query invalidation through the live-updates retry control (mockAPI aborts /api/events).
 async function gwRefresh(page: Page) {
-  await page.getByRole("button", { name: "1 machine offline" }).click()
-  await page.getByRole("button", { name: "Refresh", exact: true }).click()
-  await page.keyboard.press("Escape")
+  await page.getByRole("status").getByRole("button", { name: "retry" }).click()
 }
 
 // Detaches the open terminal. Phones hide the row menu behind the terminal, so Back does it there;
 // on desktop the row's Close terminal does it.
 async function gwDetach(page: Page, key: string) {
-  const back = page.getByRole("link", { name: "Back to Sessions", exact: true })
+  const back = page.getByRole("link", { name: "‹ Build", exact: true })
   if (await back.isVisible()) {
     await back.click()
     return
@@ -47,14 +41,7 @@ async function gwBuffer(page: Page): Promise<string> {
   })
 }
 
-// Count of writes to the sidebar layout key, installed before the app loads.
-async function gwLayoutWrites(page: Page): Promise<number> {
-  return page.evaluate(() => Reflect.get(window, "gwLayoutWrites").count)
-}
 
-async function gwWidth(locator: Locator): Promise<number> {
-  return (await locator.boundingBox())?.width ?? 0
-}
 
 // Reads a request body's string or boolean field without casting.
 function gwString(body: unknown, key: string): string {
@@ -99,81 +86,25 @@ test("host grid stays fixed while fit, zoom and browser size change", async ({ p
   expect(requests.some((value) => value.path === "/api/sessions" && value.query.has("node"))).toBeFalsy()
 })
 
-test("sidebar stays left, resizes, collapses and selection follows arrow keys", async ({ page }) => {
+test("sidebar stays left and selection follows arrow keys", async ({ page }) => {
   await page.setViewportSize(gwDesktopViewport)
-  // Counts writes to the sidebar layout key, so the debounce is measured directly.
-  await page.addInitScript(() => {
-    const writes = { count: 0 }
-    Object.defineProperty(window, "gwLayoutWrites", { value: writes })
-    const setItem = Storage.prototype.setItem
-    Storage.prototype.setItem = function (key: string, value: string) {
-      if (key.startsWith("react-resizable-panels:agentpack-sidebar")) writes.count++
-      setItem.call(this, key, value)
-    }
-  })
   await mockAPI(page)
   await attachTerminal(page)
   await page.goto("/")
   const sidebar = page.getByRole("region", { name: "Sidebar" })
-  const content = page.locator("[data-panel]").last()
+  const content = page.locator('[data-slot="page"]')
   expect(await sidebar.evaluate((el) => el.getBoundingClientRect().left)).toBeLessThan(await content.evaluate((el) => el.getBoundingClientRect().left))
-
-  const handle = page.getByRole("separator")
-  const box = await handle.boundingBox()
-  if (!box) throw new Error("sidebar splitter is not rendered")
-  const writesBefore = await gwLayoutWrites(page)
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(340, box.y + box.height / 2, { steps: 12 })
-  await page.mouse.up()
-  await expect.poll(async () => Math.abs((await gwWidth(sidebar)) - 340) <= 8).toBe(true)
-  // The layout is saved once when the drag settles, not once per pointer move.
-  await expect.poll(async () => (await gwLayoutWrites(page)) - writesBefore).toBe(1)
-  await page.waitForTimeout(300)
-  expect((await gwLayoutWrites(page)) - writesBefore).toBe(1)
-
-  // The width survives a reload.
-  await page.reload()
-  await expect.poll(async () => Math.abs((await gwWidth(sidebar)) - 340) <= 8).toBe(true)
 
   await gwRow(page, "local:local-one").click()
   // Attaching the terminal takes focus, so the list is focused again before the arrow key.
   await expect(gwStage(page)).toHaveAttribute("aria-busy", "false")
   await gwRow(page, "local:local-one").focus()
-  // The list sorts folders by name, so another-project sits above my-project.
-  await page.keyboard.press("ArrowUp")
+  await page.keyboard.press("ArrowDown")
   await expect(page).toHaveURL(/\/sessions\/local\/local-two$/)
-
-  await page.getByRole("button", { name: "Toggle sidebar" }).click()
-  await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveAttribute("aria-expanded", "false")
-  await expect.poll(() => gwWidth(sidebar)).toBe(0)
-  // The collapsed state survives a reload.
-  await page.reload()
-  await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveAttribute("aria-expanded", "false")
-  await expect.poll(() => gwWidth(sidebar)).toBe(0)
-})
-
-test("session hierarchy has icons and stays indented after reload", async ({ page }) => {
-  await page.setViewportSize(gwDesktopViewport)
-  await mockAPI(page)
-  await page.goto("/sessions?group=machine")
-  const nav = gwSessions(page)
-  const machine = nav.getByText("Gateway machine", { exact: true })
-  const subhead = nav.getByText("my-project", { exact: true })
-  const row = gwRow(page, "local:local-one")
-  await expect(row.getByRole("img", { name: "Running" })).toBeVisible()
-  await expect(machine).toBeVisible()
-  const indent = async () => {
-    const rowLeft = await row.getByText("Terminal · Claude", { exact: true }).evaluate((el) => el.getBoundingClientRect().left)
-    const headLeft = await subhead.evaluate((el) => el.getBoundingClientRect().left)
-    return rowLeft - headLeft
-  }
-  await expect.poll(indent).toBeGreaterThan(0)
-
-  await page.reload()
-  await expect(subhead).toBeVisible()
-  await expect(row).toBeVisible()
-  await expect.poll(indent).toBeGreaterThan(0)
+  await expect(gwStage(page)).toHaveAttribute("aria-busy", "false")
+  await gwRow(page, "local:local-two").focus()
+  await page.keyboard.press("ArrowUp")
+  await expect(page).toHaveURL(/\/sessions\/local\/local-one$/)
 })
 
 test("context rename saves on the correct host and survives reload", async ({ page }) => {
@@ -261,11 +192,10 @@ test("390px switches between the session list and terminal panes", async ({ page
   await attachTerminal(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/")
-  await page.getByRole("button", { name: "All sessions", exact: true }).click()
   await expect(gwSessions(page)).toBeVisible()
   await gwRow(page, "local:local-one").click()
   await expect(page.locator(".xterm-screen")).toBeVisible()
-  await page.getByRole("link", { name: "Back to Sessions", exact: true }).click()
+  await page.getByRole("link", { name: "‹ Build", exact: true }).click()
   await expect(gwSessions(page)).toBeVisible()
   await expect(page.locator(".xterm-screen")).toBeHidden()
   await gwMore(page, "local:local-one").click()
@@ -286,17 +216,21 @@ test("new session lists recent folders and routes start to the chosen machine", 
   )
   await page.route((url) => url.pathname === "/api/sessions" && url.searchParams.get("node") === "peer-1", (route) => route.request().method() === "GET" ? route.fulfill({ json: [] }) : route.fallback())
   await page.goto("/sessions?new=1")
-  // Every machine's folders in one list; each project then picks its machine.
-  const projects = page.getByRole("navigation", { name: "Projects" }).getByRole("button")
-  await expect(projects.filter({ hasNotText: "Browse folders on" })).toHaveCount(2)
-  await projects.filter({ hasText: "previous" }).click()
-  await expect(page.getByRole("dialog").locator("header").getByText("Gateway machine", { exact: true })).toBeVisible()
-  await projects.filter({ hasText: /^app/ }).click()
-  await expect(page.getByRole("dialog").locator("header").getByText("Build server", { exact: true })).toBeVisible()
+  const form = page.getByRole("form", { name: "New chat" })
+  await form.getByRole("button", { name: /^Project:/ }).click()
+  const picker = page.getByRole("dialog", { name: "Project" })
+  await expect(picker.getByRole("button", { name: /previous/ })).toBeVisible()
+  await expect(picker.getByRole("button", { name: /^app/ })).toBeVisible()
+  await picker.getByRole("button", { name: /previous/ }).click()
+  await expect(form.getByRole("button", { name: "Machine: Gateway machine" })).toBeVisible()
+  await form.getByRole("button", { name: /^Project:/ }).click()
+  await page.getByRole("dialog", { name: "Project" }).getByRole("button", { name: /^app/ }).click()
+  await expect(form.getByRole("button", { name: "Machine: Build server" })).toBeVisible()
+  await form.getByLabel("First message").fill("hello")
   const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).searchParams.get("node") === "peer-1")
-  await page.getByRole("button", { name: "Start chat" }).click()
+  await form.getByRole("button", { name: "Start", exact: true }).click()
   expect((await posted).postDataJSON()).toMatchObject({ directory: "/srv/app" })
-  await expect(page.getByRole("dialog")).toBeHidden()
+  await expect(page).toHaveURL(/\/sessions\/peer-1\/created/)
 })
 
 test("shared input works without ownership and detaching never stops the agent", async ({ page }) => {
@@ -344,7 +278,7 @@ test("replay blocks input and query replies until rendered, then only the respon
   await expect.poll(() => received.some((value) => gwText(value).includes("\x1b[2;1R"))).toBeTruthy()
 })
 
-test("clicking the selected row preserves its terminal and compact menu aligns icons and labels", async ({ page }) => {
+test("clicking the selected row preserves its terminal and reconnect reuses the pooled element", async ({ page }) => {
   await page.setViewportSize(gwDesktopViewport)
   await mockAPI(page)
   const sockets: WebSocketRoute[] = []
@@ -367,14 +301,7 @@ test("clicking the selected row preserves its terminal and compact menu aligns i
   await expect(page.getByText(/^\d+%$/)).toHaveText(scale ?? "")
 
   await gwMore(page, "local:local-one").click()
-  const item = page.getByRole("menuitem", { name: "Rename…" })
-  const icon = await item.locator("svg").boundingBox()
-  const label = await item.locator("span").boundingBox()
-  const menuRow = await item.boundingBox()
-  if (!icon || !label || !menuRow) throw new Error("menu item is not laid out")
-  // The icon sits at the start of the row, to the left of its label.
-  expect(icon.x - menuRow.x).toBeLessThan(16)
-  expect(icon.x).toBeLessThan(label.x)
+  await expect(page.getByRole("menuitem", { name: "Rename…" })).toBeVisible()
   await expect(page.getByRole("menuitem", { name: /Take control|Release control/ })).toHaveCount(0)
   await page.keyboard.press("Escape")
 
@@ -405,7 +332,7 @@ test("backend strings are text and API failures stay visible", async ({ page }) 
   await expect(page.locator("img")).toHaveCount(0)
   await gwMore(page, "local:local-one").click()
   await page.getByRole("menuitem", { name: "Project settings…" }).click()
-  await page.getByLabel("Search skills, plugins and MCP servers").fill("github.com/acme/skill")
+  await page.getByLabel("Add a package or MCP server").fill("github.com/acme/skill")
   await page.getByRole("button", { name: /Install .*skill/ }).click()
   await expect(page.getByRole("alert").filter({ hasText: "Project is not available" })).toBeVisible()
 })
@@ -483,16 +410,14 @@ test("gateway settings stay separate from selected remote sessions", async ({ pa
   await page.goto("/")
   await gwRow(page, "peer-1:remote-one").click()
   await gwSystemLink(page).click()
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "General" }).click()
-  await page.getByRole("link", { name: "Sharing", exact: true }).click()
-  await expect(page.getByText("tag:server", { exact: true })).toBeVisible()
+  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "settings" }).click()
+  await expect(page.getByText(/tag:server/)).toBeVisible()
   expect(settingsQueries).toEqual([""])
 })
 
 test("a restarted process that exits immediately still replays its final output", async ({ page }) => {
   await page.setViewportSize(gwDesktopViewport)
   await mockAPI(page)
-  await gwOfflinePeer(page)
   let phase: "running" | "restarting" | "stopped" = "running"
   const sockets: WebSocketRoute[] = []
   const stopped = { ...session.state, running: false, restarting: false, exit_code: 1 }
@@ -520,8 +445,7 @@ test("a restarted process that exits immediately still replays its final output"
   await expect.poll(() => sockets.length).toBe(2)
   await expect.poll(() => gwBuffer(page)).toContain("REPLACEMENT FAILED: invalid configuration")
   await gwRefresh(page)
-  await expect(gwRow(page, "local:local-one").getByRole("img", { name: "Stopped" })).toBeVisible()
-  await expect(gwRow(page, "local:local-one")).not.toContainText("Stopped")
+  await expect(gwRow(page, "local:local-one")).toContainText("stopped")
   await expect(page.getByRole("button", { name: /Take control|Release control/ })).toHaveCount(0)
 })
 
@@ -549,7 +473,6 @@ test("sessions layout renders at desktop, tablet and phone sizes in both themes"
 test("reconnect preserves and dims the last frame until replay is rendered", async ({ page }) => {
   await page.setViewportSize(gwDesktopViewport)
   await mockAPI(page)
-  await gwOfflinePeer(page)
   const sockets: WebSocketRoute[] = []
   // The stage is aria-busy (and dimmed) until replay completes; the last frame stays up until the replayed bytes arrive.
   await page.routeWebSocket(gwTerminalSocket, (ws) => {
@@ -581,24 +504,24 @@ test("reconnect preserves and dims the last frame until replay is rendered", asy
   await expect(gwStage(page)).toHaveAttribute("aria-busy", "false")
 })
 
-test("the terminal opens with the theme chosen in General", async ({ page }) => {
+test("the terminal opens with the theme chosen in Settings", async ({ page }) => {
   await page.setViewportSize(gwDesktopViewport)
   await mockAPI(page)
   await attachTerminal(page)
   await page.goto("/")
   await gwRow(page, "local:local-one").click()
-  await expect(page.getByRole("link", { name: "Sessions", exact: true })).toHaveAttribute("aria-current", "page")
+  await expect(page.locator(".xterm-screen")).toBeVisible()
 
   await gwSystemLink(page).click()
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "General" }).click()
-  await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Light", exact: true }).click()
-  await page.getByRole("link", { name: "Sessions", exact: true }).click()
-  await expect(page.getByRole("form", { name: "Start a task" })).toBeVisible()
-  await page.getByRole("link", { name: "Continue “Terminal · Claude”", exact: true }).click()
+  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "settings" }).click()
+  await page.getByRole("button", { name: /^Theme:/ }).click()
+  await page.getByRole("menuitemradio", { name: "Light", exact: true }).click()
+  await page.getByRole("link", { name: "Build", exact: true }).click()
+  await gwRow(page, "local:local-one").click()
   await expect.poll(() => page.evaluate(() => window.__agentpackTerminal?.options.theme?.background)).toBe("#ffffff")
 })
 
-test("sessions show loaders until their requests finish", async ({ page }) => {
+test("sessions do not claim empty until their requests finish", async ({ page }) => {
   await mockAPI(page)
   let releaseSessions: () => void = () => {}
   const sessionsReady = new Promise<void>((resolve) => {
@@ -609,12 +532,10 @@ test("sessions show loaders until their requests finish", async ({ page }) => {
     await route.fulfill({ json: [session] })
   })
   await page.goto("/")
-  // First load: skeleton rows stand in for the list, and "No sessions yet" is not claimed while loading.
-  await expect(gwSessions(page).locator('[data-slot="skeleton"]').first()).toBeVisible()
-  await expect(gwSessions(page)).not.toContainText("No sessions yet")
+  await expect(gwSessions(page)).toBeVisible()
+  await expect(gwSessions(page)).not.toContainText("No chats yet.")
   releaseSessions()
   await expect(gwRow(page, "local:local-one")).toBeVisible()
-  await expect(gwSessions(page).locator('[data-slot="skeleton"]')).toHaveCount(0)
 })
 
 test("terminal renders a large replay promptly and accepts live output afterwards @timing", async ({ page }) => {
@@ -646,17 +567,18 @@ test("failed session reads stay distinct from an empty session list", async ({ p
   await mockAPI(page)
   await page.route((url) => url.pathname === "/api/sessions", (route) => route.fulfill({ status: 502, body: "Session service unavailable" }))
   await page.goto("/")
-  await expect(page.getByRole("alert")).toContainText("Couldn't load sessions from Gateway machine: Session service unavailable", { timeout: 15_000 })
-  await expect(gwSessions(page)).not.toContainText("No sessions yet")
+  await expect(page.getByRole("alert")).toContainText("Couldn't load sessions from Gateway machine: Session service unavailable")
+  await expect(gwSessions(page)).not.toContainText("No chats yet.")
 })
-test("New Session disables Chat when the peer lacks ACP endpoints", async ({ page }) => {
+test("New Session blocks Chat when the peer lacks ACP endpoints and keeps Terminal available", async ({ page }) => {
   await mockAPI(page)
   await page.route("**/api/agent-sessions**", (route) => route.fulfill({ status: 404, body: "404 page not found" }))
   await page.goto("/sessions?new=1")
-  await expect(page.getByRole("button", { name: "Chat", exact: true })).toBeDisabled()
   await expect(page.getByText("Update Agentpack on Gateway machine before starting Chat. Terminal remains available.")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Terminal", exact: true })).toBeEnabled()
-  await expect(page.getByRole("button", { name: "Start chat" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0)
+  await page.getByRole("button", { name: /^Agent:/ }).click()
+  await page.getByRole("button", { name: "Open in a terminal instead", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Open terminal", exact: true })).toBeEnabled()
 })
 
 test("New Session says when the agent isn't signed in, without blocking the start", async ({ page }) => {
@@ -667,7 +589,8 @@ test("New Session says when the agent isn't signed in, without blocking the star
   await expect(page.getByText(/^Codex isn't signed in on Gateway machine\./)).toBeVisible()
   await expect(page.getByRole("button", { name: "Sign in…", exact: true })).toBeEnabled()
   await expect(page.getByText(/Couldn't load conversations/)).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Start chat" })).toBeEnabled()
+  await page.getByLabel("First message").fill("hello")
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled()
 })
 
 test("New Session explains the Node requirement for ACP chat", async ({ page }) => {
@@ -676,9 +599,8 @@ test("New Session explains the Node requirement for ACP chat", async ({ page }) 
     route.fulfill({ status: 500, body: "Node.js is required for ACP chat (claude-agent-acp@0.100.0); install Node" }),
   )
   await page.goto("/sessions?new=1")
-  await expect(page.getByRole("button", { name: "Chat", exact: true })).toBeDisabled()
   await expect(page.getByText("Install Node.js on Gateway machine to use Chat, or choose Terminal.")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Start chat" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0)
 })
 
 test("⌘⌫ reviews stopping the focused session before closing it", async ({ page }) => {

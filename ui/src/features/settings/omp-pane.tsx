@@ -146,7 +146,7 @@ function SettingsList({ settings, items, searching, query, empty }: { settings: 
 }
 
 function ChangedDot() {
-  return <span title="Set for every machine" className="me-(--s3) text-(length:--t-meta) text-(--text2)">changed</span>
+  return <span aria-hidden title="Set for every machine" className="me-(--s3) text-(length:--t-meta) text-(--text2)">changed</span>
 }
 
 function valueLabel(value: unknown) {

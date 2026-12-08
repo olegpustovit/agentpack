@@ -31,9 +31,10 @@ test("Vault signs in to GitHub and a project can set who commits", async ({ page
   await page.route("**/api/git-identity-bindings", (route) => route.fulfill({ json: {} }))
 
   await page.goto("/settings/connections", { waitUntil: "commit" })
-  const add = page.getByRole("button", { name: "Add identity…" })
+  const add = page.getByRole("region", { name: "Vault" }).getByRole("button", { name: "Add", exact: true })
   await expect(add).toBeVisible()
   await add.press("Enter")
+  await page.getByRole("menuitem", { name: "Git identity…" }).click()
   const sheet = page.getByRole("dialog", { name: "Add git identity" })
   const initialPoll = page.waitForResponse((response) => new URL(response.url()).pathname === `${login}/step`)
   await sheet.getByRole("button", { name: "Sign in with GitHub" }).press("Enter")

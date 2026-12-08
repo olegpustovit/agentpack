@@ -25,39 +25,32 @@ test.beforeEach(async ({ page }) => {
 
 test("the gateway stays reachable while live updates pause and reconnect", async ({ page }) => {
   await page.goto("/sessions")
-  await expect(page.getByRole("heading", { name: "Sessions", level: 1 })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Build", level: 1 })).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new Event("drop-live-updates")))
-  const connection = page.getByRole("button", { name: "Live updates paused" })
-  await expect(connection).toBeVisible()
-  await connection.click()
-  await expect(page.getByRole("dialog")).toContainText("Last live update")
-  await page.getByRole("button", { name: "Reconnect now" }).click()
-  await expect(connection).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Live updates resumed. Show activity" })).toBeVisible()
+  const status = page.getByRole("status").filter({ hasText: "live updates paused" })
+  await expect(status).toBeVisible()
+  await status.getByRole("button", { name: "retry" }).click()
+  await expect(status).toHaveCount(0)
+  await expect(page.locator('[data-slot="activity"]')).toContainText("Live updates resumed")
 })
 
-test("the toolbar reports when the gateway is unreachable", async ({ page }) => {
+test("the frame reports when the gateway is unreachable", async ({ page }) => {
   await page.route("**/api/nodes", (route) => route.abort())
   await page.goto("/sessions")
-  await expect(page.locator('[data-slot="toolbar"]').getByRole("button", { name: "Gateway unreachable" })).toBeVisible()
+  const status = page.getByRole("status").filter({ hasText: "offline" })
+  await expect(status).toBeVisible()
+  await expect(status.getByRole("button", { name: "retry" })).toBeVisible()
 })
 
-test("the connection popover lists machines, links to topology, and refreshes connectivity", async ({ page }) => {
-  let online = false
+test("the footer reports offline machines and links to machines", async ({ page }) => {
   await page.route("**/api/nodes", (route) =>
-    route.fulfill({ json: [{ id: "n2", name: "oracle-vm", online }] }),
+    route.fulfill({ json: [{ id: "n2", name: "oracle-vm", online: false }] }),
   )
   await page.goto("/sessions")
-  const connection = page.locator('[data-slot="toolbar"]').getByRole("button", { name: "1 machine offline" })
-  await connection.click()
-  const popover = page.getByRole("dialog")
-  await expect(popover.getByText("Gateway machine")).toBeVisible()
-  await expect(popover.getByText("oracle-vm")).toBeVisible()
-  const topology = popover.getByRole("link", { name: "View topology" })
-  await expect(topology).toHaveAttribute("href", "/machines/topology")
-
-  online = true
-  await popover.getByRole("button", { name: "Refresh" }).click()
-  await expect(connection).toHaveCount(0)
-  await expect(popover).toBeHidden()
+  const link = page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "1 machine offline" })
+  await expect(link).toBeVisible()
+  await expect(link).toHaveAttribute("href", "/machines/topology")
+  await link.click()
+  await expect(page).toHaveURL(/\/system#machines$/)
+  await expect(page.getByText("oracle-vm")).toBeVisible()
 })

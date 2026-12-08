@@ -30,7 +30,7 @@ function rank(session: ListedSession): number {
 }
 
 export function SessionList() {
-  const { queries, sessions } = useListedSessions()
+  const { machines, queries, sessions } = useListedSessions()
   const params = useParams({ strict: false })
   const navigate = useNavigate()
   const router = useRouter()
@@ -165,7 +165,12 @@ export function SessionList() {
             </Fragment>
           )
         })}
-        {!queries.firstLoadPending && rows.length === 0 && (
+        {Object.entries(queries.errors).map(([id, error]) => (
+          <p key={id} role="alert" className="px-(--s5) py-3 text-(length:--t-body) text-(--danger) max-[760px]:px-(--margin)">
+            {`Couldn't load sessions from ${machines.find((machine) => machine.id === id)?.name ?? id}: ${error.message}`}
+          </p>
+        ))}
+        {!queries.firstLoadPending && rows.length === 0 && Object.keys(queries.errors).length === 0 && (
           <p className="px-(--s5) py-3 text-(length:--t-body) max-[760px]:px-(--margin) text-(--text2)">{find ? "No open chat matches." : "No chats yet."}</p>
         )}
         {find && <OlderChats find={find} shown={new Set(rows.map((row) => row.id))} />}
