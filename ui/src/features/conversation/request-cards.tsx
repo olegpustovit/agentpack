@@ -80,7 +80,7 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, 
         {count && <span role="status" className="shrink-0 text-(length:--t-small) leading-5">{count}</span>}
       </div>
       {readOnly ? (
-        <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Saved request · read-only</p>
+        <p className="mt-(--s2) text-(length:--fs-sm) text-(--text2)">Saved request · read-only</p>
       ) : ask.fields?.length ? (
         <ElicitationForm fields={ask.fields} values={values} setValues={setValues} disabled={!ask.elicitationId} onSubmit={(value) => answer.mutate(value)} />
       ) : link !== undefined ? (
@@ -176,10 +176,10 @@ function ElicitationForm({ fields, values, setValues, disabled, onSubmit }: {
         return (
           <div key={field.key} className="flex flex-col gap-(--s2)">
             {(field.title || field.description) && (
-              <p className="text-(length:--fs-sm) text-(--fg)">
+              <p className="text-(length:--fs-sm) text-(--text)">
                 {field.title && <span className="font-semibold">{field.title}</span>}
                 {field.title && field.description && " · "}
-                {field.description && <span className="text-(--fg2)">{field.description}</span>}
+                {field.description && <span className="text-(--text2)">{field.description}</span>}
               </p>
             )}
             {field.options?.length ? (
@@ -208,7 +208,7 @@ function ElicitationForm({ fields, values, setValues, disabled, onSubmit }: {
                       {stacked ? (
                         <span className="min-w-0 [overflow-wrap:anywhere]">
                           {option.label}
-                          {option.description && <span className={`block text-(length:--fs-sm) ${picked ? "opacity-80" : "text-(--fg2)"}`}>{option.description}</span>}
+                          {option.description && <span className={`block text-(length:--fs-sm) ${picked ? "opacity-80" : "text-(--text2)"}`}>{option.description}</span>}
                         </span>
                       ) : option.label}
                     </Button>

@@ -46,6 +46,28 @@ async function chat(page: Page, body: string, row: Record<string, unknown> = {})
 
 test.describe("kit styling", () => {
   for (const colorScheme of ["light", "dark"] as const) {
+    test(`question forms keep their ink and light field in ${colorScheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme })
+      await desktop(page)
+      await chat(page, JSON.stringify({ seq: 1, ts: 1, kind: "elicitation", payload: {
+        elicitationId: "question", prompt: "Choose a workspace", fields: [
+          { key: "workspace", title: "Workspace", description: "Where to work", options: [{ value: "local", label: "Local", description: "Use this machine" }] },
+          { key: "other", title: "Other" },
+        ],
+      } }) + "\n")
+      await page.goto("/sessions/local/local-one")
+      const card = page.locator('[data-slot="elicitation-card"]')
+      await expect(card).toBeVisible()
+      const ink = await token(card, "--on-signal")
+      await expect(card.getByText("Workspace", { exact: true })).toHaveCSS("color", ink)
+      await expect(card.getByText("Where to work")).toHaveCSS("color", ink)
+      await expect(card.getByText("Use this machine")).toHaveCSS("color", ink)
+      const input = card.getByRole("textbox", { name: "Other" })
+      await expect(input).toHaveCSS("color", ink)
+      await expect(input).toHaveCSS("background-color", "rgb(242, 242, 240)")
+      expect(await input.evaluate((element) => getComputedStyle(element, "::placeholder").color)).toBe(ink)
+    })
+
     test(`paper, ink, Source Sans 3 and square corners in ${colorScheme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme })
       await desktop(page)

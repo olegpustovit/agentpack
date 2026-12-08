@@ -7,7 +7,8 @@
 :root{
   color-scheme:light dark;
   --bg:light-dark(#fff,#000);
-  --surface:light-dark(#f2f2f0,#141414);
+  --surface-light:#f2f2f0;
+  --surface:light-dark(var(--surface-light),#141414);
   --press:light-dark(#e6e6e3,#262626);
   --text:light-dark(#0a0a0a,#fff);
   --text2:light-dark(#545454,#a8a8a8);
@@ -202,9 +203,8 @@ input[type=radio]{border-radius:50%!important}
   .section-title{font-size:var(--t-head);line-height:24px;font-weight:650;letter-spacing:-.01em}
 }
 
-/* chat lane: the one lime region. color-scheme:light turns every light-dark() token inside it into ink, in both themes. */
-/* Custom properties keep the page's scheme, so the ink tokens are restated here. */
-.slab{background:var(--signal);color:var(--on-signal);color-scheme:light;--text:var(--on-signal);--bg:var(--signal);--edge:var(--on-signal);--text2:var(--on-signal);--press:rgb(0 0 0/.1)}
+/* Inherited tokens resolve on the page, so the lime slab sets its own ink and field colors. */
+.slab{background:var(--signal);color:var(--on-signal);color-scheme:light;--text:var(--on-signal);--bg:var(--signal);--edge:var(--on-signal);--text2:var(--on-signal);--surface:var(--surface-light);--press:rgb(0 0 0/.1)}
 .slab :focus-visible{outline-color:var(--on-signal)}
 
 
