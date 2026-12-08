@@ -46,6 +46,9 @@ func TestGitIdentityRemoteKey(t *testing.T) {
 
 func TestGitIdentityResolution(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
+	g.gitHubAPIBase = github.URL
 	dir := gitRepo(t)
 	git(t, dir, "remote", "add", "origin", "ssh://git@github.com:22/Acme/api.git")
 	git(t, dir, "config", "user.email", "repo@example.com")
@@ -110,7 +113,7 @@ func TestGitIdentityResolution(t *testing.T) {
 		})
 	}
 	if err := creds.InsertGitIdentity(ctx, state.GitIdentity{
-		ID: "acme", Account: account, Name: "Acme", Email: "author@example.com", Secret: state.GitIdentitySecret{GHLogin: "Acme-Dev"},
+		ID: "acme", Account: account, Name: "Acme", Email: "author@example.com", Secret: state.GitIdentitySecret{GHLogin: "Acme-Dev", GHToken: "fixture-token"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +165,8 @@ func TestGitIdentityAgentSecrets(t *testing.T) {
 		actor           *session.Actor
 		envCount        int
 	}{
-		{"acp", "acp", &owner, 11},
-		{"terminal", "terminal", &owner, 11},
+		{"acp", "acp", &owner, 19},
+		{"terminal", "terminal", &owner, 19},
 		{"shell", "shell", &owner, 0},
 		{"other", "acp", &other, 0},
 		{"unbound", "acp", nil, 0},
@@ -193,6 +196,98 @@ func TestGitIdentityAgentSecrets(t *testing.T) {
 	}
 }
 
+func TestGitHubIdentityOrganizationAndSSHRemotes(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/orgs" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer fixture-work-token" {
+			fmt.Fprint(w, `[{"login":"PhenixSpace"}]`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	t.Cleanup(github.Close)
+	g.gitHubAPIBase = github.URL
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	ctx := t.Context()
+	work, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"},
+		state.GitIdentitySecret{GHLogin: "work-user", GHToken: "fixture-work-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Personal", Email: "personal@example.com"},
+		state.GitIdentitySecret{GHLogin: "OlegHQ", GHToken: "fixture-personal-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
+	path := "/api/git-identities/" + work.ID + "/github"
+	requestGitIdentity(t, g, "owner", "PUT", path+"/aliases", map[string][]string{"aliases": {" GITHUB-CX2 "}}, 200)
+	requestGitIdentity(t, g, "owner", "PUT", path+"/aliases", map[string][]string{"aliases": {"other.example/path"}}, 400)
+	dir := gitRepo(t)
+	git(t, dir, "remote", "add", "origin", "https://github.com/PhenixSpace/satdb.git")
+	actor := session.BrowserActor(testBrowserEmail)
+	info := session.SessionInfo{ID: "shared-git-session", Directory: dir, Transport: "acp", StartedBy: &actor}
+	if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+		t.Fatal(err)
+	}
+	assertToken := func(want string) map[string]string {
+		t.Helper()
+		secrets, err := g.agentSecrets(ctx, info.ID)
+		if err != nil || secrets.Env["GH_TOKEN"] != want {
+			t.Fatalf("session got the wrong credential: %v", err)
+		}
+		return secrets.Env
+	}
+	assertToken("fixture-work-token")
+	git(t, dir, "remote", "set-url", "origin", "git@github.com:oleghq/personal.git")
+	assertToken("fixture-personal-token")
+	git(t, dir, "remote", "set-url", "origin", "git@github-cx2:PhenixSpace/satdb.git")
+	git(t, dir, "remote", "set-url", "--push", "origin", "ssh://git@github-cx2:2222/PhenixSpace/satdb.git")
+	git(t, dir, "remote", "add", "other", "git@code.example:company/repo.git")
+	values := assertToken("fixture-work-token")
+	if values["GH_HOST"] != "github.com" || values["GH_DEBUG"] != "" {
+		t.Fatal("GitHub CLI environment was not scoped to github.com with debug disabled")
+	}
+	var env []string
+	for key, value := range values {
+		if strings.HasPrefix(key, "GIT_CONFIG_") && strings.Contains(value, "fixture-work-token") {
+			t.Fatal("token in Git configuration")
+		}
+		env = append(env, key+"="+value)
+	}
+	for _, args := range [][]string{{"origin"}, {"--push", "origin"}, {"other"}} {
+		want := "https://github.com/PhenixSpace/satdb.git"
+		if args[0] == "other" {
+			want = "git@code.example:company/repo.git"
+		}
+		if got, err := gitLineEnv(ctx, dir, env, append([]string{"remote", "get-url"}, args...)...); err != nil || got != want {
+			t.Fatalf("git remote %v = %q, want %q (%v)", args, got, want, err)
+		}
+	}
+	if raw := gitIdentityOrigin(ctx, dir); raw != "git@github-cx2:PhenixSpace/satdb.git" {
+		t.Fatal("session changed the checkout's git config")
+	}
+	for i, identity := range []GitIdentityInfo{personal, work} {
+		info.ID = fmt.Sprintf("shared-git-session-%d", i)
+		info.GitIdentity = &identity.ID
+		if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		assertToken("fixture-" + strings.ToLower(identity.Name) + "-token")
+	}
+	requestGitIdentity(t, g, "owner", "DELETE", path, nil, 200)
+	assertToken("")
+	row, err := g.store.Credentials().GitIdentity(ctx, testBrowserEmail, work.ID)
+	if err != nil || row.Secret.GHLogin != "work-user" || row.Secret.Generation != 3 || len(row.Secret.GHSSHAliases) != 1 {
+		t.Fatal("disconnect did not advance the replicated credential generation and preserve the identity")
+	}
+}
+
 func TestGitIdentitySignsRealCommit(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -214,7 +309,7 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := state.GitIdentity{ID: "identity", Name: "Agent Work", Email: "work@example.com", Secret: state.GitIdentitySecret{SSHPrivate: private, SSHPublic: public}}
-	values, err := gitIdentityEnv(home, identity)
+	values, err := gitIdentityEnv(ctx, home, "", "", identity)
 	if err != nil {
 		t.Fatal(err)
 	}

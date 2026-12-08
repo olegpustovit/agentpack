@@ -2,6 +2,14 @@
 
 A git identity is a Vault item that decides who agents commit, push and sign as. It holds an author name and email, an optional ed25519 SSH key, an optional GitHub login used by `gh` and HTTPS pushes, and a label ("Work", "Personal"). Identities replicate to every enrolled machine like agent sign-ins, secrets included, so a new machine needs no git setup.
 
+## Connect GitHub once
+
+In **Vault → Git identities**, add a GitHub identity or sign in on an existing one. Choose the account that has access to the repositories you work on. The login is shared with enrolled machines and applies when a new agent process starts. GitHub CLI (`gh`) needs to be installed on machines where agents use it.
+
+Agentpack recognizes SSH aliases from the launch machine's OpenSSH configuration. For a checkout that must work on machines without that configuration, use **Edit GitHub SSH aliases** on the identity in Vault and enter the alias, such as `github-cx2`. Agents rewrite GitHub SSH remotes to HTTPS in their session environment, including GitHub fetch and push URLs. Your checkout and machine settings stay as they were. For an organization visible to more than one connected account, bind the owner or repository to the identity that has access.
+
+**Disconnect GitHub** removes the saved token from new agent environments as the change replicates. It preserves the identity, repository bindings, and any SSH key. Restart existing chats to remove their copy of the token, or revoke the GitHub CLI authorization on GitHub to invalidate the token immediately. Sign in again in Vault if GitHub expires or revokes the token. `list_secrets` shows connected GitHub account names and any recorded OAuth scopes.
+
 ## Resolution
 
 When a chat starts, the gateway resolves one identity for the session's directory. The first match wins:
@@ -10,8 +18,9 @@ When a chat starts, the gateway resolves one identity for the session's director
 2. **Folder binding**: the longest absolute-path prefix of the session directory, on this node only. Worktrees resolve through `WorktreeOf`, so they inherit their project.
 3. **Repository binding**: `host/owner/repo` from `origin` (normalized: `git@github.com:Acme/api.git`, `ssh://git@github.com:22/acme/api`, `https://u@github.com/acme/api.git` → host lowercased, `.git` stripped).
 4. **Owner binding**: `host/owner`.
-5. **Account default**.
-6. Nothing: no variables are injected and the machine's own git config applies.
+5. **GitHub owner**: a connected login matching the owner, the connected identity with the saved SSH alias, or the only connected identity that can see the owner in its GitHub organizations.
+6. **Account default**.
+7. Nothing: no variables are injected and the machine's own git config applies.
 
 A binding whose identity is the empty string pins "machine's git settings" at that scope.
 
@@ -22,10 +31,11 @@ The identity reaches the agent through the existing `GET /api/sessions/{id}/agen
 ```
 GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL
 GIT_SSH_COMMAND=ssh -i <key> -o IdentitiesOnly=yes -o IdentityAgent=none     (when the identity has a key)
-GH_TOKEN=<token>                                                             (when it has a GitHub login)
+GH_TOKEN=<token>, GH_HOST=github.com                                                             (when it has a GitHub login)
 GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n:
   gpg.format=ssh, user.signingkey=<key>.pub, commit.gpgsign=true, tag.gpgsign=true   (key)
   credential.https://github.com.helper=""  then  "!gh auth git-credential"            (GitHub login)
+  url.https://github.com/.insteadOf matches GitHub SSH remotes and saved aliases
 ```
 
 The private key is written by the gateway of the node that starts the session to `$AGENTPACK_HOME/git-identities/<id>/<sha256-of-key>/id_ed25519` (0600, owner-only ACL on Windows) with the `.pub` beside it; ssh needs a path. Env connections shared with agents reserve `GIT_*` names. Agents never receive keys or tokens through MCP.
@@ -34,7 +44,7 @@ The private key is written by the gateway of the node that starts the session to
 
 | Table | Policy | Columns |
 |---|---|---|
-| `git_identities` | shared row, secret JSON `renewed` by `generation` (like `mcp_credentials`) | `id, account, label, name, email, created_node, created_at, secret` (JSON: `ssh_private, ssh_public, gh_token, gh_login, gh_verified_emails, gh_noreply, key_on_github, generation`) |
+| `git_identities` | shared row, secret JSON `renewed` by `generation` (like `mcp_credentials`) | `id, account, label, name, email, created_node, created_at, secret` (JSON: `ssh_private, ssh_public, gh_token, gh_login, gh_verified_emails, gh_noreply, gh_scopes, gh_ssh_aliases, key_on_github, generation`) |
 | `git_identity_bindings` | shared | `account, scope` (`repo`/`owner`/`folder`), `target`, `node_id` (folder only, else ""), `identity_id` ("" = machine), primary key `(account, scope, target, node_id)` |
 | `git_identity_defaults` | shared | `account` (pk), `identity_id` |
 | `sessions.git_identity` | column, snapshotted at start | nullable text; NULL = not overridden, "" = machine |
@@ -53,6 +63,8 @@ All `/api/git-identities*` and `/api/git-identity*` routes require an owner brow
 | `POST /api/git-identities/{id}/key` | `{upload?: bool}` | `{}`; creates or replaces the key |
 | `POST /api/git-identities/{id}/github/keys` | | `{}`; `gh ssh-key add --type authentication` and `--type signing` |
 | `PUT /api/git-identities/{id}/github` | `{github_login: <step id>}` | `{}`; attaches a finished login |
+| `DELETE /api/git-identities/{id}/github` | | `{}`; removes the token from Vault |
+| `PUT /api/git-identities/{id}/github/aliases` | `{aliases: [host]}` | `{}`; replaces shared GitHub SSH aliases |
 | `POST /api/git-identities/github/login` | `{method: "browser"}` | login step, same shape as agent logins: `{id, state: "waiting"\|"done"\|"failed", url?, code?, error?, expires_at?}` |
 | `GET /api/git-identities/github/login/{step}` | | login step |
 | `DELETE /api/git-identities/github/login/{step}` | | `{}` |
@@ -72,7 +84,7 @@ All `/api/git-identities*` and `/api/git-identity*` routes require an owner brow
 | `GET /api/github/branches?account=ID&owner=O&name=N` | | `{branches: [string], default_branch}` |
 | `GET /api/github/checkout?owner=O&name=N` (per node via `?node=`) | | `{path, reuse}` — reuses an existing checkout with the same normalized `origin`, or returns `<workspace>/projects/<slug>` (`-2..` on collision) |
 
-`Identity` = `{id, label, name, email, uses, github?: {login, verified_emails, noreply}, key?: {fingerprint, public_key, on_github}}`. `uses` counts bindings.
+`Identity` = `{id, label, name, email, uses, github?: {login, verified_emails, noreply, connected, scopes?}, github_ssh_aliases?, key?: {fingerprint, public_key, on_github}}`. `uses` counts bindings.
 
 GitHub login runs `gh auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key,admin:ssh_signing_key,user:email` in a hidden terminal with a throwaway `GH_CONFIG_DIR` on the gateway's machine, exactly like agent logins (`internal/gateway/agent_login.go`), then keeps only `gh auth token` and the profile (`gh api user`, `gh api user/emails`). Never log the token, the device code, or key material.
 

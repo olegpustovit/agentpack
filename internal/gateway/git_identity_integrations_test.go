@@ -109,7 +109,7 @@ case "$*" in
 	*)
 		[ "$GH_TOKEN" = fixture-github-token ] || exit 94
 		case "$*" in
-			"api user") printf '%s\n' '{"id":42,"login":"fixture-user","name":"Fixture User"}';;
+			"api user --include") printf 'HTTP/2.0 200 OK\r\nX-OAuth-Scopes: repo, read:org\r\n\r\n'; printf '%s\n' '{"id":42,"login":"fixture-user","name":"Fixture User"}';;
 			"api user/emails --paginate --slurp") printf '%s\n' '[[{"email":"verified@example.com","primary":true,"verified":true,"visibility":"private"}],[{"email":"unverified@example.com"}]]';;
 			"ssh-key add "*)
 				[ "$4" = --type ] && [ "$6" = --title ] && [ -s "$3" ] || exit 95

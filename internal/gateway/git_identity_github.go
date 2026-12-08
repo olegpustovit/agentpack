@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -28,6 +31,7 @@ import (
 var (
 	githubDeviceURL         = regexp.MustCompile("https://github[.]com/login/device\\b")
 	githubDeviceCode        = regexp.MustCompile("\\b[A-Z0-9]{4}-[A-Z0-9]{4}\\b")
+	gitHubScope             = regexp.MustCompile("^[a-z][a-z_:]{0,62}$")
 	githubLoginName         = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 	errGitHubCLIUnavailable = errors.New("GitHub CLI is unavailable")
 )
@@ -45,6 +49,7 @@ type gitHubLogin struct {
 	attempt *loginAttempt
 	profile gitHubProfile
 	token   string
+	scopes  []string
 }
 
 func (g *Gateway) ghCommand(ctx context.Context, token, dir string, args ...string) (*exec.Cmd, error) {
@@ -162,9 +167,24 @@ func (g *Gateway) finishGitHubLogin(ctx context.Context, dir string, login *gitH
 	if token == "" || strings.ContainsAny(token, "\r\n\x00") {
 		return errors.New("GitHub CLI returned no valid sign-in token")
 	}
-	body, err = g.ghOutput(ctx, token, dir, "read the user profile", "api", "user")
+	body, err = g.ghOutput(ctx, token, dir, "read the user profile", "api", "user", "--include")
 	if err != nil {
 		return err
+	}
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(body)), nil)
+	if err != nil {
+		return errors.New("GitHub CLI returned an invalid user response")
+	}
+	defer response.Body.Close()
+	body, err = io.ReadAll(response.Body)
+	if err != nil {
+		return errors.New("GitHub CLI returned an unreadable user response")
+	}
+	var scopes []string
+	for scope := range strings.SplitSeq(response.Header.Get("X-OAuth-Scopes"), ",") {
+		if scope = strings.TrimSpace(scope); gitHubScope.MatchString(scope) {
+			scopes = append(scopes, scope)
+		}
 	}
 	var user struct {
 		ID          int64
@@ -196,7 +216,7 @@ func (g *Gateway) finishGitHubLogin(ctx context.Context, dir string, login *gitH
 			profile.Private = email.Visibility != "public"
 		}
 	}
-	login.profile, login.token = profile, token
+	login.profile, login.token, login.scopes = profile, token, scopes
 	return nil
 }
 
@@ -248,7 +268,7 @@ func (login *gitHubLogin) attach(secret *state.GitIdentitySecret) {
 		secret.KeyOnGitHub = false
 	}
 	secret.GHToken, secret.GHLogin = login.token, login.profile.Login
-	secret.GHVerifiedEmails, secret.GHNoreply = login.profile.Emails, login.profile.Noreply
+	secret.GHVerifiedEmails, secret.GHNoreply, secret.GHScopes = login.profile.Emails, login.profile.Noreply, login.scopes
 }
 
 func (g *Gateway) attachGitHubLogin(w http.ResponseWriter, r *http.Request, account string) {

@@ -26,6 +26,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // fakeMCPAuthServer is an MCP server behind an OAuth server that rotates refresh tokens and rejects reuse.
@@ -927,6 +928,10 @@ func TestListSecretsNamesOnly(t *testing.T) {
 		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"Authorization": "Bearer s3cret-header"}}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"},
+		state.GitIdentitySecret{GHToken: "s3cret-github", GHLogin: "work-user", GHScopes: []string{"repo"}}); err != nil {
+		t.Fatal(err)
+	}
 	const other = "other@example.com"
 	testBrowserSession(t, g.auth, other, "other-cookie")
 	mine := chatFixture(t, h, "session-mine", "")
@@ -936,8 +941,9 @@ func TestListSecretsNamesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := func(token string) (listed struct {
-		Agents      []map[string]any `json:"agents"`
-		Connections []map[string]any `json:"connections"`
+		Agents      []map[string]any           `json:"agents"`
+		GitHub      []state.GitHubIdentityInfo `json:"github"`
+		Connections []map[string]any           `json:"connections"`
 	}, text string) {
 		t.Helper()
 		result, text := callTool(t, mcpClient(t, h, token), "list_secrets", nil)
@@ -957,12 +963,12 @@ func TestListSecretsNamesOnly(t *testing.T) {
 	for _, token := range []string{mine, h.exchange(t, h.codeForm(h.code(t)), 200).Access} {
 		got, text := list(token)
 		env := slices.IndexFunc(got.Connections, func(connection map[string]any) bool { return connection["id"] == id })
-		if len(got.Connections) != 2 || len(got.Agents) == 0 || !strings.Contains(text, "VAULT_TOKEN") || env < 0 ||
+		if len(got.GitHub) != 1 || got.GitHub[0].Login != "work-user" || !slices.Equal(got.GitHub[0].Scopes, []string{"repo"}) || len(got.Connections) != 2 || len(got.Agents) == 0 || !strings.Contains(text, "VAULT_TOKEN") || env < 0 ||
 			got.Connections[env]["given_to_agents"] != true || got.Connections[1-env]["given_to_agents"] != false {
 			t.Fatalf("list_secrets: %s", text)
 		}
 	}
-	if got, text := list(theirs); len(got.Connections) != 0 || len(got.Agents) != 0 {
+	if got, text := list(theirs); len(got.GitHub) != 0 || len(got.Connections) != 0 || len(got.Agents) != 0 {
 		t.Fatalf("another account saw: %s", text)
 	}
 	// The one route MCP gained is the list: the secret route still refuses it.

@@ -58,6 +58,7 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
   const scopes = (remote ? ["repo", "owner", "folder"] as const : ["folder"] as const)
     .map((item) => ({ value: item, label: scopeLabel(item, remote ?? directory, machineName) }))
   const warnings = [
+    current.githubSetup,
     identity?.github && current.canPush === false && remote && `@${identity.github.login} can't push to ${remote.split("/").slice(1).join("/")}.`,
     identity && identityState(identity) === "notVerified" && `Commits won't show Verified: ${identity.email} isn't on @${identity.github?.login}.`,
   ].filter(Boolean) as string[]
@@ -148,6 +149,7 @@ export function SessionGitSection({ machine, sessionId, readOnly }: { machine: s
         {identity && <span className="text-(--fg2)">{`${identity.name} <${identity.email}>`}</span>}
         <span className="text-(--fg3)">{reasonText(resolved.data)}</span>
         {identity?.key && <Hash value={identity.key.fingerprint} className="self-start text-(--fg3)" />}
+        {resolved.data.githubSetup && <p className="flex items-center gap-(--s2) text-(--fg2)"><StatusGlyph state="needsYou" />{resolved.data.githubSetup}</p>}
         {missing && <p className="flex items-center gap-(--s2) text-(--fg2)"><StatusGlyph state="needsYou" />Restart and choose another identity.</p>}
         {!readOnly && (
           <Pending pending={restart.isPending}>

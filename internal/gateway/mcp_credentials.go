@@ -609,10 +609,10 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 		}
 	}
 	// A git identity that cannot be resolved or written must not cost the agent its other secrets.
-	_, identity, err := g.resolveGitIdentity(ctx, owner.User, info, false)
+	resolved, identity, err := g.resolveGitIdentity(ctx, owner.User, info, false)
 	var env map[string]string
 	if err == nil && identity.ID != "" {
-		env, err = gitIdentityEnv(g.options.Home, identity)
+		env, err = gitIdentityEnv(ctx, g.options.Home, info.Directory, resolved.Remote, identity)
 	}
 	if err != nil {
 		_, event := obs.Start(ctx, "git_identity", "agent_env")
@@ -624,11 +624,9 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 		if secrets.Env == nil {
 			secrets.Env = make(map[string]string, len(env))
 		}
-		if _, ok := env["GH_TOKEN"]; ok {
-			for name := range secrets.Env {
-				if strings.EqualFold(name, "GH_TOKEN") {
-					delete(secrets.Env, name)
-				}
+		for name := range secrets.Env {
+			if _, overridden := env[strings.ToUpper(name)]; overridden {
+				delete(secrets.Env, name)
 			}
 		}
 		for name, value := range env {

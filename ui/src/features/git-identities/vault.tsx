@@ -71,6 +71,8 @@ function useIdentityAction<T>(run: (input: T) => Promise<unknown>, failure: stri
 
 function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity; isDefault: boolean; onSignIn: () => void }) {
   const [deleting, setDeleting] = useState(false)
+  const [disconnecting, setDisconnecting] = useState(false)
+  const [aliases, setAliases] = useState<string>()
   const [removeKey, setRemoveKey] = useState(true)
   const [copied, copy] = useCopied()
   const state = identityState(identity)
@@ -80,7 +82,7 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
   }))
   const makeDefault = useIdentityAction((id: string) => api("/api/git-identities/default", { method: "PUT", body: { id } }), "Couldn't change the default",
     (id, old) => ({ ...old, defaultId: id || undefined }))
-  const createKey = useIdentityAction(() => api(`${path}/key`, { method: "POST", body: { upload: Boolean(identity.github) } }), `Couldn't create a key for ${identity.label}`)
+  const createKey = useIdentityAction(() => api(`${path}/key`, { method: "POST", body: { upload: Boolean(identity.github?.connected) } }), `Couldn't create a key for ${identity.label}`)
   const upload = useIdentityAction(() => api(`${path}/github/keys`, { method: "POST" }), "GitHub didn't accept the key")
   const remove = useIdentityAction((removeGitHubKey: boolean) => api(path, {
     method: "DELETE",
@@ -89,13 +91,22 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
     ...old, identities: old.identities.filter((item) => item.id !== identity.id),
     defaultId: isDefault ? undefined : old.defaultId,
   }))
-  const canRemoveGitHubKey = Boolean(identity.github && identity.key?.onGitHub)
-  const facts = ["commits as " + identity.email, isDefault && "default", state === "notVerified" && stateWord.notVerified.toLowerCase(), !identity.key && "no key", identity.key && identity.github && !identity.key.onGitHub && "key not on GitHub"].filter(Boolean).join(" · ")
+  const disconnect = useIdentityAction(() => api(`${path}/github`, { method: "DELETE" }), "Couldn't disconnect GitHub")
+  const saveAliases = useIdentityAction((input: string) => api(`${path}/github/aliases`, {
+    method: "PUT", body: { aliases: input.split(/[\s,]+/).filter(Boolean) },
+  }), "Couldn't save SSH aliases")
+  const connected = identity.github?.connected
+  const canRemoveGitHubKey = Boolean(connected && identity.key?.onGitHub)
+  const facts = ["commits as " + identity.email, isDefault && "default", identity.github && "@" + identity.github.login, identity.github && (connected ? "shared with enrolled machines" : "GitHub disconnected"), state === "notVerified" && stateWord.notVerified.toLowerCase(), !identity.key && "no key", identity.key && identity.github && !identity.key.onGitHub && "key not on GitHub"].filter(Boolean).join(" · ")
   return (
-    <Row label={identity.label} note={<Pending pending={useNoreply.isPending || makeDefault.isPending || createKey.isPending || upload.isPending}>{facts}</Pending>}
-      detail={state === "notVerified" && identity.github && identity.github.noreply && (
+    <Row label={identity.label} note={<Pending pending={useNoreply.isPending || makeDefault.isPending || createKey.isPending || upload.isPending || disconnect.isPending || saveAliases.isPending}>{facts}</Pending>}
+      detail={identity.github && (
         <div className="text-(length:--t-meta) text-(--text2)">
-          <Word onClick={() => useNoreply.mutate(identity.github!.noreply)}>Use noreply to show Verified</Word>
+          {identity.github.scopes.length > 0 && <div>Scopes · {identity.github.scopes.join(", ")}</div>}
+          {Boolean(identity.githubSSHAliases?.length) && <div>SSH aliases · {identity.githubSSHAliases?.join(", ")}</div>}
+          {state === "notVerified" && identity.github.noreply && (
+            <Word onClick={() => useNoreply.mutate(identity.github!.noreply)}>Use noreply to show Verified</Word>
+          )}
         </div>
       )}
     >
@@ -106,13 +117,38 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
           <MenuItem onClick={() => makeDefault.mutate(isDefault ? "" : identity.id)}>
             {isDefault ? "Clear default" : "Use by default"}
           </MenuItem>
-          <MenuItem onClick={onSignIn}>{identity.github ? "Sign in to GitHub again…" : "Sign in to GitHub…"}</MenuItem>
-          {identity.key && identity.github && !identity.key.onGitHub && <MenuItem onClick={() => upload.mutate(undefined)}>Add key to GitHub</MenuItem>}
+          <MenuItem onClick={onSignIn}>{connected ? "Sign in to GitHub again…" : "Sign in to GitHub…"}</MenuItem>
+          {identity.github && <MenuItem onClick={() => setAliases(identity.githubSSHAliases?.join(", ") ?? "")}>Edit GitHub SSH aliases…</MenuItem>}
+          {connected && <MenuItem onClick={() => setDisconnecting(true)}>Disconnect GitHub…</MenuItem>}
+          {identity.key && connected && !identity.key.onGitHub && <MenuItem onClick={() => upload.mutate(undefined)}>Add key to GitHub</MenuItem>}
           {!identity.key && <MenuItem onClick={() => createKey.mutate(undefined)}>Create key</MenuItem>}
           <DropdownMenuSeparator />
           <MenuItem danger onClick={() => { setRemoveKey(true); setDeleting(true) }}>Delete…</MenuItem>
         </MenuContent>
       </Menu>
+      <Sheet open={aliases !== undefined} onOpenChange={(open) => !open && setAliases(undefined)}>
+        <SheetContent>
+          <SheetTitle>GitHub SSH aliases</SheetTitle>
+          <SheetDescription>Save host aliases once so agents can use them on every enrolled machine.</SheetDescription>
+          <form className="flex flex-col gap-(--dlg-gap)" onSubmit={(event) => {
+            event.preventDefault()
+            if (aliases !== undefined) { saveAliases.mutate(aliases); setAliases(undefined) }
+          }}>
+            <Field><FieldLabel htmlFor={"git-aliases-" + identity.id}>Host names separated by commas</FieldLabel>
+              <Input id={"git-aliases-" + identity.id} value={aliases ?? ""} onChange={(event) => setAliases(event.target.value)} placeholder="github-cx2" autoComplete="off" />
+            </Field>
+            <SheetActions><Button type="submit" variant="primary">Save aliases</Button></SheetActions>
+          </form>
+        </SheetContent>
+      </Sheet>
+      <ConfirmAlert open={disconnecting} onOpenChange={setDisconnecting}>
+        {disconnecting && <ConfirmAlertContent
+          title="Disconnect GitHub?"
+          description="Fresh chats stop receiving this GitHub token after the change syncs. Running chats keep it until they restart. You can revoke it on GitHub immediately."
+          destructiveLabel="Disconnect"
+          onConfirm={() => { setDisconnecting(false); disconnect.mutate(undefined) }}
+        />}
+      </ConfirmAlert>
       <ConfirmAlert open={deleting} onOpenChange={setDeleting}>
         {deleting && <ConfirmAlertContent
           title={`Delete “${identity.label}”?`}

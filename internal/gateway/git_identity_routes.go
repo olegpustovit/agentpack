@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -14,19 +15,22 @@ import (
 
 // GitIdentityInfo is the public representation of a Vault identity.
 type GitIdentityInfo struct {
-	ID     string                 `json:"id"`
-	Label  string                 `json:"label"`
-	Name   string                 `json:"name"`
-	Email  string                 `json:"email"`
-	Uses   int                    `json:"uses"`
-	GitHub *gitIdentityGitHubInfo `json:"github,omitempty"`
-	Key    *gitIdentityKeyInfo    `json:"key,omitempty"`
+	ID               string                 `json:"id"`
+	Label            string                 `json:"label"`
+	Name             string                 `json:"name"`
+	Email            string                 `json:"email"`
+	Uses             int                    `json:"uses"`
+	GitHub           *gitIdentityGitHubInfo `json:"github,omitempty"`
+	GitHubSSHAliases []string               `json:"github_ssh_aliases,omitempty"`
+	Key              *gitIdentityKeyInfo    `json:"key,omitempty"`
 }
 
 type gitIdentityGitHubInfo struct {
 	Login          string   `json:"login"`
 	VerifiedEmails []string `json:"verified_emails"`
 	Noreply        string   `json:"noreply"`
+	Connected      bool     `json:"connected"`
+	Scopes         []string `json:"scopes,omitempty"`
 }
 
 type gitIdentityKeyInfo struct {
@@ -38,8 +42,12 @@ type gitIdentityKeyInfo struct {
 func publicGitIdentity(row state.GitIdentity, uses int) GitIdentityInfo {
 	info := GitIdentityInfo{ID: row.ID, Label: row.Label, Name: row.Name, Email: row.Email, Uses: uses}
 	if row.Secret.GHLogin != "" {
-		info.GitHub = &gitIdentityGitHubInfo{row.Secret.GHLogin, append([]string{}, row.Secret.GHVerifiedEmails...), row.Secret.GHNoreply}
+		info.GitHub = &gitIdentityGitHubInfo{
+			Login: row.Secret.GHLogin, VerifiedEmails: append([]string{}, row.Secret.GHVerifiedEmails...), Noreply: row.Secret.GHNoreply,
+			Connected: validGitHubToken(row.Secret.GHToken), Scopes: row.Secret.GHScopes,
+		}
 	}
+	info.GitHubSSHAliases = row.Secret.GHSSHAliases
 	if fingerprint := sshKeyFingerprint(row.Secret.SSHPublic); fingerprint != "" {
 		info.Key = &gitIdentityKeyInfo{fingerprint, row.Secret.SSHPublic, row.Secret.KeyOnGitHub}
 	}
@@ -58,6 +66,8 @@ func (g *Gateway) registerGitIdentities(mux routeRegistrar) {
 	mux.HandleFunc("DELETE /api/git-identities/github/login/{step}", gitIdentityRoute(g.deleteGitHubLogin))
 	mux.HandleFunc("GET /api/git-identities/github/login/{step}/profile", gitIdentityRoute(g.getGitHubProfile))
 	mux.HandleFunc("PUT /api/git-identities/{id}/github", gitIdentityRoute(g.attachGitHubLogin))
+	mux.HandleFunc("DELETE /api/git-identities/{id}/github", gitIdentityRoute(g.disconnectGitHubIdentity))
+	mux.HandleFunc("PUT /api/git-identities/{id}/github/aliases", gitIdentityRoute(g.setGitHubSSHAliases))
 	mux.HandleFunc("POST /api/git-identities/{id}/github/keys", gitIdentityRoute(g.uploadGitIdentityKeys))
 	mux.HandleFunc("GET /api/git-identities/scan", gitIdentityRoute(g.scanGitIdentities))
 	mux.HandleFunc("GET /api/git-identities/scan/key", gitIdentityRoute(g.serveGitIdentityScanKey))
@@ -180,6 +190,43 @@ func (g *Gateway) updateGitIdentity(w http.ResponseWriter, r *http.Request, acco
 		return
 	}
 	writeGitIdentityMutation(w, r, g.store.Credentials().UpdateGitIdentity(r.Context(), account, r.PathValue("id"), input.Label, input.Name, input.Email))
+}
+
+func (g *Gateway) disconnectGitHubIdentity(w http.ResponseWriter, r *http.Request, account string) {
+	id := r.PathValue("id")
+	defer g.lockGitIdentityKey(id)()
+	writeGitIdentityMutation(w, r, g.store.Credentials().UpdateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
+		secret.GHToken, secret.GHScopes = "", nil
+		return nil
+	}))
+}
+
+func (g *Gateway) setGitHubSSHAliases(w http.ResponseWriter, r *http.Request, account string) {
+	var input struct {
+		Aliases []string `json:"aliases"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	if len(input.Aliases) > 20 {
+		badRequest(w, "Git identities support up to 20 SSH aliases")
+		return
+	}
+	for i, alias := range input.Aliases {
+		alias = strings.ToLower(strings.TrimSpace(alias))
+		if !gitHubSSHAlias.MatchString(alias) {
+			badRequest(w, "enter SSH host names such as github-cx2")
+			return
+		}
+		input.Aliases[i] = alias
+	}
+	slices.Sort(input.Aliases)
+	id := r.PathValue("id")
+	defer g.lockGitIdentityKey(id)()
+	writeGitIdentityMutation(w, r, g.store.Credentials().UpdateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
+		secret.GHSSHAliases = slices.Compact(input.Aliases)
+		return nil
+	}))
 }
 
 func (g *Gateway) deleteGitIdentity(w http.ResponseWriter, r *http.Request, account string) {
@@ -311,7 +358,11 @@ func (g *Gateway) setGitIdentityBinding(w http.ResponseWriter, r *http.Request, 
 	directory := g.gitIdentityProject(ctx, session.SessionInfo{Directory: input.Path})
 	remote := ""
 	if input.Scope != "folder" || input.Replace {
-		remote = gitIdentityRemote(ctx, input.Path)
+		remote, err = g.gitIdentityRemote(ctx, account, input.Path)
+		if err != nil {
+			gitIdentityFailure(w, r, err)
+			return
+		}
 	}
 	binding := state.GitIdentityBinding{Scope: input.Scope, IdentityID: *input.Identity}
 	switch input.Scope {
@@ -361,6 +412,10 @@ func (g *Gateway) deleteGitIdentityBindings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	directory := g.gitIdentityProject(ctx, session.SessionInfo{Directory: input.Path})
-	remote := gitIdentityRemote(ctx, input.Path)
+	remote, err := g.gitIdentityRemote(ctx, account, input.Path)
+	if err != nil {
+		gitIdentityFailure(w, r, err)
+		return
+	}
 	writeGitIdentityMutation(w, r, g.store.Credentials().DeleteGitIdentityBindings(ctx, account, directory, node, remote))
 }

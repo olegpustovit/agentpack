@@ -168,6 +168,8 @@ var routeTable = append([]route{
 	{pattern: "DELETE /api/git-identities/github/login/{step}", policy: owner, peer: peerWrite},
 	{pattern: "GET /api/git-identities/github/login/{step}/profile", policy: owner, peer: peerRead, noETag: true},
 	{pattern: "PUT /api/git-identities/{id}/github", policy: owner, peer: peerWrite},
+	{pattern: "DELETE /api/git-identities/{id}/github", policy: owner, peer: peerWrite},
+	{pattern: "PUT /api/git-identities/{id}/github/aliases", policy: owner, peer: peerWrite},
 	{pattern: "POST /api/git-identities/{id}/github/keys", policy: owner, peer: peerWrite, timeout: timeoutMinute},
 	{pattern: "GET /api/git-identities/scan", policy: owner, peer: peerRead, timeout: timeoutSlow},
 	{pattern: "GET /api/git-identities/scan/key", policy: owner, peer: peerWrite, meshOnly: true, noETag: true},

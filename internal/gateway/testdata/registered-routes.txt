@@ -7,6 +7,7 @@ DELETE /api/crew/threads/{id}
 DELETE /api/crew/wakes/{id}
 DELETE /api/git-identities/github/login/{step}
 DELETE /api/git-identities/{id}
+DELETE /api/git-identities/{id}/github
 DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
 DELETE /api/library/agentpacks/{id}
@@ -207,6 +208,7 @@ POST /api/worktrees/remove
 PUT /api/agents/defaults
 PUT /api/git-identities/default
 PUT /api/git-identities/{id}/github
+PUT /api/git-identities/{id}/github/aliases
 PUT /api/git-identity-bindings
 PUT /api/git-identity-bindings/target
 PUT /api/omp/settings/{key}

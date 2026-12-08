@@ -21,6 +21,8 @@ type GitIdentitySecret struct {
 	GHLogin          string   `json:"gh_login,omitempty"`
 	GHVerifiedEmails []string `json:"gh_verified_emails,omitempty"`
 	GHNoreply        string   `json:"gh_noreply,omitempty"`
+	GHScopes         []string `json:"gh_scopes,omitempty"`
+	GHSSHAliases     []string `json:"gh_ssh_aliases,omitempty"`
 	KeyOnGitHub      bool     `json:"key_on_github,omitempty"`
 	Generation       int64    `json:"generation"`
 }
@@ -89,6 +91,37 @@ func (c Credentials) GitIdentityOptions(ctx context.Context, account string) ([]
 		options = append(options, option)
 	}
 	return options, rows.Err()
+}
+
+// GitHubIdentityInfo is safe to return to an account's agent and MCP client.
+type GitHubIdentityInfo struct {
+	ID     string   `json:"id"`
+	Label  string   `json:"label"`
+	Login  string   `json:"login"`
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+func (c Credentials) ConnectedGitHubIdentities(ctx context.Context, account string) ([]GitHubIdentityInfo, error) {
+	rows, err := c.s.Reader.QueryContext(ctx, `SELECT id,label,coalesce(secret->>'gh_login',''),coalesce(secret->'gh_scopes','[]')
+		FROM git_identities WHERE account=?1 AND coalesce(secret->>'gh_token','')<>''
+		AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	infos := []GitHubIdentityInfo{}
+	for rows.Next() {
+		var info GitHubIdentityInfo
+		var scopes string
+		if err := rows.Scan(&info.ID, &info.Label, &info.Login, &scopes); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal([]byte(scopes), &info.Scopes) != nil {
+			return nil, errors.New("unreadable GitHub identity scopes")
+		}
+		infos = append(infos, info)
+	}
+	return infos, rows.Err()
 }
 
 func (c Credentials) InsertGitIdentity(ctx context.Context, identity GitIdentity) error {

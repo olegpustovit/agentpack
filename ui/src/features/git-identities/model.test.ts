@@ -9,7 +9,7 @@ const identity = (patch: Partial<GitIdentity>): GitIdentity => ({ id: "w", label
 
 describe("identityState", () => {
   it("flags an email GitHub won't verify, but accepts the noreply address", () => {
-    const github = { login: "me", verified: ["me@personal.example"], noreply: "1+me@users.noreply.github.com" }
+    const github = { connected: true, scopes: [], login: "me", verified: ["me@personal.example"], noreply: "1+me@users.noreply.github.com" }
     const key = { fingerprint: "SHA256:x", publicKey: "ssh-ed25519 AAAA", onGitHub: true }
     expect(identityState(identity({ github, key }))).toBe("notVerified")
     expect(identityState(identity({ github, key, email: github.noreply }))).toBe("ready")
@@ -23,7 +23,8 @@ describe("Git identity readers", () => {
       default: "work",
       identities: [{
         id: "work", label: "Work", name: "Me", email: "me@example.com", uses: 2,
-        github: { login: "me", verified_emails: ["me@example.com"], noreply: "me@users.noreply.github.com" },
+        github_ssh_aliases: ["github-cx2"],
+        github: { connected: true, scopes: ["repo"], login: "me", verified_emails: ["me@example.com"], noreply: "me@users.noreply.github.com" },
         key: { fingerprint: "SHA256:x", public_key: "ssh-ed25519 AAAA", on_github: true },
       }],
       bindings: [{ scope: "folder", target: "/work/app", node_id: "peer", identity: "" }],
@@ -31,7 +32,8 @@ describe("Git identity readers", () => {
       defaultId: "work",
       identities: [{
         id: "work", label: "Work", name: "Me", email: "me@example.com", uses: 2,
-        github: { login: "me", verified: ["me@example.com"], noreply: "me@users.noreply.github.com" },
+        githubSSHAliases: ["github-cx2"],
+        github: { connected: true, scopes: ["repo"], login: "me", verified: ["me@example.com"], noreply: "me@users.noreply.github.com" },
         key: { fingerprint: "SHA256:x", publicKey: "ssh-ed25519 AAAA", onGitHub: true },
       }],
       bindings: [{ scope: "folder", target: "/work/app", node: "peer", identity: "" }],
