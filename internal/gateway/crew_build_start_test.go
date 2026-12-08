@@ -17,6 +17,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -176,5 +177,42 @@ func TestCrewBuildClaimsOrdinaryChatAndScopesItsBacklink(t *testing.T) {
 				t.Fatalf("%s %s: %d %s", path, incarnation, w.Code, w.Body.String())
 			}
 		}
+	}
+}
+
+func TestCrewBuildTargetReportsStaleAuthority(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.ClaimCrewAuthority(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.Exec("UPDATE mesh_settings SET value='2' WHERE key='main_epoch'"); err != nil {
+		t.Fatal(err)
+	}
+	actor := session.Actor{Account: true, Incarnation: "private-account", StableNodeID: node}
+	r := httptest.NewRequest(http.MethodPost, origin.String()+crewBuildStartPath, strings.NewReader("private-objective"))
+	r = r.WithContext(session.WithActor(r.Context(), actor))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+crewBuildStartPath, g.serveCrewBuildStart)
+	queue := obs.NewQueue()
+	w := httptest.NewRecorder()
+	observeHTTP(mux, mux, queue, obs.Metadata{}).ServeHTTP(w, r)
+	var event obs.Event
+	select {
+	case event = <-queue.Events:
+	default:
+		t.Fatal("target refusal was not recorded")
+	}
+	data, err := json.Marshal(event.Attrs)
+	if err != nil || w.Code != http.StatusServiceUnavailable || event.Status != w.Code || event.Level != "error" ||
+		!strings.Contains(string(data), "crew_build_authority_epoch_mismatch") || strings.Contains(string(data), "private-") {
+		t.Fatalf("target response %d diagnostics %s (%v)", w.Code, data, err)
 	}
 }

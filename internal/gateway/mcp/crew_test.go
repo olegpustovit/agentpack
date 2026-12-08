@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
 func TestCrewMCPIsolationAndBinding(t *testing.T) {
@@ -133,4 +134,44 @@ func (h *crewTestHost) CallCrewTool(ctx context.Context, binding crew.Binding, t
 	}
 	h.calls++
 	return json.RawMessage(`{"recalled":[]}`), nil
+}
+
+func TestCrewMCPSDKRefusalsAreContentFree(t *testing.T) {
+	m := testServer(t)
+	binding := crew.Binding{AccountID: "owner", ThreadID: "thread", AgentID: "agent", TurnID: "turn", Attempt: 1}
+	host := &crewTestHost{current: binding}
+	access, revoke, err := m.OpenCrewTurn(t.Context(), binding, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoke()
+	for _, tc := range []struct {
+		accept, body, reason string
+		status               int
+	}{
+		{"text/plain", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "crew_sdk_http_refused", http.StatusBadRequest},
+		{"application/json, text/event-stream", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall","arguments":{"query":{"private-value":1}}}}`, "crew_sdk_tool_refused", http.StatusOK},
+		{"application/json, text/event-stream", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"private-tool","arguments":{}}}`, "crew_sdk_rpc_refused", http.StatusOK},
+	} {
+		queue := obs.NewQueue()
+		ctx := obs.WithSink(t.Context(), queue, obs.Metadata{})
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, access.URL, strings.NewReader(tc.body))
+		r.RemoteAddr = "127.0.0.1:2345"
+		r.Header.Set("Authorization", "Bearer "+access.Token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", tc.accept)
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, r)
+		var event obs.Event
+		select {
+		case event = <-queue.Events:
+		default:
+			t.Fatal("SDK refusal was not recorded")
+		}
+		data, err := json.Marshal(event.Attrs)
+		if err != nil || w.Code != tc.status || event.Status != w.Code || event.Level != "error" || !strings.Contains(string(data), tc.reason) ||
+			strings.Contains(string(data), "private-") || strings.Contains(string(data), access.Token) || host.calls != 0 {
+			t.Fatalf("response %d %q diagnostics %s (%v)", w.Code, w.Body, data, err)
+		}
+	}
 }

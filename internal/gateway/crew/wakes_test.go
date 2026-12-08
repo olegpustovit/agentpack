@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -149,11 +150,14 @@ func TestWakeCatchesUpOnceAndPauseWins(t *testing.T) {
 
 func TestWakeRoutesManualExpiryAndHistory(t *testing.T) {
 	s, now, a, thread := wakeFixture(t)
-	handler := s.Handler(func(r *http.Request) string { return r.Header.Get("test-account") })
+	node, err := s.Store.NodeID(t.Context())
+	wakeOK(t, err)
+	handler := http.NewServeMux()
+	New(s.Store, &fakeHost{node: node}, nil).Register(handler, s)
 	request := func(account, method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/crew/wakes"+path, strings.NewReader(body))
-		r.Header.Set("test-account", account)
+		r = r.WithContext(session.WithActor(r.Context(), session.Actor{Kind: "browser", Incarnation: account}))
 		r.Header.Set("Idempotency-Key", "repeat")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, r)
@@ -162,7 +166,7 @@ func TestWakeRoutesManualExpiryAndHistory(t *testing.T) {
 		}
 		return rec
 	}
-	request("", "GET", "", "", 401)
+	request("", "GET", "", "", 404)
 	request(wakeOwner, "POST", "", "{\"kind\":\"invalid\"}", 400)
 	rec := request(wakeOwner, "POST", "", fmt.Sprintf(`{"name":"daily","kind":"daily","agent_id":%q,"thread_id":%q,"spec":{"time":"10:30","tz":"UTC"},"enabled":false}`, a.ID, thread.ID), 200)
 	var created wakeResponse

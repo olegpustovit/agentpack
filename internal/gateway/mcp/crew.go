@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/felixge/httpsnoop"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -63,31 +64,36 @@ func (m *Server) OpenCrewTurn(ctx context.Context, binding crew.Binding, host Cr
 func (m *Server) serveCrew(w http.ResponseWriter, r *http.Request, stream http.Handler) {
 	ctx, event := obs.Start(r.Context(), "mcp", "crew_ingress")
 	defer event.End()
+	refuse := func(status int, wireCode, reason string) {
+		event.Status = status
+		event.Fail(errors.New(reason))
+		oauthError(w, status, wireCode)
+	}
 	remote, _, _ := net.SplitHostPort(r.RemoteAddr)
 	authorization := r.Header.Get("Authorization")
 	if r.URL.Path != crew.MCPPath || r.URL.RawQuery != "" || !crewBearer(r) || !net.ParseIP(remote).IsLoopback() ||
 		r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Host") != "" ||
 		r.Header.Get("X-Forwarded-Proto") != "" || r.Header.Get("Origin") != "" {
-		event.Status = http.StatusUnauthorized
-		oauthError(w, event.Status, "invalid_token")
+		refuse(http.StatusUnauthorized, "invalid_token", "crew_ingress_refused")
 		return
 	}
 	token := strings.TrimPrefix(authorization, "Bearer ")
 	found, ok := m.crewGrants.Load(sha256.Sum256([]byte(token)))
 	if !ok {
-		event.Status = http.StatusUnauthorized
-		oauthError(w, event.Status, "invalid_token")
+		refuse(http.StatusUnauthorized, "invalid_token", "crew_grant_missing")
 		return
 	}
 	grant := found.(*crewGrant)
-	if grant.revoked.Load() || grant.ctx.Err() != nil || !grant.host.ValidateCrewTurn(ctx, grant.binding) {
-		event.Status = http.StatusUnauthorized
-		oauthError(w, event.Status, "invalid_token")
+	if grant.revoked.Load() || grant.ctx.Err() != nil {
+		refuse(http.StatusUnauthorized, "invalid_token", "crew_grant_revoked")
+		return
+	}
+	if !grant.host.ValidateCrewTurn(ctx, grant.binding) {
+		refuse(http.StatusUnauthorized, "invalid_token", "crew_binding_invalid")
 		return
 	}
 	if r.ContentLength > crewRequestLimit {
-		event.Status = http.StatusRequestEntityTooLarge
-		oauthError(w, event.Status, "request_too_large")
+		refuse(http.StatusRequestEntityTooLarge, "request_too_large", "crew_body_too_large")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, crewRequestLimit)
@@ -95,7 +101,11 @@ func (m *Server) serveCrew(w http.ResponseWriter, r *http.Request, stream http.H
 	defer cancel()
 	stop := context.AfterFunc(grant.ctx, cancel)
 	defer stop()
-	stream.ServeHTTP(w, r.WithContext(context.WithValue(ctx, crewGrantKey{}, grant)))
+	metrics := httpsnoop.CaptureMetrics(stream, w, r.WithContext(context.WithValue(ctx, crewGrantKey{}, grant)))
+	event.Status = metrics.Code
+	if metrics.Code >= 400 {
+		event.Fail(errors.New("crew_sdk_http_refused"))
+	}
 }
 
 func newCrewStream() http.Handler {
@@ -107,6 +117,17 @@ func newCrewStream() http.Handler {
 	addCrewTool[crewHandoff](server, "handoff", "Transfer the next reply to another agent.", mutating)
 	addCrewTool[crewAskAgent](server, "ask_agent", "Request one bounded answer from another agent.", mutating)
 	addCrewTool[crewStartBuild](server, "start_build", "Request or start a build under the owner's grant.", mutating)
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if err != nil {
+				obs.From(ctx).Fail(errors.New("crew_sdk_rpc_refused"))
+			} else if call, ok := result.(*mcp.CallToolResult); ok && call != nil && call.IsError {
+				obs.From(ctx).Fail(errors.New("crew_sdk_tool_refused"))
+			}
+			return result, err
+		}
+	})
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: slog.New(slog.DiscardHandler)})
 }

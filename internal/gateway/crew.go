@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path/filepath"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/claude"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -21,7 +20,7 @@ var _ mcp.CrewHost = (*crew.Service)(nil)
 
 func (g *Gateway) registerCrew(mux routeMux) {
 	g.crewInit.Do(func() {
-		g.crewService = crew.New(g.store, g, crew.Builds{Store: g.store, Start: g.startCrewBuild})
+		g.crewService = crew.New(g.store, g, g.startCrewBuild)
 		g.crewWakes = g.crewWakeScheduler()
 	})
 	g.crewService.Register(mux, g.crewWakes)
@@ -30,15 +29,17 @@ func (g *Gateway) registerCrew(mux routeMux) {
 func (g *Gateway) CrewNode(ctx context.Context) (string, error) { return g.nodeID(ctx) }
 func (g *Gateway) CrewCaughtUp() bool                           { return g.caughtUp() }
 
-func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, prompt string, binding runtimecrew.Binding) (runtimecrew.Result, error) {
+func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, admit func(context.Context) (string, error), binding runtimecrew.Binding) (runtimecrew.Result, error) {
 	if g.mcp == nil {
 		return runtimecrew.Result{}, errors.New("crew runtime is not provisioned")
 	}
-	provision := g.options.CrewRuntime
-	if provision == nil {
-		provision = g.crewRuntime
+	var runtime network.CrewRuntime
+	var err error
+	if provision := g.options.CrewRuntime; provision != nil {
+		runtime, err = provision(ctx, binding)
+	} else {
+		runtime, err = g.crewRuntime(ctx, agent.Harness, binding)
 	}
-	runtime, err := provision(ctx, binding)
 	if err != nil {
 		return runtimecrew.Result{}, err
 	}
@@ -47,21 +48,35 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, prompt
 		return runtimecrew.Result{}, err
 	}
 	defer revoke()
-	return network.RunCrewTurn(ctx, g.options.Home, agent.Harness, agent.Model, []sdkacp.ContentBlock{sdkacp.TextBlock(prompt)}, binding, access, runtime)
+	return network.RunCrewTurn(ctx, g.options.Home, agent.Harness, agent.Model, func(ctx context.Context) ([]sdkacp.ContentBlock, error) {
+		prompt, err := admit(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return []sdkacp.ContentBlock{sdkacp.TextBlock(prompt)}, nil
+	}, binding, access, runtime)
 }
 
-// crewRuntime lends the mesh-wide Claude sign-in only to the enabled owner: agent sign-ins are
+// crewRuntime lends the mesh-wide harness sign-in only to the enabled owner: agent sign-ins are
 // machine-wide, not per account. An empty shared row is a web UI sign-out and is honored.
-func (g *Gateway) crewRuntime(ctx context.Context, binding runtimecrew.Binding) (network.CrewRuntime, error) {
+func (g *Gateway) crewRuntime(ctx context.Context, name string, binding runtimecrew.Binding) (network.CrewRuntime, error) {
 	owner, err := g.store.CrewOwner(ctx, binding.AccountID)
 	if err != nil {
 		return network.CrewRuntime{}, err
 	}
 	if !owner {
-		return network.CrewRuntime{}, errors.New("crew turns use the owner's Claude sign-in")
+		return network.CrewRuntime{}, errors.New("crew turns use the owner's harness sign-in")
 	}
-	path := claude.CredentialFile()
-	shared, err := g.sharedAgentCredential(ctx, string(harness.Claude)+"/"+filepath.Base(path))
+	target, err := network.HarnessTarget(name)
+	if err != nil {
+		return network.CrewRuntime{}, err
+	}
+	entry, err := registry.ByTarget(target)
+	if err != nil || entry.ProvisionCrew == nil || entry.Login == nil || entry.Login.Credential == nil {
+		return network.CrewRuntime{}, errors.New("crew harness provisioning unavailable")
+	}
+	path := entry.Login.Credential()
+	shared, err := g.sharedAgentCredential(ctx, agentCredentialKey(entry, path))
 	if err != nil {
 		return network.CrewRuntime{}, err
 	}
@@ -72,9 +87,11 @@ func (g *Gateway) crewRuntime(ctx context.Context, binding runtimecrew.Binding) 
 		}
 	}
 	if len(data) == 0 {
-		return network.CrewRuntime{}, errors.New("claude is not signed in")
+		return network.CrewRuntime{}, errors.New("crew harness is not signed in")
 	}
-	return network.NewCrewRuntime(ctx, data)
+	return network.NewCrewRuntime(func() (harness.CrewProvision, error) {
+		return entry.ProvisionCrew(ctx, data)
+	})
 }
 
 func (g *Gateway) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -72,7 +73,7 @@ type route struct {
 	worker   string // forwarded unchanged to the session's worker at /conversation+worker
 }
 
-var routeTable = []route{
+var routeTable = append([]route{
 	{pattern: "/", policy: public},
 	{pattern: "GET /healthz", policy: public},
 	{pattern: "GET /mcp-oauth/callback", policy: public},
@@ -132,12 +133,6 @@ var routeTable = []route{
 	{pattern: "GET /api/crew/memories"},
 	{pattern: "POST /api/crew/memories", peer: peerWrite},
 	{pattern: "PATCH /api/crew/memories/{id}", peer: peerWrite},
-	{pattern: "GET /api/crew/wakes"},
-	{pattern: "GET /api/crew/wakes/{id}/runs"},
-	{pattern: "POST /api/crew/wakes", peer: peerWrite},
-	{pattern: "PATCH /api/crew/wakes/{id}", peer: peerWrite},
-	{pattern: "DELETE /api/crew/wakes/{id}", peer: peerWrite},
-	{pattern: "POST /api/crew/wakes/{id}/run", peer: peerWrite},
 
 	{pattern: "GET /api/agents", peer: peerRead, timeout: timeoutProbe},
 	{pattern: "GET /api/agents/shared", policy: owner},
@@ -301,6 +296,19 @@ var routeTable = []route{
 	{pattern: "PATCH /api/sessions/{id}/conversation/queue/{queueId}", peer: peerWrite, session: true, worker: "/queue/{queueId}"},
 	{pattern: "DELETE /api/sessions/{id}/conversation/queue/{queueId}", peer: peerWrite, session: true, worker: "/queue/{queueId}"},
 	{pattern: "POST /api/sessions/{id}/conversation/queue/{queueId}/steer", peer: peerWrite, session: true, worker: "/queue/{queueId}/steer"},
+}, crewWakePolicies()...)
+
+func crewWakePolicies() []route {
+	patterns := crew.WakeRoutes()
+	routes := make([]route, 0, len(patterns))
+	for _, pattern := range patterns {
+		row := route{pattern: pattern}
+		if !strings.HasPrefix(pattern, "GET ") {
+			row.peer = peerWrite
+		}
+		routes = append(routes, row)
+	}
+	return routes
 }
 
 // etag reports whether the row's GET and HEAD responses get a content ETag.

@@ -15,31 +15,44 @@ import (
 
 // ProvisionCrew resolves the pinned adapter through the verified cache and extracts only the
 // authorized access token. The rotating refresh token and any MCP grants stay with the dispatcher.
-func ProvisionCrew(ctx context.Context, credential []byte) (string, string, string, error) {
+func ProvisionCrew(ctx context.Context, credential []byte) (base.CrewProvision, error) {
 	token, err := crewAccessToken(credential)
 	if err != nil {
-		return "", "", "", err
+		return base.CrewProvision{}, err
 	}
 	native, err := claudeCodeExecutable()
 	if err != nil {
-		return "", "", "", fmt.Errorf("resolve native Claude for crew: %w", err)
+		return base.CrewProvision{}, fmt.Errorf("resolve native Claude for crew: %w", err)
 	}
 	native, err = filepath.EvalSymlinks(native)
 	if err != nil {
-		return "", "", "", fmt.Errorf("resolve native Claude for crew: %w", err)
+		return base.CrewProvision{}, fmt.Errorf("resolve native Claude for crew: %w", err)
 	}
 	if _, err := exec.LookPath(native); err != nil || !filepath.IsAbs(native) {
-		return "", "", "", errors.New("crew requires an absolute native Claude executable")
+		return base.CrewProvision{}, errors.New("crew requires an absolute native Claude executable")
 	}
 	adapter, err := base.EnsureACPAdapterExecutable(ctx, claudeACPPackage)
 	if err != nil {
-		return "", "", "", fmt.Errorf("prepare pinned Claude ACP adapter for crew: %w", err)
+		return base.CrewProvision{}, fmt.Errorf("prepare pinned Claude ACP adapter for crew: %w", err)
 	}
 	adapter, err = filepath.EvalSymlinks(adapter)
 	if err != nil {
-		return "", "", "", fmt.Errorf("resolve pinned Claude ACP adapter for crew: %w", err)
+		return base.CrewProvision{}, fmt.Errorf("resolve pinned Claude ACP adapter for crew: %w", err)
 	}
-	return adapter, native, token, nil
+	modules, err := crewAdapterModules(adapter)
+	if err != nil {
+		return base.CrewProvision{}, err
+	}
+	return base.CrewProvision{Adapter: adapter, Modules: modules, Native: native, OAuthToken: token}, nil
+}
+
+// Mount only the pinned adapter's node_modules, never the adapters cache or state root.
+func crewAdapterModules(adapter string) (string, error) {
+	modules, ok := strings.CutSuffix(adapter, filepath.FromSlash("/@agentclientprotocol/claude-agent-acp/dist/index.js"))
+	if !ok || filepath.Base(modules) != "node_modules" || !filepath.IsAbs(modules) {
+		return "", errors.New("pinned Claude ACP adapter has an unexpected layout")
+	}
+	return modules, nil
 }
 
 func crewAccessToken(data []byte) (string, error) {
@@ -58,7 +71,7 @@ func crewAccessToken(data []byte) (string, error) {
 
 func launchCrew(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	setup := ctx.Crew
-	if !filepath.IsAbs(setup.Adapter) || !filepath.IsAbs(setup.Claude) || !filepath.IsAbs(setup.Home) || setup.OAuthToken == "" {
+	if !filepath.IsAbs(setup.Adapter) || !filepath.IsAbs(setup.Native) || !filepath.IsAbs(setup.Home) || setup.OAuthToken == "" {
 		return base.ACPLaunch{}, errors.New("approved Claude runtime and credential required")
 	}
 	cmd := base.ACPAdapterCommand(setup.Adapter)
@@ -83,7 +96,7 @@ func launchCrew(ctx base.LaunchContext) (base.ACPLaunch, error) {
 		"TMP=" + setup.Home,
 		"CLAUDE_CODE_TMPDIR=" + setup.Home,
 		"PWD=" + ctx.WorkspaceRoot,
-		"CLAUDE_CODE_EXECUTABLE=" + setup.Claude,
+		"CLAUDE_CODE_EXECUTABLE=" + setup.Native,
 		"CLAUDE_CODE_OAUTH_TOKEN=" + setup.OAuthToken,
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",

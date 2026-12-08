@@ -17,6 +17,7 @@ import (
 	sdkacp "github.com/coder/acp-go-sdk"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/claude"
 )
 
@@ -42,7 +43,9 @@ func TestCrewTurnLive(t *testing.T) {
 	if expires := claude.Freshness(credential); !claude.ValidCredential(credential) || (!expires.IsZero() && time.Until(expires) <= 0) {
 		t.Skip("requires a valid local Claude OAuth access token")
 	}
-	runtime, err := NewCrewRuntime(t.Context(), credential)
+	runtime, err := NewCrewRuntime(func() (harness.CrewProvision, error) {
+		return claude.ProvisionCrew(t.Context(), credential)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +63,12 @@ func TestCrewTurnLive(t *testing.T) {
 	defer httpServer.Close()
 	binding := crew.Binding{AccountID: "live-test", ThreadID: "thread", AgentID: "agent", TurnID: "turn", Attempt: 1}
 	access := crew.Access{Binding: binding, URL: httpServer.URL + crew.MCPPath, Token: crew.TokenPrefix + "test"}
-	blocks := []sdkacp.ContentBlock{sdkacp.TextBlock("Reply with only this word: ready")}
+	admit := func(context.Context) ([]sdkacp.ContentBlock, error) {
+		return []sdkacp.ContentBlock{sdkacp.TextBlock("Reply with only this word: ready")}, nil
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	result, err := RunCrewTurn(ctx, t.TempDir(), "claude", "haiku", blocks, binding, access, runtime)
+	result, err := RunCrewTurn(ctx, t.TempDir(), "claude", "haiku", admit, binding, access, runtime)
 	if err != nil {
 		t.Fatalf("Claude turn (authenticated MCP request: %t): %v", connected.Load(), err)
 	}

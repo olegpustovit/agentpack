@@ -40,34 +40,35 @@ func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
 		"POST /api/crew/threads/{id}/continue": func(_ http.ResponseWriter, r *http.Request, a string) (any, error) {
 			return s.continueThread(r.Context(), a, r.PathValue("id"))
 		},
-		"POST /api/crew/threads/{id}/items/{seq}/answer":  s.answerItem,
 		"GET /api/crew/threads/{id}/turns/{turn}/receipt": s.turnReceipt,
 	}
 	for pattern, fn := range routes {
-		mux.Handle(pattern, s.AccountRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			out, err := fn(w, r, Account(r))
-			if err != nil {
-				writeError(w, r, err)
-				return
-			}
-			if out == nil {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			network.WriteJSON(w, out)
-		})))
+		mux.Handle(pattern, s.accountRoute(s.serialize(handleEndpoint(fn))))
 	}
-	memory := s.AccountRoute(s.memory.Handler(Account))
+	mux.Handle("POST /api/crew/threads/{id}/items/{seq}/answer", s.accountRoute(handleEndpoint(s.answerItem)))
+	memory := s.accountRoute(s.serialize(s.memory.Handler(Account)))
 	for _, pattern := range []string{"GET /api/crew/memories", "POST /api/crew/memories", "PATCH /api/crew/memories/{id}"} {
 		mux.Handle(pattern, memory)
 	}
-	wake := s.AccountRoute(wakes.Handler(Account))
-	for _, pattern := range []string{"GET /api/crew/wakes", "GET /api/crew/wakes/{id}/runs", "POST /api/crew/wakes", "PATCH /api/crew/wakes/{id}", "DELETE /api/crew/wakes/{id}", "POST /api/crew/wakes/{id}/run"} {
-		mux.Handle(pattern, wake)
-	}
+	wakes.register(mux, func(handler http.Handler) http.Handler { return s.accountRoute(s.serialize(handler)) })
 }
 
-func (s *Service) AccountRoute(handler http.Handler) http.Handler {
+func handleEndpoint(fn endpoint) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out, err := fn(w, r, Account(r))
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if out == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		network.WriteJSON(w, out)
+	})
+}
+
+func (s *Service) accountRoute(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _ := session.ActorFrom(r.Context())
 		// Crew is owner-only: turns run on the machine-wide sign-in. 404 makes the UI hide Agents.
@@ -100,7 +101,7 @@ func (s *Service) AccountRoute(handler http.Handler) http.Handler {
 			writeError(w, r, err)
 			return
 		}
-		// Read a bounded body before taking the dispatcher lock, including for slow clients.
+		// Read a bounded body before dispatch, including for slow clients.
 		controller := http.NewResponseController(w)
 		_ = controller.SetReadDeadline(time.Now().Add(10 * time.Second))
 		defer controller.SetReadDeadline(time.Time{})
@@ -110,13 +111,20 @@ func (s *Service) AccountRoute(handler http.Handler) http.Handler {
 			return
 		}
 		r.Body = io.NopCloser(strings.NewReader(string(raw)))
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if r.Context().Err() != nil {
-			return
-		}
 		handler.ServeHTTP(w, r)
 		s.signal()
+	})
+}
+
+func (s *Service) serialize(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+		}
+		if r.Context().Err() == nil {
+			handler.ServeHTTP(w, r)
+		}
 	})
 }
 
@@ -502,6 +510,8 @@ func (s *Service) answerItem(_ http.ResponseWriter, r *http.Request, account str
 	if prior.Kind != "question" {
 		return nil, state.ErrCrewNotFound
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	item, turn, err := s.store.AnswerCrewQuestion(ctx, account, state.CrewItem{ThreadID: thread, AuthorKind: "owner", Kind: "answer", Body: jsonBody(map[string]string{"value": in.Value}), ReplyTo: seq, OpID: in.OpID})
 	return routed(item, turn), err
 }

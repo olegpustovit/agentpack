@@ -331,21 +331,15 @@ func WakeRoutes() []string {
 	return []string{"GET /api/crew/wakes", "POST /api/crew/wakes", "PATCH /api/crew/wakes/{id}", "DELETE /api/crew/wakes/{id}", "POST /api/crew/wakes/{id}/run", "GET /api/crew/wakes/{id}/runs"}
 }
 
-func (s *WakeScheduler) Handler(account func(*http.Request) string) http.Handler {
-	mux := http.NewServeMux()
+func (s *WakeScheduler) register(mux registrar, wrap func(http.Handler) http.Handler) {
+	handler := wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.serve(w, r, Account(r)); err != nil {
+			writeWakeError(w, r, err)
+		}
+	}))
 	for _, pattern := range WakeRoutes() {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			id := account(r)
-			if id == "" {
-				http.Error(w, "account required", http.StatusUnauthorized)
-				return
-			}
-			if err := s.serve(w, r, id); err != nil {
-				writeWakeError(w, r, err)
-			}
-		})
+		mux.Handle(pattern, handler)
 	}
-	return mux
 }
 
 func (s *WakeScheduler) serve(w http.ResponseWriter, r *http.Request, account string) error {
