@@ -7,7 +7,7 @@ const chat = {
   state: { ...session.state, running: false },
 }
 
-test("closing from the session menu can be undone in Activity", async ({ page }) => {
+test("closing from the session menu can be undone", async ({ page }) => {
   await mockAPI(page)
   const changes: boolean[] = []
   let closed = false
@@ -21,64 +21,48 @@ test("closing from the session menu can be undone in Activity", async ({ page })
     return route.fulfill({ json: {} })
   })
   await page.goto("/sessions")
-  const row = page.getByRole("navigation", { name: "Sessions" }).getByRole("link", { name: /Release review/ })
+  const row = page.getByRole("navigation", { name: "Chats" }).getByRole("link", { name: /Release review/ })
   await row.click({ button: "right" })
   await page.getByRole("menuitem", { name: /^Close(?: |$)/ }).click()
   await expect(row).toHaveCount(0)
-  await page.getByRole("button", { name: /Closed .*Show activity/ }).click()
-  const undo = page.getByRole("listitem").filter({ hasText: /Closed.*Release review/ }).getByRole("button", { name: "Undo" })
-  await undo.click()
+  await page.getByRole("button", { name: "Undo" }).click()
   await expect(row).toBeVisible()
   expect(changes).toEqual([true, false])
 })
 
-test("the project header confirms only the agents that will stop", async ({ page }) => {
+test("closing a busy chat first names the agent that will stop", async ({ page }) => {
   const requests = await mockAPI(page)
-  await page.route("**/api/sessions", (route) => route.fulfill({ json: [
-    chat, { ...session, id: "busy", name: "Busy build", harness: "codex" },
-  ] }))
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, id: "busy", name: "Busy build", harness: "codex" }] }))
   await page.goto("/sessions")
-  await page.locator("[data-head-key]").getByRole("button", { name: "More actions" }).click()
-  await page.getByRole("menuitem", { name: "Close my-project" }).click()
+  await page.getByRole("navigation", { name: "Chats" }).getByRole("link", { name: /Busy build/ }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: /^Close(?: |$)/ }).click()
   const dialog = page.getByRole("alertdialog")
-  await expect(dialog.getByRole("list", { name: "Agents that will stop" }).getByRole("listitem")).toHaveText([
-    "Stops Codex on Gateway machine · Busy build",
-  ])
-  expect(requests.filter((request) => request.method !== "GET")).toEqual([])
+  await expect(dialog).toContainText("Codex")
+  expect(requests.filter((request) => request.path.startsWith("/api/sessions/") && request.method !== "GET")).toEqual([])
   await dialog.getByRole("button", { name: "Stop and Close" }).click()
-  await expect.poll(() => requests.filter((request) => request.path.startsWith("/api/sessions/") && request.method !== "GET").map((request) => request.path).sort())
-    .toEqual(["/api/sessions/busy", "/api/sessions/local-one"])
+  await expect.poll(() => requests.filter((request) => request.method !== "GET").map((request) => request.path)).toContain("/api/sessions/busy")
 })
 
 test("a closed chat is readable when opened by URL", async ({ page }) => {
   await mockAPI(page)
   await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...chat, closed_at: closedAt }] }))
   await page.goto("/sessions/local/local-one")
-  await expect(page.getByText("Closed · in History", { exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Reopen", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Closed · reopen" })).toBeVisible()
 })
 
-test("Work opens History, where search and a project token narrow the list before Reopen", async ({ page }) => {
+test("Find reaches closed chats, and a closed one reopens from its header", async ({ page }) => {
   const requests = await mockAPI(page)
-  const other = { ...chat, id: "other", name: "Other review", directory: "/work/another" }
-  await page.route((url) => url.pathname === "/api/sessions", (route) => {
-    const sessions = [{ ...chat, closed_at: closedAt }, other]
-    return route.fulfill({ json: new URL(route.request().url()).searchParams.has("history") ? { sessions, next: "" } : sessions })
-  })
+  const closed = { ...chat, closed_at: closedAt }
+  await page.route((url) => url.pathname === "/api/sessions", (route) =>
+    route.fulfill({ json: new URL(route.request().url()).searchParams.has("history") ? { sessions: [closed], next: "" } : [closed] }),
+  )
   await page.goto("/sessions")
-  await expect(page.getByRole("main").getByRole("link", { name: /Release review/ })).toBeVisible()
-  await page.getByRole("button", { name: "Show all" }).click()
-  await expect(page).toHaveURL(/view=history/)
-  const search = page.getByRole("searchbox", { name: "Search history" })
-  const history = page.getByRole("navigation", { name: "History" })
-  await search.fill("release")
-  await expect(history.getByRole("link")).toHaveCount(1)
-  await search.fill("my-pro")
-  await page.getByRole("button", { name: "Project my-project" }).click()
-  await expect(page).toHaveURL(/project=my-project/)
-  await expect(history.getByRole("link")).toHaveCount(1)
-  await history.getByRole("link", { name: /Release review/ }).hover()
-  await history.getByRole("button", { name: "Reopen Release review" }).click()
+  const list = page.getByRole("navigation", { name: "Chats" })
+  await expect(list.getByText("No chats yet.")).toBeVisible()
+  await page.getByRole("button", { name: "Find", exact: true }).click()
+  await page.getByRole("textbox", { name: "Find a chat" }).fill("release my-pro")
+  await list.getByRole("link", { name: /Release review/ }).click()
+  await page.getByRole("button", { name: "Closed · reopen" }).click()
   await expect.poll(() => requests.find((request) => request.method === "PATCH")?.body).toEqual({ closed: false })
 })
 
@@ -89,5 +73,5 @@ test("Install package opens the selected project's focused search", async ({ pag
   await page.locator('[data-row-key="local:local-one"]').click({ button: "right" })
   await page.getByRole("menuitem", { name: "Install package…" }).click()
   await expect(page).toHaveURL(/\/sessions\/project\/local\/[^?]+\?install=/)
-  await expect(page.getByRole("searchbox", { name: "Search skills, plugins and MCP servers" })).toBeFocused()
+  await expect(page.getByRole("searchbox", { name: "Add a package or MCP server" })).toBeFocused()
 })

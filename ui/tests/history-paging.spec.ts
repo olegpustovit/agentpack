@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { identity, mockAPI, session } from "./helpers"
 
-test("History searches older pages up to the cap and can load more", async ({ page }) => {
+test("Find searches older pages on request", async ({ page }) => {
   await mockAPI(page)
   await page.route("**/api/sessions?history=1*", async (route) => {
     const query = new URL(route.request().url()).searchParams
@@ -20,8 +20,8 @@ test("History searches older pages up to the cap and can load more", async ({ pa
     })
     await route.fulfill({ json: { sessions, next: end === 1001 ? "" : `${end}:chat-${end}` } })
   })
-  await page.goto("/sessions?view=history&find=Older")
-  await expect(page.getByText("Showing the newest 1000; scroll for older")).toBeVisible()
-  await page.getByRole("button", { name: "Show older" }).click()
-  await expect(page.getByRole("link", { name: /Older match/ })).toHaveAttribute("href", "/sessions/local/chat-1001")
+  await page.goto("/sessions?q=Older")
+  const older = page.getByRole("region", { name: "Older chats" })
+  for (let page_ = 1; page_ <= 10; page_++) await older.getByRole("button", { name: "Find older" }).click()
+  await expect(older.getByRole("link", { name: /Older match/ })).toHaveAttribute("href", "/sessions/local/chat-1001")
 })
