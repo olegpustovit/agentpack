@@ -33,7 +33,7 @@ test("a throwing component persists one browser error on pagehide with breadcrum
   test.skip(!origin, "make ui-e2e prepares the Go telemetry fixture")
   await context.addCookies([{ name: "agentpack_session", value: "telemetry-browser", url: origin, sameSite: "Strict" }])
   await page.goto(origin)
-  await expect(page.getByText(/couldn't be shown/)).toBeVisible()
+  await expect(page.getByRole("alert").filter({ hasText: /^Couldn't open this view:/ })).toBeVisible()
   await page.goto("about:blank")
   let events: { trace_id: string; attrs: { ui_build_id: string; breadcrumbs: { kind: string; trace_id?: string }[] } }[] = []
   await expect.poll(async () => {
@@ -52,6 +52,7 @@ test("a throwing component persists one browser error on pagehide with breadcrum
 test("a query function that throws persists one browser error", async ({ page, context }) => {
   test.skip(!origin, "make ui-e2e prepares the Go telemetry fixture")
   await context.addCookies([{ name: "agentpack_session", value: "telemetry-browser", url: origin, sameSite: "Strict" }])
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [] }))
   // A null body makes the limits queryFn throw while destructuring, outside any render.
   await page.route("**/api/limits", (route) => route.fulfill({ contentType: "application/json", body: "null" }))
   await page.goto(origin)

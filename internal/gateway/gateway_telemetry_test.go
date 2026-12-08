@@ -174,9 +174,11 @@ func TestTelemetryBrowserFixture(t *testing.T) {
 			data = map[string]any{"running": true, "platform": "linux", "sharing_enabled": false, "allowed_peers": []any{}}
 		case "/api/limits":
 			data = map[string]any{"limits": []any{}}
+		case "/api/crew/agents":
+			data = map[string]any{"agents": []any{}}
 		case "/api/sessions":
-			// The list query only merges rows, so a malformed row reaches the real component and throws there.
-			data = []any{map[string]any{"id": "broken", "directory": 0}}
+			// A malformed directory passes the list query and throws when the sidebar groups rows.
+			data = []any{map[string]any{"id": "broken", "directory": 0, "state": map[string]bool{"running": true}}}
 		}
 		network.WriteJSON(w, data)
 	})
