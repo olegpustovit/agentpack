@@ -53,12 +53,11 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, prompt
 // crewRuntime lends the mesh-wide Claude sign-in only to the enabled owner: agent sign-ins are
 // machine-wide, not per account. An empty shared row is a web UI sign-out and is honored.
 func (g *Gateway) crewRuntime(ctx context.Context, binding runtimecrew.Binding) (network.CrewRuntime, error) {
-	var owner int
-	err := g.store.Reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE incarnation=? AND role='owner' AND disabled=0", binding.AccountID).Scan(&owner)
+	owner, err := g.store.CrewOwner(ctx, binding.AccountID)
 	if err != nil {
 		return network.CrewRuntime{}, err
 	}
-	if owner == 0 {
+	if !owner {
 		return network.CrewRuntime{}, errors.New("crew turns use the owner's Claude sign-in")
 	}
 	path := claude.CredentialFile()

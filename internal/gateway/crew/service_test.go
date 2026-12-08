@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func fixture(t *testing.T, budget, n int) (*Service, *fakeHost, *http.ServeMux, 
 	host := &fakeHost{}
 	host.node, err = store.NodeID(ctx)
 	ok(t, err)
-	_, err = store.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner'),('other@example.com','other')")
+	_, err = store.DB.Exec("INSERT INTO users(email,incarnation,role) VALUES ('owner@example.com','owner','owner'),('other@example.com','other','owner'),('member@example.com','member','member')")
 	ok(t, err)
 	_, err = store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", host.node)
 	ok(t, err)
@@ -78,6 +79,38 @@ func status(t *testing.T, w *httptest.ResponseRecorder, want int) {
 	t.Helper()
 	if w.Code != want {
 		t.Fatalf("status %d, want %d: %s", w.Code, want, w.Body.String())
+	}
+}
+
+func TestCrewRoutesAreOwnerOnly(t *testing.T) {
+	_, _, mux, thread, _ := fixture(t, 1, 1)
+	p := "/api/crew/threads/" + thread.ID
+	status(t, request(mux, "GET", "/api/crew/agents", "", "owner", "browser"), 200)
+	for _, call := range [][2]string{
+		{"GET", "/api/crew/agents"}, {"POST", "/api/crew/agents"}, {"GET", "/api/crew/threads"}, {"POST", p + "/items"},
+		{"GET", "/api/crew/memories"}, {"POST", "/api/crew/wakes"},
+	} {
+		status(t, request(mux, call[0], call[1], "{}", "member", "browser"), 404)
+		status(t, request(mux, call[0], call[1], "{}", "", "browser"), 404)
+	}
+}
+
+func TestCrewItemsOpenOnTheLatestPage(t *testing.T) {
+	s, _, mux, thread, _ := fixture(t, 1, 1)
+	for i := range 201 {
+		_, err := s.store.AppendItem(t.Context(), "owner", state.CrewItem{ThreadID: thread.ID, AuthorKind: "owner", AuthorID: "owner", Kind: "message", Body: jsonBody(map[string]string{"text": "hi"}), OpID: strconv.Itoa(i)})
+		ok(t, err)
+	}
+	for query, want := range map[string][2]int64{"": {2, 201}, "?after=0&limit=1": {1, 1}, "?after=200": {201, 201}} {
+		w := request(mux, "GET", "/api/crew/threads/"+thread.ID+"/items"+query, "", "owner", "browser")
+		status(t, w, 200)
+		var page struct {
+			Items []struct{ Seq int64 } `json:"items"`
+		}
+		ok(t, json.Unmarshal(w.Body.Bytes(), &page))
+		if len(page.Items) == 0 || page.Items[0].Seq != want[0] || page.Items[len(page.Items)-1].Seq != want[1] {
+			t.Fatalf("%q: want seq %v, got %d items", query, want, len(page.Items))
+		}
 	}
 }
 

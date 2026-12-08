@@ -1,8 +1,9 @@
-import { describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import {
   answerValue,
   byAttention,
   mergeOptimisticItem,
+  olderThreadItems,
   openAsks,
   readItem,
   readItemsPage,
@@ -11,6 +12,7 @@ import {
   readThreadDetail,
   readThreads,
   reconcileServerItem,
+  refreshThreadItems,
   threadTurns,
   type CrewItem,
 } from "./queries"
@@ -149,5 +151,35 @@ describe("thread readers", () => {
 
     expect(() => readReceipt({ usage: "bad" })).toThrow("unexpected crew.receipt.usage")
     expect(() => readReceipt({ results: [{ tokens: 10 }] })).toThrow("unexpected results[0].name")
+  })
+})
+
+describe("thread paging", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  // Mirrors the gateway: no cursor is the latest page, otherwise items after it.
+  function serve(count: () => number) {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), "http://gateway")
+      const limit = Number(url.searchParams.get("limit"))
+      const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : Math.max(0, count() - limit)
+      const items = Array.from({ length: Math.min(limit, count() - after) }, (_, i) => ({ id: `i${after + i + 1}`, seq: after + i + 1, author_kind: "owner", kind: "message" }))
+      return Response.json({ items, high_water: count() })
+    })
+  }
+
+  const seqs = (items: CrewItem[]) => [items[0]?.seq, items.at(-1)?.seq, items.length]
+
+  test("opens on the latest page, pages back, and keeps additions after a reload", async () => {
+    let count = 201
+    serve(() => count)
+    const open = await refreshThreadItems("t", () => [])
+    expect(seqs(open.items)).toEqual([2, 201, 200])
+    const older = await olderThreadItems("t", 2)
+    expect(seqs(older)).toEqual([1, 1, 1])
+    count = 650
+    const live = await refreshThreadItems("t", () => [...older, ...open.items])
+    expect(seqs(live.items)).toEqual([1, 650, 650])
+    expect(seqs((await refreshThreadItems("t", () => [])).items)).toEqual([451, 650, 200])
   })
 })

@@ -70,8 +70,13 @@ func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
 func (s *Service) AccountRoute(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _ := session.ActorFrom(r.Context())
-		if actor.Incarnation == "" {
-			writeError(w, r, state.ErrCrewNotFound)
+		// Crew is owner-only: turns run on the machine-wide sign-in. 404 makes the UI hide Agents.
+		owner, err := s.store.CrewOwner(r.Context(), actor.Incarnation)
+		if err == nil && !owner {
+			err = state.ErrCrewNotFound
+		}
+		if err != nil {
+			writeError(w, r, err)
 			return
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -417,7 +422,7 @@ func (s *Service) deleteThread(_ http.ResponseWriter, r *http.Request, account s
 
 func (s *Service) listItems(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
 	q := r.URL.Query()
-	var after int64
+	after := int64(-1)
 	var err error
 	if q.Get("after") != "" {
 		after, err = strconv.ParseInt(q.Get("after"), 10, 64)

@@ -36,6 +36,14 @@ func scanCrewItem(row crewScanner) (CrewItem, error) {
 	return i, err
 }
 
+// CrewOwner reports whether the account is the enabled owner, the only account Crew serves.
+func (s *Store) CrewOwner(ctx context.Context, account string) (bool, error) {
+	var owner bool
+	err := s.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE incarnation=? AND role='owner' AND disabled=0)", account).Scan(&owner)
+	return owner, err
+}
+
+// CrewItems returns up to limit items after the sequence cursor; a negative cursor means the latest page.
 func (s *Store) CrewItems(ctx context.Context, account, thread string, after int64, limit int) ([]CrewItem, int64, error) {
 	limit = min(max(limit, 1), 200)
 	var items []CrewItem
@@ -46,6 +54,9 @@ func (s *Store) CrewItems(ctx context.Context, account, thread string, after int
 		}
 		if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM crew_items WHERE account=? AND thread_id=?", account, thread).Scan(&high); err != nil {
 			return err
+		}
+		if after < 0 {
+			after = high - int64(limit)
 		}
 		var err error
 		items, err = crewList(ctx, tx, scanCrewItem, crewItems+" AND seq>? ORDER BY seq LIMIT ?", account, thread, after, limit)

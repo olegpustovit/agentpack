@@ -74,6 +74,8 @@ Room privacy: in a thread with more than one member, prompts and `recall` see on
 
 ## HTTP (account-scoped; 404 masks other accounts; 409 stale `rev`; 503 no writer)
 
+Crew is owner-only in v1, because turns run on the machine-wide agent sign-in: every `/api/crew/*` route answers 404 to any other account. `GET …/threads/{id}/items` without `after` returns the latest `limit` (at most 200) items; with `after` it returns the items following that sequence number.
+
 ```
 GET  /api/crew/agents                       -> {agents: Agent[]}
 POST /api/crew/agents            Agent      -> Agent
