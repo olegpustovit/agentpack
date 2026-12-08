@@ -1748,6 +1748,40 @@ test("a chat opens at the end and a reader who scrolls up is not pulled down by 
   await expect.poll(distance).toBeLessThan(8)
 })
 
+test("a chat settles at its end before it shows; layout that shrinks never strands it, and sending returns to the end", async ({ page }) => {
+  const tall = Array.from({ length: 30 }, (_, index) => `Paragraph ${index}`).join("\n\n")
+  await page.route("**/api/sessions/chat-one/conversation", (route) => route.fulfill({
+    body: Array.from({ length: 12 }, (_, index) => [
+      { seq: index * 2 + 1, ts: index * 2 + 1, kind: "prompt", payload: { text: { text: `Question ${index}` } } },
+      { seq: index * 2 + 2, ts: index * 2 + 2, kind: "agent_message_chunk", payload: { text: { text: `${tall}\n\nEnd ${index}` } } },
+    ]).flat().map((entry) => JSON.stringify(entry)).join("\n"),
+    contentType: "application/x-ndjson",
+  }))
+  await page.route("**/api/sessions/chat-one/conversation/prompt", (route) => route.fulfill({ json: { accepted: true } }))
+  await page.goto("/sessions/local/chat-one")
+  const thread = page.getByLabel("Conversation", { exact: true })
+  const distance = () => thread.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)
+  // Shown only once laid out and pinned: never visible away from its end.
+  await expect(thread).not.toHaveAttribute("data-settling")
+  expect(await distance()).toBeLessThan(8)
+  // Content above shrinking clamps the offset; that is not the reader leaving the end.
+  await thread.evaluate((element) => {
+    for (const item of Array.from(element.querySelectorAll(".thread-item")).slice(0, 6)) (item as HTMLElement).style.display = "none"
+  })
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  await thread.evaluate((element) => { (element.querySelector(".thread-item:last-child") as HTMLElement).style.paddingBottom = "400px" })
+  await expect.poll(distance).toBeLessThan(8)
+  // A reader who scrolled up by hand is brought back by their own send.
+  await thread.hover()
+  await page.mouse.wheel(0, -600)
+  await expect.poll(distance).toBeGreaterThan(500)
+  await page.locator("#conversation-message").fill("Back to the end")
+  // The agent is still writing, so the message queues: the thread does not grow, and still returns to its end.
+  await page.keyboard.press("Enter")
+  await expect(page.locator("#conversation-message")).toHaveValue("")
+  await expect.poll(distance).toBeLessThan(8)
+})
+
 test("⌘J opens the chat terminal and hides it without disconnecting", async ({ page }) => {
   const shell = { ...session, id: "shell-one", transport: "shell", harness: "shell", parent_id: "chat-one" }
   await page.route("**/api/sessions", (route) => {

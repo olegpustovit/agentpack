@@ -106,7 +106,7 @@
     }
     .row-skeleton { animation-name: pane-loading !important; animation-duration: 0s !important }
     /* Less motion is not none: what appears still crossfades, without travel or cascade. */
-    :is(.page > :not(.row-skeleton), .page > section > :not(.row-skeleton), .page-title, [data-motion=pane], [data-motion=continuum], [data-motion=set], [data-motion=transcript], .thread-enter:not([data-landed]), .tool-enter, .activity-in, [data-slot=banner], [data-slot$=-content][data-open], [data-slot$=-overlay][data-open]) {
+    :is(.page > :not(.row-skeleton), .page > section > :not(.row-skeleton), .page-title, [data-motion=pane], [data-motion=continuum], [data-motion=set], [data-motion=transcript][data-arrive] > :first-child, .thread-enter:not([data-landed]), .tool-enter, .activity-in, [data-slot=banner], [data-slot$=-content][data-open], [data-slot$=-overlay][data-open]) {
       animation-name: m-fade !important;
       animation-duration: var(--dur-1) !important;
       animation-delay: 0s !important;

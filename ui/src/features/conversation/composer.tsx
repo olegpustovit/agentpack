@@ -393,6 +393,10 @@ export function Composer({
       return
     }
     if (!canSend) return
+    // Sending always goes to the end, wherever the reader was, even when the message only queues.
+    stickToBottomRef.current = true
+    const thread = threadScrollRef.current
+    if (thread) thread.scrollTop = thread.scrollHeight
     recalledPromptRef.current = null
     const text = draft.trim()
     if (text) rememberPrompt(promptKey, text)

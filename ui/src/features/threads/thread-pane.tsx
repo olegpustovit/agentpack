@@ -2,6 +2,7 @@ import { contextActions, pasteText } from "@/components/kit/context-actions"
 import { useQuery } from "@tanstack/react-query"
 import { Link, Navigate, useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
+import { useStickToBottom } from "@/features/conversation/stick-to-bottom"
 import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
@@ -246,6 +247,8 @@ function Conversation({ threadId }: { threadId: string }) {
   const router = useRouter()
   const phone = useIsPhone()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const stickRef = useStickToBottom(scrollRef, contentRef, Boolean(provisional) || !itemsQuery.isPending)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
   const [draft, setDraft] = useState(() => readThreadDraft(threadId))
@@ -283,7 +286,10 @@ function Conversation({ threadId }: { threadId: string }) {
   useEffect(() => {
     const el = dockRef.current
     if (!el) return
-    const update = () => scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
+    const update = () => {
+      scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
+      if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
@@ -352,6 +358,8 @@ function Conversation({ threadId }: { threadId: string }) {
     setAsked(false)
     setHintsClosed(true)
     const id = newIntentID()
+    stickRef.current = true
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     postItem.mutate({ id, text, to: targetIds }, id)
   }
 
@@ -397,7 +405,7 @@ function Conversation({ threadId }: { threadId: string }) {
 
         <div ref={scrollRef} data-motion="transcript" tabIndex={0} aria-label="Conversation"
           className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
-          <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
+          <div ref={contentRef} className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
             {!provisional && (detail.isPending && !known || itemsQuery.isPending && !itemsQuery.data) && !error && <RowSkeleton lines={2} className="px-0" />}
             {error && !unavailable && <p role="alert" className={settled}>
               Couldn't load thread: {crewErrorText(error)}{trace && <> · <code>{trace}</code></>}

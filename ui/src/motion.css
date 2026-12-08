@@ -35,15 +35,16 @@
 /* Chat: the header holds its line (motion.ts carries the title there); the transcript feeds. */
 [data-motion=continuum]{animation:m-fade var(--dur-2) var(--ease) backwards}
 [data-motion=pane]{animation:m-feed var(--dur-3) var(--spring) backwards}
-/* motion.ts casts the last three visible items from this start, the newest last. */
-[data-motion=transcript]{animation:m-fade var(--dur-1) var(--ease) backwards}
+/* A chat shown waits invisible until its layout is still and pinned to its end (stick-to-bottom.ts), then arrives once. */
+[data-motion=transcript][data-settling]>:first-child{opacity:0}
+[data-motion=transcript][data-arrive]>:first-child{animation:m-feed var(--dur-3) var(--ease) backwards}
 /* a turn starting has its own beat. */
 [data-motion=transcript] [data-slot=thread-working]{animation:m-set var(--dur-3) var(--ease) backwards}
 /* Phone: a page is pushed in from the right (motion.ts sends the old one off). */
 @media (max-width:760px){
   [data-slot=page]{position:relative;z-index:1;background:var(--bg);animation:m-push var(--dur-3) var(--spring) backwards}
   /* the push carries the whole page: nothing inside fades or casts on top of it. */
-  [data-slot=page] :is([data-motion=continuum],[data-motion=transcript],[data-motion=pane]){animation:none}
+  [data-slot=page] :is([data-motion=continuum],[data-motion=pane],[data-motion=transcript][data-arrive]>:first-child){animation:none}
 }
 /* Only items newer than the first paint move; history never does. */
 .thread-enter,.tool-enter{animation:m-lift var(--dur-3) var(--spring) backwards}

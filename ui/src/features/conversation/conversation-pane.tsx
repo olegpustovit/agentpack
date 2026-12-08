@@ -4,6 +4,7 @@ import { projectDirectory } from "@/features/sessions/git"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useStickToBottom } from "./stick-to-bottom"
 import { projectPage, usePendingSessionMoves, useSessionCommands } from "@/features/sessions/actions"
 import { RowSheet, type SheetState } from "@/features/sessions/session-sheets"
 import { Section } from "@/components/kit/data"
@@ -161,7 +162,6 @@ export default function ConversationPane({
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const machines = useMachines()
-  const stickToBottomRef = useRef(true)
   // Remembered per-browser choice, closed by default; never opens on its own.
   const [inspectorOpen, setInspectorState] = useState(() => localStorage.getItem(INSPECTOR_KEY) === "1")
   function setInspectorOpen(open: boolean) {
@@ -171,30 +171,6 @@ export default function ConversationPane({
   const reviewButtonRef = useRef<HTMLButtonElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const threadContentRef = useRef<HTMLDivElement>(null)
-  const lastScrollRef = useRef({ top: 0, height: 0 })
-  // Follow the end while the reader is there: content that grows (streaming, images, measured rows) or
-  // a pane revealed again keeps the latest line on screen. Runs before paint, so nothing flickers.
-  useLayoutEffect(() => {
-    const thread = threadScrollRef.current
-    const content = threadContentRef.current
-    if (!thread || !content) return
-    const observer = new ResizeObserver(() => {
-      if (thread.clientHeight === 0) return // hidden by Activity
-      const last = lastScrollRef.current
-      const top = thread.scrollTop
-      // The reader can scroll up before this frame's scroll event arrives.
-      if (top < last.top && thread.scrollHeight - top - thread.clientHeight >= 8) stickToBottomRef.current = false
-      // A reader who reached the end in the same frame the output grew has no scroll event yet: follow too.
-      if (stickToBottomRef.current || top >= last.top && Math.abs(last.height - top - thread.clientHeight) < 8) {
-        stickToBottomRef.current = true
-        thread.scrollTop = thread.scrollHeight
-      }
-      lastScrollRef.current = { top: thread.scrollTop, height: thread.scrollHeight }
-    })
-    observer.observe(content)
-    observer.observe(thread)
-    return () => observer.disconnect()
-  }, [])
   const offline = unavailable || info?.reachable === false
   const readOnly = offline || Boolean(info?.archived_at)
   // A starting chat accepts text before the worker completes its handshake. A stopped one comes back on
@@ -240,6 +216,7 @@ export default function ConversationPane({
   const missingConversationRoute = conversationNeedsUpdate(conversationError) || chatConfig.needsUpdate
   const archiveUnavailable = archiveUnavailableMessage(conversationError)
   const tailLoaded = tail !== undefined
+  const stickToBottomRef = useStickToBottom(threadScrollRef, threadContentRef, tailLoaded || starting)
   useLayoutEffect(() => {
     if (!tailLoaded && !starting) return
     const opened = performance.getEntriesByName("agentpack:chat-switch", "mark").at(-1)
@@ -558,18 +535,8 @@ export default function ConversationPane({
           ref={threadScrollRef} data-context-background
           onScroll={(event) => {
             const el = event.currentTarget
-            if (el.clientHeight === 0) return // hidden by Activity: the browser zeroed the offset, not the reader
-            const last = lastScrollRef.current
-            // At the end it follows; moving up without the content changing is the reader leaving it.
-            if (el.scrollHeight - el.scrollTop - el.clientHeight < 8) stickToBottomRef.current = true
-            // Landed on the end as it was before output grew in the same frame: follow and catch up.
-            else if (el.scrollTop > last.top && Math.abs(last.height - el.scrollTop - el.clientHeight) < 8) {
-              stickToBottomRef.current = true
-              el.scrollTop = el.scrollHeight
-            } else if (el.scrollTop < last.top) stickToBottomRef.current = false
-            lastScrollRef.current = { top: el.scrollTop, height: el.scrollHeight }
             // Fetch the previous page a screen before the reader reaches the top.
-            if (el.scrollTop < el.clientHeight) void loadOlder()
+            if (el.clientHeight > 0 && el.scrollTop < el.clientHeight) void loadOlder()
           }}
           data-motion="transcript" tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div ref={threadContentRef} className="w-full max-w-(--measure)">

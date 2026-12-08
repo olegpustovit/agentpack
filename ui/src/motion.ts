@@ -93,24 +93,6 @@ export function flipList(root: HTMLElement | null, selector = "[data-row-key]") 
 
 const visible = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector)).find((node) => node.getClientRects().length > 0)
 
-/** A chat shown: its last three visible items land one after another, the newest last. */
-function cast(pane: HTMLElement) {
-  const run = () => {
-    const box = pane.getBoundingClientRect()
-    const items = Array.from(pane.querySelectorAll(".thread-item")).filter((item) => {
-      const rect = item.getBoundingClientRect()
-      return rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom
-    }).slice(-3)
-    items.forEach((item, index) => feed(item, "0 var(--shift-xl)", index * 36))
-    return items.length > 0
-  }
-  if (run()) return
-  // The log is still loading: cast it when it lands, unless that takes long enough to be a different moment.
-  const observer = new MutationObserver(() => { if (run()) observer.disconnect() })
-  observer.observe(pane, { childList: true, subtree: true })
-  setTimeout(() => observer.disconnect(), 1500)
-}
-
 /** The 3 px selection mark travels from the old System section to the chosen one. */
 function slideMark(link: HTMLElement) {
   const current = link.parentElement?.querySelector<HTMLElement>("[aria-current]")
@@ -185,9 +167,7 @@ export function installMotion() {
       for (const animation of node.getAnimations()) animation.finish()
       return
     }
-    if (node.matches("[data-motion=transcript]")) {
-      cast(node)
-    } else if (node.matches(".thread-enter[data-motion=send]")) {
+    if (node.matches(".thread-enter[data-motion=send]")) {
       const id = node.dataset.send
       const text = node.textContent ?? ""
       const echo = echoes.indexOf(text)
