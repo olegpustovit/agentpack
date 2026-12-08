@@ -469,6 +469,14 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 			http.Error(w, "mesh access only", http.StatusForbidden)
 			return
 		}
+		if row.policy == machine {
+			kind := callerOf(r.Context())
+			actor, _ := session.ActorFrom(r.Context())
+			if kind != callerCLI && (kind != callerPeer || r.URL.Query().Has("node") || actor.ForwardedBrowser || actor.Agent != "") {
+				http.Error(w, "machine access only", http.StatusForbidden)
+				return
+			}
+		}
 		if row.policy == cli && callerOf(r.Context()) != callerCLI {
 			http.Error(w, "local access only", http.StatusForbidden)
 			return

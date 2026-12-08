@@ -1,84 +1,10 @@
 package gateway
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
-
-func TestCrewMainReleaseFromEnrolledSuccessor(t *testing.T) {
-	ctx := t.Context()
-	home := t.TempDir()
-	g, _ := identityGateway(t, home, nil)
-	if err := g.store.BindNode(ctx, "old-main"); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.store.SetMain(ctx, state.MainState{}, home); err != nil {
-		t.Fatal(err)
-	}
-	library, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.options.Library.Store = library
-	if err := g.enrollPeer(ctx, "next-main", false); err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	g.registerStateSync(mux)
-	call := func(peer string, epoch int, want int) state.CrewAuthority {
-		t.Helper()
-		r := httptest.NewRequest(http.MethodPost, "/api/sync/main/release", strings.NewReader(fmt.Sprintf(`{"crew_epoch":%d}`, epoch)))
-		r = r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, peer))
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, r)
-		if response.Code != want {
-			t.Fatalf("release for %q: %d want %d: %s", peer, response.Code, want, response.Body)
-		}
-		var release state.CrewAuthority
-		if want == http.StatusOK {
-			if err := json.Unmarshal(response.Body.Bytes(), &release); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return release
-	}
-	// The generic switch can replicate before the CLI retries an unreachable old Main.
-	if _, err := g.store.DB.ExecContext(ctx, "UPDATE mesh_settings SET value='next-main' WHERE key='main_node'; UPDATE mesh_settings SET value='2' WHERE key='main_epoch'"); err != nil {
-		t.Fatal(err)
-	}
-	historical, err := g.store.MainAtEpoch(ctx, 1)
-	if err != nil || historical != "old-main" {
-		t.Fatalf("incumbent history = %q: %v", historical, err)
-	}
-	call("unknown", 1, http.StatusForbidden)
-	call("next-main", 2, http.StatusConflict)
-	release := call("next-main", 1, http.StatusOK)
-	again := call("next-main", 1, http.StatusOK)
-	if release.ReleasedTo != "next-main" || release.ReleaseWatermark == 0 || again.ReleaseWatermark != release.ReleaseWatermark {
-		t.Fatalf("release: %+v then %+v", release, again)
-	}
-	cursor, err := g.store.Replicator().Position(ctx, release.ReleaseOrigin)
-	if err != nil || cursor != release.ReleaseWatermark {
-		t.Fatalf("watermark %d at cursor %d: %v", release.ReleaseWatermark, cursor, err)
-	}
-	if _, err := g.store.ClaimCrewAuthority(ctx, 1); !errors.Is(err, state.ErrCrewUnavailable) {
-		t.Fatalf("released incumbent reclaimed: %v", err)
-	}
-	roles, err := g.store.Main(ctx)
-	if err != nil || roles.MainNode != "next-main" || roles.Epoch != 2 || roles.Released {
-		t.Fatalf("crew release changed generic Main: %+v %v", roles, err)
-	}
-}
 
 func TestCrewWakeUsesProjectGitIdentity(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)

@@ -83,28 +83,13 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 			return
 		}
 		var body struct {
-			Epoch     int64  `json:"epoch"`
-			CrewEpoch *int64 `json:"crew_epoch,omitempty"`
+			Epoch *int64 `json:"epoch"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body); err != nil || body.Epoch == nil {
 			badRequest(w, "invalid release request")
 			return
 		}
-		if body.CrewEpoch != nil {
-			release, err := g.store.ReleaseCrewAuthority(r.Context(), *body.CrewEpoch, peer)
-			if errors.Is(err, state.ErrCrewUnavailable) {
-				obs.From(r.Context()).Fail(err)
-				http.Error(w, "crew writer release unavailable", http.StatusConflict)
-				return
-			}
-			if err != nil {
-				fail(w, r, err)
-				return
-			}
-			network.WriteJSON(w, release)
-			return
-		}
-		released, err := g.store.ReleaseMain(r.Context(), body.Epoch)
+		released, err := g.store.ReleaseMain(r.Context(), *body.Epoch)
 		if errors.Is(err, state.ErrMainChanged) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -115,6 +100,7 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 		}
 		network.WriteJSON(w, map[string]bool{"released": released})
 	}))
+	mux.HandleFunc("POST "+crewHandoffPath, g.peerOnly(g.serveCrewHandoff))
 	mux.HandleFunc("GET /api/sync/log", g.peerOnly(g.serveOriginLog))
 }
 
@@ -209,26 +195,11 @@ func (g *Gateway) serveOriginLog(w http.ResponseWriter, r *http.Request) {
 	}{page, rows})
 }
 
-// ReleaseMain asks the current Main, through the local gateway, to hand over epoch before
-// `gateway main set` switches to this machine.
+// ReleaseMain asks the old Main to stop Main-only work while the committed switch replicates.
 func ReleaseMain(ctx context.Context, home, node string, epoch int64) error {
 	body, _ := json.Marshal(map[string]int64{"epoch": epoch})
 	_, err := NodeRequest(ctx, home, http.MethodPost, "/api/sync/main/release?"+url.Values{"node": {node}}.Encode(), bytes.NewReader(body))
 	return err
-}
-
-// ReleaseMainCrew requests a durable fence from the pinned writer via the enrolled peer transport.
-func ReleaseMainCrew(ctx context.Context, home, node, successor string, epoch int64) (state.CrewAuthority, error) {
-	body, _ := json.Marshal(map[string]int64{"crew_epoch": epoch})
-	result, err := NodeRequest(ctx, home, http.MethodPost, "/api/sync/main/release?"+url.Values{"node": {node}}.Encode(), bytes.NewReader(body))
-	if err != nil {
-		return state.CrewAuthority{}, err
-	}
-	var release state.CrewAuthority
-	if err := json.Unmarshal(result, &release); err != nil || release.NodeID != node || release.Epoch != epoch || release.ReleasedTo != successor || len(release.ReleaseOrigin) != 16 || release.ReleaseWatermark <= 0 {
-		return state.CrewAuthority{}, state.ErrCrewUnavailable
-	}
-	return release, nil
 }
 
 var (
@@ -698,6 +669,7 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 		var changed bool
 		previous, known := g.replicaStatus.Load(peer)
 		prior, _ := previous.(replicaContact)
+		var handoffChanged bool
 		if err == nil {
 			page, changed, err = pullState(pullCtx, g.store, client, target, func(update stateChangePage) {
 				contact := replicaContact{
@@ -714,6 +686,9 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 				prior, known = contact, true
 			})
 		}
+		if err == nil {
+			handoffChanged = g.advanceCrewHandoff(pullCtx, client, target, peer)
+		}
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -724,6 +699,9 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 			contact.LastSuccess = contact.At
 		}
 		wait := interval
+		if handoffChanged {
+			wait = 0 // Pull the committed release or claim immediately.
+		}
 		failure := peerPullFailure(err)
 		if err != nil {
 			contact.Error = err.Error()

@@ -97,7 +97,7 @@ func replicationVersion(ctx context.Context, db *sql.DB) (int, error) {
 	}
 	defer rows.Close()
 	digest := sha256.New()
-	fmt.Fprintln(digest, "origin log v1")
+	fmt.Fprintln(digest, "origin log v1; Crew claims commit at the incumbent")
 	for rows.Next() {
 		var table, column, kind, defaultValue string
 		var notNull, pk int
