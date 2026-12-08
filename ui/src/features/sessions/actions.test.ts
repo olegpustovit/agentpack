@@ -2,9 +2,9 @@ import { QueryClient } from "@tanstack/react-query"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { LOCAL } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
-import { closeRows, closeSession } from "./actions"
-import type { ListedSession } from "./group"
-import { sessionsQuery } from "./queries"
+import { closeSession, finishSessionIntent, optimisticSessions } from "./actions"
+import type { ListedSession, PendingSession } from "./group"
+import { sessionHistoryKey, sessionsQuery } from "./queries"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -67,38 +67,35 @@ describe("closeSession", () => {
   })
 })
 
-describe("closeRows", () => {
-  it("hides rows optimistically and rolls back only failed ones", async () => {
-    const queryClient = new QueryClient()
+describe("optimistic session actions", () => {
+  it("closes cached rows immediately and rolls back only failed rows", () => {
+    const client = new QueryClient()
     const key = sessionsQuery(false).queryKey
     const one = session("s1")
     const two = session("s2")
-    queryClient.setQueryData<SessionInfo[]>(key, [one, two])
+    client.setQueryData<SessionInfo[]>(key, [one, two])
+    client.setQueryData(sessionHistoryKey, { pages: [{ sessions: [one, two], next: "" }], pageParams: [""] })
 
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    vi.stubGlobal("fetch", vi.fn(async (url: URL | string) => {
-      await gate
-      const path = new URL(String(url), "http://localhost").pathname
-      if (path.endsWith("/s2")) return new Response("boom", { status: 500 })
-      return Response.json({ closed: true })
-    }))
+    const closed_at = "2026-01-02T03:04:05Z"
+    optimisticSessions(client, [one, two], "closed_at", closed_at, "close")
+    expect(client.getQueryData<PendingSession[]>(key)).toMatchObject([
+      { id: "s1", closed_at, pendingIntents: { closed_at: "close" } }, { id: "s2", closed_at, pendingIntents: { closed_at: "close" } },
+    ])
+    expect(client.getQueryData(sessionHistoryKey)).toMatchObject({ pages: [{ sessions: [{ closed_at }, { closed_at }] }] })
 
-    const pending: string[] = []
-    const run = closeRows([one, two], undefined, queryClient, (row, active) => {
-      pending.push(`${row.id}:${active}`)
-    })
+    finishSessionIntent(client, [one], "closed_at", "close")
+    finishSessionIntent(client, [two], "closed_at", "close", (item, original) => ({ ...item, closed_at: original.closed_at }))
+    expect(client.getQueryData<PendingSession[]>(key)).toEqual([{ ...one, closed_at }, two])
+  })
 
-    const during = queryClient.getQueryData<SessionInfo[]>(key)!
-    expect(during.every((item) => Boolean(item.closed_at))).toBe(true)
-    expect(pending).toEqual(["s1:true", "s2:true"])
-
-    release()
-    await run
-
-    const after = queryClient.getQueryData<SessionInfo[]>(key)!
-    expect(Boolean(after.find((item) => item.id === "s1")?.closed_at)).toBe(true)
-    expect(after.find((item) => item.id === "s2")?.closed_at).toBeUndefined()
-    expect(pending).toEqual(["s1:true", "s2:true", "s1:false", "s2:false"])
+  it("keeps a newer optimistic rename when an earlier request fails", () => {
+    const client = new QueryClient()
+    const key = sessionsQuery(false).queryKey
+    const row = session("s1", { name: "Original" })
+    client.setQueryData(key, [row])
+    const undo = optimisticSessions(client, [row], "name", "First", "first")
+    optimisticSessions(client, [row], "name", "Second", "second")
+    undo()
+    expect(client.getQueryData(key)).toMatchObject([{ name: "Second", pendingIntents: { name: "second" } }])
   })
 })

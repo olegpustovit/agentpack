@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
-import { useQueryClient } from "@tanstack/react-query"
-import type { Machine } from "@/features/machines/queries"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEventsConnected } from "@/features/events/use-events"
+import { identityQuery, nodesQuery, type Machine } from "@/features/machines/queries"
 import { api, LOCAL } from "@/lib/api"
 import { relativeTime } from "@/lib/format"
 import { limitsQuery } from "./queries"
@@ -29,11 +30,22 @@ function useLimitsNudge(machines: Machine[], minuteTick: number) {
 }
 
 // What is left of each agent's tightest window, and the minute it was read against.
-export function useAgentLimits(): { rows: AgentLimit[]; now: number } {
-  const { machines, groups } = useLimitGroups()
+export function useAgentLimits() {
+  const { machines, groups, queries } = useLimitGroups()
   const now = useMinuteTick()
+  const live = useEventsConnected()
+  const limits = useQuery(limitsQuery(live))
+  const identity = useQuery(identityQuery)
+  const nodes = useQuery(nodesQuery(live))
   useLimitsNudge(machines, now)
-  return { rows: agentLimits(groups, now), now }
+  const rows = agentLimits(groups, now)
+  const failed = limits.error ? limits : rows.length === 0 && (identity.error ? identity : nodes.error ? nodes : undefined)
+  return {
+    rows, now,
+    loading: queries.firstLoadPending || (rows.length === 0 && (identity.isPending || nodes.isPending)),
+    error: failed ? failed.error : null,
+    retry: () => { if (failed) void failed.refetch() },
+  }
 }
 
 export const LOW = 20

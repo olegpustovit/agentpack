@@ -1,17 +1,20 @@
 import { useTransition } from "react"
 import { Link, useRouter, useRouterState } from "@tanstack/react-router"
+import { Pending } from "@/components/kit/feedback"
 import { Button } from "@/components/ui/button"
+import { traceOf } from "@/lib/api"
 import { AuthCard } from "./auth-card"
 import { returnToLabel, safeReturnTo } from "./return-to"
 
 const linkStyle = "text-(--accent) underline underline-offset-4"
 
-export function GatewayUnavailable() {
+export function GatewayUnavailable({ error }: { error?: unknown }) {
   const router = useRouter()
   const location = useRouterState({ select: (state) => state.location })
   const [retrying, retry] = useTransition()
   const returnTo = location.search.return_to
   const next = safeReturnTo(typeof returnTo === "string" ? returnTo : undefined) ?? safeReturnTo(location.href)
+  const trace = traceOf(error)
   const destination = next ? returnToLabel(next) : location.pathname === "/login" ? "Sign in" : location.pathname
   return (
     <AuthCard>
@@ -19,10 +22,11 @@ export function GatewayUnavailable() {
         <h1 className="text-(length:--fs-lg) font-semibold">Couldn’t reach the gateway</h1>
         <p className="text-(--fg2)">Agentpack couldn’t finish opening this page. Check that the gateway is running and try again.</p>
       </div>
+      {trace && <code>{trace}</code>}
       <p>Destination <strong><bdi>{destination}</bdi></strong></p>
-      <Button type="button" variant="primary" disabled={retrying} onClick={() => retry(async () => { await router.invalidate() })}>
-        {retrying ? "Retrying…" : "Retry"}
-      </Button>
+      <Pending pending={retrying} className="grid">
+        <Button type="button" variant="primary" onClick={() => retry(async () => { await router.invalidate() })}>Retry</Button>
+      </Pending>
       <Link className={linkStyle} to="/sessions">Go to Sessions</Link>
     </AuthCard>
   )

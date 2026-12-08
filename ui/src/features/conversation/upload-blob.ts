@@ -1,4 +1,5 @@
 import { request } from "@/lib/api"
+import { onSignOut } from "@/lib/persist"
 import { isPreviewImage } from "./composer-attach"
 
 export type PendingAttachment = {
@@ -81,3 +82,43 @@ export function loadAttachments(key: string, preview: (sha: string) => string): 
 export function revokePreview(url: string) {
   if (url.startsWith("blob:")) URL.revokeObjectURL(url)
 }
+
+export type DraftUpload = { id: string; name: string }
+const files = new Map<string, File>()
+const database = "agentpack-draft-files"
+
+function stagedFile<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open(database, 1)
+    opening.onupgradeneeded = () => opening.result.createObjectStore("files")
+    opening.onerror = () => reject(opening.error)
+    opening.onsuccess = () => {
+      const db = opening.result
+      const transaction = db.transaction("files", mode)
+      const result = operation(transaction.objectStore("files"))
+      transaction.oncomplete = () => { db.close(); resolve(result.result) }
+      transaction.onabort = () => { db.close(); reject(transaction.error) }
+    }
+  })
+}
+
+export function stageFile(id: string, file: File) {
+  files.set(id, file)
+  return stagedFile("readwrite", (store) => store.put(file, id))
+}
+
+export async function readStagedFile({ id, name }: DraftUpload): Promise<File> {
+  const file = files.get(id) ?? await stagedFile<File | undefined>("readonly", (store) => store.get(id))
+  if (!file) throw new Error(`Attach ${name} again to continue.`)
+  return file
+}
+
+export function forgetStagedFile(id: string) {
+  files.delete(id)
+  void stagedFile("readwrite", (store) => store.delete(id)).catch(() => undefined)
+}
+
+onSignOut(() => {
+  files.clear()
+  void stagedFile("readwrite", (store) => store.clear()).catch(() => undefined)
+})

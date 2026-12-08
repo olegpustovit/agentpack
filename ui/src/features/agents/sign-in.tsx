@@ -1,12 +1,13 @@
-import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useRef, useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, Copy, ExternalLink, Lock } from "lucide-react"
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Spinner } from "@/components/kit/feedback"
+import { Pending, RowSkeleton } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
-import { api, ApiError, routeMissing } from "@/lib/api"
+import { api, ApiError, routeMissing, traceOf } from "@/lib/api"
 import { harnessName } from "@/lib/format"
-import { useCopied } from "@/lib/hud"
+import { useIntent } from "@/lib/intent"
+import { hud, useCopied } from "@/lib/hud"
 import { useMachines } from "@/features/machines/queries"
 import { agentPath, agentsQuery, readStep, type AgentMethod, type LoginStep } from "./queries"
 
@@ -31,6 +32,7 @@ export function SignIn({
   onCancel,
   path,
   title,
+  pending = false,
 }: {
   machine: string
   machineName: string
@@ -41,27 +43,46 @@ export function SignIn({
   /** Another login with the same steps, such as a git identity's GitHub sign-in. */
   path?: `/api/${string}`
   title?: string
+  pending?: boolean
 }) {
   const queryClient = useQueryClient()
   const [step, setStep] = useState<LoginStep>()
   const [pasted, setPasted] = useState("")
+  const starting = useRef<symbol | undefined>(undefined)
+  const completed = useRef<string | undefined>(undefined)
   const name = title ?? harnessName(harness)
   const base = path ?? agentPath(harness)
   const complete = (next: LoginStep) => {
-    if (next.state !== "done") return
+    if (next.state !== "done" || completed.current === next.id) return
+    completed.current = next.id
     if (!path) void queryClient.invalidateQueries({ queryKey: agentsQuery(machine).queryKey })
     onSignedIn?.(next)
   }
-  const start = useMutation({
-    mutationFn: async (method: string) => readStep(await api<unknown>(base, { machine, body: { method } })),
-    onSuccess: (next) => { setStep(next); complete(next) },
+  function stop(id: string) {
+    const request = () => void api(`${base}/${encodeURIComponent(id)}`, { machine, method: "DELETE" })
+      .catch((error: unknown) => hud.error(`Couldn’t cancel the sign-in on ${machineName}.`, request, error))
+    request()
+  }
+  const start = useIntent({
+    scope: { id: `agent-sign-in:${machine}:${base}` },
+    request: async ({ method, attempt }: { method: string; attempt: symbol }) => {
+      if (starting.current !== attempt) return
+      const next = readStep(await api<unknown>(base, { machine, body: { method }, signal: AbortSignal.timeout(15_000) }))
+      if (starting.current === attempt) {
+        setStep(next)
+        complete(next)
+      } else if (next.state === "waiting") {
+        stop(next.id)
+      }
+    },
+    failed: () => { /* Keep the chosen method for Retry. */ },
   })
   // The sign-in runs on the machine, possibly a peer whose events don't reach this browser, so
   // its state is polled while the person is signing in.
   const status = useQuery({
     queryKey: ["agent-login", machine, base, step?.id],
     queryFn: async ({ signal }) => {
-      const next = readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine, signal }))
+      const next = readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }))
       complete(next)
       return next
     },
@@ -69,19 +90,34 @@ export function SignIn({
     refetchInterval: (query) => (!query.state.error && (query.state.data?.state === "waiting" || !query.state.data) ? 2000 : false),
     retry: false,
   })
-  const submit = useMutation({
-    mutationFn: async (input: string) => readStep(await api<unknown>(`${base}/${encodeURIComponent(step!.id)}`, { machine, body: { input } })),
-    onSuccess: () => setPasted(""),
+  const submit = useIntent({
+    request: async ({ id, input }: { id: string; input: string }) => readStep(await api<unknown>(`${base}/${encodeURIComponent(id)}`, { machine, body: { input }, signal: AbortSignal.timeout(15_000) })),
+    accepted: (next, { id, input: sent }) => {
+      if (step?.id !== id) return
+      if (next.state !== "failed") setPasted((current) => current.trim() === sent ? "" : current)
+      if (next.state !== "waiting") {
+        queryClient.setQueryData(["agent-login", machine, base, step?.id], next)
+        complete(next)
+      }
+    },
+    failed: () => { /* Keep the pasted input for Retry. */ },
   })
   // A gateway restart or a newer attempt can make this login unknown to the machine.
   const needsUpdate = path && status.error instanceof ApiError && status.error.status === 404
-  const missing = needsUpdate || routeMissing(status.error)
+  const missing = needsUpdate || (status.error instanceof ApiError && status.error.status === 410) || routeMissing(status.error)
   const current: LoginStep | undefined = missing && step
     ? { ...step, state: "failed", error: needsUpdate ? "Needs update" : `This attempt is no longer available on ${machineName}.` }
     : status.data ?? step
+  function begin(method: string) {
+    if (start.isPending && start.input?.method === method) return
+    const attempt = Symbol()
+    starting.current = attempt
+    start.mutate({ method, attempt })
+  }
   const cancel = () => {
+    starting.current = undefined
     if (step?.state === "waiting" && current?.state === "waiting") {
-      void api(`${base}/${encodeURIComponent(step.id)}`, { machine, method: "DELETE" }).catch(() => {})
+      stop(step.id)
     }
     setStep(undefined)
     start.reset()
@@ -92,32 +128,36 @@ export function SignIn({
     return (
       <p role="status" className="flex items-center gap-(--s2) text-(length:--fs-sm) text-(--fg2)">
         <Check aria-hidden className="size-4 text-(--ok-word)" />
-        Signed in to {name} on {machineName}
+        <Pending pending={pending}>Signed in to {name} on {machineName}</Pending>
       </p>
     )
   }
   if (!current) {
     return (
       <div className="flex flex-col gap-(--s3)">
-        <div className="flex flex-wrap justify-end gap-(--s2)">
-          {onCancel && <Button type="button" size="sm" onClick={onCancel} disabled={start.isPending}>Cancel</Button>}
+        <div className="flex flex-wrap justify-end gap-(--s2)" aria-busy={start.isPending}>
+          {onCancel && <Button type="button" size="sm" onClick={() => { cancel(); onCancel() }}>Cancel</Button>}
           {methods.map((method, index) => (
-            <Button key={method.id} type="button" size="sm" variant={index === 0 ? "primary" : "default"} disabled={start.isPending} onClick={() => start.mutate(method.id)}>
-              {start.isPending && start.variables === method.id ? <Spinner /> : null}
-              {methods.length === 1 ? `Sign in with ${method.label}` : method.label}
-            </Button>
+            <Pending key={method.id} pending={start.isPending && start.input?.method === method.id}>
+              <Button type="button" size="sm" variant={index === 0 ? "primary" : "default"} onClick={() => begin(method.id)}>
+                {methods.length === 1 ? `Sign in with ${method.label}` : method.label}
+              </Button>
+            </Pending>
           ))}
         </div>
-        {start.error && <FieldError>{failure(start.error, `sign ${name} in`)}</FieldError>}
+        {start.error && <div className="flex items-center justify-between gap-(--s2)">
+          <FieldError>{failure(start.error, `sign ${name} in`)} {traceOf(start.error) && <code>{traceOf(start.error)}</code>}</FieldError>
+          {!routeMissing(start.error) && <Button type="button" size="sm" onClick={() => start.input && begin(start.input.method)}>Retry</Button>}
+        </div>}
       </div>
     )
   }
   if (current.state === "failed") {
     return (
       <div className="flex flex-col gap-(--s3)">
-        <FieldError>{needsUpdate ? "Needs update" : current.error ? `Sign-in failed. ${current.error}` : "Sign-in failed."}</FieldError>
+        <FieldError>{needsUpdate ? "Needs update" : current.error ? `Sign-in failed. ${current.error}` : "Sign-in failed."} {traceOf(status.error) && <code>{traceOf(status.error)}</code>}</FieldError>
         <div className="flex justify-end">
-          <Button type="button" size="sm" onClick={cancel}>Try again</Button>
+          {!needsUpdate && <Button type="button" size="sm" onClick={cancel}>Retry</Button>}
         </div>
       </div>
     )
@@ -155,9 +195,10 @@ export function SignIn({
             <span aria-hidden className="grid size-5 place-items-center bg-(--track) text-(length:--fs-xs) text-(--fg2) tabular-nums">2</span>
             <form
               className="flex min-w-0 flex-col gap-(--s2)"
+              aria-busy={submit.isPending}
               onSubmit={(event) => {
                 event.preventDefault()
-                if (pasted.trim()) submit.mutate(pasted.trim())
+                if (pasted.trim() && !submit.isPending) submit.mutate({ id: current.id, input: pasted.trim() })
               }}
             >
               <label htmlFor={`signin-${harness}`}>{pasteHint[current.input]}</label>
@@ -171,21 +212,22 @@ export function SignIn({
                   placeholder={current.input === "url" ? "https://…" : "Code"}
                   className="h-(--ctl-h) min-w-0 flex-1 bg-(--track) px-(--s4) text-(length:--fs) text-(--fg) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
                 />
-                <Button type="submit" size="sm" variant="primary" disabled={!pasted.trim() || submit.isPending}>Continue</Button>
+                <Pending pending={submit.isPending}><Button type="submit" size="sm" variant="primary" disabled={!pasted.trim()}>Continue</Button></Pending>
               </div>
-              {submit.error && <FieldError>{failure(submit.error, `sign ${name} in`)}</FieldError>}
+              {submit.error && <div className="flex items-center justify-between gap-(--s2)">
+                <FieldError>{failure(submit.error, `sign ${name} in`)} {traceOf(submit.error) && <code>{traceOf(submit.error)}</code>}</FieldError>
+                <Button type="button" size="sm" onClick={() => submit.input && submit.mutate(submit.input)}>Retry</Button>
+              </div>}
             </form>
           </li>
         )}
       </ol>
       {status.error && !missing && (
-        <FieldError>{`Couldn't check the sign-in on ${machineName}.`}</FieldError>
+        <FieldError>{`Couldn't check the sign-in on ${machineName}.`} {traceOf(status.error) && <code>{traceOf(status.error)}</code>}</FieldError>
       )}
       <div className="flex flex-wrap items-center gap-(--s3) text-(length:--fs-sm) text-(--fg2)">
-        {!status.error && <Spinner />}
         <span className="flex-1">
-          Waiting for the sign-in on {machineName}
-          {current.expiresAt && ` · Expires at ${new Date(current.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`}
+          {current.expiresAt && `Expires at ${new Date(current.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`}
         </span>
         {status.error && !missing && <Button type="button" size="sm" onClick={() => void status.refetch()}>Retry</Button>}
         <Button type="button" size="sm" onClick={() => { cancel(); onCancel?.() }}>Cancel</Button>
@@ -229,7 +271,12 @@ export function SignInCard({ machine, harness, methods, reason, onSignedIn }: { 
             {known?.length ? (
               <SignIn machine={machine} machineName={machineName} harness={harness} methods={known} onSignedIn={onSignedIn} />
             ) : agents.isPending ? (
-              <Spinner />
+              <RowSkeleton />
+            ) : agents.error && !routeMissing(agents.error) ? (
+              <div className="flex items-center gap-(--s3)">
+                <FieldError>Couldn’t find sign-in methods. {traceOf(agents.error) && <code>{traceOf(agents.error)}</code>}</FieldError>
+                <Button size="sm" onClick={() => void agents.refetch()}>Retry</Button>
+              </div>
             ) : (
               <p className="text-(length:--fs-sm) text-(--fg2)">{routeMissing(agents.error) ? `Update Agentpack on ${machineName} to sign in from here.` : `Run ${name} in a terminal on ${machineName} to sign in.`}</p>
             )}

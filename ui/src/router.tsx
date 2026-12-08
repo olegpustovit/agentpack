@@ -3,6 +3,7 @@ import { Banner } from "./components/kit/feedback"
 import { Button } from "./components/ui/button"
 import { createViewHistory } from "./features/shell/views"
 import { routeTree } from "./routeTree.gen"
+import { errorText, traceOf } from "./lib/api"
 import { createQueryClient } from "./lib/query-client"
 import { cacheBuildID } from "./lib/persist"
 import { checkServedBuildAndRecover, staleChunk } from "./lib/stale-chunk"
@@ -21,11 +22,14 @@ export const router = createRouter({
     reportError(error)
     if (staleChunk(error)) void checkServedBuildAndRecover(cacheBuildID)
   },
-  defaultErrorComponent: ({ error, reset }) => (
-    <Banner tone="danger" action={<Button variant="ghost" onClick={reset}>Retry</Button>}>
-      {`This view couldn't be shown: ${(error as Error).message}`}
-    </Banner>
-  ),
+  defaultErrorComponent: ({ error, reset }) => {
+    const trace = traceOf(error)
+    return (
+      <Banner tone="danger" action={<Button variant="ghost" onClick={reset}>Retry</Button>}>
+        {`Couldn't open this view: ${errorText(error)}`}{trace && <> · Trace <code>{trace}</code></>}
+      </Banner>
+    )
+  },
 })
 
 declare module "@tanstack/react-router" {

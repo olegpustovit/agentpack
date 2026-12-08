@@ -23,6 +23,7 @@ export default function TerminalPane({
   subtitle,
   listed,
   row,
+  pending = false,
 }: {
   machine: string
   sessionId: string
@@ -31,8 +32,9 @@ export default function TerminalPane({
   // False only once the sessions list has loaded without this session.
   listed: boolean
   row?: ListedSession
+  pending?: boolean
 }) {
-  const [terminal] = useState(() => terminalPool.get(machine, sessionId, () => new TerminalSession(machine, sessionId)))
+  const [terminal] = useState(() => terminalPool.get(machine, sessionId, () => new TerminalSession(machine, pending ? undefined : sessionId)))
   const [renaming, setRenaming] = useState(false)
   const isPhone = useIsPhone()
   const stageRef = useRef<HTMLDivElement>(null)
@@ -49,7 +51,8 @@ export default function TerminalPane({
 
   useEffect(() => {
     terminal.setListed(listed)
-  }, [terminal, listed])
+    if (!pending) terminal.setSessionId(sessionId)
+  }, [terminal, listed, pending, sessionId])
 
   const zoom = (
     <div role="group" aria-label="Terminal zoom" className="flex h-(--ctl-h) items-center rounded-(--r-ctl) bg-(--track) p-(--s1) text-(length:--fs-sm)">
@@ -92,17 +95,17 @@ export default function TerminalPane({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-(--s2) text-(length:--fs-xs) text-(--fg2)">
             <span role="status">
-              {snapshot.banner || (snapshot.connected ? snapshot.canType ? "Connected" : "Connected · read-only" : snapshot.ended ? "Terminal stopped" : "Connecting…")}
-              {snapshot.columns && snapshot.rows ? ` · ${snapshot.columns}×${snapshot.rows} host grid` : ""}
+              {snapshot.banner || (snapshot.ended ? "Exited" : snapshot.connected && !snapshot.canType ? "Read-only" : "")}
+              {snapshot.columns && snapshot.rows ? ` ${snapshot.columns}×${snapshot.rows} host grid` : ""}
             </span>
             <Link to="/settings/$pane" params={{ pane: "general" }} className="text-(--accent) hover:underline">Accessibility</Link>
           </div>
         </div>
       ) : <ToolbarSlot>{zoom}</ToolbarSlot>}
-      <TerminalScreen stageRef={stageRef} busy={snapshot.busy} terminal={terminal} />
-      {!isPhone && snapshot.banner && (
+      <TerminalScreen stageRef={stageRef} snapshot={snapshot} terminal={terminal} />
+      {!isPhone && (snapshot.banner || snapshot.ended) && (
         <p role="status" className="absolute top-(--s2) left-1/2 -translate-x-1/2 rounded-(--r-pop) bg-(--chrome) px-(--s3) py-(--s1) text-(length:--fs-sm) text-(--fg)">
-          {snapshot.banner}
+          {snapshot.banner || "Exited"}
         </p>
       )}
     </div>

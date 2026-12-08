@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
+import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -8,23 +9,26 @@ import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"
-import { api, ApiError, errorText } from "@/lib/api"
+import { api, ApiError, errorText, traceOf } from "@/lib/api"
+import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { projectsQuery } from "@/features/sessions/queries"
 import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
 import { LoadError } from "./panes"
 import { SignInSheet, VaultAgents } from "./vault-agents"
-import { Word , Row } from "@/features/system/row"
+import { Word, Row } from "@/features/system/row"
 import { harnessName } from "@/lib/format"
 import { GitIdentities, type GitSheet } from "@/features/git-identities/vault"
 import { AGENTS_MODULE, secretReach, sharedSignInsQuery, vaultAgents } from "./vault-model"
 import { cn } from "@/lib/utils"
-import { SecretSheet } from "./vault-secrets"
+import { SecretSheet, savingSecret, type SecretDraft } from "./vault-secrets"
 import { label } from "@/features/sessions/galley"
 
 const route = getRouteApi("/_app/system")
 const returningConnectionKey = "agentpack.mcp.returning-connection"
+const clearedCallback = { callback: undefined, oauth_login: undefined, connection: undefined }
+const addingConnection = { id: "add-vault-connection" }
 
 function returningConnection() {
   try {
@@ -32,6 +36,10 @@ function returningConnection() {
   } catch {
     return undefined
   }
+}
+
+function forgetReturningConnection() {
+  try { sessionStorage.removeItem(returningConnectionKey) } catch { /* Storage is optional. */ }
 }
 
 async function openConnectionsLogin(input: Parameters<typeof startSignIn>[0], connection?: string) {
@@ -45,7 +53,7 @@ async function openConnectionsLogin(input: Parameters<typeof startSignIn>[0], co
   location.assign(login.authorize_url)
 }
 
-type LoginFeedback = { message: string; retry?: boolean; pending?: boolean }
+type LoginFeedback = { message: string; trace?: string }
 const callbackMessages = {
   denied: "The server declined sign-in.",
   expired: "This sign-in link expired or was already used.",
@@ -69,18 +77,32 @@ export function Vault() {
   const machines = useMachines()
   const projects = useMachineQueries(projectsQuery)
   const installed = installedServers(machines.flatMap((machine) => projects.byMachine[machine.id]?.data ?? []))
+  const [loginSince] = useState(Date.now)
   const outcome = useQuery({
     queryKey: ["mcp-credential-login", login],
-    queryFn: ({ signal }) => signInOutcome(login ?? "", signal),
+    queryFn: ({ signal }) => {
+      if (Date.now() - loginSince >= 60_000) throw new Error("Sign-in didn’t complete within a minute.")
+      return signInOutcome(login ?? "", AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
+    },
     enabled: Boolean(login) && !reported,
     retry: false,
     staleTime: Infinity,
-    refetchInterval: (query) => query.state.data?.status === "pending" ? 1_000 : false,
+    refetchInterval: (query) => query.state.data?.status === "pending" && !query.state.error ? 1_000 : false,
   })
   const connected = outcome.data?.status === "connected" && !reported
   useEffect(() => {
     if (connected) void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
   }, [connected, queryClient])
+  const pendingCredentials = useMutationState({
+    filters: { status: "pending", predicate: (mutation) => mutation.options.scope?.id === savingSecret.id || mutation.options.scope?.id === addingConnection.id },
+    select: (mutation) => {
+      const { id, input } = mutation.state.variables as { id: string; input: SecretDraft | ConnectionDraft }
+      if ("values" in input) return { id, label: input.label, match: "", names: Object.keys(input.values) }
+      if (input.method === "oauth") return undefined
+      const label = input.label.trim() || URL.parse(input.url)?.hostname || input.url.trim()
+      return { id, label, match: input.method === "header" ? input.url.trim().replace(/\/+$/, "") : "", names: input.method === "env" ? [input.variable] : [] }
+    },
+  }).filter((item) => item !== undefined)
   const add = (
     <Menu>
       <MenuTrigger render={<Word>Add</Word>} />
@@ -112,7 +134,7 @@ export function Vault() {
     </section>
   )
   if (connections.error) return frame(<LoadError what="MCP connections" error={connections.error} retry={() => void connections.refetch()} />)
-  if (!connections.data) return frame(null)
+  if (!connections.data) return frame(<RowSkeleton lines={2} />)
   const remote = connections.data.credentials.filter((connection) => connection.match)
   const servers = [...new Set(remote.map((connection) => connection.match))]
   const local = connections.data.credentials.filter((connection) => !connection.match)
@@ -121,34 +143,33 @@ export function Vault() {
   const target = remote.find((credential) => credential.id === targetID && credential.kind === "oauth")
   const reason = reported ?? (outcome.error instanceof ApiError && outcome.error.status === 404 ? "expired" : undefined)
   const feedback: LoginFeedback | undefined =
-    reason ? { message: callbackMessages[reason], retry: true }
-      : connected ? { message: "Signed in on the mesh." }
-        : outcome.data?.status === "failed" || outcome.error ? { message: "Sign-in didn't complete.", retry: true }
-          : login ? { message: "Finishing sign-in…", pending: true } : undefined
+    reason ? { message: callbackMessages[reason], trace: traceOf(outcome.error) }
+      : outcome.data?.status === "failed" || outcome.error ? { message: outcome.data?.error || (outcome.error && errorText(outcome.error)) || "Sign-in didn't complete.", trace: traceOf(outcome.error) } : undefined
+  const awaitingLogin = Boolean(login && !connected && !feedback)
   function dismissFeedback() {
-    try {
-      sessionStorage.removeItem(returningConnectionKey)
-    } catch {
-      // The row remains addressable through the return URL when storage is off.
-    }
-    void navigate({ replace: true, search: (previous) => ({ ...previous, callback: undefined, oauth_login: undefined, connection: undefined }) })
+    forgetReturningConnection()
+    void navigate({ replace: true, search: (previous) => ({ ...previous, ...clearedCallback }) })
   }
   const oauth = connections.data.credentials.some((connection) => connection.kind === "oauth")
   return frame(
     <>
-      {feedback && !target && <p className="flex flex-wrap items-center gap-(--s4) text-(length:--t-body)" role={feedback.retry ? "alert" : "status"}>
-        {feedback.message}
-        {feedback.retry && <Word onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Word>}
-        <Word onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Word>
+      {awaitingLogin && <Working label="Checking sign-in" since={loginSince} />}
+      {feedback && !target && <p className="flex flex-wrap items-center gap-(--s4) text-(length:--t-body)" role="alert">
+        {feedback.message}{feedback.trace && <code>{feedback.trace}</code>}
+        <Word onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Word>
+        <Word onClick={dismissFeedback}>Done</Word>
       </p>}
-      {!unsigned.length && !connections.data.credentials.length && <Row label="No secrets yet" />}
+      {!unsigned.length && !connections.data.credentials.length && !pendingCredentials.length && <Row label="No secrets yet" />}
       <ul>
+        {pendingCredentials.filter((draft) => !connections.data.credentials.some((item) => item.label === draft.label && item.match === draft.match)).map((draft) => (
+          <li key={draft.id}><Row label={<Pending pending>{draft.label}</Pending>} note={draft.match ? serverName(draft.match) : draft.names.join(", ")} /></li>
+        ))}
         {unsigned.map((server) => <InstalledRow key={server.url} server={server} />)}
         {servers.flatMap((match) => loginsFor(match, remote).map((connection, index, logins) => (
           <ConnectionRow key={connection.id} connection={connection} single={logins.length === 1} first={index === 0}
             feedback={target?.id === connection.id ? feedback : undefined} dismissFeedback={dismissFeedback} />
         )))}
-        {local.map((connection) => <ConnectionRow key={connection.id} connection={connection} single />)}
+        {local.map((connection) => <ConnectionRow key={connection.id} connection={connection} single pending={pendingCredentials.some((draft) => draft.label === connection.label && !draft.match)} />)}
       </ul>
       {oauth && <RevokeAll />}
       <Sheet open={adding !== undefined} onOpenChange={(open) => !open && setAdding(undefined)}>
@@ -159,29 +180,45 @@ export function Vault() {
   )
 }
 
-function ConnectionRow({ connection, single, first = false, feedback, dismissFeedback }: { connection: Connection; single: boolean; first?: boolean; feedback?: LoginFeedback; dismissFeedback?: () => void }) {
+function ConnectionRow({ connection, single, first = false, pending = false, feedback, dismissFeedback }: { connection: Connection; single: boolean; first?: boolean; pending?: boolean; feedback?: LoginFeedback; dismissFeedback?: () => void }) {
   const queryClient = useQueryClient()
   const [removing, setRemoving] = useState(false)
   const [revoking, setRevoking] = useState("")
   const [replacing, setReplacing] = useState(false)
   const secret = connection.kind === "env"
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
-  const remove = useMutation<unknown, Error, void>({
-    mutationFn: () => api(`/api/mcp/credentials/${encodeURIComponent(connection.id)}`, { method: "DELETE" }),
-    onSuccess: () => {
+  const key = connectionsQuery(false).queryKey
+  const refresh = () => queryClient.invalidateQueries({ queryKey: key })
+  const remove = useIntent({
+    request: () => api(`/api/mcp/credentials/${encodeURIComponent(connection.id)}`, { method: "DELETE" }),
+    apply: () => {
+      void queryClient.cancelQueries({ queryKey: key })
+      const previous = queryClient.getQueryData(key)
+      queryClient.setQueryData(key, (old) => old && { ...old, credentials: old.credentials.filter((item) => item.id !== connection.id) })
+      return () => queryClient.setQueryData(key, (old) => {
+        if (!old || old.credentials.some((item) => item.id === connection.id)) return old
+        const index = previous?.credentials.findIndex((item) => item.id === connection.id) ?? -1
+        return { ...old, credentials: old.credentials.toSpliced(index < 0 ? old.credentials.length : index, 0, connection) }
+      })
+    },
+    accepted: () => {
       hud.success(`Removed ${connection.label} on every machine.`)
       void refresh()
     },
-    onError: (error) => hud.error(`Couldn't remove ${connection.label}: ${errorText(error)}`, () => remove.mutate()),
+    failed: (error, _, retry) => hud.error(`Couldn't remove ${connection.label}: ${errorText(error)}`, retry, error),
   })
-  const revoke = useMutation<unknown, Error, string>({
-    mutationFn: (module) => api(`/api/mcp/credentials/${encodeURIComponent(connection.id)}/approvals`, { method: "DELETE", body: { module } }),
-    onSuccess: () => void refresh(),
-    onError: (error, module) => hud.error(`Couldn't revoke ${module}: ${errorText(error)}`, () => revoke.mutate(module)),
+  const revoke = useIntent({
+    request: (module: string) => api(`/api/mcp/credentials/${encodeURIComponent(connection.id)}/approvals`, { method: "DELETE", body: { module } }),
+    apply: (module) => {
+      void queryClient.cancelQueries({ queryKey: key })
+      queryClient.setQueryData(key, (old) => old && { ...old, credentials: old.credentials.map((item) => item.id === connection.id ? { ...item, plugins: item.plugins.filter((value) => value !== module) } : item) })
+      return () => queryClient.setQueryData(key, (old) => old && { ...old, credentials: old.credentials.map((item) => item.id === connection.id && !item.plugins.includes(module) ? { ...item, plugins: [...item.plugins, module] } : item) })
+    },
+    accepted: refresh,
+    failed: (error, module, retry) => hud.error(`Couldn't revoke ${module}: ${errorText(error)}`, retry, error),
   })
-  const reconnect = useMutation<void, Error, void>({
-    mutationFn: () => openConnectionsLogin({ url: connection.match, label: connection.label }, connection.id),
-    onError: (error) => hud.error(`Couldn't reconnect ${connection.label}: ${errorText(error)}`, () => reconnect.mutate()),
+  const reconnect = useIntent({
+    request: () => openConnectionsLogin({ url: connection.match, label: connection.label }, connection.id),
+    failed: (error, _, retry) => hud.error(`Couldn't reconnect ${connection.label}: ${errorText(error)}`, retry, error),
   })
   const problem = connection.status === "needs_login"
   const kind = { oauth: "Signed in", header: "Token header" }[connection.kind] ?? connection.kind
@@ -190,7 +227,7 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
   return (
     <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
       <div className="min-w-0 flex-1">
-        <p className="text-(length:--t-body) wrap-anywhere">{connection.label}</p>
+        <p className="text-(length:--t-body) wrap-anywhere"><Pending pending={pending || revoke.isPending || reconnect.isPending}>{connection.label}</Pending></p>
         <p className="text-(length:--t-meta) text-(--text2) wrap-anywhere" title={connection.plugins.join(", ")}>
           {[
             connection.match && serverName(connection.match),
@@ -201,18 +238,18 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
           ].filter(Boolean).join(" · ")}
         </p>
         {feedback && <div className="flex flex-wrap items-center gap-(--s4)">
-          <span role={feedback.retry ? "alert" : "status"}>{feedback.message}</span>
-          {feedback.retry && <Word disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Try again</Word>}
-          <Word onClick={dismissFeedback}>{feedback.pending ? "Dismiss" : "Done"}</Word>
+          <span role="alert">{feedback.message}{feedback.trace && <> · <code>{feedback.trace}</code></>}</span>
+          <Word onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Try again</Word>
+          <Word onClick={dismissFeedback}>Done</Word>
         </div>}
       </div>
       {problem && connection.kind === "oauth" && !feedback && (
-        <Word disabled={reconnect.isPending} onClick={() => reconnect.mutate()}>Reconnect</Word>
+        <Word onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Reconnect</Word>
       )}
       <Menu>
         <MenuTrigger render={<RowMoreButton aria-label={`${connection.label} actions`} className="opacity-100 data-popup-open:opacity-100" />} />
         <MenuContent align="end" className="w-max">
-          {connection.kind === "oauth" && <MenuItem onClick={() => reconnect.mutate()}>Reconnect…</MenuItem>}
+          {connection.kind === "oauth" && <MenuItem onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Reconnect…</MenuItem>}
           {secret && <MenuItem onClick={() => setReplacing(true)}>Replace values…</MenuItem>}
           {connection.plugins.length > 0 && <DropdownMenuSeparator className="mx-[11px] my-[5px]" />}
           {connection.plugins.map((module) => (
@@ -244,7 +281,7 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
             ? "CLIs on every machine lose this login at their next launch, and the next login becomes the default. A signed-in token is also revoked where the server supports it."
             : "CLIs on every machine lose this login at their next launch. A signed-in token is also revoked where the server supports it."}
           destructiveLabel="Remove"
-          onConfirm={() => { setRemoving(false); remove.mutate() }}
+          onConfirm={() => { setRemoving(false); remove.mutate(undefined) }}
         />}
       </ConfirmAlert>
     </li>
@@ -253,9 +290,9 @@ function ConnectionRow({ connection, single, first = false, feedback, dismissFee
 
 // A remote server a project installed that has no login yet: agents cannot sign in from a chat, so Vault offers it.
 function InstalledRow({ server }: { server: InstalledServer }) {
-  const signIn = useMutation<void, Error, void>({
-    mutationFn: () => openConnectionsLogin({ url: server.url, label: server.name, modules: server.modules }),
-    onError: (error) => hud.error(`Couldn't sign in to ${server.name}: ${errorText(error)}`, () => signIn.mutate()),
+  const signIn = useIntent({
+    request: () => openConnectionsLogin({ url: server.url, label: server.name, modules: server.modules }),
+    failed: (error, _, retry) => hud.error(`Couldn't sign in to ${server.name}: ${errorText(error)}`, retry, error),
   })
   return (
     <li className="flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
@@ -263,7 +300,7 @@ function InstalledRow({ server }: { server: InstalledServer }) {
         <p className="truncate text-(length:--t-body)">{server.name}</p>
         <p className="truncate text-(length:--t-meta) text-(--text2)">{`not signed in · ${new URL(server.url).host}`}</p>
       </div>
-      <Word aria-label={`Sign in to ${server.name}`} disabled={signIn.isPending} onClick={() => signIn.mutate()}>Sign in</Word>
+      <Pending pending={signIn.isPending}><Word aria-label={`Sign in to ${server.name}`} onClick={() => { if (!signIn.isPending) signIn.mutate(undefined) }}>Sign in</Word></Pending>
     </li>
   )
 }
@@ -272,20 +309,30 @@ function InstalledRow({ server }: { server: InstalledServer }) {
 function RevokeAll() {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
-  const revoke = useMutation<{ revoked: number }, Error, void>({
-    mutationFn: () => api<{ revoked: number }>("/api/mcp/credentials/revoke-all", { method: "POST" }),
-    onSuccess: ({ revoked }) => {
+  const revoke = useIntent({
+    request: () => api<{ revoked: number }>("/api/mcp/credentials/revoke-all", { method: "POST" }),
+    apply: () => {
+      const key = connectionsQuery(false).queryKey
+      void queryClient.cancelQueries({ queryKey: key })
+      const previous = queryClient.getQueryData(key)
+      const optimistic = queryClient.setQueryData(key, (old) => old && { ...old, credentials: old.credentials.map((item) => item.kind === "oauth" ? { ...item, status: "needs_login" } : item) })
+      return () => {
+        if (queryClient.getQueryData(key) === optimistic) queryClient.setQueryData(key, previous)
+        else void queryClient.invalidateQueries({ queryKey: key })
+      }
+    },
+    accepted: ({ revoked }) => {
       hud.success(`Signed out of ${revoked} login${revoked === 1 ? "" : "s"}. Reconnect each one to use it again.`)
       void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
     },
-    onError: (error) => hud.error(`Couldn't sign out of the logins: ${errorText(error)}`, () => revoke.mutate()),
+    failed: (error, _, retry) => hud.error(`Couldn't sign out of the logins: ${errorText(error)}`, retry, error),
   })
   return (
     <>
       <Menu>
-        <MenuTrigger render={<Word>MCP logins…</Word>} />
+        <MenuTrigger render={<Word><Pending pending={revoke.isPending}>MCP logins…</Pending></Word>} />
         <MenuContent align="end" className="w-max">
-          <MenuItem danger disabled={revoke.isPending} onClick={() => setConfirming(true)}>Sign out of all OAuth logins…</MenuItem>
+          <MenuItem danger onClick={() => setConfirming(true)}>Sign out of all OAuth logins…</MenuItem>
         </MenuContent>
       </Menu>
       <ConfirmAlert open={confirming} onOpenChange={setConfirming}>
@@ -293,7 +340,7 @@ function RevokeAll() {
           title="Sign out of all MCP logins?"
           description="Sign out of this account’s OAuth logins on every machine and revoke their tokens where the provider supports it. Use this after removing a machine, which keeps the logins it received. Rotate token headers and variables at their providers."
           destructiveLabel="Sign out everywhere"
-          onConfirm={() => { setConfirming(false); revoke.mutate() }}
+          onConfirm={() => { setConfirming(false); if (!revoke.isPending) revoke.mutate(undefined) }}
         />}
       </ConfirmAlert>
     </>
@@ -301,6 +348,7 @@ function RevokeAll() {
 }
 
 type Method = "oauth" | "header" | "env"
+type ConnectionDraft = { method: Method; url: string; label: string; clientID: string; clientSecret: string; header: string; value: string; variable: string }
 
 function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: { callbackURL: string; initialURL: string; remote: Connection[]; installed: InstalledServer[]; onDone: () => void }) {
   const queryClient = useQueryClient()
@@ -313,19 +361,21 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
   const [header, setHeader] = useState("Authorization")
   const [value, setValue] = useState("")
   const [variable, setVariable] = useState("")
-  const add = useMutation<void, Error, void>({
-    mutationFn: async () => {
+  const add = useIntent({
+    scope: addingConnection,
+    request: async ({ method, url, label, clientID, clientSecret, header, value, variable }: ConnectionDraft) => {
       const modules = installed.find((server) => server.url === url.trim().replace(/\/+$/, ""))?.modules
       if (method === "oauth") return openConnectionsLogin({ url, label, client_id: clientID, client_secret: clientSecret, modules })
       if (method === "env") await api("/api/mcp/credentials", { body: { kind: "env", label, values: { [variable]: value } } })
       else await api("/api/mcp/credentials", { body: { kind: "header", url, label, values: { [header]: value } } })
     },
-    onSuccess: () => {
+    accepted: async (_, { method, variable, label, header }) => {
       if (method === "oauth") return
       hud.success(method === "env" ? `Saved ${variable} as ${label}. Local servers use it with credential = "${label}".` : `Saved the ${header} header for every machine.`)
-      void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
+      await queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
       onDone()
     },
+    failed: () => { /* The form keeps the draft and shows the server’s rejection. */ },
   })
   const taken = loginsFor(url.trim().replace(/\/+$/, ""), remote).map((connection) => connection.label)
   // Saving under an existing label replaces that login (it is how Reconnect works), so a second login needs its own name.
@@ -333,8 +383,8 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
   function submit(event: FormEvent) {
     event.preventDefault()
     setTried(true)
-    if (duplicate) return
-    add.mutate()
+    if (duplicate || add.isPending) return
+    add.mutate({ method, url, label, clientID, clientSecret, header, value, variable })
   }
   return (
     <SheetContent>
@@ -403,9 +453,10 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
           )}
         </FieldGrid>
         {tried && duplicate && <FieldError>{label.trim() ? `A login named ${label.trim()} exists. Choose another name.` : "Name this login so you can tell it apart from the others."}</FieldError>}
-        {add.error && <FieldError>{errorText(add.error)}</FieldError>}
+        {add.error && <FieldError>{add.input?.method === "oauth" ? "Couldn’t open sign-in: " : "Couldn’t save the connection: "}{errorText(add.error)} {traceOf(add.error) && <code>{traceOf(add.error)}</code>}</FieldError>}
         <SheetActions>
-          <Button type="submit" variant="primary" disabled={add.isPending}>{add.isPending ? method === "oauth" ? "Opening sign-in…" : "Saving…" : method === "oauth" ? "Sign in…" : "Save"}</Button>
+          <Pending pending={add.isPending}><Button type="submit" variant="primary">{method === "oauth" ? "Sign in…" : "Save"}</Button></Pending>
+          {add.error && <Button type="submit" variant="ghost">Retry</Button>}
         </SheetActions>
       </form>
     </SheetContent>

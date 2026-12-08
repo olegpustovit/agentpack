@@ -30,7 +30,7 @@ it("keeps only the last 30 breadcrumbs and correlates the last API trace", async
   const { breadcrumb, traceRequest, recordAPI, reportError, flushTelemetry } = await import("./telemetry")
   for (let n = 0; n < 40; n++) breadcrumb({ kind: "click", name: String(n) })
   const trace = traceRequest()
-  recordAPI("GET", "/api/sessions?secret=private", trace, 200)
+  recordAPI("GET", "/api/sessions?secret=telemetry-fixture-secret", trace, 200)
   reportError(new Error("component failed"))
   flushTelemetry()
   const [event] = batches()
@@ -38,7 +38,7 @@ it("keeps only the last 30 breadcrumbs and correlates the last API trace", async
   expect(event.breadcrumbs[0].name).toBe("11")
   expect(event.breadcrumbs.at(-1)).toMatchObject({ kind: "api", name: "GET /api/sessions", trace_id: trace.slice(3, 35), status: 200 })
   expect(event.traceparent).toBe(trace)
-  expect(JSON.stringify(event)).not.toContain("private")
+  expect(JSON.stringify(event)).not.toContain("telemetry-fixture-secret")
 })
 
 it("deduplicates ten seconds, limits twenty per minute and batches flushes", async () => {
@@ -63,12 +63,12 @@ it("reports only network failures and server errors with no response text", asyn
   const { api } = await import("./api")
   const { reportError } = await import("./telemetry")
   for (const status of [200, 400, 401, 404, 409, 429, 500, 502]) {
-    vi.mocked(fetch).mockResolvedValueOnce(new Response("private response", { status }))
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("telemetry-fixture-secret response", { status }))
     await api(`/api/status-${status}`).catch(reportError)
   }
-  vi.mocked(fetch).mockRejectedValueOnce(new Error("private network details"))
+  vi.mocked(fetch).mockRejectedValueOnce(new Error("telemetry-fixture-secret network details"))
   await api("/api/offline").catch(reportError)
-  vi.mocked(fetch).mockResolvedValueOnce(Object.assign(new Response(null), { text: async () => { throw new Error("private partial response") } }))
+  vi.mocked(fetch).mockResolvedValueOnce(Object.assign(new Response(null), { text: async () => { throw new Error("telemetry-fixture-secret partial response") } }))
   await api("/api/interrupted").catch(reportError)
   const { flushTelemetry } = await import("./telemetry")
   vi.mocked(fetch).mockClear()
@@ -77,7 +77,7 @@ it("reports only network failures and server errors with no response text", asyn
   expect(batches().map((event) => event.message)).toEqual([
     "API GET /api/status-500 (500)", "API GET /api/status-502 (502)", "API GET /api/offline (0)", "API GET /api/interrupted (0)",
   ])
-  expect(JSON.stringify(batches())).not.toContain("private")
+  expect(JSON.stringify(batches())).not.toContain("telemetry-fixture-secret")
 })
 
 it("skips nullish noise and never stringifies rejection bodies into diagnostics", async () => {
@@ -86,7 +86,7 @@ it("skips nullish noise and never stringifies rejection bodies into diagnostics"
   window.dispatchEvent(new ErrorEvent("error", { error: null }))
   reportError(null)
   reportError(undefined)
-  reportError("private prompt text")
+  reportError("telemetry-fixture-secret prompt text")
   reportError({ constructor: { name: "CustomReject" } })
   reportError(new TypeError("Importing a module script failed."))
   flushTelemetry()
@@ -95,7 +95,7 @@ it("skips nullish noise and never stringifies rejection bodies into diagnostics"
     { name: "CustomReject", message: "Unhandled rejection (CustomReject)" },
     { name: "TypeError", message: "Importing a module script failed." },
   ])
-  expect(JSON.stringify(batches())).not.toContain("private prompt")
+  expect(JSON.stringify(batches())).not.toContain("telemetry-fixture-secret prompt")
 })
 
 it("uses beacon on page hide and does not recurse when uploads fail", async () => {
@@ -116,9 +116,9 @@ it("uses beacon on page hide and does not recurse when uploads fail", async () =
 it("records data-ui ids and never reads textContent for breadcrumbs", async () => {
   const { installTelemetry, reportError, flushTelemetry } = await import("./telemetry")
   const { flushUses } = await import("./ui-usage")
-  installTelemetry(() => ({ route: "/sessions/$machine/$sessionId", ui_build_id: "EntryHash", search: { view: "active", prompt: "private prompt", token: "private token", q: "private query" } }))
+  installTelemetry(() => ({ route: "/sessions/$machine/$sessionId", ui_build_id: "EntryHash", search: { view: "active", prompt: "telemetry-fixture-secret prompt", token: "telemetry-fixture-secret token", q: "telemetry-fixture-secret query" } }))
   const textContent = vi.spyOn(Element.prototype, "textContent", "get")
-  document.body.innerHTML = '<button data-ui="toolbar.commands" aria-label="Command palette">private label</button><button aria-label="Refresh">icon</button><div data-slot="agent-message"><a data-ui="request.ask" href="#">private chat</a></div>'
+  document.body.innerHTML = '<button data-ui="toolbar.commands" aria-label="Command palette">telemetry-fixture-secret label</button><button aria-label="Refresh">icon</button><div data-slot="agent-message"><a data-ui="request.ask" href="#">telemetry-fixture-secret chat</a></div>'
   for (const control of document.querySelectorAll<HTMLElement>("button,a")) control.click()
   reportError(new Error("render failed"))
   flushTelemetry()
@@ -133,7 +133,7 @@ it("records data-ui ids and never reads textContent for breadcrumbs", async () =
     { id: "untagged.button", route: "/sessions/$machine/$sessionId", device: "desktop", n: 1 },
   ])
   expect(textContent).not.toHaveBeenCalled()
-  expect(JSON.stringify(event)).not.toContain("private")
+  expect(JSON.stringify(event)).not.toContain("telemetry-fixture-secret")
 })
 
 it("flushes uses every five minutes", async () => {

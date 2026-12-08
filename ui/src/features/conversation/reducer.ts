@@ -138,6 +138,8 @@ function updateCompaction(state: ThreadState, compactionId: string, patch: Compa
 // snapshot's copy of the list stays valid while later entries arrive: each new entry costs O(1) plus one copy.
 const EMPTY_THREAD: ThreadState = { items: [], needs_you: false, working: false }
 
+type ReducedThread = ThreadState & { moving?: { label: string; since: number } }
+
 class ThreadReducer {
   private state: ThreadState = { items: [], needs_you: false, working: false }
   private tools = new Map<string, number>()
@@ -152,10 +154,11 @@ class ThreadReducer {
   private turn: { ts: number; tokens?: number; cost?: number } | undefined
   private compacting: string | undefined
   private goal: GoalState | undefined
+  private moving: ReducedThread["moving"]
   private turnTask: string | undefined
   private afterPrompt = false
   // The last snapshot while no entry has arrived since; a parent re-snapshots only the children an entry touched.
-  private last: ThreadState | undefined
+  private last: ReducedThread | undefined
   private summaries = new Map<string, { source: ThreadState; brief?: string; thread: ThreadState; tools: number; lastTool?: string }>()
 
   constructor(private readonly nested = false) {}
@@ -271,16 +274,20 @@ class ThreadReducer {
       case "elicitation_result":
         resolveRequest(state, "elicitation", "elicitationId", entry.payload)
         break
-      case "notice":
+      case "notice": {
+        const notice = entry.payload as { code?: string; title?: string; description?: string } | undefined
         // Before persistence entries, a save failure was a permanent notice that never cleared.
-        if ((entry.payload as { title?: unknown })?.title === "Chat history is not being saved") break
-        // A move's "Moving to …" line gives way to how the move ended (moved, move_failed).
-        if (String((entry.payload as { code?: unknown })?.code ?? "").startsWith("move")) {
-          const moving = state.items.findLastIndex((item) => item.kind === "divider" && (item.data as { code?: unknown })?.code === "moving")
-          if (moving >= 0) this.removeItem(moving)
+        if (notice?.title === "Chat history is not being saved") break
+        // Older gateways logged "<agent> stopped" when they reaped a dead worker; the next message resumes it.
+        if (notice?.description?.startsWith("Its process ended before the turn finished")) break
+        if (notice?.code === "moving") {
+          this.moving = { label: notice.title?.replace(/…$/, "") || "Moving chat", since: entry.ts }
+          break
         }
+        if (notice?.code === "moved" || notice?.code === "move_failed") this.moving = undefined
         state.items.push({ kind: "divider", data: entry.payload })
         break
+      }
       case "persistence":
         state.unsaved = (entry.payload as { failing?: unknown })?.failing === true
         break
@@ -528,15 +535,16 @@ class ThreadReducer {
   }
 
   // A new state object each call; the reducer's own list keeps changing afterwards.
-  snapshot(): ThreadState {
+  snapshot(): ReducedThread {
     if (this.last) return this.last
     const items = this.state.items
-    const state: ThreadState = {
+    const state: ReducedThread = {
       ...this.state,
       items: this.scriptEvents.size ? groupScriptCells(items, this.scriptEvents, this.cellGuesses) : items.slice(),
     }
     if (this.queue.size > 0) state.queue = [...this.queue.values()]
     if (this.goal) state.goal = this.goal
+    if (this.moving) state.moving = this.moving
     if (state.working) state.turn_started = this.turn?.ts
     if (this.meta.size > 0) {
       state.subagents = {}
@@ -567,7 +575,7 @@ class ThreadReducer {
 }
 
 
-export function reduceLog(entries: LogEntry[], nested = false): ThreadState {
+export function reduceLog(entries: LogEntry[], nested = false): ReducedThread {
   const reducer = new ThreadReducer(nested)
   for (const entry of entries) reducer.apply(entry)
   return reducer.snapshot()
@@ -575,11 +583,11 @@ export function reduceLog(entries: LogEntry[], nested = false): ThreadState {
 
 // Per-chat reducers, so a streamed entry applies alone instead of replaying the log. A refetch hands over
 // new entry objects, which no longer match the last applied one, and rebuilds once.
-const threads = new Map<string, { reducer: ThreadReducer; count: number; last: LogEntry | undefined; first: LogEntry | undefined; state: ThreadState }>()
+const threads = new Map<string, { reducer: ThreadReducer; count: number; last: LogEntry | undefined; first: LogEntry | undefined; state: ReducedThread }>()
 onSignOut(() => threads.clear())
 const THREADS_KEPT = 16
 
-export function reduceThread(key: string, entries: LogEntry[]): ThreadState {
+export function reduceThread(key: string, entries: LogEntry[]): ReducedThread {
   let cached = threads.get(key)
   if (cached && cached.count === entries.length && cached.last === entries.at(-1) && cached.first === entries[0]) return cached.state
   if (!cached || entries.length < cached.count || cached.first !== entries[0] || (cached.count > 0 && entries[cached.count - 1] !== cached.last)) {

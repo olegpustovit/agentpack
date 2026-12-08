@@ -1,5 +1,6 @@
 import { createFileRoute, Navigate, Outlet, useNavigate, useParams } from "@tanstack/react-router"
 import { lazy, Suspense, useState } from "react"
+import { RowSkeleton } from "@/components/kit/feedback"
 import { SessionList } from "@/features/sessions/session-list"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
@@ -18,7 +19,7 @@ function SessionsLayout() {
   // An open chat or project wins over a New chat left in the search.
   const asked = search.new === "1" && !sessionId && !folder
   const newChat = (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RowSkeleton className="mx-(--margin)" />}>
       <NewChat key={`${search.machine}\0${search.folder}\0${search.with}`} initialMachine={search.machine} initialDirectory={search.folder} initialAgent={search.with} initialPrompt={draft} onPrompt={setDraft}
         onClose={asked ? () => void navigate({ to: ".", search: (prev) => ({ ...prev, new: undefined, with: undefined, machine: undefined, folder: undefined }), replace: true }) : undefined} />
     </Suspense>

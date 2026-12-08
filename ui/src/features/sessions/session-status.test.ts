@@ -1,8 +1,6 @@
-import { act, createElement } from "react"
-import { createRoot } from "react-dom/client"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { ListedSession } from "./group"
-import { HOLD_MS, isUnread, nextNeedsYou, openWaits, sessionGlyphState, sessionStatusWord, useSteadyGlyph, waitingDetail, waitingWord, type GlyphState } from "./session-status"
+import { chatLifecycle, isUnread, nextNeedsYou, openWaits, sessionGlyphState, sessionStatusWord, waitingDetail, waitingWord } from "./session-status"
 
 const base: ListedSession = {
   id: "s1",
@@ -22,12 +20,24 @@ describe("session status", () => {
     expect(sessionStatusWord(session, false)).toBeUndefined()
   })
 
-  it("shows a stopped chat as stopped even with a stale needs_you", () => {
+  it("shows an exited terminal even with a stale needs_you", () => {
     const session = { ...base, conversation_state: "needs_you", state: { ...base.state, running: false } }
     expect(sessionGlyphState(session)).toBe("stopped")
-    expect(sessionStatusWord(session, false)).toBe("Stopped · request expired")
+    expect(sessionStatusWord(session, false)).toBe("Exited · request expired")
     expect(nextNeedsYou([session], undefined)).toBeUndefined()
     expect(sessionGlyphState({ ...base, conversation_state: "needs_you", ended_at: "2026-11-24T20:00:00Z" })).toBe("stopped")
+  })
+
+  it("shows a stopped chat as idle: its next message resumes it", () => {
+    const stopped = { ...base, transport: "acp", conversation_state: "needs_you", ended_at: "2026-11-24T20:00:00Z", state: { ...base.state, running: false } }
+    expect(sessionGlyphState(stopped)).toBe("idle")
+    expect(sessionStatusWord(stopped, false)).toBeUndefined()
+    expect(nextNeedsYou([stopped], undefined)).toBeUndefined()
+    expect(chatLifecycle(stopped, false)).toBe("stopped")
+    expect(chatLifecycle(stopped, true)).toBe("readOnly")
+    expect(chatLifecycle({ ...stopped, conversation_state: "starting", ended_at: undefined }, false)).toBe("starting")
+    expect(chatLifecycle(base, false)).toBe("live")
+    expect(chatLifecycle(undefined, false)).toBe("stopped")
   })
 
   it("shows a chat that is still starting as starting, until its row ends", () => {
@@ -101,25 +111,4 @@ it("nextNeedsYou cycles through waiting sessions after the open one", () => {
   expect(nextNeedsYou(list, "local:a")?.id).toBe("c")
   expect(nextNeedsYou(list, "local:c")?.id).toBe("a")
   expect(nextNeedsYou([list[1]!], undefined)).toBeUndefined()
-})
-
-describe("useSteadyGlyph", () => {
-  afterEach(() => vi.useRealTimers())
-  it("shows a finished turn as idle at once and a stop only once it lasts", () => {
-    vi.useFakeTimers()
-    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-    const shown: GlyphState[] = []
-    const Row = ({ state }: { state: GlyphState }) => (shown.push(useSteadyGlyph(state, true)), null)
-    const root = createRoot(document.createElement("div"))
-    const show = (state: GlyphState) => act(() => root.render(createElement(Row, { state })))
-    show("running")
-    show("idle")
-    expect(shown.at(-1)).toBe("idle")
-    act(() => vi.advanceTimersByTime(0))
-    show("stopped")
-    expect(shown.at(-1)).toBe("idle")
-    act(() => vi.advanceTimersByTime(HOLD_MS))
-    expect(shown.at(-1)).toBe("stopped")
-    act(() => root.unmount())
-  })
 })

@@ -24,8 +24,6 @@ export function sessionRules(session: ListedSession) {
     // Closed sessions live in History; a cold one (archived_at) can still be reopened into the list, read-only.
     reopen: Boolean(session.closed_at) && !pending,
     restart: !offline && !nonInteractive,
-    // A stopped chat starts its agent again on the same conversation.
-    resume: !offline && session.transport === "acp" && !session.state.running && Boolean(session.ended_at),
     stop: !offline && !session.ended_at && session.state.running,
     // Closing this stops work in progress: a terminal agent may be mid-turn; an idle chat with nothing to wake for is not.
     busy: !offline && !session.ended_at && session.state.running && (session.transport !== "acp" || session.conversation_state !== "idle" || Boolean(session.waiting?.length)),

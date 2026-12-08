@@ -1,9 +1,9 @@
 import { useId, useState, type ReactNode } from "react"
-import { Kbd } from "@/components/kit/feedback"
+import { Kbd, Pending } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { api } from "@/lib/api"
+import { api, traceOf } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useIntent } from "@/lib/intent"
 import type { ElicitationField, ElicitationPayload, PermissionPayload, ThreadItem } from "./model"
@@ -26,9 +26,10 @@ type RequestCardProps = {
 }
 
 function RequestFailure({ machine, action, error, retry }: { machine: string; action: string; error: Error; retry?: () => void }) {
+  const trace = traceOf(error)
   return (
     <div className="mt-(--s3) flex flex-wrap items-center gap-(--s2)">
-      <FieldError>{conversationErrorMessage(machine, action, error)}</FieldError>
+      <FieldError>{conversationErrorMessage(machine, action, error)}{trace && <> · Trace <code>{trace}</code></>}</FieldError>
       {retry && !conversationNeedsUpdate(error) && <Button type="button" size="sm" onClick={retry}>Retry</Button>}
     </div>
   )
@@ -40,6 +41,7 @@ const settled = "flex min-h-(--row-h) items-center text-(length:--t-meta) text-(
 export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, agent, who, count }: RequestCardProps & { agent?: string; who?: ReactNode; count?: string }) {
   const ask = item.data as ElicitationPayload & { optionIds?: string[]; allowMultiple?: boolean }
   const [selected, setSelected] = useState<string[]>([])
+  const [values, setValues] = useState<Record<string, string | string[]>>({})
   const [retryAnswer, setRetryAnswer] = useState<() => void>()
   const answer = useIntent({
     request: (value: string, idempotencyKey) =>
@@ -64,7 +66,7 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, 
     return (
       <div data-slot="elicitation-card" data-ui="request.ask">
         <p role="status" className={cn(settled, "[overflow-wrap:anywhere]")}>
-          {ask.resolved ? `Answered: ${answerSummary(ask, result?.value)}` : ask.inactive ? "No longer active" : answer.isPending ? "Sending answer…" : `Answered: ${answerSummary(ask, submitted)}`}
+          {ask.resolved ? `Answered: ${answerSummary(ask, result?.value)}` : ask.inactive ? "No longer active" : <Pending pending={answer.isPending}>Answered: {answerSummary(ask, submitted)}</Pending>}
         </p>
       </div>
     )
@@ -80,7 +82,7 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, 
       {readOnly ? (
         <p className="mt-(--s2) text-(length:--fs-sm) text-(--fg2)">Saved request · read-only</p>
       ) : ask.fields?.length ? (
-        <ElicitationForm fields={ask.fields} disabled={!ask.elicitationId || answer.isPending} onSubmit={(value) => answer.mutate(value)} />
+        <ElicitationForm fields={ask.fields} values={values} setValues={setValues} disabled={!ask.elicitationId} onSubmit={(value) => answer.mutate(value)} />
       ) : link !== undefined ? (
         <div className="mt-(--s3) flex flex-wrap items-center gap-(--s2)">
           {/^https?:\/\//i.test(link) && (
@@ -143,8 +145,13 @@ export function ElicitationCard({ item, machine, sessionId, readOnly, onAnswer, 
   )
 }
 
-function ElicitationForm({ fields, disabled, onSubmit }: { fields: ElicitationField[]; disabled: boolean; onSubmit: (value: string) => void }) {
-  const [values, setValues] = useState<Record<string, string | string[]>>({})
+function ElicitationForm({ fields, values, setValues, disabled, onSubmit }: {
+  fields: ElicitationField[]
+  values: Record<string, string | string[]>
+  setValues: (update: (values: Record<string, string | string[]>) => Record<string, string | string[]>) => void
+  disabled: boolean
+  onSubmit: (value: string) => void
+}) {
   // One question with options and nothing else to fill answers on click.
   const quick = fields.length === 1 && !fields[0]!.multiple && (fields[0]!.options?.length ?? 0) > 0
   return (
@@ -335,13 +342,12 @@ export function PermissionCard({
     const kind = chosen && optionKind(chosen)
     const verdict = kind?.startsWith("allow") ? "Allowed" : kind?.startsWith("reject") ? "Denied" : answerLabel ? `Answered ${answerLabel}` : "Answered"
     const status = perm.inactive && !perm.resolved ? "No longer active"
-      : answer.isPending && !perm.resolved ? "Sending answer…"
       : verdict
     const remembered = chosen && (perm.resolved || answer.isSuccess) && remembersPermission(optionKind(chosen))
     return (
       <div data-slot="permission-card" data-ui="request.permission">
         <p className={settled}>
-          <span role="status" className="min-w-0 [overflow-wrap:anywhere]">{status}{perm.summary ? `: ${perm.summary}` : ""}</span>
+          <span role="status" className="min-w-0 [overflow-wrap:anywhere]"><Pending pending={answer.isPending && !perm.resolved}>{status}{perm.summary ? `: ${perm.summary}` : ""}</Pending></span>
         </p>
         {remembered && <PermissionRecovery />}
       </div>

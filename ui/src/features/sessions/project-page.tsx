@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
+import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { ProjectGitGroup } from "@/features/git-identities/commits-as"
 import { identitiesQuery } from "@/features/git-identities/model"
@@ -15,9 +16,10 @@ import { useLibrary } from "@/features/sessions/use-library"
 import { useMachines } from "@/features/machines/queries"
 import { connectionsQuery, serverName } from "@/features/settings/connections-model"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { api, ApiError, errorText, routeMissing } from "@/lib/api"
+import { api, ApiError, errorText, routeMissing, traceOf } from "@/lib/api"
 import type { CatalogItem, MCPServerInput, ProjectMCP, ProjectPackage } from "@/lib/api-types"
 import { basename, harnessName, shortAge } from "@/lib/format"
+import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
@@ -31,7 +33,6 @@ import { lastActivity, sessionLabel } from "./group"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
 import { head, hero, meta as metaText, pane, quiet, word , primary } from "./galley"
 
-const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
 const moduleOf = (spec: string) => spec.split("@")[0]!.toLowerCase()
 // A server is named for agents by the project; anything that runs it from a package manager or a container is a command.
@@ -96,6 +97,22 @@ type Entry = {
   pasted?: boolean
 }
 
+type ProjectChange = {
+  key: string
+  directory: string
+  request: () => Promise<unknown>
+  describeFailure: (error: unknown) => string
+  add?: Entry
+  remove?: boolean
+  toggle?: boolean
+  login?: string
+  rename?: string
+  server?: MCPServerInput
+  step?: string
+  pasted?: string
+  outcome?: { message: string; undo: () => Promise<unknown> }
+}
+
 const kindLabel = { skill: "Skill", plugin: "Plugin", mcp: "MCP server" }
 
 // A project: start a chat here, what it loads (plain rows plus one field that adds more), and its chats.
@@ -123,19 +140,18 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const { items: library, inputs } = useLibrary()
   const [text, setText] = useState(find ?? "")
   const needle = text.trim().toLowerCase()
-  const catalog = useQuery(catalogQuery(useSettled(text.trim())))
+  const search = useSettled(text.trim())
+  const catalog = useQuery(catalogQuery(search))
+  const catalogLoading = search !== text.trim() || catalog.isPending || catalog.isPlaceholderData
   const connections = useQuery(connectionsQuery(false))
   const credentials = connections.data?.credentials ?? []
   const signIn = useProjectSignIn(() => connections.refetch({ throwOnError: true }))
-  const [busy, setBusy] = useState<Record<string, boolean>>({})
-  const [errors, setErrors] = useState<Record<string, string>>({})
-  // A switch moves when clicked, before the project read catches up.
-  const [toggled, setToggled] = useState<Record<string, boolean>>({})
+  const [changes, setChanges] = useState<{ id: string; input: ProjectChange; since: number }[]>([])
   const [editing, setEditing] = useState<string>()
   const [confirm, setConfirm] = useState<ProjectMCP>()
   const [allChats, setAllChats] = useState(false)
   const identities = useQuery(identitiesQuery)
-  const sessions = useListedSessions().sessions
+  const { sessions, queries: sessionQueries } = useListedSessions()
 
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: projectsQuery(machine).queryKey }),
@@ -146,36 +162,49 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   ])
   const pack = useProjectPack(machine, directory, project, inputs.find((input) => input.machine.id === machine)?.agentpacks ?? [], refresh)
   const failure = (error: unknown) => routeMissing(error) ? `Update agentpack on ${machineName} to change this project.` : errorText(error)
-  const settle = (key: string, error?: string) => {
-    setBusy((current) => without(current, key))
-    setToggled((current) => without(current, key))
-    if (error) setErrors((current) => ({ ...current, [key]: error }))
-  }
+  const settle = (id: string) => setChanges((current) => current.filter((change) => change.id !== id))
+  const changeProject = useIntent({
+    scope: { id: `project:${machine}:${directory}` },
+    request: (input: ProjectChange) => input.request(),
+    apply: (input, id) => {
+      const since = Date.now()
+      setChanges((current) => [...current, { id, input, since }])
+      const pasted = input.pasted
+      if (pasted) setText((current) => current === pasted ? "" : current)
+      return () => {
+        settle(id)
+        if (pasted) setText((current) => current || pasted)
+      }
+    },
+    accepted: async (_, { outcome }, id) => {
+      await refresh()
+      settle(id)
+      if (outcome) {
+        const undo = () => void outcome.undo().then(refresh, (error: unknown) => hud.error(failure(error), undo, error))
+        hud.success(outcome.message, undo)
+      }
+    },
+    failed: (error, input, retry) => hud.error(input.describeFailure(error), routeMissing(error) ? undefined : retry, error),
+  })
 
   // `undo` reverses the change from the activity viewer, as Close does.
-  function apply(key: string, patch: Patch, outcome?: { message: string; undo: Patch }, afterSignIn = false, done?: () => void) {
+  function apply(key: string, patch: Patch, outcome?: { message: string; undo: Patch }, afterSignIn = false) {
     // An older gateway refuses the unknown rename_mcp field as an invalid request.
     const describe = (error: unknown) => patch.rename_mcp && error instanceof ApiError && error.status === 400 && error.message === "invalid request"
       ? `Update agentpack on ${machineName} to rename servers`
       : failure(error)
-    changeProject(key, () => putSettings(machine, directory, patch, afterSignIn), describe, outcome && {
-      message: outcome.message,
-      undo: () => putSettings(machine, directory, outcome.undo),
-    }, done)
-  }
-
-  function changeProject(key: string, change: () => Promise<unknown>, describeFailure: (error: unknown) => string, outcome?: { message: string; undo: () => Promise<unknown> }, done?: () => void) {
-    setBusy((current) => ({ ...current, [key]: true }))
-    setErrors((current) => without(current, key))
-    void change().then(
-      async () => {
-        await refresh()
-        settle(key)
-        done?.()
-        if (outcome) hud.success(outcome.message, () => void outcome.undo().then(refresh, (error: unknown) => hud.error(failure(error))))
-      },
-      (error: unknown) => settle(key, describeFailure(error)),
-    )
+    changeProject.mutate({
+      key, directory,
+      request: () => putSettings(machine, directory, patch, afterSignIn),
+      describeFailure: (error) => `Couldn't update ${name}. ${describe(error)}`,
+      remove: Boolean(patch.remove_mcp?.length),
+      step: patch.remove_mcp?.length ? `Removing ${patch.remove_mcp[0]}` : undefined,
+      toggle: Object.values(patch.mcp_enabled ?? {})[0],
+      login: Object.values(patch.logins ?? {})[0] ?? Object.values(patch.plugin_logins ?? {})[0]?.credential,
+      rename: Object.values(patch.rename_mcp ?? {})[0],
+      server: patch.servers?.[0],
+      outcome: outcome && { message: outcome.message, undo: () => putSettings(machine, directory, outcome.undo) },
+    })
   }
 
   const name = parent?.name || project?.name || basename(directory)
@@ -184,7 +213,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const dependencies = packages.filter((pkg) => !pkg.direct)
 
   // Catalog entries describe what is installed too, matched by module or by server name and URL.
-  const catalogItems = catalog.data?.items ?? []
+  const catalogItems = catalogLoading && needle ? [] : catalog.data?.items ?? []
   const catalogKey = (item: CatalogItem) => item.spec ? `pkg:${moduleOf(item.spec)}` : `mcp:${(item.server?.name ?? item.name).toLowerCase()}`
   const described = new Map(catalogItems.map((item) => [catalogKey(item), item]))
   const libraryByModule = new Map<string, PackageItem>()
@@ -228,7 +257,36 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     })
   }
 
-  const taken = servers.map((server) => server.name)
+  const pendingRows = new Set<string>()
+  const pendingInstalls = new Set<string>()
+  for (const { input } of changes.filter(({ input }) => input.directory === directory)) {
+    pendingRows.add(input.key)
+    if (input.remove) {
+      entries.delete(input.key)
+      pendingInstalls.delete(input.key)
+    } else if (input.add) {
+      if (!entries.get(input.key)?.pkg && !entries.get(input.key)?.server) entries.set(input.key, input.add)
+      pendingInstalls.add(input.key)
+    } else {
+      const entry = entries.get(input.key)
+      if (!entry?.server) continue
+      const name = input.rename ?? entry.name
+      const key = input.rename ? `mcp:${name.toLowerCase()}` : input.key
+      const url = input.server?.url ?? entry.server.url
+      const server = {
+        ...entry.server, name, url,
+        host: input.server?.url ? new URL(input.server.url).host : entry.server.host,
+        transport: input.server?.type ?? entry.server.transport,
+        disabled: input.toggle === undefined ? entry.server.disabled : !input.toggle,
+        login: input.login ?? entry.server.login,
+      }
+      if (key !== input.key) entries.delete(input.key)
+      entries.set(key, { ...entry, key, name, server, from: server.host || entry.from })
+      pendingRows.add(key)
+    }
+  }
+  const working = changes.find(({ input }) => input.directory === directory && input.step)
+  const taken = [...entries.values()].filter((entry) => entry.server || (entry.kind === "mcp" && pendingInstalls.has(entry.key))).map((entry) => entry.name)
   const all = [...entries.values()]
   // Pinned in the mesh first (already downloaded and verified), then the catalogs.
   const rank = (entry: Entry) => entry.pkg || entry.server || entry.included ? 0 : entry.elsewhere.length > 0 ? 1 : 2
@@ -244,29 +302,31 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   // named differently from what was typed. A failure stays on the row with the text kept.
   function installEntry(entry: Entry, namedServer?: MCPServerInput) {
     const server = namedServer ?? entry.add
-    const { key } = entry
-    const done = () => { if (entry.pasted) setText("") }
+    const spec = entry.spec
+    const key = server ? `mcp:${server.name.toLowerCase()}` : spec ? `pkg:${moduleOf(spec)}` : entry.key
+    if ((!server && !spec) || pendingInstalls.has(key)) return
     // The install routes, not a settings edit: they resolve and record the pin (npm version, commit) in pack.lock.
-    const install = server ? installMCP(machine, directory, server, true) : entry.spec ? installPackage(machine, directory, entry.spec, true) : undefined
-    if (install) {
-      setBusy((current) => ({ ...current, [key]: true }))
-      setErrors((current) => without(current, key))
-      void install.then(async () => {
-        await refresh()
-        settle(key)
-        done()
-      }, (error: unknown) => settle(key, `Couldn't install ${server?.name ?? entry.name}. ${failure(error)}`))
-    }
+    const title = server?.name ?? entry.name
+    changeProject.mutate({
+      key, directory,
+      request: () => server ? installMCP(machine, directory, server, true) : installPackage(machine, directory, spec!, true),
+      describeFailure: (error) => `Couldn't install ${title}. ${failure(error)}`,
+      add: { ...entry, key, name: title, pasted: false },
+      step: `Installing ${title}`,
+      pasted: entry.pasted ? text : undefined,
+    })
   }
 
   function removePackage(key: string, pkg: ProjectPackage, title: string) {
-    changeProject(
-      key,
-      () => api("/api/packages", { machine, method: "DELETE", body: { directory, module: pkg.module } }),
-      (error) => routeMissing(error) || (error instanceof ApiError && error.status === 405)
+    changeProject.mutate({
+      key, directory,
+      request: () => api("/api/packages", { machine, method: "DELETE", body: { directory, module: pkg.module }, signal: AbortSignal.timeout(30_000) }),
+      describeFailure: (error) => routeMissing(error) || (error instanceof ApiError && error.status === 405)
         ? `Update agentpack on ${machineName} to remove packages`
-        : errorText(error),
-      {
+        : `Couldn't remove ${title}. ${errorText(error)}`,
+      remove: true,
+      step: `Removing ${title}`,
+      outcome: {
         message: `Removed ${title} from ${name}`,
         undo: () => {
           const spec = pkg.url?.startsWith("file:///")
@@ -275,7 +335,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           return installPackage(machine, directory, spec, true)
         },
       },
-    )
+    })
   }
 
   function removeServer(server: ProjectMCP) {
@@ -293,7 +353,8 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     const { key, pkg, server } = entry
     // Installed rows say where it comes from; results also say what it is.
     const meta = [needle || server ? kindLabel[entry.kind] : undefined, entry.from].filter(Boolean).join(" · ")
-    const common = { title: entry.name, meta, description: needle ? entry.description : undefined, busy: busy[key], error: errors[key] }
+    const common = { title: entry.name, meta, description: needle ? entry.description : undefined, pending: pendingRows.has(key) }
+    if (pendingInstalls.has(key) && !pkg && !server) return <Row key={key} {...common}><span className={metaText}>Installed</span></Row>
     if (pkg) {
       return (
         <Row key={key} {...common} action={<button type="button" aria-label={`Remove ${entry.name}`} className={quiet}
@@ -303,24 +364,24 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       )
     }
     if (server) {
-      const on = toggled[key] ?? !server.disabled
+      const on = !server.disabled
       const { url } = server
       const manifest = server.source === "manifest"
       if (manifest && editing === server.name) {
-        return <ServerForm key={key} server={server} machine={machine} directory={directory} machineName={machineName} busy={busy[key]} error={errors[key]} onCancel={() => setEditing(undefined)} onRemove={() => removeServer(server)}
+        return <ServerForm key={key} server={server} machine={machine} directory={directory} machineName={machineName} onCancel={() => setEditing(undefined)} onRemove={() => removeServer(server)}
           onSave={(name, next) => {
             const rename_mcp = name !== server.name ? { [server.name]: name } : undefined
             if (!rename_mcp && !next) return setEditing(undefined)
-            apply(key, { rename_mcp, servers: next ? [next] : [] }, undefined, false, () => setEditing(undefined))
+            apply(key, { rename_mcp, servers: next ? [next] : [] })
+            setEditing(undefined)
           }} />
       }
       const action = manifest && <button type="button" aria-label={`Edit ${server.name}`} className={quiet} onClick={() => setEditing(server.name)}>Edit</button>
       return (
         <Row key={key} {...common} dim={!on} action={action}>
-          {url && on && <ServerLogin server={server} url={url} credentials={credentials} canConnect={connections.isSuccess}
-            signIn={signIn} busy={busy[key]} onChoose={(id, afterSignIn) => setLogin(server, url, id, afterSignIn)} />}
+          {url && on && <ServerLogin server={server} url={url} credentials={credentials} canConnect={!connections.isPending}
+            signIn={signIn} onChoose={(id, afterSignIn) => setLogin(server, url, id, afterSignIn)} />}
           <button type="button" role="switch" aria-checked={on} aria-label={`Use ${server.name}`} className={cn(word, "min-w-(--ctl) justify-end self-center", !on && "font-normal text-(--text2)")} onClick={() => {
-            setToggled((current) => ({ ...current, [key]: !on }))
             apply(key, { mcp_enabled: { [server.name]: !on } })
           }}>{on ? "On" : "Off"}</button>
         </Row>
@@ -331,7 +392,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       return <PastedServerRow key={text} {...common} name={server.name} taken={taken} onInstall={(name) => installEntry(entry, { ...server, name })} />
     }
     if (entry.included) return <Row key={key} {...common}><span className={metaText}>Included by a plugin</span></Row>
-    return <Row key={key} {...common}><button type="button" disabled={busy[key]} aria-label={`Install ${entry.name}`} className={cn(word, "self-center")} onClick={() => installEntry(entry)}>Install</button></Row>
+    return <Row key={key} {...common}><button type="button" aria-label={`Install ${entry.name}`} className={cn(word, "self-center")} onClick={() => installEntry(entry)}>Install</button></Row>
   }
 
   const ready = project?.available && !project.error
@@ -342,7 +403,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const catalogProblem = catalog.isError
     ? routeMissing(catalog.error) || (catalog.error instanceof ApiError && catalog.error.status === 404) ? "This gateway needs an update to search the catalog." : "Couldn't reach the catalog, so only this project and packages pinned elsewhere were searched."
     : catalog.data?.sources.filter((source) => source.error).map((source) => `Couldn't reach ${source.name}. ${source.error}`).join(" ")
-  const installed = all.filter((entry) => entry.pkg || entry.server)
+  const installed = all.filter((entry) => entry.pkg || entry.server || pendingInstalls.has(entry.key))
   // Needs-you first, then the latest.
   const chats = sessions.filter((session) => session.machine === machine && !session.closed_at && !session.parent_id &&
     [directory, ...(checkouts?.map((entry) => entry.row.directory) ?? [])].includes(projectDirectory(session)))
@@ -361,8 +422,9 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           )}
         </header>
 
+        {active.isPending && !project && <RowSkeleton lines={2} />}
         {unavailable && <div className="flex flex-col items-start gap-(--s4)">
-          <p role="alert" className="text-(length:--t-body)">{unavailable}</p>
+          <p role="alert" className="text-(length:--t-body)">{unavailable}{traceOf(active.error) && <> · Trace {traceOf(active.error)}</>}</p>
           <div className="flex items-center gap-(--s6)">
             <Link to="/sessions" search={{ new: "1", machine }} className={primary}>Choose another folder</Link>
             <button type="button" className={word} onClick={() => void active.refetch()}>Try again</button>
@@ -374,16 +436,18 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
             <h2 className={cn(head, "pb-(--s3)")}>Packages</h2>
             {pack.banner}
             {installed.map(row)}
+            {working?.input.step && <Working label={working.input.step} since={working.since} />}
             <ProjectSignInStatus signIn={signIn} />
+            {connections.isError && <FieldError>Couldn't load logins. <button type="button" className={word} onClick={() => void connections.refetch()}>Retry</button>{traceOf(connections.error) && <> · Trace {traceOf(connections.error)}</>}</FieldError>}
             <input type="search" autoFocus={install} aria-label="Add a package or MCP server" placeholder="Add a package or MCP server" value={text} autoComplete="off" spellCheck={false}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Escape" && text) { event.preventDefault(); setText("") } }}
               className="mt-(--s3) h-(--row-h-2) w-full bg-(--surface) px-(--s4) text-(length:--t-body) outline-none placeholder:text-(--text2) focus:shadow-[inset_0_-3px_0_var(--ring)]" />
             {needle && (
               <section aria-label="Results">
-                {results.filter((entry) => !entry.pkg && !entry.server).slice(0, 7).map(row)}
-                {catalogProblem ? <p role="status" className={cn(metaText, "flex flex-wrap items-center gap-(--s3)")}>{catalogProblem}<button type="button" className={quiet} onClick={() => void catalog.refetch()}>Retry</button></p>
-                  : catalog.isFetching ? <p role="status" className={cn(metaText, "py-(--s3)")}>Searching…</p>
+                {results.filter((entry) => !entry.pkg && !entry.server && !pendingInstalls.has(entry.key)).slice(0, 7).map(row)}
+                {catalogProblem ? <p role="status" className={cn(metaText, "flex flex-wrap items-center gap-(--s3)")}>{catalogProblem}{traceOf(catalog.error) && <> · Trace {traceOf(catalog.error)}</>}<button type="button" className={quiet} onClick={() => void catalog.refetch()}>Retry</button></p>
+                  : catalogLoading ? <RowSkeleton />
                   : results.length === 0 && <p className={cn(metaText, "py-(--s3)")}>Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.</p>}
               </section>
             )}
@@ -405,8 +469,10 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
         {ready && Boolean(identities.data?.identities.length) && <ProjectGitGroup machine={machine} machineName={machineName} directory={directory} />}
 
-        {chats.length > 0 && <section aria-label="Chats">
+        {(chats.length > 0 || sessionQueries.firstLoadPending || sessionQueries.errors[machine]) && <section aria-label="Chats">
           <h2 className={head}>Chats</h2>
+          {sessionQueries.firstLoadPending && chats.length === 0 && <RowSkeleton />}
+          {sessionQueries.errors[machine] && <FieldError>Couldn't load chats. <button type="button" className={word} onClick={() => void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })}>Retry</button>{traceOf(sessionQueries.errors[machine]) && <> · Trace {traceOf(sessionQueries.errors[machine])}</>}</FieldError>}
           <ul>
             {(allChats ? chats : chats.slice(0, 7)).map((session) => {
               const state = sessionGlyphState(session)
@@ -445,12 +511,12 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
 // Name, then where it is from. `action` is the rarer control and shows on hover or focus (on touch, once the
 // row is tapped); `children` always show.
-function Row({ title, meta, description, dim, busy, error, action, children }: {
+function Row({ title, meta, description, dim, pending, error, action, children }: {
   title: ReactNode
   meta?: string
   description?: string
   dim?: boolean
-  busy?: boolean
+  pending?: boolean
   error?: string
   action?: ReactNode
   children?: ReactNode
@@ -460,15 +526,14 @@ function Row({ title, meta, description, dim, busy, error, action, children }: {
     <div tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center py-(--s2) outline-none">
       <div className="flex min-w-0 items-center gap-(--s4)">
         <span className={cn("flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
-          <span className="truncate text-(length:--t-body)">{title}</span>
+          <Pending pending={Boolean(pending)} className="truncate text-(length:--t-body)">{title}</Pending>
           {meta && <span className={cn(metaText, "truncate")}>{meta}</span>}
           {description && <span className={cn(metaText, "line-clamp-2")}>{description}</span>}
         </span>
-        {busy && <span role="status" className={metaText}>Working…</span>}
-        {action && !busy && (
+        {action && (
           <span className="opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:invisible pointer-coarse:group-focus-within/row:visible">{action}</span>
         )}
-        {!busy && children}
+        {children}
       </div>
       {error && <FieldError>{error}</FieldError>}
     </div>
@@ -483,33 +548,31 @@ function PastedServerRow({ name, taken, onInstall, ...row }: {
   onInstall: (name: string) => void
   meta?: string
   description?: string
-  busy?: boolean
+  pending?: boolean
   error?: string
 }) {
   const [draft, setDraft] = useState(name)
   const [problem, setProblem] = useState("")
   const next = draft.trim()
   return <Row {...row} error={problem || row.error}
-    title={<Input aria-label="Server name" className="max-w-36" disabled={row.busy} value={draft} onChange={(event) => {
+    title={<Input aria-label="Server name" className="max-w-36" value={draft} onChange={(event) => {
       setDraft(event.target.value)
       setProblem("")
     }} />}>
-    <Button type="button" size="sm" disabled={row.busy} aria-label={`Install ${next || name}`} onClick={() => {
+    <Button type="button" size="sm" aria-label={`Install ${next || name}`} onClick={() => {
       if (!mcpNamePattern.test(next)) return setProblem("Use only letters, numbers, hyphens, or underscores.")
       if (taken.some((existing) => existing.toLowerCase() === next.toLowerCase())) return setProblem("That server name is already in use.")
       onInstall(next)
-    }}>{row.busy ? "Installing…" : "Install"}</Button>
+    }}>Install</Button>
   </Row>
 }
 
 // Edits a project server in place of its row.
-function ServerForm({ server, machine, directory, machineName, busy, error, onCancel, onSave, onRemove }: {
+function ServerForm({ server, machine, directory, machineName, onCancel, onSave, onRemove }: {
   server: ProjectMCP
   machine: string
   directory: string
   machineName: string
-  busy?: boolean
-  error?: string
   onCancel: () => void
   onSave: (name: string, server?: MCPServerInput) => void
   onRemove: () => void
@@ -520,7 +583,8 @@ function ServerForm({ server, machine, directory, machineName, busy, error, onCa
   const [transport, setTransport] = useState(initialTransport)
   const [commandDraft, setCommandDraft] = useState<{ command: string; args: string; cwd: string }>()
   const [original, setOriginal] = useState<typeof commandDraft>()
-  const [readError, setReadError] = useState("")
+  const [readError, setReadError] = useState<{ message: string; cause?: unknown }>()
+  const [readAttempt, setReadAttempt] = useState(0)
   const [problem, setProblem] = useState("")
   const remote = server.launcher === "remote" || Boolean(server.url)
   const serverName = server.name
@@ -529,23 +593,23 @@ function ServerForm({ server, machine, directory, machineName, busy, error, onCa
     if (remote) return
     const controller = new AbortController()
     void api<MCPServerInput>("/api/projects/mcp-command", {
-      machine, query: { directory, name: serverName }, signal: controller.signal,
+      machine, query: { directory, name: serverName }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
     }).then((definition) => {
       if (controller.signal.aborted) return
       if (!definition?.command) {
-        setReadError("Couldn't load the command. Reopen Edit to try again.")
+        setReadError({ message: "Couldn't load the command." })
         return
       }
       const fields = { command: definition.command, args: JSON.stringify(definition.args ?? []), cwd: definition.cwd ?? "" }
       setOriginal(fields)
       setCommandDraft(fields)
     }, (error: unknown) => {
-      if (!controller.signal.aborted) setReadError(routeMissing(error)
+      if (!controller.signal.aborted) setReadError({ cause: error, message: routeMissing(error)
         ? `Update agentpack on ${machineName} to edit command settings.`
-        : errorText(error))
+        : errorText(error) })
     })
     return () => controller.abort()
-  }, [machine, directory, machineName, remote, serverName])
+  }, [machine, directory, machineName, remote, serverName, readAttempt])
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -584,14 +648,14 @@ function ServerForm({ server, machine, directory, machineName, busy, error, onCa
     <form onSubmit={submit} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel() } }}
       aria-label={`Edit ${server.name}`} className="flex flex-col gap-(--s3) bg-(--surface) p-(--s4)">
       <label className="flex flex-col gap-(--s1)">Name
-        <Input autoFocus disabled={busy} value={name} onChange={(event) => setName(event.target.value)} />
+        <Input autoFocus value={name} onChange={(event) => setName(event.target.value)} />
       </label>
       {server.url && <label className="flex flex-col gap-(--s1)">URL
-        <Input disabled={busy} value={source} onChange={(event) => setSource(event.target.value)} placeholder="https://…" />
+        <Input value={source} onChange={(event) => setSource(event.target.value)} placeholder="https://…" />
       </label>}
       {server.url && <div className="flex flex-col gap-(--s1)">
         <span>Transport</span>
-        <Select value={transport} onValueChange={(value) => { if (value) setTransport(value) }} disabled={busy}>
+        <Select value={transport} onValueChange={(value) => { if (value) setTransport(value) }}>
           <SelectTrigger aria-label="Transport"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="http">Streamable HTTP</SelectItem>
@@ -599,28 +663,29 @@ function ServerForm({ server, machine, directory, machineName, busy, error, onCa
           </SelectContent>
         </Select>
       </div>}
-      {!remote && !commandDraft && !readError && <p role="status" className="text-(--fg2)">Loading command settings…</p>}
+      {!remote && !commandDraft && !readError && <RowSkeleton lines={2} />}
       {commandDraft && <>
         <label className="flex flex-col gap-(--s1)">Command
-          <Input disabled={busy} spellCheck={false} value={commandDraft.command}
+          <Input spellCheck={false} value={commandDraft.command}
             onChange={(event) => setCommandDraft({ ...commandDraft, command: event.target.value })} />
         </label>
         <label className="flex flex-col gap-(--s1)">Arguments
-          <textarea disabled={busy} rows={2} spellCheck={false} value={commandDraft.args}
+          <textarea rows={2} spellCheck={false} value={commandDraft.args}
             onChange={(event) => setCommandDraft({ ...commandDraft, args: event.target.value })}
             className="w-full resize-y border-b-2 border-(--edge) bg-(--bg) px-(--s3) py-(--s2) outline-none focus:border-(--ring)" />
           <span className="text-(length:--fs-sm) text-(--fg2)">JSON array, for example <code>["--port", "3000"]</code></span>
         </label>
         <label className="flex flex-col gap-(--s1)">Working directory
-          <Input disabled={busy} spellCheck={false} value={commandDraft.cwd} placeholder="Default"
+          <Input spellCheck={false} value={commandDraft.cwd} placeholder="Default"
             onChange={(event) => setCommandDraft({ ...commandDraft, cwd: event.target.value })} />
         </label>
       </>}
-      {(problem || error || readError) && <FieldError>{problem || error || readError}</FieldError>}
+      {problem && <FieldError>{problem}</FieldError>}
+      {readError && <FieldError>{readError.message} <button type="button" className={word} onClick={() => { setReadError(undefined); setReadAttempt((attempt) => attempt + 1) }}>Retry</button>{traceOf(readError.cause) && <> · Trace {traceOf(readError.cause)}</>}</FieldError>}
       <div className="flex items-center gap-(--s3)">
-        <Button type="button" size="sm" variant="ghost" className="text-(--danger-word)" disabled={busy} onClick={onRemove}>Remove server</Button>
+        <Button type="button" size="sm" variant="ghost" className="text-(--danger-word)" onClick={onRemove}>Remove server</Button>
         <Button type="button" size="sm" className="ms-auto" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" size="sm" variant="primary" disabled={busy}>Save</Button>
+        <Button type="submit" size="sm" variant="primary">Save</Button>
       </div>
     </form>
   )

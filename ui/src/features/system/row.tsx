@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react"
+import { Pending } from "@/components/kit/feedback"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { label } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
@@ -29,13 +30,13 @@ export function Word({ className, ...props }: React.ComponentProps<"button">) {
 export function OnOff({ label, on, onChange, busy }: { label: string; on: boolean; onChange?: (on: boolean) => void; busy?: boolean }) {
   if (!onChange) return <span className="text-(length:--t-body) text-(--text2)">{on ? "On" : "Off"}</span>
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-busy={busy} onClick={() => !busy && onChange(!on)}
+    <Pending pending={Boolean(busy)}><button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
       className={cn(word, "gap-(--s4)")}>
       <span className="w-6 text-right">{on ? "On" : "Off"}</span>
       <span aria-hidden className={cn("flex h-4 w-7 border-2 border-(--edge) p-px", on && "justify-end bg-(--text)")}>
         <span className={cn("block h-full w-2.5", on ? "bg-(--bg)" : "bg-(--text)")} />
       </span>
-    </button>
+    </button></Pending>
   )
 }
 

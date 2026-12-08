@@ -1,10 +1,9 @@
 import { useState } from "react"
-import { Field, FieldError, FieldLabel } from "@/components/kit/forms"
+import { Field, FieldLabel } from "@/components/kit/forms"
 import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { GoalLimits, GoalState } from "@/lib/api-types"
-import { conversationErrorMessage } from "./queries"
 import { useGoalActions } from "./goal-sheet"
 
 // The goal editor loads when it first opens; the pill and actions stay in goal-sheet.
@@ -44,15 +43,13 @@ function GoalForm({ machine, sessionId, goal, initialObjective, onDone }: { mach
   const [cost, setCost] = useState(limits?.cost_usd ? String(limits.cost_usd) : "")
   const [tokens, setTokens] = useState(limits?.tokens ? String(limits.tokens) : "")
   const [turns, setTurns] = useState(limits?.turns ? String(limits.turns) : "")
-  const { set } = useGoalActions(machine, sessionId)
+  const { set } = useGoalActions(machine, sessionId, goal)
   const nextLimits: GoalLimits = { minutes: limitNumber(minutes), cost_usd: limitNumber(cost), tokens: limitNumber(tokens), turns: limitNumber(turns) }
   const anyLimit = Object.values(nextLimits).some((value) => value !== undefined)
   function submit() {
     if (!objective.trim()) return
-    set.mutate(
-      { goal: { objective: objective.trim(), checks: checks.trim() || undefined, limits: anyLimit ? nextLimits : undefined }, edit: editing },
-      { onSuccess: onDone },
-    )
+    set.mutate({ goal: { objective: objective.trim(), checks: checks.trim() || undefined, limits: anyLimit ? nextLimits : undefined }, edit: editing })
+    onDone()
   }
   return (
     <SheetContent>
@@ -108,10 +105,9 @@ function GoalForm({ machine, sessionId, goal, initialObjective, onDone }: { mach
             </Field>
           </div>
         </details>
-        {set.error && <FieldError>{conversationErrorMessage(machine, "set the goal", set.error)}</FieldError>}
         <SheetActions>
-          <Button type="submit" variant="primary" disabled={!objective.trim() || set.isPending}>
-            {set.isPending ? "Saving…" : editing ? "Save" : "Start"}
+          <Button type="submit" variant="primary" disabled={!objective.trim()}>
+            {editing ? "Save" : "Start"}
           </Button>
         </SheetActions>
       </form>

@@ -1,25 +1,27 @@
 import { useState } from "react"
-import { Check, Copy, ExternalLink, Plus } from "lucide-react"
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Hash, Section } from "@/components/kit/data"
-import { Banner, Empty, RowSkeleton, Spinner } from "@/components/kit/feedback"
+import { Check, Copy } from "lucide-react"
+import { useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Banner, Empty, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
+import { LoadError } from "@/features/settings/panes"
 import { Row, Word } from "@/features/system/row"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { SignIn } from "@/features/agents/sign-in"
 import { identityQuery, useMachines } from "@/features/machines/queries"
-import { api, ApiError, errorText, LOCAL } from "@/lib/api"
+import { api, ApiError, errorText, LOCAL, traceOf } from "@/lib/api"
 import { hud, useCopied } from "@/lib/hud"
 import { plural } from "@/lib/format"
 import { useIntent } from "@/lib/intent"
-import { groupScans, identitiesQuery, identityState, needsGitUpdate, readIdentity, readProfile, readScan, stateWord, type Candidate, type GitIdentity, type Profile } from "./model"
+import { groupScans, identitiesQuery, identityState, needsGitUpdate, readIdentity, readProfile, readScan, stateWord, type Candidate, type GitIdentities as IdentityList, type GitIdentity, type Profile } from "./model"
 
 const LOGIN = "/api/git-identities/github/login"
+const creatingIdentity = { id: "create-git-identity" }
+type IdentityPreview = { name: string; email: string; label?: string }
 const bindings = (count: number) => plural(count, "binding")
 const countIdentities = (count: number) => `${count} ${count === 1 ? "identity" : "identities"}`
 
@@ -28,13 +30,23 @@ export type GitSheet = "add" | "import" | { signIn: string } | undefined
 // Vault's git rows: who agents commit as, on every machine. Vault's Add opens the sheets.
 export function GitIdentities({ sheet, setSheet }: { sheet: GitSheet; setSheet: (sheet: GitSheet) => void }) {
   const identities = useQuery(identitiesQuery)
+  const pending = useMutationState({
+    filters: { status: "pending", predicate: (mutation) => mutation.options.scope?.id === creatingIdentity.id },
+    select: (mutation) => {
+      const { id, input } = mutation.state.variables as { id: string; input: IdentityPreview | { items: IdentityPreview[] } }
+      return { id, identities: ("items" in input ? input.items : [input]).map(({ name, email, label }) => ({ name, email, label })) }
+    },
+  })
   if (needsGitUpdate(identities.error)) return <Row label="Git identities need an update of this machine." />
   if (identities.error instanceof ApiError && identities.error.status === 403) return <Row label="Only the gateway owner can manage git identities." />
-  if (identities.error) return <Row label="Couldn't load git identities."><Word onClick={() => void identities.refetch()}>Retry</Word></Row>
-  if (!identities.data) return null
+  if (identities.error) return <LoadError what="git identities" error={identities.error} retry={() => void identities.refetch()} />
+  if (!identities.data) return <RowSkeleton lines={2} />
   const data = identities.data
   return (
     <>
+      {pending.flatMap(({ id, identities }) => identities.map((identity, index) => data.identities.some((item) => item.email === identity.email) ? null : (
+        <Row key={`${id}:${index}`} label={<Pending pending>{identity.label || identity.name}</Pending>} note={`commits as ${identity.email}`} />
+      )))}
       {data.identities.map((identity) => (
         <IdentityRow key={identity.id} identity={identity} isDefault={identity.id === data.defaultId} onSignIn={() => setSheet({ signIn: identity.id })} />
       ))}
@@ -47,12 +59,23 @@ export function GitIdentities({ sheet, setSheet }: { sheet: GitSheet; setSheet: 
   )
 }
 
-function useIdentityAction<T>(run: (input: T) => Promise<unknown>, failure: string) {
+function useIdentityAction<T>(run: (input: T) => Promise<unknown>, failure: string, apply?: (input: T, previous: IdentityList) => IdentityList) {
   const queryClient = useQueryClient()
   return useIntent({
     request: run,
+    apply: apply && ((input) => {
+      const key = identitiesQuery.queryKey
+      void queryClient.cancelQueries({ queryKey: key })
+      const previous = queryClient.getQueryData(key)
+      if (!previous) return
+      const optimistic = queryClient.setQueryData(key, apply(input, previous))
+      return () => {
+        if (queryClient.getQueryData(key) === optimistic) queryClient.setQueryData(key, previous)
+        else void queryClient.invalidateQueries({ queryKey: key })
+      }
+    }),
     accepted: () => queryClient.invalidateQueries({ queryKey: ["git-identities"] }),
-    failed: (error, _, retry) => hud.error(`${failure}. ${errorText(error)}`, retry),
+    failed: (error, _, retry) => hud.error(`${failure}. ${errorText(error)}`, retry, error),
   })
 }
 
@@ -62,26 +85,27 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
   const [copied, copy] = useCopied()
   const state = identityState(identity)
   const path = `/api/git-identities/${encodeURIComponent(identity.id)}` as const
-  const queryClient = useQueryClient()
-  const useNoreply = useMutation({
-    mutationFn: (email: string) => api(path, { method: "PATCH", body: { email } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["git-identities"] }),
-  })
-  const makeDefault = useIdentityAction((id: string) => api("/api/git-identities/default", { method: "PUT", body: { id } }), "Couldn't change the default")
+  const useNoreply = useIdentityAction((email: string) => api(path, { method: "PATCH", body: { email } }), "Couldn’t change the email", (email, old) => ({
+    ...old, identities: old.identities.map((item) => item.id === identity.id ? { ...item, email } : item),
+  }))
+  const makeDefault = useIdentityAction((id: string) => api("/api/git-identities/default", { method: "PUT", body: { id } }), "Couldn't change the default",
+    (id, old) => ({ ...old, defaultId: id || undefined }))
   const createKey = useIdentityAction(() => api(`${path}/key`, { method: "POST", body: { upload: Boolean(identity.github) } }), `Couldn't create a key for ${identity.label}`)
   const upload = useIdentityAction(() => api(`${path}/github/keys`, { method: "POST" }), "GitHub didn't accept the key")
   const remove = useIdentityAction((removeGitHubKey: boolean) => api(path, {
     method: "DELETE",
     query: removeGitHubKey ? { remove_github_key: "true" } : undefined,
-  }), `Couldn't delete ${identity.label}`)
+  }), `Couldn't delete ${identity.label}`, (_, old) => ({
+    ...old, identities: old.identities.filter((item) => item.id !== identity.id),
+    defaultId: isDefault ? undefined : old.defaultId,
+  }))
   const canRemoveGitHubKey = Boolean(identity.github && identity.key?.onGitHub)
   const facts = ["commits as " + identity.email, isDefault && "default", state === "notVerified" && stateWord.notVerified.toLowerCase(), !identity.key && "no key", identity.key && identity.github && !identity.key.onGitHub && "key not on GitHub"].filter(Boolean).join(" · ")
   return (
-    <Row label={identity.label} note={facts}
+    <Row label={identity.label} note={<Pending pending={useNoreply.isPending || makeDefault.isPending || createKey.isPending || upload.isPending}>{facts}</Pending>}
       detail={state === "notVerified" && identity.github && identity.github.noreply && (
         <div className="text-(length:--t-meta) text-(--text2)">
-          <Word onClick={() => useNoreply.mutate(identity.github!.noreply)} disabled={useNoreply.isPending}>Use noreply to show Verified</Word>
-          {useNoreply.error && <FieldError>{errorText(useNoreply.error)}</FieldError>}
+          <Word onClick={() => useNoreply.mutate(identity.github!.noreply)}>Use noreply to show Verified</Word>
         </div>
       )}
     >
@@ -89,14 +113,14 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
         <MenuTrigger render={<RowMoreButton aria-label={`${identity.label} actions`} className="opacity-100" />} />
         <MenuContent align="end">
           {identity.key && <MenuItem onClick={() => copy(identity.key!.publicKey)}>{copied ? "Copied" : "Copy public key"}</MenuItem>}
-          <MenuItem disabled={makeDefault.isPending} onClick={() => makeDefault.mutate(isDefault ? "" : identity.id)}>
+          <MenuItem onClick={() => makeDefault.mutate(isDefault ? "" : identity.id)}>
             {isDefault ? "Clear default" : "Use by default"}
           </MenuItem>
           <MenuItem onClick={onSignIn}>{identity.github ? "Sign in to GitHub again…" : "Sign in to GitHub…"}</MenuItem>
           {identity.key && identity.github && !identity.key.onGitHub && <MenuItem onClick={() => upload.mutate(undefined)}>Add key to GitHub</MenuItem>}
-          {!identity.key && <MenuItem disabled={createKey.isPending} onClick={() => createKey.mutate(undefined)}>Create key</MenuItem>}
+          {!identity.key && <MenuItem onClick={() => createKey.mutate(undefined)}>Create key</MenuItem>}
           <DropdownMenuSeparator />
-          <MenuItem danger disabled={remove.isPending} onClick={() => { setRemoveKey(true); setDeleting(true) }}>Delete…</MenuItem>
+          <MenuItem danger onClick={() => { setRemoveKey(true); setDeleting(true) }}>Delete…</MenuItem>
         </MenuContent>
       </Menu>
       <ConfirmAlert open={deleting} onOpenChange={setDeleting}>
@@ -151,10 +175,10 @@ function GitHubIdentityForm({ onDone }: { onDone: () => void }) {
       methods={[{ id: "browser", label: "GitHub" }]} onSignedIn={(done) => setStep(done.id)} onCancel={onDone} />
   }
   if (profile.error) return <>
-    <FieldError>{needsGitUpdate(profile.error) ? "Needs update" : "Couldn't read the GitHub account."}</FieldError>
-    <SheetActions><Button variant="primary" onClick={() => setStep(undefined)}>Sign in again</Button></SheetActions>
+    <FieldError>{needsGitUpdate(profile.error) ? "Needs update" : "Couldn't read the GitHub account."} {traceOf(profile.error) && <code>{traceOf(profile.error)}</code>}</FieldError>
+    <SheetActions><Button onClick={() => setStep(undefined)}>Sign in again</Button><Button variant="primary" onClick={() => void profile.refetch()}>Retry</Button></SheetActions>
   </>
-  if (!profile.data) return <p role="status" className="flex items-center gap-(--s3) text-(--fg2)"><Spinner /> Reading your GitHub account…</p>
+  if (!profile.data) return <RowSkeleton lines={2} />
   return <ConfirmForm key={step} login={step} profile={profile.data} machineName={machine?.name} onDone={onDone} />
 }
 
@@ -165,12 +189,14 @@ function ConfirmForm({ login, profile, machineName, onDone }: { login: string; p
   const [email, setEmail] = useState((profile.private && profile.noreply) || profile.emails[0] || profile.noreply)
   const [createKey, setCreateKey] = useState(true)
   const [upload, setUpload] = useState(true)
-  const save = useMutation({
-    mutationFn: () => api("/api/git-identities", { method: "POST", body: { label: label.trim() || undefined, name: name.trim(), email, github_login: login, key: createKey ? "create" : "none", upload: createKey && upload } }),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["git-identities"] }); onDone() },
+  const save = useIntent({
+    scope: creatingIdentity,
+    request: (body: IdentityPreview & { github_login: string; key: "create" | "none"; upload: boolean }) => api("/api/git-identities", { method: "POST", body }),
+    accepted: async () => { await queryClient.invalidateQueries({ queryKey: identitiesQuery.queryKey }); onDone() },
+    failed: () => {},
   })
   return (
-    <form className="flex flex-col gap-(--dlg-gap)" onSubmit={(event) => { event.preventDefault(); if (name.trim() && email) save.mutate() }}>
+    <form className="flex flex-col gap-(--dlg-gap)" onSubmit={(event) => { event.preventDefault(); if (name.trim() && email && !save.isPending) save.mutate({ label: label.trim() || undefined, name: name.trim(), email, github_login: login, key: createKey ? "create" : "none", upload: createKey && upload }) }}>
       <p className="flex items-center gap-(--s2) text-(length:--fs-sm) text-(--fg2)"><Check aria-hidden className="size-4 text-(--ok-word)" />Signed in as @{profile.login}</p>
       <FieldGrid>
         <Field><FieldLabel htmlFor="git-label">Label</FieldLabel><Input id="git-label" value={label} placeholder={`@${profile.login}`} onChange={(event) => setLabel(event.target.value)} autoComplete="off" /></Field>
@@ -192,8 +218,11 @@ function ConfirmForm({ login, profile, machineName, onDone }: { login: string; p
           <Switch checked={createKey && upload} disabled={!createKey} onCheckedChange={setUpload} aria-label="Add it to GitHub" />
         </FormRow>
       </FormGroup>
-      {save.error && <FieldError>{errorText(save.error, "Couldn't create the identity.")}</FieldError>}
-      <SheetActions><Button type="submit" variant="primary" disabled={!name.trim() || !email || save.isPending}>{save.isPending ? "Creating…" : "Create identity"}</Button></SheetActions>
+      {save.error && <FieldError>Couldn’t create the identity. {errorText(save.error)} {traceOf(save.error) && <code>{traceOf(save.error)}</code>}</FieldError>}
+      <SheetActions>
+        {save.error && <Button type="submit" variant="ghost">Retry</Button>}
+        <Pending pending={save.isPending}><Button type="submit" variant="primary" disabled={!name.trim() || !email}>Create identity</Button></Pending>
+      </SheetActions>
     </form>
   )
 }
@@ -207,14 +236,16 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
   const [privateKey, setPrivateKey] = useState("")
   const [created, setCreated] = useState<string>()
   const [copied, copy] = useCopied()
-  const save = useMutation({
-    mutationFn: async () => readIdentity(await api<unknown>("/api/git-identities", { method: "POST", body: { label: label.trim() || undefined, name: name.trim(), email: email.trim(), key, ...(key === "paste" ? { private_key: privateKey } : {}) } })),
-    onSuccess: (identity) => {
-      void queryClient.invalidateQueries({ queryKey: ["git-identities"] })
+  const save = useIntent({
+    scope: creatingIdentity,
+    request: async (body: IdentityPreview & { key: string; private_key?: string }) => readIdentity(await api<unknown>("/api/git-identities", { method: "POST", body })),
+    accepted: async (identity) => {
+      await queryClient.invalidateQueries({ queryKey: identitiesQuery.queryKey })
       const publicKey = identity.key?.publicKey
       if (publicKey) setCreated(publicKey)
       else onDone()
     },
+    failed: () => {},
   })
   if (created) {
     return (
@@ -229,7 +260,7 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
   }
   const valid = name.trim() && /.+@.+/.test(email) && (key !== "paste" || privateKey.includes("PRIVATE KEY"))
   return (
-    <form className="flex flex-col gap-(--dlg-gap)" onSubmit={(event) => { event.preventDefault(); if (valid) save.mutate() }}>
+    <form className="flex flex-col gap-(--dlg-gap)" onSubmit={(event) => { event.preventDefault(); if (valid && !save.isPending) save.mutate({ label: label.trim() || undefined, name: name.trim(), email: email.trim(), key, ...(key === "paste" ? { private_key: privateKey } : {}) }) }}>
       <FieldGrid>
         <Field><FieldLabel htmlFor="git-other-label">Label</FieldLabel><Input id="git-other-label" value={label} placeholder="GitLab" onChange={(event) => setLabel(event.target.value)} autoComplete="off" /></Field>
         <Field><FieldLabel htmlFor="git-other-name">Author name</FieldLabel><Input id="git-other-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></Field>
@@ -252,8 +283,11 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
           <p className="text-(length:--fs-sm) text-(--fg2)">Keys with a passphrase can't be used: agents can't type it.</p>
         </Field>
       )}
-      {save.error && <FieldError>{errorText(save.error, "Couldn't create the identity.")}</FieldError>}
-      <SheetActions><Button type="submit" variant="primary" disabled={!valid || save.isPending}>{save.isPending ? "Creating…" : "Create identity"}</Button></SheetActions>
+      {save.error && <FieldError>Couldn’t create the identity. {errorText(save.error)} {traceOf(save.error) && <code>{traceOf(save.error)}</code>}</FieldError>}
+      <SheetActions>
+        {save.error && <Button type="submit" variant="ghost">Retry</Button>}
+        <Pending pending={save.isPending}><Button type="submit" variant="primary" disabled={!valid}>Create identity</Button></Pending>
+      </SheetActions>
     </form>
   )
 }
@@ -261,9 +295,10 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
 function ReauthSheet({ identity, onDone }: { identity?: GitIdentity; onDone: () => void }) {
   const queryClient = useQueryClient()
   const machine = useMachines().find((item) => item.id === LOCAL)
-  const attach = useMutation({
-    mutationFn: (login: string) => api(`/api/git-identities/${encodeURIComponent(identity!.id)}/github`, { method: "PUT", body: { github_login: login } }),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["git-identities"] }); onDone() },
+  const attach = useIntent({
+    request: (login: string) => api(`/api/git-identities/${encodeURIComponent(identity!.id)}/github`, { method: "PUT", body: { github_login: login } }),
+    accepted: () => { void queryClient.invalidateQueries({ queryKey: ["git-identities"] }); onDone() },
+    failed: () => { /* Keep the completed sign-in for Retry. */ },
   })
   if (!identity) return null
   return (
@@ -271,10 +306,10 @@ function ReauthSheet({ identity, onDone }: { identity?: GitIdentity; onDone: () 
       <SheetTitle>Sign in to GitHub for {identity.label}</SheetTitle>
       <SheetDescription>gh and HTTPS pushes use this login wherever {identity.label} applies.</SheetDescription>
       <SignIn machine={LOCAL} machineName={machine?.name ?? "this machine"} harness="github" title="GitHub" path={LOGIN}
-        methods={[{ id: "browser", label: "GitHub" }]} onSignedIn={(step) => attach.mutate(step.id)} onCancel={onDone} />
+        methods={[{ id: "browser", label: "GitHub" }]} onSignedIn={(step) => attach.mutate(step.id)} onCancel={onDone} pending={attach.isPending} />
       {attach.isError && <>
-        <FieldError>{errorText(attach.error)}</FieldError>
-        <SheetActions><Button variant="primary" onClick={() => attach.mutate(attach.variables)}>Retry</Button></SheetActions>
+        <FieldError>Couldn’t attach the GitHub account. {errorText(attach.error)} {traceOf(attach.error) && <code>{traceOf(attach.error)}</code>}</FieldError>
+        <SheetActions><Button variant="primary" onClick={() => attach.input && attach.mutate(attach.input)}>Retry</Button></SheetActions>
       </>}
     </SheetContent>
   )
@@ -304,21 +339,26 @@ function ImportSheet({ known, onDone }: { known: string[]; onDone: () => void })
   const isChecked = (candidate: Candidate) => !known.includes(candidate.email.toLowerCase()) && (checked[candidate.email] ?? candidate.plausible)
   const chosen = candidates.filter(isChecked)
   const fallback = defaultEmail && chosen.some((candidate) => candidate.email === defaultEmail) ? defaultEmail : chosen[0]?.email
-  const save = useMutation({
-    mutationFn: () => api("/api/git-identities/import", { method: "POST", body: {
+  function selections() {
+    return {
       default: known.length === 0 ? fallback : undefined,
       items: chosen.map((candidate) => {
         const key = candidate.keys.find((item) => `${item.machine}:${item.path}` === keys[candidate.email]) ?? candidate.key
         return { name: candidate.name, email: candidate.email, github: candidate.github, key: key ? { node: key.machine, path: key.path } : null }
       }),
-    } }),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["git-identities"] }); onDone() },
+    }
+  }
+  const save = useIntent({
+    scope: creatingIdentity,
+    request: (body: ReturnType<typeof selections>) => api("/api/git-identities/import", { method: "POST", body }),
+    accepted: async () => { await queryClient.invalidateQueries({ queryKey: identitiesQuery.queryKey }); onDone() },
+    failed: () => {},
   })
   return (
     <SheetContent className="w-160">
       <SheetTitle>Import from machines</SheetTitle>
       <SheetDescription>What each machine commits as today, grouped by email. Machines keep their own git settings for your shells and other tools.</SheetDescription>
-      {pending && <p role="status" className="flex items-center gap-(--s3) text-(--fg2)"><Spinner /> Asking {plural(machines.length, "machine")}…</p>}
+      {pending && <RowSkeleton lines={2} />}
       {!pending && candidates.length === 0 && <Empty title="Nothing to import">No git name and email were found on the machines that answered.</Empty>}
       {candidates.length > 0 && (
         <FormGroup title={`Found on ${plural(new Set(candidates.flatMap((candidate) => candidate.machines)).size, "machine")}`}>
@@ -347,7 +387,7 @@ function ImportSheet({ known, onDone }: { known: string[]; onDone: () => void })
         <Banner tone="warn" action={<Button size="sm" onClick={() => scans.forEach((scan) => {
           if (scan.error && !needsGitUpdate(scan.error)) void scan.refetch()
         })}>Retry</Button>}>
-          Couldn't scan {failed.map((machine) => machine.name).join(", ")}.
+          Couldn't scan {failed.map((machine) => machine.name).join(", ")}. {scans.map((scan, index) => !needsGitUpdate(scan.error) && traceOf(scan.error) && <code key={machines[index]?.id}>{traceOf(scan.error)} </code>)}
         </Banner>
       )}
       {known.length === 0 && chosen.length > 1 && fallback && (
@@ -357,9 +397,10 @@ function ImportSheet({ known, onDone }: { known: string[]; onDone: () => void })
           </FormRow>
         </FormGroup>
       )}
-      {save.error && <FieldError>{errorText(save.error, "Couldn't import.")}</FieldError>}
+      {save.error && <FieldError>Couldn’t import the identities. {errorText(save.error)} {traceOf(save.error) && <code>{traceOf(save.error)}</code>}</FieldError>}
       <SheetActions>
-        <Button variant="primary" disabled={chosen.length === 0 || save.isPending} onClick={() => save.mutate()}>{`Import ${countIdentities(chosen.length)}`}</Button>
+        {save.error && <Button variant="ghost" disabled={chosen.length === 0} onClick={() => save.mutate(selections())}>Retry</Button>}
+        <Pending pending={save.isPending}><Button variant="primary" disabled={chosen.length === 0} onClick={() => { if (!save.isPending) save.mutate(selections()) }}>{`Import ${countIdentities(chosen.length)}`}</Button></Pending>
       </SheetActions>
     </SheetContent>
   )

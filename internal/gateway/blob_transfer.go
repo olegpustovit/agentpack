@@ -270,7 +270,8 @@ func (g *Gateway) serveBlobHeld(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) uploadConversationBlob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	info, ok := sessionRow(r.Context(), id)
-	if ok && info.Transport == "acp" && info.ConversationState == "starting" && info.EndedAt.IsZero() {
+	// A starting chat, or a stopped one that its next message will resume, has no worker to hold the upload.
+	if ok && info.Transport == "acp" && info.ArchivedAt.IsZero() && (!info.EndedAt.IsZero() || info.ConversationState == "starting") {
 		if !session.AuthorizeWrite(w, r, info) {
 			return
 		}

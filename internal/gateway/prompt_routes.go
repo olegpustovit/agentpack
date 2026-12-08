@@ -40,10 +40,6 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	if !session.AuthorizeWrite(w, r, info) {
 		return
 	}
-	if info.ConversationState != "starting" || !info.EndedAt.IsZero() {
-		http.Error(w, "session unavailable", http.StatusNotFound)
-		return
-	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
@@ -52,6 +48,34 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	prompt, steer, ok := network.ReadPromptRequest(w, r)
 	if !ok {
+		return
+	}
+	switch {
+	case !info.EndedAt.IsZero():
+		// A stopped chat comes back on its next message: claim it, then queue the message as for a starting chat.
+		// A retry of a message it already took does not start it again.
+		if prompt.QueueID != "" {
+			if seen, err := network.StoredPromptID(ctx, g.store, id, prompt.QueueID); err != nil || seen {
+				if err != nil {
+					promptQueueError(w, r, err)
+				} else {
+					network.WritePromptAccepted(w, prompt.QueueID)
+				}
+				return
+			}
+		}
+		_, err := g.resumeSession(ctx, id, "", "")
+		switch {
+		case errors.Is(err, errResumeConflict): // another message claimed it first
+		case errors.Is(err, errNotResumable), errors.Is(err, errUnknownFolder):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case err != nil:
+			promptQueueError(w, r, err)
+			return
+		}
+	case info.ConversationState != "starting":
+		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
 	prompt.From = network.PromptFromContext(ctx)

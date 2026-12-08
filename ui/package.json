@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "lint": "oxlint src && bun scripts/check-compiler.ts && bun scripts/ui-catalog.ts --check && ! grep -rnE \"test\\.(setTimeout|slow)\\(\" tests",
+    "lint": "oxlint src && bun scripts/check-compiler.ts && bun scripts/check-states.ts && bun scripts/ui-catalog.ts --check && ! grep -rnE \"test\\.(setTimeout|slow)\\(\" tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",

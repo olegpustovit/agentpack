@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { isFolderPath, matchingFolders, parentFolderInput, splitFolderPath } from "./folder-path"
+import { isFolderPath, matchingFolders, parentFolderInput, splitFolderPath, withFolderSeparator } from "./folder-path"
 
 test("splits a browse path so only the directory goes to the gateway", () => {
   expect(splitFolderPath("~/pro")).toEqual({ dir: "~/", segment: "pro" })
@@ -25,4 +25,11 @@ test("Backspace on a trailing separator moves up one segment without crossing th
   expect(parentFolderInput("/work/project/")).toBe("/work/")
   expect(parentFolderInput("C:\\Users\\")).toBe("C:\\")
   for (const path of ["/", "~/", "C:\\", "~/projects"]) expect(parentFolderInput(path)).toBeUndefined()
+})
+
+test("builds an optimistic child path using the selected machine's separators", () => {
+  expect(withFolderSeparator("/work") + "app").toBe("/work/app")
+  expect(withFolderSeparator("C:\\work") + "app").toBe("C:\\work\\app")
+  expect(withFolderSeparator("\\\\srv\\share") + "app").toBe("\\\\srv\\share\\app")
+  expect(withFolderSeparator("/") + "app").toBe("/app")
 })

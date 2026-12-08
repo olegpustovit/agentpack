@@ -115,6 +115,7 @@ async function mockCrew(page: Page, initial: {
   memories?: MockMemory[]
   receipts?: Record<string, unknown>
   postStatus?: number
+  createGate?: Promise<void>
 } = {}) {
   await mockAPI(page)
   const agents = [...(initial.agents ?? [])]
@@ -165,6 +166,7 @@ async function mockCrew(page: Page, initial: {
     if (url.pathname === "/api/crew/threads") {
       if (method === "GET") return route.fulfill({ json: { threads } })
       if (method === "POST") {
+        await initial.createGate
         const input = body as { title?: string; agents?: string[]; lead?: string }
         const now = new Date().toISOString()
         const id = `thread-${threads.length + 1}`
@@ -210,7 +212,7 @@ async function mockCrew(page: Page, initial: {
       }
       if (method === "POST") {
         if (initial.postStatus === 503) {
-          return route.fulfill({ status: 503, json: { error: "main_unavailable" } })
+          return route.fulfill({ status: 503, headers: { "X-Agentpack-Trace": "crew-write-trace" }, json: { error: "main_unavailable" } })
         }
         const input = body as { op_id?: string; text: string; to?: string[]; reply_to?: number }
         const existing = input.op_id ? list.find((item) => item.op_id === input.op_id) : undefined
@@ -336,22 +338,28 @@ test("no agents hides Agents tab but keeps Crew to create the first agent", asyn
 })
 
 test("start thread and send a message with @mention", async ({ page }) => {
-  const crew = await mockCrew(page, { agents: [pip, honey] })
+  let release!: () => void
+  const createGate = new Promise<void>((resolve) => { release = resolve })
+  const crew = await mockCrew(page, { agents: [pip, honey], createGate })
   await page.goto("/agents/new-thread")
   await page.getByRole("button", { name: /Add agent/ }).click()
   await page.getByRole("button", { name: /Honey/ }).click()
   await page.getByRole("textbox", { name: "First message" }).fill("Ship v0.14.7 this week")
   await page.getByRole("button", { name: "Start" }).click()
 
-  await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
+  await expect(page).toHaveURL(/\/agents\/t\/pending-[a-f0-9]+$/)
   const conversation = page.getByLabel("Conversation")
-  await expect(conversation.getByText("Ship v0.14.7 this week")).toBeVisible()
+  await expect(conversation.locator("[data-pending]").getByText("Ship v0.14.7 this week")).toBeVisible()
+  await expect(conversation.locator('[data-slot="thread-working"]')).toContainText("Starting thread")
 
   const composer = page.getByRole("textbox", { name: "Message" })
   await composer.fill("@Honey draft the release notes")
   await expect(page.locator('[data-slot="composer-controls"]')).toContainText("To Honey")
   await page.getByRole("button", { name: "Send" }).click()
 
+  await expect(conversation.locator("[data-pending]").getByText("@Honey draft the release notes")).toBeVisible()
+  release()
+  await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
   await expect(conversation.getByText("@Honey draft the release notes")).toBeVisible()
   const posts = crew.calls.filter((c) => c.method === "POST" && c.path === "/api/crew/threads/thread-1/items")
   expect(posts).toHaveLength(2)
@@ -452,9 +460,9 @@ test("approve memory, answer build request, and open turn receipt", async ({ pag
   await expect(page.getByText("Pip's context starts here", { exact: true })).toBeVisible()
 })
 
-test("503 main_unavailable disables thread composer and reports why", async ({ page }) => {
+test("a failed send keeps the composer open and replays the same operation on reload", async ({ page }) => {
   const now = new Date().toISOString()
-  await mockCrew(page, {
+  const fixture = {
     agents: [pip],
     threads: [{
       id: "readonly",
@@ -471,11 +479,26 @@ test("503 main_unavailable disables thread composer and reports why", async ({ p
     }],
     items: { readonly: [] },
     postStatus: 503,
-  })
+  }
+  const crew = await mockCrew(page, fixture)
   await page.goto("/agents/t/readonly")
   const composer = page.getByRole("textbox", { name: "Message" })
   await composer.fill("Ping")
   await page.getByRole("button", { name: "Send" }).click()
-  await expect(composer).toBeDisabled()
-  await expect(page.getByText(/Main is unavailable/)).toBeVisible()
+  await expect(composer).toBeEnabled()
+  const failure = page.getByLabel("Conversation").getByRole("alert")
+  await expect(failure).toContainText("Main is unavailable")
+  await expect(failure).toContainText("crew-write-trace")
+  await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible()
+  await composer.fill("Next message draft")
+  fixture.postStatus = 200
+  await page.reload()
+  await expect(composer).toHaveValue("Next message draft")
+  await expect(page.getByLabel("Conversation").getByText("Ping", { exact: true })).toBeVisible()
+  await expect.poll(() => crew.calls.filter((call) => call.method === "POST" && call.path.endsWith("/items")).map((call) => call.body)).toEqual([
+    expect.objectContaining({ text: "Ping", op_id: expect.stringMatching(/^[0-9a-f]{32}$/) }),
+    expect.objectContaining({ text: "Ping", op_id: expect.stringMatching(/^[0-9a-f]{32}$/) }),
+  ])
+  const posts = crew.calls.filter((call) => call.method === "POST" && call.path.endsWith("/items"))
+  expect(posts[1]?.body).toEqual(posts[0]?.body)
 })

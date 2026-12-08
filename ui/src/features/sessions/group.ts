@@ -5,7 +5,8 @@ import { projectDirectory } from "./git"
 import { sessionGlyphState } from "./session-status"
 
 // A session with the machine it runs on. Offline rows are last-known and stay listed.
-export type ListedSession = SessionInfo & { machine: string; machineName: string; offline: boolean }
+export type PendingSession = SessionInfo & { pendingIntents?: Partial<Record<keyof SessionInfo, string>> }
+export type ListedSession = PendingSession & { machine: string; machineName: string; offline: boolean }
 
 export function rowKey(session: ListedSession): string {
   return `${session.machine}:${session.id}`

@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Fragment, useEffect, useState } from "react"
 import { Check, ChevronRight, ListChecks, RotateCcw, Shield, ShieldCheck, ShieldOff } from "lucide-react"
+import { Pending } from "@/components/kit/feedback"
 import { Menu, MenuContent, MenuItem, MenuTrigger, menuRow, menuSurface } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu"
@@ -13,6 +14,7 @@ import { ompSettingsQuery, quickRoles } from "@/features/settings/omp-model"
 import type { SessionInfo } from "@/lib/api-types"
 import { api } from "@/lib/api"
 import { hud } from "@/lib/hud"
+import { useIntent } from "@/lib/intent"
 import { agentSnapshotQuery, conversationErrorMessage, conversationNeedsUpdate } from "./queries"
 import { configRole, dangerousMode, parseConfigOptions, type ConfigOption } from "./config-options"
 import { LevelSlider } from "./level-slider"
@@ -30,7 +32,7 @@ export function useChatConfig({ machine, sessionId, info, parent, live, starting
   logConfig: boolean
 }) {
   const queryClient = useQueryClient()
-  const [configValues, setConfigValues] = useState<Record<string, string | boolean>>({})
+  const [changes, setChanges] = useState<Record<string, { id: string; value: string | boolean; accepted?: boolean }>>({})
   const { data: legacyConfig, error: configError } = useQuery({
     queryKey: ["conversation-config", machine, sessionId],
     // Only a running agent has options; a stopped chat has no worker, and its 404 is not a version gap.
@@ -54,8 +56,9 @@ export function useChatConfig({ machine, sessionId, info, parent, live, starting
   const roles = ompSettings && modelOption ? quickRoles(ompSettings, modelOption.items.filter((item) => !item.disabledReason).map((item) => item.value)) : []
   const effortOption = selectOptions.find((option) => configRole(option) === "effort")
   const extraOptions = configOptions.filter((option) => configRole(option) === "other")
-  const setConfig = useMutation({
-    mutationFn: async ({ key, value }: { key: string; value: string | boolean }) => {
+  const setConfig = useIntent({
+    scope: { id: `conversation-config:${machine}:${sessionId}` },
+    request: async ({ key, value }: { key: string; value: string | boolean }) => {
       const claimed = await pendingChatClaim(sessionId)
       return api(`/api/sessions/${encodeURIComponent(claimed?.id ?? sessionId)}/conversation/config`, {
         machine,
@@ -63,27 +66,39 @@ export function useChatConfig({ machine, sessionId, info, parent, live, starting
         body: { key, value },
       })
     },
-    // The value set here stays until the agent's options change (the effect below), so the control
-    // doesn't flick back between the request and the agent's confirmation.
-    onSuccess: () => {
+    apply: ({ key, value }, id) => {
+      setChanges((current) => ({ ...current, [key]: { id, value } }))
+      return () => setChanges((current) => current[key]?.id === id ? withoutKey(current, key) : current)
+    },
+    accepted: (_, { key }, id) => {
+      setChanges((current) => current[key]?.id === id ? { ...current, [key]: { ...current[key], accepted: true } } : current)
       if (!starting && !logConfig) return queryClient.invalidateQueries({ queryKey: ["conversation-config", machine, sessionId] })
     },
-    onError: (error, { key, value }) => {
-      setConfigValues((values) => withoutKey(values, key))
+    failed: (error, { key }, retry) => {
       hud.error(
         conversationErrorMessage(machine, `set ${key}`, error),
-        conversationNeedsUpdate(error) ? undefined : () => setConfigValue(key, value),
+        conversationNeedsUpdate(error) ? undefined : retry, error,
       )
     },
   })
   function setConfigValue(key: string, value: string | boolean) {
-    setConfigValues((current) => ({ ...current, [key]: value }))
     setConfig.mutate({ key, value })
   }
   useEffect(() => {
-    if (live && configRaw !== undefined) setConfigValues((values) => Object.keys(values).length ? {} : values)
-  }, [configRaw, live, parent.agentMode])
-  return { configError, snapshot, configValues, setConfigValue, setting: setConfig.isPending, provisionalConfig, permissionsOption, modelOption, effortOption, extraOptions, roles }
+    const confirmed = parseConfigOptions(configRaw)
+    setChanges((current) => {
+      let next = current
+      for (const option of confirmed) {
+        const change = current[option.id]
+        const value = configRole(option) === "permissions" ? parent.agentMode ?? option.value : option.value
+        if (change?.accepted && change.value === value) next = withoutKey(next, option.id)
+      }
+      return next
+    })
+  }, [configRaw, parent.agentMode, changes])
+  const configValues = Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.value]))
+  const pending = (key?: string) => Boolean(key && changes[key] && !changes[key].accepted)
+  return { configError, snapshot, configValues, setConfigValue, pending, provisionalConfig, permissionsOption, modelOption, effortOption, extraOptions, roles }
 }
 
 type ChatConfig = ReturnType<typeof useChatConfig>
@@ -133,10 +148,10 @@ export function PermissionControl({ config, needsUpdate }: { config: ChatConfig;
             data-ui="composer.permissions"
             data-danger={danger}
             aria-label={`Permissions: ${selected?.label ?? value}`}
-            disabled={config.setting || needsUpdate}
+            disabled={needsUpdate}
             className="h-(--ctl) min-w-0 shrink border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-[danger=true]:text-(--danger) data-popup-open:text-(--text)"
           >
-            <span className="min-w-0 truncate">{shortModeLabel(selected?.label ?? value)}</span>
+            <Pending pending={config.pending(option.id)} className="min-w-0 truncate">{shortModeLabel(selected?.label ?? value)}</Pending>
           </Button>
         }
       />
@@ -177,11 +192,9 @@ const optionUsage = { fast: "composer.fast" } as const
 
 // Model and effort: one button ("Opus 5.5 High"). It opens the effort slider with the model above it;
 // the model opens the model list, which also holds the agent's other options and Continue with.
-export function ModelEffortControl({ config, harness, starting, needsYou, needsUpdate, continueWith }: {
+export function ModelEffortControl({ config, harness, needsUpdate, continueWith }: {
   config: ChatConfig
   harness?: string
-  starting: boolean
-  needsYou: boolean
   needsUpdate: boolean
   continueWith?: ContinueWith
 }) {
@@ -190,7 +203,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
   const fast = extraOptions.find((option) => option.type === "boolean" && /fast/i.test(`${option.id} ${option.name}`))
   const fastOn = fast ? (configValues[fast.id] ?? fast.value) === true : false
   // Not locked while a change saves: values show at once, and the slider takes key presses in a row.
-  const locked = (!starting && needsYou) || needsUpdate
+  const locked = needsUpdate
   const model = modelOption?.items.find((item) => item.value === valueOf(config, modelOption))
   const modelLabel = model ? model.label.replace(/\s*\(recommended\)$/i, "") : modelOption?.value
   const effortValue = effortOption ? valueOf(config, effortOption) : undefined
@@ -201,7 +214,7 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
   const showEffort = !!effortOption && effortValue !== "default"
   const resettable = effortOption?.items.some((item) => item.value === "default") && effortValue !== "default"
   if (!modelOption && !effortOption && extraOptions.length === 0 && !continueWith) return null
-  const title = needsUpdate ? "Model and effort are unavailable for this chat." : !starting && needsYou ? "Answer the pending request before changing model or effort." : config.provisionalConfig ? "Provisional until the agent starts" : undefined
+  const title = needsUpdate ? "Model and effort are unavailable for this chat." : undefined
   const hasMenu = !!modelOption || extraOptions.length > 0 || !!continueWith || harness === "omp" || !!resettable
 
   return (
@@ -219,10 +232,12 @@ export function ModelEffortControl({ config, harness, starting, needsYou, needsU
             disabled={locked}
             className="h-(--ctl) min-w-0 shrink gap-5 border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-popup-open:text-(--text)"
           >
+            <Pending pending={config.pending(modelOption?.id) || config.pending(effortOption?.id) || config.pending(fast?.id)} className="flex min-w-0 items-center gap-5">
             {fastOn && <span>fast</span>}
             {/* Phones show the level alone; the popover names the model. */}
             <span className="min-w-0 truncate">{modelLabel ?? harnessName(harness ?? "agent")}</span>
             {showEffort && <span className="shrink-0">{effortLabel?.toLowerCase()}</span>}
+            </Pending>
           </Button>
         }
       />

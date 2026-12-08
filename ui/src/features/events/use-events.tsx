@@ -162,7 +162,7 @@ export function useConversationEvents() {
 }
 
 // Mounted once in _app. A chat subscription changes the channels on this same browser stream.
-export function EventsProvider({ children }: { children: ReactNode }) {
+export function EventsProvider({ children, pauseAfterMs = 10_000 }: { children: ReactNode; pauseAfterMs?: number }) {
   const queryClient = useQueryClient()
   const multiplexed = useQuery(configQuery).data?.conversation_events === true
   const [connected, setConnected] = useState(false)
@@ -170,18 +170,41 @@ export function EventsProvider({ children }: { children: ReactNode }) {
   const [reconnectRequest, setReconnectRequest] = useState(0)
   const [conversation, setConversation] = useState<ConversationSubscription>()
   const catchUp = useRef(true)
-  const interrupted = useRef(false)
+  const announcedPause = useRef(false)
   const lastReceivedAt = useRef<number | undefined>(undefined)
   const subscribe = (subscription: ConversationSubscription) => {
     setConversation(subscription)
     return () => setConversation((current) => current === subscription ? undefined : current)
   }
   useEffect(() => {
+    if (connected) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const watch = () => {
+      clearTimeout(timer)
+      if (document.hidden) {
+        setPaused(undefined)
+        return
+      }
+      timer = setTimeout(() => {
+        announcedPause.current = true
+        setPaused({ lastReceivedAt: lastReceivedAt.current })
+      }, pauseAfterMs)
+    }
+    watch()
+    document.addEventListener("visibilitychange", watch)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener("visibilitychange", watch)
+    }
+  }, [connected, pauseAfterMs])
+  useEffect(() => {
     let source: EventSource | null = null
     let retry: ReturnType<typeof setTimeout> | undefined
     let attempt = 0
+    let streaming = false
     const chat = multiplexed ? conversation : undefined
     const connection = (open: boolean) => {
+      streaming = open
       setConnected(open)
       chat?.onConnection(open)
     }
@@ -205,23 +228,20 @@ export function EventsProvider({ children }: { children: ReactNode }) {
       stream.onopen = () => {
         if (source !== stream) return
         attempt = 0
+        const recovering = announcedPause.current
+        announcedPause.current = false
         lastReceivedAt.current = Date.now()
         setPaused(undefined)
         connection(true)
         if (catchUp.current) {
           catchUp.current = false
-          const recovering = interrupted.current
-          interrupted.current = false
-          void catchUpAll(queryClient, recovering ? () => source === stream && !interrupted.current : undefined)
+          void catchUpAll(queryClient, recovering ? () => source === stream && streaming : undefined)
         }
       }
       stream.onerror = () => {
         if (source !== stream) return
         connection(false)
         catchUp.current = true
-        interrupted.current = true
-        const last = lastReceivedAt.current
-        setPaused((current) => current ?? { lastReceivedAt: last })
         // A chat stream reopens with a fresh `since`; a plain stream the browser gave up on reopens too.
         if (chat || stream.readyState === EventSource.CLOSED) {
           close()

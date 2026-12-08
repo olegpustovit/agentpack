@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { Pending } from "@/components/kit/feedback"
 import { word } from "@/features/sessions/galley"
 import { Button } from "@/components/ui/button"
 import type { SessionInfo } from "@/lib/api-types"
@@ -44,6 +45,7 @@ export function ReviewPane({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [comments, setComments] = useState<Draft[]>([])
   const [editing, setEditing] = useState<Draft>()
+  const [submitted, setSubmitted] = useState<Draft[]>([])
   const diffsRef = useRef<HTMLDivElement>(null)
 
   if (initialFile !== syncedFile) {
@@ -59,7 +61,7 @@ export function ReviewPane({
   const totalAdd = files.reduce((sum, file) => sum + file.add, 0)
   const totalDel = files.reduce((sum, file) => sum + file.del, 0)
   const agentName = info ? harnessName(info.harness) : "the agent"
-  const canSendComments = Boolean(onSendComments) && comments.length > 0 && !readOnly && !thread.needs_you && !sendingComments
+  const sendable = sendingComments ? comments.filter((comment) => !submitted.includes(comment)) : comments
 
   function selectFile(path: string, instant = false) {
     setSelected(path)
@@ -150,7 +152,7 @@ export function ReviewPane({
     if (!saved) return undefined
     return (
       <div data-slot="diff-comment" className="mx-(--s2) my-(--s1) flex items-start gap-(--s2)  border-[0.5px] border-(--sep) bg-(--window) px-(--s3) py-(--s2) text-(length:--fs-sm) text-(--fg)">
-        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">{saved.text}</p>
+        <Pending pending={Boolean(sendingComments && submitted.includes(saved))} className="min-w-0 flex-1 whitespace-pre-wrap break-words">{saved.text}</Pending>
         <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(saved)}>
           Edit
         </Button>
@@ -179,8 +181,12 @@ export function ReviewPane({
             size="sm"
             variant="primary"
             data-ui="review.send-comments"
-            disabled={!canSendComments}
-            onClick={() => onSendComments?.(reviewPrompt(comments), () => setComments([]))}
+            disabled={readOnly || !onSendComments}
+            onClick={() => {
+              if (!sendable.length) return
+              setSubmitted(sendable)
+              onSendComments?.(reviewPrompt(sendable), () => setComments((current) => current.filter((comment) => !sendable.includes(comment))))
+            }}
           >
             Send {comments.length} {comments.length === 1 ? "comment" : "comments"} to {agentName}
           </Button>

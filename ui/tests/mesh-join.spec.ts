@@ -11,16 +11,16 @@ test("a joining gateway shows approval, account sync, timeout and readiness", as
   await page.goto("/login")
   await expect(page.getByRole("heading", { name: "Waiting for approval" })).toBeVisible()
   await expect(page.getByText("atlas · this machine")).toBeVisible()
-  await expect(page.getByText(/^Last checked/)).toBeVisible()
   await expect(page.getByRole("textbox", { name: "Email", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Claim gateway", exact: true })).toHaveCount(0)
 
   phase = "waiting_for_accounts"
   await page.clock.runFor(1_100)
-  await expect(page.getByRole("heading", { name: "Waiting for accounts" })).toBeVisible()
+  await expect(page.getByRole("status").filter({ hasText: "Waiting for accounts" })).toBeVisible()
 
   await page.clock.fastForward(60_100)
   await expect(page.getByRole("heading", { name: "Join check timed out" })).toBeVisible()
+  await expect(page.getByRole("alert")).toHaveText("Couldn’t finish joining within a minute.")
   phase = "ready"
   await page.getByRole("button", { name: "Retry", exact: true }).click()
 

@@ -1,7 +1,8 @@
+import { RowSkeleton } from "@/components/kit/feedback"
 import { useDeferredValue, useState } from "react"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import type { Machine } from "@/features/machines/queries"
-import { api, routeMissing } from "@/lib/api"
+import { api, routeMissing, traceOf } from "@/lib/api"
 import { array, boolean, object, optional, string } from "@/lib/validate"
 
 import { cn } from "@/lib/utils"
@@ -165,6 +166,7 @@ export function useGithubRepoSearch(opts: {
     next: Boolean(deferredQuery && merged.next),
     pending: pages.some((page) => page.isPending),
     error: pages.find((page) => page.error)?.error,
+    retry: () => { for (const page of pages) if (page.isError) void page.refetch() },
     needsUpdate: pages.some((page) => routeMissing(page.error)),
   }
 }
@@ -208,8 +210,8 @@ export function useGithubSelection(opts: {
   })
 
   const checkout = checkoutQuery.data
-  const start = accountId && opts.repo && chosenBranch
-    ? { account: accountId, owner: opts.repo.owner, name: opts.repo.name, branch: chosenBranch }
+  const start = accountId && opts.repo
+    ? { account: accountId, owner: opts.repo.owner, name: opts.repo.name, branch: chosenBranch ?? "" }
     : undefined
 
   return {
@@ -222,10 +224,10 @@ export function useGithubSelection(opts: {
     branchChoices,
     defaultBranch,
     checkout,
-    checkoutPending: checkoutQuery.isFetching,
+    pending: branchesQuery.isLoading || checkoutQuery.isLoading,
     error: branchesQuery.error ?? checkoutQuery.error,
     start,
-    ready: Boolean(start && checkout && machine?.online && branchesQuery.isSuccess),
+    retry: () => { if (branchesQuery.isError) void branchesQuery.refetch(); if (checkoutQuery.isError) void checkoutQuery.refetch() },
     needsUpdate: routeMissing(branchesQuery.error) || routeMissing(checkoutQuery.error),
   }
 }
@@ -249,12 +251,10 @@ export function GithubSourceDetail({ repo, accounts, selection, disabled }: {
         <Picker label="Account" className={quiet} value={`@${account.login}`} current={account.id} onPick={selection.setAccountId}
           items={accountChoices.map((item) => ({ value: item.id, label: `@${item.login}` }))} />
       )}
-      <span role="status" className="basis-full wrap-anywhere">
-        {selection.needsUpdate ? "Update agentpack to load this repository."
-          : selection.error ? selection.error.message
-          : account && selection.checkout && selection.machine ? githubNote(selection.checkout.reuse, selection.machine.name, account.login)
-          : "Resolving folder…"}
-      </span>
+      {selection.needsUpdate ? <p className="basis-full">Update agentpack to load this repository.</p>
+        : selection.error ? <p role="alert" className="basis-full wrap-anywhere">{selection.error.message}{traceOf(selection.error) && <> · Trace {traceOf(selection.error)}</>} <button type="button" className={quiet} onClick={selection.retry}>Retry</button></p>
+        : selection.pending ? <RowSkeleton className="basis-full" />
+        : account && selection.checkout && selection.machine && <p className="basis-full wrap-anywhere">{githubNote(selection.checkout.reuse, selection.machine.name, account.login)}</p>}
     </div>
   )
 }

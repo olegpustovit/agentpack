@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate, useRouter } from "@tanstack/react-router"
 import { FieldError } from "@/components/kit/forms"
+import { RowSkeleton } from "@/components/kit/feedback"
 import { identityQuery, useMachineQueries, useMachines } from "@/features/machines/queries"
 import { hero, meta, pane, pick, primary, quiet, word } from "@/features/sessions/galley"
 import { Picker } from "@/features/sessions/picker"
@@ -9,11 +10,11 @@ import { projectsQuery } from "@/features/sessions/queries"
 import { mergeProjects } from "@/features/sessions/rules"
 import { LOCAL } from "@/lib/api"
 import { harnessName } from "@/lib/format"
+import { newIntentID } from "@/lib/intent"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
 import { BODY, EYES, MASCOTS, MOUTHS, generate, type Traits } from "./generator"
 import {
-  crewErrorText,
   overlap,
   projectLabel,
   useCreateAgent,
@@ -83,22 +84,27 @@ function emptyDraft(): CrewAgent {
 export function AgentBuilder({ id }: { id?: string }) {
   const { agents, allAgents, isPending } = useCrewAgents()
   const saved = id ? allAgents.find((agent) => agent.id === id) : undefined
-  if (id && !saved && isPending) return null
-  return <AgentBuilderForm key={saved ? `${saved.id}:${saved.rev}` : "new"} saved={saved} agents={agents} />
+  if (id && !saved && isPending) return <RowSkeleton lines={2} className={pane} />
+  if (id && !saved) return <p className={pane}>No such agent</p>
+  return <AgentBuilderForm key={saved?.id ?? "new"} saved={saved} agents={agents} />
 }
 
 function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAgent[] }) {
   const [draft, setDraft] = useState<CrewAgent>(() => saved ?? emptyDraft())
   const [tried, setTried] = useState(false)
-  const [submitError, setSubmitError] = useState<string>()
   const machines = useMachines()
   const identity = useQuery(identityQuery).data
-  const createAgent = useCreateAgent()
+  const navigate = useNavigate()
+  const router = useRouter()
+  const createAgent = useCreateAgent((intent, created) => {
+    const location = router.state.location
+    if (location.pathname === "/agents/crew" && "saved" in location.search && location.search.saved === intent) {
+      void navigate({ to: "/agents/crew", search: { saved: created.id }, replace: true })
+    }
+  })
   const updateAgent = useUpdateAgent()
   const deleteAgent = useDeleteAgent()
-  const saving = createAgent.isPending || updateAgent.isPending
   const clash = overlap(draft, agents)
-  const navigate = useNavigate()
   const projectQueries = useMachineQueries(projectsQuery)
   const projectRows = Object.fromEntries(machines.map((machine) => [machine.id, projectQueries.byMachine[machine.id]?.data]))
   const mergedProjects = mergeProjects(machines, projectRows)
@@ -125,12 +131,11 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
   const trait = (patch: Traits) => setDraft((current) => ({ ...current, traits: { ...current.traits, ...patch } }))
   const models = MODELS[draft.harness]
 
-  async function onSubmit(event: React.FormEvent) {
+  function onSubmit(event: React.FormEvent) {
     event.preventDefault()
     const name = draft.name.trim()
     const job = draft.job.trim()
     if (!name || !job) return setTried(true)
-    setSubmitError(undefined)
     const handles = draft.handles.map((line) => line.trim()).filter(Boolean).slice(0, 5)
     const payload = {
       name,
@@ -149,22 +154,19 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
       connectors: [],
       budget_replies: draft.budget_replies,
     }
-    try {
-      if (saved) {
-        const updated = await updateAgent.mutateAsync({ id: saved.id, patch: { ...payload, rev: saved.rev } })
-        void navigate({ to: "/agents/crew/$id", params: { id: updated.id } })
-      } else {
-        const created = await createAgent.mutateAsync(payload)
-        void navigate({ to: "/agents/crew", search: { saved: created.id } })
-      }
-    } catch (error) {
-      setSubmitError(crewErrorText(error, "Couldn't save agent."))
+    if (saved) {
+      updateAgent.mutate({ id: saved.id, patch: { ...payload, rev: saved.rev } })
+      void navigate({ to: "/agents/crew/$id", params: { id: saved.id } })
+    } else {
+      const id = "pending-" + newIntentID()
+      createAgent.mutate(payload, id)
+      void navigate({ to: "/agents/crew", search: { saved: id } })
     }
   }
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <form noValidate aria-label={saved ? saved.name : "New agent"} className={cn(pane, "gap-(--s5)")} onSubmit={(event) => void onSubmit(event)}>
+      <form noValidate aria-label={saved ? saved.name : "New agent"} className={cn(pane, "gap-(--s5)")} onSubmit={onSubmit}>
         <div className="flex flex-col items-start gap-(--s2)">
           {saved ? <Link to="/agents/crew/$id" params={{ id: saved.id }} data-ui="toolbar.back" className={word}>‹ {saved.name}</Link>
             : <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>}
@@ -249,9 +251,8 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
             </div>
           </div>
         </details>
-        {submitError && <FieldError>{submitError}</FieldError>}
         <div className="flex items-center gap-(--s5)">
-          <button type="submit" disabled={saving} className={primary}>Save</button>
+          <button type="submit" className={primary}>Save</button>
           <Link to="/agents/crew" className={quiet}>Cancel</Link>
         </div>
         {saved && (

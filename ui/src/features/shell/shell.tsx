@@ -1,8 +1,6 @@
 import type { ReactNode } from "react"
 import { lazy, Suspense, useEffect, useState } from "react"
 import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
-import { Announcement } from "@/components/kit/feedback"
-import { useDiscovering } from "@/features/machines/queries"
 import { sessionsQuery, useListedSessions } from "@/features/sessions/queries"
 import { nextNeedsYou } from "@/features/sessions/session-status"
 import { AppWindow } from "@/components/kit/window"
@@ -20,7 +18,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   useAttention()
   useDetailHeadingFocus()
   useViewEnter()
-  const discovering = useDiscovering()
   // The palette's starting query while open; null while closed.
   const [palette, setPalette] = useState<string | null>(null)
   return (
@@ -38,7 +35,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           Skip to content
         </a>
         <main id="main" tabIndex={-1} className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] outline-none">{children}</main>
-        {discovering && <span className="sr-only"><Announcement>Discovering machines…</Announcement></span>}
         <ShellCommands palette={palette} setPalette={setPalette} />
       </AppWindow>
     </ToolbarProvider>
@@ -81,11 +77,11 @@ function useDetailHeadingFocus() {
   }), [router])
 }
 
-// ⌘1–2 fire even from inputs and the terminal.
+// Numbered view shortcuts work from inputs and the terminal.
 function useShellShortcuts() {
   const navigate = useNavigate()
   useEffect(() => {
-    // G then 1–2, outside text fields: plain keys, which no browser, OS or password manager takes.
+    // G then a number, outside text fields: plain keys, which no browser, OS or password manager takes.
     let goAt = -Infinity
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -116,8 +112,9 @@ function useShellShortcuts() {
   }, [navigate])
 }
 
-// Loaded on first open, so the palette stays out of the initial bundle.
-const CommandPalette = lazy(() => import("./command-palette"))
+// The palette stays out of the initial bundle and is warmed with the views.
+export const preloadCommandPalette = () => import("./command-palette")
+const CommandPalette = lazy(preloadCommandPalette)
 const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform)
 
 // ⌘K opens the palette; elsewhere Ctrl+K, or Ctrl+Shift+K in a terminal, where Ctrl+K is the shell's kill-line.
@@ -130,6 +127,12 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
   const machine = view === "system" ? params.machine : undefined
   const openKey = params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
   useEffect(() => {
+    const openMachineShell = (id: string) => {
+      void api<SessionInfo>("/api/sessions", { machine: id, body: { transport: "shell", place: "home" } }).then(
+        (shell) => navigate({ to: "/sessions/$machine/$sessionId", params: { machine: id, sessionId: shell.id } }),
+        (error: Error) => hud.error(`Couldn't open the machine's shell: ${error.message}`, () => openMachineShell(id), error),
+      )
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as Element | null
       const inTerminal = Boolean(target?.closest?.(".xterm"))
@@ -152,10 +155,7 @@ function ShellCommands({ palette, setPalette }: { palette: string | null; setPal
           if (event.repeat) return
           trackUse(command === "new" ? "key.terminal-new" : "key.terminal")
           if (machine) {
-            void api<SessionInfo>("/api/sessions", { machine, body: { transport: "shell", place: "home" } }).then(
-              (shell) => navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: shell.id } }),
-              (error: Error) => hud.error(`Couldn't open the machine's shell. ${error.message}`),
-            )
+            openMachineShell(machine)
           } else {
             const chat = queueLastChatTerminal(command)
             if (!chat) return

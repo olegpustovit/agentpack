@@ -1,6 +1,8 @@
+import { RowSkeleton } from "@/components/kit/feedback"
+import { traceOf } from "@/lib/api"
 import { Link, useParams } from "@tanstack/react-router"
 import { useState } from "react"
-import { useCrewAgents } from "@/features/crew/queries"
+import { crewErrorText, useCrewAgents } from "@/features/crew/queries"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
@@ -11,7 +13,7 @@ import { Faces } from "./faces"
 import { byAttention, useCrewThreads } from "./queries"
 
 export function ThreadList() {
-  const { threads } = useCrewThreads()
+  const { threads, data, error, isPending, refetch } = useCrewThreads()
   const { allAgents } = useCrewAgents()
   const { sessions } = useListedSessions()
   const { threadId } = useParams({ strict: false }) as { threadId?: string }
@@ -27,6 +29,10 @@ export function ThreadList() {
       <ColumnHead view="agents" find={find} onFind={setFind} findLabel="Find a thread" findHint="Title, agent, words"
         create={<Link to="/agents/new-thread" data-ui="sidebar.new-thread" className={headWord}>New</Link>} />
       <nav aria-label="Threads" className="min-h-0 flex-1 overflow-y-auto">
+        {isPending && <RowSkeleton lines={2} className="mx-(--margin)" />}
+        {!data && error && <p role="alert" className="px-(--s5) py-3">Couldn't load threads: {crewErrorText(error)}{traceOf(error) && <> · <code>{traceOf(error)}</code></>}
+          {" "}<button type="button" className={headWord} onClick={() => void refetch()}>Retry</button>
+        </p>}
         {rows.map((thread) => {
           const ask = thread.asks > 0
           const asker = ask ? (thread.asking_agent ?? thread.lead) : undefined
@@ -55,7 +61,7 @@ export function ThreadList() {
             </div>
           )
         })}
-        {needle && rows.length === 0 && <p className="px-(--s5) py-3 text-(length:--t-body) text-(--text2) max-[760px]:px-(--margin)">No thread matches.</p>}
+        {needle && data && rows.length === 0 && <p className="px-(--s5) py-3 text-(length:--t-body) text-(--text2) max-[760px]:px-(--margin)">No thread matches.</p>}
       </nav>
     </div>
   )

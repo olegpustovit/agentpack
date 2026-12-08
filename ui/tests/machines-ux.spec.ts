@@ -120,13 +120,13 @@ test("MAC-05 update job keeps its progress across navigation and verifies the re
 
   await page.goto("/machines/n2")
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
-  await expect(page.getByText(/Updating to 0\.15\.0/)).toBeVisible()
+  await expect(page.locator('[data-slot="thread-working"]').getByText("Downloading")).toBeVisible()
 
   // Navigate to Machines in the same tab while the update is running.
   await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: /^machines$/i }).click()
   const row = page.getByRole("list", { name: "Machines" }).getByRole("listitem").filter({ hasText: "birch" })
   await page.clock.fastForward("00:03")
-  await expect(row).toContainText("updating · Downloading…")
+  await expect(row.locator('[data-slot="thread-working"]')).toContainText("Downloading")
 
   // Version bump marks Verified.
   currentVersion = "0.15.0"
@@ -134,7 +134,8 @@ test("MAC-05 update job keeps its progress across navigation and verifies the re
   await page.clock.fastForward("00:03")
   await expect(row).toContainText("0.15.0")
   await row.getByRole("link", { name: "birch" }).click()
-  await expect(page.getByText("Now running 0.15.0.")).toBeVisible()
+  await expect(page.getByRole("region", { name: "This machine", exact: true })).toContainText("0.15.0")
+  await expect(page.locator('[data-slot="thread-working"]')).toHaveCount(0)
 })
 
 test("MAC-05 update timeout offers the update again and links Problems", async ({ page }) => {
@@ -142,11 +143,12 @@ test("MAC-05 update timeout offers the update again and links Problems", async (
   await mockMachines(page)
   await page.goto("/machines/n2")
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
-  await expect(page.getByText(/Updating to 0\.15\.0/)).toBeVisible()
+  await expect(page.locator('[data-slot="thread-working"]').getByText("Downloading")).toBeVisible()
   await page.clock.fastForward("05:00")
   await expect(page.getByText("No new version reported yet.")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Update to 0.15.0" })).toBeEnabled()
-  await expect(page.getByRole("link", { name: "Problems" })).toBeVisible()
+  const timeout = page.getByRole("alert").filter({ hasText: "No new version reported yet." })
+  await expect(timeout.getByRole("button", { name: "Retry" })).toBeEnabled()
+  await expect(timeout.getByRole("link", { name: "Problems" })).toBeVisible()
 })
 
 test("MAC-06 distinguishes an undiscovered machine from an unknown one", async ({ page }) => {
@@ -159,8 +161,8 @@ test("MAC-06 distinguishes an undiscovered machine from an unknown one", async (
   })
 
   await page.goto("/machines/ghost-box")
-  await expect(page.getByText("Looking for ghost-box…")).toBeVisible()
+  await expect(page.getByRole("main").locator('.progress-line').first()).toBeVisible()
   releaseNodes()
   await expect(page.getByText("Not on this mesh")).toBeVisible()
-  await expect(page.locator('[data-slot="page"]').getByRole("link", { name: "Machines", exact: true })).toBeVisible()
+  await expect(page.getByText("Not on this mesh").locator("..").getByRole("link", { name: "Machines", exact: true })).toBeVisible()
 })

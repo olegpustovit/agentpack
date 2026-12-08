@@ -1,6 +1,7 @@
 import { useOwner } from "@/features/threads/queries"
 import type { KeyboardEvent, MouseEvent } from "react"
 import { Link } from "@tanstack/react-router"
+import { Pending, Working } from "@/components/kit/feedback"
 import { copyText } from "@/lib/hud"
 import { Menu, MenuContent, MenuItem, MenuTrigger, RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { ContextMenuSeparator } from "@/components/ui/context-menu"
@@ -11,14 +12,13 @@ import { cn } from "@/lib/utils"
 import { buildList, lastActivity, rowKey, sessionLabel, shortTitle, type ListedSession } from "./group"
 import { useListedSessions } from "./queries"
 import { InlineRename } from "./inline-rename"
-import { openWaits, sessionGlyphState, sessionStatusWord, useSteadyGlyph, waitingWord } from "./session-status"
+import { openWaits, sessionGlyphState, sessionStatusWord, waitingWord } from "./session-status"
 import { quiet } from "./galley"
 import { sessionRules } from "./rules"
 
 export type RowActions = {
   rename: () => void
   restart: () => void
-  resume: () => void
   stop: () => void
   move: () => void
   close: () => void
@@ -37,9 +37,7 @@ function menuEntries(session: ListedSession, selected: boolean, actions: RowActi
   const rules = sessionRules(session)
   return [
     { label: "Rename…", shortcut: "F2", disabled: !rules.rename, run: actions.rename },
-    rules.resume
-      ? { label: "Resume", disabled: false, run: actions.resume }
-      : { label: "Restart…", disabled: !rules.restart, run: actions.restart },
+    { label: "Restart…", disabled: !rules.restart || (session.transport === "acp" && !session.state.running), run: actions.restart },
     { label: "Stop agent…", disabled: !rules.stop, run: actions.stop },
     { label: "Move to…", disabled: !rules.move, run: actions.move, ui: "row.move" },
     // A chat has no terminal to reconnect or close.
@@ -118,20 +116,19 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
   /** A repeated title's start time, said instead of its age. */
   started?: string
 }) {
-  const state = useSteadyGlyph(sessionGlyphState(session), session.transport === "acp")
+  const state = sessionGlyphState(session)
   const minute = useNow(true, 60_000)
   const needs = state === "needsYou"
-  const working = state === "running" && !stopping
+  const working = (state === "running" || state === "restarting") && !stopping
+  const pending = state === "starting" || stopping || Boolean(session.pendingIntents)
+  const since = Date.parse(session.last_used ?? session.started_at ?? "") || undefined
   const child = via !== undefined
   const at = lastActivity(session)
   const status = sessionStatusWord(session, stopping)
   const word = needs ? "needs you"
-    : stopping ? "stopping"
-    : state === "running" ? "working"
-    : state === "starting" ? "starting"
     : state === "waiting" ? waitingWord(openWaits(session, minute), minute)?.toLowerCase()
     // An ended chat says when, not "Stopped": the next message resumes it. A stopped terminal says so.
-    : status && !(session.transport === "acp" && status.startsWith("Stopped")) ? status.toLowerCase() : at && shortAge(new Date(at), minute)
+    : status ? status.toLowerCase() : at && shortAge(new Date(at), minute)
   // A build is anonymous work; the personal agent that started it is named, never drawn.
   const by = useOwner(session.id)?.name
   const meta = child ? [via && `via ${via}`, needs || state === "running" ? word : started ?? word].filter(Boolean).join(" · ")
@@ -171,18 +168,19 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
             >
               {child ? (
                 <>
-                  <span className={cn("min-w-0 flex-1 truncate text-(length:--t-body)", needs ? "font-bold" : selected && "font-[650]")}>{title}</span>
-                  <span className={cn("max-w-[45%] shrink-0 truncate text-(length:--t-meta) tabular-nums", needs || state === "running" ? "font-semibold text-(--text)" : "text-(--text2)")}>{meta}</span>
+                  <span className={cn("min-w-0 flex-1 truncate text-(length:--t-body)", needs ? "font-bold" : selected && "font-[650]")}><Pending pending={pending}>{title}</Pending></span>
+                  <div className={cn("flex max-w-[45%] shrink-0 items-center gap-(--s2) text-(length:--t-meta) tabular-nums", needs || working ? "font-semibold text-(--text)" : "text-(--text2)")}>
+                    {working && <Working label="Working" since={since} />}<span className="truncate">{meta}</span>
+                  </div>
                 </>
               ) : (
-                <span className="min-w-0 flex-1">
-                  <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}>{title}</span>
-                  <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
-                    {/* Working is the one state in ink, with a slow sweep: the list never regroups to say it. */}
-                    {working && <><span className="working font-semibold">Working</span>{meta && " · "}</>}
-                    {meta}
-                  </span>
-                </span>
+                <div className="min-w-0 flex-1">
+                  <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}><Pending pending={pending}>{title}</Pending></span>
+                  <div className="flex items-center gap-(--s2) text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
+                    {working && <Working label="Working" since={since} className="inline-flex" />}{working && meta && " · "}
+                    <span className="truncate">{meta}</span>
+                  </div>
+                </div>
               )}
             </Link>
           )}

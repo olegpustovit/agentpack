@@ -37,6 +37,13 @@ export function readableError(text: string, status: number): string {
   return status >= 502 && status <= 504 ? "The machine didn't answer. It may be offline or restarting." : "Something went wrong on the machine. Try again."
 }
 
+// The trace of a failed request: the gateway's for an answer, this browser's for a request that never got one.
+const traces = new WeakMap<object, string>()
+export function traceOf(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined
+  return (error instanceof ApiError ? error.headers?.get("X-Agentpack-Trace") : undefined) || traces.get(error)
+}
+
 // The error a failed response carries: the gateway's JSON error, or its plain text.
 export function responseError(res: Response, text: string, method = "GET"): ApiError {
   let error = ""
@@ -80,14 +87,20 @@ async function send(path: `/api/${string}`, opts: ApiOptions) {
     res = await fetch(url, { method, headers, body: opts.upload ?? (hasBody ? JSON.stringify(opts.body) : undefined), signal: opts.signal })
   } catch (error) {
     recordAPI(method, path, traceparent, 0, error)
+    if (typeof error === "object" && error !== null) traces.set(error, traceparent.slice(3, 35))
     throw error
   }
   recordAPI(method, path, traceparent, res.status)
   if (res.status === 401 && path !== "/api/login" && path !== "/api/claim") onUnauthorized()
-  if (!res.ok) throw responseError(res, await res.text().catch(() => ""), method)
+  if (!res.ok) {
+    const error = responseError(res, await res.text().catch(() => ""), method)
+    traces.set(error, traceparent.slice(3, 35))
+    throw error
+  }
   const text = () =>
     res.text().catch((error: unknown) => {
       recordAPI(method, path, traceparent, 0, error)
+      if (typeof error === "object" && error !== null) traces.set(error, res.headers.get("X-Agentpack-Trace") || traceparent.slice(3, 35))
       throw error
     })
   return { res, text }

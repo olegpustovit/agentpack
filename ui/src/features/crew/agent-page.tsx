@@ -1,16 +1,17 @@
+import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { Fragment, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { head, hero, meta, pane, pick, quiet, word } from "@/features/sessions/galley"
 import { useCrewThreads } from "@/features/threads/queries"
-import { LOCAL } from "@/lib/api"
+import { LOCAL, traceOf } from "@/lib/api"
 import { harnessName, shortAge } from "@/lib/format"
 import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
 import { Ledger, yours } from "./ledger"
-import { projectLabel, useCrewAgents, useCrewWakes, useRunWake, useUpdateWake, wakeWhen, type CrewAgent, type CrewWake } from "./queries"
+import { crewErrorText, projectLabel, useCrewAgents, useCrewWakes, useRunWake, useUpdateWake, wakeWhen, type CrewAgent, type CrewWake } from "./queries"
 
 function formatStamp(value: string | undefined, now: number): string | undefined {
   if (!value) return undefined
@@ -57,7 +58,7 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
   return (
     <li className={cn("flex min-h-(--row-h-2) items-center gap-(--s5) py-(--s2)", paused && yours)}>
       <div className="min-w-0 flex-1">
-        <p className="text-(length:--t-body) leading-5">{wake.name} <span className="text-(--text2)">· {when}</span></p>
+        <p className="text-(length:--t-body) leading-5"><Pending pending={updateWake.isPending}>{wake.name} <span className="text-(--text2)">· {when}</span></Pending></p>
         {paused && (
           <p className="flex items-baseline gap-(--s3) text-(length:--t-meta) leading-5">Paused after {wake.failures} failures ·
             <button type="button" aria-label={`Resume ${wake.name}`} className="cursor-pointer font-bold hover:bg-(--press) max-[760px]:min-h-(--ctl)"
@@ -69,8 +70,9 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
           {wake.enabled && next && <>next {next}{last ? " · " : ""}</>}
           {last && <>last {last}</>}
         </p>
+        {runWake.isPending && <Working label="Running trigger" since={runWake.submittedAt} />}
       </div>
-      <button type="button" aria-label={`Run ${wake.name} now`} className={cn(quiet, "shrink-0")} onClick={() => runWake.mutate(wake.id)}>Run now</button>
+      <button type="button" aria-label={`Run ${wake.name} now`} className={cn(quiet, "shrink-0")} onClick={() => { if (!runWake.isPending) runWake.mutate(wake.id) }}>Run now</button>
       {!paused && (
         <button type="button" role="switch" aria-checked={wake.enabled} aria-label={name}
           className={cn(pick, "min-h-(--ctl) w-8 shrink-0 cursor-pointer text-right text-(length:--t-small) hover:bg-(--press)", !wake.enabled && "text-(--text2)!")}
@@ -81,8 +83,10 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
 }
 
 export function AgentPage({ id }: { id: string }) {
-  const { allAgents, isPending } = useCrewAgents()
-  const { wakes } = useCrewWakes()
+  const agents = useCrewAgents()
+  const { allAgents, isPending } = agents
+  const wakeQuery = useCrewWakes()
+  const { wakes } = wakeQuery
   const machines = useMachines()
   const identity = useQuery(identityQuery).data
   const now = useNow(true, 60_000)
@@ -101,15 +105,25 @@ export function AgentPage({ id }: { id: string }) {
             <div className="flex w-full items-center gap-(--s4)">
               <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={48} />
               <div className="min-w-0 flex-1">
-                <h1 tabIndex={-1} className={hero}>{agent.name}</h1>
+                <h1 tabIndex={-1} className={hero}><Pending pending={Boolean(agent.pending)}>{agent.name}</Pending></h1>
                 <p className="text-(length:--t-body) wrap-anywhere">{agent.job}</p>
               </div>
-              <Link to="/agents/crew/$id" params={{ id }} search={{ edit: "1" }} className={word}>Edit</Link>
+              {!agent.pending && <Link to="/agents/crew/$id" params={{ id }} search={{ edit: "1" }} className={word}>Edit</Link>}
             </div>
-          ) : !isPending ? <h1 tabIndex={-1} className={hero}>No such agent</h1> : null}
+          ) : isPending ? <RowSkeleton lines={2} className="w-full px-0" /> : agents.error ? (
+            <p role="alert">Couldn't load agent: {crewErrorText(agents.error)}{traceOf(agents.error) && <> · <code>{traceOf(agents.error)}</code></>}
+              {" "}<button type="button" className={word} onClick={() => void agents.refetch()}>Retry</button>
+            </p>
+          ) : <h1 tabIndex={-1} className={hero}>No such agent</h1>}
         </div>
         {agent && <>
           <Charter agent={agent} machineName={machineName} />
+          {wakeQuery.isPending && <RowSkeleton className="px-0" />}
+          {!wakeQuery.data && wakeQuery.error && (
+            <p role="alert">Couldn't load triggers: {crewErrorText(wakeQuery.error)}{traceOf(wakeQuery.error) && <> · <code>{traceOf(wakeQuery.error)}</code></>}
+              {" "}<button type="button" className={word} onClick={() => void wakeQuery.refetch()}>Retry</button>
+            </p>
+          )}
           {own.length > 0 && (
             <section aria-label="Triggers">
               <h2 className={head}>Triggers</h2>

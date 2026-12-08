@@ -17,7 +17,7 @@ function arrows(event: KeyboardEvent<HTMLElement>) {
 }
 
 // A word that opens its choices: at most seven, then type to filter.
-export function Picker({ label, value, current, items, onPick, className, search, onSearch, foot, panel, open, onOpenChange, shown = SHOWN }: {
+export function Picker({ label, value, current, items, onPick, className, search, onSearch, foot, panel, empty, open, onOpenChange, shown = SHOWN }: {
   label: string
   value: string
   current?: string
@@ -30,6 +30,7 @@ export function Picker({ label, value, current, items, onPick, className, search
   foot?: { label: string; onClick: () => void; close?: boolean }[]
   // Replaces the list, e.g. the folder browser.
   panel?: ReactNode
+  empty?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
   // How many choices show before typing is needed.
@@ -69,7 +70,7 @@ export function Picker({ label, value, current, items, onPick, className, search
               {item.detail && <span className={cn(meta, "max-w-[55%] shrink-0 truncate font-normal")}>{item.detail}</span>}
             </button>
           ))}
-          {matched.length === 0 && <p className={cn(meta, "px-(--s4) py-(--s2)")}>Nothing matches.</p>}
+          {matched.length === 0 && (empty ?? <p className={cn(meta, "px-(--s4) py-(--s2)")}>Nothing matches.</p>)}
           {foot?.map((item) => <button key={item.label} type="button" onClick={() => { if (item.close) setOpen(false); item.onClick() }} className={cn(row, "text-(--text2)")}>{item.label}</button>)}
         </>}
       </PopoverContent>

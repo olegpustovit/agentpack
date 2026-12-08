@@ -3,15 +3,17 @@ import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/re
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
 import { terminalPool } from "@/features/terminal/pool"
-import { LOCAL } from "@/lib/api"
+import { useQueryClient } from "@tanstack/react-query"
+import { RowSkeleton } from "@/components/kit/feedback"
+import { LOCAL, traceOf } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { label } from "./galley"
-import { projectPage, useSessionCommands } from "./actions"
+import { projectPage, usePendingSessionMoves, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
 import { buildList, rowKey, type Family, type ListedSession } from "./group"
 import { matchesFind, OlderChats } from "./history"
 import { PendingInstalls } from "./pending-installs"
-import { useListedSessions } from "./queries"
+import { sessionsQuery, useListedSessions } from "./queries"
 import { sessionRules } from "./rules"
 import { SessionActionAlert } from "./session-action-alert"
 import { SessionRow, type RowActions } from "./session-row"
@@ -42,10 +44,17 @@ function readFolded(): string[] {
 }
 
 export function SessionList() {
-  const { machines, queries, sessions } = useListedSessions()
+  const { machines, queries, sessions: stored } = useListedSessions()
+  const moves = usePendingSessionMoves()
+  const moveByID = new Map(moves.map((item) => [item.row.id, item]))
+  const sessions = stored.map((row): ListedSession => {
+    const move = moveByID.get(row.id)
+    return move ? { ...row, machine: move.to, machineName: move.machineName, pendingIntents: { ...row.pendingIntents, state: move.id } } : row
+  })
   const params = useParams({ strict: false })
   const navigate = useNavigate()
   const router = useRouter()
+  const queryClient = useQueryClient()
   const search = useSearch({ strict: false }) as { q?: string; on?: string; new?: string }
   const [find, setFindState] = useState<string | null>(search.q ?? kept.find)
   const [open, setOpenState] = useState(kept.open)
@@ -82,26 +91,17 @@ export function SessionList() {
   const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
-  const [closing, setClosing] = useState<ReadonlySet<string>>(new Set())
   // Shift-click or Shift+arrow picks a range of rows for one Close.
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [anchor, setAnchor] = useState<string | undefined>(undefined)
-  const commands = useSessionCommands((session, pending) => {
-    const key = rowKey(session)
-    setClosing((current) => {
-      const next = new Set(current)
-      if (pending) next.add(key)
-      else next.delete(key)
-      return next
-    })
-  })
+  const commands = useSessionCommands()
   // New chat covers the route's chat, so no row is selected then.
   const routeKey = search.new !== "1" && params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
 
   const list = buildList(sessions)
   const query = find?.trim() ?? ""
   const busy = (session: ListedSession) => ["needsYou", "running", "starting"].includes(sessionGlyphState(session))
-  const listed = (session: ListedSession) => !closing.has(rowKey(session)) && (!search.on || session.machine === search.on)
+  const listed = (session: ListedSession) => (!search.on || session.machine === search.on)
   // What a family shows now: while finding, only matches (closed ones too, as History); otherwise open
   // roots, and a closed root while one of its chats still works. A hit inside a family opens it.
   type Shown = { family: Family; chats: Family["chats"]; open: boolean }
@@ -217,10 +217,6 @@ export function SessionList() {
     return {
       rename: () => setRenamingKey(rowKey(row)),
       restart: () => setConfirm({ kind: "restart", rows: [row] }),
-      resume: () => {
-        void commands.resume(row)
-        if (!selected) openRow(row)
-      },
       stop: () => setConfirm({ kind: "stop", rows: [row] }),
       move: () => setSheet({ kind: "move", row }),
       close: () => requestClose(row),
@@ -333,9 +329,12 @@ export function SessionList() {
             {(query || strays) && stray.map(familyRows)}
           </section>
         )}
+        {queries.firstLoadPending && visible.length === 0 && <RowSkeleton lines={2} className="mx-(--margin)" />}
         {Object.entries(queries.errors).map(([id, error]) => (
           <p key={id} role="alert" className="px-(--s5) py-3 text-(length:--t-body) text-(--danger) max-[760px]:px-(--margin)">
             {`Couldn't load sessions from ${machines.find((machine) => machine.id === id)?.name ?? id}: ${error.message}`}
+            {traceOf(error) && <> · Trace {traceOf(error)}</>}{" "}
+            <button type="button" className={headWord} onClick={() => void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })}>Retry</button>
           </p>
         ))}
         {!queries.firstLoadPending && visible.length === 0 && Object.keys(queries.errors).length === 0 && (

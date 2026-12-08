@@ -4,7 +4,7 @@ import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, t
 import { Copy, Quote, Search } from "lucide-react"
 import { RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { Spinner } from "@/components/kit/feedback"
+import { Pending, Working } from "@/components/kit/feedback"
 import { LOCAL } from "@/lib/api"
 import { copyText, useCopied } from "@/lib/hud"
 import { SignInCard } from "@/features/agents/sign-in"
@@ -674,7 +674,7 @@ function AgentBlock({
 function CompactionBlock({ item }: { item: ThreadItem }) {
   const compaction = item.data as CompactionPayload
   if (compaction.error) return <p role="alert" className="text-(length:--t-meta) text-(--danger)">Context compaction failed: {compaction.error}</p>
-  return compaction.status === "in_progress" ? <p className="text-(length:--t-meta) text-(--text2)">Compacting context</p> : null
+  return null
 }
 
 function ThreadItemView({
@@ -687,6 +687,7 @@ function ThreadItemView({
   onFork,
   onRetry,
   onSignedIn,
+  onRetryStart,
   onOpenChat,
   last,
   streaming,
@@ -702,6 +703,7 @@ function ThreadItemView({
   onFork?: () => void
   onRetry?: () => void
   onSignedIn?: () => void
+  onRetryStart?: (trace: string) => void
   onOpenChat?: (from: PromptFrom) => void
   last?: boolean
   streaming?: boolean
@@ -709,8 +711,10 @@ function ThreadItemView({
   meta?: string
 }) {
   switch (item.kind) {
-    case "user_message_chunk":
-      return <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
+    case "user_message_chunk": {
+      const message = <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
+      return item.pending ? <Pending pending className="block">{message}</Pending> : message
+    }
     case "agent_message_chunk": {
       const attachments = chunkAttachments(item.data as TextChunkPayload)
       const text = chunkText(item.data)
@@ -743,6 +747,10 @@ function ThreadItemView({
         <div data-slot="conversation-divider" className="flex flex-col gap-(--s1) text-center text-(length:--fs-xs) text-(--fg3)">
           {notice.title && <p className="font-medium text-(--fg2)">{notice.title}</p>}
           {notice.description && <p>{noticeText(notice.description)}</p>}
+          {notice.trace_id && <p className="select-all font-mono">Trace {notice.trace_id}</p>}
+          {notice.code === "start_preparation_failed" && notice.trace_id && onRetryStart && (
+            <p><Button type="button" size="sm" onClick={() => onRetryStart(notice.trace_id!)}>Retry</Button></p>
+          )}
         </div>
       )
     }
@@ -839,6 +847,7 @@ export function livePhase(items: ThreadItem[], subagents: Record<string, Subagen
   const running = Object.values(subagents).filter(subagentRunning).length
   if (running > 0) return { label: `${running} ${running === 1 ? "helper" : "helpers"} working` }
   const last = items.findLast((item) => item.kind !== "plan" && item.kind !== "goal")
+  if (last?.kind === "compaction" && (last.data as CompactionPayload).status === "in_progress") return { label: "Compacting context", since: last.ts }
   if (last?.kind === "agent_thought_chunk") return { label: "Thinking", since: last.ts }
   const tool = items.findLast((item) => item.kind === "tool" && !item.script && (item.data as ToolPayload).status === "in_progress")
   if (tool) {
@@ -862,19 +871,15 @@ export function retryPhase(retry: RetryStatus, model: string | undefined, now: n
 
 export type LiveRetry = { status: RetryStatus; model?: string; actions?: ReactNode }
 
-function LiveLine({ items, subagents, turnStarted, retry }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number; retry?: LiveRetry }) {
-  const now = useNow(true)
-  const phase = retry ? retryPhase(retry.status, retry.model, now) : livePhase(items, subagents)
-  const since = retry ? phase.since : phase.since ?? turnStarted
-  const line = (
-    <p data-slot="thread-working" className="signal-progress flex min-h-(--ctl) min-w-0 items-center gap-3 text-(length:--t-meta) text-(--text2)">
-      <span className="min-w-0 truncate">{phase.label}</span>
-      {since !== undefined && <span className="shrink-0 tabular-nums">{clock(Math.max(0, now - since))}</span>}
-    </p>
-  )
+function LiveLine({ items, subagents, turnStarted, retry, step }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number; retry?: LiveRetry; step?: string }) {
+  const [shownAt] = useState(Date.now)
+  const now = useNow(retry?.status.retryAt !== undefined)
+  const phase = retry ? retryPhase(retry.status, retry.model, now) : step ? { label: step } : livePhase(items, subagents)
+  const since = phase.since ?? (retry ? retry.status.ts : turnStarted) ?? shownAt
+  const line = <Working label={phase.label} since={since} className="min-h-(--ctl) gap-3 text-(length:--t-meta) text-(--text2)" />
   if (!retry) return line
   return (
-    <div data-slot="thread-retry" role="status" className="flex min-w-0 flex-col gap-(--s2)">
+    <div data-slot="thread-retry" className="flex min-w-0 flex-col gap-(--s2)">
       {line}
       {retry.status.details && <p className="min-w-0 truncate text-(length:--fs-sm) text-(--fg3)" title={retry.status.details}>{retry.status.details}</p>}
       {retry.actions && <div className="flex flex-wrap gap-(--s2)">{retry.actions}</div>}
@@ -923,6 +928,8 @@ export function ThreadView({
   onOpenSubagent,
   onStopSubagent,
   onSignedIn,
+  onRetryStart,
+  phase,
   onOpenChat,
   authHarness,
   scrollRef,
@@ -948,6 +955,10 @@ export function ThreadView({
   onStopSubagent?: (id: string) => void
   /** Starts the chat once its agent is signed in; only the latest sign-in notice offers it. */
   onSignedIn?: () => void
+  /** Retries a start whose clone or worktree failed; only the latest such notice offers it. */
+  onRetryStart?: (trace: string) => void
+  /** The chat's agent is starting or resuming: the working line shows this step before the turn. */
+  phase?: string
   /** Opens the chat that sent a message with ask or reply. */
   onOpenChat?: (from: PromptFrom) => void
   authHarness?: string
@@ -962,6 +973,7 @@ export function ThreadView({
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
   const signIn = signInNotice(items)
+  const prepFailure = items.findLast((item) => item.kind === "divider" && (item.data as NoticePayload).code === "start_preparation_failed")
   const fresh = (item: ThreadItem) => animateAfter !== undefined && item.seq !== undefined && item.seq > animateAfter
   const permission = (item: ThreadItem) => (
     <fieldset disabled={readOnly} className="min-w-0">
@@ -972,7 +984,7 @@ export function ThreadView({
   const entries = groupItems(items, subagents).filter((entry) => {
     if (Array.isArray(entry) || "cards" in entry) return true
     if (entry.kind === "divider") return (entry.data as NoticePayload).title !== "Context compacted"
-    if (entry.kind === "compaction") { const data = entry.data as CompactionPayload; return Boolean(data.error) || data.status === "in_progress" }
+    if (entry.kind === "compaction") return Boolean((entry.data as CompactionPayload).error)
     return !(pinRequests && isOpenRequest(entry))
   })
   const virtual = scrollRef !== undefined && entries.length > 80
@@ -1059,7 +1071,7 @@ export function ThreadView({
     else instance?.scrollToOffset(previousOffset.current)
   }, [canAnchor])
   if (items.length === 0) {
-    return working ? <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} /> : <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No messages yet.</p>
+    return working || phase ? <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} step={phase} /> : <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No messages yet.</p>
   }
 
   // When an agent reply follows a run of work, the run lasted until that reply began.
@@ -1114,6 +1126,7 @@ export function ThreadView({
           onFork={onFork}
           onRetry={isLastAgent ? retry : undefined}
           onSignedIn={entry === signIn ? onSignedIn : undefined}
+          onRetryStart={entry === prepFailure ? onRetryStart : undefined}
           onOpenChat={onOpenChat}
           last={isLastAgent && !working}
           streaming={isLastAgent && working}
@@ -1140,7 +1153,7 @@ export function ThreadView({
           ))}
         </div>
       ) : entries.map((entry, index) => <div key={index} className={spaceAfter(entry, entries[index + 1])}>{renderEntry(entry, index)}</div>)}
-      {working && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} />}
+      {(working || phase) && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} step={phase} />}
     </div>
   )
 }

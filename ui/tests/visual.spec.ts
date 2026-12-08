@@ -346,6 +346,7 @@ test.describe("a peer on an older version", () => {
     // Peer has no /api/projects.
     await page.route("**/api/projects**", unlessPeer([], "404 page not found", 404))
     await page.route("**/api/machine?**", unlessPeer({}, "404 page not found", 404))
+    await page.route("**/api/worktrees?**", unlessPeer({ git: true, worktrees: [] }, "404 page not found", 404))
   }
 
   test("Machines asks for an update, with no raw 404", async ({ page }) => {
@@ -371,8 +372,10 @@ test("a stop in progress shows on its row until it finishes", async ({ page, isM
   await wrapper.getByRole("button", { name: /^More actions/ }).click()
   await page.getByRole("menuitem", { name: "Stop agent…" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Stop agent" }).click()
-  await expect(wrapper).toContainText("stopping")
+  const pending = wrapper.locator('[data-pending="true"]')
+  await expect(pending).toBeVisible()
+  await expect(wrapper.getByRole("link")).toBeEnabled()
   finish()
-  await expect(wrapper).not.toContainText("stopping")
+  await expect(pending).toHaveCount(0)
 })
 

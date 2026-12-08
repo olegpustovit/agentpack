@@ -44,7 +44,7 @@ export type PaletteEntry = {
   run: () => void
 }
 export type PaletteGroup = { value: string; items: PaletteEntry[] }
-type Review = { kind: "close" | "stop"; session: ListedSession } | { kind: "pull-request" }
+type Review = { kind: "close" | "stop"; session: ListedSession } | { kind: "pull-request"; branch: string }
 
 // Every word must appear in the label or detail. The label beginning with the query ranks first, then a
 // word of the label beginning with it, then the label containing it, then a detail-only match.
@@ -77,12 +77,12 @@ const shortcuts: [string, string][] = [
   ["Toggle terminal", `${mod}J / Ctrl+\``],
   ["New shell", "Ctrl+Shift+`"],
   ["Next session that needs you", isMac ? "⌘⇧J" : "Ctrl+Shift+J"],
-  ["Sessions, System", isMac ? "G then 1–2, ⌥⌘1–2, or ⌘1–2 where the browser allows" : "G then 1–2, or Ctrl+1–2"],
-  ["Toggle the sidebar", isMac ? "⌥⌘\\ or ⌘\\" : "Ctrl+\\"],
+  ["Agents, Build, System", isMac ? "G then 1–3, or ⌥⌘1–3" : "G then 1–3, or Ctrl+1–3"],
   ["Filter the list", `${mod}F`],
   ["Rename a session", "F2"],
   ["Answer a permission card", "Tab, then Enter on your choice"],
-  ["Send a message, start a session", `${mod}↵`],
+  ["Send a message, start a chat", "Enter"],
+  ["Interrupt with a queued message", `${mod}↵`],
   ["List shortcuts", "?"],
 ]
 
@@ -126,6 +126,13 @@ export default function CommandPalette({
     if (!current || !sessionRules(current)[kind]) return
     if (kind === "close") closeSession(current)
     else void commands.stop(current)
+  }
+
+  function compact(session: ListedSession) {
+    void api(`/api/sessions/${encodeURIComponent(session.id)}/conversation/prompt`, { machine: session.machine, method: "POST", body: { text: "/compact" } }).then(
+      () => queryClient.invalidateQueries({ queryKey: ["conversation", session.machine, session.id] }),
+      (error: unknown) => hud.error(`Couldn't compact ${sessionLabel(session)}: ${errorText(error)}`, () => compact(session), error),
+    )
   }
 
   function go(session: ListedSession) {
@@ -203,14 +210,15 @@ export default function CommandPalette({
         icon: <GitPullRequest aria-hidden />,
         run: () => window.open(openPullRequest, "_blank", "noopener,noreferrer"),
       })
-    } else if (checkGit && git?.available && git.worktree && !git.removed && git.branch && git.ahead > 0 && !pr.isPending) {
+    } else if (checkGit && git?.available && git.worktree && !git.removed && git.branch && git.ahead > 0) {
+      const branch = git.branch
       list.push({
         id: "pull-request",
         group: "This session",
         label: "Create pull request…",
         icon: <GitPullRequest aria-hidden />,
         review: true,
-        run: () => setReview({ kind: "pull-request" }),
+        run: () => setReview({ kind: "pull-request", branch }),
       })
     }
     // The same test the open chat applies: the agent advertised /compact, in this chat or last time.
@@ -222,14 +230,21 @@ export default function CommandPalette({
         group: "This session",
         label: "Compact context",
         icon: <Minimize2 aria-hidden />,
-        run: () =>
-          void api(`/api/sessions/${encodeURIComponent(session.id)}/conversation/prompt`, { machine: session.machine, method: "POST", body: { text: "/compact" } }).then(
-            () => queryClient.invalidateQueries({ queryKey: ["conversation", session.machine, session.id] }),
-            (error: unknown) => hud.error(`Couldn't compact ${sessionLabel(session)}: ${errorText(error)}`),
-          ),
+        run: () => compact(session),
       })
     }
     return list
+  }
+
+  if (review?.kind === "pull-request") {
+    return (
+      <ConfirmAlert open onOpenChange={(next) => { if (!next) onClose() }}>
+        <PullRequestConfirmation branch={review.branch} onConfirm={() => { onClose(); pr.mutate() }} />
+      </ConfirmAlert>
+    )
+  }
+  if (review) {
+    return <SessionActionAlert kind={review.kind} rows={[review.session]} onClose={onClose} onConfirm={() => confirmSessionAction(review)} />
   }
 
   const listingShortcuts = query.trim().startsWith("?")
@@ -297,12 +312,6 @@ export default function CommandPalette({
           )}
           <Autocomplete.Empty className="px-(--s5) py-(--s4) empty:hidden text-(length:--fs-sm) text-(--fg2)">{listingShortcuts ? null : "No matches"}</Autocomplete.Empty>
         </Autocomplete.Root>
-        {review && review.kind !== "pull-request" && (
-          <SessionActionAlert kind={review.kind} rows={[review.session]} onClose={() => setReview(undefined)} onConfirm={() => confirmSessionAction(review)} />
-        )}
-        <ConfirmAlert open={review?.kind === "pull-request" && Boolean(git?.branch)} onOpenChange={(next) => { if (!next) setReview(undefined) }}>
-          {review?.kind === "pull-request" && git?.branch && <PullRequestConfirmation branch={git.branch} onConfirm={() => { onClose(); pr.mutate() }} />}
-        </ConfirmAlert>
       </DialogContent>
     </Dialog>
   )

@@ -1,5 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Pending, RowSkeleton } from "@/components/kit/feedback"
+import { useIntent } from "@/lib/intent"
+import { LoadError } from "./panes"
 import { useRouterState } from "@tanstack/react-router"
 import { machineInfoQuery } from "@/features/machines/queries"
 import { OnOff, Row, Word, Words } from "@/features/system/row"
@@ -7,32 +10,40 @@ import { api, errorText, LOCAL, routeMissing } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { agentDefaultsQuery, settingsQuery, type AgentDefaults } from "./queries"
 
-const OmpPane = lazy(() => import("./omp-pane").then((module) => ({ default: module.OmpPane })))
+const loadOmp = () => import("./omp-pane").then((module) => ({ default: module.OmpPane }))
+const OmpPane = lazy(loadOmp)
+const defaultsScope = { id: "agent-defaults" }
 
 // How much freedom new chats get. A setting that depends on another appears only when it applies.
 export function AgentDefaultsRows() {
   const defaults = useQuery(agentDefaultsQuery)
   const settings = useQuery(settingsQuery).data
   const queryClient = useQueryClient()
-  const save = useMutation({
-    mutationFn: (change: Partial<AgentDefaults>) => api<AgentDefaults>("/api/agents/defaults", { method: "PUT", body: change }),
-    onSuccess: async (next) => {
+  const changes = useMutationState({
+    filters: { status: "pending", predicate: (mutation) => mutation.options.scope?.id === defaultsScope.id },
+    select: (mutation) => (mutation.state.variables as { input: Partial<AgentDefaults> }).input,
+  })
+  const save = useIntent({
+    scope: defaultsScope,
+    request: (change: Partial<AgentDefaults>) => api<AgentDefaults>("/api/agents/defaults", { method: "PUT", body: change }),
+    accepted: async (next) => {
       await queryClient.cancelQueries({ queryKey: agentDefaultsQuery.queryKey })
       queryClient.setQueryData(agentDefaultsQuery.queryKey, next)
       await queryClient.invalidateQueries({ queryKey: agentDefaultsQuery.queryKey })
     },
-    onError: (error, change) => hud.error(`Couldn't change agent defaults: ${errorText(error)}`, () => save.mutate(change)),
+    failed: (error, _, retry) => hud.error(`Couldn't change agent defaults: ${errorText(error)}`, retry, error),
   })
   if (defaults.error) {
     if (routeMissing(defaults.error)) return <Row label="Update this gateway to change these." />
-    return <Row label={`Couldn't load: ${defaults.error.message}`}><Word onClick={() => void defaults.refetch()}>Retry</Word></Row>
+    return <LoadError what="new chat defaults" error={defaults.error} retry={() => void defaults.refetch()} />
   }
-  if (!defaults.data) return null
-  const { agentpack_tools: tools, replace_subagents: replace, bypass_permissions: bypass, auto_approve_helpers: helpers, code_mode: code, remote_commands: remote } = defaults.data
+  if (!defaults.data) return <RowSkeleton />
+  const pending = Object.assign({}, ...changes) as Partial<AgentDefaults>
+  const { agentpack_tools: tools, replace_subagents: replace, bypass_permissions: bypass, auto_approve_helpers: helpers, code_mode: code, remote_commands: remote } = { ...defaults.data, ...pending }
   const mine = settings?.can_manage !== false
   const toggle = (label: string, key: keyof AgentDefaults, on: boolean, note?: string, indent?: boolean) => (
     <Row label={label} note={note} indent={indent}>
-      <OnOff label={label} on={on} busy={save.isPending} onChange={mine ? (next) => save.mutate({ [key]: next }) : undefined} />
+      <OnOff label={label} on={on} busy={pending[key] !== undefined} onChange={mine ? (next) => save.mutate({ [key]: next }) : undefined} />
     </Row>
   )
   return (
@@ -40,7 +51,7 @@ export function AgentDefaultsRows() {
       {bypass !== undefined && (
         <Row label="Permissions" note={bypass ? "Run commands and edit files without asking." : undefined}>
           {mine
-            ? <Words label="Permissions" value={bypass ? "never" : "ask"} items={[["ask", "Ask first"], ["never", "Never ask"]]} onChange={(next) => save.mutate({ bypass_permissions: next === "never" })} />
+            ? <Pending pending={pending.bypass_permissions !== undefined}><Words label="Permissions" value={bypass ? "never" : "ask"} items={[["ask", "Ask first"], ["never", "Never ask"]]} onChange={(next) => save.mutate({ bypass_permissions: next === "never" })} /></Pending>
             : <span className="text-(--text2)">{bypass ? "Never ask" : "Ask first"}</span>}
         </Row>
       )}
@@ -59,10 +70,11 @@ function Omp() {
   const linked = useRouterState({ select: (state) => state.location.hash === "omp" })
   const [open, setOpen] = useState(false)
   useEffect(() => { if (linked) setOpen(true) }, [linked])
+  useEffect(() => { if (installed) void loadOmp().catch(() => undefined) }, [installed])
   if (!installed && !linked) return null
   return (
     <div id="omp">
-      <Row label="Oh My Pi" detail={open && <Suspense fallback={null}><OmpPane /></Suspense>}>
+      <Row label="Oh My Pi" detail={open && <Suspense fallback={<RowSkeleton lines={2} />}><OmpPane /></Suspense>}>
         <Word aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : "Models"}</Word>
       </Row>
     </div>

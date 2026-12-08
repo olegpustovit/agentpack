@@ -26,6 +26,13 @@ export function issueStatus(issue: Pick<DiagnosticIssue, "status" | "regressed">
   return issue.status === "open" && issue.regressed ? "Regressed" : issueLabels[issue.status]
 }
 
+export type IssueChange = { action: "resolve" | "reopen" | "ignore"; version?: string; note?: string }
+
+export function pendingIssue(issue: DiagnosticIssue, change: IssueChange): DiagnosticIssue {
+  const status = { resolve: "resolved", reopen: "open", ignore: "ignored" } as const
+  return { ...issue, status: status[change.action], regressed: false, resolved_version: change.version, note: change.note }
+}
+
 export function resolutionError(version: string) {
   return version.trim() ? "" : "Enter the version containing the fix."
 }

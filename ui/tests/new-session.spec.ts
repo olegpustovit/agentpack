@@ -215,19 +215,47 @@ test("images attach to the first message, and an older machine says Needs update
   await expect(row).toBeVisible()
   await expect(sheet.locator("img[src^='blob:']")).toBeVisible()
   await send.click()
-  await expect(sheet.getByText(/^Needs update · Install a newer agentpack on .* to attach files, or remove them\.$/)).toBeVisible()
+  const activity = page.locator('[data-slot="activity"]')
+  await expect(activity).toContainText("Needs update")
   expect(starts[0]?.first_images).toEqual([{ name: "shot.png", width: 1, height: 1, data: png.toString("base64") }])
-  await expect(row).toBeVisible()
-  await sheet.getByRole("button", { name: "Remove shot.png" }).click()
-  await expect(row).toHaveCount(0)
 
-  // A 502 may have started the chat: no Needs update, and nothing to press a second time.
   answer = { status: 502, body: "remote node connection failed" }
-  await attach()
-  await send.click()
-  await expect(sheet.getByText("Launch outcome unknown. The chat may have started.")).toBeVisible()
-  await expect(send).toHaveCount(0)
+  await activity.getByRole("button", { name: "Retry" }).click()
+  await expect(activity).toContainText("remote node connection failed")
   expect(starts).toHaveLength(2)
+  expect(starts[1]?.first_images).toEqual(starts[0]?.first_images)
+
+})
+
+test("a reload during a claim replays the first message and attachment with the same ID", async ({ page }) => {
+  const starts: Record<string, unknown>[] = []
+  let release!: () => void
+  const firstClaim = new Promise<void>((resolve) => { release = resolve })
+  await page.route(/\/api\/sessions(\?.*)?$/, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback()
+    const body = route.request().postDataJSON()
+    starts.push(body)
+    if (starts.length === 1) {
+      await firstClaim
+      return route.abort().catch(() => undefined)
+    }
+    await route.fulfill({ json: { ...session, id: body.id, transport: "acp", conversation_state: "starting" } })
+  })
+  await page.goto("/sessions?new=1")
+  const sheet = page.getByRole("form", { name: "New chat" })
+  await sheet.getByRole("textbox", { name: "First message" }).fill("Review the repro")
+  await sheet.locator('input[type="file"]').setInputFiles({ name: "repro.txt", mimeType: "text/plain", buffer: Buffer.from("example") })
+  try {
+    await sheet.getByRole("button", { name: "Start", exact: true }).click()
+    await expect.poll(() => starts).toHaveLength(1)
+    await expect(page).toHaveURL("/sessions/local/" + starts[0]?.id)
+    await page.reload()
+    await expect.poll(() => starts).toHaveLength(2)
+    expect(starts[1]).toEqual(starts[0])
+    expect(starts[1]).toMatchObject({ first_message: "Review the repro", first_images: [{ name: "repro.txt", data: "ZXhhbXBsZQ==" }] })
+  } finally {
+    release()
+  }
 })
 
 test("model and reasoning options stay scoped to machine, project, agent, and mode, and hide in terminal", async ({ page }) => {
@@ -504,9 +532,15 @@ test.describe("unified GitHub search", () => {
     })
   })
 
-  test("start posts github plus the prompt", async ({ page }) => {
+  test("start opens a chat and posts GitHub plus the prompt without waiting for checkout details", async ({ page }) => {
     const starts: unknown[] = []
     await mockGithub(page)
+    let release!: () => void
+    const preview = new Promise<void>((resolve) => { release = resolve })
+    await page.route((url) => url.pathname === "/api/github/checkout", async (route) => {
+      await preview
+      await route.fallback()
+    })
     await page.route("**/api/sessions", async (route) => {
       if (route.request().method() === "POST") {
         starts.push(route.request().postDataJSON())
@@ -526,10 +560,14 @@ test.describe("unified GitHub search", () => {
     await pickNewChatProject(page, /agentpack/)
     await expect(sheet.getByText("github.com/octo-dev/agentpack")).toBeVisible()
     await sheet.getByRole("textbox", { name: "First message" }).fill("Review the clone")
-    await sheet.getByRole("button", { name: "Start" }).click()
-    await expect.poll(() => starts).toHaveLength(1)
+    try {
+      await sheet.getByRole("button", { name: "Start" }).click()
+      await expect(sheet).toBeHidden()
+      await expect.poll(() => starts).toHaveLength(1)
+    } finally {
+      release()
+    }
     expect(starts[0]).toMatchObject({
-      directory: "/Users/dev/.agentpack/projects/agentpack",
       transport: "acp",
       first_message: "Review the clone",
       github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },

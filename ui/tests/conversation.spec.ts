@@ -7,6 +7,7 @@ import { stubWorker } from "./terminal-stub"
 
 const fixturePath = join(dirname(fileURLToPath(import.meta.url)), "../../testdata/acp/full.jsonl")
 const fixtureBody = readFileSync(fixturePath, "utf8")
+const conversationPaneModule = /\/(?:conversation-pane\.tsx|conversation-pane-[\w-]+\.js)(?:\?.*)?$/
 
 async function sendImagePrompt(page: Page, supportsImages: boolean) {
   let posted: Record<string, unknown> | undefined
@@ -550,7 +551,8 @@ test("/terminal reopens a stopped chat as a terminal session", async ({ page }) 
   await page.getByRole("textbox", { name: "Message" }).fill("/terminal")
   await page.keyboard.press("Enter")
   await expect(page).toHaveURL(/\/sessions\/local\/session-[a-f0-9]{32}$/)
-  await expect(page.getByText("Opening terminal…")).toBeVisible()
+  await expect(page.getByRole("status", { name: "Loading terminal" })).toBeAttached()
+  await expect(page.getByRole("group", { name: "Terminal zoom" })).toBeVisible()
   release()
   await expect(page).toHaveURL(/term-one/)
   expect(posted).toMatchObject({ transport: "terminal", directory: session.directory })
@@ -588,7 +590,7 @@ test("a fork opens the claimed chat while its request is pending", async ({ page
   await expect(page).toHaveURL(new RegExp(`${ids[0]}$`))
   release()
   await expect(page).toHaveURL(/\/sessions\/local\/chat-one$/)
-  await page.getByRole("button", { name: "Retry", exact: true }).click()
+  await page.locator('[data-slot="activity"]').getByRole("button", { name: "Retry", exact: true }).click()
   await expect.poll(() => ids.length).toBe(2)
   expect(ids[1]).toBe(ids[0])
   await expect(page.getByText("Couldn't fork conversation: Cannot fork")).toBeVisible()
@@ -638,11 +640,11 @@ test("a failed permission answer restores the choices", async ({ page }) => {
   await page.goto("/sessions/local/chat-one")
   const allow = page.getByRole("button", { name: "Allow once" })
   await allow.click()
-  await expect(page.getByText("Sending answer…")).toBeAttached()
+  await expect(page.getByText(/^Allowed/)).toHaveAttribute("aria-busy", "true")
   await expect(allow).toHaveCount(0)
   release()
   await expect(allow).toBeEnabled()
-  await page.getByRole("button", { name: "Retry", exact: true }).click()
+  await page.getByRole("region", { name: "Requests from the agent" }).getByRole("button", { name: "Retry", exact: true }).click()
   await expect(page.getByText(/^Allowed/)).toBeAttached()
   expect(ids).toEqual([expect.stringMatching(/^[a-f0-9]{32}$/), ids[0]])
 })
@@ -690,22 +692,41 @@ test("phone chat detail uses Back and opens the session inspector on demand", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
 })
 
-test("a missing pane chunk reloads once, then offers Reload instead of loading forever", async ({ page }) => {
-  let loads = 0
-  page.on("load", () => { loads += 1 })
-  await page.route("**/conversation-pane-*.js", (route) => route.fulfill({ status: 404, body: "" }))
-  await page.goto("/sessions/local/chat-one")
-  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible()
-  expect(loads).toBe(2)
+test("a missing pane chunk reloads once, then offers Retry", async ({ page }) => {
+  let navigations = 0
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations += 1
+  })
+  await page.route(conversationPaneModule, (route) => {
+    if (new URL(route.request().url()).pathname.endsWith(".tsx")) {
+      // Vite emits preloadError only in a built app. Simulate its failed import in the dev server.
+      return route.fulfill({ contentType: "text/javascript", body: `
+        const event = new Event("vite:preloadError", { cancelable: true });
+        event.payload = new TypeError("Failed to fetch dynamically imported module");
+        window.dispatchEvent(event);
+        throw event.payload;
+      ` })
+    }
+    return route.fulfill({ status: 404, body: "" })
+  })
+  await page.goto("/sessions/local/chat-one", { waitUntil: "commit" })
+  const failure = page.getByRole("alert").filter({ hasText: "Couldn't load this view." })
+  await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible()
+  expect(navigations).toBe(2)
 })
 
-test("a stalled pane chunk offers Reload after 15 s", async ({ page }) => {
+test("a stalled pane chunk offers Retry after 15 s", async ({ page }) => {
   await page.clock.install()
-  await page.route("**/conversation-pane-*.js", () => {}) // never answered
-  await page.goto("/sessions/local/chat-one")
-  await expect(page.getByText("Loading conversation…")).toBeAttached()
-  await page.clock.fastForward(16_000)
-  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible()
+  await page.route(conversationPaneModule, () => undefined) // never answered
+  await page.goto("/sessions/local/chat-one", { waitUntil: "commit" })
+  const loading = page.getByRole("status", { name: "Loading conversation" })
+  const failure = page.getByRole("alert").filter({ hasText: "Couldn't load this view." })
+  await expect(loading).toBeAttached()
+  await page.clock.fastForward(14_000)
+  await expect(loading).toBeAttached()
+  await expect(failure).toHaveCount(0)
+  await page.clock.fastForward(2_000)
+  await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible()
 })
 
 test("scrolling up loads earlier history and keeps the reader in place", async ({ page }) => {
@@ -772,14 +793,17 @@ test("attached images survive switching chats and coming back", async ({ page })
   await expect(page.locator(`img[src*="/blobs/${"b".repeat(64)}"]`)).toBeVisible()
 })
 
-test("a PDF can be attached and sent without a message", async ({ page }) => {
+test("Enter sends a PDF without waiting for its upload", async ({ page }) => {
   const sha = "c".repeat(64)
   const pdf = Buffer.from("%PDF-1.7\n")
+  let release!: () => void
+  const uploaded = new Promise<void>((resolve) => { release = resolve })
   await page.route("**/api/sessions/*/conversation**", (route) =>
     route.fulfill({ body: "", contentType: "application/x-ndjson" }),
   )
-  await page.route("**/api/sessions/*/conversation/blobs", (route) => {
+  await page.route("**/api/sessions/*/conversation/blobs", async (route) => {
     expect(route.request().postDataBuffer()).toEqual(pdf)
+    await uploaded
     return route.fulfill({ json: { sha, mime: "application/pdf" } })
   })
   let posted: unknown
@@ -796,8 +820,12 @@ test("a PDF can be attached and sent without a message", async ({ page }) => {
   const message = page.getByRole("textbox", { name: "Message" })
   await message.dispatchEvent("dragover", { dataTransfer })
   await message.dispatchEvent("drop", { dataTransfer })
-  await expect(page.getByText("File attached · report.pdf")).toBeVisible()
-  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect(page.getByText("report.pdf", { exact: true })).toHaveAttribute("aria-busy", "true")
+  await expect(page.getByRole("button", { name: "Attach files" })).toBeEnabled()
+  await message.press("Enter")
+  await expect(page.getByLabel("Conversation", { exact: true }).getByText("report.pdf")).toBeVisible()
+  expect(posted).toBeUndefined()
+  release()
   await expect.poll(() => posted).toMatchObject({ text: "", images: [{ sha, name: "report.pdf", width: 0, height: 0 }] })
 })
 
@@ -876,7 +904,8 @@ test("Enter queues while the agent works and ⌘Enter steers", async ({ page }) 
   })
   await message.fill("")
   await page.getByRole("button", { name: "Send now" }).click()
-  await expect(page.getByText("Steering next:", { exact: true })).toBeVisible()
+  await expect(page.getByRole("list", { name: "Queued messages" }).locator("[data-pending]")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Send now" })).toHaveCount(0)
   await expect.poll(() => steered).toContain("/queue/q1/steer")
   release()
   await expect(page.getByRole("button", { name: "Send now" })).toBeEnabled()
@@ -908,7 +937,8 @@ test("OWNER REQUIREMENT: Enter on an empty composer sends the queued message now
   const message = page.getByRole("textbox", { name: "Message" })
   await expect(message).toHaveAttribute("placeholder", "Message · sends after this turn")
   await message.press("Enter")
-  await expect(page.getByText("Steering next:", { exact: true })).toBeVisible()
+  await expect(page.getByRole("list", { name: "Queued messages" }).locator("[data-pending]")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Send now" })).toHaveCount(0)
   await expect.poll(() => steers).toEqual([expect.stringContaining("/queue/q1/steer")])
   release()
   await expect(page.getByRole("button", { name: "Send now" })).toBeEnabled()
@@ -1083,17 +1113,24 @@ test("a starting chat shows the last agent choices before its worker is ready", 
     },
   }))
   let posted: unknown
-  await page.route("**/api/sessions/chat-one/conversation/config", (route) => {
+  let release!: () => void
+  const response = new Promise<void>((resolve) => { release = resolve })
+  await page.route("**/api/sessions/chat-one/conversation/config", async (route) => {
     posted = route.request().postDataJSON()
+    await response
     return route.fulfill({ json: { accepted: true } })
   })
   await page.goto("/sessions/local/chat-one")
   const control = page.locator('[data-slot="composer-controls"] [data-slot="model-effort"]')
-  await expect(control).toHaveAttribute("title", "Provisional until the agent starts")
+  await expect(control).toHaveText("Sonnet")
+  await expect(control).toBeEnabled()
   await control.click()
   await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Sonnet" }).click()
   await page.getByRole("menuitemradio", { name: "Opus" }).click()
+  await expect(control.locator("[data-pending]")).toHaveText("Opus")
+  await expect(control).toBeEnabled()
   await expect.poll(() => posted).toEqual({ key: "model", value: "opus" })
+  release()
   await expect(control).toHaveText("Opus")
 })
 
@@ -1111,7 +1148,10 @@ test("a starting chat accepts messages without offering to interrupt startup", a
     return route.fulfill({ json: { accepted: true, queued: route.request().headers()["idempotency-key"] } })
   })
   await page.goto("/sessions/local/chat-one")
-  await expect(page.getByRole("list", { name: "Queued messages" })).toContainText("First message")
+  const thread = page.getByLabel("Conversation", { exact: true })
+  await expect(thread.getByText("First message", { exact: true })).toBeVisible()
+  await expect(thread.locator('[data-slot="thread-working"]')).toBeVisible()
+  await expect(page.getByRole("list", { name: "Queued messages" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Send now" })).toHaveCount(0)
   const composer = page.getByRole("textbox", { name: "Message" })
   await composer.fill("A follow-up before startup finishes")
@@ -1144,7 +1184,7 @@ test("a sent message shows before the gateway answers, and a failure puts it bac
   release!()
   await expect(message).toHaveValue("ship the fix")
   await expect(thread.getByText("ship the fix")).toHaveCount(0)
-  await page.getByRole("button", { name: "Retry", exact: true }).click()
+  await page.locator('[data-slot="activity"]').getByRole("button", { name: "Retry", exact: true }).click()
   await expect(message).toHaveValue("")
   await expect(thread.getByText("ship the fix")).toBeVisible()
   await expect.poll(() => ids.length).toBe(2)
@@ -1154,22 +1194,58 @@ test("a sent message shows before the gateway answers, and a failure puts it bac
   await expect(message).toHaveValue("ship the fix")
 })
 
-test("the replicated session row shows a turn before its log arrives", async ({ page }) => {
+test("an unconfirmed send survives reload and reuses its idempotency key", async ({ page }) => {
+  let release!: () => void
+  const first = new Promise<void>((resolve) => { release = resolve })
+  const ids: string[] = []
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
+  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
+  await page.route("**/api/sessions/*/conversation/prompt", async (route) => {
+    const id = route.request().headers()["idempotency-key"] ?? ""
+    ids.push(id)
+    if (ids.length === 1) {
+      await first
+      return route.abort().catch(() => undefined)
+    }
+    return route.fulfill({ json: { queued: id } })
+  })
+  await page.goto("/sessions/local/chat-one")
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("Keep this send")
+  await composer.press("Enter")
+  await expect.poll(() => ids.length).toBe(1)
+  await page.reload()
+  const thread = page.getByLabel("Conversation", { exact: true })
+  await expect(thread.getByText("Keep this send", { exact: true })).toBeVisible()
+  await expect.poll(() => ids.length).toBe(2)
+  expect(ids).toEqual([expect.stringMatching(/^[a-f0-9]{32}$/), ids[0]])
+  release()
+})
+
+test("the replicated session row shows a turn before its log arrives, and Stop clears Working immediately", async ({ page }) => {
   await page.route("**/api/sessions", (route) => route.fulfill({
     json: [{ ...session, id: "chat-one", transport: "acp", conversation_state: "working" }],
   }))
   await page.route("**/api/sessions/chat-one/conversation", () => undefined)
   let cancels = 0
-  await page.route("**/api/sessions/chat-one/conversation/cancel", (route) => {
+  let release!: () => void
+  const canceled = new Promise<void>((resolve) => { release = resolve })
+  await page.route("**/api/sessions/chat-one/conversation/cancel", async (route) => {
     cancels += 1
+    await canceled
     return route.fulfill({ json: {} })
   })
   await page.goto("/sessions/local/chat-one")
+  const working = page.getByLabel("Conversation", { exact: true }).locator('[data-slot="thread-working"]')
+  await expect(working).toBeVisible()
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
   // ⌘. / Ctrl+. stops the turn even when the composer isn't focused; Escape no longer does (CHT-02).
   await page.locator("body").press("Escape")
   await page.locator("body").press("ControlOrMeta+Period")
+  await expect(working).toHaveCount(0)
   await expect.poll(() => cancels).toBe(1)
+  release()
+  await expect(working).toHaveCount(0)
 })
 
 test("a stopped chat shows why it stopped, not an update banner", async ({ page }) => {
@@ -1238,7 +1314,7 @@ test("expired Claude sign-in on a running chat leaves the restart to the gateway
   expect(restarted).toBeUndefined()
 })
 
-test("a chat whose agent isn't signed in signs it in and then starts", async ({ page }) => {
+test("a stopped chat signs in within the thread and leaves startup to the gateway", async ({ page }) => {
   await page.clock.install()
   await page.route("**/api/sessions", (route) => {
     if (route.request().method() !== "GET") return route.fallback()
@@ -1277,35 +1353,36 @@ test("a chat whose agent isn't signed in signs it in and then starts", async ({ 
   await card.getByRole("button", { name: "Continue" }).click()
   await expect.poll(() => pasted).toEqual({ input: "https://antigravity.google/oauth-callback?code=abc" })
   await page.clock.runFor(2500)
-  await expect.poll(() => resumed).toEqual({ text: "" })
+  expect(resumed).toBeUndefined()
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("hello agy")
 })
 
-test("a message to a stopped chat resumes that chat", async ({ page }) => {
+test("a message to a stopped chat sends like any other and the working line shows the agent starting", async ({ page }) => {
   const stopped = { ...session, id: "chat-one", transport: "acp", agent_session_id: "agent-1", ended_at: session.started_at, state: { ...session.state, running: false } }
-  let resumed: unknown
+  let sent: unknown
   let release!: () => void
   const response = new Promise<void>((resolve) => { release = resolve })
-  await page.route("**/api/sessions", (route) => route.fulfill({ json: [resumed ? { ...stopped, ended_at: undefined, conversation_state: "starting" } : stopped] }))
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [sent ? { ...stopped, ended_at: undefined, conversation_state: "starting" } : stopped] }))
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/chat-one/resume", async (route) => {
+  await page.route("**/api/sessions/chat-one/conversation/prompt", async (route) => {
     await response
-    resumed = route.request().postDataJSON()
-    return route.fulfill({ json: { ...stopped, ended_at: undefined, conversation_state: "starting" } })
+    sent = route.request().postDataJSON()
+    return route.fulfill({ json: { queued: route.request().headers()["idempotency-key"] } })
   })
   await page.goto("/sessions/local/chat-one")
   const composer = page.getByRole("textbox", { name: "Message" })
-  await expect(page.getByText(/^Stopped · /)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible()
+  await expect(composer).toBeEditable()
+  await expect(page.getByRole("button", { name: "Resume", exact: true })).toHaveCount(0)
+  await expect(page.getByText(/^Stopped/)).toHaveCount(0)
   await composer.fill("continue")
   await page.keyboard.press("Enter")
-  await expect(composer).toHaveValue("continue")
-  await expect(page.getByLabel("Conversation", { exact: true }).getByText("continue", { exact: true })).toBeVisible()
-  release()
-  await expect.poll(() => resumed).toEqual({ text: "continue" })
+  // The message is sent the moment Enter is pressed; the agent starting is the working line.
   await expect(composer).toHaveValue("")
+  await expect(page.getByLabel("Conversation", { exact: true }).getByText("continue", { exact: true })).toBeVisible()
+  await expect(page.locator('[data-slot="thread-working"]')).toContainText("Starting")
+  release()
+  await expect.poll(() => sent).toMatchObject({ text: "continue" })
   await expect(page).toHaveURL(/\/sessions\/local\/chat-one/)
-  await expect(page.getByPlaceholder("Queue a message while the agent connects…")).toBeVisible()
 })
 
 test("an Oh My Pi chat switches to a role's model and thinking from the model menu", async ({ page }) => {

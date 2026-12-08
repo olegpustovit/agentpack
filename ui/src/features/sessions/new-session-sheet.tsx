@@ -1,9 +1,10 @@
 import { Crew } from "@/features/crew/crew"
 import { MASCOTS } from "@/features/crew/generator"
 import { projectLabel, useCrewAgents } from "@/features/crew/queries"
-import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { useNavigate } from "@tanstack/react-router"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Pending, RowSkeleton } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { basename, harnessName, plural } from "@/lib/format"
 import { Picker, type Choice } from "./picker"
@@ -21,49 +22,31 @@ import {
 import { SessionGitSelect } from "@/features/git-identities/commits-as"
 import { MACHINE } from "@/features/git-identities/model"
 import { isFolderPath } from "./folder-path"
-import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { useMachineQueries, useMachines, useReplicatedQueries } from "@/features/machines/queries"
-import { agentsQuery, type AgentAccount } from "@/features/agents/queries"
+import { agentsQuery } from "@/features/agents/queries"
 import { applyHint, atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
 import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
 import { configRole, parseConfigOptions, type ConfigOption } from "@/features/conversation/config-options"
 import { agentSnapshotQuery } from "@/features/conversation/queries"
 import { AttachmentRow } from "@/features/conversation/attachment-row"
 import { filesFromClipboard, isPreviewImage } from "@/features/conversation/composer-attach"
-import { loadImageSize, revokePreview } from "@/features/conversation/upload-blob"
+import { revokePreview } from "@/features/conversation/upload-blob"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { api, ApiError, errorText, LOCAL, routeMissing } from "@/lib/api"
+import { api, LOCAL, routeMissing, traceOf } from "@/lib/api"
 import type { AgentSession, ProjectRow } from "@/lib/api-types"
 import { cn } from "@/lib/utils"
-import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type FirstImage, type MergedProject, type ProjectPlace, type SessionView } from "./rules"
-import { useStartSession, type StartInput } from "./start"
+import { agentIds, canStart, defaultAgent, mergeProjects, modeChoices, offlineProjects, placeKey, placeLabel, projectGroups, projectLocation, stubRow, type MergedProject, type ProjectPlace, type SessionView } from "./rules"
+import { useStartSession } from "./start"
 import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
 
-const AgentSignIn = lazy(() => import("@/features/agents/sign-in").then((module) => ({ default: module.SignIn })))
 const automaticChoice = "\0"
 // The gateway's limits on a first message.
 const maxImages = 32
 const maxImageBytes = 20 * 1024 * 1024
 
-type SheetImage = FirstImage & { size: number; previewUrl: string }
-
-function readBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "")
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
-async function readAttachment(file: File): Promise<SheetImage> {
-  const image = isPreviewImage(file.type)
-  const [{ width, height }, data] = await Promise.all([image ? loadImageSize(file) : { width: 0, height: 0 }, readBase64(file)])
-  // A blob: preview, because the gateway's CSP refuses data: images.
-  return { name: file.name, width, height, data, size: file.size, previewUrl: image ? URL.createObjectURL(file) : "" }
-}
+type SheetImage = { file: File; previewUrl: string }
 
 function launchChoices(option: Extract<ConfigOption, { type: "select" }>, label: string) {
   const last = option.items.find((item) => item.value === option.value)?.label
@@ -104,6 +87,7 @@ export function NewChat(props: {
 
 function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose, start }: Parameters<typeof NewChat>[0] & { start: ReturnType<typeof useStartSession> }) {
   const machines = useMachines()
+  const queryClient = useQueryClient()
   const crew = useCrewAgents()
   const [ownId, setOwnId] = useState(initialAgent)
   const own = crew.agents.find((agent) => agent.id === ownId)
@@ -112,7 +96,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const sessionQueries = useReplicatedQueries(sessionsQuery).byMachine
   const online = machines.filter((machine) => machine.online)
   // Default to the requested folder or the newest startable project.
-  const [picked, setPicked] = useState<{ machine: string; row: ProjectRow; browsed?: boolean } | undefined>(() =>
+  const [picked, setPicked] = useState<{ machine: string; row: ProjectRow; browsed?: boolean; folderReady?: () => Promise<string> } | undefined>(() =>
     initialMachine && initialDirectory ? { machine: initialMachine, row: stubRow(initialDirectory) } : undefined,
   )
   const [selectedProject, setSelectedProject] = useState<string | null>(null)
@@ -129,7 +113,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   // Closing the sheet discards these, as it discards the typed text.
   const [images, setImages] = useState<SheetImage[]>([])
   const [imageError, setImageError] = useState<string>()
-  const [reading, setReading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const imagesRef = useRef(images)
   useEffect(() => { imagesRef.current = images }, [images])
@@ -144,18 +127,14 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const [newWorktree, setNewWorktree] = useState(false)
   const [carry, setCarry] = useState(true)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
-  const [signInTarget, setSignInTarget] = useState<{ machine: string; name: string; account: AgentAccount }>()
   const [modelPicks, setModelPicks] = useState<Record<string, string>>({})
   const [effortPicks, setEffortPicks] = useState<Record<string, string>>({})
   const [hintIndex, setHintIndex] = useState(0)
   const [hintsClosed, setHintsClosed] = useState(false)
   const [caret, setCaret] = useState<{ draft: string; at: number }>()
-  const worktreeControl = useRef<HTMLDivElement>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
-  const worktreeErrorId = useId()
   const hintsId = useId()
-  const check = useMutation({ mutationFn: start.check })
 
   const now = Date.now()
   const machineFilter = initialMachine && !initialDirectory && machines.some((machine) => machine.id === initialMachine) ? initialMachine : "all"
@@ -238,12 +217,12 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const githubSelection = useGithubSelection({ repo: fromGithub ? githubRepo : null, machine: githubMachine })
   // GitHub reuses the same place/row plumbing as Recent, pointed at the checkout path.
   const checkoutPath = githubSelection.checkout?.path
-  const githubPlace: ProjectPlace | undefined = fromGithub && checkoutPath && githubMachine ? {
-    key: placeKey(githubMachine.id, checkoutPath),
+  const githubPlace: ProjectPlace | undefined = fromGithub && githubRepo && githubMachine ? {
+    key: placeKey(githubMachine.id, checkoutPath ?? githubRepo.name),
     machine: githubMachine.id,
     machineName: githubMachine.name,
     online: githubMachine.online,
-    row: projectRows[githubMachine.id]?.find((entry) => entry.directory === checkoutPath) ?? stubRow(checkoutPath),
+    row: projectRows[githubMachine.id]?.find((entry) => entry.directory === checkoutPath) ?? stubRow(checkoutPath ?? githubRepo.name),
   } : undefined
   const place = fromGithub ? githubPlace : recentPlace
   const summary = place?.row
@@ -261,7 +240,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const row = projectDetails.data ?? summary
   const registered = Boolean(place && (place.checkout || rows[place.machine]?.some((entry) => entry.available && placeKey(place.machine, entry.directory) === place.key && entry.folder_id === place.row.folder_id)))
   const placeQuery = place ? projectQueries.byMachine[place.machine] : undefined
-  const contentsLoading = Boolean(folderReady && (placeQuery?.pending && !row?.folder_id || projectDetails.isLoading))
   const newest = row?.launches[0]
   // What this browser last started here wins over the folder's newest launch.
   const remembered = row ? loadStartChoices(row.directory) : {}
@@ -277,9 +255,8 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const machineName = place?.machineName ?? "this machine"
   const gitKey = place && row ? `${place.machine}:${row.directory}` : ""
   const gitPick = gitChoice?.key === gitKey ? gitChoice.id : undefined
-  const launchMachineName = start.input ? machines.find((machine) => machine.id === start.input?.machine)?.name ?? start.input.machine : machineName
   const startable = fromGithub
-    ? Boolean(githubSelection.ready && place?.online && row)
+    ? Boolean(githubSelection.start && place?.online && !githubSelection.needsUpdate)
     : Boolean(place?.online && row?.available)
   const account = accounts.data?.find((item) => item.harness === harnessId)
   const pastSessions = useQuery({
@@ -316,12 +293,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const createsWorktree = canWorktree && newWorktree
   const dirty = row?.git?.dirty ?? place?.checkout?.dirty ?? 0
 
-  const worktreeError = start.input?.worktree && start.error instanceof ApiError && start.error.status === 422 ? start.error.message : undefined
-  useEffect(() => {
-    if (worktreeError) worktreeControl.current?.focus()
-  }, [worktreeError])
   const unavailable = account?.installed === false
-  const mutable = !start.isPending && !start.outcomeUnknown
   const chatUnavailableHint = chatUnavailableReason(pastSessions.error, machineName)
   const snapshotEnabled = folderReady && view === "chat" && startable && !unavailable && !chatUnavailableHint && Boolean(place?.machine && row?.directory && harnessId)
   const snapshotQuery = useQuery({
@@ -371,11 +343,11 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     resetProject()
   }
 
-  function pickFolder(machine: string, row: ProjectRow) {
+  function pickFolder(machine: string, row: ProjectRow, folderReady?: () => Promise<string>) {
     setPickedGithub(null)
     resetProject()
     setSelectedProject(null)
-    setPicked({ machine, row, browsed: true })
+    setPicked({ machine, row, browsed: true, folderReady })
     setProjectOpen(false)
     setBrowseFolders(false)
   }
@@ -388,7 +360,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     setHarness(null)
     setMode(null)
     setResumeId("")
-    if (!start.outcomeUnknown) start.reset()
+    start.reset()
   }
 
   // The agent stays as chosen; mode and conversation belong to the folder on that machine.
@@ -427,23 +399,15 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     })
   }
 
-  async function attachFiles(files: File[]) {
-    if (view !== "chat" || !row || !mutable || reading || files.length === 0) return
-    start.reset()
-    setImageError(undefined)
-    const bytes = [...images, ...files].reduce((sum, item) => sum + item.size, 0)
+  function attachFiles(files: File[]) {
+    if (view !== "chat" || !files.length) return
+    const bytes = [...images.map((image) => image.file), ...files].reduce((sum, file) => sum + file.size, 0)
     if (images.length + files.length > maxImages || bytes > maxImageBytes) {
       setImageError("Attach up to 32 files, 20 MiB in total.")
       return
     }
-    setReading(true)
-    for (const file of files) {
-      await readAttachment(file).then(
-        (image) => setImages((current) => [...current, image]),
-        () => setImageError(`Couldn't read ${file.name}.`),
-      )
-    }
-    setReading(false)
+    setImageError(undefined)
+    setImages([...images, ...files.map((file) => ({ file, previewUrl: isPreviewImage(file.type) ? URL.createObjectURL(file) : "" }))])
   }
 
   function removeImage(image: SheetImage) {
@@ -454,7 +418,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   }
 
   function launch(sendOnResume = false) {
-    if (blocked || (sendOnResume && !(resumeConversation && hasMessage)) || !place || !row) return
+    if (start.isPending || blocked || (sendOnResume && !(resumeConversation && hasMessage)) || !place || !row) return
     if (fromGithub && !githubSelection.start) return
     start.mutate({
       machine: place.machine,
@@ -465,7 +429,8 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
       agentSessionId: resumeConversation?.id,
       // A personal agent's instructions lead its first message.
       prompt: view !== "chat" ? undefined : own?.instructions && prompt.trim() && !resuming ? `${own.instructions}\n\n${prompt}` : prompt,
-      images: view === "chat" && images.length > 0 ? images.map(({ name, width, height, data }) => ({ name, width, height, data })) : undefined,
+      files: view === "chat" ? images.map((image) => image.file) : undefined,
+      folderReady: picked?.folderReady,
       sendOnResume,
       crew: own?.id,
       model: view === "chat" ? chosenModel : undefined,
@@ -487,6 +452,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
 
   // One reason at a time, most blocking first.
   const placeError = placeQuery?.error
+  const projectsLoading = projectQueries.firstLoadPending || foundQueries.firstLoadPending || githubSearch.pending
   let hint: string | undefined
   if (online.length === 0) hint = "No machine is online."
   else if (place && !place.online) hint = `${machineName} is offline. Choose another machine for ${project?.name}.`
@@ -495,11 +461,10 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   else if (placeError && !picked) hint = `Couldn't load projects from ${machineName}: ${placeError.message}`
   else if (!browsing && !projectQueries.firstLoadPending && listTotal === 0 && !row) hint = "Open a folder to start a session."
   else if (unavailable) hint = `${harnessName(harnessId)} is not installed on ${machineName}. Choose an installed agent.`
-  else if (chatUnavailableHint) hint = chatUnavailableHint
-  else if (view === "chat" && pastSessions.error && !signInError(pastSessions.error)) hint = `Couldn't load conversations: ${(pastSessions.error as Error).message}`
+  else if (view === "chat" && chatUnavailableHint) hint = chatUnavailableHint
   const hasMessage = prompt.trim() !== "" || images.length > 0
   const empty = view === "chat" && !resuming && !fromGithub && !hasMessage
-  const blocked = !mutable || reading || browser.creation.isPending || accounts.isLoading || unavailable || !startable ||
+  const blocked = unavailable || !startable ||
     (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
 
@@ -574,7 +539,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
           <h1 className={hero}>New chat</h1>
           {!isPhone && onClose && <button type="button" onClick={onClose} className={quiet}>Close</button>}
         </div>
-        <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
+        <fieldset className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
             <Picker label="Project" className={pick} value={projectName} current={project?.key} items={projectItems}
               open={projectOpen} onOpenChange={(open) => { setProjectOpen(open); if (!open) { setBrowseFolders(false); setQuery("") } }}
@@ -594,7 +559,11 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                 const next = shown.find((item) => item.key === key)
                 if (next) chooseProject(next)
               }}
-              foot={browserMachine ? [{ label: "Browse folders…", onClick: () => setBrowseFolders(true) }] : []}
+              empty={projectsLoading ? <RowSkeleton className="mx-(--s4)" /> : undefined}
+              foot={[
+                ...(browserMachine ? [{ label: "Browse folders…", onClick: () => setBrowseFolders(true) }] : []),
+                ...(githubSearch.error && !githubSearch.needsUpdate ? [{ label: "Retry GitHub search", onClick: githubSearch.retry }] : []),
+              ]}
               panel={browsing ? (
                 <FolderBrowser query={folderPath} browser={browser} pick={pickFolder} setBrowsing={setBrowseFolders} machines={online}
                   setQuery={(path) => { setFolderPath(path); if (picked?.browsed) setPicked(undefined) }}
@@ -629,11 +598,11 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
         </fieldset>
 
         {fromGithub && githubRepo && (
-          <GithubSourceDetail repo={githubRepo} accounts={githubAccounts.accounts} selection={githubSelection} disabled={!mutable} />
+          <GithubSourceDetail repo={githubRepo} accounts={githubAccounts.accounts} selection={githubSelection} />
         )}
 
-        {Boolean(place && row) && (
-          <fieldset disabled={!mutable} className="m-0 flex min-w-0 flex-col border-0 p-0">
+        {(view === "chat" || Boolean(place && row)) && (
+          <fieldset className="m-0 flex min-w-0 flex-col border-0 p-0">
             {view === "chat" && (
               <div className="relative flex min-w-0 flex-col border-b-2 border-(--edge) bg-(--surface) focus-within:shadow-[0_1px_0_var(--ring)]">
                 {spans.some((span) => span.command) && (
@@ -704,7 +673,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
             {view === "chat" && images.length > 0 && (
               <div className="flex max-h-[30dvh] min-w-0 flex-col gap-(--s2) overflow-y-auto pt-(--s3)">
                 {images.map((image, index) => (
-                  <AttachmentRow key={index} name={image.name} previewUrl={image.previewUrl} disabled={!mutable} onRemove={() => removeImage(image)} />
+                  <AttachmentRow key={index} name={image.file.name} previewUrl={image.previewUrl} onRemove={() => removeImage(image)} />
                 ))}
               </div>
             )}
@@ -717,7 +686,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                     event.currentTarget.value = ""
                     void attachFiles(files)
                   }} />
-                  <button type="button" aria-label="Attach files" disabled={reading} onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
+                  <button type="button" aria-label="Attach files" onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
                   {modelOption && option("Model", modelOption, chosenModel, setModelPicks)}
                   {effortOption && option("Reasoning", effortOption, chosenEffort, setEffortPicks)}
                 </>}
@@ -739,11 +708,11 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                   ? <button type="button" className={quiet} onClick={() => { setResume(false); setResumeId("") }}>Start fresh instead</button>
                   : (pastSessions.data?.length ?? 0) > 0 && <button type="button" className={quiet} onClick={() => setResume(true)}>Resume</button>)}
               </div>
-              {!start.isPending && !start.outcomeUnknown && !blocked && resuming && hasMessage && (
+              {!blocked && resuming && hasMessage && (
                 <button type="button" className={quiet} onClick={() => launch()}>Resume only</button>
               )}
-              {!start.isPending && !start.outcomeUnknown && !blocked && (
-                <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty} className={primary}>{startLabel}</button>
+              {Boolean(place?.online || (view === "chat" && online.length)) && (!resuming || resumeConversation) && (
+                <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty || undefined} disabled={unavailable || (view === "chat" && Boolean(chatUnavailableHint))} className={primary}>{startLabel}</button>
               )}
             </div>
           </fieldset>
@@ -762,33 +731,22 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
             </p>
           )}
           {continued && <p>{"Shares " + continued.checkout?.branch + " with " + plural(continued.checkout?.sessions ?? 0, "other chat") + "."}</p>}
-          {place && account?.installed && !account.signedIn && !account.checkRequired && (
-            <p className="flex flex-wrap items-center gap-x-(--s3)">
-              <span>{`${harnessName(harnessId)} isn't signed in on ${machineName}.`}</span>
-              {account.methods.length > 0 && <button type="button" onClick={() => setSignInTarget({ machine: place.machine, name: machineName, account })} className={word}>Sign in…</button>}
-            </p>
-          )}
-          {worktreeError && <div ref={worktreeControl} tabIndex={-1}><FieldError id={worktreeErrorId}>{worktreeError}</FieldError></div>}
+          {picked?.folderReady && browser.creation.isPending && <Pending pending>{basename(picked.row.directory)}</Pending>}
+          {picked?.folderReady && browser.creation.error && <FieldError>{browser.creation.error.message} <button type="button" className={word} onClick={() => void picked.folderReady?.().catch(() => undefined)}>Retry</button>{traceOf(browser.creation.error) && <> · Trace {traceOf(browser.creation.error)}</>}</FieldError>}
           {worktreesNeedUpdate && row?.git && <p>Update agentpack on {machineName} to manage worktrees.</p>}
           {tried && empty && <p role="status">Write a message first.</p>}
           {hint && <p className="wrap-anywhere">{hint}</p>}
-          {start.isPending && <p role="status">Starting on {launchMachineName}…</p>}
-          {start.outcomeUnknown && !start.isPending && <>
-            <FieldError>Launch outcome unknown. The chat may have started.</FieldError>
-            {check.data === false && <p role="status">No matching chat yet. Check again before starting another.</p>}
-            {check.error && <FieldError>{errorText(check.error)}</FieldError>}
-            <button type="button" disabled={check.isPending} onClick={() => check.mutate()} className={word}>Check {launchMachineName}</button>
-          </>}
-          {start.error && !start.outcomeUnknown && !worktreeError && <FieldError>{start.needsTerminalUpdate
-            ? `Needs update · Install a newer agentpack on ${machineName} to launch a terminal.`
-            : start.needsImagesUpdate
-              ? `Needs update · Install a newer agentpack on ${machineName} to attach files, or remove them.`
-              : start.error.message}</FieldError>}
+          {placeError && !picked && !placeQuery?.needsUpdate && <button type="button" className={word} onClick={() => void queryClient.invalidateQueries({ queryKey: projectsQuery(place!.machine).queryKey })}>Retry</button>}
+          {placeError && traceOf(placeError) && <p>Trace {traceOf(placeError)}</p>}
+          {!row && projectQueries.firstLoadPending && <RowSkeleton />}
+          {projectDetails.isLoading && <RowSkeleton />}
+          {projectDetails.isError && <FieldError>Couldn't load project details. <button type="button" className={word} onClick={() => void projectDetails.refetch()}>Retry</button>{traceOf(projectDetails.error) && <> · Trace {traceOf(projectDetails.error)}</>}</FieldError>}
+          {githubSearch.error && !githubSearch.needsUpdate && <FieldError>Couldn't search GitHub. <button type="button" className={word} onClick={githubSearch.retry}>Retry</button>{traceOf(githubSearch.error) && <> · Trace {traceOf(githubSearch.error)}</>}</FieldError>}
         </div>
 
         {resuming && (
           <section aria-label="Past conversations" className="flex min-w-0 flex-col">
-            {pastSessions.isLoading ? <p role="status" className={meta}>Loading conversations…</p>
+            {pastSessions.isLoading ? <RowSkeleton />
               : pastSessions.data?.length ? (
                 <ul className="max-h-72 overflow-y-auto">
                   {pastSessions.data.map((item) => (
@@ -800,26 +758,12 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                     </li>
                   ))}
                 </ul>
-              ) : <p className={meta}>{signInError(pastSessions.error) ? "Sign in to list past conversations." : pastSessions.isError ? "Past conversations are unavailable." : "Nothing to resume here."}</p>}
+              ) : pastSessions.isError && !signInError(pastSessions.error) ? (
+                <FieldError>Couldn't load conversations. <button type="button" className={word} onClick={() => void pastSessions.refetch()}>Retry</button>{traceOf(pastSessions.error) && <> · Trace {traceOf(pastSessions.error)}</>}</FieldError>
+              ) : <p className={meta}>Nothing to resume here.</p>}
           </section>
         )}
       </form>
-      {signInTarget && (
-        <Sheet open onOpenChange={(open) => { if (!open) setSignInTarget(undefined) }}>
-          <SheetContent>
-            <SheetTitle>Sign in to {harnessName(signInTarget.account.harness)}</SheetTitle>
-            <SheetDescription>Agent on {signInTarget.name}</SheetDescription>
-            <Suspense fallback={null}>
-              <AgentSignIn machine={signInTarget.machine} machineName={signInTarget.name} harness={signInTarget.account.harness}
-                methods={signInTarget.account.methods}
-                onSignedIn={() => {
-                  if (startable && (registered || row?.launches.length)) void pastSessions.refetch()
-                }} />
-            </Suspense>
-            <SheetActions cancelLabel="Back">{null}</SheetActions>
-          </SheetContent>
-        </Sheet>
-      )}
     </div>
   )
 }

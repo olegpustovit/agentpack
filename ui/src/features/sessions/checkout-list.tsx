@@ -23,7 +23,7 @@ type RemovalControls = {
 
 async function deleteCheckoutBatch({ machine, rows, force }: { machine: string; rows: ProjectPlace[]; force: boolean }) {
   const body = object(await api<unknown>("/api/projects/checkouts", {
-    machine, method: "DELETE", body: { directories: rows.map((row) => row.row.directory), force },
+    machine, method: "DELETE", body: { directories: rows.map((row) => row.row.directory), force }, signal: AbortSignal.timeout(30_000),
   }), "checkout removal")
   return new Map(array(body.results, "checkout removal results").map((raw) => {
     const result = object(raw, "checkout removal result")
@@ -58,11 +58,11 @@ async function removeCheckouts(rows: ProjectPlace[], force: boolean, controls: R
         void client.invalidateQueries({ queryKey: projectsQuery(machine).queryKey })
         void client.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })
       }
-      return batch.map((row) => ({ row, error: byDirectory.get(row.row.directory) ?? "The machine did not report this checkout." }))
+      return batch.map((row) => ({ row, error: byDirectory.get(row.row.directory) ?? "The machine did not report this checkout.", cause: undefined }))
     } catch (error) {
       const missing = error instanceof ApiError && error.status === 404
       if (missing) setOld((current) => new Set([...current, machine]))
-      return batch.map((row) => ({ row, error: missing ? "Needs update" : errorText(error) }))
+      return batch.map((row) => ({ row, error: missing ? "Needs update" : errorText(error), cause: error }))
     }
   }))
   const failures = outcomes.flat().filter(({ error }) => error)
@@ -75,8 +75,9 @@ async function removeCheckouts(rows: ProjectPlace[], force: boolean, controls: R
   const failed = failures.filter((item) => !blocked.includes(item))
   if (failed.length) {
     const retry = failed.filter(({ error }) => error !== "Needs update").map(({ row }) => row)
+    const cause = failed.find((item) => item.cause)?.cause
     hud.error(failed.map(({ row, error }) => basename(row.row.directory) + ": " + error).join(" · "),
-      retry.length ? () => void removeCheckouts(retry, force, controls) : undefined)
+      retry.length ? () => void removeCheckouts(retry, force, controls) : undefined, cause)
   }
   setHidden(new Set())
   inFlight.current = false

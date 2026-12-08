@@ -66,6 +66,9 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 			input.ID = "session-" + network.RandomToken()[:32]
 		}
 	}
+	if input.Transport == "acp" && input.ID == "" && (input.GitHub != nil || input.Worktree == "new") {
+		input.ID = "session-" + network.RandomToken()[:32]
+	}
 	if err := checkFirstImages(input); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -85,6 +88,11 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 		if err == nil && origin.NodeID == actor.StableNodeID && origin.Transport == "acp" && actor.CanWriteSession(origin) {
 			actor.Chat, actor.Agent = origin.ID, origin.Harness
 		}
+	}
+	if trace := r.URL.Query().Get("retry_start"); trace != "" {
+		info, err := g.retryChatPreparation(r.Context(), actor, input.ID, trace)
+		writeSessionStart(w, r, info, err)
+		return
 	}
 	if input.Transport == "shell" {
 		if input.GitHub != nil {
@@ -526,6 +534,8 @@ var (
 const insertStartClaim = `INSERT INTO session_start_requests (session_id, fingerprint)
 	SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE id=?) ON CONFLICT(session_id) DO NOTHING`
 
+const startPreparationFailed = "start_preparation_failed"
+
 func clientSessionToken(id string) string {
 	token, prefixed := strings.CutPrefix(id, "session-")
 	if !prefixed || !network.ValidSessionID(id) || len(token) != 32 || token != strings.ToLower(token) {
@@ -560,11 +570,16 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	if err := g.validateGitIdentityOverride(ctx, actor, input.GitIdentity); err != nil {
 		return session.SessionInfo{}, err
 	}
-	if err := g.prepareGitHubStart(ctx, actor, &input); err != nil {
-		return session.SessionInfo{}, err
+	directory := filepath.Clean(input.Directory)
+	if input.GitHub != nil {
+		if _, err := g.gitHubStartIdentity(ctx, actor, input); err != nil {
+			return session.SessionInfo{}, err
+		}
+		// The checkout discovers its own path. The browser only has a preview.
+		directory = ""
 	}
 	info := session.SessionInfo{
-		ID: input.ID, Directory: filepath.Clean(input.Directory), DefinitionRoot: input.definitionRoot, Harness: input.Harness,
+		ID: input.ID, Directory: directory, DefinitionRoot: input.definitionRoot, Harness: input.Harness,
 		Mode: input.Mode, Transport: input.Transport, AgentSessionID: network.CmpOr(input.AgentSessionID, input.Resume),
 		ParentID: input.ParentID, Name: input.Name, StartedBy: &actor, GitIdentity: input.GitIdentity,
 		ConversationState: "starting", Reachable: true, CrewLink: input.crewLink, ProjectKey: input.crewProjectKey,
@@ -592,10 +607,19 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	if err := network.AuthorizeACPResume(ctx, g.store, actor, source); err != nil {
 		return session.SessionInfo{}, err
 	}
-	if input.Worktree != "" {
+	if input.GitHub != nil {
+		// Checking the worktree requires the repository on disk.
+	} else if input.Worktree == "new" {
+		if !g.startableDirectory(ctx, actor, info.Directory) {
+			return session.SessionInfo{}, errUnknownFolder
+		}
+		// A failed preparation must not resume in the main folder by mistake.
+		info.Directory = ""
+	} else if input.Worktree != "" {
 		if err := g.preflightSessionWorktree(ctx, actor, input); err != nil {
 			return session.SessionInfo{}, err
 		}
+		info.Directory = ""
 	} else if folder, ok := g.workspaceFor(ctx, info.Directory); ok {
 		if main, _, err := worktreeMain(ctx, folder, info.Directory); err == nil && g.startableDirectory(ctx, actor, main) {
 			info.WorktreeOf = main
@@ -609,8 +633,10 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		return session.SessionInfo{}, errUnknownFolder
 	}
 	var err error
-	if info.FolderID, err = network.FolderIdentity(info.Directory); err != nil {
-		return session.SessionInfo{}, err
+	if info.Directory != "" {
+		if info.FolderID, err = network.FolderIdentity(info.Directory); err != nil {
+			return session.SessionInfo{}, err
+		}
 	}
 	if info.NodeID, err = g.nodeID(ctx); err != nil {
 		return session.SessionInfo{}, err
@@ -628,6 +654,13 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		images = append(images, acp.PromptImage{Sha: hex.EncodeToString(sum[:]),
 			Name: network.SanitizePromptImageName(image.Name), Width: image.Width, Height: image.Height})
 	}
+	claim := fingerprint[:]
+	if input.GitHub != nil || input.Worktree != "" {
+		// Only the preparation arguments are needed to retry. The transcript owns the first prompt and blobs.
+		plan := chatStartRequest{Directory: input.Directory, GitHub: input.GitHub,
+			Worktree: input.Worktree, WorktreeName: input.WorktreeName, Carry: input.Carry}
+		claim = append(claim, network.MustRawJSON(plan)...)
+	}
 	inserted := false
 	err = state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
 		if input.crewLink != nil {
@@ -639,7 +672,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 				return errStartClaim
 			}
 		}
-		result, err := tx.ExecContext(ctx, insertStartClaim, info.ID, fingerprint[:], info.ID)
+		result, err := tx.ExecContext(ctx, insertStartClaim, info.ID, claim, info.ID)
 		if err != nil {
 			return err
 		}
@@ -675,11 +708,11 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	}
 	// The blobs must be there before the worker reads the queued prompt.
 	if err := g.storeFirstImages(ctx, info.ID, input.FirstImages); err != nil {
-		_, event := obs.Start(ctx, "gateway", "store_first_images")
+		failedCtx, event := obs.Start(context.WithoutCancel(ctx), "gateway", "store_first_images")
 		event.Set("session_id", info.ID)
 		event.Fail(err)
+		g.failStart(failedCtx, info, errors.New("The attached files could not be saved. Start the chat again."))
 		event.End()
-		g.failStart(context.WithoutCancel(ctx), info, errors.New("The attached files could not be saved. Start the chat again."))
 		return session.StoredSession(context.WithoutCancel(ctx), g.store.Reader, info.ID)
 	}
 	g.startInBackground(ctx, info, input.forkSessionID, &input)
@@ -716,10 +749,63 @@ func readStartClaim(ctx context.Context, db *sql.DB, id string, fingerprint []by
 	if err := db.QueryRowContext(ctx, "SELECT fingerprint FROM session_start_requests WHERE session_id=?", id).Scan(&existing); err != nil {
 		return session.SessionInfo{}, err
 	}
-	if !bytes.Equal(existing, fingerprint) {
+	if len(existing) < sha256.Size || !bytes.Equal(existing[:sha256.Size], fingerprint) {
 		return session.SessionInfo{}, errStartClaim
 	}
 	return session.StoredSession(ctx, db, id)
+}
+
+// Retry only the workspace failure named by this notice. A replay after a second failed attempt
+// must not start yet another checkout, and a normal start replay never retries preparation.
+func (g *Gateway) retryChatPreparation(ctx context.Context, actor session.Actor, id, trace string) (session.SessionInfo, error) {
+	if clientSessionToken(id) == "" {
+		return session.SessionInfo{}, errInvalidChatID
+	}
+	g.chatLifecycle.Lock()
+	defer g.chatLifecycle.Unlock()
+	info, err := session.StoredSession(ctx, g.store.Reader, id)
+	if errors.Is(err, session.ErrSessionNotFound) {
+		return info, errStartClaim
+	}
+	if err != nil {
+		return info, err
+	}
+	local, err := g.nodeID(ctx)
+	if err != nil {
+		return info, err
+	}
+	if info.NodeID != local || !actor.CanWriteSession(info) || info.Transport != "acp" || !info.ArchivedAt.IsZero() || !info.ClosedAt.IsZero() {
+		return session.SessionInfo{}, errStartClaim
+	}
+	if info.EndedAt.IsZero() {
+		return info, nil
+	}
+	var claim []byte
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT fingerprint FROM session_start_requests WHERE session_id=?", id).Scan(&claim); err != nil {
+		return session.SessionInfo{}, err
+	}
+	if len(claim) <= sha256.Size {
+		return session.SessionInfo{}, errStartClaim
+	}
+	var request chatStartRequest
+	if err := json.Unmarshal(claim[sha256.Size:], &request); err != nil {
+		return session.SessionInfo{}, fmt.Errorf("read workspace preparation: %w", err)
+	}
+	now := time.Now().UTC()
+	result, err := g.store.DB.ExecContext(ctx, `UPDATE sessions SET conversation_state='starting',ended_at=0,last_used=?
+		WHERE id=? AND node_id=`+state.LocalNodeSQL+` AND ended_at=? AND directory='' AND archived_at=0 AND closed_at=0
+		AND (SELECT json_extract(body, '$.payload.trace_id') FROM conversation_events
+			WHERE session_id=? AND kind='notice' AND json_extract(body, '$.payload.code')=? ORDER BY seq DESC LIMIT 1)=?`,
+		session.SessionTimestamp(now), id, session.SessionTimestamp(info.EndedAt), id, startPreparationFailed, trace)
+	if err != nil {
+		return session.SessionInfo{}, err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return session.SessionInfo{}, errors.Join(errStartClaim, err)
+	}
+	info.ConversationState, info.EndedAt, info.LastUsed, info.Reachable = "starting", time.Time{}, now, true
+	g.startInBackground(session.WithActor(ctx, actor), info, "", &request)
+	return info, nil
 }
 
 func (g *Gateway) terminalStartClaim(ctx context.Context, actor session.Actor, id string, fingerprint []byte) (session.SessionInfo, error) {
@@ -842,35 +928,19 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 	}
 	background := context.WithoutCancel(ctx)
 	stopCtx, stop := context.WithCancelCause(background)
-	g.startingChats.Store(info.ID, stop)
+	g.startingChats.Store(info.ID, &stop)
 	obs.Go("gateway.start_session", func() {
 		defer g.starting.Done()
-		defer g.startingChats.Delete(info.ID)
+		defer g.startingChats.CompareAndDelete(info.ID, &stop)
 		defer stop(nil)
 		startCtx, cancel := context.WithTimeout(stopCtx, sessionStartTimeout)
 		defer cancel()
-		var err error
-		if request != nil && request.Worktree != "" {
-			main := info.Directory
-			info.Directory, err = g.newSessionWorktree(startCtx, *info.StartedBy, main, request.Worktree, request.WorktreeName, request.worktreeBase, request.Carry)
-			if err == nil {
-				info.FolderID, err = network.FolderIdentity(info.Directory)
-			}
-			if err == nil {
-				if folder, ok := g.workspaceFor(startCtx, info.Directory); ok {
-					info.WorktreeOf, _, err = worktreeMain(startCtx, folder, info.Directory)
-				} else {
-					err = errNotWorktree
-				}
-			}
-			if err == nil {
-				info.DefinitionRoot = g.definitionRootFor(startCtx, main, info.Directory)
-				_, err = g.store.DB.ExecContext(startCtx, "UPDATE sessions SET directory=?,folder_id=?,worktree_of=?,definition_root=? WHERE id=? AND node_id="+state.LocalNodeSQL,
-					info.Directory, info.FolderID, info.WorktreeOf, info.DefinitionRoot, info.ID)
-			}
-		} else if err == nil {
-			err = g.restoreSessionWorktree(startCtx, info)
-		}
+		startCtx, event := obs.Start(startCtx, "gateway", "start_session")
+		defer event.End()
+		event.Set("session_id", info.ID)
+		event.Set("harness", info.Harness)
+		err := g.prepareChatWorkspace(startCtx, &info, request)
+		preparationFailed := err != nil && request != nil && (request.GitHub != nil || request.Worktree != "")
 		if err == nil {
 			_, err = g.options.Start(startCtx, info, forkSessionID)
 		}
@@ -883,12 +953,11 @@ func (g *Gateway) startInBackground(ctx context.Context, info session.SessionInf
 				event.End()
 			}
 		} else if err != nil {
-			_, event := obs.Start(background, "gateway", "start_session")
-			event.Set("session_id", info.ID)
-			event.Set("harness", info.Harness)
 			event.Fail(err)
-			event.End()
-			g.failStart(background, info, err)
+			if preparationFailed {
+				err = &workspacePreparationError{err}
+			}
+			g.failStart(context.WithoutCancel(startCtx), info, err)
 		}
 	})
 }
@@ -899,11 +968,62 @@ var errStartStopped = errors.New("stopped while starting")
 // kills a worker that has not announced itself; such a worker refuses /stop while its agent starts.
 func (g *Gateway) stopWorker(ctx context.Context, id string) error {
 	stop, starting := g.startingChats.Load(id)
-	if cancel, ok := stop.(context.CancelCauseFunc); ok {
-		cancel(errStartStopped)
+	if cancel, ok := stop.(*context.CancelCauseFunc); ok {
+		(*cancel)(errStartStopped)
 	}
 	if err := network.StopWorker(ctx, g.options.Home, id); err != nil && !(starting && errors.Is(err, network.ErrWorkerControlRejected)) {
 		return err
+	}
+	return nil
+}
+
+func (g *Gateway) prepareChatWorkspace(ctx context.Context, info *session.SessionInfo, request *chatStartRequest) error {
+	if request == nil || (request.GitHub == nil && request.Worktree == "") {
+		return g.restoreSessionWorktree(ctx, *info)
+	}
+	actor, ok := session.ActorFrom(ctx)
+	if !ok {
+		actor = *info.StartedBy
+	}
+	if request.GitHub != nil {
+		if err := g.prepareGitHubStart(ctx, actor, request); err != nil {
+			return fmt.Errorf("could not prepare %s/%s: %w", request.GitHub.Owner, request.GitHub.Name, err)
+		}
+	}
+	main := filepath.Clean(request.Directory)
+	info.Directory = main
+	if request.Worktree != "" {
+		if request.Worktree == "new" {
+			if err := g.preflightSessionWorktree(ctx, actor, *request); err != nil {
+				return fmt.Errorf("could not create the worktree: %w", err)
+			}
+		}
+		dir, err := g.newSessionWorktree(ctx, actor, main, request.Worktree, request.WorktreeName, request.worktreeBase, request.Carry)
+		if err != nil {
+			return fmt.Errorf("could not prepare the worktree: %w", err)
+		}
+		info.Directory = dir
+		folder, ok := g.workspaceFor(ctx, dir)
+		if !ok {
+			return errNotWorktree
+		}
+		info.WorktreeOf, _, err = worktreeMain(ctx, folder, dir)
+		if err != nil {
+			return err
+		}
+		info.DefinitionRoot = g.definitionRootFor(ctx, main, dir)
+	}
+	var err error
+	if info.FolderID, err = network.FolderIdentity(info.Directory); err != nil {
+		return err
+	}
+	result, err := g.store.DB.ExecContext(ctx, "UPDATE sessions SET directory=?,folder_id=?,worktree_of=?,definition_root=? WHERE id=? AND closed_at=0 AND archived_at=0 AND ended_at=0 AND node_id="+state.LocalNodeSQL,
+		info.Directory, info.FolderID, info.WorktreeOf, info.DefinitionRoot, info.ID)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return errors.Join(session.ErrSessionUnavailable, err)
 	}
 	return nil
 }
@@ -1063,11 +1183,19 @@ func (g *Gateway) stopAndWait(ctx context.Context, info session.SessionInfo) (se
 	return info, nil
 }
 
+type workspacePreparationError struct{ error }
+
 // failStart leaves the error in the chat's transcript and ends the row. The notice also keeps the
 // row listed, which an empty chat otherwise would not be.
 func (g *Gateway) failStart(ctx context.Context, info session.SessionInfo, cause error) {
 	err := func() error {
-		notice := map[string]any{"title": fmt.Sprintf("Could not start %s", info.Harness), "description": cause.Error()}
+		notice := map[string]any{"title": fmt.Sprintf("Could not start %s", info.Harness), "description": obs.Redact(cause.Error())}
+		if event := obs.From(ctx); event != nil && event.TraceID != "" {
+			notice["trace_id"] = event.TraceID
+		}
+		if _, failed := cause.(*workspacePreparationError); failed {
+			notice["code"] = startPreparationFailed
+		}
 		// The chat offers a sign-in in place of the error, with the agent's ways to sign in.
 		if network.NeedsSignIn(cause) {
 			notice["code"], notice["harness"], notice["methods"] = "auth_required", info.Harness, network.LoginMethods(info.Harness)
@@ -1089,23 +1217,36 @@ func (g *Gateway) failStart(ctx context.Context, info session.SessionInfo, cause
 	}
 }
 
+func (g *Gateway) failInterruptedStart(ctx context.Context, info session.SessionInfo, cause error) {
+	if info.Directory == "" {
+		cause = &workspacePreparationError{errors.New("Workspace preparation was interrupted before the agent connected.")}
+	}
+	failedCtx, event := obs.Start(ctx, "gateway", "interrupted_start")
+	defer event.End()
+	event.Set("session_id", info.ID)
+	event.Fail(cause)
+	g.failStart(failedCtx, info, cause)
+}
+
 // recordStop ends a chat's transcript with why it stopped. Only call it while no worker writes the log.
 // It appends the two rows directly instead of restoring the replay tail into a log.
 func recordStop(ctx context.Context, store *state.Store, id string, notice map[string]any) error {
 	return state.Transaction(ctx, store.DB, func(tx *sql.Tx) error { return recordStopTx(ctx, tx, id, notice) })
 }
 
-// recordStopTx is recordStop inside a caller's transaction. A notice that names its own severity keeps it.
+// recordStopTx is recordStop inside a caller's transaction. A notice that names its own severity keeps it;
+// a nil notice records only the exit.
 func recordStopTx(ctx context.Context, tx *sql.Tx, id string, notice map[string]any) error {
 	now := time.Now()
-	notice["sessionUpdate"] = "notice"
-	if _, set := notice["severity"]; !set {
-		notice["severity"] = "error"
+	entries := []acp.LogEntry{{TS: now.UnixMilli(), Kind: "agent_exit", Payload: json.RawMessage(`{}`)}}
+	if notice != nil {
+		notice["sessionUpdate"] = "notice"
+		if _, set := notice["severity"]; !set {
+			notice["severity"] = "error"
+		}
+		entries = append([]acp.LogEntry{{TS: now.UnixMilli(), Kind: "notice", Payload: network.MustRawJSON(notice)}}, entries...)
 	}
-	for _, entry := range []acp.LogEntry{
-		{TS: now.UnixMilli(), Kind: "notice", Payload: network.MustRawJSON(notice)},
-		{TS: now.UnixMilli(), Kind: "agent_exit", Payload: json.RawMessage(`{}`)},
-	} {
+	for _, entry := range entries {
 		if err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?
 			WHERE id=? AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`, now.UnixNano(), id).Scan(&entry.Seq); err != nil {
 			return err
@@ -1141,7 +1282,7 @@ func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 			if _, active := g.startingChats.Load(info.ID); !active {
 				_, endpointErr := network.ReadWorkerRecord(g.options.Home, info.ID)
 				if errors.Is(endpointErr, fs.ErrNotExist) {
-					g.failStart(ctx, info, errors.New("Startup was interrupted before the agent connected. Send a message to try again."))
+					g.failInterruptedStart(ctx, info, errors.New("Startup was interrupted before the agent connected. Send a message to try again."))
 				}
 			}
 			continue
@@ -1158,12 +1299,11 @@ func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 		if !auto && info.ConversationState == "idle" && len(info.Subagents) == 0 && len(info.Waiting) == 0 && !info.State.Running {
 			continue
 		}
-		description := "Its process ended before the turn finished. Send a message to resume the chat."
 		if auto {
-			description = "Its process ended before the turn finished, so the chat resumes by itself."
 			resume = append(resume, info.ID)
 		}
-		err = errors.Join(err, recordStop(ctx, g.store, info.ID, map[string]any{"title": fmt.Sprintf("%s stopped", info.Harness), "description": description}))
+		// No notice: a dead worker is not the person's concern, and their next message resumes the chat.
+		err = errors.Join(err, recordStop(ctx, g.store, info.ID, nil))
 		info.State.Running, info.State.Restarting = false, false
 		body, marshalErr := json.Marshal(info.State)
 		if marshalErr == nil {
@@ -1278,7 +1418,7 @@ func (g *Gateway) endLeftoverStarts(ctx context.Context) {
 		if _, statErr := os.Stat(filepath.Join(g.options.Home, "network", "sessions", info.ID, "worker.json")); statErr == nil {
 			continue
 		}
-		g.failStart(ctx, info, fmt.Errorf("the gateway restarted before %s was ready", info.Harness))
+		g.failInterruptedStart(ctx, info, fmt.Errorf("the gateway restarted before %s was ready", info.Harness))
 	}
 	if err != nil {
 		_, event := obs.Start(ctx, "gateway", "end_leftover_starts")

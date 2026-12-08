@@ -16,3 +16,7 @@ export function matchingFolders<T extends { name: string; hidden: boolean }>(ent
   const needle = segment.toLowerCase()
   return entries.filter((entry) => (showHidden || !entry.hidden || needle.startsWith(".")) && entry.name.toLowerCase().startsWith(needle))
 }
+
+export function withFolderSeparator(path: string): string {
+  return /[\\/]$/.test(path) ? path : path + (/^[A-Za-z]:\\/.test(path) || path.startsWith("\\\\") ? "\\" : "/")
+}

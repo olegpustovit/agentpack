@@ -1,3 +1,4 @@
+import { Pending } from "@/components/kit/feedback"
 // The typed one-line rows of a thread: handoff, wake, memory receipts, saves, proposals and notices.
 import { useState } from "react"
 import { useMemoryAction } from "@/features/crew/queries"
@@ -88,10 +89,10 @@ export function SaveRow({ id, who, action, fallbackText }: { id: string; who: st
   )
 }
 
-export function NoticeRow({ text, canContinue, onContinue }: { text: string; canContinue?: boolean; onContinue?: () => void }) {
+export function NoticeRow({ text, pending, canContinue, onContinue }: { text: string; pending?: boolean; canContinue?: boolean; onContinue?: () => void }) {
   return (
     <p className={cn(line, "text-(--text2)")}>
-      <span className="min-w-0">{text}</span>
+      <Pending pending={Boolean(pending)} className="min-w-0">{text}</Pending>
       {canContinue && onContinue && (
         <button type="button" className={cn(act, "font-bold text-(--text)")} onClick={onContinue}>Continue</button>
       )}

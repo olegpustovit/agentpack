@@ -600,27 +600,32 @@ func gitHubGitEnv(remoteURL, expectedCloneURL, token string) []string {
 	}
 }
 
-func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, input *chatStartRequest) error {
+func (g *Gateway) gitHubStartIdentity(ctx context.Context, actor session.Actor, input chatStartRequest) (state.GitIdentity, error) {
 	gh := input.GitHub
-	if gh == nil {
-		return nil
-	}
 	if input.Resume != "" || input.AgentSessionID != "" {
-		return errResumeOwnFolder
+		return state.GitIdentity{}, errResumeOwnFolder
 	}
 	if actor.Chat != "" || !actor.CanStartNewFolder() || !actor.HasAccount() || actor.User == "" {
-		return errGitHubForbidden
+		return state.GitIdentity{}, errGitHubForbidden
 	}
 	if !validGitHubOwner(gh.Owner) || !validGitHubRepoName(gh.Name) {
-		return gitHubInputError("valid GitHub owner and repository name are required")
+		return state.GitIdentity{}, gitHubInputError("valid GitHub owner and repository name are required")
 	}
 	if gh.Branch != "" && !validGitBranch(gh.Branch) {
-		return gitHubInputError("invalid branch name")
+		return state.GitIdentity{}, gitHubInputError("invalid branch name")
 	}
-	identity, err := g.gitHubIdentityFor(ctx, actor.User, gh.Account)
+	return g.gitHubIdentityFor(ctx, actor.User, gh.Account)
+}
+
+func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, input *chatStartRequest) error {
+	if input.GitHub == nil {
+		return nil
+	}
+	identity, err := g.gitHubStartIdentity(ctx, actor, *input)
 	if err != nil {
 		return err
 	}
+	gh := input.GitHub
 	if !gitAvailable() {
 		return &gitHubCheckoutError{errors.New("git is not installed on this machine")}
 	}

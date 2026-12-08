@@ -38,8 +38,8 @@ export function useSettled(value: string): string {
 export const catalogQuery = (q: string) =>
   queryOptions({
     queryKey: ["library", "catalog", q],
-    queryFn: async (): Promise<Catalog> => {
-      const value = await api<Partial<Catalog> | undefined>("/api/library/catalog", q ? { query: { q } } : {})
+    queryFn: async ({ signal }): Promise<Catalog> => {
+      const value = await api<Partial<Catalog> | undefined>("/api/library/catalog", { query: q ? { q } : undefined, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) })
       const items = Array.isArray(value?.items) ? value.items.filter((item) => typeof item?.name === "string" && (item.kind === "plugin" || item.kind === "mcp")) : []
       return { items, sources: Array.isArray(value?.sources) ? value.sources : [] }
     },

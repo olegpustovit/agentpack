@@ -200,7 +200,7 @@ func TestReaperSettlesAChatWhoseWorkerDiedAndResumesItOnce(t *testing.T) {
 		t.Fatalf("settled row: %+v, %v", stored, err)
 	}
 	var body string
-	if err := g.store.Reader.QueryRow("SELECT group_concat(body) FROM conversation_events WHERE session_id=?", "session-dead").Scan(&body); err != nil || !strings.Contains(body, "resumes by itself") || !strings.Contains(body, "Send a message to resume") {
+	if err := g.store.Reader.QueryRow("SELECT group_concat(body) FROM conversation_events WHERE session_id=?", "session-dead").Scan(&body); err != nil || !strings.Contains(body, `"agent_exit"`) || strings.Contains(body, `"notice"`) {
 		t.Fatalf("transcript %q, %v", body, err)
 	}
 	// The window is read from the log: once its auto-resume is old, a cut-off turn resumes again.
@@ -295,6 +295,51 @@ func TestResumeRestartsAStoppedChatUnderItsOwnID(t *testing.T) {
 				t.Fatalf("prompt was not queued: %v", err)
 			}
 		}
+	}
+}
+
+func TestMessageToAStoppedChatResumesItAndQueuesTheMessage(t *testing.T) {
+	home := t.TempDir()
+	launched := make(chan session.SessionInfo, 2)
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		launched <- info
+		return info.ID, nil
+	})
+	stuckChat(t, g, seedFolder(t, home), "session-stopped")
+	owner := session.BrowserActor(testBrowserEmail)
+	if _, err := g.store.DB.Exec("UPDATE sessions SET started_by=? WHERE id='session-stopped'", string(network.MustRawJSON(owner))); err != nil {
+		t.Fatal(err)
+	}
+	send := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/api/sessions/session-stopped/conversation/prompt", strings.NewReader(`{"text":"continue"}`))
+		r = r.WithContext(session.WithActor(r.Context(), owner))
+		r.SetPathValue("id", "session-stopped")
+		r.Header.Set("Idempotency-Key", "stopped-prompt-1")
+		w := httptest.NewRecorder()
+		g.ServePrompt(w, r)
+		return w.Code
+	}
+	if code := send(); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("prompt to a stopped chat: %d", code)
+	}
+	g.starting.Wait()
+	if got := <-launched; got.ID != "session-stopped" || got.AgentSessionID != "agent-1" {
+		t.Fatalf("worker launch %+v", got)
+	}
+	if seen, err := network.StoredPromptID(t.Context(), g.store, "session-stopped", "stopped-prompt-1"); err != nil || !seen {
+		t.Fatalf("message not queued: %t, %v", seen, err)
+	}
+	// The retry of the same message is accepted once more and starts nothing.
+	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=5 WHERE id='session-stopped'"); err != nil {
+		t.Fatal(err)
+	}
+	if code := send(); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("retry: %d", code)
+	}
+	select {
+	case got := <-launched:
+		t.Fatalf("retry started the chat again: %+v", got)
+	default:
 	}
 }
 

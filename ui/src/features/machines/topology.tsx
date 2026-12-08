@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
+import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
+import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { useEventsConnected } from "@/features/events/use-events"
@@ -11,12 +13,12 @@ import { Word } from "@/features/system/row"
 import { Chapter } from "@/features/system/system-page"
 import { useGatewayActions } from "@/features/settings/actions"
 import { settingsQuery } from "@/features/settings/queries"
-import { api, errorText, LOCAL } from "@/lib/api"
+import { LOCAL, traceOf } from "@/lib/api"
 import type { TailnetNode } from "@/lib/api-types"
 import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
 import { machinesToUpdate, nodesQuery, topologyQuery, useAgentpackVersions, useMachines } from "./queries"
-import { getUpdateJob, isUpdateJobActive, restoreUpdateJobs, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
+import { isUpdateJobActive, restoreUpdateJobs, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
 import { machinePeers, meshState, type MeshState } from "./topology-model"
 
 // Is everything up and joined: each machine's name and the one phrase about it.
@@ -25,7 +27,8 @@ export function MachinesSection() {
   const queryClient = useQueryClient()
   const topology = useQuery(topologyQuery(live))
   const machines = useMachines()
-  const discovered = useQuery(nodesQuery(live, true)).data ?? []
+  const discovery = useQuery(nodesQuery(live, true))
+  const discovered = discovery.data ?? []
   const replication = useQuery({ ...replicationQuery, refetchInterval: live ? false : 30_000 }).data
   const settings = useQuery(settingsQuery).data
   const versionOf = useAgentpackVersions()
@@ -34,27 +37,29 @@ export function MachinesSection() {
   const now = useNow(true, 15_000)
   const data = topology.data
   const targets = machinesToUpdate(machines)
-  const updateAll = useMutation({
-    mutationFn: async () => {
-      const update = async (machine: (typeof machines)[number]) => {
-        if (isUpdateJobActive(getUpdateJob(machine.id))) return
-        try {
-          const result = await api<{ version: string }>("/api/node/update", { machine: machine.id, method: "POST" })
-          startUpdateJob(queryClient, { machineId: machine.id, machineName: machine.name, targetVersion: result.version })
-        } catch (error) {
-          hud.error(`Couldn't update ${machine.name}: ${errorText(error)}`)
-        }
-      }
+  const error = topology.error ?? discovery.error
+  const trace = traceOf(error)
+  const failure = error && (
+    <Banner tone="danger" action={<Word onClick={() => void (topology.error ? topology.refetch() : discovery.refetch())}>Retry</Word>}>
+      {`Couldn't ${topology.error ? "load topology" : "discover machines"}: ${error.message}`}{trace && <> · Trace <code>{trace}</code></>}
+    </Banner>
+  )
+  const updateAll = useIntent({
+    request: async (targets: typeof machines) => {
+      const update = (machine: (typeof machines)[number]) => startUpdateJob(queryClient, {
+        machineId: machine.id, machineName: machine.name, targetVersion: versionOf(machine.id).latest ?? "the latest version",
+      })
       await Promise.all(targets.filter((machine) => machine.id !== LOCAL).map(update))
       const gateway = targets.find((machine) => machine.id === LOCAL)
       if (gateway) await update(gateway)
     },
+    failed: (error, _, retry) => hud.error("Couldn’t update machines.", retry, error),
   })
 
   if (!data) {
     return (
       <Chapter id="machines" title="Machines">
-        {topology.error && <p className="text-(length:--t-body)">{`Couldn't load machines: ${topology.error.message}`}</p>}
+        {failure ?? <RowSkeleton lines={2} />}
       </Chapter>
     )
   }
@@ -85,11 +90,12 @@ export function MachinesSection() {
   const running = (id: string) => sessions.filter((session) => session.machine === id && session.state.running).length
   return (
     <Chapter id="machines" title="Machines" action={(targets.length > 0 || updateAll.isPending) &&
-      <Word disabled={updateAll.isPending} onClick={() => updateAll.mutate()}>{updateAll.isPending ? "Updating…" : `Update all (${targets.length})`}</Word>
+      <Word onClick={() => { if (!updateAll.isPending) updateAll.mutate(targets) }}>{`Update all (${updateAll.isPending ? updateAll.input?.length : targets.length})`}</Word>
     }>
-      {topology.error && <p className="text-(length:--t-meta)">{`Couldn't refresh machines: ${topology.error.message}`}</p>}
+      {failure}
       {!sharing && <p className="text-(length:--t-meta) text-(--text2)">Turn on Tailscale in Settings to add machines.</p>}
       <div aria-hidden className={cn(table, "mt-(--s5) text-(length:--t-meta) text-(--text2) max-[760px]:hidden")}><span>Name</span><span>Online</span><span>Running</span><span className="max-[760px]:hidden">Version</span></div>
+      {discovery.isPending && <RowSkeleton lines={2} />}
       <ul aria-label="Machines">
         {rows.map((row) => (
           <MachineLine key={row.node.id} node={row.node} schema={schemaOf(row.node)} mesh={row.mesh} running={running(row.node.id)} version={versionOf(row.node.id).version}
@@ -114,6 +120,8 @@ function MachineLine({ node, schema, mesh, running, version, enrolled, outdated,
 }) {
   const { enroll } = useGatewayActions()
   const job = useUpdateJob(node.id)
+  const active = job && isUpdateJobActive(job)
+  const enrolling = enroll.isPending
   const [confirm, setConfirm] = useState(false)
   const local = node.id === LOCAL
   const linked = local || mesh.member
@@ -121,7 +129,8 @@ function MachineLine({ node, schema, mesh, running, version, enrolled, outdated,
   const words = [
     local && "This machine",
     node.main && "main",
-    job && isUpdateJobActive(job) ? `updating · ${updateJobLabel(job)}` : outdated && "needs update",
+    !active && outdated && "needs update",
+    enrolling && "Added to sync",
     mesh.warn && mesh.text.toLowerCase(),
     schema,
   ].filter(Boolean).join(" · ")
@@ -132,12 +141,13 @@ function MachineLine({ node, schema, mesh, running, version, enrolled, outdated,
         {linked
           ? <Link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "block font-bold hover:bg-(--press)")}>{node.name}</Link>
           : <span className={cn(name, "block")}>{node.name}</span>}
-        {words && <span className="block truncate text-(length:--t-meta) text-(--text2)">{words}</span>}
+        {words && <Pending pending={enrolling} className="block truncate text-(length:--t-meta) text-(--text2)">{words}</Pending>}
+        {active && <Working label={updateJobLabel(job)} since={job.startedAt} />}
       </span>
       <span className={node.online ? undefined : "text-(--text2)"}>{node.online ? "Online" : "Offline"}</span>
       <span className="tabular-nums">{running || ""}{running ? <span className="min-[761px]:hidden"> running</span> : null}</span>
       <span className="truncate text-(--text2) tabular-nums max-[760px]:hidden">{version}</span>
-      <span className="justify-self-end max-[760px]:ms-auto">{!local && !enrolled && canAdd && node.online && <button type="button" className={word} aria-label={`${mesh.member ? "Approve" : "Add to sync"} ${node.name}`} disabled={enroll.isPending} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add to sync"}</button>}</span>
+      <span className="justify-self-end max-[760px]:ms-auto">{!local && !enrolled && !enrolling && canAdd && node.online && <button type="button" className={word} aria-label={`${mesh.member ? "Approve" : "Add to sync"} ${node.name}`} onClick={() => setConfirm(true)}>{mesh.member ? "Approve" : "Add to sync"}</button>}</span>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         {confirm && <ConfirmAlertContent
           title={`Add ${node.name} to this mesh?`}

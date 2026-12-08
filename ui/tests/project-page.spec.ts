@@ -15,15 +15,18 @@ test("project search finds installed, mesh-pinned and catalog items and installs
   const requests = await mockAPI(page)
   const packages: unknown[] = [installed]
   const servers: unknown[] = []
+  let releaseInstall!: () => void
+  const installResponse = new Promise<void>((resolve) => { releaseInstall = resolve })
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(directory, [], { packages, mcp: servers })] }))
   await page.route("**/api/library/packages", (route) => route.fulfill({ json: [library] }))
   await page.route((url) => url.pathname === "/api/library/catalog", (route) => {
     const items = new URL(route.request().url()).searchParams.get("q") === "docs" ? [plugin, mcp] : []
     return route.fulfill({ json: { items, sources: [] } })
   })
-  await page.route("**/api/packages", (route) => {
+  await page.route("**/api/packages", async (route) => {
     if (route.request().method() !== "POST") return route.fallback()
     const spec = route.request().postDataJSON().spec
+    if (spec.startsWith(library.module)) await installResponse
     packages.push({ ...installed, module: spec.split("@")[0], name: spec === plugin.spec ? plugin.name : library.name })
     return route.fallback()
   })
@@ -37,7 +40,13 @@ test("project search finds installed, mesh-pinned and catalog items and installs
   const results = page.getByRole("region", { name: "Results" })
   const packageList = page.getByRole("region", { name: "Packages" })
   await expect(packageList.getByText("Installed", { exact: true })).toBeVisible()
-  await results.getByRole("button", { name: "Install Docs Library" }).click()
+  try {
+    await results.getByRole("button", { name: "Install Docs Library" }).click()
+    await expect(packageList.getByText("Docs Library", { exact: true })).toHaveAttribute("data-pending", "true")
+    await expect(packageList.locator('[data-slot="thread-working"]')).toContainText("Installing Docs Library")
+  } finally {
+    releaseInstall()
+  }
   await expect(packageList.getByRole("button", { name: "Remove Docs Library" })).toBeAttached()
   await results.getByRole("button", { name: "Install Docs Catalog" }).click()
   await expect(packageList.getByRole("button", { name: "Remove Docs Catalog" })).toBeAttached()
@@ -64,7 +73,7 @@ test("a catalog outage leaves installed results and pasted GitHub installs avail
   await search.fill("https://github.com/acme/pasted")
   await page.getByRole("button", { name: "Install acme/pasted" }).click()
   await expect(search).toHaveValue("")
-  expect(requests.find(({ method, path }) => method === "POST" && path === "/api/packages")?.body)
+  await expect.poll(() => requests.find(({ method, path }) => method === "POST" && path === "/api/packages")?.body)
     .toEqual({ directory, spec: "github.com/acme/pasted", restart: true })
 })
 
@@ -98,7 +107,7 @@ test("a pasted MCP URL can be named before install and renamed in Edit", async (
   await name.fill("team-docs")
   await results.getByRole("button", { name: "Install team-docs" }).click()
   await expect(search).toHaveValue("")
-  expect(requests.find(({ method, path }) => method === "POST" && path === "/api/mcp/servers")?.body)
+  await expect.poll(() => requests.find(({ method, path }) => method === "POST" && path === "/api/mcp/servers")?.body)
     .toEqual({ directory, name: "team-docs", url, type: "http", restart: true })
 
   await page.getByRole("button", { name: "Edit team-docs" }).click()
@@ -109,9 +118,10 @@ test("a pasted MCP URL can be named before install and renamed in Edit", async (
   await edit.getByRole("combobox", { name: "Transport" }).click()
   await page.getByRole("option", { name: "Server-Sent Events" }).click()
   await edit.getByRole("button", { name: "Save" }).click()
-  await expect(edit.getByText("Update agentpack on Build server to rename servers")).toBeVisible()
+  const activity = page.locator('[data-slot="activity"]')
+  await expect(activity).toContainText("Update agentpack on Build server to rename servers")
   outdated = false
-  await edit.getByRole("button", { name: "Save" }).click()
+  await activity.getByRole("button", { name: "Retry" }).click()
   await expect(page.getByRole("button", { name: "Edit handbook" })).toBeAttached()
   expect(edits.at(-1)).toMatchObject({
     directory, rename_mcp: { "team-docs": "handbook" }, servers: [{ name: "handbook", url: nextURL, type: "sse" }],
@@ -121,16 +131,24 @@ test("a pasted MCP URL can be named before install and renamed in Edit", async (
 test("a project package can be removed and reinstalled from Activity", async ({ page }) => {
   const requests = await mockAPI(page)
   let present = true
+  let releaseRemove!: () => void
+  const removeResponse = new Promise<void>((resolve) => { releaseRemove = resolve })
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(directory, [], { packages: present ? [installed] : [] })] }))
-  await page.route("**/api/packages", (route) => {
+  await page.route("**/api/packages", async (route) => {
     const method = route.request().method()
+    if (method === "DELETE") await removeResponse
     if (method === "DELETE" || method === "POST") present = method === "POST"
     return route.fallback()
   })
   await page.goto(projectURL)
   const remove = page.getByRole("button", { name: "Remove Docs Local" })
-  await remove.click()
-  await expect(remove).toHaveCount(0)
+  try {
+    await remove.click()
+    await expect(remove).toHaveCount(0)
+    await expect(page.getByText("Removing Docs Local", { exact: true })).toBeVisible()
+  } finally {
+    releaseRemove()
+  }
   await expect(page.getByText("Removed Docs Local from my-project", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Undo", exact: true }).click()
   await expect(remove).toBeVisible()

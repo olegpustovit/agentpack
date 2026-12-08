@@ -142,7 +142,9 @@ test("a catch-all proxy suggests nothing; the owner types the address and it is 
   await expect(toggle).toBeDisabled()
   await page.getByRole("textbox", { name: "Public address" }).fill("https://mine.example/")
   await page.getByRole("button", { name: "Check address" }).click()
-  await expect(page.getByText(/Checking mine.example/)).toBeVisible()
+  await expect(page.getByText("Checking HTTPS", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Check address" })).toBeEnabled()
+  await expect(page.getByRole("textbox", { name: "Public address" })).toBeEditable()
   await expect(toggle).not.toBeChecked()
   completeProbe()
   await expect.poll(() => calls).toEqual([{ request: "POST /api/settings/public", body: { enabled: true, check_only: true, origin: "https://mine.example" } }])
@@ -476,7 +478,12 @@ test("adding a shared secret refuses unsafe names and shows a refused grant unde
   await page.route("**/api/mcp/credentials", (route) => answer(route, route.request().method() === "GET"
     ? { callback_url: "", credentials: [secret("e1", "cloudflare", "CLOUDFLARE_API_TOKEN")] }
     : { id: "e2" }))
-  await page.route("**/api/mcp/credentials/e2/approvals", (route) => refuse ? route.fulfill({ status: 400, body: "that name is refused" }) : answer(route, { approved: true }))
+  let releaseGrant!: () => void
+  const grant = new Promise<void>((resolve) => { releaseGrant = resolve })
+  await page.route("**/api/mcp/credentials/e2/approvals", async (route) => {
+    await grant
+    return refuse ? route.fulfill({ status: 400, body: "that name is refused", headers: { "X-Agentpack-Trace": "secret-grant-trace" } }) : answer(route, { approved: true })
+  })
   await page.goto("/settings/connections")
   await expect(page.getByRole("listitem").filter({ hasText: "cloudflare" })).toContainText("CLOUDFLARE_API_TOKEN · MCP servers")
 
@@ -499,7 +506,13 @@ test("adding a shared secret refuses unsafe names and shows a refused grant unde
   await sheet.getByLabel("Variable 1").fill("NODE_OPTIONS")
   await expect(sheet.getByRole("status")).toHaveText("NODE_OPTIONS changes how the agent itself runs.")
   await sheet.getByRole("button", { name: "Save" }).click()
-  await expect(sheet.getByRole("group", { name: "Variables" }).getByRole("alert")).toHaveText("Saved, but not given to agents: that name is refused")
+  await expect(sheet.getByRole("button", { name: "Save" })).toBeEnabled()
+  await expect(sheet.getByLabel("Value 1")).toBeEditable()
+  releaseGrant()
+  const failure = sheet.getByRole("group", { name: "Variables" }).getByRole("alert")
+  await expect(failure).toContainText("Saved, but not given to agents: that name is refused")
+  await expect(failure.getByText("secret-grant-trace")).toBeVisible()
+  await expect(sheet.getByRole("button", { name: "Retry" })).toBeVisible()
   refuse = false
   await sheet.getByRole("button", { name: "Save" }).click()
   await expect(sheet).toBeHidden()

@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
+import { RowSkeleton } from "@/components/kit/feedback"
+import { LoadError } from "@/features/settings/panes"
 import type { ReactNode } from "react"
 import { LOW, limitNote, useAgentLimits } from "@/features/limits/limits-view"
 import type { AgentLimit } from "@/features/limits/model"
-import { useMachines } from "@/features/machines/queries"
+import { identityQuery, useMachines } from "@/features/machines/queries"
 import { sharedSignInsQuery } from "@/features/settings/vault-model"
 import { Chapter } from "@/features/system/system-page"
 import { Word } from "@/features/system/row"
@@ -21,9 +23,11 @@ const columns = "grid grid-cols-[minmax(0,1fr)_8rem_13rem] items-center gap-x-(-
 export function UsageSection({ notice }: { notice?: ReactNode }) {
   const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired").map((row) => row.harness)
   const { range, win, query, rows } = useUsage()
-  const { rows: limits, now } = useAgentLimits()
+  const { rows: limits, now, loading: limitsLoading, error: limitsError, retry: retryLimits } = useAgentLimits()
   const navigate = useNavigate()
   const machines = useMachines()
+  const local = useQuery(identityQuery).data?.node
+  const reporting = query.data?.coverage?.filter((entry) => entry.state === "pending") ?? []
   const { totals, series } = bucketize(rows, win, "out", (row) => row.harness)
   const total = totals.reduce((sum, value) => sum + value, 0)
   const projects = [...totalsBy(rows, "out", (row) => row.folder_id)].filter(([id, value]) => value > 0 && id && id !== "Unknown folder").sort((a, b) => b[1] - a[1]).slice(0, 3)
@@ -38,19 +42,20 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
       {routeMissing(query.error) ? (
         <p className="mt-(--s6) text-(length:--t-body)">This gateway needs an update to show usage.</p>
       ) : query.error ? (
-        <p className="mt-(--s6) flex items-center gap-(--s6) text-(length:--t-body)">Couldn't load usage. <Word onClick={() => void query.refetch()}>Retry</Word></p>
+        <LoadError what="usage" error={query.error} retry={() => void query.refetch()} />
       ) : null}
-      {query.data && (
-        <div className="mt-(--s6) flex flex-wrap items-baseline gap-x-(--s4)">
+      <div className="mt-(--s6) flex flex-wrap items-baseline gap-x-(--s4)">
+        {query.isPending && <RowSkeleton className="w-24" />}
+        {query.data && <>
           <span className="text-(length:--t-number) leading-none font-bold tracking-[-0.03em] tabular-nums">{total ? fmt(total) : "No"}</span>
           <span className="text-(length:--t-body)">output tokens</span>
-          <Word aria-label={`Range: ${period}. Show ${next[range]}`} className="text-(length:--t-body) underline decoration-2 underline-offset-4"
-            onClick={() => void navigate({ to: "/system", search: (prev) => ({ ...prev, range: next[range] === "week" ? undefined : next[range] }), hash: "usage", replace: true })}>
-            {period}
-          </Word>
-          {cost(rows) && <span className="text-(length:--t-meta) text-(--text2) tabular-nums">{cost(rows)}</span>}
-        </div>
-      )}
+        </>}
+        <Word aria-label={`Range: ${period}. Show ${next[range]}`} className="text-(length:--t-body) underline decoration-2 underline-offset-4"
+          onClick={() => void navigate({ to: "/system", search: (prev) => ({ ...prev, range: next[range] === "week" ? undefined : next[range] }), hash: "usage", replace: true })}>
+          {period}
+        </Word>
+        {cost(rows) && <span className="text-(length:--t-meta) text-(--text2) tabular-nums">{cost(rows)}</span>}
+      </div>
       {tightest && tightest.left! < LOW && !expired.includes(tightest.provider) && (
         <p className="mt-(--s4) text-(length:--t-body)">
           <span>{`Tightest limit: ${harnessName(tightest.provider)}, ${Math.round(tightest.left!)}% left`}</span>
@@ -58,6 +63,8 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
         </p>
       )}
       {total > 0 && <UsageChart key={win.range} win={win} totals={totals} series={series} />}
+      {limitsError && <LoadError what="limits" error={limitsError} retry={retryLimits} />}
+      {limitsLoading && !limitsError && <RowSkeleton />}
       {agents.length > 0 && (
         <ul aria-label="CLIs" className="mt-(--s6)">
           {agents.map((id) => {
@@ -91,6 +98,12 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
           </ul>
         </>
       )}
+      {reporting.length > 0 && <ul aria-label="Machine usage" className="mt-(--s6)">
+        {reporting.map(({ node_id }) => <li key={node_id} aria-busy="true" className="flex min-h-(--row-h-2) items-center gap-(--s4)">
+          <span>{node_id === local?.id ? local.name : machines.find((machine) => machine.id === node_id)?.name ?? node_id}</span>
+          <RowSkeleton className="w-48" />
+        </li>)}
+      </ul>}
       {offline.length > 0 && <p className="mt-(--s4) text-(length:--t-meta) text-(--text2)">May be missing recent turns from {offline.join(", ")}.</p>}
     </Chapter>
   )

@@ -5,6 +5,7 @@ import { search } from "@/lib/search"
 import { conversationEventsQuery } from "@/features/conversation/queries"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines } from "@/features/machines/queries"
+import { usePendingSessionMoves } from "@/features/sessions/actions"
 import { lastActivity, rowKey, sessionLabel, sessionSubtitle } from "@/features/sessions/group"
 import { sessionRowQuery, sessionsQuery } from "@/features/sessions/queries"
 import { markSeen } from "@/features/sessions/session-status"
@@ -13,9 +14,9 @@ import { viewSwitchNeedsResume } from "@/features/sessions/view-switch"
 import { rememberSession } from "@/features/shell/views"
 import { ToolbarTitle } from "@/features/shell/toolbar-slot"
 import { unavailableMessage } from "@/features/terminal/unavailable"
-import { ApiError, LOCAL, routeMissing } from "@/lib/api"
+import { ApiError, LOCAL, routeMissing, traceOf } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
-import { Empty, Spinner } from "@/components/kit/feedback"
+import { Banner, Empty, RowSkeleton } from "@/components/kit/feedback"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { relativeTime } from "@/lib/format"
 
@@ -56,20 +57,18 @@ function usePane<T>(load: () => Promise<T>, cached: T | undefined, enabled: bool
   return { pane, failed }
 }
 
-function PaneLoading({ label, failed, immediate }: { label: string; failed?: boolean; immediate?: boolean }) {
+function PaneSkeleton({ terminal = false, failed = false }: { terminal?: boolean; failed?: boolean }) {
+  if (failed) return (
+    <Banner tone="danger" action={<Button type="button" size="sm" onClick={() => location.reload()}>Retry</Button>}>
+      Couldn't load this view.
+    </Banner>
+  )
   return (
-    <div className="grid h-full place-items-center p-(--s6)">
-      {failed ? (
-        <div className="flex flex-col items-center gap-(--s4) text-center text-(length:--fs-sm) text-(--fg2)">
-          <p>Couldn't load this view. The gateway was probably updated.</p>
-          <Button type="button" size="sm" onClick={() => location.reload()}>Reload</Button>
-        </div>
-      ) : (
-        // Fades in late so a fast load never flashes it.
-        <p className={`flex items-center gap-(--s3) text-(length:--fs-sm) text-(--fg3) ${immediate ? "" : "opacity-0 [animation:pane-loading_.2s_.3s_forwards]"}`}>
-          <Spinner /> {label}
-        </p>
-      )}
+    <div role="status" aria-label={terminal ? "Loading terminal" : "Loading conversation"} data-slot={terminal ? "terminal-loading" : "thread-loading"}
+      className={`p-(--s4) opacity-0 [animation:pane-loading_.2s_.3s_forwards] ${terminal ? "" : "mx-auto max-w-180"}`}>
+      <RowSkeleton lines={2} className="w-3/4" />
+      <RowSkeleton lines={2} className="ms-auto w-2/3" />
+      <RowSkeleton lines={2} className="w-4/5" />
     </div>
   )
 }
@@ -82,21 +81,27 @@ function SessionRoute() {
   const host = machines.find((item) => item.id === machine)
   const identity = useQuery(identityQuery).data
   const sessions = useQuery(sessionsQuery(live))
+  const pendingMove = usePendingSessionMoves().find(({ row, to }) => row.id === sessionId && to === machine)
   const { data } = sessions
   const listedInfo = data?.find((session) =>
     session.id === sessionId && (session.node_id && session.node_id !== identity?.node.id ? session.node_id : LOCAL) === machine)
   // A moved chat keeps its id; follow it to the machine that runs it now.
   const navigate = Route.useNavigate()
-  const moved = listedInfo ? undefined : data?.find((session) => session.id === sessionId)
+  const moved = listedInfo || pendingMove ? undefined : data?.find((session) => session.id === sessionId)
   const movedTo = moved && (moved.node_id && moved.node_id !== identity?.node.id ? moved.node_id : LOCAL)
   useEffect(() => {
     if (movedTo && movedTo !== machine) void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: movedTo, sessionId }, search: true, replace: true })
   }, [movedTo, machine, sessionId, navigate])
   const detail = useQuery({
     ...sessionRowQuery(machine, sessionId),
-    enabled: !sessions.isPending && !listedInfo,
+    enabled: !listedInfo && !pendingMove,
   })
-  const info = listedInfo ?? detail.data ?? undefined
+  const info = listedInfo ?? (pendingMove && {
+    ...pendingMove.row,
+    state: { ...pendingMove.row.state, running: false, restarting: false },
+    conversation_state: "idle",
+    provisionalStart: "claim" as const,
+  }) ?? detail.data ?? undefined
   const loading = !info && (sessions.isPending || detail.isPending)
   const stale = info?.reachable === false || host?.online === false
   const message = unavailableMessage(info, stale)
@@ -113,7 +118,7 @@ function SessionRoute() {
     if (markable && seenKey) markSeen(seenKey, activity)
   }, [markable, seenKey, activity])
   const [warmChats, setWarmChats] = useState<Array<{ machine: string; sessionId: string }>>([])
-  const acp = info?.transport === "acp"
+  const acp = info?.transport === "acp" || loading
   useEffect(() => {
     if (!acp || message) return
     setWarmChats((current) => {
@@ -123,14 +128,13 @@ function SessionRoute() {
   }, [acp, machine, message, sessionId])
   const { pane: ConversationPane, failed: conversationFailed } = usePane(loadPane.conversation, panes.conversation, acp)
   const startingTerminal = !acp && info?.provisionalStart === "claim"
-  const { pane: TerminalPane, failed: terminalFailed } = usePane(loadPane.terminal, panes.terminal, Boolean(info && !acp && !message && !startingTerminal))
+  const { pane: TerminalPane, failed: terminalFailed } = usePane(loadPane.terminal, panes.terminal, Boolean(info && !acp && !message))
   const title = listed && sessionLabel(listed)
   const lastSeen = info?.last_sync || activity
   const hostName = host?.name ?? (machine === LOCAL ? "this machine" : machine)
   const seenOn = lastSeen && Number.isFinite(Date.parse(lastSeen)) ? ` · Last seen ${relativeTime(new Date(lastSeen))}` : ""
   const subtitle = listed && (stale ? `${hostName}${seenOn}` : sessionSubtitle(listed))
-  if (loading) return <PaneLoading label="Looking up session…" />
-  if (!info || message) {
+  if ((!info && !loading) || message) {
     const needsUpdate = routeMissing(detail.error)
     const unavailable = detail.error && !(detail.error instanceof ApiError && detail.error.status === 404)
     const heading = title || (stale ? `${hostName} is offline` : needsUpdate ? "Session lookup needs an update" : unavailable ? "Couldn't look up this session" : "Session not found")
@@ -142,7 +146,7 @@ function SessionRoute() {
             {message ? `${hostName}${seenOn} · ${message}`
               : stale ? "This gateway has no saved row for the session."
               : needsUpdate ? "Update Agentpack to open sessions outside the list."
-              : unavailable ? `Couldn't load metadata for the session on ${hostName}.`
+              : unavailable ? `Couldn't load metadata for the session on ${hostName}.${traceOf(detail.error) ? ` Trace ${traceOf(detail.error)}` : ""}`
               : `There is no saved session with this ID on ${hostName}.`}
           </Empty>
           <div className="flex flex-wrap gap-(--s3)">
@@ -165,7 +169,7 @@ function SessionRoute() {
         ].slice(0, 3).map((chat) => {
           const visible = chat.machine === machine && chat.sessionId === sessionId
           const chatInfo = visible ? info : data?.find((session) => session.id === chat.sessionId)
-          if (!chatInfo || chatInfo.transport !== "acp") return null
+          if (chatInfo?.transport !== "acp" && !(visible && loading)) return null
           return (
             <Activity key={`${chat.machine}/${chat.sessionId}`} mode={visible ? "visible" : "hidden"}>
               <ConversationPane
@@ -176,11 +180,11 @@ function SessionRoute() {
                 review={visible && review === "1"}
                 reviewFile={visible ? file : undefined}
                 helpers={data?.filter((session) => session.parent_id === chat.sessionId)}
-                readOnly={chatInfo.reachable === false || machines.find((item) => item.id === chat.machine)?.online === false}
+                readOnly={chatInfo?.reachable === false || machines.find((item) => item.id === chat.machine)?.online === false}
                 title={visible ? title || undefined : undefined}
                 subtitle={visible ? subtitle || undefined : undefined}
                 onSwitchTerminal={visible ? () => {
-                  if (stale || start.isPending || chatInfo.archived_at || viewSwitchNeedsResume(chatInfo)) return
+                  if (!chatInfo || stale || pendingMove || chatInfo.archived_at || viewSwitchNeedsResume(chatInfo)) return
                   start.mutate({
                     machine, directory: chatInfo.directory, harness: chatInfo.harness, mode: chatInfo.mode,
                     view: "terminal", agentSessionId: chatInfo.agent_session_id, switchFrom: chatInfo.id,
@@ -190,7 +194,7 @@ function SessionRoute() {
             </Activity>
           )
         })}
-        {startingTerminal ? <PaneLoading label="Opening terminal…" immediate /> : acp && ConversationPane ? null : !acp && TerminalPane ? (
+        {acp && ConversationPane ? null : !acp && TerminalPane ? (
           <TerminalPane
             key={`${machine}/${sessionId}`}
             machine={machine}
@@ -198,10 +202,11 @@ function SessionRoute() {
             title={title || undefined}
             subtitle={subtitle || undefined}
             listed
+            pending={startingTerminal}
             row={listed || undefined}
           />
         ) : (
-          <PaneLoading label={acp ? "Loading conversation…" : "Loading terminal…"} failed={acp ? conversationFailed : terminalFailed} />
+          <PaneSkeleton terminal={!acp} failed={acp ? conversationFailed : terminalFailed} />
         )}
       </div>
     </div>
@@ -223,7 +228,10 @@ export const Route = createFileRoute("/_app/sessions/$machine/$sessionId")({
   // Nothing is awaited, so navigation never waits on it.
   loader: ({ context, params }) => {
     const info = context.queryClient.getQueryData<SessionInfo[]>(sessionsQuery(false).queryKey)?.find((item) => item.id === params.sessionId)
-    if (!info) return
+    if (!info) {
+      void loadPane.conversation().catch(() => undefined)
+      return
+    }
     if (info.transport !== "acp") {
       void loadPane.terminal().catch(() => undefined)
       return

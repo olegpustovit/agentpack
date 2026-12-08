@@ -197,7 +197,7 @@ describe("script cells", () => {
     expect(state.items[0]?.script?.results.at(-1)).toMatchObject({ result: 42, error: undefined })
   })
 
-  it("still updates nested rows after a transient notice is removed", () => {
+  it("still updates nested rows after a move completes", () => {
     const state = reduceLog([
       { seq: 1, ts: 1, kind: "notice", payload: { code: "moving" } },
       start(2, "execute", "execute"),
