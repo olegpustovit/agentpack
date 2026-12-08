@@ -26,6 +26,7 @@ var (
 type CrewAuthority struct {
 	NodeID           string `json:"node_id"`
 	Epoch            int64  `json:"epoch"`
+	ReleaseEpoch     int64  `json:"release_epoch,omitempty"`
 	ReleasedTo       string `json:"released_to"`
 	ReleaseOrigin    []byte `json:"release_origin"`
 	ReleaseWatermark int64  `json:"release_watermark"`
@@ -115,24 +116,25 @@ func (s *Store) ClaimCrewAuthority(ctx context.Context, expectedEpoch int64) (Cr
 		if a.NodeID == local && a.Epoch == epoch && a.ReleasedTo == "" {
 			return nil
 		}
-		if a.Rev != 0 {
-			if a.ReleasedTo != local || a.Epoch >= epoch || len(a.ReleaseOrigin) != 16 || a.ReleaseWatermark <= 0 {
-				return ErrCrewUnavailable
-			}
-			position, err := originPosition(ctx, tx, a.ReleaseOrigin)
+		if a.Rev != 0 || epoch != 1 {
+			handoff, err := readCrewHandoff(ctx, tx)
 			if err != nil {
 				return err
 			}
-			if position < a.ReleaseWatermark {
-				return ErrCrewUnavailable
-			}
-		} else if epoch != 1 {
-			// With no assignment row only the Main present at upgrade can activate later.
-			var bootstrap bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_bootstrap WHERE epoch=?)", epoch).Scan(&bootstrap); err != nil {
-				return err
-			}
-			if !bootstrap {
+			switch {
+			case handoff.matches(local, epoch) && a.NodeID == local && a.Epoch < epoch && (a.ReleasedTo == "" || a.ReleaseEpoch > 0):
+				// The incumbent can reclaim locally if it has never committed a successor's claim.
+			case a.Rev == 0 && handoff.matches(local, epoch) && handoff.Writer == local && handoff.WriterEpoch < epoch:
+				// A switch back can also recover an incumbent that never ran Crew.
+			case a.Rev == 0:
+				var bootstrap bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_bootstrap WHERE epoch=?)", epoch).Scan(&bootstrap); err != nil {
+					return err
+				}
+				if !bootstrap {
+					return ErrCrewUnavailable
+				}
+			default:
 				return ErrCrewUnavailable
 			}
 		}

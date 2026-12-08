@@ -79,10 +79,36 @@ func (s *Store) SetMain(ctx context.Context, expected MainState, home string) er
 		if err := upsertLocalNode(ctx, tx, name, site, ""); err != nil {
 			return err
 		}
-		if main == local {
+		handoff, err := readCrewHandoff(ctx, tx)
+		if err != nil {
+			return err
+		}
+		authority, err := readCrewAuthority(ctx, tx)
+		if err != nil {
+			return err
+		}
+		advance := main != local || authority.NodeID != local && authority.Epoch >= epoch
+		if !advance && (epoch == 1 || handoff.matches(main, epoch)) {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", local, fmt.Sprint(epoch+1)); err != nil {
+		if !handoff.matches(main, epoch) || handoff.Writer == "" {
+			handoff = crewHandoff{Writer: main, WriterEpoch: epoch}
+			if main == local && epoch > 1 {
+				handoff.WriterEpoch--
+				handoff.Writer, err = mainAtEpoch(ctx, tx, handoff.WriterEpoch)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if advance {
+			epoch = max(epoch, authority.Epoch) + 1
+			if _, err := tx.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", local, fmt.Sprint(epoch)); err != nil {
+				return err
+			}
+		}
+		handoff.Node, handoff.Epoch = local, epoch
+		if err := crewJSON(ctx, tx, handoff, "INSERT INTO mesh_settings(key,value) VALUES ('crew_handoff',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"); err != nil {
 			return err
 		}
 		if main == "" && archive == "" {
@@ -93,11 +119,6 @@ func (s *Store) SetMain(ctx context.Context, expected MainState, home string) er
 	})
 }
 
-// MainAtEpoch recovers a known assignment when a handoff started before Crew was activated.
-func (s *Store) MainAtEpoch(ctx context.Context, epoch int64) (string, error) {
-	return mainAtEpoch(ctx, s.Reader, epoch)
-}
-
 func mainAtEpoch(ctx context.Context, db crewQueryer, epoch int64) (string, error) {
 	var node string
 	err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT assignment.value FROM sync_log e
@@ -106,59 +127,6 @@ func mainAtEpoch(ctx context.Context, db crewQueryer, epoch int64) (string, erro
  WHERE e."table"='mesh_settings' AND e.pk=CAST(json_array('main_epoch') AS BLOB)
  AND e."column"='value' AND e.value=? ORDER BY e.hlc DESC,e.node DESC LIMIT 1),'')`, fmt.Sprint(epoch)).Scan(&node)
 	return node, err
-}
-
-// ReleaseCrewAuthority fences the old writer and commits its final origin position.
-func (s *Store) ReleaseCrewAuthority(ctx context.Context, epoch int64, successor string) (CrewAuthority, error) {
-	var a CrewAuthority
-	err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
-		var err error
-		a, err = releaseCrewAuthority(ctx, tx, epoch, successor)
-		return err
-	})
-	return a, err
-}
-
-func releaseCrewAuthority(ctx context.Context, tx *sql.Tx, epoch int64, successor string) (CrewAuthority, error) {
-	local, main, mainEpoch, _, err := crewMain(ctx, tx)
-	if err != nil {
-		return CrewAuthority{}, err
-	}
-	a, err := readCrewAuthority(ctx, tx)
-	if err != nil {
-		return a, err
-	}
-	if successor == "" || successor == local || epoch <= 0 {
-		return a, ErrCrewUnavailable
-	}
-	if a.Rev == 0 {
-		// Match a recorded incumbent even if the switch replicated before its first Crew write.
-		if main != local || mainEpoch != epoch {
-			incumbent, err := mainAtEpoch(ctx, tx, epoch)
-			if err != nil {
-				return a, err
-			}
-			if incumbent != local || main != successor || mainEpoch <= epoch {
-				return a, ErrCrewUnavailable
-			}
-		}
-		a.NodeID, a.Epoch = local, epoch
-	}
-	if a.NodeID != local || a.Epoch != epoch {
-		return a, ErrCrewUnavailable
-	}
-	if a.ReleasedTo == successor {
-		return a, nil
-	}
-	if a.ReleasedTo != "" || mainEpoch > epoch && main != successor {
-		return a, ErrCrewUnavailable
-	}
-	if err := tx.QueryRowContext(ctx, "SELECT site,coalesce((SELECT seq FROM peer_positions WHERE origin=site),0)+1 FROM sync_meta WHERE id=1").Scan(&a.ReleaseOrigin, &a.ReleaseWatermark); err != nil {
-		return a, err
-	}
-	a.ReleasedTo = successor
-	a.Rev++
-	return a, crewJSON(ctx, tx, a, "INSERT INTO crew_authority(id,state) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state")
 }
 
 // ReleaseMain records that this machine hands Main epoch over to a successor. It reports false when

@@ -226,48 +226,6 @@ func replicateCrew(t *testing.T, a, b *Store, since int64) int64 {
 	return next
 }
 
-func TestCrewAuthorityRelease(t *testing.T) {
-	a, agent, _ := crewFixture(t)
-	ctx := t.Context()
-	b, err := Open(t.TempDir())
-	crewOK(t, err)
-	defer b.Close()
-	next := replicateCrew(t, a, b, 0)
-	node, err := b.NodeID(ctx)
-	crewOK(t, err)
-	_, err = b.DB.Exec("UPDATE mesh_settings SET value=? WHERE key='main_node'", node)
-	crewOK(t, err)
-	_, err = b.DB.Exec("UPDATE mesh_settings SET value='2' WHERE key='main_epoch'")
-	crewOK(t, err)
-	if _, err := b.ClaimCrewAuthority(ctx, 2); !errors.Is(err, ErrCrewUnavailable) {
-		t.Fatalf("claimed before release: %v", err)
-	}
-	release, err := a.ReleaseCrewAuthority(ctx, 1, node)
-	crewOK(t, err)
-	if release.ReleaseWatermark == 0 || len(release.ReleaseOrigin) == 0 {
-		t.Fatalf("incomplete release: %+v", release)
-	}
-	if _, err := a.SaveCrewAgent(ctx, "owner-a", agent); !errors.Is(err, ErrCrewUnavailable) {
-		t.Fatalf("old writer stayed live: %v", err)
-	}
-	replicateCrew(t, a, b, next)
-	// Seeing the authority cell alone is insufficient if an origin position was rewound.
-	_, err = b.DB.Exec("UPDATE peer_positions SET seq=? WHERE origin=?", release.ReleaseWatermark-1, release.ReleaseOrigin)
-	crewOK(t, err)
-	if _, err := b.ClaimCrewAuthority(ctx, 2); !errors.Is(err, ErrCrewUnavailable) {
-		t.Fatalf("claimed before ingesting release watermark: %v", err)
-	}
-	_, err = b.DB.Exec("UPDATE peer_positions SET seq=? WHERE origin=?", release.ReleaseWatermark, release.ReleaseOrigin)
-	crewOK(t, err)
-	authority, err := b.ClaimCrewAuthority(ctx, 2)
-	crewOK(t, err)
-	if authority.NodeID != node || authority.Epoch != 2 || authority.Rev <= release.Rev {
-		t.Fatalf("bad successor: %+v", authority)
-	}
-	_, err = b.SaveCrewAgent(ctx, "owner-a", agent)
-	crewOK(t, err)
-}
-
 func openBeforeCrew(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := t.Context()

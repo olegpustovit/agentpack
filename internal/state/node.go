@@ -71,6 +71,11 @@ func (s *Store) BindNode(ctx context.Context, id string) error {
 				return fmt.Errorf("bind node in JSON records: %w", err)
 			}
 		}
+		for _, key := range []string{"$.node", "$.writer"} {
+			if _, err := tx.ExecContext(ctx, "UPDATE mesh_settings SET value=json_set(value,?,?) WHERE key='crew_handoff' AND json_extract(value,?)=?", key, id, key, old); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE mesh_settings SET value=? WHERE key IN ('main_node','archive_node') AND value=?", id, old); err != nil {
 			return err
 		}

@@ -23,6 +23,7 @@ const (
 	public                // anyone who passed the origin checks
 	owner                 // an enabled owner account (requireOwner)
 	cli                   // this machine's CLI only
+	machine               // local CLI forwarding or a direct mesh request
 )
 
 // peerAccess is whether a mesh peer may call a route, for itself or for a browser using ?node=.
@@ -108,7 +109,8 @@ var routeTable = []route{
 	{pattern: "POST /api/push/test"},
 	{pattern: "GET /api/sync/log", peer: peerRead},
 	{pattern: "GET /api/sync/events", peer: peerRead, noETag: true},
-	{pattern: "POST /api/sync/main/release", peer: peerRead}, // machine protocol: the new Main asks the old one to step down
+	{pattern: "POST /api/sync/main/release", policy: machine, peer: peerRead},
+	{pattern: "POST " + crewHandoffPath, peer: peerRead, meshOnly: true},
 	{pattern: "GET /api/limits", peer: peerRead, timeout: timeoutSlow},
 	{pattern: "POST /api/limits/refresh", peer: peerWrite},
 	{pattern: "GET /api/usage"},
