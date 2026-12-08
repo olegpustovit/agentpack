@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -63,5 +64,26 @@ func TestCrewProxyStatusPreservesOldPeerAndMasksTransportFailure(t *testing.T) {
 		} else if target.Code != http.StatusServiceUnavailable || strings.TrimSpace(target.Body.String()) != `{"error":"main_unavailable"}` {
 			t.Fatalf("unavailable response %d %s", target.Code, target.Body)
 		}
+	}
+}
+
+func TestCrewRuntimeLendsClaudeSignInOnlyToTheOwner(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	if _, err := g.store.DB.Exec("UPDATE users SET incarnation = 'crew-owner', role = 'owner' WHERE email = ?", testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.Exec("INSERT INTO users(email, role, incarnation) VALUES('member@example.com', 'member', 'crew-member')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.crewRuntime(ctx, runtimecrew.Binding{AccountID: "crew-member"}); err == nil || !strings.Contains(err.Error(), "owner") {
+		t.Fatalf("member got the owner's sign-in: %v", err)
+	}
+	// A web UI sign-out is an empty shared row; the local file must not be used behind it.
+	if err := g.publishAgentCredential(ctx, "claude/.credentials.json", sharedAgentCredential{Rev: 1, Modified: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.crewRuntime(ctx, runtimecrew.Binding{AccountID: "crew-owner"}); err == nil || !strings.Contains(err.Error(), "not signed in") {
+		t.Fatalf("signed-out owner: %v", err)
 	}
 }

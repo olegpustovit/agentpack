@@ -159,17 +159,18 @@ type CrewTurn struct {
 }
 
 type CrewTurnExecution struct {
-	Visible   bool            `json:"visible,omitempty"`
-	Status    string          `json:"status"`
-	Attempt   int             `json:"attempt"`
-	Epoch     int64           `json:"epoch"`
-	NodeID    string          `json:"node_id"`
-	SessionID string          `json:"session_id"`
-	StartedAt int64           `json:"started_at"`
-	EndedAt   int64           `json:"ended_at"`
-	Receipt   json.RawMessage `json:"receipt"`
-	Usage     CrewTurnUsage   `json:"usage"`
-	Rev       int64           `json:"rev"`
+	Visible           bool            `json:"visible,omitempty"`
+	Status            string          `json:"status"`
+	Attempt           int             `json:"attempt"`
+	Epoch             int64           `json:"epoch"`
+	NodeID            string          `json:"node_id"`
+	SessionID         string          `json:"session_id"`
+	StartedAt         int64           `json:"started_at"`
+	EndedAt           int64           `json:"ended_at"`
+	Receipt           json.RawMessage `json:"receipt"`
+	Usage             CrewTurnUsage   `json:"usage"`
+	RecalledMemoryIDs []string        `json:"recalled_memory_ids,omitempty"`
+	Rev               int64           `json:"rev"`
 }
 
 type CrewTurnUsage struct {
@@ -310,6 +311,7 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 			}
 		} else {
 			t.Status, t.NodeID, t.Epoch, t.StartedAt = "running", a.NodeID, a.Epoch, now.UnixMilli()
+			t.RecalledMemoryIDs = nil
 			t.Attempt++
 		}
 		return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", account, id)
@@ -356,8 +358,18 @@ func (s *Store) finishCrewTurn(ctx context.Context, account, id string, epoch in
 				return ErrCrewConflict
 			}
 			item.ThreadID, item.AuthorKind, item.AuthorID = t.ThreadID, "agent", t.AgentID
-			if _, _, err := appendCrewItem(ctx, tx, account, *item); err != nil {
+			appended, _, err := appendCrewItem(ctx, tx, account, *item)
+			if err != nil {
 				return err
+			}
+			if result.Status == "completed" && item.Kind == "message" {
+				receipt := result.Receipt
+				if receipt == nil {
+					receipt = t.Receipt
+				}
+				if err := recordCrewMemoryUse(ctx, tx, account, t, appended, receipt, now); err != nil {
+					return err
+				}
 			}
 		}
 		t.Status = result.Status

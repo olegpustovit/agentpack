@@ -145,6 +145,10 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 			err = s.store.SaveCrewReceipt(ctx, b, jsonBody(receipt))
 		}
 		if err == nil {
+			step = "memory"
+			err = s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection)
+		}
+		if err == nil {
 			step = "launch"
 			result, err = s.host.RunCrewTurn(ctx, agent, prompt, b)
 		}

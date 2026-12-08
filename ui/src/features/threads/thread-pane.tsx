@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 import { Banner } from "@/components/kit/feedback"
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
 import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
@@ -255,6 +255,7 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
   const stopThread = useStopThread(thread.id)
   const continueThread = useContinueThread(thread.id)
   const deleteThread = useDeleteThread()
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   useEffect(() => {
     const el = dockRef.current
@@ -354,13 +355,19 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
             <MenuContent align="end">
               {phone && membersWithTurns.length > 0 && <MenuItem onClick={toggleContext}>Context</MenuItem>}
               {phone && thread.working && <MenuItem onClick={() => stopThread.mutate()}>Stop</MenuItem>}
-              <MenuItem onClick={() => { deleteThread.mutate(thread.id); void navigate({ to: "/agents" }) }}>Delete thread</MenuItem>
+              <MenuItem onClick={() => setConfirmDelete(true)}>Delete thread</MenuItem>
             </MenuContent>
           </Menu>
         </>}>
           <span className="contents max-[760px]:hidden"><Faces agents={agents} size={24} /></span>
           <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{thread.title || "Untitled thread"}</h1>
         </StickyHead>
+        <ConfirmAlert open={confirmDelete} onOpenChange={setConfirmDelete}>
+          {confirmDelete && <ConfirmAlertContent title={`Delete ${thread.title || "this thread"}?`}
+            description="Running replies stop and the thread leaves your list."
+            destructiveLabel="Delete"
+            onConfirm={() => { setConfirmDelete(false); deleteThread.mutate(thread.id); void navigate({ to: "/agents" }) }} />}
+        </ConfirmAlert>
 
         <div ref={scrollRef} tabIndex={0} aria-label="Conversation"
           className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
