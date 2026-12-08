@@ -323,12 +323,13 @@ func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mc
 		Mode         string         `json:"mode"`
 		Transport    string         `json:"transport,omitempty"`
 		ParentID     string         `json:"parent_id,omitempty"`
+		Name         string         `json:"name,omitempty"`
 		FirstMessage string         `json:"first_message,omitempty"`
 		FirstImages  []messageImage `json:"first_images,omitempty"`
 		GitIdentity  *string        `json:"git_identity,omitempty"`
 	}{
 		ChatStartOptions: in.ChatStartOptions, Directory: in.Directory, Harness: string(in.Agent),
-		Mode: in.Mode, Transport: "acp", ParentID: in.ParentID, GitIdentity: in.GitIdentity,
+		Mode: in.Mode, Transport: "acp", ParentID: in.ParentID, Name: in.Name, GitIdentity: in.GitIdentity,
 	}
 	if in.Terminal {
 		body.Transport = ""

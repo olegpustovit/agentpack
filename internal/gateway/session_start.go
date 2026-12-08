@@ -50,6 +50,12 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	if !network.ReadJSONLimit(w, r, &input, 28<<20) {
 		return
 	}
+	name, err := network.NormalizeSessionName(input.Name)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	input.Name = name
 	if input.ChatStartOptions != (network.ChatStartOptions{}) {
 		if input.Transport != "acp" || !input.ChatStartOptions.Valid() {
 			http.Error(w, "model and effort must be valid ACP choice IDs for a chat", http.StatusBadRequest)
@@ -113,13 +119,13 @@ func (g *Gateway) serveStartSession(w http.ResponseWriter, r *http.Request) {
 	}
 	info := session.SessionInfo{
 		Directory: input.Directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
-		Transport: input.Transport, AgentSessionID: input.AgentSessionID, ParentID: input.ParentID, GitIdentity: input.GitIdentity,
+		Transport: input.Transport, AgentSessionID: input.AgentSessionID, ParentID: input.ParentID, Name: input.Name, GitIdentity: input.GitIdentity,
 	}
 	if err := g.applyAgentDefaults(r.Context(), &info, input.Tools); err != nil {
 		fail(w, r, err)
 		return
 	}
-	info, err := g.startSession(r.Context(), actor, info, "")
+	info, err = g.startSession(r.Context(), actor, info, "")
 	writeSessionStart(w, r, info, err)
 }
 
@@ -435,6 +441,7 @@ type chatStartRequest struct {
 	AgentSessionID string `json:"agent_session_id,omitempty"`
 	Resume         string `json:"resume,omitempty"`
 	ParentID       string `json:"parent_id,omitempty"`
+	Name           string `json:"name,omitempty"`
 	Place          string `json:"place,omitempty"`
 	FirstMessage   string `json:"first_message,omitempty"`
 	Tools          *bool  `json:"tools,omitempty"`
@@ -543,7 +550,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	info := session.SessionInfo{
 		ID: input.ID, Directory: filepath.Clean(input.Directory), DefinitionRoot: input.definitionRoot, Harness: input.Harness,
 		Mode: input.Mode, Transport: input.Transport, AgentSessionID: network.CmpOr(input.AgentSessionID, input.Resume),
-		ParentID: input.ParentID, StartedBy: &actor, GitIdentity: input.GitIdentity,
+		ParentID: input.ParentID, Name: input.Name, StartedBy: &actor, GitIdentity: input.GitIdentity,
 		ConversationState: "starting", Reachable: true, CrewLink: input.crewLink, ProjectKey: input.crewProjectKey,
 	}
 	// An agent's top-level start remembers its creator so the list can nest it.
@@ -777,7 +784,7 @@ func (g *Gateway) claimTerminalStart(ctx context.Context, actor session.Actor, i
 	}
 	launched, err := g.startSession(ctx, actor, session.SessionInfo{
 		ID: input.ID, Directory: directory, DefinitionRoot: definitionRoot, Harness: input.Harness, Mode: input.Mode,
-		Transport: input.Transport, AgentSessionID: resume, ParentID: input.ParentID, GitIdentity: input.GitIdentity,
+		Transport: input.Transport, AgentSessionID: resume, ParentID: input.ParentID, Name: input.Name, GitIdentity: input.GitIdentity,
 	}, "")
 	if err != nil {
 		return session.SessionInfo{}, err
