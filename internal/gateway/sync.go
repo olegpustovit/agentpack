@@ -83,10 +83,25 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 			return
 		}
 		var body struct {
-			Epoch int64 `json:"epoch"`
+			Epoch     int64  `json:"epoch"`
+			CrewEpoch *int64 `json:"crew_epoch,omitempty"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body); err != nil {
 			badRequest(w, "invalid release request")
+			return
+		}
+		if body.CrewEpoch != nil {
+			release, err := g.store.ReleaseCrewAuthority(r.Context(), *body.CrewEpoch, peer)
+			if errors.Is(err, state.ErrCrewUnavailable) {
+				obs.From(r.Context()).Fail(err)
+				http.Error(w, "crew writer release unavailable", http.StatusConflict)
+				return
+			}
+			if err != nil {
+				fail(w, r, err)
+				return
+			}
+			network.WriteJSON(w, release)
 			return
 		}
 		released, err := g.store.ReleaseMain(r.Context(), body.Epoch)
@@ -200,6 +215,20 @@ func ReleaseMain(ctx context.Context, home, node string, epoch int64) error {
 	body, _ := json.Marshal(map[string]int64{"epoch": epoch})
 	_, err := NodeRequest(ctx, home, http.MethodPost, "/api/sync/main/release?"+url.Values{"node": {node}}.Encode(), bytes.NewReader(body))
 	return err
+}
+
+// ReleaseMainCrew requests a durable fence from the pinned writer via the enrolled peer transport.
+func ReleaseMainCrew(ctx context.Context, home, node, successor string, epoch int64) (state.CrewAuthority, error) {
+	body, _ := json.Marshal(map[string]int64{"crew_epoch": epoch})
+	result, err := NodeRequest(ctx, home, http.MethodPost, "/api/sync/main/release?"+url.Values{"node": {node}}.Encode(), bytes.NewReader(body))
+	if err != nil {
+		return state.CrewAuthority{}, err
+	}
+	var release state.CrewAuthority
+	if err := json.Unmarshal(result, &release); err != nil || release.NodeID != node || release.Epoch != epoch || release.ReleasedTo != successor || len(release.ReleaseOrigin) != 16 || release.ReleaseWatermark <= 0 {
+		return state.CrewAuthority{}, state.ErrCrewUnavailable
+	}
+	return release, nil
 }
 
 var (

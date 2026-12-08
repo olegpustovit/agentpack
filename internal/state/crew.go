@@ -93,7 +93,7 @@ func (s *Store) CrewAuthority(ctx context.Context) (CrewAuthority, error) {
 	return readCrewAuthority(ctx, s.Reader)
 }
 
-func crewMain(ctx context.Context, tx *sql.Tx) (local, main string, epoch int64, released bool, err error) {
+func crewMain(ctx context.Context, tx crewQueryer) (local, main string, epoch int64, released bool, err error) {
 	err = tx.QueryRowContext(ctx, "SELECT node_id,coalesce((SELECT value FROM mesh_settings WHERE key='main_node'),''),"+mainEpochSQL+", EXISTS(SELECT 1 FROM main_release WHERE epoch>="+mainEpochSQL+") FROM local_node WHERE id=1").Scan(&local, &main, &epoch, &released)
 	return
 }
@@ -116,11 +116,11 @@ func (s *Store) ClaimCrewAuthority(ctx context.Context, expectedEpoch int64) (Cr
 			return nil
 		}
 		if a.Rev != 0 {
-			if a.ReleasedTo != local || a.Epoch >= epoch {
+			if a.ReleasedTo != local || a.Epoch >= epoch || len(a.ReleaseOrigin) != 16 || a.ReleaseWatermark <= 0 {
 				return ErrCrewUnavailable
 			}
-			var position int64
-			if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)", a.ReleaseOrigin).Scan(&position); err != nil {
+			position, err := originPosition(ctx, tx, a.ReleaseOrigin)
+			if err != nil {
 				return err
 			}
 			if position < a.ReleaseWatermark {
@@ -142,12 +142,11 @@ func (s *Store) ClaimCrewAuthority(ctx context.Context, expectedEpoch int64) (Cr
 	return a, err
 }
 
-// ReleaseCrewAuthority fences the old writer in the same commit that records
-// its successor. It can run after the generic Main assignment has moved.
-func (s *Store) ReleaseCrewAuthority(ctx context.Context, epoch int64, successor string) (CrewAuthority, error) {
+// ActiveCrewAuthority reads a consistent writer fence without opening a write transaction.
+func (s *Store) ActiveCrewAuthority(ctx context.Context) (CrewAuthority, error) {
 	var a CrewAuthority
-	err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
-		local, main, mainEpoch, _, err := crewMain(ctx, tx)
+	err := Transaction(ctx, s.Reader, func(tx *sql.Tx) error {
+		local, main, epoch, released, err := crewMain(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -155,21 +154,10 @@ func (s *Store) ReleaseCrewAuthority(ctx context.Context, epoch int64, successor
 		if err != nil {
 			return err
 		}
-		if successor == "" || successor == local || a.NodeID != local || a.Epoch != epoch {
+		if local == "" || main != local || released || a.NodeID != local || a.Epoch != epoch || a.ReleasedTo != "" {
 			return ErrCrewUnavailable
 		}
-		if a.ReleasedTo == successor {
-			return nil
-		}
-		if a.ReleasedTo != "" || mainEpoch > epoch && main != successor {
-			return ErrCrewUnavailable
-		}
-		if err := tx.QueryRowContext(ctx, "SELECT site,coalesce((SELECT seq FROM peer_positions WHERE origin=site),0)+1 FROM sync_meta WHERE id=1").Scan(&a.ReleaseOrigin, &a.ReleaseWatermark); err != nil {
-			return err
-		}
-		a.ReleasedTo = successor
-		a.Rev++
-		return crewJSON(ctx, tx, a, "UPDATE crew_authority SET state=? WHERE id=1")
+		return nil
 	})
 	return a, err
 }

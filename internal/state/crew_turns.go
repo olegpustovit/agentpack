@@ -170,6 +170,7 @@ type CrewTurnExecution struct {
 	Receipt   json.RawMessage `json:"receipt"`
 	Usage     CrewTurnUsage   `json:"usage"`
 	Rev       int64           `json:"rev"`
+	Visible   bool            `json:"-"`
 }
 
 type CrewTurnUsage struct {
@@ -249,6 +250,7 @@ func (s *Store) EnqueueCrewTurn(ctx context.Context, account string, t CrewTurn)
 func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int64, now time.Time) (CrewTurn, error) {
 	var t CrewTurn
 	overBudget := false
+	wakeCanceled := false
 	err := s.crewWrite(ctx, account, func(tx *sql.Tx, a CrewAuthority) error {
 		if epoch != a.Epoch {
 			return ErrCrewUnavailable
@@ -260,6 +262,18 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 		}
 		if t.Status != "queued" {
 			return ErrCrewConflict
+		}
+		wake, err := crewWakeForTurn(ctx, tx, account, t)
+		if err != nil {
+			return err
+		}
+		if wake != nil && (wake.ActiveTurn != id || wake.ExpiresAt != 0 && wake.ExpiresAt <= now.UnixMilli()) {
+			t.Status, t.EndedAt, t.Rev = "canceled", now.UnixMilli(), t.Rev+1
+			wakeCanceled = true
+			if err := finishCrewWakeTurn(ctx, tx, account, t, false); err != nil {
+				return err
+			}
+			return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", account, id)
 		}
 		var live bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_turns WHERE account=? AND thread_id=? AND json_extract(execution,'$.status') IN ('running'))", account, t.ThreadID).Scan(&live); err != nil {
@@ -288,6 +302,9 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 		if used >= agent.BudgetReplies {
 			t.Status, t.EndedAt = "canceled", now.UnixMilli()
 			overBudget = true
+			if err := finishCrewWakeTurn(ctx, tx, account, t, false); err != nil {
+				return err
+			}
 			_, _, err := appendCrewItem(ctx, tx, account, CrewItem{ThreadID: t.ThreadID, AuthorKind: "system", Kind: "notice", Body: json.RawMessage(`{"text":"Daily reply budget reached"}`), OpID: "budget:" + id})
 			if err != nil {
 				return err
@@ -298,6 +315,9 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 		}
 		return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", account, id)
 	})
+	if err == nil && wakeCanceled {
+		err = ErrCrewConflict
+	}
 	if err == nil && overBudget {
 		err = ErrCrewBudget
 	}
@@ -353,6 +373,9 @@ func (s *Store) finishCrewTurn(ctx context.Context, account, id string, epoch in
 			t.Receipt = result.Receipt
 		}
 		t.Usage = result.Usage
+		if err := finishCrewWakeTurn(ctx, tx, account, t, result.Visible || item != nil); err != nil {
+			return err
+		}
 		t.Rev++
 		return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", account, id)
 	})
