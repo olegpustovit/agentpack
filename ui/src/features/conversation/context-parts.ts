@@ -3,11 +3,11 @@ import type { CompactionPayload, ThreadItem, ToolPayload, UserMessagePayload } f
 type ContextPartKey = "messages" | "tools" | "unattributed"
 type ContextPart = { key: ContextPartKey; tokens: number }
 
-// Same order as the bar and its legend; the colours are the kit's chart series (validated as adjacent pairs).
+// Same order and colors as the bar and its legend.
 export const contextPartInfo: Record<ContextPartKey, { name: string; color: string }> = {
-  messages: { name: "Messages", color: "var(--series-4)" },
-  tools: { name: "Tool activity", color: "var(--series-3)" },
-  unattributed: { name: "Unattributed", color: "var(--series-6)" },
+  messages: { name: "Messages", color: "var(--context-messages)" },
+  tools: { name: "Tool activity", color: "var(--context-tools)" },
+  unattributed: { name: "Unattributed", color: "var(--text2)" },
 }
 
 // About 4 characters a token, and a fixed cost per image: an estimate, labelled as one in the UI.

@@ -134,7 +134,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
     : status && !(session.transport === "acp" && status.startsWith("Stopped")) ? status.toLowerCase() : at && shortAge(new Date(at), minute)
   // A build is anonymous work; the personal agent that started it is named, never drawn.
   const by = useOwner(session.id)?.name
-  const meta = child ? [via && `via ${via}`, needs || state === "running" ? word : started ?? word].filter(Boolean).join(" · ")
+  const meta = child ? [harnessName(session.harness), via && `via ${via}`, needs || state === "running" ? word : started ?? word].filter(Boolean).join(" · ")
     : [working ? undefined : word, harnessName(session.harness), machine, by && `for ${by}`].filter(Boolean).join(" · ")
   const entries = menuEntries(session, selected, actions)
 

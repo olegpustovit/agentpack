@@ -45,7 +45,8 @@
   --fs:var(--t-body);--fs-sm:var(--t-meta);--fs-xs:var(--t-meta);--fs-lg:var(--t-body);
   --scrim:light-dark(rgb(255 255 255/.88),rgb(0 0 0/.85));
   --terminal-bg:light-dark(#fff,#000);--terminal-fg:light-dark(#0a0a0a,#fff);
-  --series-3:var(--text2);--series-4:var(--text2);--series-6:var(--text2);
+  --context-messages:light-dark(#255bc5,#7facff);
+  --context-tools:light-dark(#7941aa,#d199fa);
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}

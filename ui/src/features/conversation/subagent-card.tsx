@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { harnessName } from "@/lib/format"
 import { clock } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
 import { quiet, word } from "@/features/sessions/galley"
@@ -40,12 +41,14 @@ function subagentStats(subagent: Subagent, now: number): string {
 // Shown where the subagent was spawned. Approvals it waits on render inside the card.
 export function SubagentCard({
   subagent,
+  parentHarness,
   toolTitle,
   renderPermission,
   onOpen,
   onStop,
 }: {
   subagent: Subagent
+  parentHarness?: string
   toolTitle?: string
   renderPermission: (item: ThreadItem) => ReactNode
   onOpen?: () => void
@@ -55,6 +58,7 @@ export function SubagentCard({
   const now = useNow(running)
   const pending = subagentPending(subagent)
   const title = subagentTitle(subagent, toolTitle)
+  const harness = subagent.harness || parentHarness
   const failed = subagent.stopReason === "error"
   const cancelled = subagent.stopReason === "cancelled"
   return (
@@ -63,7 +67,7 @@ export function SubagentCard({
         <div className="min-w-0 flex-1">
           <p className="truncate text-(length:--t-body) font-semibold text-(--text)">{title}</p>
           <p className="truncate text-(length:--t-meta) text-(--text2) tabular-nums">
-            {[running ? (subagent.lastTool ? `now: ${subagent.lastTool}` : "working") : failed ? "failed" : cancelled ? "stopped" : "done", subagentStats(subagent, now)].filter(Boolean).join(" · ")}
+            {[harness && harnessName(harness), subagent.thread.needs_you ? "needs you" : running ? (subagent.lastTool ? `now: ${subagent.lastTool}` : "working") : failed ? "failed" : cancelled ? "stopped" : "done", subagentStats(subagent, now)].filter(Boolean).join(" · ")}
           </p>
         </div>
         {onOpen && <button type="button" aria-label={`Open ${title}`} className={cn(word, "shrink-0 self-center")} onClick={onOpen}>Open</button>}

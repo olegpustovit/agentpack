@@ -86,6 +86,39 @@ test("the Codex context meter leaves usage outside the loaded history unattribut
   await expect(meter.getByText("Tool activity").locator("..")).toHaveText("Tool activity≈ 20k")
   await expect(meter.getByText("Unattributed").locator("..")).toHaveText("Unattributed≈ 421k")
   await expect(meter).toHaveAccessibleDescription("Estimates cover loaded chat history only. The agent reports total usage.")
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme })
+    const colors = await meter.locator("dl dt").evaluateAll((labels) => labels.map((label) => getComputedStyle(label.previousElementSibling!).backgroundColor))
+    expect(new Set(colors).size).toBe(4)
+  }
+})
+
+test("Claude shows reported occupancy and runs its native context report", async ({ page }) => {
+  const entries = [
+    { kind: "available_commands_update", payload: { availableCommands: [{ name: "context" }, { name: "compact" }] } },
+    { kind: "usage_update", payload: { used: 143_000, size: 1_000_000 } },
+  ]
+  await page.route("**/api/sessions/*/conversation", (route) => route.fulfill({
+    contentType: "application/x-ndjson",
+    body: entries.map((entry, index) => JSON.stringify({ seq: 1 + index, ts: Date.now(), ...entry })).join("\n"),
+  }))
+  let posted: unknown
+  await page.route("**/api/sessions/*/conversation/prompt", (route) => {
+    posted = route.request().postDataJSON()
+    return route.fulfill({ json: { accepted: true } })
+  })
+  await page.goto("/sessions/local/chat-one")
+  const draft = page.getByRole("textbox", { name: "Message" })
+  await draft.fill("Keep this draft")
+  await page.getByRole("button", { name: "Context 14% full" }).click()
+  const meter = page.getByRole("dialog", { name: "Context" })
+  await expect(meter.getByText("143k of 1M")).toBeVisible()
+  await expect(meter.getByText("Free").locator("..")).toHaveText("Free857k")
+  await expect(meter.getByText("Unattributed")).toHaveCount(0)
+  await meter.getByRole("button", { name: "Run /context" }).click()
+  await expect.poll(() => posted).toMatchObject({ text: "/context" })
+  await expect(meter).toBeHidden()
+  await expect(draft).toHaveValue("Keep this draft")
 })
 
 test("the waiting strip shares the message field's left edge", async ({ page }) => {
@@ -818,6 +851,7 @@ test("subagents show as cards, open in the main view, and Back returns", async (
   await page.goto("/sessions/local/chat-one")
   const cards = page.locator('[data-slot="subagent-card"]')
   await expect(cards).toHaveCount(2)
+  await expect(cards.first()).toContainText("Claude")
   await expect(page.getByText("2 helpers", { exact: false }).first()).toBeVisible()
   // Child output stays in the child.
   await expect(page.getByText("Searching the worker routes.")).toHaveCount(0)
