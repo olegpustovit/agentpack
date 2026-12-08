@@ -49,26 +49,24 @@ test.beforeEach(async ({ page }) => {
 })
 
 function grid(page: Page) {
-  return page.getByRole("table", { name: "Machines", exact: true })
+  return page.getByRole("list", { name: "Machines", exact: true })
 }
 
 function row(page: Page, name: string) {
-  return grid(page).getByRole("row").filter({ hasText: name })
+  return grid(page).getByRole("listitem").filter({ hasText: name })
 }
 
-test("the mesh table shows versions, schema, sync state and Main", async ({ page }) => {
-  await page.goto("/machines/topology")
+test("the machine list names versions, schema mismatch, Main and offline", async ({ page }) => {
+  await page.goto("/system#machines")
   const mac = row(page, "mac-studio")
-  await expect(mac.getByText("Main", { exact: true })).toBeVisible()
-  await expect(mac).toContainText("0.9.2 · schema 21")
-  await expect(mac.getByRole("button", { name: "Update", exact: true })).toBeEnabled()
-  await expect(mac).toContainText("Synced")
-  await expect(row(page, "fedora-laptop")).toContainText("2 batches behind")
-  await expect(row(page, "build-box")).toContainText("Offline · last seen")
+  await expect(mac).toContainText("main · needs update · schema 21")
+  await expect(mac).toContainText("0.9.2")
+  await expect(page.getByRole("button", { name: /^Update all/ })).toBeEnabled()
+  await expect(row(page, "build-box").getByText("Offline", { exact: true })).toBeVisible()
 })
 
 test("no IP address appears on the page", async ({ page }) => {
-  await page.goto("/machines/topology")
+  await page.goto("/system#machines")
   await expect(row(page, "mac-studio")).toBeVisible()
   // SVG path coordinates can resemble an IPv4 address.
   const html = (await page.evaluate(() => document.body.outerHTML)).replace(/ d="[^"]*"/g, "")
@@ -78,23 +76,23 @@ test("no IP address appears on the page", async ({ page }) => {
 
 test("the layout does not overflow at 390 px", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto("/machines/topology")
-  await expect(row(page, "mac-studio").getByRole("button", { name: "Update", exact: true })).toBeEnabled()
+  await page.goto("/system#machines")
+  await expect(row(page, "mac-studio")).toBeVisible()
   const tableRight = await grid(page).evaluate((table) => table.getBoundingClientRect().right)
   expect(tableRight).toBeLessThanOrEqual(390)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
-test("the old Replication link opens Topology, where Sync now targets one peer", async ({ page }) => {
+test("the old Replication link opens Machines, and Sync now targets one peer", async ({ page }) => {
   const syncs: unknown[] = []
   await page.route("**/api/library/replication/sync", (route) => {
     syncs.push(route.request().postDataJSON())
     return route.fulfill({ json: { synced: true } })
   })
   await page.goto("/settings/replication")
-  await expect(page).toHaveURL(/\/machines\/topology$/)
-  await row(page, "mac-studio").getByRole("button", { name: "mac-studio actions" }).click()
-  await page.getByRole("menuitem", { name: "Sync now" }).click()
+  await expect(page).toHaveURL(/\/system#machines$/)
+  await row(page, "mac-studio").getByRole("link", { name: "mac-studio" }).click()
+  await page.getByRole("button", { name: "Sync now" }).click()
   await expect(page.getByText("Sync requested with mac-studio.")).toBeVisible()
   expect(syncs).toEqual([{ peer: "n-mac" }])
 })
@@ -106,9 +104,10 @@ test("adding a machine confirms what it will receive", async ({ page }) => {
     additions.push(route.request().postDataJSON())
     return route.fulfill({ json: { enrolled: true } })
   })
-  await page.goto("/machines/topology")
-  await expect(row(page, "offline-machine").getByRole("button", { name: "Add", exact: true })).toBeDisabled()
-  await row(page, "new-machine").getByRole("button", { name: "Add", exact: true }).click()
+  await page.goto("/system#machines")
+  await expect(row(page, "offline-machine")).toBeVisible()
+  await expect(row(page, "offline-machine").getByRole("button")).toHaveCount(0)
+  await row(page, "new-machine").getByRole("button", { name: "Add to sync new-machine" }).click()
   const dialog = page.getByRole("alertdialog", { name: "Add new-machine to this mesh?" })
   await expect(dialog).toContainText("password hashes, chat history, limits, Library data and MCP logins")
   expect(additions).toEqual([])
@@ -116,28 +115,26 @@ test("adding a machine confirms what it will receive", async ({ page }) => {
   await expect.poll(() => additions).toEqual([{ peer: "n-new" }])
 })
 
-test("removing a machine confirms and links to Vault afterward", async ({ page }) => {
+test("removing a machine confirms what both keep", async ({ page }) => {
   const removals: string[] = []
   await page.route("**/api/library/replication/peers/*", (route) => {
     removals.push(route.request().method())
     return route.fulfill({ json: { removed: true } })
   })
-  await page.goto("/machines/topology")
-  await row(page, "mac-studio").getByRole("button", { name: "mac-studio actions" }).click()
-  await page.getByRole("menuitem", { name: "Remove from mesh…" }).click()
+  await page.goto("/machines/n-mac")
+  await page.getByRole("button", { name: "Remove…" }).click()
   const dialog = page.getByRole("alertdialog", { name: "Remove mac-studio from the mesh?" })
   await expect(dialog).toContainText("Both machines keep what they already have")
+  await expect(dialog).toContainText("sign out of OAuth logins in Vault")
   expect(removals).toEqual([])
   await dialog.getByRole("button", { name: "Remove", exact: true }).click()
-  await expect(page.getByText(/Sign out of OAuth logins in Vault/)).toBeVisible()
-  await expect(page.getByRole("link", { name: "Open Vault" })).toHaveAttribute("href", "/settings/connections")
-  expect(removals).toEqual(["DELETE"])
+  await expect.poll(() => removals).toEqual(["DELETE"])
 })
 
-test("when Tailscale sharing is off, Topology links to Sharing", async ({ page }) => {
+test("when Tailscale sharing is off, Machines says where to turn it on", async ({ page }) => {
   await page.route("**/api/settings", (route) => route.fulfill({ json: { sharing_enabled: false } }))
-  await page.goto("/machines/topology")
-  await expect(page.getByText("Turn on Tailscale sharing to add machines.")).toBeVisible()
-  await expect(page.getByRole("link", { name: "Open Sharing" })).toHaveAttribute("href", "/settings/sharing")
-  await expect(row(page, "new-machine").getByRole("button", { name: "Add", exact: true })).toBeDisabled()
+  await page.goto("/system#machines")
+  await expect(page.getByText("Turn on Tailscale in Settings to add machines.")).toBeVisible()
+  await expect(row(page, "new-machine")).toBeVisible()
+  await expect(row(page, "new-machine").getByRole("button")).toHaveCount(0)
 })

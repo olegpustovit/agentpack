@@ -42,11 +42,13 @@ test.beforeEach(async ({ page }) => {
 test("machine detail shows its agents and system", async ({ page }) => {
   await page.goto("/machines/n2")
 
-  await expect(page.getByText("Online · direct, 14 ms · 1 session running")).toBeVisible()
-  const agents = page.getByRole("table", { name: "Agents" })
-  await expect(agents.locator("tbody tr").filter({ hasText: "Claude" })).toContainText("2.1.140")
-  await expect(agents.locator("tbody tr").filter({ hasText: "Cursor" })).toContainText("Not installed")
-  await expect(page.getByText("linux arm64 · 8 cores · 31 GB")).toBeVisible()
+  const machine = page.getByRole("region", { name: "This machine" })
+  await expect(machine.getByText("Online", { exact: true })).toBeVisible()
+  await expect(machine.getByRole("link", { name: "1 running" })).toBeVisible()
+  await expect(machine.getByText("0.9.1 · direct")).toBeVisible()
+  await expect(machine.getByText("linux arm64 · 8 cores · 31 GB")).toBeVisible()
+  await expect(page.getByRole("list", { name: "CLIs" }).getByRole("listitem")).toContainText(["Claude2.1.140"])
+  await expect(page.getByText("Not installed: Cursor")).toBeVisible()
 })
 
 test("the machine lists its worktrees and removes one after naming what it discards", async ({ page }) => {
@@ -60,7 +62,7 @@ test("the machine lists its worktrees and removes one after naming what it disca
   })
   await page.goto("/machines/n2")
 
-  const rows = page.getByRole("table", { name: "Worktrees" }).locator("tbody tr")
+  const rows = page.getByRole("list", { name: "Worktrees" }).getByRole("listitem")
   await expect(rows.nth(0)).toContainText("3 uncommitted files · 2 commits not pushed")
   await expect(rows.nth(1)).toContainText("Merged")
   await rows.nth(0).getByRole("button", { name: "Remove…" }).click()
@@ -77,10 +79,6 @@ test("Worktree settings let you change the folder before creating a worktree", a
     return route.fulfill({ json: { folder, clean_after: "7d" } })
   })
   await page.goto("/machines/n2")
-  const menu = page.getByRole("button", { name: "Worktree actions" })
-  await expect(page.getByRole("button", { name: "Change…" })).toBeHidden()
-  await menu.click()
-  await page.getByRole("menuitem", { name: "Worktree settings" }).click()
   await expect(page.getByRole("combobox", { name: "Clean up idle worktrees" })).toBeVisible()
   await page.getByRole("button", { name: "Change…" }).click()
   await page.getByRole("textbox", { name: "Folder" }).fill("/data/worktrees")
@@ -88,7 +86,7 @@ test("Worktree settings let you change the folder before creating a worktree", a
   await expect(page.getByText("/data/worktrees", { exact: true })).toBeVisible()
 })
 
-test("Clean up now parks idle worktrees on this machine", async ({ page }) => {
+test("Clean up parks idle worktrees on this machine", async ({ page }) => {
   const worktree = (branch: string, patch: object) => ({ path: `/h/worktrees/0123456789abcdef/${branch}`, main: "/srv/oracle", branch: `ap/${branch}`, head: "abc", dirty: 1, untracked: 0, unpushed: 0, merged: false, orphaned: false, sessions: [], running: 0, size: 5 * 1024 ** 2, idle: true, parked: false, last_used: "2020-01-01T00:00:00Z", ...patch })
   let cleaned = false
   await page.route(/\/api\/worktrees\/settings(\?.*)?$/, (route) => {
@@ -101,19 +99,12 @@ test("Clean up now parks idle worktrees on this machine", async ({ page }) => {
   })
   await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({ json: { git: true, worktrees: [worktree("idle", {})] } }))
   await page.goto("/machines/n2")
-  await page.getByRole("button", { name: "Worktree actions" }).click()
-  await page.getByRole("menuitem", { name: "Clean up now" }).click()
+  await page.getByRole("button", { name: "Clean up", exact: true }).click()
   await expect.poll(() => cleaned).toBe(true)
   await expect(page.getByText("Freed 5 MB")).toBeVisible()
 })
 
-test("an offline machine says so in a banner", async ({ page }) => {
+test("an offline machine says so", async ({ page }) => {
   await page.goto("/machines/n3")
-
-  await expect(page.getByText("lab-pi is offline.")).toBeVisible()
-})
-
-test("the Machines toolbar summarizes reachable and offline machines", async ({ page }) => {
-  await page.goto("/machines/topology")
-  await expect(page.locator('[data-slot="toolbar"]')).toContainText("1 reachable · 1 offline")
+  await expect(page.getByRole("region", { name: "This machine" }).getByText("Offline", { exact: true })).toBeVisible()
 })

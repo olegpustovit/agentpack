@@ -14,13 +14,13 @@ test.skip(({ browserName, isMobile }) => browserName !== "chromium" || isMobile,
 
 const dir = "/tmp/t71-screens"
 const views: { name: string; path: string; ready: (page: Page) => Locator }[] = [
-  { name: "sessions", path: "/sessions", ready: (page) => page.getByRole("heading", { level: 1, name: "Sessions" }) },
+  { name: "sessions", path: "/sessions", ready: (page) => page.getByRole("navigation", { name: "Chats" }) },
   { name: "conversation", path: "/sessions/local/local-one", ready: (page) => page.locator('[data-slot="agent-message"]').first() },
   { name: "machines", path: "/machines/peer-1", ready: (page) => page.getByRole("heading", { level: 1, name: "Build server" }) },
-  { name: "topology", path: "/machines/topology", ready: (page) => page.getByRole("heading", { level: 1, name: "Machines" }) },
-  { name: "usage", path: "/usage", ready: (page) => page.locator('[data-slot="usage-hero"]') },
-  { name: "general", path: "/settings/general", ready: (page) => page.getByRole("link", { name: "Sharing" }) },
-  { name: "vault", path: "/settings/connections", ready: (page) => page.getByRole("button", { name: "Sign in to Cursor CLI…" }) },
+  { name: "topology", path: "/system#machines", ready: (page) => page.getByRole("heading", { level: 1, name: "Machines" }) },
+  { name: "usage", path: "/system#usage", ready: (page) => page.getByRole("heading", { level: 1, name: "Usage" }) },
+  { name: "general", path: "/system#settings", ready: (page) => page.getByRole("heading", { level: 1, name: "Settings" }) },
+  { name: "vault", path: "/system#vault", ready: (page) => page.getByRole("heading", { level: 1, name: "Settings" }) },
 ]
 const widths = [1440, 1024, 390]
 const themes = ["light", "dark"] as const

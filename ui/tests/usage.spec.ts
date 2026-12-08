@@ -28,76 +28,25 @@ async function open(page: Page, path: string) {
   return requests
 }
 
-const hero = (page: Page) => page.locator('[data-slot="usage-hero"]')
+const total = (page: Page) => page.getByRole("region", { name: "Usage" })
 
-test("scrubbing moves a day into the header and a click pins it", async ({ page }) => {
-  await open(page, "/usage")
-  await expect(hero(page)).toContainText("This Week")
-  await expect(hero(page)).toContainText("1.7M")
+test("a bar names its day and the range word steps week, month, day", async ({ page }) => {
+  await open(page, "/system#usage")
+  await expect(total(page)).toContainText("1.7M")
+  await page.getByRole("button", { name: /^Tuesday, Nov 17: 700K tokens/ }).focus()
+  await expect(page.locator("figcaption")).toContainText("Codex 700K")
 
-  await page.locator('[data-bucket="1"]').hover()
-  await expect(hero(page)).toContainText("Tuesday, Nov 17")
-  await expect(hero(page)).toContainText("700K")
-
-  await page.locator('[data-bucket="1"]').click()
-  await page.mouse.move(0, 0)
-  await expect(hero(page)).toContainText("Tuesday, Nov 17")
-  await page.locator('[data-bucket="1"]').click()
-  await page.mouse.move(0, 0)
-  await expect(hero(page)).toContainText("This Week")
+  await page.getByRole("button", { name: "Range: this week. Show month" }).click()
+  await expect(page).toHaveURL(/range=month/)
+  await page.getByRole("button", { name: "Range: this month. Show day" }).click()
+  await expect(page).toHaveURL(/range=day/)
 })
 
-test("filters combine, show as tokens in the URL, and the range steps back under them", async ({ page }) => {
-  await open(page, "/usage")
-  await page.getByRole("button", { name: "Filters", exact: true }).click()
-  const filters = page.getByRole("dialog", { name: "Usage filters" })
-  const projects = filters.getByRole("group", { name: "Project" })
-  await expect(projects.getByRole("button", { name: /agentpack/ })).toContainText("961K")
-  await projects.getByRole("button", { name: /codemode/ }).click()
-  await filters.getByRole("group", { name: "Machine" }).getByRole("button", { name: /oracle-vm/ }).click()
-  await expect(page).toHaveURL(/project=codemode&machine=peer-1/)
-  await page.keyboard.press("Escape")
-  await expect(filters).toBeHidden()
-  await expect(page.getByRole("button", { name: "Filters, 2 on" })).toBeVisible()
-  await expect(hero(page)).toContainText("700K")
-
-  await page.getByRole("button", { name: "Remove machine filter" }).click()
-  await expect(page).toHaveURL(/\/usage\?project=codemode$/)
-  await expect(page.getByRole("heading", { name: "codemode", level: 1 })).toBeVisible()
-
-  await page.getByRole("button", { name: "Previous period" }).click()
-  await expect(page).toHaveURL(/back=1/)
-  await expect(page).toHaveURL(/project=codemode/)
-  await expect(page.getByText("No usage matches these filters")).toBeVisible()
-  await page.getByRole("button", { name: "Clear filters" }).click()
-  await expect(page).toHaveURL(/\/usage\?back=1$/)
-})
-
-test("⌘F searches projects inside the filters and Enter picks the first match", async ({ page }) => {
-  await open(page, "/usage")
-  await page.getByRole("button", { name: "Filters", exact: true }).click()
-  const filters = page.getByRole("dialog", { name: "Usage filters" })
-  await filters.getByRole("group", { name: "Agent" }).getByRole("button").first().focus()
-  await page.keyboard.press("Control+f")
-  const search = filters.getByRole("searchbox", { name: "Search projects" })
-  await expect(search).toBeFocused()
-  await search.fill("code")
-  await search.press("Enter")
-  await expect(page).toHaveURL(/\/usage\?project=codemode$/)
-})
-
-test("an old drill-down link opens the filtered page", async ({ page }) => {
-  await open(page, "/usage/agent/codex?range=month&metric=cost")
-  await expect(page).toHaveURL(/\/usage\?range=month&metric=cost&agent=codex$/)
-  await expect(page.getByRole("button", { name: "Remove agent filter" })).toBeVisible()
-  // Old project links carried inode IDs, which name nothing now.
-  await page.goto("/usage/project/12345")
-  await expect(page).toHaveURL(/\/usage$/)
-})
-
-test("the old Limits link opens Usage unfiltered and does not read projects", async ({ page }) => {
-  const requests = await open(page, "/usage/limits")
-  await expect(page).toHaveURL(/\/usage$/)
-  await expect(hero(page)).toContainText("1.7M")
+test("old Limits and drill-down links open Usage and do not read projects", async ({ page }) => {
+  const requests = await open(page, "/usage/agent/codex")
+  await expect(page).toHaveURL(/\/system#usage$/)
+  await expect(total(page)).toContainText("1.7M")
+  await page.goto("/usage/limits")
+  await expect(page).toHaveURL(/\/system#usage$/)
   expect(requests.filter((request) => request.path === "/api/projects")).toEqual([])
 })

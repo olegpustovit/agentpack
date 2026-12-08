@@ -97,20 +97,6 @@ test("the phone terminal fits the same host grid and opens the keyboard explicit
   await expect(input).toBeFocused()
 })
 
-test("Continue last session reopens the terminal Sessions left, with its grouping", async ({ page }) => {
-  await stubWorker(page)
-  await openRoute(page, "/sessions/local/s1?group=machine")
-  await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "System", exact: true }).click()
-  await expect(page).toHaveURL(/\/usage/)
-  // The URL changes before the Usage route commits; until the terminal has left, there is nothing to reopen.
-  await expect(page.locator(".xterm")).toHaveCount(0)
-  await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Sessions", exact: true }).click()
-  await expect(page).toHaveURL(/\/sessions$/)
-  await page.getByRole("link", { name: "Continue “build”", exact: true }).click()
-  await expect(page).toHaveURL(/\/sessions\/local\/s1\?group=machine/)
-  await expect(page.locator(".xterm-helper-textarea")).toBeFocused()
-})
-
 test("a non-interactive session shows native stdio copy and never opens a socket", async ({ page }) => {
   await stubApi(page, () => [session("n1", "stdio", { state: { ...shared, interactive: false } })])
   const worker = await stubWorker(page)
@@ -143,7 +129,7 @@ test("an offline terminal keeps its title, host and last-seen time", async ({ pa
   await page.goto("/sessions/n2/s9")
   await expect(page.getByRole("heading", { level: 1, name: "cedar logs tail" })).toBeVisible()
   await expect(page.getByText(/cedar · Last seen.+Offline/)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible()
   await expect(page.getByRole("link", { name: "Return to sessions" })).toBeVisible()
   await expect(page.locator(".xterm")).toHaveCount(0)
   expect(worker.conns).toHaveLength(0)

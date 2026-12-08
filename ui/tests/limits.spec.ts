@@ -26,31 +26,15 @@ test("a phone fits one row per agent with its tightest limit and reset", async (
     { node_id: "peer-1", harness: "cursor", state: "unsupported", error: "cursor CLI not found", windows: [] },
   ] } }))
 
-  await page.goto("/usage")
+  await page.goto("/system#usage")
 
-  const list = page.getByRole("list", { name: "Limits", exact: true })
-  const rows = list.getByRole("listitem")
+  const rows = page.getByRole("list", { name: "CLIs" }).getByRole("listitem")
   await expect(rows).toHaveCount(3)
   const codex = rows.filter({ has: page.getByText("Codex", { exact: true }) })
-  await expect(codex.getByRole("meter", { name: "Codex left" })).toHaveAttribute("value", "36")
-  await expect(codex.getByText("36%", { exact: true })).toBeVisible()
-  await expect(codex.getByText("resets in 2 d 0 h", { exact: true })).toBeVisible()
-
-  const claude = rows.filter({ has: page.getByText("Claude", { exact: true }) })
-  const pace = claude.getByText("Runs out in about 8 m at this pace · resets in 2 h 0 m")
-  await expect(pace).toBeVisible()
-  expect(await pace.evaluate((element) => {
-    const color = getComputedStyle(element).color
-    const swatch = document.createElement("span")
-    swatch.style.color = "var(--warn-word)"
-    element.append(swatch)
-    const warn = getComputedStyle(swatch).color
-    swatch.remove()
-    return color === warn
-  })).toBe(true)
-
-  const grok = rows.filter({ has: page.getByText("Grok", { exact: true }) })
-  await expect(grok.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute("href", "/settings/connections")
+  await expect(codex).toContainText("36% left")
+  await expect(codex).toContainText("Weekly · resets in 2 d 0 h")
+  await expect(rows.filter({ hasText: "Grok" })).toContainText("signed out")
+  await expect(page.getByText("Tightest limit: Claude, 4% left · runs out in about 8 m at this pace · resets in 2 h 0 m")).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
@@ -63,8 +47,8 @@ test("a stale reading shows its age", async ({ page }) => {
     ] },
   ] } }))
 
-  await page.goto("/usage")
-  await expect(page.getByRole("list", { name: "Limits", exact: true }).getByText("As of 9 hours ago")).toBeVisible()
+  await page.goto("/system#usage")
+  await expect(page.getByRole("list", { name: "CLIs" }).getByText("Session · as of 9 hours ago")).toBeVisible()
 })
 
 test("the old Limits link opens Usage, which nudges each online peer at most every five minutes", async ({ page }) => {
@@ -78,20 +62,20 @@ test("the old Limits link opens Usage, which nudges each online peer at most eve
   const nudged = () => requests.filter(({ method, path }) => method === "POST" && path === "/api/limits/refresh")
     .map(({ query }) => query.get("node")).sort()
   const sidebar = page.getByRole("navigation", { name: "System" })
-  const meter = page.getByRole("meter", { name: "Codex left" })
+  const heading = page.getByRole("heading", { name: "Usage" })
 
   await page.goto("/limits")
-  await expect(page).toHaveURL(/\/usage$/)
+  await expect(page).toHaveURL(/\/system#usage$/)
   await expect.poll(nudged).toEqual(["peer-1", "peer-2"])
 
-  await sidebar.getByRole("link", { name: "Machines", exact: true }).click()
+  await sidebar.getByRole("link", { name: /^machines$/i }).click()
   await page.clock.fastForward(30_000)
-  await sidebar.getByRole("link", { name: "Usage", exact: true }).click()
-  await expect(meter).toBeVisible()
+  await sidebar.getByRole("link", { name: /^usage$/i }).click()
+  await expect(heading).toBeVisible()
   expect(nudged()).toEqual(["peer-1", "peer-2"])
 
   await page.clock.fastForward(3 * 60_000)
-  await expect(meter).toBeVisible()
+  await expect(heading).toBeVisible()
   expect(nudged()).toEqual(["peer-1", "peer-2"])
 
   await page.clock.fastForward(2 * 60_000)
