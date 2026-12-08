@@ -9,7 +9,7 @@ export function isStarting(session: Pick<ListedSession, "conversation_state" | "
 
 // The one chat lifecycle every surface reads (ui/STATES.md). "stopped" is never shown as such:
 // to the person a stopped chat is idle, and its next message resumes it.
-export type ChatLifecycle = "readOnly" | "starting" | "live" | "stopped"
+type ChatLifecycle = "readOnly" | "starting" | "live" | "stopped"
 export function chatLifecycle(info: Pick<SessionInfo, "conversation_state" | "ended_at" | "state"> | undefined, readOnly: boolean): ChatLifecycle {
   if (readOnly) return "readOnly"
   if (info && isStarting(info)) return "starting"

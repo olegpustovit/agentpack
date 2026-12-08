@@ -174,21 +174,21 @@ func (worker *WorkerHTTP) receiveConfig(w http.ResponseWriter, r *http.Request) 
 	conv.configMu.Lock()
 	defer conv.configMu.Unlock()
 	conv.mu.Lock()
-	starting := conv.starting
+	waiting := conv.starting || conv.agentExited
 	conv.mu.Unlock()
-	if !starting {
+	if !waiting {
 		if err := conv.SetConfigOption(r.Context(), input.Key, input.Value); err != nil {
 			http.Error(w, "could not set config", http.StatusConflict)
 			return
 		}
 	}
 	if worker.StateStore != nil {
-		if err := SaveWantedConfig(r.Context(), worker.StateStore.DB, filepath.Base(worker.SessionDir), input, starting); err != nil {
+		if err := SaveWantedConfig(r.Context(), worker.StateStore.DB, filepath.Base(worker.SessionDir), input, false); err != nil {
 			ConfigWriteError(w, r, err)
 			return
 		}
 	}
-	if !starting {
+	if !waiting {
 		conv.logConfiguration()
 	}
 	WriteJSON(w, map[string]bool{"accepted": true})

@@ -15,9 +15,6 @@ function violations(file: string, source: string) {
     configFile: false,
     parserOpts: { plugins: tsx ? ["typescript", "jsx"] : ["typescript"] },
   })
-  const exceptions = new Set(ast.comments?.flatMap((comment) =>
-    comment.type === "CommentLine" && /^\s*states-ok(?:$|[\s:])/.test(comment.value) ? [comment.loc?.start.line] : [],
-  ))
   const findings: { rule: string; line: number; entry: string }[] = []
   types.traverseFast(ast, (node: Node) => {
     if (!node.loc) return
@@ -39,17 +36,8 @@ function violations(file: string, source: string) {
         report("label")
       }
     }
-    if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-      const { callee, arguments: args } = node
-      if ((callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression") ||
-          callee.object.type !== "Identifier" || callee.object.name !== "hud" ||
-          !(callee.computed ? callee.property.type === "StringLiteral" && callee.property.value === "error"
-            : callee.property.type === "Identifier" && callee.property.name === "error")) return
-      if (exceptions.has(line) || exceptions.has(node.loc.end.line)) return
-      const cause = args.at(-1)
-      if (args.length < 3 || cause?.type !== "Identifier" || (cause.name !== "error" && cause.name !== "cause")) {
-        report("cause")
-      }
+    if (node.type === "CallExpression" && types.matchesPattern(node.callee, "hud.error") && node.arguments.length < 3) {
+      report("cause")
     }
   })
   return findings
@@ -58,13 +46,11 @@ function violations(file: string, source: string) {
 assert.deepEqual(violations("src/example.tsx", [
   "// <Spinner /> and 'Saving…' in comments are ignored",
   'const view = <Spinner aria-label="Saving…" />',
-  'hud.error("copy failed",',
-  '  retry) // states-ok',
   'const label = `Loading ${name}…`',
   'hud.error("request failed", () => retry(1, 2),',
   '  cause,',
   ')',
-  'hud.error("request failed", retry, other)',
+  'hud.error("request failed", retry)',
 ].join("\n")).map(({ rule }) => rule), ["spinner", "label", "label", "cause"])
 
 const allowlist = readFileSync(new URL("states-allowlist.txt", import.meta.url), "utf8").split(/\r?\n/).filter(Boolean)

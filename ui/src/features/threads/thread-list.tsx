@@ -1,8 +1,7 @@
-import { RowSkeleton } from "@/components/kit/feedback"
-import { traceOf } from "@/lib/api"
+import { LoadError, RowSkeleton } from "@/components/kit/feedback"
 import { Link, useParams } from "@tanstack/react-router"
 import { useState } from "react"
-import { crewErrorText, useCrewAgents } from "@/features/crew/queries"
+import { useCrewAgents } from "@/features/crew/queries"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
@@ -30,9 +29,7 @@ export function ThreadList() {
         create={<Link to="/agents/new-thread" data-ui="sidebar.new-thread" className={headWord}>New</Link>} />
       <nav aria-label="Threads" className="min-h-0 flex-1 overflow-y-auto">
         {isPending && <RowSkeleton lines={2} className="mx-(--margin)" />}
-        {!data && error && <p role="alert" className="px-(--s5) py-3">Couldn't load threads: {crewErrorText(error)}{traceOf(error) && <> · <code>{traceOf(error)}</code></>}
-          {" "}<button type="button" className={headWord} onClick={() => void refetch()}>Retry</button>
-        </p>}
+        {!data && error && <LoadError className="px-(--s5)" what="threads" error={error} retry={() => void refetch()} />}
         {rows.map((thread) => {
           const ask = thread.asks > 0
           const asker = ask ? (thread.asking_agent ?? thread.lead) : undefined

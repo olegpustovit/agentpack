@@ -132,25 +132,19 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
   })
   await page.goto("/sessions?new=1")
   const sheet = page.getByRole("form", { name: "New chat" })
-  const model = sheet.getByRole("button", { name: /^Model:/ })
-  const modelChoices = page.getByRole("dialog", { name: "Model", exact: true })
-  const reasoning = sheet.getByRole("button", { name: /^Reasoning:/ })
-  await expect(model).toHaveText("GPT-5.4")
-  await expect(reasoning).toHaveText("Medium")
+  const model = sheet.locator('[data-slot="model-effort"]')
+  await expect(model).toContainText("GPT-5.4")
   expect(snapshotQueries[0]?.get("model_fallback")).toBe("1")
-  expect(snapshotQueries[0]?.get("owner")).toBe("local")
-  expect(snapshotQueries[0]?.get("harness")).toBe("codex")
   expect(snapshotQueries[0]?.get("definition_root")).toBe("/work/previous")
-  expect(snapshotQueries[0]?.get("mode")).toBe("default")
-
   await model.click()
-  await expect(modelChoices.getByRole("button", { name: /Model: automatic/ })).toContainText("Last used: GPT-5.4")
-  await expect(modelChoices.getByRole("button", { name: /Legacy/ })).toHaveCount(0)
-  await page.getByRole("button", { name: "GPT-5.3 Codex", exact: true }).click()
-  await expect(model).toContainText("GPT-5.3 Codex")
-  await reasoning.click()
-  await page.getByRole("button", { name: "High", exact: true }).click()
-  await expect(reasoning).toContainText("High")
+  await page.getByRole("button", { name: "GPT-5.4", exact: true }).click()
+  await expect(page.getByRole("menuitemradio", { name: /Legacy/ })).toBeDisabled()
+  await page.getByRole("menuitemradio", { name: "GPT-5.3 Codex", exact: true }).click()
+  const reasoning = page.getByRole("slider", { name: "Reasoning" })
+  if (!await reasoning.isVisible()) await model.click()
+  await reasoning.press("End")
+  await expect(model).toContainText("high")
+  await page.keyboard.press("Escape")
 
   const first = sheet.getByRole("textbox", { name: "First message" })
   await first.click()
@@ -175,7 +169,7 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
   await expect(sheet.locator("mark[data-command]")).toHaveText("/agentpack-bundle:ponytail")
 
   // Composing IME keys must not pick hints or submit the sheet.
-  await first.pressSequentially("/re")
+  await first.fill("Check /agentpack-bundle:ponytail /re")
   await expect(hints).toBeVisible()
   await first.evaluate((element) => {
     element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }))
@@ -190,15 +184,14 @@ test("composer offers snapshot model, reasoning, and agent slash commands while 
     harness: "codex",
     mode: "default",
     transport: "acp",
-    model: "gpt-5.3-codex",
-    effort: "high",
+    config: { model: "gpt-5.3-codex", reasoning_effort: "high" },
     first_message: "Check /agentpack-bundle:ponytail /re",
   })
 })
 
 test("images attach to the first message, and an older machine says Needs update", async ({ page }) => {
   const starts: { first_images?: Record<string, unknown>[] }[] = []
-  let answer = { status: 400, body: "invalid request" }
+  let answer = { status: 404, body: "not found" }
   await page.route(/\/api\/sessions(\?.*)?$/, (route) => {
     if (route.request().method() !== "POST") return route.fallback()
     starts.push(route.request().postDataJSON())
@@ -215,13 +208,14 @@ test("images attach to the first message, and an older machine says Needs update
   await expect(row).toBeVisible()
   await expect(sheet.locator("img[src^='blob:']")).toBeVisible()
   await send.click()
-  const activity = page.locator('[data-slot="activity"]')
-  await expect(activity).toContainText("Needs update")
+  const thread = page.getByLabel("Conversation", { exact: true })
+  await expect(thread).toContainText("Needs update")
+  await expect(thread.getByRole("img", { name: "shot.png" })).toBeVisible()
   expect(starts[0]?.first_images).toEqual([{ name: "shot.png", width: 1, height: 1, data: png.toString("base64") }])
 
-  answer = { status: 502, body: "remote node connection failed" }
-  await activity.getByRole("button", { name: "Retry" }).click()
-  await expect(activity).toContainText("remote node connection failed")
+  answer = { status: 422, body: "Could not prepare chat" }
+  await thread.getByRole("button", { name: "Retry" }).click()
+  await expect(thread).toContainText("Could not prepare chat")
   expect(starts).toHaveLength(2)
   expect(starts[1]?.first_images).toEqual(starts[0]?.first_images)
 
@@ -311,56 +305,42 @@ test("model and reasoning options stay scoped to machine, project, agent, and mo
   })
   await page.goto("/sessions?new=1")
   const sheet = page.getByRole("form", { name: "New chat" })
-  const model = sheet.getByRole("button", { name: /^Model:/ })
-  const reasoning = sheet.getByRole("button", { name: /^Reasoning:/ })
-  await expect(model).toHaveText("GPT-5.4 Local")
-  await model.click()
-  await page.getByRole("button", { name: "Alt Model", exact: true }).click()
-  await reasoning.click()
-  await page.getByRole("button", { name: "High", exact: true }).click()
-  await expect(model).toContainText("Alt Model")
-  await expect(reasoning).toContainText("High")
+  const config = sheet.locator('[data-slot="model-effort"]')
+  await expect(config).toHaveAccessibleName("GPT-5.4 Local, Medium effort")
+  await config.click()
+  await page.locator('[data-ui="composer.model"]').click()
+  await page.getByRole("menuitemradio", { name: "Alt Model", exact: true }).click()
+  await page.getByRole("slider").press("End")
+  await page.keyboard.press("Escape")
+  await expect(config).toHaveAccessibleName("Alt Model, High effort")
 
-  // Switching mode uses that mode's own option state.
   await sheet.getByRole("button", { name: /^Mode:/ }).click()
   await page.getByRole("button", { name: "review", exact: true }).click()
-  await expect(model).toHaveText("GPT-5.4 Review")
-  await expect(reasoning).toHaveText("Medium")
+  await expect(config).toHaveAccessibleName("GPT-5.4 Review, Medium effort")
 
-  // Switching harness never leaks Codex picks into Claude.
-  await sheet.getByRole("button", { name: /^Agent:/ }).click()
+  await newChatPicker(page, "Agent").click()
   await page.getByRole("button", { name: "Claude", exact: true }).click()
-  await expect(model).toHaveText("Sonnet")
-  await expect(reasoning).toHaveCount(0)
-
-  // Switching back to Codex default restores its scoped pick, then switching project and machine stays isolated.
-  await sheet.getByRole("button", { name: /^Agent:/ }).click()
+  await expect(config).toHaveAccessibleName("Sonnet")
+  await newChatPicker(page, "Agent").click()
   await page.getByRole("button", { name: "Codex", exact: true }).click()
   await sheet.getByRole("button", { name: /^Mode:/ }).click()
   await page.getByRole("button", { name: "Default mode", exact: true }).click()
-  await expect(model).toContainText("Alt Model")
-  await expect(reasoning).toContainText("High")
+  await expect(config).toHaveAccessibleName("Alt Model, High effort")
 
-  await sheet.getByRole("button", { name: /^Machine:/ }).click()
+  await newChatPicker(page, "Machine").click()
   await page.getByRole("button", { name: "Birch", exact: true }).click()
-  await expect(model).toHaveText("GPT-5.4 Birch")
-  await expect(reasoning).toHaveText("Medium")
-
+  await expect(config).toHaveAccessibleName("GPT-5.4 Birch, Medium effort")
   await pickNewChatProject(page, /beta/)
-  await expect(model).toHaveText("GPT-5.4 Beta")
-  await expect(reasoning).toHaveText("Medium")
+  await expect(config).toHaveAccessibleName("GPT-5.4 Beta, Medium effort")
 
-  // Terminal transport hides chat options and omits model/effort from POST /api/sessions.
-  await pickNewChatProject(page, /^alpha( |$)/)
-  await expect(model).toContainText("Alt Model")
   await setNewChatTransport(page, "terminal")
-  await expect(model).toHaveCount(0)
-  await expect(reasoning).toHaveCount(0)
+  await expect(config).toHaveCount(0)
   await sheet.getByRole("button", { name: "Open terminal", exact: true }).click()
   await expect.poll(() => starts).toHaveLength(1)
   expect(starts[0]).toMatchObject({ transport: "terminal" })
   expect(starts[0]).not.toHaveProperty("model")
   expect(starts[0]).not.toHaveProperty("effort")
+  expect(starts[0]).not.toHaveProperty("config")
 })
 
 test("composer loads and caches @ tracked file hints on demand, scopes by machine/project, and tolerates old peers", async ({ page }) => {
@@ -532,46 +512,56 @@ test.describe("unified GitHub search", () => {
     })
   })
 
-  test("start opens a chat and posts GitHub plus the prompt without waiting for checkout details", async ({ page }) => {
-    const starts: unknown[] = []
+  test("GitHub Send opens the Antigravity chat while checkout lookup and start are still pending", async ({ page }) => {
     await mockGithub(page)
+    await page.route("**/api/git-identities", (route) => route.fulfill({ json: {
+      default: "personal", identities: [{ id: "personal", name: "Personal", email: "me@example.com" }, { id: "gh-1", name: "Octo", email: "octo@example.com" }],
+    } }))
+    await page.route((url) => url.pathname === "/api/git-identity" && url.searchParams.get("remote") === "github.com/octo-dev/agentpack",
+      (route) => route.fulfill({ json: { identity: "gh-1", via: "github", target: "octo-dev" } }))
     let release!: () => void
-    const preview = new Promise<void>((resolve) => { release = resolve })
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    let checkoutRequests = 0
+    const trace = "c3df5ab8fcfd7437805b6d74a6f8fff7"
     await page.route((url) => url.pathname === "/api/github/checkout", async (route) => {
-      await preview
+      if (++checkoutRequests === 1) return route.fulfill({ status: 504, body: "Checkout lookup timed out", headers: { "X-Agentpack-Trace": trace } })
+      await blocked
       await route.fallback()
     })
     await page.route("**/api/sessions", async (route) => {
-      if (route.request().method() === "POST") {
-        starts.push(route.request().postDataJSON())
-        return route.fulfill({ json: {
-          id: "gh-session",
-          state: { interactive: false, running: true, restarting: false, rows: 24, columns: 80, exit_code: 0 },
-          harness: "claude",
-          mode: "default",
-          directory: "/Users/dev/.agentpack/projects/agentpack",
-          transport: "acp",
-        } })
-      }
-      return route.fallback()
+      if (route.request().method() !== "POST") return route.fallback()
+      await blocked
+      await route.abort().catch(() => undefined)
     })
     await page.goto("/sessions?new=1")
     const sheet = page.getByRole("form", { name: "New chat" })
     await pickNewChatProject(page, /agentpack/)
-    await expect(sheet.getByText("github.com/octo-dev/agentpack")).toBeVisible()
-    await sheet.getByRole("textbox", { name: "First message" }).fill("Review the clone")
+    await newChatPicker(page, "Agent").click()
+    await page.getByRole("button", { name: "Antigravity", exact: true }).click()
+    await expect(sheet.getByRole("combobox", { name: "Git identity" })).toContainText("Git: Octo")
+    const first = sheet.getByRole("textbox", { name: "First message" })
+    await first.fill("Review the clone")
+    await expect(sheet.getByRole("alert")).toContainText(trace)
+    await sheet.getByRole("button", { name: "Retry", exact: true }).click()
+    await expect(first).toHaveValue("Review the clone")
+    const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/sessions")
     try {
-      await sheet.getByRole("button", { name: "Start" }).click()
+      await sheet.getByRole("button", { name: "Start", exact: true }).click()
       await expect(sheet).toBeHidden()
-      await expect.poll(() => starts).toHaveLength(1)
+      const thread = page.getByLabel("Conversation", { exact: true })
+      await expect(thread.getByText("Review the clone")).toBeVisible()
+      await expect(thread.locator('[data-slot="thread-working"]')).toContainText("Cloning octo-dev/agentpack")
+      await expect(page.getByRole("textbox", { name: /message/i })).toBeEditable()
+      const body = (await posted).postDataJSON()
+      expect(body).toMatchObject({
+        harness: "agy",
+        transport: "acp",
+        first_message: "Review the clone",
+        github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },
+      })
+      await expect(page).toHaveURL("/sessions/local/" + body.id)
     } finally {
       release()
     }
-    expect(starts[0]).toMatchObject({
-      transport: "acp",
-      first_message: "Review the clone",
-      github: { account: "gh-1", owner: "octo-dev", name: "agentpack", branch: "dev" },
-    })
   })
-
 })

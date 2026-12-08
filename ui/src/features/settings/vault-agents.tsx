@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { RowSkeleton } from "@/components/kit/feedback"
+import { LoadError, RowSkeleton } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { StatusDot } from "@/components/kit/status-dot"
 import { agentsQuery, signOutConfirm } from "@/features/agents/queries"
@@ -13,7 +13,6 @@ import { hud } from "@/lib/hud"
 import { useNow } from "@/lib/use-now"
 import { word } from "@/features/sessions/galley"
 import { Row } from "@/features/system/row"
-import { LoadError } from "./panes"
 import { sharedSignInsQuery, signInStatus, vaultAgents } from "./vault-model"
 
 // An expired sign-in is one plain line at the top of the page; the numbers below stay the loudest thing.

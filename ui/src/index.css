@@ -95,6 +95,7 @@
       transition-duration: 0s !important;
       scroll-behavior: auto !important;
     }
+    .row-skeleton { animation-name: pane-loading !important; animation-duration: 0s !important }
   }
 
 /* base */
@@ -152,22 +153,6 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 @keyframes pane-loading { to { opacity: 1 } }
 
 @layer components {
-  /* Sidebar agent tile: a status dot cut out of the tile's corner. */
-  .agent-dot{position:absolute;right:-2px;bottom:-2px;width:7px;height:7px;border-radius:999px;box-shadow:0 0 0 1.5px var(--dot-ring,var(--sidebar));background:transparent;transition:background-color .2s}
-  .agent-dot[data-state=none]{visibility:hidden}
-  /* Working is a spinning arc, so it never reads like the solid "finished, unread" dot. */
-  .agent-dot[data-state=working]{width:8px;height:8px;right:-3px;bottom:-3px;border:1.5px solid var(--accent);border-top-color:transparent;animation:dot-spin .9s linear infinite}
-  .agent-dot[data-state=starting]{width:8px;height:8px;right:-3px;bottom:-3px;border:1.5px solid var(--fg3);border-top-color:transparent;animation:dot-spin .9s linear infinite}
-  .agent-dot[data-state=done]{background:var(--accent)}
-  .agent-dot[data-state=needs]{background:var(--warn)}
-  .agent-dot[data-state=restarting]{background:var(--fg3)}
-  /* Waiting on background work: a still ring around a centre dot, between working's arc and done's dot. */
-  .agent-dot[data-state=waiting]{width:8px;height:8px;right:-3px;bottom:-3px;border:1.5px solid var(--accent);background:radial-gradient(circle,var(--accent) 0 1.5px,transparent 2px)}
-  .group\/list:focus-within [data-selected=true] .agent-dot{--dot-ring:var(--accent);background:var(--accent-fg)}
-  .group\/list:focus-within [data-selected=true] .agent-dot[data-state=waiting]{background:radial-gradient(circle,var(--accent-fg) 0 1.5px,transparent 2px);border-color:var(--accent-fg)}
-  .group\/list:focus-within [data-selected=true] .agent-dot[data-state=none]{background:transparent}
-  .group\/list:focus-within [data-selected=true] .agent-dot:is([data-state=working],[data-state=starting]){background:transparent;border-color:var(--accent-fg);border-top-color:transparent}
-
   /* Off-screen thread items skip layout and paint; a long chat costs what is visible. The size is remembered once shown. */
   .thread-item{content-visibility:auto;contain-intrinsic-size:auto 48px}
   /* Thread items newer than the first paint rise in; history replay never animates. */
@@ -191,7 +176,6 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
   .bar-grow{transform-box:fill-box;transform-origin:bottom;animation:bar-grow var(--dur-3) var(--ease) both}
   .cell-in{animation:cell-in var(--dur-3) var(--ease) both}
 }
-@keyframes dot-spin { to { rotate: 360deg } }
 @keyframes thread-enter { from { opacity: 0; transform: translateY(4px) } }
 @keyframes tool-enter { from { opacity: 0; transform: translateX(-3px) } }
 @keyframes menu-enter { from { opacity: 0; transform: scale(.97) translateY(4px) } }
@@ -202,16 +186,10 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 *,*::before,*::after{border-radius:0!important}
 input[type=radio]{border-radius:50%!important}
 
-/* The only loop: a 2px line for a wait longer than 400ms. */
-/* A running chat: a slow light sweeps across its "Working" word, so many running rows stay calm. */
-@keyframes working{from{background-position:100% 0}to{background-position:0 0}}
-@layer components{
-  .working{background:linear-gradient(90deg,var(--text) 35%,var(--text2) 50%,var(--text) 65%) 0 0/300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:working 2.4s linear infinite}
-  @media (prefers-reduced-motion:reduce){.working{animation:none;color:var(--text)}}
-}
 @keyframes progress-line{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 @layer components{
-  .progress-line{position:relative;display:block;height:2px;overflow:hidden;opacity:0;animation:pane-loading 0s .4s forwards}
+  .row-skeleton{height:2px;background:color-mix(in srgb,var(--text) 20%,transparent);opacity:0;animation:pane-loading .2s .3s forwards}
+  .progress-line{position:relative;display:block;height:2px;overflow:hidden}
   .progress-line::after{content:"";position:absolute;inset:0;width:40%;background:var(--text);animation:progress-line 1.2s var(--ease) infinite}
 }
 
@@ -228,10 +206,6 @@ input[type=radio]{border-radius:50%!important}
 /* Custom properties keep the page's scheme, so the ink tokens are restated here. */
 .slab{background:var(--signal);color:var(--on-signal);color-scheme:light;--text:var(--on-signal);--bg:var(--signal);--edge:var(--on-signal);--text2:var(--on-signal);--press:rgb(0 0 0/.1)}
 .slab :focus-visible{outline-color:var(--on-signal)}
-.signal-progress{position:relative}
-.signal-progress::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:48px;background:var(--text);animation:signal-progress 1.6s var(--ease) infinite alternate}
-@keyframes signal-progress{to{transform:translateX(160px)}}
-@media (prefers-reduced-motion:reduce){.signal-progress::after{animation:none}}
 
 
 /* ───────── Galley: desktop metrics and identity colours ─────────

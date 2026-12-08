@@ -1,16 +1,26 @@
 package network
 
 import (
-	gitconfig "github.com/go-git/go-git/v5/config"
-	"github.com/olegpustovit/agentpack/internal/environment"
-	"github.com/olegpustovit/agentpack/internal/paths"
 	"os"
 	"path/filepath"
 	"strings"
+
+	gitconfig "github.com/go-git/go-git/v5/config"
+	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // ProjectOriginFromConfig reads a checkout's origin without starting Git.
 func ProjectOriginFromConfig(checkout string) string {
+	key := NormalizeProjectOrigin(ProjectRemoteFromConfig(checkout))
+	if strings.HasPrefix(key, "file://") {
+		return ""
+	}
+	return CanonicalOrigin(key)
+}
+
+// ProjectRemoteFromConfig returns the configured origin URL, including local clone paths.
+func ProjectRemoteFromConfig(checkout string) string {
 	gitDir := filepath.Join(checkout, ".git")
 	info, err := os.Stat(gitDir)
 	if err != nil {
@@ -43,10 +53,7 @@ func ProjectOriginFromConfig(checkout string) string {
 		return ""
 	}
 	if origin := cfg.Remotes["origin"]; origin != nil && len(origin.URLs) > 0 {
-		key := NormalizeProjectOrigin(origin.URLs[0])
-		if !strings.HasPrefix(key, "file://") {
-			return CanonicalOrigin(key)
-		}
+		return origin.URLs[0]
 	}
 	return ""
 }

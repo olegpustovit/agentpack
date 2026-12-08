@@ -22,6 +22,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     </div>
   ),
   component: () => <Outlet />,
-  errorComponent: ({ error }) => <GatewayUnavailable error={error instanceof Error ? error : undefined} />,
+  errorComponent: ({ error }) => <GatewayUnavailable error={error} />,
   notFoundComponent: PageNotFound,
 })

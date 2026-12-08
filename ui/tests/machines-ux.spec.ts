@@ -161,7 +161,7 @@ test("MAC-06 distinguishes an undiscovered machine from an unknown one", async (
   })
 
   await page.goto("/machines/ghost-box")
-  await expect(page.getByRole("main").locator('.progress-line').first()).toBeVisible()
+  await expect(page.getByRole("main").locator('.row-skeleton').first()).toBeVisible()
   releaseNodes()
   await expect(page.getByText("Not on this mesh")).toBeVisible()
   await expect(page.getByText("Not on this mesh").locator("..").getByRole("link", { name: "Machines", exact: true })).toBeVisible()

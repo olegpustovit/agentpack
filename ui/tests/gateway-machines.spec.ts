@@ -61,14 +61,13 @@ test("Limits shows replicated readings after machine discovery", async ({ page }
   await page.goto("/")
   await page.getByRole("link", { name: "System", exact: true }).click()
   await expect(page).toHaveURL(/\/system#usage$/)
-  await expect(page.getByRole("region", { name: "Usage" }).locator('.progress-line').first()).toBeVisible()
+  await expect(page.getByRole("region", { name: "Usage" }).locator('.row-skeleton').first()).toBeVisible()
   releaseNodes()
   await expect(page.getByRole("list", { name: "CLIs" })).toContainText("63% left")
 })
 
 test("startup and machine discovery show skeletons until their first data", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.clock.install()
   await mockAPI(page)
   let releaseStatus!: () => void
   let releaseNodes!: () => void
@@ -86,13 +85,14 @@ test("startup and machine discovery show skeletons until their first data", asyn
   const requestingStatus = page.waitForRequest(/\/api\/status(\?.*)?$/)
   await page.goto("/machines/topology")
   await requestingStatus
-  await page.clock.fastForward(300)
   const boot = page.locator('[data-slot="app-boot"]')
-  await expect(boot.locator('.progress-line').first()).toBeVisible()
+  const skeleton = boot.locator('.row-skeleton').first()
+  await expect(skeleton).toHaveCSS('animation-delay', '0.3s')
+  await expect(skeleton).toHaveCSS('opacity', '1')
   releaseStatus()
   await expect(boot).toHaveCount(0)
-  const discovery = page.getByRole("region", { name: "Machines" }).locator('.progress-line')
-  await expect(discovery.first()).toBeVisible()
+  const discovery = page.getByRole("region", { name: "Machines" }).locator('.row-skeleton')
+  await expect(discovery.first()).toHaveCSS('opacity', '1')
 
   releaseNodes()
   await expect(discovery).toHaveCount(0)

@@ -49,7 +49,6 @@ import {
   usePostThreadItem,
   useStopThread,
   type CrewItem,
-  type CrewThreadSummary,
 } from "./queries"
 import { HandoffRow, NoticeRow, SaveRow, SummaryRow, UsedRow, WakeRow, type Handoff } from "./rows"
 
@@ -363,6 +362,7 @@ function Conversation({ threadId }: { threadId: string }) {
     ? (activeReceipt?.context_start_seq ?? items.find((item) => item.kind === "message")?.seq)
     : undefined
   const viewItems = toViewItems(items, contextStartSeq)
+  const workingAgent = thread.working_agent && name(thread.working_agent)
   const activeTurn = itemsQuery.data?.turns?.findLast((turn) => turn.agent_id === thread.working_agent && !turn.ended_at)
   const workSince = Date.parse(activeTurn?.started_at || thread.last_item?.at || thread.updated_at)
   const error = !known && !provisional ? detail.error : itemsQuery.isError && !itemsQuery.data ? itemsQuery.error : undefined
@@ -413,7 +413,7 @@ function Conversation({ threadId }: { threadId: string }) {
                   // Keep the reader's place: Safari has no scroll anchoring for prepended rows.
                   const el = scrollRef.current
                   const from = el ? el.scrollHeight - el.scrollTop : 0
-                  loadOlder.mutate(firstSeq, { onSuccess: () => requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from }) })
+                  loadOlder.mutate(firstSeq, undefined, { onSuccess: () => requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from }) })
                 }}>Load earlier messages</button>
                 {loadOlder.isPending && <RowSkeleton className="flex-1" />}
               </div>
@@ -502,8 +502,12 @@ function Conversation({ threadId }: { threadId: string }) {
                 return null
               }}
             />
-            {claim.isPending ? <Working label="Starting thread" since={claim.submittedAt} /> : thread.working && asks.length === 0 && (
-              <Working label={thread.working_agent ? name(thread.working_agent) + " is working" : "Working"} since={Number.isNaN(workSince) ? undefined : workSince} />
+            {claim.error && provisional ? (
+              <Banner tone="danger" action={<Button variant="ghost" onClick={() => claim.mutate(provisional)}>Retry</Button>}>
+                Couldn't start thread: {crewErrorText(claim.error)} {traceOf(claim.error) && <code>{traceOf(claim.error)}</code>}
+              </Banner>
+            ) : claim.isPending ? <Working label="Starting thread" since={claim.submittedAt} /> : thread.working && asks.length === 0 && (
+              <Working label={workingAgent ? workingAgent + " is working" : "Working"} since={Number.isNaN(workSince) ? undefined : workSince} />
             )}
           </div>
         </div>

@@ -64,13 +64,32 @@ func (options ChatStartOptions) Valid() bool {
 // replaced with the agent's real option IDs once startup succeeds.
 const startOptionsKey = "$start"
 
-func SaveChatStartOptions(ctx context.Context, tx *sql.Tx, id string, options ChatStartOptions) error {
-	if options == (ChatStartOptions{}) {
+func SaveChatStartOptions(ctx context.Context, tx *sql.Tx, id string, options ChatStartOptions, choices map[string]json.RawMessage) error {
+	if options != (ChatStartOptions{}) {
+		if choices == nil {
+			choices = make(map[string]json.RawMessage, 1)
+		}
+		choices[startOptionsKey] = MustRawJSON(options)
+		defer delete(choices, startOptionsKey)
+	}
+	if len(choices) == 0 {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, "UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=?",
-		string(MustRawJSON(map[string]ChatStartOptions{startOptionsKey: options})), id)
+		string(MustRawJSON(choices)), id)
 	return err
+}
+
+func ValidConfigSelections(choices map[string]json.RawMessage) bool {
+	if len(choices) > 32 {
+		return false
+	}
+	for key, value := range choices {
+		if !(ConfigSelection{Key: key, Value: value}).Valid() {
+			return false
+		}
+	}
+	return true
 }
 
 func (selection ConfigSelection) Valid() bool {
@@ -100,12 +119,12 @@ func ConfigWriteError(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, "could not save config", http.StatusInternalServerError)
 }
 
-func SaveWantedConfig(ctx context.Context, db *sql.DB, id string, choice ConfigSelection, starting bool) error {
+func SaveWantedConfig(ctx context.Context, db *sql.DB, id string, choice ConfigSelection, waiting bool) error {
 	patch := string(MustRawJSON(map[string]json.RawMessage{choice.Key: choice.Value}))
 	query := `UPDATE sessions SET wanted_config=json_patch(wanted_config,?)
 		WHERE id=? AND node_id=` + state.LocalNodeSQL + ` AND archived_at=0`
-	if starting {
-		query += " AND conversation_state='starting' AND ended_at=0"
+	if waiting {
+		query += " AND (conversation_state='starting' OR ended_at>0)"
 	}
 	result, err := db.ExecContext(ctx, query, patch, id)
 	if err != nil {

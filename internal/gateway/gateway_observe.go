@@ -76,7 +76,12 @@ func observeHTTP(mux *http.ServeMux, next http.Handler, sink obs.Sink, metadata 
 		if pattern == "" {
 			pattern = "unmatched"
 		}
-		ctx := obs.WithTrace(obs.WithSink(r.Context(), sink, metadata), r.Header.Get("traceparent"))
+		parent := r.Header.Get("traceparent")
+		// Browser WebSocket upgrades cannot send custom headers.
+		if parent == "" && pattern == "GET /api/sessions/{id}/terminal" {
+			parent = r.URL.Query().Get("traceparent")
+		}
+		ctx := obs.WithTrace(obs.WithSink(r.Context(), sink, metadata), parent)
 		ctx, event := obs.Start(ctx, "http", pattern)
 		r = r.WithContext(ctx)
 		w.Header().Set("X-Agentpack-Trace", event.TraceID)

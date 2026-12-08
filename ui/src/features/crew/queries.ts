@@ -1,8 +1,8 @@
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
-import { api, ApiError, errorText, routeMissing } from "@/lib/api"
+import { api, ApiError, errorText } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { useIntent } from "@/lib/intent"
-import { array, boolean, number, object, optional, string } from "@/lib/validate"
+import { array, boolean, number, object, optional, string, stringList } from "@/lib/validate"
 import type { Traits } from "./generator"
 
 export type BuildsPolicy = "never" | "ask" | "auto"
@@ -109,11 +109,6 @@ function oneOf<T extends string>(value: unknown, path: string, allowed: Set<T>, 
   const text = string(value, path)
   if (!allowed.has(text as T)) throw new Error(`unexpected ${path} in gateway response`)
   return text as T
-}
-
-function stringList(value: unknown, path: string): string[] {
-  if (value === undefined || value === null) return []
-  return array(value, path).map((entry, index) => string(entry, `${path}[${index}]`))
 }
 
 function readTraits(value: unknown, path: string): Traits {
@@ -280,7 +275,7 @@ export const crewAgentsQuery = queryOptions({
     try {
       return { available: true, agents: readAgents(await api<unknown>("/api/crew/agents", { signal: AbortSignal.timeout(15_000) })) }
     } catch (error) {
-      if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) {
+      if (error instanceof ApiError && error.status === 404) {
         return { available: false, agents: [] }
       }
       throw error
@@ -327,7 +322,7 @@ export const crewMemoriesQuery = (filter: MemoryFilter = {}) =>
       try {
         return readMemories(await api<unknown>("/api/crew/memories", { query: Object.keys(query).length ? query : undefined, signal: AbortSignal.timeout(15_000) }))
       } catch (error) {
-        if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) return []
+        if (error instanceof ApiError && error.status === 404) return []
         throw error
       }
     },
@@ -346,7 +341,7 @@ export const crewWakesQuery = queryOptions({
     try {
       return readWakes(await api<unknown>("/api/crew/wakes", { signal: AbortSignal.timeout(15_000) }))
     } catch (error) {
-      if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) return []
+      if (error instanceof ApiError && error.status === 404) return []
       throw error
     }
   },

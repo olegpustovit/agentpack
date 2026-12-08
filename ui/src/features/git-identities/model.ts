@@ -22,7 +22,7 @@ export type GitIdentities = { identities: GitIdentity[]; defaultId?: string; bin
 // What a folder resolves to, and why. `via` "machine" means nothing is injected: the machine's own git config applies.
 export type Resolved = {
   identity?: string
-  via: "session" | Scope | "default" | "machine"
+  via: "session" | Scope | "github" | "default" | "machine"
   target?: string
   remote?: string
   repoEmail?: string
@@ -79,7 +79,7 @@ export function readResolved(value: unknown): Resolved {
   const via = optional(row.via, "via", string)
   return {
     identity: optional(row.identity, "identity", string) || undefined,
-    via: via === "session" || via === "repo" || via === "owner" || via === "folder" || via === "default" ? via : "machine",
+    via: via === "session" || via === "repo" || via === "owner" || via === "folder" || via === "github" || via === "default" ? via : "machine",
     target: optional(row.target, "target", string) || undefined,
     remote: optional(row.remote, "remote", string) || undefined,
     repoEmail: optional(row.repo_email, "repo_email", string) || undefined,
@@ -97,9 +97,9 @@ export const identitiesQuery = queryOptions({
   retry: retryRead,
 })
 
-export const resolvedQuery = (machine: string, directory: string) => queryOptions({
-  queryKey: ["git-identities", "resolved", machine, directory],
-  queryFn: async () => readResolved(await api<unknown>(`/api/git-identity?${new URLSearchParams({ path: directory })}`, { machine })),
+export const resolvedQuery = (machine: string, directory: string, remote?: string) => queryOptions({
+  queryKey: ["git-identities", "resolved", machine, remote ?? directory],
+  queryFn: async () => readResolved(await api<unknown>(`/api/git-identity?${new URLSearchParams(remote ? { remote } : { path: directory })}`, { machine })),
   retry: retryRead,
 })
 
@@ -135,6 +135,7 @@ export function reasonText(resolved: Resolved, machineName?: string): string {
     case "repo": return `Set for ${resolved.target ?? "this repository"}`
     case "owner": return resolved.target ? `From all ${ownerOf(resolved.target)} repositories` : "Set for the repository owner"
     case "folder": return `Set for this folder${machineName ? ` on ${machineName}` : ""}`
+    case "github": return resolved.target ? `Matches @${resolved.target}` : "Matches the GitHub owner"
     case "default": return "Your default"
     case "machine": return "Uses the machine's own git settings"
   }

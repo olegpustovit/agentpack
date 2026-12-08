@@ -64,18 +64,23 @@ func TestChatStartAnswersBeforeTheAgentIsUp(t *testing.T) {
 	<-launched
 }
 
-func TestFailedChatStartKeepsTheErrorAndTheRow(t *testing.T) {
+func TestFailedChatStartKeepsTheErrorAndRetriesTheFork(t *testing.T) {
 	home := t.TempDir()
 	dir := seedFolder(t, home)
 	var g *Gateway
-	g, _ = identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+	g, _ = identityGateway(t, home, func(_ context.Context, info session.SessionInfo, fork string) (string, error) {
+		if fork != "source-native-session" {
+			t.Errorf("launch forked %q", fork)
+		}
 		// The worker failed after registering: it ended (and hid) its prompt-less row first.
 		if err := session.EndSession(context.Background(), g.store.DB, info.ID, session.TerminalState{ExitCode: 1}); err != nil {
 			t.Error(err)
 		}
 		return "", errors.New("pack sync failed")
 	})
-	info, err := g.startSession(context.Background(), session.LocalActor("local"), session.SessionInfo{Directory: dir, Harness: "claude", Mode: "default", Transport: "acp"}, "")
+	info, err := g.claimChatStart(t.Context(), session.LocalActor("local"), chatStartRequest{
+		ID: "session-" + network.RandomToken()[:32], Directory: dir, Harness: "claude", Mode: "default", Transport: "acp", forkSessionID: "source-native-session",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +97,10 @@ func TestFailedChatStartKeepsTheErrorAndTheRow(t *testing.T) {
 	if err := g.store.Reader.QueryRow("SELECT group_concat(body) FROM conversation_events WHERE session_id=?", info.ID).Scan(&body); err != nil || !strings.Contains(body, "pack sync failed") {
 		t.Fatalf("transcript %q, %v", body, err)
 	}
+	if _, err := g.resumeSession(t.Context(), info.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	g.starting.Wait()
 }
 
 func TestGatewayStartEndsLeftoverStartingRows(t *testing.T) {
@@ -309,6 +318,15 @@ func TestMessageToAStoppedChatResumesItAndQueuesTheMessage(t *testing.T) {
 	owner := session.BrowserActor(testBrowserEmail)
 	if _, err := g.store.DB.Exec("UPDATE sessions SET started_by=? WHERE id='session-stopped'", string(network.MustRawJSON(owner))); err != nil {
 		t.Fatal(err)
+	}
+	choice := httptest.NewRequest(http.MethodPost, "/api/sessions/session-stopped/conversation/config", strings.NewReader(`{"key":"model","value":"gemini"}`))
+	choice = choice.WithContext(session.WithActor(choice.Context(), owner))
+	choice.SetPathValue("id", "session-stopped")
+	reply := httptest.NewRecorder()
+	g.serveWantedConfig(reply, choice)
+	var model string
+	if err := g.store.Reader.QueryRow("SELECT json_extract(wanted_config,'$.model') FROM sessions WHERE id='session-stopped'").Scan(&model); reply.Code != http.StatusOK || err != nil || model != "gemini" || len(launched) != 0 {
+		t.Fatalf("stopped chat config: %d %q %v, %d launches", reply.Code, model, err, len(launched))
 	}
 	send := func() int {
 		r := httptest.NewRequest(http.MethodPost, "/api/sessions/session-stopped/conversation/prompt", strings.NewReader(`{"text":"continue"}`))

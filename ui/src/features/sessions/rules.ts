@@ -1,6 +1,6 @@
 import type { ProjectCheckout, ProjectRow, SessionInfo } from "@/lib/api-types"
 import { basename, plural } from "@/lib/format"
-import { ApiError, routeMissing } from "@/lib/api"
+import { ApiError } from "@/lib/api"
 import type { ListedSession } from "./group"
 import type { StartChoices } from "./choices"
 import { projectDirectory, projectOrigin } from "./git"
@@ -43,12 +43,6 @@ export function reusesOperationId(error: unknown): boolean {
   return !(error instanceof ApiError && error.status >= 400 && error.status < 500)
 }
 
-// An older gateway refuses the unknown first_images field, also through a peer proxy and whatever the size.
-// Never a 502: that is also an offline peer or a lost reply, where the chat may have started.
-export function needsImagesUpdate(error: unknown, images: boolean): boolean {
-  return images && (routeMissing(error) || (error instanceof ApiError && error.status === 400 && error.message === "invalid request"))
-}
-
 export type SessionView = "chat" | "terminal"
 
 // `data` is the image's base64 bytes.
@@ -63,8 +57,7 @@ export function startSessionBody(input: {
   prompt?: string
   sendOnResume?: boolean
   images?: FirstImage[]
-  model?: string
-  effort?: string
+  config?: Record<string, string | boolean>
   // "new" or the path of an existing worktree of directory; absent runs in the folder itself.
   worktree?: string
   worktreeName?: string
@@ -75,8 +68,6 @@ export function startSessionBody(input: {
   // Whether this start carries a first message: its text and its images travel together.
   const sending = input.view === "chat" && (!input.agentSessionId || input.sendOnResume)
   const message = sending ? input.prompt?.trim() : undefined
-  const model = input.view === "chat" ? input.model?.trim() : undefined
-  const effort = input.view === "chat" ? input.effort?.trim() : undefined
   return {
     directory: input.directory,
     harness: input.harness,
@@ -85,8 +76,7 @@ export function startSessionBody(input: {
     ...(input.agentSessionId ? { agent_session_id: input.agentSessionId } : {}),
     ...(message ? { first_message: message } : {}),
     ...(sending && input.images?.length ? { first_images: input.images } : {}),
-    ...(model ? { model } : {}),
-    ...(effort ? { effort } : {}),
+    ...(input.view === "chat" && input.config && Object.keys(input.config).length ? { config: input.config } : {}),
     ...(input.gitIdentity !== undefined ? { git_identity: input.gitIdentity } : {}),
     ...(input.github ? { github: input.github } : {}),
     ...(input.worktree ? { worktree: input.worktree, ...(input.worktreeName ? { worktree_name: input.worktreeName } : {}), ...(input.carry ? { carry: true } : {}) } : {}),

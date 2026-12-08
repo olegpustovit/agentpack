@@ -60,7 +60,6 @@ let container: HTMLDivElement
 let client: QueryClient
 let root: Root
 
-const pauseAfterMs = 250
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 beforeEach(async () => {
@@ -80,7 +79,7 @@ beforeEach(async () => {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <EventsProvider pauseAfterMs={pauseAfterMs}>
+        <EventsProvider>
           <Probe />
         </EventsProvider>
       </QueryClientProvider>,
@@ -185,7 +184,7 @@ describe("event stream", () => {
     vi.useFakeTimers()
     try {
       act(() => first.onerror?.())
-      act(() => vi.advanceTimersByTime(pauseAfterMs - 1))
+      act(() => vi.advanceTimersByTime(9_999))
       expect(paused).toBeNull()
       act(() => first.onerror?.())
       act(() => vi.advanceTimersByTime(1))
@@ -215,9 +214,9 @@ describe("event stream", () => {
     vi.useFakeTimers()
     try {
       act(() => source.onerror?.())
-      act(() => vi.advanceTimersByTime(pauseAfterMs - 1))
+      act(() => vi.advanceTimersByTime(9_999))
       await act(async () => source.onopen?.())
-      act(() => vi.advanceTimersByTime(pauseAfterMs))
+      act(() => vi.advanceTimersByTime(10_000))
       expect(paused).toBeNull()
       expect(connected).toBe(true)
     } finally {

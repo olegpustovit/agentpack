@@ -41,7 +41,6 @@ async function chat(page: Page, body: string, row: Record<string, unknown> = {})
     return route.fulfill({ json: [{ ...session, transport: "acp", ...row }] })
   })
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/blobs/**", (route) => route.fulfill({ body: conversationImage, contentType: "image/png" }))
 }
 
@@ -163,7 +162,6 @@ test.describe("conversation pane", () => {
       return route.fulfill({ json: [{ ...session, transport: "acp" }] })
     })
     await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body, contentType: "application/x-ndjson" }))
-    await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
     await page.goto("/sessions/local/local-one")
     const card = page.getByRole("region", { name: "Requests from the agent" }).locator('[data-slot="elicitation-card"]')
     const option = card.getByRole("button", { name: /Keep one scratchpad/ })
@@ -177,10 +175,9 @@ test.describe("conversation pane", () => {
 
   test("bypass mode is a short red word and the composer starts focused", async ({ page }) => {
     await desktop(page)
-    await chat(page, composerFixture)
-    await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [
-      { type: "select", id: "mode", name: "Mode", currentValue: "bypassPermissions", options: [{ value: "default", name: "Manual" }, { value: "bypassPermissions", name: "Bypass permissions" }] },
-    ] }))
+    const options = [{ type: "select", id: "mode", name: "Mode", currentValue: "bypassPermissions", options: [{ value: "default", name: "Manual" }, { value: "bypassPermissions", name: "Bypass permissions" }] }]
+    const config = JSON.stringify({ seq: 3, ts: Date.now(), kind: "config_option_update", payload: { configOptions: options } })
+    await chat(page, composerFixture + "\n" + config)
     await page.goto("/sessions/local/local-one")
     const message = page.getByRole("textbox", { name: "Message" })
     await expect(message).toBeFocused()

@@ -24,6 +24,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -773,8 +774,12 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		originKey = network.ResolveProjectOrigin(ctx, origin)
 	}
 	dir, reuse := g.resolveProjectPath(ctx, originKey, name)
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if reuse {
-		return dir, true, nil
+		top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+		return top, true, err
 	}
 	root := projectsRoot(g.workspaceFolder(ctx))
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -805,19 +810,25 @@ func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) 
 	if want == "" {
 		return "", false
 	}
+	want = network.CanonicalOrigin(want)
+	workspaces := g.trustedWorkspaces(ctx)
 	seen := map[string]bool{}
 	match := func(dir string) (string, bool) {
-		dir = filepath.Clean(dir)
-		if seen[dir] || g.insideTrustedWorktrees(ctx, dir) || backgroundGitDeferred(dir) {
+		if ctx.Err() != nil || backgroundGitDeferred(dir) {
 			return "", false
 		}
-		seen[dir] = true
-		remote, err := gitLine(ctx, dir, "remote", "get-url", "origin")
-		if err != nil || network.ResolveProjectOrigin(ctx, remote) != want {
+		top, _ := paths.CheckoutDefinition(filepath.Clean(dir))
+		if top == "" || seen[top] {
 			return "", false
 		}
-		top, err := gitLine(ctx, dir, "rev-parse", "--show-toplevel")
-		return top, err == nil
+		seen[top] = true
+		for _, workspace := range workspaces {
+			if insideWorktrees(workspace, top) {
+				return "", false
+			}
+		}
+		remote := network.ProjectRemoteFromConfig(top)
+		return top, network.CanonicalOrigin(network.ResolveProjectOrigin(ctx, remote)) == want
 	}
 	if recent, err := network.RecentIn(ctx, g.store.Reader); err == nil {
 		for _, entry := range recent {
@@ -826,8 +837,24 @@ func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) 
 			}
 		}
 	}
-	if found, err := g.foundFolders(ctx); err == nil {
-		for _, row := range found {
+	var discovered []ProjectRow
+	cached := false
+	if g.found.mu.TryLock() {
+		cached = time.Since(g.found.at) < 10*time.Minute
+		discovered = g.found.rows
+		g.found.mu.Unlock()
+	}
+	if cached {
+		for _, row := range discovered {
+			for _, checkout := range row.Checkouts {
+				if top, ok := match(checkout.Directory); ok {
+					return top, true
+				}
+			}
+		}
+	} else if home, err := os.UserHomeDir(); err == nil {
+		// A checkout lookup only needs the folder names, so a cold lookup skips project enrichment.
+		for _, row := range discoverFolders(ctx, home, g.options.Home) {
 			if top, ok := match(row.Directory); ok {
 				return top, true
 			}

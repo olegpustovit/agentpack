@@ -1490,6 +1490,17 @@ func brokerSetConfigOption(connMu *sync.Mutex, conn **sdkacp.ClientSideConnectio
 			return errors.New("config value must be a string or boolean")
 		}
 		response, err := c.SetSessionConfigOption(ctx, request)
+		var rpc *sdkacp.RequestError
+		if key == "mode" && request.ValueId != nil && errors.As(err, &rpc) && rpc.Code == -32601 {
+			mode := sdkacp.SessionModeId(request.ValueId.Value)
+			_, err = c.SetSessionMode(ctx, sdkacp.SetSessionModeRequest{SessionId: sid, ModeId: mode})
+			if err == nil && log != nil {
+				log.Append("current_mode_update", time.Now().UnixMilli(), MustRawJSON(map[string]any{
+					"sessionUpdate": "current_mode_update", "currentModeId": mode,
+				}))
+			}
+			return err
+		}
 		if err == nil && log != nil && response.ConfigOptions != nil {
 			log.Append("config_option_update", time.Now().UnixMilli(), MustRawJSON(map[string]any{
 				"sessionUpdate": "config_option_update", "configOptions": response.ConfigOptions,

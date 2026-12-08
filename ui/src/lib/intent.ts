@@ -21,7 +21,7 @@ export function useIntent<Input, Result>({
   accepted?: (result: Result, input: Input, id: string) => void | Promise<unknown>
   scope?: { id: string }
   retryID?: (error: Error, id: string) => string
-  failed: (error: Error, input: Input, retry: () => void) => void
+  failed: (error: Error, input: Input, retry: () => void, id: string) => void
 }) {
   const mutation = useMutation({
     scope,
@@ -30,7 +30,7 @@ export function useIntent<Input, Result>({
     onSuccess: (result, { input, id }) => accepted?.(result, input, id),
     onError: (error, intent, rollback) => {
       rollback?.()
-      failed(error, intent.input, () => mutation.mutate({ ...intent, id: retryID?.(error, intent.id) ?? intent.id }))
+      failed(error, intent.input, () => mutation.mutate({ ...intent, id: retryID?.(error, intent.id) ?? intent.id }), intent.id)
     },
   })
 

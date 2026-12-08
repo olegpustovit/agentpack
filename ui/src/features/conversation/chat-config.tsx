@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Fragment, useEffect, useState } from "react"
-import { Check, ChevronRight, ListChecks, RotateCcw, Shield, ShieldCheck, ShieldOff } from "lucide-react"
+import { Check, ChevronRight, RotateCcw } from "lucide-react"
 import { Pending } from "@/components/kit/feedback"
 import { Menu, MenuContent, MenuItem, MenuTrigger, menuRow, menuSurface } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
@@ -9,6 +9,7 @@ import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
+import { pendingSessionMove } from "@/features/sessions/actions"
 import { pendingChatClaim } from "@/features/sessions/start"
 import { ompSettingsQuery, quickRoles } from "@/features/settings/omp-model"
 import type { SessionInfo } from "@/lib/api-types"
@@ -16,53 +17,38 @@ import { api } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { useIntent } from "@/lib/intent"
 import { agentSnapshotQuery, conversationErrorMessage, conversationNeedsUpdate } from "./queries"
-import { configRole, dangerousMode, parseConfigOptions, type ConfigOption } from "./config-options"
+import { configRole, dangerousMode, resolveConfigOptions, type ConfigOption, type ConfigValues } from "./config-options"
 import { LevelSlider } from "./level-slider"
 import type { ThreadState } from "./model"
 
-// The agent's options (permissions, model, effort and the rest) as the log, the worker or the last
-// snapshot reports them, with values set here shown until the agent confirms them.
-export function useChatConfig({ machine, sessionId, info, parent, live, starting, logConfig }: {
+export function useConfigControls(machine: string, harness: string | undefined, options: ConfigOption[], configValues: ConfigValues, setConfigValue: (key: string, value: string | boolean) => void, pending: (key?: string) => boolean = () => false) {
+  const select = options.filter((option) => option.type === "select")
+  const permissionsOption = select.find((option) => configRole(option) === "permissions")
+  const modelOption = select.find((option) => configRole(option) === "model")
+  const effortOption = select.find((option) => configRole(option) === "effort")
+  const extraOptions = options.filter((option) => configRole(option) === "other")
+  const ompSettings = useQuery({ ...ompSettingsQuery(machine), enabled: harness === "omp" && !!modelOption, retry: false }).data
+  const roles = ompSettings && modelOption ? quickRoles(ompSettings, modelOption.items.filter((item) => !item.disabledReason).map((item) => item.value)) : []
+  return { configValues, setConfigValue, pending, permissionsOption, modelOption, effortOption, extraOptions, roles }
+}
+
+export function useChatConfig({ machine, sessionId, info, parent }: {
   machine: string
   sessionId: string
   info?: SessionInfo
   parent: Pick<ThreadState, "agentConfig" | "agentMode">
-  live: boolean
-  starting: boolean
-  logConfig: boolean
 }) {
-  const queryClient = useQueryClient()
   const [changes, setChanges] = useState<Record<string, { id: string; value: string | boolean; accepted?: boolean }>>({})
-  const { data: legacyConfig, error: configError } = useQuery({
-    queryKey: ["conversation-config", machine, sessionId],
-    // Only a running agent has options; a stopped chat has no worker, and its 404 is not a version gap.
-    enabled: live && !logConfig,
-    queryFn: () => api<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/config-options`, { machine }),
-    retry: false,
-  })
   const snapshot = useQuery(agentSnapshotQuery(machine, info)).data
-  const configRaw = parent.agentConfig ?? legacyConfig ?? snapshot?.config
-  const configOptions = parseConfigOptions(configRaw).map((option) =>
-    option.type === "select" && configRole(option) === "permissions" && parent.agentMode && option.items.some((item) => item.value === parent.agentMode)
-      ? { ...option, value: parent.agentMode }
-      : option,
-  )
-  const provisionalConfig = starting && configOptions.length > 0
-  const selectOptions = configOptions.filter((option) => option.type === "select")
-  const permissionsOption = selectOptions.find((option) => configRole(option) === "permissions")
-  const modelOption = selectOptions.find((option) => configRole(option) === "model")
-  // An Oh My Pi chat can switch to a role's model (and thinking), as set on the machine running it.
-  const ompSettings = useQuery({ ...ompSettingsQuery(machine), enabled: live && info?.harness === "omp", retry: false }).data
-  const roles = ompSettings && modelOption ? quickRoles(ompSettings, modelOption.items.filter((item) => !item.disabledReason).map((item) => item.value)) : []
-  const effortOption = selectOptions.find((option) => configRole(option) === "effort")
-  const extraOptions = configOptions.filter((option) => configRole(option) === "other")
+  const configOptions = resolveConfigOptions(parent.agentConfig, snapshot?.config, parent.agentMode)
   const setConfig = useIntent({
-    scope: { id: `conversation-config:${machine}:${sessionId}` },
+    scope: { id: sessionId },
     request: async ({ key, value }: { key: string; value: string | boolean }) => {
-      const claimed = await pendingChatClaim(sessionId)
+      const claimed = await (pendingChatClaim(sessionId) ?? pendingSessionMove(sessionId))
       return api(`/api/sessions/${encodeURIComponent(claimed?.id ?? sessionId)}/conversation/config`, {
         machine,
         method: "POST",
+        signal: AbortSignal.timeout(30_000),
         body: { key, value },
       })
     },
@@ -72,7 +58,6 @@ export function useChatConfig({ machine, sessionId, info, parent, live, starting
     },
     accepted: (_, { key }, id) => {
       setChanges((current) => current[key]?.id === id ? { ...current, [key]: { ...current[key], accepted: true } } : current)
-      if (!starting && !logConfig) return queryClient.invalidateQueries({ queryKey: ["conversation-config", machine, sessionId] })
     },
     failed: (error, { key }, retry) => {
       hud.error(
@@ -81,27 +66,22 @@ export function useChatConfig({ machine, sessionId, info, parent, live, starting
       )
     },
   })
-  function setConfigValue(key: string, value: string | boolean) {
-    setConfig.mutate({ key, value })
-  }
   useEffect(() => {
-    const confirmed = parseConfigOptions(configRaw)
     setChanges((current) => {
       let next = current
-      for (const option of confirmed) {
+      for (const option of resolveConfigOptions(parent.agentConfig, undefined, parent.agentMode)) {
         const change = current[option.id]
-        const value = configRole(option) === "permissions" ? parent.agentMode ?? option.value : option.value
-        if (change?.accepted && change.value === value) next = withoutKey(next, option.id)
+        if (change?.accepted && change.value === option.value) next = withoutKey(next, option.id)
       }
       return next
     })
-  }, [configRaw, parent.agentMode, changes])
-  const configValues = Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.value]))
-  const pending = (key?: string) => Boolean(key && changes[key] && !changes[key].accepted)
-  return { configError, snapshot, configValues, setConfigValue, pending, provisionalConfig, permissionsOption, modelOption, effortOption, extraOptions, roles }
+  }, [parent.agentConfig, parent.agentMode, changes])
+  const values = { ...(!parent.agentConfig && info?.startConfig), ...Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.value])) }
+  const controls = useConfigControls(machine, info?.harness, configOptions, values, (key, value) => setConfig.mutate({ key, value }), (key) => !!key && !!changes[key])
+  return { ...controls, snapshot, needsUpdate: conversationNeedsUpdate(setConfig.error) }
 }
 
-type ChatConfig = ReturnType<typeof useChatConfig>
+type ChatConfig = ReturnType<typeof useConfigControls>
 type SelectOption = Extract<ConfigOption, { type: "select" }>
 
 const spacer = <span aria-hidden className="size-[15px]" />
@@ -123,13 +103,6 @@ export function levelLabel(label: string): string {
   return /^x-?high$/i.test(label) ? "Extra high" : label
 }
 
-function ModeIcon({ item, className }: { item?: { value: string; label: string; kind?: string }; className?: string }) {
-  const Icon = !item ? Shield : dangerousMode(item) ? ShieldOff : item.kind === "plan" || /^plan$/i.test(item.value) ? ListChecks : item.kind === "auto_review" ? ShieldCheck : Shield
-  return <Icon aria-hidden className={className} />
-}
-
-// Permissions: an icon and a short word. Full access is red with a broken shield, so it never relies on colour.
-// It stays usable while the agent waits on you: that is when switching to bypass helps.
 export function PermissionControl({ config, needsUpdate }: { config: ChatConfig; needsUpdate: boolean }) {
   const option = config.permissionsOption
   if (!option) return null
@@ -202,8 +175,6 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
   const { configValues, setConfigValue, modelOption, effortOption, extraOptions, roles } = config
   const fast = extraOptions.find((option) => option.type === "boolean" && /fast/i.test(`${option.id} ${option.name}`))
   const fastOn = fast ? (configValues[fast.id] ?? fast.value) === true : false
-  // Not locked while a change saves: values show at once, and the slider takes key presses in a row.
-  const locked = needsUpdate
   const model = modelOption?.items.find((item) => item.value === valueOf(config, modelOption))
   const modelLabel = model ? model.label.replace(/\s*\(recommended\)$/i, "") : modelOption?.value
   const effortValue = effortOption ? valueOf(config, effortOption) : undefined
@@ -214,7 +185,6 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
   const showEffort = !!effortOption && effortValue !== "default"
   const resettable = effortOption?.items.some((item) => item.value === "default") && effortValue !== "default"
   if (!modelOption && !effortOption && extraOptions.length === 0 && !continueWith) return null
-  const title = needsUpdate ? "Model and effort are unavailable for this chat." : undefined
   const hasMenu = !!modelOption || extraOptions.length > 0 || !!continueWith || harness === "omp" || !!resettable
 
   return (
@@ -228,11 +198,10 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
             data-slot="model-effort"
             data-ui="composer.model-effort"
             aria-label={[modelLabel ?? harnessName(harness ?? "agent"), effortOption && `${effortLabel} effort`, fastOn && "Fast mode"].filter(Boolean).join(", ")}
-            title={title}
-            disabled={locked}
+            disabled={needsUpdate}
             className="h-(--ctl) min-w-0 shrink gap-5 border-0 bg-transparent px-0 text-(length:--t-meta) font-normal text-(--text2) data-popup-open:text-(--text)"
           >
-            <Pending pending={config.pending(modelOption?.id) || config.pending(effortOption?.id) || config.pending(fast?.id)} className="flex min-w-0 items-center gap-5">
+            <Pending pending={config.pending(modelOption?.id) || config.pending(effortOption?.id) || extraOptions.some((option) => config.pending(option.id))} className="flex min-w-0 items-center gap-5">
             {fastOn && <span>fast</span>}
             {/* Phones show the level alone; the popover names the model. */}
             <span className="min-w-0 truncate">{modelLabel ?? harnessName(harness ?? "agent")}</span>
@@ -248,7 +217,7 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
               <Menu onOpenChange={(open) => !open && continueWith?.onOpenChange(false)}>
                 <MenuTrigger
                   render={
-                    <Button type="button" size="sm" variant="ghost" data-ui="composer.model" disabled={locked} className="max-w-full min-w-0 gap-(--s1) px-(--s2) text-(--fg2) data-popup-open:bg-muted">
+                    <Button type="button" size="sm" variant="ghost" data-ui="composer.model" disabled={needsUpdate} className="max-w-full min-w-0 gap-(--s1) px-(--s2) text-(--fg2) data-popup-open:bg-muted">
                       <span className="min-w-0 truncate">{modelLabel ?? "Options"}</span>
                       <ChevronRight aria-hidden className="size-3.5" />
                     </Button>
@@ -295,7 +264,7 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
                   {resettable && (
                     <>
                       {modelOption && menuSeparator}
-                      <MenuItem icon={<RotateCcw aria-hidden />} data-ui="composer.effort-default" disabled={locked} onClick={() => setConfigValue(effortOption!.id, "default")}>Default effort</MenuItem>
+                      <MenuItem icon={<RotateCcw aria-hidden />} data-ui="composer.effort-default" disabled={needsUpdate} onClick={() => setConfigValue(effortOption!.id, "default")}>Default effort</MenuItem>
                     </>
                   )}
                   {extraOptions.map((option, index) => {
@@ -322,6 +291,7 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
                                 key={item.value}
                                 role="menuitemradio"
                                 aria-checked={current === item.value}
+                                disabled={!!item.disabledReason}
                                 icon={current === item.value ? <Check aria-hidden /> : spacer}
                                 onClick={() => current !== item.value && setConfigValue(option.id, item.value)}
                               >
@@ -373,7 +343,7 @@ export function ModelEffortControl({ config, harness, needsUpdate, continueWith 
             label={effortOption.name}
             levels={levels.map((item) => levelLabel(item.label))}
             value={effortIndex}
-            disabled={locked}
+            disabled={needsUpdate}
             onChange={(index) => setConfigValue(effortOption.id, levels[index]!.value)}
           />
         )}

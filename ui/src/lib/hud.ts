@@ -42,7 +42,7 @@ export const hud = {
     publish([...failures, { id: ++next, tone: "done", message, at: Date.now(), undo }, ...outcomes])
   },
   // `cause` is the failure; its trace shows beside the message so the person can look it up.
-  error(message: string, retry?: () => void, cause?: unknown) {
+  error(message: string, retry: (() => void) | undefined, cause: unknown) {
     publish([{ id: ++next, tone: "failed", message, at: Date.now(), retry, trace: traceOf(cause) }, ...log.filter((item) => item.tone !== "failed" || item.message !== message)])
   },
 }

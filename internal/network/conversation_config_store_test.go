@@ -22,15 +22,16 @@ func TestWantedModelAppliesBeforeQueuedPrompt(t *testing.T) {
 	if err := session.UpsertSession(ctx, store.DB, info); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveWantedConfig(ctx, store.DB, info.ID, ConfigSelection{Key: "model", Value: json.RawMessage(`"opus"`)}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveWantedConfig(ctx, store.DB, info.ID, ConfigSelection{Key: "effort", Value: json.RawMessage(`"missing"`)}, true); err != nil {
+	if err := state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
+		return SaveChatStartOptions(ctx, tx, info.ID, ChatStartOptions{}, map[string]json.RawMessage{
+			"model": MustRawJSON("opus"), "fast": MustRawJSON(true), "effort": MustRawJSON("missing"),
+		})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	log := acp.NewEventLog(0)
 	log.Append("queued_prompt", 1, QueuedPromptPayload(QueuedPrompt{ID: "queue", Input: acp.PromptInput{Text: "check the budgets"}}))
-	applied := make(chan string, 2)
+	applied := make(chan string, 3)
 	broker := acp.NewBroker(func(_ context.Context, input acp.PromptInput) error {
 		applied <- input.Text
 		return nil
@@ -41,7 +42,8 @@ func TestWantedModelAppliesBeforeQueuedPrompt(t *testing.T) {
 	conv := NewConversationSession(log, broker)
 	conv.SetConfigOptions(json.RawMessage(`[
 		{"id":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet"},{"value":"opus"}]},
-		{"id":"effort","type":"select","currentValue":"low","options":[{"value":"low"}]}
+		{"id":"effort","type":"select","currentValue":"low","options":[{"value":"low"}]},
+		{"id":"fast","type":"boolean","currentValue":false}
 	]`))
 	wanted, err := savedConfig(ctx, store, info, "")
 	if err != nil {
@@ -49,7 +51,7 @@ func TestWantedModelAppliesBeforeQueuedPrompt(t *testing.T) {
 	}
 	conv.applyWantedConfig(ctx, wanted)
 	conv.ResumeTurns()
-	for _, want := range []string{`model="opus"`, "check the budgets"} {
+	for _, want := range []string{`model="opus"`, "fast=true", "check the budgets"} {
 		select {
 		case got := <-applied:
 			if got != want {
@@ -72,7 +74,7 @@ func TestStartOptionsApplyBeforePromptUsingLiveOptionIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
-		return SaveChatStartOptions(ctx, tx, info.ID, ChatStartOptions{Model: "sol", Effort: "max"})
+		return SaveChatStartOptions(ctx, tx, info.ID, ChatStartOptions{Model: "sol", Effort: "max"}, nil)
 	}); err != nil {
 		t.Fatal(err)
 	}

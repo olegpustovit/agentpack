@@ -1,50 +1,27 @@
-import { onSignOut } from "@/lib/persist"
+import { forgetStagedFile, readStagedFile, stageFile, type DraftUpload } from "@/features/conversation/upload-blob"
 import type { StartInput } from "./start"
 
-type StoredStart = Omit<StartInput, "folderReady">
+type StoredStart = Omit<StartInput, "folderReady" | "files"> & { uploads: DraftUpload[] }
 const startKey = (id: string) => "agentpack:draft:start:" + id
-
-// A first message may contain files larger than sessionStorage can hold. The sessionStorage
-// marker keeps recovery scoped to this tab, while the files stay in IndexedDB.
-function withStarts<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const opening = indexedDB.open("agentpack-starts", 1)
-    opening.onupgradeneeded = () => opening.result.createObjectStore("starts")
-    opening.onerror = () => reject(opening.error)
-    opening.onsuccess = () => {
-      const db = opening.result
-      const tx = db.transaction("starts", mode)
-      const result = operation(tx.objectStore("starts"))
-      tx.oncomplete = () => { db.close(); resolve(result.result) }
-      tx.onabort = () => { db.close(); reject(tx.error) }
-    }
-  })
-}
 
 export async function saveStart(id: string, input: StartInput) {
   const { folderReady: _, files, ...rest } = input
+  const uploads = (files ?? []).map((file, index) => ({ id: id + "/" + index, name: file.name }))
   try {
-    // Record text-only starts synchronously, including a reload during the initial request.
-    sessionStorage.setItem(startKey(id), JSON.stringify({ ...rest, hasFiles: Boolean(files?.length) }))
-    if (files?.length) await withStarts("readwrite", (store) => store.put(files, id))
-  } catch {
-    // The in-memory intent can still send and retry when this browser blocks storage.
-  }
+    sessionStorage.setItem(startKey(id), JSON.stringify({ ...rest, uploads } satisfies StoredStart))
+    await Promise.all(uploads.map((file, index) => stageFile(file.id, files![index]!)))
+  } catch { /* The in-memory intent still works when storage is blocked. */ }
 }
 
-export async function loadStart(id: string, machine: string): Promise<StoredStart | undefined> {
+export async function loadStart(id: string, machine: string): Promise<StartInput | undefined> {
   const raw = sessionStorage.getItem(startKey(id))
   if (!raw) return undefined
-  const { hasFiles, ...input }: StoredStart & { hasFiles: boolean } = JSON.parse(raw)
+  const { uploads, ...input }: StoredStart = JSON.parse(raw)
   if (input.machine !== machine || input.view !== "chat") return undefined
-  const files = hasFiles ? await withStarts<File[] | undefined>("readonly", (store) => store.get(id)) : undefined
-  if (hasFiles && !files?.length) throw new Error("This browser couldn't restore the first message's attachments.")
-  return { ...input, files }
+  return { ...input, files: await Promise.all(uploads.map(readStagedFile)) }
 }
 
-export function forgetStart(id: string, hasFiles: boolean) {
+export function forgetStart(id: string, files: File[] | undefined) {
   try { sessionStorage.removeItem(startKey(id)) } catch { /* Storage is blocked. */ }
-  if (hasFiles) void withStarts("readwrite", (store) => store.delete(id)).catch(() => undefined)
+  files?.forEach((_, index) => forgetStagedFile(id + "/" + index))
 }
-
-onSignOut(() => { void withStarts("readwrite", (store) => store.clear()).catch(() => undefined) })

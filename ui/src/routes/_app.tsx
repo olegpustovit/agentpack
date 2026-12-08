@@ -17,6 +17,9 @@ function preloadViews(router: ReturnType<typeof useRouter>) {
   for (const to of ["/agents", "/agents/new-thread", "/agents/crew", "/sessions", "/system"] as const) {
     void router.preloadRoute({ to })
   }
+  void router.preloadRoute({ to: "/agents/t/$threadId", params: { threadId: "preload" } })
+  void router.preloadRoute({ to: "/agents/crew/$id", params: { id: "new" } })
+  void router.preloadRoute({ to: "/machines/$machine", params: { machine: "local" } })
   void Promise.allSettled([
     loadSystemLayout(), preloadCommandPalette(),
     import("@/features/sessions/new-session-sheet"),

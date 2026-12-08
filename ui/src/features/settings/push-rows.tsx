@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react"
-import { Pending, RowSkeleton } from "@/components/kit/feedback"
-import { LoadError } from "./panes"
+import { LoadError, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { LIMIT_WARN, loadNotifyPrefs, notificationPermission, saveNotifyPrefs, type AlertKind } from "@/features/shell/attention"
 import { OnOff, Row, Word } from "@/features/system/row"
 import { errorText, routeMissing } from "@/lib/api"

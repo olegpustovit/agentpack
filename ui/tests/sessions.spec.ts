@@ -580,7 +580,7 @@ test("reviewed launch keeps the message in the chat when worktree preparation fa
   }
   await expect(page.getByText("This worktree was removed.")).toBeVisible()
   await expect(page.getByText("Trace " + trace)).toBeVisible()
-  await expect(page.getByRole("list", { name: "Queued messages" })).toContainText("Keep this draft")
+  await expect(page.locator("[data-slot=user-bubble]").filter({ hasText: "Keep this draft" })).toBeVisible()
   await page.getByRole("main").getByRole("button", { name: "Retry", exact: true }).click()
   await expect.poll(() => retried).toBe(trace)
   await expect(page).toHaveURL("/sessions/local/" + id)
@@ -718,7 +718,7 @@ test("offline session details keep the title and saved history without a termina
   expect(terminal.sockets).toHaveLength(0)
 })
 
-test("a terminal claim opens only after lookup shows an interactive session", async ({ page }) => {
+test("a terminal opens before the worker connects and retries the lookup", async ({ page }) => {
   const directory = sessions[0]!.directory
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(directory)] }))
   let claim = ""
@@ -755,13 +755,13 @@ test("a terminal claim opens only after lookup shows an interactive session", as
   expect(posts).toBe(1)
 })
 
-test("an older peer rejects a terminal launch ID with an update hint and keeps setup", async ({ page }) => {
+test("a terminal on an older peer opens with an update hint", async ({ page }) => {
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(sessions[0]!.directory)] }))
   let posts = 0
   await page.route(/\/api\/sessions(\?.*)?$/, (route) => {
     if (route.request().method() !== "POST") return route.fallback()
     posts++
-    return route.fulfill({ status: 400, body: "invalid chat ID" })
+    return route.fulfill({ status: 404, body: "not found" })
   })
   await page.goto("/sessions?new=1")
   const sheet = page.getByRole("form", { name: "New chat" })
@@ -769,7 +769,8 @@ test("an older peer rejects a terminal launch ID with an update hint and keeps s
   await setNewChatTransport(page, "terminal")
   await sheet.getByRole("button", { name: "Open terminal" }).click()
   await expect(page.locator('[data-slot="activity"]')).toContainText("Needs update")
-  await expect(sheet.getByRole("textbox", { name: "First message" })).toHaveValue("Stay in this setup")
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/sessions\/local\/session-/)
   expect(posts).toBe(1)
 })
 

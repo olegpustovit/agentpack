@@ -162,7 +162,7 @@ export function useConversationEvents() {
 }
 
 // Mounted once in _app. A chat subscription changes the channels on this same browser stream.
-export function EventsProvider({ children, pauseAfterMs = 10_000 }: { children: ReactNode; pauseAfterMs?: number }) {
+export function EventsProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const multiplexed = useQuery(configQuery).data?.conversation_events === true
   const [connected, setConnected] = useState(false)
@@ -188,7 +188,7 @@ export function EventsProvider({ children, pauseAfterMs = 10_000 }: { children: 
       timer = setTimeout(() => {
         announcedPause.current = true
         setPaused({ lastReceivedAt: lastReceivedAt.current })
-      }, pauseAfterMs)
+      }, 10_000)
     }
     watch()
     document.addEventListener("visibilitychange", watch)
@@ -196,7 +196,7 @@ export function EventsProvider({ children, pauseAfterMs = 10_000 }: { children: 
       clearTimeout(timer)
       document.removeEventListener("visibilitychange", watch)
     }
-  }, [connected, pauseAfterMs])
+  }, [connected])
   useEffect(() => {
     let source: EventSource | null = null
     let retry: ReturnType<typeof setTimeout> | undefined

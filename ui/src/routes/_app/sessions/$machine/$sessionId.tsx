@@ -65,7 +65,7 @@ function PaneSkeleton({ terminal = false, failed = false }: { terminal?: boolean
   )
   return (
     <div role="status" aria-label={terminal ? "Loading terminal" : "Loading conversation"} data-slot={terminal ? "terminal-loading" : "thread-loading"}
-      className={`p-(--s4) opacity-0 [animation:pane-loading_.2s_.3s_forwards] ${terminal ? "" : "mx-auto max-w-180"}`}>
+      className={`p-(--s4) ${terminal ? "" : "mx-auto max-w-180"}`}>
       <RowSkeleton lines={2} className="w-3/4" />
       <RowSkeleton lines={2} className="ms-auto w-2/3" />
       <RowSkeleton lines={2} className="w-4/5" />

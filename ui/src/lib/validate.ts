@@ -29,3 +29,7 @@ export function boolean(value: unknown, path: string): boolean {
 export function optional<T>(value: unknown, path: string, read: (value: unknown, path: string) => T): T | undefined {
   return value === undefined || value === null ? undefined : read(value, path)
 }
+
+export function stringList(value: unknown, path: string): string[] {
+  return value == null ? [] : array(value, path).map((item, index) => string(item, `${path}[${index}]`))
+}

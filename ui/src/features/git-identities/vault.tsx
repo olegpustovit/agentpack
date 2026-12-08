@@ -1,11 +1,10 @@
 import { useState } from "react"
 import { Check, Copy } from "lucide-react"
 import { useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Banner, Empty, Pending, RowSkeleton } from "@/components/kit/feedback"
+import { LoadError, Banner, Empty, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { LoadError } from "@/features/settings/panes"
 import { Row, Word } from "@/features/system/row"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -17,6 +16,7 @@ import { api, ApiError, errorText, LOCAL, traceOf } from "@/lib/api"
 import { hud, useCopied } from "@/lib/hud"
 import { plural } from "@/lib/format"
 import { useIntent } from "@/lib/intent"
+import { patchQuery } from "@/lib/query-client"
 import { groupScans, identitiesQuery, identityState, needsGitUpdate, readIdentity, readProfile, readScan, stateWord, type Candidate, type GitIdentities as IdentityList, type GitIdentity, type Profile } from "./model"
 
 const LOGIN = "/api/git-identities/github/login"
@@ -63,17 +63,7 @@ function useIdentityAction<T>(run: (input: T) => Promise<unknown>, failure: stri
   const queryClient = useQueryClient()
   return useIntent({
     request: run,
-    apply: apply && ((input) => {
-      const key = identitiesQuery.queryKey
-      void queryClient.cancelQueries({ queryKey: key })
-      const previous = queryClient.getQueryData(key)
-      if (!previous) return
-      const optimistic = queryClient.setQueryData(key, apply(input, previous))
-      return () => {
-        if (queryClient.getQueryData(key) === optimistic) queryClient.setQueryData(key, previous)
-        else void queryClient.invalidateQueries({ queryKey: key })
-      }
-    }),
+    apply: apply && ((input) => patchQuery(queryClient, identitiesQuery.queryKey, (previous) => apply(input, previous))),
     accepted: () => queryClient.invalidateQueries({ queryKey: ["git-identities"] }),
     failed: (error, _, retry) => hud.error(`${failure}. ${errorText(error)}`, retry, error),
   })

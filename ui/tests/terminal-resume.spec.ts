@@ -140,11 +140,14 @@ test("a socket whose replay never completes is closed after 30 s", async ({ page
   const worker = await stubWorker(page)
   worker.behave((conn) => serve(conn, { complete: false }))
   await page.goto("/sessions/local/s1")
-  await expect(busyStage(page)).toHaveCount(1)
+  await expect.poll(() => worker.conns.length).toBe(1)
+  const trace = new URL(worker.conns[0]!.ws.url()).searchParams.get("traceparent")?.slice(3, 35)
+  expect(trace).toMatch(/^[a-f0-9]{32}$/)
   await page.clock.runFor(29_000)
   expect(worker.conns[0]?.closed).toBe(false)
   await page.clock.runFor(2_000)
   await expect.poll(() => worker.conns[0]?.closed).toBe(true)
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't attach to this terminal" })).toContainText("Trace " + trace)
 })
 
 test("unacknowledged output past 16 MiB closes the socket and says so", async ({ page }) => {

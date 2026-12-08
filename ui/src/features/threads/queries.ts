@@ -1,9 +1,10 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { api, ApiError, LOCAL, routeMissing } from "@/lib/api"
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useRouter } from "@tanstack/react-router"
+import { api, ApiError, LOCAL } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { useIntent } from "@/lib/intent"
-import { loadSending, rememberSending, sendingKey } from "@/features/sessions/start"
-import { array, boolean, number, object, optional, string } from "@/lib/validate"
+import { loadSending, saveSending, sendingKey } from "@/lib/sending"
+import { array, boolean, number, object, optional, string, stringList } from "@/lib/validate"
 import { crewAgentsQuery, crewErrorText, isStaleRev, useCrewAgents, useCrewAvailable, type CrewAgent } from "@/features/crew/queries"
 
 export type AuthorKind = "owner" | "agent" | "system"
@@ -134,11 +135,6 @@ function readAuthorKind(value: unknown, path: string): AuthorKind {
   const kind = string(value, path)
   if (!AUTHOR_KINDS.has(kind as AuthorKind)) throw new Error(`unexpected ${path} in gateway response`)
   return kind as AuthorKind
-}
-
-function stringList(value: unknown, path: string): string[] {
-  if (value === undefined || value === null) return []
-  return array(value, path).map((item, index) => string(item, `${path}[${index}]`))
 }
 
 function readMembers(value: unknown, path: string): { members: string[]; rows?: ThreadMember[] } {
@@ -455,7 +451,7 @@ export const crewThreadsQuery = queryOptions({
     try {
       return readThreads(await api<unknown>("/api/crew/threads", { signal: AbortSignal.timeout(15_000) }))
     } catch (error) {
-      if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) return []
+      if (error instanceof ApiError && error.status === 404) return []
       throw error
     }
   },
@@ -577,20 +573,11 @@ export function provisionalThread(id: string) {
 
 export function saveProvisionalThread(id: string, input: NewThread, first: ThreadSend) {
   writeThreadDraft(id + "/claim", JSON.stringify(input))
-  rememberSending(LOCAL, "crew-" + id, first)
+  saveSending(pendingKey(id), [first])
 }
 
 export function loadThreadSends(id: string): ThreadSend[] {
-  return loadSending(pendingKey(id)).map(({ id, text, to, reply_to }: ThreadSend) => ({ id, text, to, reply_to }))
-}
-
-function forgetThreadSend(threadId: string, op_id: string) {
-  const key = pendingKey(threadId)
-  const remaining = loadSending(key).filter((item) => item.id !== op_id)
-  try {
-    if (remaining.length) sessionStorage.setItem(key, JSON.stringify(remaining))
-    else sessionStorage.removeItem(key)
-  } catch { /* Storage may be unavailable. */ }
+  return loadSending<ThreadSend>(pendingKey(id))
 }
 
 export function threadPlaceholder(id: string, input?: NewThread): CrewThreadSummary {
@@ -608,6 +595,7 @@ function postThreadMessage(threadId: string, { id: op_id, text, to, reply_to }: 
 
 export function useClaimThread(id: string, onClaim: (thread: CrewThreadSummary) => void) {
   const client = useQueryClient()
+  const router = useRouter()
   return useIntent({
     scope: { id },
     request: (input: NewThread) => client.fetchQuery({
@@ -643,10 +631,9 @@ export function useClaimThread(id: string, onClaim: (thread: CrewThreadSummary) 
       if (draft) writeThreadDraft(thread.id, draft)
       writeThreadDraft(thread.id + "/to", readThreadDraft(id + "/to"))
       writeThreadDraft(id + "/to", "")
-      for (const item of loadThreadSends(id)) {
-        if (!items.some((sent) => sent.op_id === item.id)) rememberSending(LOCAL, "crew-" + thread.id, item)
-        forgetThreadSend(id, item.id)
-      }
+      const remaining = loadThreadSends(id).filter((item) => !items.some((sent) => sent.op_id === item.id))
+      if (remaining.length) saveSending(pendingKey(thread.id), [...loadThreadSends(thread.id), ...remaining])
+      saveSending(pendingKey(id), [])
       writeThreadDraft(id, "")
       writeThreadDraft(id + "/claim", "")
       writeThreadDraft(id + "/created", "")
@@ -662,7 +649,9 @@ export function useClaimThread(id: string, onClaim: (thread: CrewThreadSummary) 
       void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
       onClaim(visible)
     },
-    failed: (error, _input, retry) => hud.error("Couldn't start thread: " + crewErrorText(error), retry, error),
+    failed: (error, _input, retry) => {
+      if (router.state.location.pathname !== "/agents/t/" + id) hud.error("Couldn't start thread: " + crewErrorText(error), retry, error)
+    },
   })
 }
 
@@ -689,16 +678,15 @@ export function useDeleteThread() {
 
 export function useOlderThreadItems(threadId: string) {
   const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: (first: number) => olderThreadItems(threadId, first),
-    onSuccess: (older, first) => {
+  return useIntent({
+    request: (first: number) => olderThreadItems(threadId, first),
+    accepted: (older, first) => {
       queryClient.setQueryData<ThreadItemsPage>(crewThreadItemsQuery(threadId).queryKey, (current) =>
         current && { ...current, items: [...older, ...current.items.filter((item) => item.seq >= first)] },
       )
     },
-    onError: (error, first) => hud.error(`Couldn't load earlier messages: ${crewErrorText(error)}`, () => mutation.mutate(first), error),
+    failed: (error, _first, retry) => hud.error(`Couldn't load earlier messages: ${crewErrorText(error)}`, retry, error),
   })
-  return mutation
 }
 
 export function usePostThreadItem(threadId: string, provisional: boolean) {
@@ -711,14 +699,15 @@ export function usePostThreadItem(threadId: string, provisional: boolean) {
     },
     apply: (send) => {
       const op_id = send.id
-      if (!loadThreadSends(threadId).some((item) => item.id === op_id)) rememberSending(LOCAL, "crew-" + threadId, send)
+      const saved = loadThreadSends(threadId)
+      if (!saved.some((item) => item.id === op_id)) saveSending(pendingKey(threadId), [...saved, send])
       client.setQueryData<ThreadItemsPage>(itemsKey, (page) => page?.items.some((item) => !item.pending && item.op_id === op_id)
         ? page : mergeOptimisticItem(page, optimisticMessage(send, (page?.items.at(-1)?.seq ?? 0) + 1)))
     },
     accepted: (result, { id: op_id }) => {
       if (!result) return
       const { item, turn } = result
-      forgetThreadSend(threadId, op_id)
+      saveSending(pendingKey(threadId), loadThreadSends(threadId).filter((item) => item.id !== op_id))
       client.setQueryData<ThreadItemsPage>(itemsKey, (page) => {
         const next = reconcileServerItem(page, { ...item, op_id: item.op_id ?? op_id })
         return turn ? { ...next, turns: [...(next.turns ?? []).filter((row) => row.id !== turn.id), turn] } : next

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ApiError } from "@/lib/api"
 import { type ListedSession } from "./group"
-import { canStart, mergeProjects, modeChoices, modeEffect, needsImagesUpdate, placeLabel, projectGroups, projectLocation, reusesOperationId, sessionRules, startSessionBody } from "./rules"
+import { canStart, mergeProjects, modeChoices, modeEffect, placeLabel, projectGroups, projectLocation, reusesOperationId, sessionRules, startSessionBody } from "./rules"
 
 function session(overrides: Partial<ListedSession> & { interactive?: boolean; running?: boolean } = {}): ListedSession {
   const { interactive = true, running = true, ...rest } = overrides
@@ -84,16 +84,10 @@ describe("startSessionBody", () => {
     expect(startSessionBody({ ...resumed, view: "terminal", sendOnResume: true })).not.toHaveProperty("first_message")
   })
 
-  it("forwards model and effort choice IDs only for chat sessions", () => {
-    const base = { directory: "/work/x", harness: "codex", mode: "default", model: " gpt-5.4 ", effort: " high " }
-    expect(startSessionBody({ ...base, view: "chat" })).toMatchObject({ transport: "acp", model: "gpt-5.4", effort: "high" })
-    const blank = startSessionBody({ ...base, view: "chat", model: "  ", effort: "" })
-    expect(blank).not.toHaveProperty("model")
-    expect(blank).not.toHaveProperty("effort")
-    const terminal = startSessionBody({ ...base, view: "terminal" })
-    expect(terminal).toMatchObject({ transport: "terminal" })
-    expect(terminal).not.toHaveProperty("model")
-    expect(terminal).not.toHaveProperty("effort")
+  it("includes agent settings only in chat starts", () => {
+    const base = { directory: "/w", harness: "agy", mode: "default", config: { model: "gemini", mode: "plan", fast: false } }
+    expect(startSessionBody({ ...base, view: "chat" })).toMatchObject({ transport: "acp", config: base.config })
+    expect(startSessionBody({ ...base, view: "terminal" })).not.toHaveProperty("config")
   })
 })
 
@@ -107,16 +101,6 @@ describe("first images", () => {
     expect(body({ view: "terminal" })).not.toHaveProperty("first_images")
     expect(body({ agentSessionId: "c" })).not.toHaveProperty("first_images")
     expect(body({ images: [] })).not.toHaveProperty("first_images")
-  })
-
-  it("recognise only a definitive older-gateway refusal", () => {
-    expect(needsImagesUpdate(new ApiError("invalid request", 400), true)).toBe(true)
-    expect(needsImagesUpdate(new ApiError("not found", 404), true)).toBe(true)
-    // The chat may have started, or the new gateway refused the images themselves.
-    expect(needsImagesUpdate(new ApiError("bad gateway", 502), true)).toBe(false)
-    expect(needsImagesUpdate(new ApiError("session not found", 404), true)).toBe(false)
-    expect(needsImagesUpdate(new ApiError("first_images are invalid", 400), true)).toBe(false)
-    expect(needsImagesUpdate(new ApiError("invalid request", 400), false)).toBe(false)
   })
 })
 

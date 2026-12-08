@@ -460,6 +460,23 @@ test("approve memory, answer build request, and open turn receipt", async ({ pag
   await expect(page.getByText("Pip's context starts here", { exact: true })).toBeVisible()
 })
 
+test("a failed thread start keeps the first message and retries in the transcript", async ({ page }) => {
+  const crew = await mockCrew(page, { agents: [pip] })
+  await page.route("**/api/crew/threads", (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 503, body: "main_unavailable", headers: { "X-Agentpack-Trace": "thread-start-trace" } })
+    : route.fallback())
+  await page.goto("/agents/new-thread")
+  await page.getByRole("textbox", { name: "First message" }).fill("Keep this message")
+  await page.getByRole("button", { name: "Start", exact: true }).click()
+  const transcript = page.getByLabel("Conversation")
+  await expect(transcript.getByText("Keep this message", { exact: true })).toBeVisible()
+  await expect(transcript.getByRole("alert")).toContainText("thread-start-trace")
+  await page.unroute("**/api/crew/threads")
+  await transcript.getByRole("button", { name: "Retry" }).click()
+  await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
+  expect(crew.calls.filter((call) => call.method === "POST" && call.path.endsWith("/items"))).toHaveLength(1)
+})
+
 test("a failed send keeps the composer open and replays the same operation on reload", async ({ page }) => {
   const now = new Date().toISOString()
   const fixture = {

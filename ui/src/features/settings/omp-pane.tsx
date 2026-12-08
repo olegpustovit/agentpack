@@ -2,7 +2,7 @@ import { useDeferredValue, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow } from "@/components/kit/data"
-import { Empty, Pending, RowSkeleton } from "@/components/kit/feedback"
+import { LoadError, Empty, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { FieldError, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
 import { SearchField, SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -39,7 +39,7 @@ import {
   type OmpSetting,
   type OmpSettings,
 } from "./omp-model"
-import { LoadError, Pane } from "./panes"
+import { Pane } from "./panes"
 
 type Role = { id: string; name: string }
 type Availability = { id: string; name: string; models?: OmpModel[]; needsUpdate: boolean }

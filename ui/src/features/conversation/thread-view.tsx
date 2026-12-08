@@ -1,7 +1,7 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { isPreviewImage } from "./composer-attach"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 // virtual-core is pinned exactly: React Compiler refuses @tanstack/react-virtual, so this drives its private _didMount/_willUpdate (virtualizer.test.ts).
 import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, type VirtualItem } from "@tanstack/virtual-core"
-import { Copy, Quote, Search } from "lucide-react"
 import { RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Pending, Working } from "@/components/kit/feedback"
@@ -102,6 +102,16 @@ function safeLink(uri?: string): string | undefined {
   }
 }
 
+function PendingImage({ file }: { file: File }) {
+  const [preview, setPreview] = useState("")
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <img src={preview || undefined} alt={file.name} className="max-h-80 max-w-full object-contain" />
+}
+
 /** Images (from the session's blob store, previewed in QuickLook) and links that a person or agent attached. */
 function Attachments({ slot, items, machine, sessionId }: { slot: string; items: UserAttachmentPayload[]; machine: string; sessionId: string }) {
   const [quickLook, setQuickLook] = useState<number | null>(null)
@@ -110,6 +120,9 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
   return (
     <div data-slot={slot} className="flex max-w-full flex-wrap items-start gap-(--s3)">
       {items.map((item, index) => {
+        if (item.pendingFile instanceof File && isPreviewImage(item.pendingFile.type)) {
+          return <PendingImage key={index} file={item.pendingFile} />
+        }
         const src = userImageSrc(machine, sessionId, item.blob)
         const label = item.name || `image ${index + 1}`
         if (src && item.kind !== "file") {
@@ -703,7 +716,7 @@ function ThreadItemView({
   onFork?: () => void
   onRetry?: () => void
   onSignedIn?: () => void
-  onRetryStart?: (trace: string) => void
+  onRetryStart?: (trace: string | null) => void
   onOpenChat?: (from: PromptFrom) => void
   last?: boolean
   streaming?: boolean
@@ -748,8 +761,8 @@ function ThreadItemView({
           {notice.title && <p className="font-medium text-(--fg2)">{notice.title}</p>}
           {notice.description && <p>{noticeText(notice.description)}</p>}
           {notice.trace_id && <p className="select-all font-mono">Trace {notice.trace_id}</p>}
-          {notice.code === "start_preparation_failed" && notice.trace_id && onRetryStart && (
-            <p><Button type="button" size="sm" onClick={() => onRetryStart(notice.trace_id!)}>Retry</Button></p>
+          {onRetryStart && (notice.code !== "start_preparation_failed" || notice.trace_id) && (
+            <p><Button type="button" size="sm" onClick={() => onRetryStart(notice.code === "start_preparation_failed" ? notice.trace_id! : null)}>Retry</Button></p>
           )}
         </div>
       )
@@ -872,10 +885,9 @@ export function retryPhase(retry: RetryStatus, model: string | undefined, now: n
 export type LiveRetry = { status: RetryStatus; model?: string; actions?: ReactNode }
 
 function LiveLine({ items, subagents, turnStarted, retry, step }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number; retry?: LiveRetry; step?: string }) {
-  const [shownAt] = useState(Date.now)
   const now = useNow(retry?.status.retryAt !== undefined)
   const phase = retry ? retryPhase(retry.status, retry.model, now) : step ? { label: step } : livePhase(items, subagents)
-  const since = phase.since ?? (retry ? retry.status.ts : turnStarted) ?? shownAt
+  const since = phase.since ?? (retry ? retry.status.ts : turnStarted)
   const line = <Working label={phase.label} since={since} className="min-h-(--ctl) gap-3 text-(length:--t-meta) text-(--text2)" />
   if (!retry) return line
   return (
@@ -956,7 +968,7 @@ export function ThreadView({
   /** Starts the chat once its agent is signed in; only the latest sign-in notice offers it. */
   onSignedIn?: () => void
   /** Retries a start whose clone or worktree failed; only the latest such notice offers it. */
-  onRetryStart?: (trace: string) => void
+  onRetryStart?: (trace: string | null) => void
   /** The chat's agent is starting or resuming: the working line shows this step before the turn. */
   phase?: string
   /** Opens the chat that sent a message with ask or reply. */
@@ -973,7 +985,7 @@ export function ThreadView({
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
   const signIn = signInNotice(items)
-  const prepFailure = items.findLast((item) => item.kind === "divider" && (item.data as NoticePayload).code === "start_preparation_failed")
+  const startFailure = items.findLast((item) => item.kind === "divider")
   const fresh = (item: ThreadItem) => animateAfter !== undefined && item.seq !== undefined && item.seq > animateAfter
   const permission = (item: ThreadItem) => (
     <fieldset disabled={readOnly} className="min-w-0">
@@ -1126,7 +1138,7 @@ export function ThreadView({
           onFork={onFork}
           onRetry={isLastAgent ? retry : undefined}
           onSignedIn={entry === signIn ? onSignedIn : undefined}
-          onRetryStart={entry === prepFailure ? onRetryStart : undefined}
+          onRetryStart={entry === startFailure ? onRetryStart : undefined}
           onOpenChat={onOpenChat}
           last={isLastAgent && !working}
           streaming={isLastAgent && working}

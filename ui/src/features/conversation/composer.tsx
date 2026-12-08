@@ -1,19 +1,19 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
 import { Pending } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
-import { Button } from "@/components/ui/button"
 import { agentsQuery } from "@/features/agents/queries"
 import { pendingSessionMove } from "@/features/sessions/actions"
-import { loadSending, pendingChatClaim, sendingKey, type SendingIntent } from "@/features/sessions/start"
+import { pendingChatClaim, type SendingIntent } from "@/features/sessions/start"
+import { loadSending, saveSending, sendingKey } from "@/lib/sending"
 import { sessionsQuery } from "@/features/sessions/queries"
 import { agentIds } from "@/features/sessions/rules"
 import type { SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
 import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
-import { api, ApiError } from "@/lib/api"
+import { api } from "@/lib/api"
 import { use as trackUse } from "@/lib/telemetry"
 import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
 import type { LogEntry, ThreadItem, ThreadState, UserMessagePayload } from "./model"
@@ -43,7 +43,6 @@ export type SendInput = {
   resourceLink?: { sha: string; name: string }
   clearComposer: boolean
 }
-type PromptIntent = SendingIntent
 type GoalCommand = NonNullable<ReturnType<typeof parseGoalCommand>>
 
 const draftKey = (machine: string, sessionId: string) => `agentpack:draft:${machine}/${sessionId}`
@@ -199,23 +198,18 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
   // Messages on their way are saved with the draft: after a reload they show again and go out once more
   // under the same ID, which the gateway and worker take only once.
   const key = sendingKey(machine, sessionId)
-  const [pendingSends, setPendingSendsState] = useState<PromptIntent[]>(() => loadSending(key))
+  const received = useMemo(() => confirmedPrompts(entries), [entries])
+  const [pendingSends, setPendingSendsState] = useState<SendingIntent[]>(() => loadSending<SendingIntent>(key))
   const [failedSends, setFailedSends] = useState<string[]>([])
-  function setPendingSends(update: PromptIntent[] | ((current: PromptIntent[]) => PromptIntent[])) {
+  function setPendingSends(update: SendingIntent[] | ((current: SendingIntent[]) => SendingIntent[])) {
     setPendingSendsState((current) => {
       const next = typeof update === "function" ? update(current) : update
-      try {
-        if (next.length) sessionStorage.setItem(key, JSON.stringify(next.map((item) => ({ ...item, startedAt: undefined }))))
-        else sessionStorage.removeItem(key)
-      } catch {
-        // Storage can be blocked; the message is then only as safe as this page.
-      }
+      saveSending(key, next.map((item) => ({ ...item, startedAt: undefined })))
       return next
     })
   }
   useEffect(() => {
     if (!pendingSends.length) return
-    const received = confirmedPrompts(entries)
     const pending = pendingSends.filter((item) => {
       if (!received.has(item.id)) return true
       if (item.startedAt !== undefined) {
@@ -224,7 +218,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
       return false
     })
     if (pending.length !== pendingSends.length) setPendingSends(pending)
-  }, [entries, pendingSends, reportTimings])
+  }, [received, pendingSends, reportTimings])
   const discardSend = (id: string) => setPendingSends((pending) => pending.filter((item) => item.id !== id))
   const send = useIntent({
     scope: { id: sessionId },
@@ -245,10 +239,6 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
         method: "POST",
         idempotencyKey: id,
         body: input.steer ? { ...request.body, steer: true } : request.body,
-      }).catch((error: unknown) => {
-        // An older gateway queues only into a starting chat and resumes a stopped one through /resume, text only.
-        if (!(info?.ended_at && attachments.length === 0 && error instanceof ApiError && error.status === 404)) throw error
-        return api<{ queued?: string }>(`${path}/resume`, { machine, method: "POST", idempotencyKey: id, body: { text: input.text } })
       })
       return { result, attachments }
     },
@@ -290,9 +280,9 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
     resent.current = true
     if (pendingChatClaim(sessionId)) return
     // A start's attachments are not in storage; one with nothing else to send waits for its start to record it.
-    for (const item of loadSending(key)) if (item.text || item.attachments.length || item.uploads?.length) send.mutate({ ...item, clearComposer: false }, item.id)
+    for (const item of loadSending<SendingIntent>(key)) if (item.text || item.attachments.length || item.uploads?.length) send.mutate({ ...item, clearComposer: false }, item.id)
   }, [send, key, sessionId, readOnly])
-  return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, pendingSends: pendingSends.filter(({ id }) => !failedSends.includes(id)), send }
+  return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, pendingSends: pendingSends.filter(({ id }) => !received.has(id) && !failedSends.includes(id)), send }
 }
 
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
@@ -686,24 +676,24 @@ function confirmedPrompts(entries: LogEntry[]): Set<string> {
 
 // A starting chat's queued messages, shown in the thread as on their way.
 // Their payload is the message itself, so text and images both show.
-export function startingQueue(queue: ThreadState["queue"]): ThreadItem[] {
-  return (queue ?? []).filter((item) => !item.delivered).map((item): ThreadItem => ({ kind: "user_message_chunk", data: item, pending: true }))
+export function startingQueue(queue: ThreadState["queue"], pending: boolean): ThreadItem[] {
+  return (queue ?? []).filter((item) => !item.delivered).map((item): ThreadItem => ({ kind: "user_message_chunk", data: item, pending }))
 }
 
 // Messages on their way show at the end of the thread until the log records them.
-export function withSending(items: ThreadItem[], entries: LogEntry[], sending: PromptIntent[]): ThreadItem[] {
+export function withSending(items: ThreadItem[], sending: SendingIntent[], start?: SessionInfo): ThreadItem[] {
   if (!sending.length) return items
-  const received = confirmedPrompts(entries)
-  const pending = sending.filter(({ id, text, files, uploads, attachments, resourceLink }) =>
-    !received.has(id) && (text || files?.length || uploads?.length || attachments.length || resourceLink),
-  ).map(({ text, files, uploads, attachments, resourceLink }): ThreadItem => {
-    const images: NonNullable<UserMessagePayload["images"]> = files?.map((name) => ({ name })) ?? []
+  const pending = sending.filter(({ text, files, uploads, attachments, resourceLink }) =>
+    text || files?.length || uploads?.length || attachments.length || resourceLink,
+  ).map(({ id, text, files, uploads, attachments, resourceLink }): ThreadItem => {
+    const first = start?.id === "session-" + id ? start : undefined
+    const images: NonNullable<UserMessagePayload["images"]> = files?.map((name, index) => ({ name, pendingFile: first?.startFiles?.[index] })) ?? []
     for (const { name } of uploads ?? []) images.push({ name, kind: "file" })
     for (const { sha, mime, ...file } of attachments) {
       images.push({ ...file, blob: sha, mime, kind: isPreviewImage(mime) ? "image" : "file" })
     }
     if (resourceLink) images.push({ name: resourceLink.name, blob: resourceLink.sha, kind: "file" })
-    return { kind: "user_message_chunk", data: { text: { text }, images }, pending: true }
+    return { kind: "user_message_chunk", data: { text: { text }, images }, pending: !first?.startFailure }
   })
   return [...items, ...pending]
 }

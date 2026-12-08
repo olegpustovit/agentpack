@@ -15,7 +15,6 @@ import { agentpacksQuery, catalogQuery, packagesQuery, useSettled } from "@/feat
 import { useLibrary } from "@/features/sessions/use-library"
 import { useMachines } from "@/features/machines/queries"
 import { connectionsQuery, serverName } from "@/features/settings/connections-model"
-import { useIsPhone } from "@/features/shell/use-is-phone"
 import { api, ApiError, errorText, routeMissing, traceOf } from "@/lib/api"
 import type { CatalogItem, MCPServerInput, ProjectMCP, ProjectPackage } from "@/lib/api-types"
 import { basename, harnessName, shortAge } from "@/lib/format"
@@ -120,7 +119,6 @@ const kindLabel = { skill: "Skill", plugin: "Plugin", mcp: "MCP server" }
 export function ProjectPage({ machine, directory: initialDirectory, install, find }: { machine: string; directory: string; install: boolean; find?: string }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const isPhone = useIsPhone()
   const targetMachine = useMachines().find((item) => item.id === machine)
   const machineName = targetMachine?.name ?? machine
   const projects = useQuery(projectsQuery(machine))
@@ -210,7 +208,6 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const name = parent?.name || project?.name || basename(directory)
   const packages = project?.packages ?? []
   const servers = project?.mcp ?? []
-  const dependencies = packages.filter((pkg) => !pkg.direct)
 
   // Catalog entries describe what is installed too, matched by module or by server name and URL.
   const catalogItems = catalogLoading && needle ? [] : catalog.data?.items ?? []

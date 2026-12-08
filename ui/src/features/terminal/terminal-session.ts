@@ -3,6 +3,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 import { api, LOCAL, traceOf } from "@/lib/api"
 import type { SessionInfo, TerminalState } from "@/lib/api-types"
+import { recordAPI, traceRequest } from "@/lib/telemetry"
 import { BASE_FONT, fitFont, MIN_FONT, nudgeFont } from "./fit"
 import { screenReaderEnabled } from "./screen-reader"
 
@@ -532,14 +533,24 @@ export class TerminalSession {
     const url = new URL(`/api/sessions/${encodeURIComponent(sessionId)}/terminal`, location.href)
     if (this.#machine !== LOCAL) url.searchParams.set("node", this.#machine)
     if (reconnecting) url.searchParams.set("since", String(since))
+    const traceparent = traceRequest()
+    const trace = traceparent.slice(3, 35)
+    url.searchParams.set("traceparent", traceparent)
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:"
     const socket = new WebSocket(url)
     this.#socket = socket
     socket.binaryType = "arraybuffer"
-    // A socket can open without the worker ever completing its attachment.
+    const failAttach = () => {
+      recordAPI("GET", url.pathname, traceparent, 0)
+      this.#busy = false
+      this.#error = `Couldn't attach to this terminal · Trace ${trace}`
+      this.#publish()
+    }
     const replayDeadline = setTimeout(() => {
-      if (this.#socket === socket && !this.#replayComplete) socket.close()
-    }, REPLAY_DEADLINE_MS)
+      if (this.#socket !== socket || this.#replayComplete) return
+      failAttach()
+      socket.close()
+    }, Math.max(0, REPLAY_DEADLINE_MS - (Date.now() - this.#dialStarted)))
     let pendingOutput = 0
     let receivedFrame = false
     let replayReceived = false
@@ -608,13 +619,13 @@ export class TerminalSession {
         }
         const previouslyWritable = this.#controls()
         if (message.type === "attached" && message.offset && !(reconnecting && message.offset === since)) this.#banner = "Earlier output was truncated. Showing the available terminal history."
-        if (message.error) this.#error = message.error
+        if (message.error) this.#error = `${message.error} · Trace ${trace}`
         if (message.type === "ended" && message.state?.restarting) void this.#reconnectAfterRestart()
         if (message.state) this.#updateState(message.state)
         if (!previouslyWritable && this.#controls()) this.#refit()
         this.#publish()
       } catch {
-        this.#error = "The terminal sent an invalid control message"
+        this.#error = `The terminal sent an invalid control message · Trace ${trace}`
         this.#publish()
         socket.close()
       }
@@ -633,9 +644,7 @@ export class TerminalSession {
         // Networks drop (gateway restarts, tailnet hiccups); the worker replays output, so retry quietly.
         this.#dialStarted ||= Date.now()
         if (Date.now() - this.#dialStarted >= REPLAY_DEADLINE_MS) {
-          this.#busy = false
-          this.#error = "Couldn't attach to this terminal"
-          this.#publish()
+          failAttach()
           return
         }
         this.#retries++

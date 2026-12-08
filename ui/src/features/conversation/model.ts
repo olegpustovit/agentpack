@@ -68,6 +68,7 @@ export type Subagent = {
 }
 
 export type UserAttachmentPayload = {
+  pendingFile?: File
   blob?: string
   mime?: string
   width?: number

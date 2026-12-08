@@ -434,6 +434,35 @@ func TestMoveRefersOnlyToChatsThatCanMove(t *testing.T) {
 	}
 }
 
+func TestProjectCheckoutLookupUsesConfigWithoutGit(t *testing.T) {
+	home := folderTestHome(t)
+	g, _ := identityGateway(t, folderFixture(t, home, "data"), nil)
+	dir := folderFixture(t, home, "projects", "tool")
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "init", "-q")
+	git(t, dir, "remote", "add", "origin", "https://github.com/acme/tool.git")
+	if _, err := g.foundFolders(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	projects := projectsRoot(g.options.Home)
+	for range 2 {
+		if path, ok := g.projectWithOrigin(t.Context(), "github.com/acme/tool", projects); !ok || path != dir {
+			t.Fatalf("checkout = %q, %t", path, ok)
+		}
+	}
+	// The discovery cache lists candidate folders, while their current config determines the match.
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/acme/new.git\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if path, ok := g.projectWithOrigin(t.Context(), "github.com/acme/new", projects); !ok || path != dir {
+		t.Fatalf("updated checkout = %q, %t", path, ok)
+	}
+}
+
 func TestNormalizeOrigin(t *testing.T) {
 	same := []string{
 		"https://github.com/Acme/Tool.git", "https://user:token@github.com/acme/tool", "git@github.com:acme/tool.git",

@@ -202,7 +202,7 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
       {changedSinceReview && (
         <Banner tone="warn">Changed since you reviewed. Check the updated changes below and confirm again.</Banner>
       )}
-      {review.isPending && <RowSkeleton lines={2} className="motion-safe:opacity-0 motion-safe:[animation:pane-loading_.2s_.3s_forwards]" />}
+      {review.isPending && <RowSkeleton lines={2} />}
       {current?.ready && !current.pins_match ? (
         <Banner tone="warn">Destination pins changed since the draft was saved. Review the current changes below.</Banner>
       ) : current && (
@@ -258,7 +258,7 @@ function RestoreRestartChoice({
           </ul>
         </section>
       )}
-      {checking && !target?.data && <RowSkeleton className="motion-safe:opacity-0 motion-safe:[animation:pane-loading_.2s_.3s_forwards]" />}
+      {checking && !target?.data && <RowSkeleton />}
       {error && <div className="flex flex-wrap items-center gap-(--s2)">
         <FieldError>Couldn't check affected sessions. {errorText(error)}{trace && <> · Trace <code>{trace}</code></>}</FieldError>
         <Button type="button" size="sm" onClick={() => void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })}>Retry</Button>

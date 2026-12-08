@@ -94,9 +94,7 @@ export function useGatewayActions() {
       forgetQueries()
       void navigate({ to: "/login" })
     },
-    request: (scope: "current" | "all") => {
-      return api(scope === "all" ? "/api/logout-all" : "/api/logout", { method: "POST" })
-    },
+    request: (scope: "current" | "all") => api(scope === "all" ? "/api/logout-all" : "/api/logout", { method: "POST" }),
     // A 401 means the session already ended; the unauthorized handler has sent the user to /login.
     failed: (error, _scope, retry) => {
       if (!(error instanceof ApiError && error.status === 401)) {

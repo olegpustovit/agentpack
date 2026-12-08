@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Page } from "@playwright/test"
-import { conversationImage, identity, session } from "./helpers"
+import { conversationImage, mockAPI, session } from "./helpers"
 import { stubWorker } from "./terminal-stub"
 
 const fixturePath = join(dirname(fileURLToPath(import.meta.url)), "../../testdata/acp/full.jsonl")
@@ -43,11 +43,7 @@ async function sendImagePrompt(page: Page, supportsImages: boolean) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.route("**/api/config", (route) => route.fulfill({ json: { ui_build_id: "test-build" } }))
-  await page.route("**/api/status", (route) => route.fulfill({ json: { claimed: true, legacy: false, email: "owner@example.com", authenticated: true } }))
-  await page.route("**/api/identity", (route) => route.fulfill({ json: identity }))
-  await page.route("**/api/nodes", (route) => route.fulfill({ json: [] }))
-  await page.route("**/api/events", (route) => route.abort())
+  await mockAPI(page)
   await page.route("**/api/sessions", (route) => {
     if (route.request().method() !== "GET") return route.fallback()
     return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp" }] })
@@ -56,7 +52,6 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ body: fixtureBody, contentType: "application/x-ndjson" }),
   )
   await page.route("**/api/sessions/*/shells", (route) => route.fulfill({ json: [] }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/blobs/**", (route) =>
     route.fulfill({ body: conversationImage, contentType: "image/png" }),
   )
@@ -314,13 +309,13 @@ test("ACP mode fallback shows and updates only actual mode state when configOpti
   await page.route("**/api/sessions/*/conversation**", (route) =>
     route.fulfill({ body: "", contentType: "application/x-ndjson" }),
   )
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({
-    json: {
+  await page.route("**/api/agent-snapshot?*", (route) => route.fulfill({
+    json: { config: {
       modes: {
         currentModeId: "plan",
         availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
       },
-    },
+    } },
   }))
   await page.route("**/api/sessions/*/conversation/config", (route) => {
     posted = route.request().postDataJSON() as Record<string, unknown>
@@ -342,10 +337,10 @@ test("Fast mode keeps its telemetry ID and sends a JSON boolean", async ({ page 
   await page.route("**/api/sessions/*/conversation**", (route) =>
     route.fulfill({ body: "", contentType: "application/x-ndjson" }),
   )
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({
-    json: {
+  await page.route("**/api/agent-snapshot?*", (route) => route.fulfill({
+    json: { config: {
       configOptions: [{ type: "boolean", id: "fast", name: "Fast mode", currentValue: false }],
-    },
+    } },
   }))
   await page.route("**/api/sessions/*/conversation/config", (route) => {
     posted = route.request().postDataJSON() as Record<string, unknown>
@@ -413,7 +408,6 @@ test("remembered permissions retain the agent's choices and show native review g
   await page.route("**/api/sessions/chat-one/conversation**", (route) => route.fulfill({
     body: entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n", contentType: "application/x-ndjson",
   }))
-  await page.route("**/api/sessions/chat-one/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/chat-one/conversation/permission", (route) => {
     expect(route.request().postDataJSON()).toEqual({ request_id: "remember-1", option_id: "remember" })
     entries.push({ seq: 2, ts: 2, kind: "permission_result", payload: { requestId: "remember-1", optionId: "remember" } })
@@ -589,12 +583,13 @@ test("a fork opens the claimed chat while its request is pending", async ({ page
   await expect.poll(() => ids[0]).toMatch(/^session-[0-9a-f]{32}$/)
   await expect(page).toHaveURL(new RegExp(`${ids[0]}$`))
   release()
-  await expect(page).toHaveURL(/\/sessions\/local\/chat-one$/)
-  await page.locator('[data-slot="activity"]').getByRole("button", { name: "Retry", exact: true }).click()
+  const failure = page.getByRole("alert").filter({ hasText: "Fork outcome unavailable" })
+  await expect(failure).toBeVisible()
+  await failure.locator("..").getByRole("button", { name: "Retry", exact: true }).click()
   await expect.poll(() => ids.length).toBe(2)
   expect(ids[1]).toBe(ids[0])
   await expect(page.getByText("Couldn't fork conversation: Cannot fork")).toBeVisible()
-  await expect(page).toHaveURL(/\/sessions\/local\/chat-one$/)
+  await expect(page).toHaveURL(new RegExp(ids[0] + "$"))
 })
 
 test("a streamed permission result resolves the card without another snapshot", async ({ page }) => {
@@ -603,7 +598,6 @@ test("a streamed permission result resolves the card without another snapshot", 
   const answered = new Promise<void>((resolve) => { resolveAnswer = resolve })
   await page.route("**/api/sessions/chat-one/conversation**", async (route) => {
     const url = new URL(route.request().url())
-    if (url.pathname.endsWith("/config-options")) return route.fulfill({ json: [] })
     if (!url.searchParams.has("stream")) {
       snapshots++
       return route.fulfill({ body: fixtureBody, contentType: "application/x-ndjson" })
@@ -776,7 +770,6 @@ test("attached images survive switching chats and coming back", async ({ page })
     return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp" }, { ...session, id: "chat-two", transport: "acp", name: "Other chat" }] })
   })
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/blobs", (route) => route.fulfill({ json: { sha: "b".repeat(64) } }))
   await page.goto("/sessions/local/chat-one")
   await page.getByRole("textbox", { name: "Message" }).evaluate((input, bytes) => {
@@ -842,7 +835,6 @@ test("subagents show as cards, open in the main view, and Back returns", async (
     return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", subagents: [{ id: "sub-review", title: "Review", state: "running", started_at: Date.now() }] }] })
   })
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: subagentsBody, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.goto("/sessions/local/chat-one")
   const cards = page.locator('[data-slot="subagent-card"]')
   await expect(cards).toHaveCount(2)
@@ -875,7 +867,6 @@ test("Enter queues while the agent works and ⌘Enter steers", async ({ page }) 
     { seq: 3, ts: 1002, kind: "queued_prompt", payload: { queueId: "q1", text: { text: "Then add tests" } } },
   ].map((entry) => JSON.stringify(entry)).join("\n")
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: working, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/prompt", (route) => {
     posts.push(route.request().postDataJSON() as Record<string, unknown>)
     return route.fulfill({ json: { accepted: true, queued: "q2" } })
@@ -921,7 +912,6 @@ test("OWNER REQUIREMENT: Enter on an empty composer sends the queued message now
     { seq: 2, ts: 1001, kind: "queued_prompt", payload: { queueId: "q1", text: { text: "Then add tests" } } },
   ].map((entry) => JSON.stringify(entry)).join("\n")
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: working, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/prompt", (route) => {
     posts.push(route.request().postDataJSON() as Record<string, unknown>)
     return route.fulfill({ json: { accepted: true, queued: "q2" } })
@@ -980,7 +970,6 @@ test("an open question queues Enter, and sending now dismisses it", async ({ pag
     { seq: 3, ts: 1002, kind: "queued_prompt", payload: { queueId: "q1", text: { text: "Then add tests" } } },
   ].map((entry) => JSON.stringify(entry)).join("\n")
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: held + "\n", contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/prompt", (route) => {
     posts.push(route.request().postDataJSON() as Record<string, unknown>)
     return route.fulfill({ json: { accepted: true, queued: "q2" } })
@@ -1025,7 +1014,6 @@ test("⌘Enter submits the composer even while slash hints are open", async ({ p
   const posts: Record<string, unknown>[] = []
   const commands = '{"seq":1,"ts":1000,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"ponytail","description":"Minimal change"}]}}\n'
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: commands, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/prompt", (route) => {
     posts.push(route.request().postDataJSON() as Record<string, unknown>)
     return route.fulfill({ json: { accepted: true } })
@@ -1046,7 +1034,6 @@ test("the composer continues a chat with another agent", async ({ page }) => {
     return route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", harness: "claude" }] })
   })
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/agents", (route) => route.fulfill({
     json: { agents: [{ harness: "grok", installed: false, signed_in: false }] },
   }))
@@ -1094,9 +1081,11 @@ test("creating a pull request confirms the push and leaves a link after reload",
   expect(pushes).toBe(1)
 })
 
-test("a starting chat shows the last agent choices before its worker is ready", async ({ page }) => {
+test("stopped Antigravity queues model changes and shows them during startup", async ({ page }) => {
+  let started = false
+  const stopped = { ...session, id: "chat-one", harness: "agy", transport: "acp", ended_at: session.started_at, state: { ...session.state, running: false } }
   await page.route("**/api/sessions", (route) => route.fulfill({
-    json: [{ ...session, id: "chat-one", transport: "acp", conversation_state: "starting", state: { ...session.state, running: false } }],
+    json: [started ? { ...stopped, ended_at: undefined, conversation_state: "starting" } : stopped],
   }))
   await page.route("**/api/sessions/chat-one/conversation**", (route) =>
     route.fulfill({ body: "", contentType: "application/x-ndjson" }),
@@ -1105,8 +1094,8 @@ test("a starting chat shows the last agent choices before its worker is ready", 
     json: {
       config: {
         configOptions: [{
-          type: "select", id: "model", name: "Model", category: "model", currentValue: "sonnet",
-          options: [{ value: "sonnet", name: "Sonnet" }, { value: "opus", name: "Opus" }],
+          type: "select", id: "model", name: "Model", category: "model", currentValue: "gemini-4-neon",
+          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-4-carbon", name: "Gemini 4 Carbon" }],
         }],
       },
       commands: { availableCommands: [{ name: "review" }] },
@@ -1120,18 +1109,26 @@ test("a starting chat shows the last agent choices before its worker is ready", 
     await response
     return route.fulfill({ json: { accepted: true } })
   })
+  await page.route("**/api/sessions/chat-one/conversation/prompt", (route) => {
+    started = true
+    return route.fulfill({ json: { accepted: true, queued: route.request().headers()["idempotency-key"] } })
+  })
   await page.goto("/sessions/local/chat-one")
   const control = page.locator('[data-slot="composer-controls"] [data-slot="model-effort"]')
-  await expect(control).toHaveText("Sonnet")
+  await expect(control).toHaveText("Gemini 4 Neon")
   await expect(control).toBeEnabled()
   await control.click()
-  await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Sonnet" }).click()
-  await page.getByRole("menuitemradio", { name: "Opus" }).click()
-  await expect(control.locator("[data-pending]")).toHaveText("Opus")
+  await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Gemini 4 Neon" }).click()
+  await page.getByRole("menuitemradio", { name: "Gemini 4 Carbon" }).click()
+  await expect(control.locator("[data-pending]")).toHaveText("Gemini 4 Carbon")
   await expect(control).toBeEnabled()
-  await expect.poll(() => posted).toEqual({ key: "model", value: "opus" })
+  await expect.poll(() => posted).toEqual({ key: "model", value: "gemini-4-carbon" })
   release()
-  await expect(control).toHaveText("Opus")
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("Continue with this model")
+  await composer.press("Enter")
+  await expect.poll(() => started).toBe(true)
+  await expect(control).toHaveText("Gemini 4 Carbon")
 })
 
 test("a starting chat accepts messages without offering to interrupt startup", async ({ page }) => {
@@ -1168,7 +1165,6 @@ test("a sent message shows before the gateway answers, and a failure puts it bac
     { seq: 2, ts: 1001, kind: "turn_end", payload: { stopReason: "end_turn" } },
   ].map((entry) => JSON.stringify(entry)).join("\n")
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: idle, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/prompt", (route) => new Promise<void>((resolve) => {
     ids.push(route.request().headers()["idempotency-key"])
     release = () => resolve(route.fulfill({ status: 500, body: "agent unavailable" }))
@@ -1199,7 +1195,6 @@ test("an unconfirmed send survives reload and reuses its idempotency key", async
   const first = new Promise<void>((resolve) => { release = resolve })
   const ids: string[] = []
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/conversation/prompt", async (route) => {
     const id = route.request().headers()["idempotency-key"] ?? ""
     ids.push(id)
@@ -1257,8 +1252,6 @@ test("a stopped chat shows why it stopped, not an update banner", async ({ page 
   await page.route("**/api/sessions/*/conversation**", (route) =>
     route.fulfill({ body: `${JSON.stringify({ seq: 1, ts: 1, kind: "notice", payload: notice })}\n`, contentType: "application/x-ndjson" }),
   )
-  // A stopped chat has no worker, so the gateway has nothing to answer options with.
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ status: 404, body: "session unavailable" }))
   await page.goto("/sessions/local/chat-one")
   await expect(page.getByText("Antigravity is not signed in on gigacomp.")).toBeVisible()
   await expect(page.getByText(/needs an update/)).toHaveCount(0)
@@ -1376,13 +1369,24 @@ test("a message to a stopped chat sends like any other and the working line show
   await expect(page.getByText(/^Stopped/)).toHaveCount(0)
   await composer.fill("continue")
   await page.keyboard.press("Enter")
-  // The message is sent the moment Enter is pressed; the agent starting is the working line.
   await expect(composer).toHaveValue("")
   await expect(page.getByLabel("Conversation", { exact: true }).getByText("continue", { exact: true })).toBeVisible()
   await expect(page.locator('[data-slot="thread-working"]')).toContainText("Starting")
   release()
   await expect.poll(() => sent).toMatchObject({ text: "continue" })
   await expect(page).toHaveURL(/\/sessions\/local\/chat-one/)
+})
+
+test("a stopped chat on an older gateway keeps the prompt and shows Needs update", async ({ page }) => {
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, id: "chat-one", transport: "acp", ended_at: session.started_at, state: { ...session.state, running: false } }] }))
+  await page.route("**/api/sessions/chat-one/conversation/prompt", (route) => route.fulfill({ status: 404, body: "not found" }))
+  await page.goto("/sessions/local/chat-one")
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("Continue after update")
+  await composer.press("Enter")
+  await expect(page.getByText("The gateway needs an update to show this conversation.")).toBeVisible()
+  await expect(composer).toHaveValue("Continue after update")
+  await expect(composer).toBeDisabled()
 })
 
 test("an Oh My Pi chat switches to a role's model and thinking from the model menu", async ({ page }) => {
@@ -1392,8 +1396,8 @@ test("an Oh My Pi chat switches to a role's model and thinking from the model me
     return route.fulfill({ json: [{ ...session, id: "chat-one", harness: "omp", transport: "acp" }] })
   })
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({
-    json: {
+  await page.route("**/api/agent-snapshot?*", (route) => route.fulfill({
+    json: { config: {
       configOptions: [
         { type: "select", id: "model", name: "Model", category: "model", currentValue: "anthropic/opus", options: [
           { value: "anthropic/opus", name: "Claude Opus" },
@@ -1402,7 +1406,7 @@ test("an Oh My Pi chat switches to a role's model and thinking from the model me
         ] },
         { type: "select", id: "thinking", name: "Thinking", category: "thought_level", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
       ],
-    },
+    } },
   }))
   await page.route("**/api/omp/settings", (route) => route.fulfill({ json: { version: "18.20.2", schema: [], values: {}, network: { "modelRoles.smol": "anthropic/haiku:low", "modelRoles.slow": "openai/gpt:xhigh" } } }))
   await page.route("**/api/sessions/*/conversation/config", (route) => {
@@ -1440,7 +1444,6 @@ test("a hidden chat reconnects from the last sequence it received", async ({ pag
   })
   await page.route("**/api/sessions/chat-one/conversation**", (route) => {
     const url = new URL(route.request().url())
-    if (url.pathname.endsWith("/config-options")) return route.fulfill({ json: [] })
     if (!url.searchParams.has("stream")) return route.fulfill({
       body: entry(1, "Initial message") + "\n",
       contentType: "application/x-ndjson",
@@ -1503,7 +1506,6 @@ test("a live conversation uses the shared events connection", async ({ page }) =
   await page.route("**/api/config", (route) => route.fulfill({ json: { conversation_events: true, ui_build_id: "multiplexed" } }))
   await page.route("**/api/sessions/chat-one/conversation**", (route) => {
     const url = new URL(route.request().url())
-    if (url.pathname.endsWith("/config-options")) return route.fulfill({ json: [] })
     if (url.searchParams.has("stream")) {
       perChatStreams++
       return route.abort()
@@ -1884,7 +1886,6 @@ test("a growing diff keeps the inspector closed while the toolbar changes button
     json: { available: true, worktree: true, branch: "feat/review", ahead: 1, dirty: 0, untracked: 0 },
   }))
   await page.route("**/api/sessions/chat-one/conversation**", (route) => {
-    if (route.request().url().endsWith("/config-options")) return route.fulfill({ json: [] })
     return route.fulfill({
       body: JSON.stringify({ seq: 1, ts: 1, kind: "prompt", payload: { text: { text: "Edit two files" } } }) + "\n",
       contentType: "application/x-ndjson",
@@ -1939,7 +1940,6 @@ test("Review navigates files with j/k and brackets, collapses files, and Esc kee
     { seq: base + 4, ts: base + 4, kind: "tool_call", payload: { toolCallId: "t3", title: "Edit beta.go", kind: "edit", status: "completed", content: [{ type: "diff", path: "src/beta.go", oldText: "oldB\n", newText: "newB\n" }] } },
   ]
   await page.route("**/api/sessions/chat-one/conversation**", (route) => {
-    if (route.request().url().endsWith("/config-options")) return route.fulfill({ json: [] })
     return route.fulfill({ body: entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n", contentType: "application/x-ndjson" })
   })
   await page.goto("/sessions/local/chat-one")

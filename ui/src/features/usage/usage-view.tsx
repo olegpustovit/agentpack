@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { RowSkeleton } from "@/components/kit/feedback"
-import { LoadError } from "@/features/settings/panes"
+import { LoadError, RowSkeleton } from "@/components/kit/feedback"
 import type { ReactNode } from "react"
 import { LOW, limitNote, useAgentLimits } from "@/features/limits/limits-view"
 import type { AgentLimit } from "@/features/limits/model"

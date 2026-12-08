@@ -5,7 +5,7 @@ import { usePendingSessionMoves, useSessionCommands } from "@/features/sessions/
 import { RowSheet, type SheetState } from "@/features/sessions/session-sheets"
 import { Section } from "@/components/kit/data"
 import { MenuItem } from "@/components/kit/overlays"
-import { Banner, Pending, RowSkeleton } from "@/components/kit/feedback"
+import { Banner, LoadError, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { Button } from "@/components/ui/button"
 import { InlineRename } from "@/features/sessions/inline-rename"
@@ -14,7 +14,7 @@ import type { ListedSession } from "@/features/sessions/group"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { chatShellsQuery } from "@/features/terminal/chat-shells"
 import { rememberChatTerminal, takeChatTerminalCommand, terminalCommandEvent, type TerminalCommand, type TerminalRequest } from "@/features/terminal/shortcuts"
-import { useRetryStartPreparation, useStartSession } from "@/features/sessions/start"
+import { useRetryStart, useStartSession } from "@/features/sessions/start"
 import { sessionLabel } from "@/features/sessions/group"
 import { FromChat } from "@/features/sessions/session-row"
 import { sessionsQuery } from "@/features/sessions/queries"
@@ -32,7 +32,7 @@ import { api, ApiError, LOCAL, traceOf } from "@/lib/api"
 import { use as trackUse } from "@/lib/telemetry"
 import { configQuery } from "@/lib/config"
 import { archiveUnavailableMessage, conversationEventsQuery, conversationErrorMessage, conversationNeedsUpdate, mergeConversationPages, type ConversationPage } from "./queries"
-import type { PromptFrom, ThreadItem } from "./model"
+import type { NoticePayload, PromptFrom, ThreadItem } from "./model"
 import { helperSubagents, isOpenRequest } from "./reducer"
 import { latestUserPrompt, quoteMessage, signInNotice, ThreadView } from "./thread-view"
 import { ElicitationCard, PermissionCard } from "./request-cards"
@@ -231,11 +231,10 @@ export default function ConversationPane({
     needs_you: activity === "needs_you",
   } : transcript
   const config = useQuery(configQuery).data
-  const logConfig = config?.conversation_config_log === true
   const reportTimings = config?.debug_chat_timings === true
-  const chatConfig = useChatConfig({ machine, sessionId, info, parent, live, starting, logConfig })
+  const chatConfig = useChatConfig({ machine, sessionId, info, parent })
   const { snapshot } = chatConfig
-  const needsUpdate = conversationNeedsUpdate(conversationError, live && !logConfig ? chatConfig.configError : undefined)
+  const missingConversationRoute = conversationNeedsUpdate(conversationError) || chatConfig.needsUpdate
   const archiveUnavailable = archiveUnavailableMessage(conversationError)
   const tailLoaded = tail !== undefined
   useLayoutEffect(() => {
@@ -248,7 +247,7 @@ export default function ConversationPane({
     })
     return () => cancelAnimationFrame(frame)
   }, [historyKey, reportTimings, starting, tailLoaded])
-  useConversationStream(machine, sessionId, (live || (starting && info?.provisionalStart !== "claim")) && !needsUpdate && tailLoaded, setStreamConnected, setDerived)
+  useConversationStream(machine, sessionId, (live || (starting && info?.provisionalStart !== "claim")) && !missingConversationRoute && tailLoaded, setStreamConnected, setDerived)
 
   const subagent = subagentId ? parent.subagents?.[subagentId] : undefined
   const thread = subagent?.thread ?? parent
@@ -341,9 +340,13 @@ export default function ConversationPane({
     failed: (error, _id, retry) =>
       hud.error(conversationErrorMessage(machine, "stop the subagent", error), conversationNeedsUpdate(error) ? undefined : retry, error),
   })
-  const composer = useComposer({ machine, sessionId, info, entries, reportTimings, readOnly: readOnly || needsUpdate })
+  const composer = useComposer({ machine, sessionId, info, entries, reportTimings, readOnly: readOnly || missingConversationRoute })
+  const needsUpdate = missingConversationRoute || conversationNeedsUpdate(composer.send.error)
   const { send } = composer
-  const retryStart = useRetryStartPreparation(machine, sessionId)
+  const retryStart = useRetryStart(machine, sessionId)
+  const notice = thread.items.findLast((item) => item.kind === "divider")
+  const startCode = (notice?.data as NoticePayload | undefined)?.code
+  const failedStart = lifecycle === "stopped" && (startCode === "start_failed" || startCode === "start_preparation_failed")
   const submitPrompt = send.mutate
   const retryInput = (() => {
     const prompt = latestUserPrompt(thread.items)
@@ -565,10 +568,7 @@ export default function ConversationPane({
                     conversationNeedsUpdate(older.error) ? (
                       <span>{machine === LOCAL ? "Update the gateway" : "Update this peer"} to see earlier messages.</span>
                     ) : (
-                      <>
-                        <FieldError>{conversationErrorMessage(machine, "load earlier messages", older.error)}{traceOf(older.error) && <> · Trace <code>{traceOf(older.error)}</code></>}</FieldError>
-                        <Button size="sm" onClick={() => void loadOlder(true)}>Retry</Button>
-                      </>
+                      <LoadError what="earlier messages" error={older.error} retry={() => void loadOlder(true)} />
                     )
                   ) : hasOlder ? (
                     <button type="button" className={quiet} onClick={() => void loadOlder()}>Load earlier messages</button>
@@ -578,10 +578,7 @@ export default function ConversationPane({
                 </div>
               )}
               {conversationError && !archiveUnavailable && !tailLoaded && (
-                <div className="flex flex-wrap items-center gap-(--s3)">
-                  <FieldError>{conversationErrorMessage(machine, "load the conversation", conversationError)}{traceOf(conversationError) && <> · Trace <code>{traceOf(conversationError)}</code></>}</FieldError>
-                  <Button size="sm" onClick={() => void refetchConversation()}>Retry</Button>
-                </div>
+                <LoadError what="the conversation" error={conversationError} retry={() => void refetchConversation()} />
               )}
               {!tailLoaded && !starting && !pendingMove && !parent.working && !conversationError && composer.pendingSends.length === 0 ? (
                 <div role="status" aria-label="Loading conversation"><RowSkeleton lines={2} /><RowSkeleton lines={2} /><RowSkeleton lines={2} /></div>
@@ -604,7 +601,7 @@ export default function ConversationPane({
                     ),
                   } : undefined}
                   // While the agent starts, queued messages are still on their way: they show in the thread, not as chips.
-                  items={subagent ? thread.items : [...withSending(thread.items, entries, composer.pendingSends), ...(starting ? startingQueue(parent.queue) : [])]}
+                  items={subagent ? thread.items : [...withSending(thread.items, composer.pendingSends, info), ...(starting || failedStart ? startingQueue(parent.queue, starting) : [])]}
                   machine={machine}
                   sessionId={sessionId}
                   readOnly={readOnly}
@@ -622,17 +619,23 @@ export default function ConversationPane({
                   onStopSubagent={readOnly ? undefined : (id) => stopSubagent.mutate(id)}
                   authHarness={info?.harness}
                   // The gateway restarts chats waiting on this sign-in.
-                  onRetryStart={!subagent && lifecycle === "stopped" ? (trace) => retryStart.mutate(trace) : undefined}
+                  onRetryStart={!subagent && failedStart ? (trace) => retryStart.mutate(trace) : undefined}
                   onSignedIn={!subagent && !readOnly
                     ? () => { void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }); void refetchConversation() }
                     : undefined}
-                  phase={subagent || signInOpen ? undefined
+                  phase={subagent || signInOpen || info?.startFailure ? undefined
                     : pendingMove ? `Moving to ${pendingMove.machineName}`
                     : parent.moving ? parent.moving.label
                     : lifecycle === "stopped" && info?.resume_pending ? "Waiting for sign-ins to sync"
-                    : starting || (lifecycle === "stopped" && composer.pendingSends.length > 0) ? `Starting ${agentName}`
+                    : starting || (lifecycle === "stopped" && composer.pendingSends.length > 0) ? info?.startStep ?? `Starting ${agentName}`
                     : undefined}
                 />
+              )}
+              {info?.startFailure && (
+                <div className="flex flex-wrap items-center gap-(--s3)">
+                  <FieldError>{info.startFailure.message}{traceOf(info.startFailure.error) && <> · Trace <code>{traceOf(info.startFailure.error)}</code></>}</FieldError>
+                  <Button size="sm" onClick={info.startFailure.retry}>Retry</Button>
+                </div>
               )}
               </>
             )}
@@ -648,7 +651,7 @@ export default function ConversationPane({
       )}
       {!readOnly && !subagentId && (
         <Composer
-          composer={composer} machine={machine} sessionId={sessionId} info={info} parent={parent} history={history}
+          composer={composer} machine={machine} sessionId={sessionId} info={info} parent={failedStart ? { ...parent, queue: [] } : parent} history={history}
           chatConfig={chatConfig} commands={commands} compact={canCompact ? compact : undefined}
           starting={starting} needsUpdate={needsUpdate} stopping={stopping}
           onFork={canFork && !fork.isPending ? forkChat : undefined} onSwitchTerminal={onSwitchTerminal} onGoalCommand={goalCommand}

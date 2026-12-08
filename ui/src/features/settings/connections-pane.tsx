@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
-import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
+import { LoadError, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -11,11 +11,11 @@ import { Input } from "@/components/ui/input"
 import { useEventsConnected } from "@/features/events/use-events"
 import { api, ApiError, errorText, traceOf } from "@/lib/api"
 import { useIntent } from "@/lib/intent"
+import { patchQuery } from "@/lib/query-client"
 import { hud } from "@/lib/hud"
 import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { projectsQuery } from "@/features/sessions/queries"
 import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
-import { LoadError } from "./panes"
 import { SignInSheet, VaultAgents } from "./vault-agents"
 import { Word, Row } from "@/features/system/row"
 import { harnessName } from "@/lib/format"
@@ -311,16 +311,9 @@ function RevokeAll() {
   const [confirming, setConfirming] = useState(false)
   const revoke = useIntent({
     request: () => api<{ revoked: number }>("/api/mcp/credentials/revoke-all", { method: "POST" }),
-    apply: () => {
-      const key = connectionsQuery(false).queryKey
-      void queryClient.cancelQueries({ queryKey: key })
-      const previous = queryClient.getQueryData(key)
-      const optimistic = queryClient.setQueryData(key, (old) => old && { ...old, credentials: old.credentials.map((item) => item.kind === "oauth" ? { ...item, status: "needs_login" } : item) })
-      return () => {
-        if (queryClient.getQueryData(key) === optimistic) queryClient.setQueryData(key, previous)
-        else void queryClient.invalidateQueries({ queryKey: key })
-      }
-    },
+    apply: () => patchQuery(queryClient, connectionsQuery(false).queryKey, (old) => ({
+      ...old, credentials: old.credentials.map((item) => item.kind === "oauth" ? { ...item, status: "needs_login" } : item),
+    })),
     accepted: ({ revoked }) => {
       hud.success(`Signed out of ${revoked} login${revoked === 1 ? "" : "s"}. Reconnect each one to use it again.`)
       void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })

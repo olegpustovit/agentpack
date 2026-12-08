@@ -2,7 +2,7 @@ import { useState } from "react"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
 import { KeyValue, Section } from "@/components/kit/data"
-import { Pending, RowSkeleton } from "@/components/kit/feedback"
+import { LoadError, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem, SourceList, SourceRow } from "@/components/kit/list"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,7 @@ import { plural, relativeTime } from "@/lib/format"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { issuesQuery, issueFilters, issueLabels, issueStatus, pendingIssue, resolutionError, type DiagnosticIssue, type IssueChange, type IssueFilter } from "./diagnostics-model"
-import { LoadError, Pane } from "./panes"
+import { Pane } from "./panes"
 
 const issueQuery = (fingerprint: string) => queryOptions({
   queryKey: ["diagnostics", "issue", fingerprint],

@@ -84,18 +84,14 @@ export type AgentSnapshot = { config: unknown; commands?: { availableCommands?: 
 export function agentSnapshotQuery(
   machine: string,
   info?: Pick<SessionInfo, "directory" | "definition_root" | "harness" | "mode">,
-  options?: { modelFallback?: boolean },
 ) {
   const definition = info?.definition_root || info?.directory || ""
   const harness = info?.harness ?? ""
   const mode = info?.mode || "default"
-  const modelFallback = options?.modelFallback === true
   return queryOptions({
-    queryKey: modelFallback
-      ? (["agent-snapshot", machine, harness, definition, mode, "model-fallback"] as const)
-      : (["agent-snapshot", machine, harness, definition, mode] as const),
+    queryKey: ["agent-snapshot", machine, harness, definition, mode] as const,
     queryFn: () => api<AgentSnapshot | null>("/api/agent-snapshot", {
-      query: { owner: machine, harness, definition_root: definition, mode, ...(modelFallback && { model_fallback: "1" }) },
+      query: { owner: machine, harness, definition_root: definition, mode, model_fallback: "1" },
     }),
     enabled: Boolean(harness && definition),
     staleTime: 60_000,

@@ -53,25 +53,11 @@ describe("earlier history", () => {
   })
 })
 
-describe("agentSnapshotQuery", () => {
-  it("requests exact project snapshots by default and adds model_fallback=1 when opted in", async () => {
-    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response("null", { headers: { "Content-Type": "application/json" } })))
-    vi.stubGlobal("fetch", fetch)
-    const info = { directory: "/work/app", harness: "codex", mode: "review" }
-    const exact = agentSnapshotQuery("peer-1", info)
-    const fallback = agentSnapshotQuery("peer-1", info, { modelFallback: true })
-    expect(exact.queryKey).toEqual(["agent-snapshot", "peer-1", "codex", "/work/app", "review"])
-    expect(fallback.queryKey).toEqual(["agent-snapshot", "peer-1", "codex", "/work/app", "review", "model-fallback"])
-    await exact.queryFn!({} as never)
-    await fallback.queryFn!({} as never)
-    const exactURL = new URL(fetch.mock.calls[0]![0] as URL)
-    const fallbackURL = new URL(fetch.mock.calls[1]![0] as URL)
-    expect(exactURL.pathname).toBe("/api/agent-snapshot")
-    expect(exactURL.searchParams.get("model_fallback")).toBeNull()
-    expect(fallbackURL.searchParams.get("owner")).toBe("peer-1")
-    expect(fallbackURL.searchParams.get("harness")).toBe("codex")
-    expect(fallbackURL.searchParams.get("definition_root")).toBe("/work/app")
-    expect(fallbackURL.searchParams.get("mode")).toBe("review")
-    expect(fallbackURL.searchParams.get("model_fallback")).toBe("1")
-  })
+it("requests last-known options for the selected machine, harness and project", async () => {
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response("null", { headers: { "Content-Type": "application/json" } })))
+  vi.stubGlobal("fetch", fetch)
+  const query = agentSnapshotQuery("peer-1", { directory: "/work/app", harness: "agy", mode: "review" })
+  await query.queryFn!({} as never)
+  const url = new URL(fetch.mock.calls[0]![0] as URL)
+  expect(Object.fromEntries(url.searchParams)).toEqual({ owner: "peer-1", harness: "agy", definition_root: "/work/app", mode: "review", model_fallback: "1" })
 })

@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Pending, RowSkeleton } from "@/components/kit/feedback"
-import { LoadError } from "@/features/settings/panes"
+import { LoadError, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { PopupSelect } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"

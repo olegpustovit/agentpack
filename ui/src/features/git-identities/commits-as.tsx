@@ -16,7 +16,7 @@ const INHERIT = "inherit"
 
 function inheritedLabel(resolved: Resolved, data: GitIdentities): string {
   const identity = data.identities.find((item) => item.id === resolved.identity)
-  if (resolved.via === "owner" && identity) return identity.label
+  if ((resolved.via === "owner" || resolved.via === "github") && identity) return identity.label
   if (resolved.via === "default" && identity) return `Default (${identity.label})`
   return "Inherit"
 }
@@ -97,9 +97,9 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
 }
 
 // New session: a compact pop-up beside Agent and Model. A change applies to this session only.
-export function SessionGitSelect({ machine, directory, value, onChange, onProject }: { machine: string; directory: string; value?: string; onChange: (value?: string) => void; onProject: () => void }) {
+export function SessionGitSelect({ machine, directory, remote, value, onChange, onProject }: { machine: string; directory: string; remote?: string; value?: string; onChange: (value?: string) => void; onProject?: () => void }) {
   const identities = useQuery(identitiesQuery)
-  const resolved = useQuery(resolvedQuery(machine, directory))
+  const resolved = useQuery(resolvedQuery(machine, directory, remote))
   if (needsGitUpdate(identities.error) || needsGitUpdate(resolved.error)) return <GitNeedsUpdate />
   if (!identities.data || !resolved.data || identities.data.identities.length === 0) return null
   const data = identities.data
@@ -107,12 +107,12 @@ export function SessionGitSelect({ machine, directory, value, onChange, onProjec
   const items = [
     { value: INHERIT, label: inherited ? `Git: ${inherited.label}` : "Git: machine", detail: reasonText(resolved.data) },
     ...pickerItems(data).map((item) => ({ ...item, label: `Git: ${item.label}`, group: item.group ?? "This session only" })),
-    { value: "project", label: "Set for this project…", group: " " },
+    ...(onProject ? [{ value: "project", label: "Set for this project…", group: " " }] : []),
   ]
   return (
     <span data-ui="sidebar.pick-git" className="contents">
       <PopupSelect label="Git identity" value={value ?? INHERIT} items={items}
-        onValueChange={(next) => next === "project" ? onProject() : onChange(next === INHERIT ? undefined : next)} />
+        onValueChange={(next) => next === "project" ? onProject?.() : onChange(next === INHERIT ? undefined : next)} />
     </span>
   )
 }

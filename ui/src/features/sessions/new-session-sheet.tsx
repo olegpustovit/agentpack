@@ -26,7 +26,8 @@ import { useMachineQueries, useMachines, useReplicatedQueries } from "@/features
 import { agentsQuery } from "@/features/agents/queries"
 import { applyHint, atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
 import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
-import { configRole, parseConfigOptions, type ConfigOption } from "@/features/conversation/config-options"
+import { ModelEffortControl, PermissionControl, useConfigControls } from "@/features/conversation/chat-config"
+import { configRole, parseConfigOptions, type ConfigValues } from "@/features/conversation/config-options"
 import { agentSnapshotQuery } from "@/features/conversation/queries"
 import { AttachmentRow } from "@/features/conversation/attachment-row"
 import { filesFromClipboard, isPreviewImage } from "@/features/conversation/composer-attach"
@@ -41,20 +42,11 @@ import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
 
-const automaticChoice = "\0"
 // The gateway's limits on a first message.
 const maxImages = 32
 const maxImageBytes = 20 * 1024 * 1024
 
 type SheetImage = { file: File; previewUrl: string }
-
-function launchChoices(option: Extract<ConfigOption, { type: "select" }>, label: string) {
-  const last = option.items.find((item) => item.value === option.value)?.label
-  return [
-    { value: automaticChoice, label: `${label}: automatic`, detail: last ? `Last used: ${last}` : undefined },
-    ...option.items.map((item) => ({ ...item, disabled: Boolean(item.disabledReason), detail: item.disabledReason })),
-  ]
-}
 
 function chatUnavailableReason(error: unknown, machine: string): string | undefined {
   if (routeMissing(error)) {
@@ -82,10 +74,7 @@ export function NewChat(props: {
   onClose?: () => void
 }) {
   const start = useStartSession({ onAccepted: (input) => props.onPrompt?.(input.agentSessionId && !input.sendOnResume ? input.prompt ?? "" : "") })
-  return <NewChatForm {...props} start={start} />
-}
-
-function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose, start }: Parameters<typeof NewChat>[0] & { start: ReturnType<typeof useStartSession> }) {
+  const { initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose } = props
   const machines = useMachines()
   const queryClient = useQueryClient()
   const crew = useCrewAgents()
@@ -127,12 +116,15 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const [newWorktree, setNewWorktree] = useState(false)
   const [carry, setCarry] = useState(true)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
-  const [modelPicks, setModelPicks] = useState<Record<string, string>>({})
-  const [effortPicks, setEffortPicks] = useState<Record<string, string>>({})
+  const [optionPicks, setOptionPicks] = useState<Record<string, ConfigValues>>({})
   const [hintIndex, setHintIndex] = useState(0)
   const [hintsClosed, setHintsClosed] = useState(false)
   const [caret, setCaret] = useState<{ draft: string; at: number }>()
   const promptRef = useRef<HTMLTextAreaElement>(null)
+  const explicitNew = Boolean(onClose)
+  useEffect(() => {
+    if (explicitNew || document.activeElement === document.body) promptRef.current?.focus()
+  }, [explicitNew])
   const backdropRef = useRef<HTMLDivElement>(null)
   const hintsId = useId()
 
@@ -253,7 +245,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
   const resuming = !fromGithub && view === "chat" && resume
   const branchName = `ap/${branchSlug(view === "chat" ? prompt : "")}`
   const machineName = place?.machineName ?? "this machine"
-  const gitKey = place && row ? `${place.machine}:${row.directory}` : ""
+  const gitKey = place && row ? placeKey(place.machine, githubRepo ? repoKey(githubRepo) : row.directory) : ""
   const gitPick = gitChoice?.key === gitKey ? gitChoice.id : undefined
   const startable = fromGithub
     ? Boolean(githubSelection.start && place?.online && !githubSelection.needsUpdate)
@@ -274,7 +266,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     retry: false,
   })
   const resumeConversation = resuming ? pastSessions.data?.find((item) => item.id === resumeId) : undefined
-  const resumeTitle = resumeConversation?.title?.trim() || resumeConversation?.id
 
   // The legacy endpoint supplies worktrees for gateways that predate project checkouts.
   const worktrees = useQuery({
@@ -295,25 +286,25 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
 
   const unavailable = account?.installed === false
   const chatUnavailableHint = chatUnavailableReason(pastSessions.error, machineName)
-  const snapshotEnabled = folderReady && view === "chat" && startable && !unavailable && !chatUnavailableHint && Boolean(place?.machine && row?.directory && harnessId)
+  const snapshotEnabled = view === "chat" && startable && !unavailable && !chatUnavailableHint && Boolean(place?.machine && row?.directory && harnessId)
   const snapshotQuery = useQuery({
     ...agentSnapshotQuery(
       place?.machine ?? "",
       row ? { directory: row.directory, harness: harnessId, mode: modeValue } : undefined,
-      { modelFallback: true },
     ),
     enabled: snapshotEnabled,
   })
   const activeSnapshot = snapshotEnabled ? snapshotQuery.data : undefined
-  const configOptions = parseConfigOptions(activeSnapshot?.config).filter((option) => option.type === "select")
-  const modelOption = configOptions.find((option) => configRole(option) === "model")
-  const effortOption = configOptions.find((option) => configRole(option) === "effort")
-  const optionScope = place && row ? `${place.machine}\0${row.directory}\0${harnessId}\0${modeValue}` : ""
-  const pickedModel = optionScope ? modelPicks[optionScope] : undefined
-  const pickedEffort = optionScope ? effortPicks[optionScope] : undefined
-  const chosenModel = pickedModel && modelOption?.items.some((item) => item.value === pickedModel && !item.disabledReason) ? pickedModel : modelOption?.items.find((item) => item.label === own?.model)?.value
-  const chosenEffort = pickedEffort && effortOption?.items.some((item) => item.value === pickedEffort && !item.disabledReason) ? pickedEffort : undefined
-  const rawCommands = activeSnapshot?.commands?.availableCommands ?? []
+  const configOptions = parseConfigOptions(activeSnapshot?.config)
+  const optionScope = place && row ? [place.machine, row.directory, harnessId, modeValue].join("\0") : ""
+  const ownModel = configOptions.find((option) => option.type === "select" && configRole(option) === "model")
+  const ownModelId = ownModel?.type === "select" && ownModel.items.find((item) => item.label === own?.model && !item.disabledReason)?.value
+  const configValues = { ...(ownModel && ownModelId ? { [ownModel.id]: ownModelId } : {}), ...optionPicks[optionScope] }
+  const config = useConfigControls(place?.machine ?? "", harnessId, configOptions, configValues, (key, value) => {
+    setOptionPicks((picks) => ({ ...picks, [optionScope]: { ...picks[optionScope], [key]: value } }))
+    start.reset()
+  })
+  const rawCommands = folderReady ? activeSnapshot?.commands?.availableCommands ?? [] : []
   const caretAt = caret?.draft === prompt ? caret.at : prompt.length
   const beforeCaret = prompt.slice(0, caretAt)
   const slashHints = view === "chat" ? filterSlashHints(beforeCaret, rawCommands, { includeGateway: false }) : []
@@ -360,7 +351,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     setHarness(null)
     setMode(null)
     setResumeId("")
-    start.reset()
   }
 
   // The agent stays as chosen; mode and conversation belong to the folder on that machine.
@@ -383,7 +373,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     setLegacyPlace(undefined)
     setMode(null)
     setResumeId("")
-    start.reset()
   }
 
   function pickHint(hint: ComposerHint) {
@@ -414,11 +403,10 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     revokePreview(image.previewUrl)
     setImages((current) => current.filter((item) => item !== image))
     setImageError(undefined)
-    start.reset()
   }
 
   function launch(sendOnResume = false) {
-    if (start.isPending || blocked || (sendOnResume && !(resumeConversation && hasMessage)) || !place || !row) return
+    if (blocked || (sendOnResume && !(resumeConversation && hasMessage)) || !place || !row) return
     if (fromGithub && !githubSelection.start) return
     start.mutate({
       machine: place.machine,
@@ -433,12 +421,12 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
       folderReady: picked?.folderReady,
       sendOnResume,
       crew: own?.id,
-      model: view === "chat" ? chosenModel : undefined,
-      effort: view === "chat" ? chosenEffort : undefined,
+      config: configValues,
       worktree: resuming ? undefined : continued?.row.directory ?? (createsWorktree ? "new" : undefined),
       carry: createsWorktree && dirty > 0 && carry,
       gitIdentity: gitPick === MACHINE ? "" : gitPick,
-      ...(fromGithub && githubSelection.start ? { github: githubSelection.start } : {}),
+      github: githubSelection.start,
+      githubReuse: githubSelection.checkout?.reuse,
     })
   }
 
@@ -507,14 +495,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
     choosePlace(legacy ? availablePlaces.find((item) => item.row.directory === entry.checkout?.main && item.machine === entry.machine)?.key ?? entry.key : entry.key)
     if (legacy) setLegacyPlace(entry)
   }
-
-  const option = (label: string, current: NonNullable<typeof modelOption>, chosen: string | undefined, set: typeof setModelPicks) => (
-    <Picker label={label} className={cn(quiet, underlined)} value={current.items.find((item) => item.value === (chosen ?? current.value))?.label ?? label} current={chosen ?? automaticChoice}
-      items={launchChoices(current, label)} onPick={(value) => {
-        if (optionScope) set((picks) => ({ ...picks, [optionScope]: value }))
-        start.reset()
-      }} />
-  )
 
   const startLabel = fromGithub && !resuming && !hasMessage && view === "chat"
     ? githubStartLabel(githubSelection.checkout?.reuse)
@@ -592,7 +572,7 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
               foot={[...(crew.available ? [{ label: crew.agents.length ? "New agent…" : "Create an agent", onClick: () => void navigate({ to: "/agents/crew/$id", params: { id: "new" } }) }] : []), ...(view === "terminal" && chatUnavailableHint ? [] : [{
                 label: view === "chat" ? "Open in a terminal instead" : "Open as a chat instead",
                 close: true,
-                onClick: () => { setView(view === "chat" ? "terminal" : "chat"); start.reset() },
+                onClick: () => setView(view === "chat" ? "terminal" : "chat"),
               }])]} />
           </span>
         </fieldset>
@@ -612,7 +592,6 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                 )}
                 <textarea
                   ref={promptRef}
-                  autoFocus
                   aria-label={resuming ? "Message to send after resuming" : "First message"}
                   rows={3}
                   value={prompt}
@@ -687,8 +666,8 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                     void attachFiles(files)
                   }} />
                   <button type="button" aria-label="Attach files" onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
-                  {modelOption && option("Model", modelOption, chosenModel, setModelPicks)}
-                  {effortOption && option("Reasoning", effortOption, chosenEffort, setEffortPicks)}
+                  <PermissionControl config={config} needsUpdate={false} />
+                  <ModelEffortControl config={config} harness={harnessId} needsUpdate={false} />
                 </>}
                 {modes.length > 1 && (
                   <Picker label="Mode" className={cn(quiet, underlined)} value={modeValue === "default" ? "Default mode" : modeValue} current={modeValue}
@@ -701,8 +680,8 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
                     onPick={chooseCheckout} />
                 )}
                 {!resuming && place && row && (
-                  <SessionGitSelect key={`${place.machine}:${row.directory}`} machine={place.machine} directory={row.directory} value={gitPick} onChange={(id) => { setGitChoice({ key: gitKey, id }); start.reset() }}
-                    onProject={() => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } })} />
+                  <SessionGitSelect key={gitKey} machine={place.machine} directory={folderReady ? row.directory : ""} remote={githubRepo && !folderReady ? "github.com/" + repoKey(githubRepo) : undefined} value={gitPick} onChange={(id) => setGitChoice({ key: gitKey, id })}
+                    onProject={folderReady ? () => void navigate({ to: "/sessions/project/$machine/$folder", params: { machine: place.machine, folder: row.directory } }) : undefined} />
                 )}
                 {view === "chat" && (resuming
                   ? <button type="button" className={quiet} onClick={() => { setResume(false); setResumeId("") }}>Start fresh instead</button>
