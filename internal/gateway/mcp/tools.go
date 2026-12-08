@@ -112,6 +112,7 @@ type mcpStartInput struct {
 	Mode        string   `json:"mode,omitempty" jsonschema:"Project mode; omit for default."`
 	Prompt      string   `json:"prompt,omitempty" jsonschema:"Optional first message, sent once the chat is ready."`
 	ParentID    string   `json:"parent_id,omitempty" jsonschema:"Optional parent for a person's client. An agent's starts are its own helpers unless top_level is true."`
+	Name        string   `json:"name,omitempty" jsonschema:"Optional session display name, up to 80 characters after trimming whitespace."`
 	TopLevel    bool     `json:"top_level,omitempty" jsonschema:"Start a standalone chat without a parent. Use when the person asks for a new top-level chat."`
 	Terminal    bool     `json:"terminal,omitempty" jsonschema:"Start a terminal session instead of a chat; it takes no prompt."`
 	GitIdentity *string  `json:"git_identity,omitempty" jsonschema:"Git identity ID from list_chat_options. Omit to use folder resolution or pass an empty string to use the machine Git settings."`

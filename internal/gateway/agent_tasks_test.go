@@ -838,11 +838,15 @@ func TestAgentsStartHelpersOnAnotherMachine(t *testing.T) {
 		started.Store(&info)
 		return info.ID, nil
 	}
-	result, text := callTool(t, mcpClient(t, one, token), "start_session", map[string]any{"directory": directory, "agent": "codex", "node": idTwo})
+	result, text := callTool(t, mcpClient(t, one, token), "start_session", map[string]any{"directory": directory, "agent": "codex", "node": idTwo, "name": "Remote review"})
 	two.gateway.starting.Wait()
 	info := started.Load()
 	if result.IsError || info == nil || info.ParentID != "session-a" || info.NodeID != idTwo || info.StartedBy.Agent != "claude" {
 		t.Fatalf("remote helper: %s %+v", text, info)
+	}
+	stored, err := session.StoredSession(t.Context(), two.gateway.store.Reader, info.ID)
+	if err != nil || stored.Name != "Remote review" || !strings.Contains(text, `"name":"Remote review"`) {
+		t.Fatalf("remote helper name: stored=%q, response=%s, err=%v", stored.Name, text, err)
 	}
 	// Replication brings the helper's row back, which is what lets its parent stop it.
 	row := *info

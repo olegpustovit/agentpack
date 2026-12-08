@@ -262,11 +262,30 @@ func TestChatAgentToolsGuardrails(t *testing.T) {
 		started.Store(&info)
 		return info.ID, nil
 	}
-	result, text := callTool(t, clientSession, "start_session", map[string]any{"directory": directory, "agent": "codex", "parent_id": "session-other"})
+	t.Run("rejects invalid helper names", func(t *testing.T) {
+		for name, want := range map[string]string{
+			strings.Repeat("é", 81): "at most 80 characters",
+			"Bad\nname":             "cannot contain control characters",
+		} {
+			result, text := callTool(t, clientSession, "start_session", map[string]any{"directory": directory, "agent": "codex", "name": name})
+			if !result.IsError || !strings.Contains(text, want) {
+				t.Errorf("start_session with name %q: %s, want %q", name, text, want)
+			}
+		}
+		h.gateway.starting.Wait()
+		if started.Load() != nil {
+			t.Fatal("an invalid name launched a helper")
+		}
+	})
+	result, text := callTool(t, clientSession, "start_session", map[string]any{"directory": directory, "agent": "codex", "parent_id": "session-other", "name": "  Review notes  "})
 	h.gateway.starting.Wait()
 	info := started.Load()
 	if result.IsError || info == nil || info.ParentID != "session-chat" || !info.Tools || info.StartedBy.User != testBrowserEmail || info.StartedBy.Agent != "claude" {
 		t.Fatalf("helper start: %s %+v", text, info)
+	}
+	stored, err := session.StoredSession(t.Context(), h.gateway.store.Reader, info.ID)
+	if err != nil || stored.Name != "Review notes" || !strings.Contains(text, `"name":"Review notes"`) {
+		t.Fatalf("helper name: stored=%q, response=%s, err=%v", stored.Name, text, err)
 	}
 	// An agent installs packages like a person does.
 	var installed atomic.Pointer[string]
@@ -341,7 +360,7 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := map[string]any{"directory": directory, "agent": "codex", "top_level": true,
-		"model": "codex-selected", "effort": "high", "prompt": "Proceed with the handoff", "git_identity": identity.ID}
+		"model": "codex-selected", "effort": "high", "prompt": "Proceed with the handoff", "git_identity": identity.ID, "name": "Handoff"}
 	result, message := callTool(t, client, "start_session", args)
 	if result.IsError {
 		t.Fatal(message)
@@ -357,6 +376,9 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 	}
 	if info.GitIdentity == nil || *info.GitIdentity != identity.ID {
 		t.Fatalf("standalone chat lost its Git identity: %+v", info)
+	}
+	if info.Name != "Handoff" {
+		t.Fatalf("standalone chat name = %q", info.Name)
 	}
 	var model, effort, queued string
 	err = h.gateway.store.Reader.QueryRow(`SELECT json_extract(wanted_config,'$."$start".model'),

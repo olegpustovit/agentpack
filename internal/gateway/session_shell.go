@@ -18,7 +18,7 @@ func (g *Gateway) startShell(w http.ResponseWriter, r *http.Request, actor sessi
 		writeSessionStart(w, r, session.SessionInfo{}, err)
 		return
 	}
-	info := session.SessionInfo{NodeID: node, Reachable: true, Transport: "shell", Harness: "shell", ParentID: input.ParentID, StartedBy: &actor}
+	info := session.SessionInfo{NodeID: node, Reachable: true, Transport: "shell", Harness: "shell", ParentID: input.ParentID, Name: input.Name, StartedBy: &actor}
 	if input.ParentID != "" {
 		parent, err := session.StoredSession(ctx, g.store.Reader, input.ParentID)
 		if errors.Is(err, session.ErrSessionNotFound) {
