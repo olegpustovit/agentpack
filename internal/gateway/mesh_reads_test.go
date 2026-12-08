@@ -340,3 +340,34 @@ func TestMeshRecentSessionListKeepsOlderBookmarks(t *testing.T) {
 		t.Fatalf("wrong sessions or order in project history: %+v", rows)
 	}
 }
+
+func TestMeshRecentSessionListIncludesOlderDescendants(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	if _, err := g.store.DB.Exec(`
+		WITH RECURSIVE newer(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM newer WHERE n<109)
+		INSERT INTO sessions(id,transport,last_used,ended_at)
+		SELECT 'new-'||n,'acp',n,n FROM newer;
+		INSERT INTO sessions(id,transport,last_used,ended_at,parent_id,origin_id,closed_at,hidden,account_private) VALUES
+			('root','acp',110,0,'','',0,0,0),
+			('old-child','acp',5,5,'root','',0,0,0),
+			('old-top-level','acp',4,4,'','old-child',4,0,0),
+			('hidden','acp',3,3,'root','',0,1,0),
+			('private','acp',3,3,'root','',0,0,1),
+			('shell','shell',3,0,'root','',0,0,0),
+			('unrelated','acp',3,3,'','',0,0,0);
+		UPDATE sessions SET node_id=` + state.LocalNodeSQL); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, origin.String()+"/api/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+g.local.Secret)
+	w := httptest.NewRecorder()
+	g.Handler().ServeHTTP(w, r)
+	var rows []session.SessionInfo
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); w.Code != http.StatusOK || err != nil || len(rows) != 103 {
+		t.Fatalf("recent list status=%d rows=%d err=%v", w.Code, len(rows), err)
+	}
+	child, topLevel := rows[101], rows[102]
+	if rows[0].ID != "root" || child.ID != "old-child" || child.EndedAt.IsZero() || topLevel.ID != "old-top-level" || topLevel.ClosedAt.IsZero() {
+		t.Fatalf("unexpected family rows: first=%q, last=%q and %q", rows[0].ID, child.ID, topLevel.ID)
+	}
+}

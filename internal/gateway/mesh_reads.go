@@ -46,28 +46,35 @@ func (g *Gateway) listSessions(ctx context.Context, node, directory string, rece
 	if err != nil {
 		return nil, err
 	}
-	where := "hidden=0 AND (transport<>'shell' OR parent_id='')" + sessionVisibilityFilter
-	account := sessionAccount(ctx)
-	args := []any{account}
+	scope := sessionVisibilityFilter
+	args := []any{sessionAccount(ctx)}
 	if directory != "" && node == "" {
 		node = local
 	}
 	if node != "" {
-		where += " AND node_id=?"
+		scope += " AND node_id=?"
 		args = append(args, node)
 	}
+	where := "hidden=0 AND (transport<>'shell' OR parent_id='')" + scope
 	query := "SELECT " + session.SessionColumns + " FROM sessions"
 	if recentOnly {
-		// Pick narrow index keys before loading session bodies, and keep all live
-		// sessions plus the 100 newest ended chats in the same read snapshot.
-		query += " WHERE id IN (SELECT id FROM sessions WHERE " + where + " AND ended_at=0 UNION ALL " +
-			"SELECT id FROM (SELECT id FROM sessions WHERE hidden=0 AND ended_at>0 AND transport='acp'" + sessionVisibilityFilter
-		args = append(args, account)
-		if node != "" {
-			query += " AND node_id=?"
-			args = append(args, node)
-		}
-		query += " ORDER BY last_used DESC,id DESC LIMIT 100))"
+		// Live descendants are already in recent. UNION visits each ID once, even in a creator cycle.
+		// Force creator lookups so a node filter cannot scan that node's history on every step.
+		ended := "hidden=0 AND ended_at>0 AND transport='acp'" + scope
+		query = `WITH RECURSIVE recent(id) AS (
+			SELECT id FROM sessions WHERE ` + where + ` AND ended_at=0
+			UNION ALL
+			SELECT id FROM (SELECT id FROM sessions WHERE ` + ended + ` ORDER BY last_used DESC,id DESC LIMIT 100)
+		), listed(session_id) AS (
+			SELECT id FROM recent
+			UNION
+			SELECT id FROM listed CROSS JOIN sessions INDEXED BY sessions_list_ended_parent ON parent_id=listed.session_id
+			WHERE parent_id<>'' AND ` + ended + `
+			UNION
+			SELECT id FROM listed CROSS JOIN sessions INDEXED BY sessions_list_ended_origin ON origin_id=listed.session_id
+			WHERE parent_id='' AND origin_id<>'' AND ` + ended + `
+		) ` + query + " WHERE id IN (SELECT session_id FROM listed)"
+		args = slices.Concat(args, args, args, args)
 	} else {
 		query += " WHERE " + where + " AND (ended_at=0 OR transport='acp')"
 	}
