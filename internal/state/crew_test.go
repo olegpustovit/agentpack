@@ -268,11 +268,13 @@ func TestCrewAuthorityRelease(t *testing.T) {
 	crewOK(t, err)
 }
 
-func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
+func openBeforeCrew(t *testing.T) (string, *Store) {
+	t.Helper()
 	ctx := t.Context()
 	home := t.TempDir()
 	db, err := openStateWriter("file:" + filepath.Join(home, "state.db"))
 	crewOK(t, err)
+	t.Cleanup(func() { crewOK(t, db.Close()) })
 	previous := fstest.MapFS{}
 	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
 	crewOK(t, err)
@@ -282,9 +284,18 @@ func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
 		previous[name] = &fstest.MapFile{Data: data}
 	}
 	crewOK(t, migrate(ctx, db, previous))
-	_, err = db.Exec("INSERT INTO users(email,created_at) VALUES ('owner@example.com',54)")
+	fields, err := loadFields(ctx, db, 66)
 	crewOK(t, err)
-	crewOK(t, db.Close())
+	s := &Store{DB: db, Reader: db, fields: fields, replicationReads: db}
+	s.replicator = newReplicator(s)
+	return home, s
+}
+
+func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
+	home, before := openBeforeCrew(t)
+	_, err := before.DB.Exec("INSERT INTO users(email,created_at) VALUES ('owner@example.com',54)")
+	crewOK(t, err)
+	crewOK(t, before.DB.Close())
 	a, err := Open(home)
 	crewOK(t, err)
 	defer a.Close()
@@ -300,4 +311,75 @@ func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
 	if first, second := get(a), get(b); first == "" || first != second {
 		t.Fatalf("legacy incarnation diverged: %q, %q", first, second)
 	}
+}
+
+func TestCrewOfflineUpgradeAfterAccountReset(t *testing.T) {
+	ctx := t.Context()
+	mainHome, oldMain := openBeforeCrew(t)
+	offlineHome, oldOffline := openBeforeCrew(t)
+	_, err := oldMain.DB.Exec("INSERT INTO users(email,password_hash,created_at) VALUES ('owner@example.com','old',54)")
+	crewOK(t, err)
+	replicateCrew(t, oldMain, oldOffline, 0)
+	crewOK(t, oldMain.DB.Close())
+	main, err := Open(mainHome)
+	crewOK(t, err)
+	defer main.Close()
+	var legacy string
+	crewOK(t, main.Reader.QueryRow("SELECT incarnation FROM users").Scan(&legacy))
+	_, err = main.DB.Exec("INSERT INTO crew_threads(id,account) VALUES ('old-thread',?)", legacy)
+	crewOK(t, err)
+	_, err = main.CrewThread(ctx, legacy, "old-thread")
+	crewOK(t, err)
+	_, err = main.DB.Exec("DELETE FROM users")
+	crewOK(t, err)
+	const recreated = "0123456789abcdef0123456789abcdef"
+	_, err = main.DB.Exec("INSERT INTO users(email,password_hash,created_at,incarnation) VALUES ('owner@example.com','new',55,?)", recreated)
+	crewOK(t, err)
+	var resetHLC int64
+	crewOK(t, main.Reader.QueryRow("SELECT hlc FROM sync_meta WHERE id=1").Scan(&resetHLC))
+	// Force the offline migration's transaction to sort after the reset without waiting.
+	_, err = oldOffline.DB.Exec("UPDATE sync_meta SET hlc=max(hlc,?) WHERE id=1", resetHLC)
+	crewOK(t, err)
+	crewOK(t, oldOffline.DB.Close())
+	offline, err := Open(offlineHome)
+	crewOK(t, err)
+	defer offline.Close()
+	var offlineLegacy string
+	crewOK(t, offline.Reader.QueryRow("SELECT incarnation FROM users").Scan(&offlineLegacy))
+	if offlineLegacy == "" || offlineLegacy != legacy {
+		t.Fatalf("offline backfill = %q, want %q", offlineLegacy, legacy)
+	}
+
+	assertReset := func(t *testing.T, peer *Store) {
+		t.Helper()
+		var incarnation, password string
+		var created int64
+		crewOK(t, peer.Reader.QueryRow("SELECT incarnation,password_hash,created_at FROM users WHERE email='owner@example.com'").Scan(&incarnation, &password, &created))
+		if _, err := peer.CrewThread(ctx, incarnation, "old-thread"); !errors.Is(err, ErrCrewNotFound) {
+			t.Errorf("recreated account can read old thread or lookup failed: %v", err)
+		}
+		if incarnation != recreated || password != "new" || created != 55 {
+			t.Errorf("reset account = (%q, %q, %d), want recreated account", incarnation, password, created)
+		}
+	}
+	for _, order := range []struct {
+		name          string
+		first, second *Store
+	}{
+		{"backfill-first", offline, main},
+		{"reset-first", main, offline},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			peer, err := Open(t.TempDir())
+			crewOK(t, err)
+			defer peer.Close()
+			replicateCrew(t, order.first, peer, 0)
+			replicateCrew(t, order.second, peer, 0)
+			assertReset(t, peer)
+		})
+	}
+	t.Run("local-backfill", func(t *testing.T) {
+		replicateCrew(t, main, offline, 0)
+		assertReset(t, offline)
+	})
 }
