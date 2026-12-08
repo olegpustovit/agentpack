@@ -198,6 +198,9 @@ func (s *Store) crewWrite(ctx context.Context, account string, run func(*sql.Tx,
 		if local == "" || local != main || released || authority.NodeID != local || authority.Epoch != epoch || authority.ReleasedTo != "" {
 			return ErrCrewUnavailable
 		}
+		if err := checkCrewWriteBinding(ctx, tx, account, authority); err != nil {
+			return err
+		}
 		return run(tx, authority)
 	})
 }

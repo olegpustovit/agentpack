@@ -1,0 +1,67 @@
+package gateway
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+func TestCrewGatewayStateInvalidation(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	if _, err := g.store.DB.Exec("UPDATE users SET incarnation = ? WHERE email = ?", "crew-owner", testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.store.SetMain(ctx, state.MainState{}, g.options.Home); err != nil {
+		t.Fatal(err)
+	}
+	before, err := g.stateDigest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", origin.String()+"/api/crew/agents", strings.NewReader(`{"name":"Pip","seed":42,"harness":"claude","model":"fake"}`))
+	r.Header.Set("Authorization", "Bearer "+g.local.Secret)
+	w := httptest.NewRecorder()
+	g.Handler().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("create crew agent: %d %s", w.Code, w.Body.String())
+	}
+	var wire struct {
+		Seed      int    `json:"seed"`
+		CreatedAt string `json:"created_at"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Seed != 42 || !strings.HasSuffix(wire.CreatedAt, "Z") {
+		t.Fatal(w.Body.String())
+	}
+	after, err := g.stateDigest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := g.changedTables(ctx, before, after)
+	if !slices.Contains(tables, "crew_agents") || !slices.Contains(tables, "crew_authority") {
+		t.Fatalf("crew tables = %v", tables)
+	}
+}
+
+func TestCrewProxyStatusPreservesOldPeerAndMasksTransportFailure(t *testing.T) {
+	for _, code := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusNotFound} {
+		target := httptest.NewRecorder()
+		proxy := &crewForwardResponse{ResponseWriter: target}
+		http.Error(proxy, "upstream", code)
+		if code == http.StatusNotFound {
+			if target.Code != code || !strings.Contains(target.Body.String(), "upstream") {
+				t.Fatalf("legacy route response %d %s", target.Code, target.Body)
+			}
+		} else if target.Code != http.StatusServiceUnavailable || strings.TrimSpace(target.Body.String()) != `{"error":"main_unavailable"}` {
+			t.Fatalf("unavailable response %d %s", target.Code, target.Body)
+		}
+	}
+}

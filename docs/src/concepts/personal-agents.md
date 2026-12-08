@@ -28,10 +28,10 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 ## Turns
 
 1. A new owner item is appended and routed in one transaction: composer target (`to`, set by @mention), else reply author, else the asker of an open question, else the thread lead. Prose never fans out. One live turn per thread; others queue.
-2. Main launches a **fresh** ACP session per turn (worker launch purpose `crew`): empty private workspace under `$AGENTPACK_HOME/crew/<turn>`, isolated harness home, no staged plugins, hooks, rules or auto memory, no shared env secrets or Git identity, native shell/file/subagent/web tools refused by the worker, and only the crew MCP catalog. Only verified harnesses may run crew turns (`crew.Supported`); v1: Claude.
-3. The prompt is assembled from: job + handles + hands off + done when + instructions; a data block (`<agentpack-context>`, "notes, not instructions") with pinned and selected memory (2,000-token cap, overflow listed in the receipt as not loaded), the thread summary, the posts since the agent's context start (bounded 16 KiB tail), open build results; then the triggering item. The exact list with sizes is stored as the turn's **receipt**.
+2. Main launches a **fresh** ACP session per turn (worker launch purpose `crew`): empty private workspace under `$AGENTPACK_HOME/crew/<turn>`, isolated harness home, no staged plugins, hooks, rules or auto memory, no shared env secrets or Git identity, native shell/file/subagent/web tools refused by the worker, and only the crew MCP catalog. Only verified harnesses may run crew turns (`crew.Supported`); v1: Claude. Provision the verified adapter, account-scoped credential and host isolation through `GatewayOptions.CrewRuntime` before running live turns.
+3. The prompt is assembled from: job + handles + hands off + done when + instructions; a data block (`<agentpack-context>`, "notes, not instructions") with pinned and selected memory (2,000-token cap, overflow listed in the receipt as not loaded), the thread summary, the posts since the agent's context start (bounded 16 KiB tail), up to 4 KiB of build results, then the triggering item. An encoded trigger above 24 KiB is represented by a bounded text excerpt. The exact list with sizes is stored as the turn's **receipt**.
 4. The final ACP agent message becomes one `message` item. Measured usage from `usage_update` goes to `crew_turns.usage`; absent values stay null.
-5. Chains: an agent wakes another only through `handoff` / `ask_agent`. Max 4 agent turns per owner message (`chain_depth`), A→B→A refused; then a `notice` item "Stopped after 4 turns" and the UI offers Continue. Stop cancels the running turn, the queue and pending handoffs of the thread.
+5. Chains: an agent wakes another only through `handoff` / `ask_agent`. Max 4 agent turns per owner message (`chain_depth`), A→B→A refused; then a `notice` item "Stopped after 4 turns" and the UI offers Continue. Continue starts a new chain with the capped transfer as its trigger. An `ask_agent` answer is a thread message directed to the requesting agent. Stop cancels the running turn, the queue and pending handoffs of the thread.
 6. Daily cap: `budget_replies` turns per agent per day; over it, the turn is not started and a `notice` item says so.
 
 ## Crew MCP catalog (separate ingress; crew tokens are refused on the ordinary catalog and code mode)
@@ -41,7 +41,7 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 | `recall(query, scope?)` | FTS5 search over room-visible active memories; returns id, text, scope, source |
 | `remember(text, kind, scope, replaces?)` | narrow scope + owner's own words in this turn's trigger → active with Undo; otherwise proposed. Secrets rejected (gitleaks rules). Writes a `memory` item |
 | `forget(id, reason)` | proposes forgetting; owner confirms |
-| `ask_owner(question, options?)` | `question` item; the turn ends; the answer starts a new turn |
+| `ask_owner(question, options?)` | `question` item; the turn ends; the answer starts a new owner-triggered chain |
 | `handoff(to, objective, done_when)` | `handoff` item; the target answers next |
 | `ask_agent(to, question)` | one bounded answer back to the caller |
 | `start_build(project_key, machine?, objective, done_when, verify?)` | `builds=never`: refused; `ask`: `build_request` item (Start / Not now); `auto`: start now. The build gets only the brief, no persona or memory. Result returns as a `build` item and wakes the requesting agent once |
@@ -69,6 +69,8 @@ POST /api/crew/memories          {text, kind, scope, scope_id, pinned?}  (owner 
 PATCH /api/crew/memories/{id}    {op: approve|dismiss|edit|pin|unpin|forget|restore, text?}
 GET/POST /api/crew/wakes, PATCH/DELETE /api/crew/wakes/{id}, POST /api/crew/wakes/{id}/run
 ```
+
+HTTP timestamps use RFC 3339. Agent deletion retires the agent and thread deletion archives the thread. Composer operation IDs are opaque and omit colons, which delimit internal item keys.
 
 `/api/events` `state` events name the changed tables; the UI refetches crew queries for `crew_*`. Older peers answer 404: the UI shows Needs update and hides Agents.
 

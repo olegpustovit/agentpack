@@ -1,0 +1,502 @@
+package crew
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+type registrar interface{ Handle(string, http.Handler) }
+type endpoint func(http.ResponseWriter, *http.Request, string) (any, error)
+
+func Account(r *http.Request) string {
+	actor, _ := session.ActorFrom(r.Context())
+	return actor.Incarnation
+}
+
+func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
+	routes := map[string]endpoint{
+		"GET /api/crew/agents":              s.listAgents,
+		"POST /api/crew/agents":             s.saveAgent,
+		"PATCH /api/crew/agents/{id}":       s.saveAgent,
+		"DELETE /api/crew/agents/{id}":      s.deleteAgent,
+		"GET /api/crew/threads":             s.listThreads,
+		"POST /api/crew/threads":            s.saveThread,
+		"GET /api/crew/threads/{id}":        s.getThread,
+		"PATCH /api/crew/threads/{id}":      s.saveThread,
+		"DELETE /api/crew/threads/{id}":     s.deleteThread,
+		"GET /api/crew/threads/{id}/items":  s.listItems,
+		"POST /api/crew/threads/{id}/items": s.postItem,
+		"POST /api/crew/threads/{id}/stop":  s.stopThread,
+		"POST /api/crew/threads/{id}/continue": func(_ http.ResponseWriter, r *http.Request, a string) (any, error) {
+			return s.continueThread(r.Context(), a, r.PathValue("id"))
+		},
+		"POST /api/crew/threads/{id}/items/{seq}/answer":  s.answerItem,
+		"GET /api/crew/threads/{id}/turns/{turn}/receipt": s.turnReceipt,
+	}
+	for pattern, fn := range routes {
+		mux.Handle(pattern, s.AccountRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			out, err := fn(w, r, Account(r))
+			if err != nil {
+				writeError(w, r, err)
+				return
+			}
+			if out == nil {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			network.WriteJSON(w, out)
+		})))
+	}
+	memory := s.AccountRoute(s.memory.Handler(Account))
+	for _, pattern := range []string{"GET /api/crew/memories", "POST /api/crew/memories", "PATCH /api/crew/memories/{id}"} {
+		mux.Handle(pattern, memory)
+	}
+	wake := s.AccountRoute(wakes.Handler(Account))
+	for _, pattern := range []string{"GET /api/crew/wakes", "GET /api/crew/wakes/{id}/runs", "POST /api/crew/wakes", "PATCH /api/crew/wakes/{id}", "DELETE /api/crew/wakes/{id}", "POST /api/crew/wakes/{id}/run"} {
+		mux.Handle(pattern, wake)
+	}
+}
+
+func (s *Service) AccountRoute(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor, _ := session.ActorFrom(r.Context())
+		if actor.Incarnation == "" {
+			writeError(w, r, state.ErrCrewNotFound)
+			return
+		}
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		local, main, err := s.writer(r.Context())
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if main.MainNode != local {
+			if actor.Kind == "peer" {
+				writeError(w, r, state.ErrCrewUnavailable)
+				return
+			}
+			s.host.ForwardCrew(w, r, main.MainNode)
+			return
+		}
+		if _, err := s.store.ClaimCrewAuthority(r.Context(), main.Epoch); err != nil {
+			writeError(w, r, err)
+			return
+		}
+		// Read a bounded body before taking the dispatcher lock, including for slow clients.
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(time.Now().Add(10 * time.Second))
+		defer controller.SetReadDeadline(time.Time{})
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+		if err != nil {
+			writeError(w, r, state.ErrCrewInvalid)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(raw)))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r.Context().Err() != nil {
+			return
+		}
+		handler.ServeHTTP(w, r)
+		s.signal()
+	})
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status, code := http.StatusInternalServerError, "crew_failed"
+	switch {
+	case errors.Is(err, state.ErrCrewNotFound):
+		status, code = http.StatusNotFound, "not_found"
+	case errors.Is(err, state.ErrCrewUnavailable):
+		status, code = http.StatusServiceUnavailable, "main_unavailable"
+	case errors.Is(err, state.ErrCrewConflict), errors.Is(err, state.ErrCrewBusy):
+		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, state.ErrCrewInvalid):
+		status, code = http.StatusBadRequest, "invalid_request"
+	}
+	if event := obs.From(r.Context()); event != nil {
+		event.Fail(errors.New(code))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	network.WriteJSON(w, map[string]string{"error": code})
+}
+
+func decode(r *http.Request, out any) error {
+	d := json.NewDecoder(r.Body)
+	if err := d.Decode(out); err != nil || d.Decode(new(json.RawMessage)) != io.EOF {
+		return state.ErrCrewInvalid
+	}
+	return nil
+}
+
+func timestamp(ms int64) string {
+	if ms == 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+}
+
+type agentResponse struct {
+	state.CrewAgent
+	Seed      int64  `json:"seed"`
+	CreatedAt string `json:"created_at,omitempty"`
+	RetiredAt string `json:"retired_at,omitempty"`
+	UsedToday int    `json:"used_today"`
+}
+
+func showAgent(a state.CrewAgent, used int) agentResponse {
+	seed, _ := strconv.ParseInt(a.Seed, 10, 64)
+	return agentResponse{a, seed, timestamp(a.CreatedAt), timestamp(a.RetiredAt), used}
+}
+
+func (s *Service) listAgents(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	agents, err := s.store.CrewAgents(r.Context(), account)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := s.store.CrewRepliesToday(r.Context(), account, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agentResponse, 0, len(agents))
+	for _, a := range agents {
+		out = append(out, showAgent(a, counts[a.ID]))
+	}
+	return map[string]any{"agents": out}, nil
+}
+
+func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	var agent state.CrewAgent
+	id := r.PathValue("id")
+	if id != "" {
+		var err error
+		agent, err = s.store.CrewAgent(r.Context(), account, id)
+		if err != nil {
+			return nil, err
+		}
+		agent.Rev = 0
+	} else {
+		agent.BudgetReplies = 40
+		agent.BuildsMax = 1
+	}
+	input := struct {
+		*state.CrewAgent
+		Seed json.RawMessage `json:"seed"`
+	}{CrewAgent: &agent}
+	if err := decode(r, &input); err != nil {
+		return nil, err
+	}
+	if id != "" && agent.Rev <= 0 {
+		return nil, state.ErrCrewInvalid
+	}
+	if id == "" && agent.ID != "" {
+		return nil, state.ErrCrewInvalid
+	}
+	agent.ID = id
+	if len(input.Seed) > 0 {
+		var seed int64
+		if err := json.Unmarshal(input.Seed, &seed); err == nil {
+			agent.Seed = strconv.FormatInt(seed, 10)
+		} else if err := json.Unmarshal(input.Seed, &agent.Seed); err != nil {
+			return nil, state.ErrCrewInvalid
+		} else if _, err = strconv.ParseInt(agent.Seed, 10, 64); err != nil {
+			return nil, state.ErrCrewInvalid
+		}
+	}
+	if agent.Harness == "" {
+		agent.Harness = "claude"
+	}
+	if !supportedAgent(agent) || len(agent.Instructions)+len(agent.Job)+len(agent.HandsOff)+len(agent.DoneWhen)+len(strings.Join(agent.Handles, ", ")) > 7<<10 {
+		return nil, state.ErrCrewInvalid
+	}
+	saved, err := s.store.SaveCrewAgent(r.Context(), account, agent)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := s.store.CrewRepliesToday(r.Context(), account, time.Now())
+	return showAgent(saved, counts[saved.ID]), err
+}
+
+func (s *Service) deleteAgent(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	a, err := s.store.CrewAgent(r.Context(), account, r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	return nil, s.store.RetireCrewAgent(r.Context(), account, a.ID, a.Rev)
+}
+
+type itemResponse struct {
+	state.CrewItem
+	At string `json:"at"`
+}
+
+func showItem(item state.CrewItem) itemResponse { return itemResponse{item, timestamp(item.At)} }
+
+type turnResponse struct {
+	ID         string `json:"id"`
+	AgentID    string `json:"agent_id"`
+	TriggerSeq int64  `json:"trigger_seq"`
+	Status     string `json:"status"`
+	StartedAt  string `json:"started_at,omitempty"`
+	EndedAt    string `json:"ended_at,omitempty"`
+}
+
+func showTurn(t state.CrewTurn) turnResponse {
+	return turnResponse{t.ID, t.AgentID, t.TriggerSeq, t.Status, timestamp(t.StartedAt), timestamp(t.EndedAt)}
+}
+
+type buildRef struct {
+	SessionID string `json:"session_id"`
+	AgentID   string `json:"agent_id,omitempty"`
+	State     string `json:"state"`
+}
+
+type threadResponse struct {
+	state.CrewThread
+	CreatedAt     string             `json:"created_at"`
+	ArchivedAt    string             `json:"archived_at,omitempty"`
+	Members       []state.CrewMember `json:"members"`
+	Last          *itemResponse      `json:"last_item,omitempty"`
+	Asks          int                `json:"asks"`
+	AskingAgent   string             `json:"asking_agent,omitempty"`
+	Working       bool               `json:"working"`
+	WorkingAgent  string             `json:"working_agent,omitempty"`
+	Builds        []buildRef         `json:"builds"`
+	WorkingBuilds int                `json:"working_builds"`
+}
+
+func (s *Service) threadView(r *http.Request, a string, t state.CrewThread) (threadResponse, error) {
+	v := threadResponse{CrewThread: t, CreatedAt: timestamp(t.CreatedAt), ArchivedAt: timestamp(t.ArchivedAt), Builds: []buildRef{}}
+	ctx := r.Context()
+	var err error
+	v.Members, err = s.store.CrewMembers(ctx, a, t.ID)
+	if err != nil {
+		return v, err
+	}
+	posts, err := s.store.CrewTail(ctx, a, t.ID, 0, 1<<63-1, 1)
+	if err != nil {
+		return v, err
+	}
+	if len(posts) > 0 {
+		last := showItem(posts[0])
+		v.Last = &last
+	}
+	asks, err := s.store.CrewOpenQuestions(ctx, a, t.ID)
+	if err != nil {
+		return v, err
+	}
+	pending, err := s.store.CrewPendingBuildRequests(ctx, a, t.ID)
+	if err != nil {
+		return v, err
+	}
+	v.Asks = len(asks) + pending
+	if len(asks) > 0 {
+		v.AskingAgent = asks[0].AuthorID
+	}
+	for _, status := range []string{"running", "queued"} {
+		turns, err := s.store.CrewTurns(ctx, a, t.ID, status)
+		if err != nil {
+			return v, err
+		}
+		if len(turns) > 0 {
+			v.Working, v.WorkingAgent = true, turns[0].AgentID
+			break
+		}
+	}
+	builds, err := s.store.CrewBuildItems(ctx, a, t.ID, 0, 1<<63-1, 200)
+	if err != nil {
+		return v, err
+	}
+	for _, item := range builds {
+		var b buildRef
+		if err := json.Unmarshal(item.Body, &b); err != nil || b.SessionID == "" {
+			continue
+		}
+		if b.AgentID == "" && item.AuthorKind == "agent" {
+			b.AgentID = item.AuthorID
+		}
+		switch b.State {
+		case "queued", "starting", "running", "working", "needs_you":
+			v.WorkingBuilds++
+		}
+		v.Builds = append(v.Builds, b)
+	}
+	return v, nil
+}
+
+func (s *Service) listThreads(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	rows, err := s.store.CrewThreads(r.Context(), account)
+	if err != nil {
+		return nil, err
+	}
+	threads := make([]threadResponse, 0, len(rows))
+	for _, row := range rows {
+		t, err := s.threadView(r, account, row)
+		if err != nil {
+			return nil, err
+		}
+		threads = append(threads, t)
+	}
+	return map[string]any{"threads": threads}, nil
+}
+
+func (s *Service) getThread(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	t, err := s.store.CrewThread(r.Context(), account, r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	return s.threadView(r, account, t)
+}
+
+func (s *Service) saveThread(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	id := r.PathValue("id")
+	var t state.CrewThread
+	if id != "" {
+		var err error
+		t, err = s.store.CrewThread(r.Context(), account, id)
+		if err != nil {
+			return nil, err
+		}
+		t.Rev = 0
+	}
+	in := struct {
+		Title      *string  `json:"title"`
+		Lead       *string  `json:"lead"`
+		ProjectKey *string  `json:"project_key"`
+		Agents     []string `json:"agents"`
+		Rev        int64    `json:"rev"`
+	}{}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if id != "" && in.Rev <= 0 {
+		return nil, state.ErrCrewInvalid
+	}
+	t.Rev = in.Rev
+	if in.Title != nil {
+		t.Title = *in.Title
+	}
+	if in.Lead != nil {
+		t.Lead = *in.Lead
+	}
+	if in.ProjectKey != nil {
+		t.ProjectKey = *in.ProjectKey
+	}
+	if len(t.Title) > 512 || len(t.ProjectKey) > 1024 || len(in.Agents) > 64 {
+		return nil, state.ErrCrewInvalid
+	}
+	saved, err := s.store.SaveCrewThread(r.Context(), account, t, in.Agents)
+	if err != nil {
+		return nil, err
+	}
+	return s.threadView(r, account, saved)
+}
+
+func (s *Service) deleteThread(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	id := r.PathValue("id")
+	if err := s.store.ArchiveCrewThread(r.Context(), account, id, time.Now()); err != nil {
+		return nil, err
+	}
+	s.cancelThread(id)
+	return nil, nil
+}
+
+func (s *Service) listItems(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	q := r.URL.Query()
+	var after int64
+	var err error
+	if q.Get("after") != "" {
+		after, err = strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || after < 0 {
+			return nil, state.ErrCrewInvalid
+		}
+	}
+	limit := 200
+	if q.Get("limit") != "" {
+		limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || limit <= 0 {
+			return nil, state.ErrCrewInvalid
+		}
+	}
+	id := r.PathValue("id")
+	rows, high, err := s.store.CrewItems(r.Context(), account, id, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]itemResponse, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, showItem(row))
+	}
+	rowsTurn, err := s.store.CrewTurns(r.Context(), account, id, "")
+	if err != nil {
+		return nil, err
+	}
+	turns := make([]turnResponse, 0, len(rowsTurn))
+	for _, row := range rowsTurn {
+		turns = append(turns, showTurn(row))
+	}
+	return map[string]any{"items": items, "high_water": high, "turns": turns}, nil
+}
+
+func (s *Service) postItem(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	var in postInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.post(r.Context(), account, r.PathValue("id"), in)
+}
+
+func (s *Service) stopThread(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	id := r.PathValue("id")
+	if err := s.store.StopCrewThread(r.Context(), account, id, time.Now()); err != nil {
+		return nil, err
+	}
+	s.cancelThread(id)
+	return nil, nil
+}
+
+func (s *Service) answerItem(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
+	var in struct {
+		OpID  string `json:"op_id"`
+		Value string `json:"value"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if !validOwnerOp(in.OpID) || strings.TrimSpace(in.Value) == "" || len(in.Value) > 4096 {
+		return nil, state.ErrCrewInvalid
+	}
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil || seq <= 0 {
+		return nil, state.ErrCrewInvalid
+	}
+	thread := r.PathValue("id")
+	ctx := r.Context()
+	prior, err := s.store.CrewItem(ctx, account, thread, seq)
+	if err != nil {
+		return nil, err
+	}
+	if prior.Kind == "build_request" || prior.Kind == "build" {
+		item, err := s.builds.Answer(ctx, account, thread, seq, in.OpID, in.Value)
+		return routed(item, state.CrewTurn{}), err
+	}
+	if prior.Kind != "question" {
+		return nil, state.ErrCrewNotFound
+	}
+	item, turn, err := s.store.AnswerCrewQuestion(ctx, account, state.CrewItem{ThreadID: thread, AuthorKind: "owner", Kind: "answer", Body: jsonBody(map[string]string{"value": in.Value}), ReplyTo: seq, OpID: in.OpID})
+	return routed(item, turn), err
+}
