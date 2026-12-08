@@ -566,7 +566,7 @@ test("terminal renders a large replay promptly and accepts live output afterward
 test("failed session reads stay distinct from an empty session list", async ({ page }) => {
   await mockAPI(page)
   await page.route((url) => url.pathname === "/api/sessions", (route) => route.fulfill({ status: 502, body: "Session service unavailable" }))
-  await page.goto("/")
+  await page.goto("/sessions")
   await expect(page.getByRole("alert")).toContainText("Couldn't load sessions from Gateway machine: Session service unavailable")
   await expect(gwSessions(page)).not.toContainText("No chats yet.")
 })
