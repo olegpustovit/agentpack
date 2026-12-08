@@ -831,6 +831,11 @@ func TestReaperSettlesInterruptedChatStart(t *testing.T) {
 }
 
 func TestCloseRunningSessionStopsWorkerAndStaysClosedWhenItEnds(t *testing.T) {
+	t.Run("local", func(t *testing.T) { testCloseRunningSessionStopsWorker(t, false) })
+	t.Run("replicated", func(t *testing.T) { testCloseRunningSessionStopsWorker(t, true) })
+}
+
+func testCloseRunningSessionStopsWorker(t *testing.T, closeOnPeer bool) {
 	home := t.TempDir()
 	g, origin := identityGateway(t, home, nil)
 	ctx := t.Context()
@@ -848,6 +853,10 @@ func TestCloseRunningSessionStopsWorkerAndStaysClosedWhenItEnds(t *testing.T) {
 	}
 	var stops atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/state" {
+			network.WriteJSON(w, info.State)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/stop" {
 			t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
 		}
@@ -865,12 +874,20 @@ func TestCloseRunningSessionStopsWorkerAndStaysClosedWhenItEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodPatch, origin.String()+"/api/sessions/"+id, strings.NewReader(`{"closed":true}`))
-	req.Header.Set("Authorization", "Bearer "+g.local.Secret)
-	w := httptest.NewRecorder()
-	g.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("close running session: %d %s", w.Code, w.Body)
+	if closeOnPeer {
+		// A shared closed_at write reaches the owning gateway without going through its HTTP handler.
+		if _, err := g.store.DB.Exec("UPDATE sessions SET closed_at=? WHERE id=?", time.Now().UnixNano(), id); err != nil {
+			t.Fatal(err)
+		}
+		g.reapStoppedChats(ctx)
+	} else {
+		req := httptest.NewRequest(http.MethodPatch, origin.String()+"/api/sessions/"+id, strings.NewReader(`{"closed":true}`))
+		req.Header.Set("Authorization", "Bearer "+g.local.Secret)
+		w := httptest.NewRecorder()
+		g.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("close running session: %d %s", w.Code, w.Body)
+		}
 	}
 	g.operations.Wait()
 	if stops.Load() != 1 {
@@ -895,10 +912,19 @@ func TestCloseRunningSessionStopsWorkerAndStaysClosedWhenItEnds(t *testing.T) {
 	}
 }
 
-func TestStopCancelsChatStillStarting(t *testing.T) {
-	g, _ := identityGateway(t, t.TempDir(), nil)
+func TestStopOrCloseCancelsChatStillStarting(t *testing.T) {
+	t.Run("stop", func(t *testing.T) { testStopChatStillStarting(t, false) })
+	t.Run("close", func(t *testing.T) { testStopChatStillStarting(t, true) })
+}
+
+func testStopChatStillStarting(t *testing.T, closeChat bool) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
 	ctx := t.Context()
-	info := session.SessionInfo{ID: "session-starting-stop", Harness: "claude", Transport: "acp", ConversationState: "starting", StartedAt: time.Now(), LastUsed: time.Now()}
+	actor, err := g.localActor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := session.SessionInfo{ID: "session-starting-stop", Harness: "claude", Transport: "acp", ConversationState: "starting", StartedAt: time.Now(), LastUsed: time.Now(), StartedBy: &actor}
 	if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
 		t.Fatal(err)
 	}
@@ -910,11 +936,23 @@ func TestStopCancelsChatStillStarting(t *testing.T) {
 	}
 	g.startInBackground(ctx, info, "", nil)
 	<-launched
-	stopped, err := g.stopAndWait(ctx, info)
+	if closeChat {
+		req := httptest.NewRequest(http.MethodPatch, origin.String()+"/api/sessions/"+info.ID, strings.NewReader(`{"closed":true}`))
+		req.Header.Set("Authorization", "Bearer "+g.local.Secret)
+		w := httptest.NewRecorder()
+		g.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("close starting chat: %d %s", w.Code, w.Body)
+		}
+		g.operations.Wait()
+	} else if _, err := g.stopAndWait(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	g.starting.Wait()
+	stopped, err := session.StoredSession(ctx, g.store.Reader, info.ID)
 	if err != nil || stopped.EndedAt.IsZero() {
 		t.Fatalf("starting chat did not stop: ended=%v err=%v", stopped.EndedAt, err)
 	}
-	g.starting.Wait()
 	var notices int
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT count(*) FROM conversation_events WHERE session_id=? AND kind='notice'", info.ID).Scan(&notices); err != nil || notices != 0 {
 		t.Fatalf("deliberate stop recorded %d failure notices (err %v)", notices, err)

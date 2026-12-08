@@ -312,48 +312,56 @@ func (g *Gateway) setSessionClosed(w http.ResponseWriter, r *http.Request, close
 	default:
 		if closed {
 			g.dropAutoResume(id)
-			if err := network.ParkActiveGoalStopped(ctx, g.store.DB, id); err != nil {
-				if event := obs.From(ctx); event != nil {
-					event.Fail(err)
-				}
-			}
-			var worktree *session.SessionInfo
-			if saved == stamp {
-				if info, ok := sessionRow(ctx, id); ok {
-					if local, err := g.nodeID(ctx); err == nil && info.NodeID == local {
-						worktree = &info
-					}
-				}
-			}
-			if _, err := network.ReadWorkerRecord(g.options.Home, id); err == nil {
-				// Stop a live worker in the background so close returns immediately; remove its
-				// worktree once it has stopped so git does not race the exiting process.
-				if g.beginBackground(&g.operations) {
-					bg := context.WithoutCancel(ctx)
-					obs.Go("gateway.close_stop", func() {
-						defer g.operations.Done()
-						stopCtx, cancel := context.WithTimeout(bg, network.WorkerRequestTimeout(http.MethodPost, "/stop"))
-						defer cancel()
-						if err := g.stopSession(stopCtx, id, ""); err != nil {
-							_, event := obs.Start(stopCtx, "gateway", "close_stop")
-							event.Set("session_id", id)
-							event.Fail(err)
-							event.End()
-						}
-						if worktree != nil {
-							g.removeClosedWorktree(stopCtx, *worktree)
-						}
-					})
-				}
-			} else {
-				g.closeCodeMCP(ctx, id, false)
-				if worktree != nil {
-					g.removeClosedWorktree(ctx, *worktree)
-				}
-			}
+			g.finishClosedSession(ctx, id, saved, saved == stamp)
 		}
 		network.WriteJSON(w, map[string]bool{"closed": closed})
 	}
+}
+
+// The worker's owner handles the side effects after either a local Close or replication.
+func (g *Gateway) finishClosedSession(ctx context.Context, id string, stamp int64, removeWorktree bool) {
+	if _, active := g.closingChats.LoadOrStore(id, struct{}{}); active {
+		return
+	}
+	if !g.beginBackground(&g.operations) {
+		g.closingChats.Delete(id)
+		return
+	}
+	obs.Go("gateway.close_stop", func() {
+		defer g.operations.Done()
+		defer g.closingChats.Delete(id)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.WorkerRequestTimeout(http.MethodPost, "/stop"))
+		defer cancel()
+		ctx, event := obs.Start(ctx, "gateway", "close_stop")
+		defer event.End()
+		event.Set("session_id", id)
+		info, err := session.StoredSession(ctx, g.store.Reader, id)
+		if err != nil {
+			event.Fail(err)
+			return
+		}
+		local, err := g.nodeID(ctx)
+		if err != nil {
+			event.Fail(err)
+			return
+		}
+		if session.SessionTimestamp(info.ClosedAt) != stamp || !info.ArchivedAt.IsZero() {
+			return
+		}
+		if info.NodeID != local {
+			g.closeCodeMCP(ctx, id, false)
+			return
+		}
+		g.dropAutoResume(id)
+		if err := g.stopSession(ctx, id, ""); err != nil {
+			event.Fail(err)
+			return
+		}
+		event.Fail(network.ParkActiveGoalStopped(ctx, g.store.DB, id))
+		if removeWorktree {
+			g.removeClosedWorktree(ctx, info)
+		}
+	})
 }
 
 func (g *Gateway) serveResumeSession(w http.ResponseWriter, r *http.Request) {
@@ -1254,10 +1262,14 @@ func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 	now := time.Now()
 	rows, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+` FROM sessions WHERE archived_at=0 AND node_id=`+state.LocalNodeSQL+`
  AND ((ended_at>0 AND transport='acp' AND (conversation_state<>'idle' OR subagents<>'' OR waiting<>'' OR json_extract(state,'$.running') OR ended_at>?2))
+ OR (ended_at=0 AND closed_at>0)
  OR (ended_at=0 AND last_used<?1 AND (transport<>'acp' OR conversation_state='starting')))`, session.SessionTimestamp(now.Add(-interruptedStartGrace)), session.SessionTimestamp(now.Add(-mcp.AutoResumeWindow)))
 	var resume []string
 	for _, info := range rows {
 		if info.EndedAt.IsZero() {
+			if !info.ClosedAt.IsZero() {
+				g.finishClosedSession(ctx, info.ID, session.SessionTimestamp(info.ClosedAt), true)
+			}
 			if info.Transport != "acp" {
 				err = errors.Join(err, g.reapUnpublishedWorker(ctx, info, now))
 				continue

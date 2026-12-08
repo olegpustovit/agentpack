@@ -66,6 +66,7 @@ type Gateway struct {
 
 	options           GatewayOptions
 	startingChats     sync.Map
+	closingChats      sync.Map       // session ID → close cleanup in flight
 	starting          sync.WaitGroup // session launches that outlive a request
 	chatLifecycle     sync.Mutex     // serializes resume claims with settling dead chats
 	verifiedEndpoints sync.Map       // worker.json path → mod time of an endpoint whose worker answered

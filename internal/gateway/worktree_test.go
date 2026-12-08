@@ -235,6 +235,7 @@ func TestNewWorktreeSessionSharesTheProjectAndCloseRemovesIt(t *testing.T) {
 	if w := call("PATCH", "/api/sessions/"+other.ID, `{"closed":true}`); w.Code != 200 {
 		t.Fatalf("close: %d %s", w.Code, w.Body)
 	}
+	g.operations.Wait()
 	if _, err := os.Stat(info.Directory); !os.IsNotExist(err) {
 		t.Fatalf("clean merged worktree kept: %v", err)
 	}

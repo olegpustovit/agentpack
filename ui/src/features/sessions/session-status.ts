@@ -49,7 +49,7 @@ export function waitingDetail(items: WaitItem[], chatName: (id: string) => strin
 }
 
 export function sessionGlyphState(session: ListedSession): "running" | "stopped" | "idle" | "waiting" | "restarting" | "offline" | "needsYou" | "starting" {
-  if (session.archived_at) return "stopped"
+  if (session.closed_at || session.archived_at) return "stopped"
   if (session.offline) return "offline"
   if (isStarting(session)) return "starting"
   // A stopped chat is idle: its next message resumes it. A stale needs_you on it can't be answered any more.

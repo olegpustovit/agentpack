@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
@@ -107,7 +107,7 @@ export function SessionList() {
   type Shown = { family: Family; chats: Family["chats"]; open: boolean }
   function show(family: Family): Shown | undefined {
     if (!listed(family.root)) return undefined
-    const chats = family.chats.filter((chat) => listed(chat.session))
+    const chats = family.chats.filter((chat) => listed(chat.session) && (query || !chat.session.closed_at))
     if (query) {
       const hits = chats.filter((chat) => matchesFind(chat.session, query, family.root))
       return hits.length || matchesFind(family.root, query) ? { family, chats: hits.length ? hits : chats, open: hits.length > 0 } : undefined
@@ -127,13 +127,13 @@ export function SessionList() {
   const tabStop = routeRoot && !query && open !== rowKey(routeRoot) ? rowKey(routeRoot) : routeRow ? routeKey : visible[0] && rowKey(visible[0].family.root)
 
   function openRow(row: ListedSession, replace = false) {
-    void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: true, replace })
+    void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: (prev: Record<string, unknown>) => ({ ...prev, sub: undefined }), replace })
   }
 
   function closeRows(targets: ListedSession[]) {
     const keys = new Set(targets.map(rowKey))
     if (routeKey && keys.has(routeKey)) {
-      const next = visible.map((entry) => entry.family.root).find((other) => !keys.has(rowKey(other)))
+      const next = visible.map((entry) => entry.family.root).find((other) => !other.closed_at && !keys.has(rowKey(other)))
       if (next) openRow(next, true)
       else void navigate({ to: "/sessions", search: true, replace: true })
     }
@@ -148,6 +148,22 @@ export function SessionList() {
     if (targets.some((target) => sessionRules(target).busy)) setConfirm({ kind: "close", rows: targets })
     else closeRows(targets)
   }
+
+  const onCloseShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if ((event.key !== "Backspace" && event.key !== "Delete") || !(isMac ? event.metaKey : event.ctrlKey) ||
+        event.altKey || event.shiftKey || event.isComposing || event.repeat || event.defaultPrevented) return
+    if (confirm || (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]'))) return
+    const focused = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-row-key]") : undefined
+    const row = focused && nav.current?.contains(focused) ? byKey.get(focused.dataset.rowKey ?? "") : routeRow
+    if (!row || !sessionRules(row).close) return
+    event.preventDefault()
+    event.stopPropagation()
+    requestClose(row)
+  })
+  useEffect(() => {
+    window.addEventListener("keydown", onCloseShortcut, true)
+    return () => window.removeEventListener("keydown", onCloseShortcut, true)
+  }, [])
 
   // Ranges follow the rows as shown, families included.
   function pickTo(key: string, origin = anchor ?? routeKey) {
@@ -187,9 +203,6 @@ export function SessionList() {
     } else if (event.key === "F2" && sessionRules(row).rename) {
       event.preventDefault()
       setRenamingKey(rowKey(row))
-    } else if ((event.key === "Backspace" || event.key === "Delete") && (isMac ? event.metaKey : event.ctrlKey) && sessionRules(row).close) {
-      event.preventDefault()
-      requestClose(row)
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
       const next = Math.min(Math.max(current + (event.key === "ArrowDown" ? 1 : -1), 0), elements.length - 1)
@@ -265,7 +278,7 @@ export function SessionList() {
       <div key={key}>
         {row(family.root, family.title, {
           needsBelow: family.needsYou,
-          family: family.chats.length ? { count: family.chats.length, open: isOpen, toggle: () => setOpen(isOpen ? undefined : key) } : undefined,
+          family: chats.length ? { count: chats.length, open: isOpen, toggle: () => setOpen(isOpen ? undefined : key) } : undefined,
         })}
         {isOpen && (
           <div role="group" aria-label={`Chats started from ${family.title}`}>
