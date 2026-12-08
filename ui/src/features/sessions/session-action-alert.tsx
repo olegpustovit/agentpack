@@ -1,4 +1,4 @@
-import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent, useDismiss } from "@/components/kit/overlays"
 import { harnessName, plural } from "@/lib/format"
 import { rowKey, sessionLabel, type ListedSession } from "./group"
 import { sessionRules } from "./rules"
@@ -12,6 +12,7 @@ export function SessionActionAlert({ kind, rows, name, onClose, onConfirm }: {
   onClose: () => void
   onConfirm: () => void
 }) {
+  const dismiss = useDismiss(onClose)
   const verb = { close: "Close", stop: "Stop", restart: "Restart" }[kind]
   const busy = kind === "close" ? rows.filter((row) => sessionRules(row).busy) : rows
   const title = name ? `${verb} ${name}?`
@@ -22,7 +23,7 @@ export function SessionActionAlert({ kind, rows, name, onClose, onConfirm }: {
     : kind === "stop" ? "Stopped sessions stay in the list so you can resume them."
     : "The current turn may end unless the agent can resume."
   return (
-    <ConfirmAlert open onOpenChange={(open) => { if (!open) onClose() }}>
+    <ConfirmAlert {...dismiss}>
       <ConfirmAlertContent title={title} destructiveLabel={label} onConfirm={onConfirm} description={(
         <>
           {description}

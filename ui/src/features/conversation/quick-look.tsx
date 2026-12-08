@@ -1,8 +1,10 @@
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { useDismiss } from "@/components/kit/overlays"
 
 export function QuickLook({ src, label, onClose }: { src: string; label: string; onClose: () => void }) {
+  const dismiss = useDismiss(onClose)
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+    <Dialog {...dismiss}>
       <DialogContent
         data-slot="quick-look"
         showCloseButton={false}
@@ -10,7 +12,7 @@ export function QuickLook({ src, label, onClose }: { src: string; label: string;
         onKeyDown={(event) => {
           if (event.key !== " ") return
           event.preventDefault()
-          onClose()
+          dismiss.onOpenChange(false)
         }}
       >
         <DialogTitle className="sr-only">{label}</DialogTitle>

@@ -34,8 +34,8 @@ removed peer's samples stay until its rows are cleared. Cursor
 reports neither, so its turns count without tokens, and an agent that reports no
 cost shows "—", never $0. Sessions from before the counters existed are not
 backfilled. A gateway re-reads an agent's limits after its turns, at most every five
-minutes per agent, and the Limits pane asks each online peer to refresh while open.
-Limits shows each agent's tightest window from its newest usable reading. A
+minutes per agent, and the Usage page asks each online peer to refresh while open.
+Usage shows each agent's tightest window, and up to two more, from its newest usable reading. A
 reading can remain visible after its reset until a new one arrives. One login
 can be shared by several machines. An Antigravity window nobody has used yet
 has no reset date and reads `starts on first use`.
