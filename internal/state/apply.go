@@ -584,13 +584,17 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 			return false, "", err
 		}
 	}
-	// The same legacy account can be backfilled on multiple peers at different
-	// times. A late backfill must never rebind a recreated account to old data.
+	hlc, node := c.ColVersion, c.Node
+	// Legacy backfills inherit the creation stamp so they cannot outlive a reset.
 	if c.Table == "users" && c.Column == "incarnation" {
 		if id, ok := c.value.(string); ok && strings.HasPrefix(id, "legacy:") {
-			var match bool
-			err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND (incarnation='' OR incarnation=?) AND 'legacy:'||hex(json_array(email,created_at))=?)", c.keys[0], id, id).Scan(&match)
-			if err != nil || !match {
+			err := tx.QueryRowContext(ctx, `SELECT creation.hlc,creation.node FROM users
+			JOIN field_clock AS creation ON creation."table"='users' AND creation.pk=? AND creation."column"='-row'
+			WHERE email=? AND incarnation='' AND 'legacy:'||hex(json_array(email,created_at))=?`, c.PK, c.keys[0], id).Scan(&hlc, &node)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, "", nil
+			}
+			if err != nil {
 				return false, "", err
 			}
 		}
@@ -608,7 +612,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	}
 	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
 
-	if row.deleted && !row.accepts(c.ColVersion, c.Node, version) {
+	if row.deleted && !row.accepts(hlc, node, version) {
 		return false, "", nil
 	}
 	if revision < current.revision || revision == current.revision && !current.accepts(c.ColVersion, c.Node, version) {
@@ -638,7 +642,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
 	VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT("table",pk,"column") DO UPDATE SET
 	hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted`,
-		c.Table, c.PK, c.Column, c.ColVersion, c.Node, c.SiteID, version, revision, deleted); err != nil {
+		c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision, deleted); err != nil {
 		return false, "", err
 	}
 	if strings.HasPrefix(c.Table, "registry_") {
