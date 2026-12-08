@@ -34,7 +34,7 @@ func buildFixture(t *testing.T, grant string) (string, *state.Store, runtimecrew
 	ctx := t.Context()
 	node, err := s.NodeID(ctx)
 	buildOK(t, err)
-	_, err = s.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner-a')")
+	_, err = s.DB.Exec("INSERT INTO users(email,incarnation,role) VALUES ('owner@example.com','owner-a','owner')")
 	buildOK(t, err)
 	_, err = s.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
 	buildOK(t, err)

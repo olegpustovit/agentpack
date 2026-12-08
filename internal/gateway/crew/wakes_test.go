@@ -38,7 +38,7 @@ func wakeFixture(t *testing.T) (*WakeScheduler, *time.Time, state.CrewAgent, sta
 	ctx := t.Context()
 	node, err := store.NodeID(ctx)
 	wakeOK(t, err)
-	_, err = store.DB.ExecContext(ctx, "INSERT INTO users(email,incarnation) VALUES ('owner@example.test',?),('other@example.test','other')", wakeOwner)
+	_, err = store.DB.ExecContext(ctx, "INSERT INTO users(email,incarnation,role) VALUES ('owner@example.test',?,'owner'),('other@example.test','other','owner')", wakeOwner)
 	wakeOK(t, err)
 	_, err = store.DB.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
 	wakeOK(t, err)
