@@ -661,15 +661,19 @@ func TestProxyUsesAuthenticatedAccountInsteadOfCallerHeader(t *testing.T) {
 		got := make(chan string, 1)
 		agentHeaders := make(chan string, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(mesh.StartChatHeader) != "" {
+				t.Error("proxy forwarded a caller-provided chat ID")
+			}
 			agentHeaders <- r.Header.Get("X-Agentpack-Agent") + "/" + r.Header.Get("X-Agentpack-Browser")
 			got <- r.Header.Get("X-Agentpack-User")
 			w.WriteHeader(204)
 		}))
 		target, _ := url.Parse(server.URL)
 		g, _ := identityGateway(t, t.TempDir(), nil)
-		r := httptest.NewRequest("POST", "http://localhost/api/sessions/session-example/stop", nil)
+		r := httptest.NewRequest("POST", "http://localhost/api/sessions", nil)
 		r.Header.Set("X-Agentpack-User", "forged@example.com")
 		r.Header.Set("X-Agentpack-Agent", "forged")
+		r.Header.Set(mesh.StartChatHeader, "session-forged")
 		wantAgent := "/"
 		if account {
 			// A browser account's agent is named, and does not carry the browser's new-folder right.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -397,6 +399,93 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 	args["directory"], args["parent_id"] = directory, "session-caller"
 	if result, text := callTool(t, client, "start_session", args); !result.IsError || !strings.Contains(text, "without parent_id") {
 		t.Fatalf("conflicting parent accepted: %s", text)
+	}
+}
+
+func TestChatAgentStartsStandaloneChatAcrossMesh(t *testing.T) {
+	const caller = "session-caller"
+	source := newOAuthHarness(t)
+	token := chatFixture(t, source, caller, "")
+	sourceID, err := source.gateway.store.NodeID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, origin := identityGateway(t, t.TempDir(), func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		return info.ID, nil
+	})
+	remoteID, err := remote.store.NodeID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.options.Library.Store = replicaStore(t)
+	if err := remote.options.Library.Store.EnrollPeer(sourceID); err != nil {
+		t.Fatal(err)
+	}
+	// Seed the receiver's view of the calling chat and two chats the peer cannot name as its own.
+	for _, row := range []struct{ id, email, node string }{
+		{caller, testBrowserEmail, sourceID},
+		{"session-other-node", testBrowserEmail, remoteID},
+		{"session-other-account", "other@example.com", sourceID},
+	} {
+		owner := session.BrowserActor(row.email)
+		if err := session.UpsertSession(t.Context(), remote.store.DB, session.SessionInfo{ID: row.id, StartedBy: &owner, Transport: "acp", Harness: "claude"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := remote.store.DB.Exec("UPDATE sessions SET node_id=? WHERE id=?", row.node, row.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var identity mesh.Identity
+	identity.Node.StableID = sourceID
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remote.ServePeer(w, r, nil, identity)
+	}))
+	t.Cleanup(peer.Close)
+	target, err := url.Parse(peer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.gateway.mcpNodes = func(node string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if node != remoteID {
+				t.Errorf("start routed to %q, want %q", node, remoteID)
+			}
+			mesh.ProxyTo(w, r, source.gateway, node, target)
+		})
+	}
+	directory := seedFolder(t, remote.options.Home)
+	checkRow := func(id, want string) {
+		t.Helper()
+		remote.starting.Wait()
+		info, err := session.StoredSession(t.Context(), remote.store.Reader, id)
+		if err != nil || info.ParentID != "" || info.OriginID != want {
+			t.Fatalf("remote start %s: parent=%q origin=%q, want origin=%q, err=%v", id, info.ParentID, info.OriginID, want, err)
+		}
+	}
+	client := mcpClient(t, source, token)
+	args := map[string]any{"directory": directory, "agent": "codex", "top_level": true, "node": remoteID}
+	for _, model := range []string{"", "codex-selected"} {
+		args["model"] = model
+		result, message := callTool(t, client, "start_session", args)
+		var started struct{ ID string }
+		if result.IsError || json.Unmarshal([]byte(message), &started) != nil || started.ID == "" {
+			t.Fatalf("routed start with model %q: %s", model, message)
+		}
+		checkRow(started.ID, caller)
+	}
+	for _, claimed := range []string{"session-other-node", "session-other-account", "session-not-replicated"} {
+		body := network.MustRawJSON(map[string]string{"directory": directory, "harness": "codex", "transport": "acp"})
+		r := httptest.NewRequest(http.MethodPost, origin.String()+"/api/sessions", strings.NewReader(string(body)))
+		r.Header.Set("X-Agentpack-User", testBrowserEmail)
+		r.Header.Set("X-Agentpack-Agent", "claude")
+		r.Header.Set("X-Agentpack-Chat", claimed)
+		w := httptest.NewRecorder()
+		remote.ServePeer(w, r, nil, identity)
+		var started session.SessionInfo
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &started) != nil || started.ID == "" {
+			t.Fatalf("peer start claiming %s: %d %s", claimed, w.Code, w.Body)
+		}
+		checkRow(started.ID, "")
 	}
 }
 
