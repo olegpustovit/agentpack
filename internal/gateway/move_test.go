@@ -310,6 +310,10 @@ func TestMoveClonesTheProjectOnATargetWithoutIt(t *testing.T) {
 func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
 	p := newMovePair(t)
 	main, _ := moveRepo(t)
+	write(t, filepath.Join(main, "committed.txt"), "commit ahead of origin\n")
+	git(t, main, "add", "committed.txt")
+	git(t, main, "commit", "-qm", "second")
+	head := git(t, main, "rev-parse", "HEAD")
 	const origin = "https://github.com/acme/private.git"
 	git(t, main, "remote", "set-url", "origin", origin)
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file") // Reject HTTPS without depending on the network.
@@ -324,6 +328,10 @@ func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
 		t.Fatalf("handover=%t, full bundles=%d, notices=%v %v", row.NodeID == p.bID, p.fullRequests.Load(), codes, notice)
 	}
 	fileIs(t, filepath.Join(row.Directory, "README.md"), "edited")
+	fileIs(t, filepath.Join(row.Directory, "committed.txt"), "commit ahead of origin\n")
+	if got := git(t, row.Directory, "rev-list", "--count", "HEAD"); got != "2" || git(t, row.Directory, "rev-parse", "HEAD") != head {
+		t.Fatalf("restored worktree has %s commits and must be at %s", got, head)
+	}
 	if remote := git(t, row.WorktreeOf, "remote", "get-url", "origin"); remote != origin {
 		t.Errorf("the restored project's origin is %q, want %q", remote, origin)
 	}
