@@ -136,10 +136,10 @@ function MachineLine({ node, schema, mesh, running, version, enrolled, outdated,
   ].filter(Boolean).join(" · ")
   const name = cn("truncate", !node.online && "text-(--text2)")
   return (
-    <li className={cn(table, "text-(length:--t-body)")}>
+    <li data-context-copy className={cn(table, "text-(length:--t-body)")}>
       <span className="min-w-0 max-[760px]:w-full" title={mesh.detail}>
         {linked
-          ? <Link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "block font-bold hover:bg-(--press)")}>{node.name}</Link>
+          ? <Link data-context-label="Open machine" data-context-copy-link to="/machines/$machine" params={{ machine: node.id }} className={cn(name, "block font-bold hover:bg-(--press)")}>{node.name}</Link>
           : <span className={cn(name, "block")}>{node.name}</span>}
         {words && <Pending pending={enrolling} className="block truncate text-(length:--t-meta) text-(--text2)">{words}</Pending>}
         {active && <Working label={updateJobLabel(job)} since={job.startedAt} />}

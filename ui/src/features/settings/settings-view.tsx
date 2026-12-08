@@ -6,7 +6,7 @@ import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { identityQuery } from "@/features/machines/queries"
 import { statusQuery } from "@/features/status/queries"
 import { Chapter } from "@/features/system/system-page"
-import { Disclosure, Group, OnOff, Row, Word, Words } from "@/features/system/row"
+import { Group, OnOff, Row, Word, Words } from "@/features/system/row"
 import { terminalPool } from "@/features/terminal/pool"
 import { screenReaderEnabled, setScreenReaderEnabled } from "@/features/terminal/screen-reader"
 import { useGatewayActions } from "./actions"
@@ -14,7 +14,7 @@ import { AgentDefaultsRows } from "./agent-rows"
 import { issuesQuery } from "./diagnostics-model"
 import { NotificationRows } from "./push-rows"
 import { allowListLabel } from "./model"
-import { PublicAccessRows } from "./public-access"
+import { PublicAccessRow } from "./public-access"
 import { settingsQuery } from "./queries"
 import { applyTheme, currentTheme, type Theme } from "./theme"
 import { Vault } from "./connections-pane"
@@ -27,6 +27,7 @@ const DiagnosticsPane = lazy(() => import("./diagnostics-pane").then((module) =>
 export function SettingsSection() {
   return (
     <Chapter id="settings" title="Settings">
+      <div className="ledger">
       <Appearance />
       <div id="agents" className="scroll-mt-(--s5)"><Group title="New chats"><AgentDefaultsRows /></Group></div>
       <div id="notifications" className="scroll-mt-(--s5)"><Group title="Notifications"><NotificationRows /></Group></div>
@@ -34,6 +35,7 @@ export function SettingsSection() {
       <Sharing />
       <Problems />
       <Account />
+      </div>
     </Chapter>
   )
 }
@@ -51,10 +53,10 @@ function Appearance() {
   useSyncExternalStore(subscribe, () => dark().matches)
   return (
     <Group title="This browser">
-      <Row label="Theme">
+      <Row lead label="Theme">
         <Words label="Theme" value={theme} items={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} onChange={(next) => { applyTheme(next); setTheme(next) }} />
       </Row>
-      <Row label="Screen reader terminal">
+      <Row lead label="Screen reader terminal">
         <OnOff label="Screen reader terminal" on={screenReader} onChange={(on) => {
           setScreenReaderEnabled(on)
           setScreenReader(on)
@@ -76,14 +78,10 @@ function Sharing() {
   return (
     <div id="sharing" className="scroll-mt-(--s5)">
       <Group title="Network">
-        <Row label="Tailscale" note={enabled ? allowListLabel(settings.data.allowed_peers) : undefined}>
+        <Row lead label="Tailscale" note={enabled ? allowListLabel(settings.data.allowed_peers) : undefined}>
           <OnOff label="Tailscale sharing" on={enabled} busy={sharing.isPending} onChange={canManage ? (on) => sharing.mutate(on) : undefined} />
         </Row>
-        {access && (
-          <Disclosure label="Public access" value={access.enabled ? "On" : "Off"} note={access.enabled ? access.origin : access.candidate ? "A proxy forwards here: check the address" : undefined}>
-            <PublicAccessRows access={access} canManage={canManage} />
-          </Disclosure>
-        )}
+        {access && <PublicAccessRow access={access} canManage={canManage} />}
       </Group>
     </div>
   )
@@ -118,11 +116,9 @@ function Account() {
   const email = status?.email || identity?.auth || ""
   return (
     <Group title="Account">
-      <Row label={email || "Signed in"} note={identity && settings && `agentpack ${identity.node.version} · ${settings.platform}`}>
+      <Row label={email || "Signed in"} note={identity && settings && `agentpack ${identity.node.version} · ${settings.platform}`}
+        detail={<Pending pending={signOut.isPending && signOut.input === "all"}><Word onClick={() => setConfirm(true)}>Sign out everywhere…</Word></Pending>}>
         <Pending pending={signOut.isPending && signOut.input === "current"}><Word onClick={() => { if (!signOut.isPending) signOut.mutate("current") }}>Sign out</Word></Pending>
-      </Row>
-      <Row label="Every browser and connected assistant">
-        <Pending pending={signOut.isPending && signOut.input === "all"}><Word onClick={() => setConfirm(true)}>Sign out everywhere…</Word></Pending>
       </Row>
       <ConfirmAlert open={confirm} onOpenChange={setConfirm}>
         <ConfirmAlertContent

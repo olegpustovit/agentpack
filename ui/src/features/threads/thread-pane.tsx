@@ -1,3 +1,4 @@
+import { contextActions, pasteText } from "@/components/kit/context-actions"
 import { useQuery } from "@tanstack/react-query"
 import { Link, Navigate, useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
@@ -7,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
 import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
 import type { ThreadItem } from "@/features/conversation/model"
-import { ThreadView } from "@/features/conversation/thread-view"
+import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
 import { crewErrorText, projectLabel, useCrewAgents, type CrewAgent } from "@/features/crew/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
@@ -398,7 +399,7 @@ function Conversation({ threadId }: { threadId: string }) {
             onConfirm={() => { setConfirmDelete(false); deleteThread.mutate(thread.id); void navigate({ to: "/agents" }) }} />}
         </ConfirmAlert>
 
-        <div ref={scrollRef} tabIndex={0} aria-label="Conversation"
+        <div ref={scrollRef} data-motion="transcript" tabIndex={0} aria-label="Conversation"
           className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
             {!provisional && (detail.isPending && !known || itemsQuery.isPending && !itemsQuery.data) && !error && <RowSkeleton lines={2} className="px-0" />}
@@ -419,6 +420,10 @@ function Conversation({ threadId }: { threadId: string }) {
               </div>
             )}
             <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
+              onQuote={unavailable ? undefined : (text) => {
+                changeDraft(draft + (draft ? "\n\n" : "") + quoteMessage(text) + "\n")
+                inputRef.current?.focus()
+              }}
               custom={(viewItem) => {
                 if (viewItem.kind === "crew-post-failed") {
                   const { error, retry } = viewItem.data as NonNullable<CrewItem["failure"]>
@@ -521,7 +526,7 @@ function Conversation({ threadId }: { threadId: string }) {
                 <Banner className="max-w-(--measure)">{thread.archived_at ? "Read-only" : "No such thread."}</Banner>
               </div>
             )}
-            <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+            <div {...contextActions(() => unavailable ? [] : [{ label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, changeDraft) }])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
               <div className="flex w-full max-w-(--measure) flex-col">
                 <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
                   <ComposerHintsMenu id="thread-hints-list" activeIndex={activeHint} title="Agents" hints={hints} onPick={pickHint} />

@@ -10,13 +10,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
-  ContextMenu,
-  ContextMenuCheckboxItem,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
-import {
   Dialog,
   DialogClose,
   DialogContent,
@@ -179,46 +172,6 @@ export function MenuItem({
       {shortcut && <Kbd className="ml-(--s6) font-(family-name:--font)">{shortcut}</Kbd>}
     </DropdownMenuItem>
   );
-}
-
-// Base UI leaves a context menu's focus on its list; focus the first enabled item once it opens.
-export function RowContextMenu(props: ComponentProps<typeof ContextMenu>) {
-  return (
-    <ContextMenu
-      onOpenChangeComplete={(open) => {
-        if (open) document.querySelector<HTMLElement>('[data-slot="context-menu-content"] [role="menuitem"]:not([aria-disabled="true"])')?.focus();
-      }}
-      {...props}
-    />
-  );
-}
-
-export const RowContextMenuTrigger = ContextMenuTrigger;
-
-export function RowContextMenuContent({ className, ...props }: ComponentProps<typeof ContextMenuContent>) {
-  return (
-    <ContextMenuContent className={cn(menuSurface, className)} {...props} />
-  );
-}
-
-export function RowContextMenuItem({
-  icon: _icon,
-  shortcut,
-  children,
-  className,
-  ...props
-}: ComponentProps<typeof ContextMenuItem> & { icon?: ReactNode; shortcut?: string }) {
-  return (
-    <ContextMenuItem className={cn(menuRow, className)} {...props}>
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {shortcut && <Kbd className="ml-(--s6) font-(family-name:--font)">{shortcut}</Kbd>}
-    </ContextMenuItem>
-  );
-}
-
-// A toggle row; the check sits at the trailing edge and the menu stays open when it flips.
-export function RowContextMenuCheckboxItem({ className, ...props }: ComponentProps<typeof ContextMenuCheckboxItem>) {
-  return <ContextMenuCheckboxItem className={cn(menuRow, "pr-8", className)} {...props} />;
 }
 
 // Row ⋯ affordance: visible on hover or selection (parent row sets group/row).

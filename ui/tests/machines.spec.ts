@@ -79,7 +79,7 @@ test("Worktree settings let you change the folder before creating a worktree", a
     return route.fulfill({ json: { folder, clean_after: "7d" } })
   })
   await page.goto("/machines/n2")
-  await expect(page.getByRole("combobox", { name: "Clean up idle worktrees" })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Clean up idle worktrees/ })).toBeVisible()
   await page.getByRole("button", { name: "Change…" }).click()
   await page.getByRole("textbox", { name: "Folder" }).fill("/data/worktrees")
   await page.getByRole("button", { name: "Save", exact: true }).click()

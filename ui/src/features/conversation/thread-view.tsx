@@ -2,11 +2,11 @@ import { isPreviewImage } from "./composer-attach"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 // virtual-core is pinned exactly: React Compiler refuses @tanstack/react-virtual, so this drives its private _didMount/_willUpdate (virtualizer.test.ts).
 import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, type VirtualItem } from "@tanstack/virtual-core"
-import { RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
+import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { Button } from "@/components/ui/button"
 import { Pending, Working } from "@/components/kit/feedback"
 import { LOCAL } from "@/lib/api"
-import { copyText, useCopied } from "@/lib/hud"
+import { useCopied } from "@/lib/hud"
 import { SignInCard } from "@/features/agents/sign-in"
 import { cn } from "@/lib/utils"
 import type { GoalState } from "@/lib/api-types"
@@ -127,7 +127,7 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
         const label = item.name || `image ${index + 1}`
         if (src && item.kind !== "file") {
           return (
-            <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} className="p-0" onClick={() => setQuickLook(index)}>
+            <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} data-context-label="Preview" className="p-0" onClick={() => setQuickLook(index)}>
               <img src={src} alt={item.name ?? ""} width={item.width} height={item.height} className="max-h-80 max-w-full  object-contain" />
             </button>
           )
@@ -353,6 +353,8 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
   const scriptResult = showScriptOutput && lastResult && (lastResult.error
     ? (lastResult.line ? `Line ${lastResult.line}: ${lastResult.error}` : lastResult.error)
     : JSON.stringify(lastResult.result, null, 2))
+  const toolDetails = useRef<HTMLDetailsElement>(null)
+  const toggleTool = () => toolDetails.current?.querySelector("summary")?.click()
   const scriptLabel = script ? scriptSummary(calls, running, lastResult?.error) : undefined
   const row = (
     <details
@@ -360,6 +362,11 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       onToggle={onToggle}
       data-slot={script ? "script-card" : hasDiff ? "tool-diff-block" : terminalBody ? "tool-terminal-block" : "tool-row"}
       data-tool-row=""
+      {...contextActions(() => [
+        { label: open ? "Collapse" : "Expand", run: toggleTool },
+        copyAction("Copy", title),
+      ])}
+      ref={toolDetails}
       className="text-(length:--fs-sm)"
     >
       <summary title={scriptLabel} className={cn(toolSummaryClass, script && (lastResult?.error ? "text-(--danger-word)" : "text-(--text-2)"))}>
@@ -433,7 +440,10 @@ function ThoughtBlock({ text }: { text: string }) {
   const [more, setMore] = useState(false)
   const steps = thoughtSteps(text)
   return (
-    <div data-slot="thought-block" className="py-(--s1) text-(length:--fs-sm) leading-snug text-(--fg3)">
+    <div data-slot="thought-block" tabIndex={-1} {...contextActions(() => [
+      ...(!steps.length ? [{ label: more ? "Collapse" : "Expand", run: () => setMore((open) => !open) }] : []),
+      copyAction("Copy", text),
+    ])} className="py-(--s1) text-(length:--fs-sm) leading-snug text-(--fg3)">
       {steps.length ? <p>{steps.join(" · ")}</p> : (
         <button
           type="button"
@@ -529,6 +539,14 @@ function base(path: string) {
   return path.split("/").filter(Boolean).at(-1) ?? path
 }
 
+// A folded row's menu: Expand or Collapse through its summary (so the unfold motion plays), and Copy its line.
+const foldActions = (open: boolean, line: string) => ({
+  onContextMenu: (event: React.MouseEvent<HTMLDetailsElement>) => {
+    const summary = event.currentTarget.querySelector(":scope>summary")
+    contextActions(() => [{ label: open ? "Collapse" : "Expand", run: () => (summary as HTMLElement | null)?.click() }, copyAction("Copy", line)]).onContextMenu(event)
+  },
+})
+
 // Two or more reads, searches and listings in a row fold into one line naming what was looked at.
 function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: ThreadItem) => boolean }) {
   const { open, onToggle } = useOpen(false)
@@ -542,7 +560,7 @@ function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: Threa
     return toolTitle(tool).replace(/^(Read file|Search for|List files in) /i, "").replace(/^'|'$/g, "")
   }))]
   return (
-    <details data-slot="explore-row" open={open} onToggle={onToggle} className="text-(length:--fs-sm)">
+    <details data-slot="explore-row" open={open} onToggle={onToggle} {...foldActions(open, `Explored ${names.join(", ")}`)} className="text-(length:--fs-sm)">
       <summary className={toolSummaryClass}>
         <span className="shrink-0 text-(--fg)">Explored</span>
         <span className="min-w-0 flex-1 truncate text-(--fg2)"><span className="sr-only"> </span>{names.join(", ")}</span>
@@ -579,7 +597,7 @@ function ActivityGroup({ items, end, fresh, machine, sessionId }: { items: Threa
   }
   return (
     <>
-      <details data-slot="tool-group" open={open} onToggle={onToggle} className="text-(length:--t-small) text-(--text2)">
+      <details data-slot="tool-group" open={open} onToggle={onToggle} {...foldActions(open, detail || title)} className="text-(length:--t-small) text-(--text2)">
         <summary aria-expanded={open} className={toolSummaryClass}>
           <span className="min-w-0 truncate tabular-nums">{detail || title}</span>
           {failed > 0 && <span className="shrink-0 font-semibold text-(--danger)">{failed} failed</span>}
@@ -613,30 +631,17 @@ function MessageContextMenu({
 }) {
   if (!text.trim()) return children
   return (
-    <RowContextMenu>
-      <RowContextMenuTrigger className="min-w-0 select-text">{children}</RowContextMenuTrigger>
-      <RowContextMenuContent>
-        <RowContextMenuItem onClick={() => void copyText(text)}>
-          Copy
-        </RowContextMenuItem>
-        {onQuote && (
-          <RowContextMenuItem onClick={() => onQuote(text)}>
-            Quote in reply
-          </RowContextMenuItem>
-        )}
-        {onFork && (
-          <RowContextMenuItem onClick={onFork}>
-            Fork conversation
-          </RowContextMenuItem>
-        )}
-        {onRetry && (
-          <RowContextMenuItem onClick={onRetry}>
-            Retry last message
-          </RowContextMenuItem>
-        )}
-      </RowContextMenuContent>
-    </RowContextMenu>
+    <div tabIndex={-1} className="min-w-0 select-text" {...contextActions(() => messageActions(text, onQuote, onFork, onRetry))}>{children}</div>
   )
+}
+
+function messageActions(text: string, onQuote?: (text: string) => void, onFork?: () => void, onRetry?: () => void) {
+  return text.trim() ? [
+    copyAction("Copy", text),
+    ...(onQuote ? [{ label: "Quote in reply", run: () => onQuote(text) }] : []),
+    ...(onFork ? [{ label: "Fork conversation", run: onFork }] : []),
+    ...(onRetry ? [{ label: "Retry last message", run: onRetry }] : []),
+  ] : []
 }
 
 const wordAction = "h-full font-bold text-(--text) hover:bg-(--press)"
@@ -667,13 +672,13 @@ function AgentBlock({
   const actions = text && !streaming
   const [copied, copy] = useCopied()
   return (
-    <div data-slot="agent-message" className="group relative">
+    <div data-slot="agent-message" {...contextActions(() => messageActions(text, onQuote, onFork, onRetry))} className="group relative">
       <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork} onRetry={onRetry}>
         <AgentMessageBody text={text} streaming={streaming} filePrefix={filePrefix} />
       </MessageContextMenu>
       {actions && (
         <div data-slot="answer-actions" className="flex h-5 items-center gap-5 text-(length:--t-meta) text-(--text2) opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden">
-          <button type="button" className={wordAction} onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>
+          <button type="button" className={wordAction} data-context-label="Copy" onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>
           {onQuote && <button type="button" className={wordAction} aria-label="Quote in reply" onClick={() => onQuote(text)}>Quote</button>}
           {onRetry && <button type="button" className={wordAction} aria-label="Retry last message" onClick={onRetry}>Retry</button>}
           {onFork && <button type="button" className={wordAction} aria-label="Fork conversation" onClick={onFork}>Fork</button>}
@@ -986,7 +991,8 @@ export function ThreadView({
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
   const signIn = signInNotice(items)
   const startFailure = items.findLast((item) => item.kind === "divider")
-  const fresh = (item: ThreadItem) => animateAfter !== undefined && item.seq !== undefined && item.seq > animateAfter
+  // A send still on its way is as new as it gets (motion.ts lifts it once by its id).
+  const fresh = (item: ThreadItem) => animateAfter !== undefined && (item.seq === undefined ? Boolean(item.pending) : item.seq > animateAfter)
   const permission = (item: ThreadItem) => (
     <fieldset disabled={readOnly} className="min-w-0">
       <PermissionCard item={item} machine={machine} sessionId={sessionId} readOnly={readOnly} agent={agent} />
@@ -1125,7 +1131,7 @@ export function ThreadView({
     // The compaction block is the one divider for a compaction; the notice would repeat it.
     const isLastAgent = entry === lastAgent
     return (
-      <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
+      <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} data-send={entry.pending ? entry.sendId ?? "queued" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
         {custom?.(entry) ?? <ThreadItemView
           item={entry === signIn && authHarness && !(entry.data as NoticePayload).harness
             ? { ...entry, data: { ...(entry.data as NoticePayload), harness: authHarness, description: "Sign in again to continue this chat." } }

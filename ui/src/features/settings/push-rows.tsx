@@ -50,7 +50,7 @@ export function NotificationRows() {
   const ask = () => Notification.requestPermission().then((result) => { setPermission(result); return result })
   const on = (change.isPending ? change.input?.on : undefined) ?? (blocker ? permission === "granted" : Boolean(subscription))
   const toggle = (kind: AlertKind, label: string) => (
-    <Row label={label} indent>
+    <Row lead label={label} indent>
       <OnOff label={label} on={prefs[kind]} onChange={(next) => {
         const updated = { ...prefs, [kind]: next }
         saveNotifyPrefs(updated)
@@ -64,7 +64,7 @@ export function NotificationRows() {
   if (!blocker && subscription === undefined) return <RowSkeleton />
   return (
     <>
-      <Row label="Notify this device" note={blocker ? "Only while a tab is open." : on ? "Arrives with every tab closed." : undefined}>
+      <Row lead label="Notify this device" note={blocker ? "Only while a tab is open." : on ? "Arrives with every tab closed." : undefined}>
         <OnOff label="Notify this device" on={on} busy={change.isPending}
           // A tab permission cannot be taken back from the page, so there is no switch to turn off.
           onChange={blocker ? (on ? undefined : () => void ask()) : (next) => change.mutate({ on: next, permission: next ? ask() : undefined })} />
@@ -75,7 +75,7 @@ export function NotificationRows() {
           {toggle("finished", "Turn finishes")}
           {more && toggle("limit", `A limit drops below ${LIMIT_WARN}%`)}
           {more && toggle("offline", "A machine goes offline")}
-          <Word aria-expanded={more} className="ms-(--s5)" onClick={() => setMore(!more)}>{more ? "Less" : "More"}</Word>
+          <Word aria-expanded={more} className="set-more ms-(--s5)" onClick={() => setMore(!more)}>{more ? "Less" : "More"}</Word>
           {subscription && !blocker && <Pending pending={test.isPending}><Word className="ms-(--s4)" onClick={() => { if (!test.isPending) test.mutate(subscription) }}>Send test</Word></Pending>}
         </>
       )}

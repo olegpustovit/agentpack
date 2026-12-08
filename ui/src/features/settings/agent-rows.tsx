@@ -41,14 +41,14 @@ export function AgentDefaultsRows() {
   const { agentpack_tools: tools, replace_subagents: replace, bypass_permissions: bypass, auto_approve_helpers: helpers, code_mode: code, remote_commands: remote } = { ...defaults.data, ...pending }
   const mine = settings?.can_manage !== false
   const toggle = (label: string, key: keyof AgentDefaults, on: boolean, note?: string, indent?: boolean) => (
-    <Row label={label} note={note} indent={indent}>
+    <Row lead label={label} note={note} indent={indent}>
       <OnOff label={label} on={on} busy={pending[key] !== undefined} onChange={mine ? (next) => save.mutate({ [key]: next }) : undefined} />
     </Row>
   )
   return (
     <>
       {bypass !== undefined && (
-        <Row label="Permissions" note={bypass ? "Run commands and edit files without asking." : undefined}>
+        <Row lead label="Permissions" note={bypass ? "Run commands and edit files without asking." : undefined}>
           {mine
             ? <Pending pending={pending.bypass_permissions !== undefined}><Words label="Permissions" value={bypass ? "never" : "ask"} items={[["ask", "Ask first"], ["never", "Never ask"]]} onChange={(next) => save.mutate({ bypass_permissions: next === "never" })} /></Pending>
             : <span className="text-(--text2)">{bypass ? "Never ask" : "Ask first"}</span>}
@@ -73,7 +73,7 @@ function Omp() {
   if (!installed && !linked) return null
   return (
     <div id="omp">
-      <Row label="Oh My Pi" detail={open && <Suspense fallback={<RowSkeleton lines={2} />}><OmpPane /></Suspense>}>
+      <Row className="set-plain" label="Oh My Pi" detail={open && <Suspense fallback={<RowSkeleton lines={2} />}><OmpPane /></Suspense>}>
         <Word aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : "Models"}</Word>
       </Row>
     </div>

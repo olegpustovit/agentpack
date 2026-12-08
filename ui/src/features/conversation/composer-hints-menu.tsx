@@ -1,3 +1,5 @@
+import { menuSurface } from "@/components/kit/overlays"
+import { cn } from "@/lib/utils"
 import type { ComposerHint } from "./composer-hints"
 
 // The matched part of a command, underlined.
@@ -36,7 +38,7 @@ export function ComposerHintsMenu({
   return (
     <div
       data-slot="composer-hints"
-      className={`menu-enter absolute left-0 z-20 w-full max-w-md overflow-y-auto  border-[0.5px] border-(--sep) bg-(--chrome) py-(--s2) shadow-(--shadow-pop) ${placement === "below" ? "top-full mt-(--s2) max-h-64" : "bottom-full mb-(--s2) max-h-80"}`}
+      className={cn(menuSurface, "menu-enter absolute left-0 z-20 w-full max-w-md overflow-y-auto", placement === "below" ? "top-full mt-(--s2) max-h-64" : "bottom-full mb-(--s2) max-h-80")}
       id={id}
       role="listbox"
       aria-label={title}

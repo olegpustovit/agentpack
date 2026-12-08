@@ -63,7 +63,7 @@ test("Limits shows replicated readings after machine discovery", async ({ page }
   await expect(page).toHaveURL(/\/system#usage$/)
   await expect(page.getByRole("region", { name: "Usage" }).locator('.row-skeleton').first()).toBeVisible()
   releaseNodes()
-  await expect(page.getByRole("list", { name: "CLIs" })).toContainText("63% left")
+  await expect(page.getByRole("list", { name: "Limits" })).toContainText("63% left")
 })
 
 test("startup and machine discovery show skeletons until their first data", async ({ page }) => {

@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Hash, Section } from "@/components/kit/data"
 import { Pending, RowSkeleton } from "@/components/kit/feedback"
-import { FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
+import { FormRow, PopupSelect } from "@/components/kit/forms"
+import { Group } from "@/features/system/row"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { StatusGlyph } from "@/components/kit/status-dot"
 import { Button } from "@/components/ui/button"
@@ -37,13 +38,13 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
     failed: (error, _, retry) => hud.error(`Couldn’t change who commits in this project. ${errorText(error)}`, retry, error),
   })
   if (needsGitUpdate(identities.error) || needsGitUpdate(resolved.error)) {
-    return <FormGroup title="Git"><FormRow label={<span className="flex items-center gap-(--s2)"><StatusGlyph state="needsUpdate" />Needs update</span>} description={`Update Agentpack on ${machineName} to choose who agents commit as.`} /></FormGroup>
+    return <Group title="Git"><FormRow label={<span className="flex items-center gap-(--s2)"><StatusGlyph state="needsUpdate" />Needs update</span>} description={`Update Agentpack on ${machineName} to choose who agents commit as.`} /></Group>
   }
   const failed = identities.error ?? resolved.error
-  if (failed) return <FormGroup title="Git"><FormRow label="Couldn’t load the Git identity" description={<>{errorText(failed)} {traceOf(failed) && <code>{traceOf(failed)}</code>}</>}>
+  if (failed) return <Group title="Git"><FormRow label="Couldn’t load the Git identity" description={<>{errorText(failed)} {traceOf(failed) && <code>{traceOf(failed)}</code>}</>}>
     <Button size="sm" onClick={() => { void identities.refetch(); void resolved.refetch() }}>Retry</Button>
-  </FormRow></FormGroup>
-  if (!identities.data || !resolved.data) return <FormGroup title="Git"><RowSkeleton /></FormGroup>
+  </FormRow></Group>
+  if (!identities.data || !resolved.data) return <Group title="Git"><RowSkeleton /></Group>
   const data = identities.data
   const current = resolved.data
   const binding = bind.isPending ? bind.input : undefined
@@ -66,7 +67,7 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
     "Running chats keep the identity they started with.",
   ].filter(Boolean).join(" ")
   return (
-    <FormGroup title="Git" footer={footer}>
+    <Group title="Git">
       <FormRow label="Commits as"
         description={<span className="wrap-anywhere">{identity ? `${identity.name} <${identity.email}> · ${reasonText(current, machineName)}` : reasonText(current, machineName)}</span>}
         >
@@ -92,7 +93,8 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
           <Link to="/settings/$pane" params={{ pane: "connections" }} className="text-(length:--fs-sm) text-(--accent) hover:underline">Add in Vault…</Link>
         </FormRow>
       )}
-    </FormGroup>
+      <p className="py-(--s3) text-(length:--t-meta) text-(--text2)">{footer}</p>
+    </Group>
   )
 }
 

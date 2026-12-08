@@ -5,7 +5,8 @@ import { identityQuery, nodesQuery, type Machine } from "@/features/machines/que
 import { api, LOCAL } from "@/lib/api"
 import { relativeTime } from "@/lib/format"
 import { limitsQuery } from "./queries"
-import { agentLimits, isWindowStale, paceText, resetText, useLimitGroups, type AgentLimit } from "./model"
+import { agentLimits, isWindowStale, paceText, resetAt, useLimitGroups } from "./model"
+import type { LimitWindow } from "@/lib/api-types"
 
 // Per tab, when each peer was last asked: views showing limits share it, so moving between them asks nobody twice.
 const nudged = new Map<string, number>()
@@ -48,16 +49,12 @@ export function useAgentLimits() {
   }
 }
 
-export const LOW = 20
-
-// When it comes back, or that the reading is old, or that this pace runs out first.
-export function limitNote({ window, observed }: AgentLimit, now: number): string {
-  if (!window) return ""
-  const { text } = resetText(window, now)
-  const reset = text.startsWith("refreshing") ? "" : text
-  if (isWindowStale(window, observed, now)) return observed > 0 && now - observed > 3_600_000 ? `as of ${relativeTime(new Date(observed), now)}` : reset
+// When it comes back, or that the reading is old; and, apart, that this pace runs out first.
+export function limitNote(window: LimitWindow, observed: number, now: number): { reset: string; pace: string } {
+  const reset = resetAt(window, now)
+  if (isWindowStale(window, observed, now)) return { reset: observed > 0 && now - observed > 3_600_000 ? `as of ${relativeTime(new Date(observed), now)}` : reset, pace: "" }
   const pace = paceText(window, now)
-  return pace.warn ? `${pace.text.replace("Runs", "runs")} · ${reset}` : reset
+  return { reset, pace: pace.warn ? pace.text : "" }
 }
 
 // One timer for the whole view: reset text is minute-granular, so per-row timers would only repeat work.

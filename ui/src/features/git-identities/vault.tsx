@@ -5,7 +5,7 @@ import { LoadError, Banner, Empty, Pending, RowSkeleton } from "@/components/kit
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
 import { SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
-import { Row, Word } from "@/features/system/row"
+import { Row, RowWord, Slot, Word } from "@/features/system/row"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -99,6 +99,7 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
         </div>
       )}
     >
+      <Slot>{identity.key && <RowWord onClick={() => copy(identity.key!.publicKey)}>{copied ? "Copied" : "Copy public key"}</RowWord>}</Slot>
       <Menu>
         <MenuTrigger render={<RowMoreButton aria-label={`${identity.label} actions`} className="opacity-100" />} />
         <MenuContent align="end">

@@ -1,7 +1,10 @@
+import { sessionMenuActions } from "@/features/sessions/context-actions"
+import { SessionActionAlert } from "@/features/sessions/session-action-alert"
+import { projectDirectory } from "@/features/sessions/git"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { usePendingSessionMoves, useSessionCommands } from "@/features/sessions/actions"
+import { projectPage, usePendingSessionMoves, useSessionCommands } from "@/features/sessions/actions"
 import { RowSheet, type SheetState } from "@/features/sessions/session-sheets"
 import { Section } from "@/components/kit/data"
 import { MenuItem } from "@/components/kit/overlays"
@@ -383,6 +386,23 @@ export default function ConversationPane({
     machineName,
     offline,
   }
+  const [confirmSession, setConfirmSession] = useState<"stop" | "restart" | "close" | null>(null)
+  function closeSession(row: ListedSession) {
+    void sessionCommands.close([row])
+    void navigate({ to: "/sessions" })
+  }
+  const headerItems = () => listed && !subagentId ? sessionMenuActions(listed, true, {
+    rename: () => setRenaming(true),
+    restart: () => setConfirmSession("restart"),
+    stop: () => setConfirmSession("stop"),
+    close: () => sessionRules(listed).busy ? setConfirmSession("close") : closeSession(listed),
+    move: () => setSheet({ kind: "move", row: listed }),
+    installPackage: () => void navigate(projectPage(machine, projectDirectory(listed), true)),
+    projectSettings: () => void navigate(projectPage(machine, projectDirectory(listed))),
+    tools: () => void sessionCommands.setTools(listed, !listed.tools),
+    reconnect: toggleTerminal,
+    closeTerminal: toggleTerminal,
+  }) : []
   const canRename = Boolean(listed && sessionRules(listed).rename && !subagentId)
   const changedFiles = new Set(listDiffChanges(parent.items).map((change) => change.path)).size
   const reviewOpen = review && !subagentId
@@ -483,7 +503,7 @@ export default function ConversationPane({
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <StickyHead back={subagentId ? undefined : "/sessions"} actions={<>
+        <StickyHead contextItems={headerItems} back={subagentId ? undefined : "/sessions"} actions={<>
           {live && parent.working && !stopping && !readOnly && !subagentId && <button type="button" data-ui="composer.stop" title="Stop turn (⌘. / Ctrl+.)" onClick={() => stopTurn()} className={cn(word, "shrink-0 self-center")}>Stop</button>}
           {!subagentId && changedFiles > 0 && !needsUpdate && (
             <button ref={reviewButtonRef} type="button" data-ui="toolbar.review" onClick={() => openReview()} className={cn(word, "shrink-0 self-center max-[760px]:hidden")}>
@@ -503,7 +523,7 @@ export default function ConversationPane({
               {changedFiles > 0 && <MenuItem onClick={() => openReview()}>Review changes</MenuItem>}
               {terminalAvailable && <MenuItem shortcut={phone ? undefined : "⌘J"} onClick={toggleTerminal}>{terminalOpen ? "Hide terminal" : "Terminal"}</MenuItem>}
               <MenuItem data-ui="panel.toggle" onClick={() => setInspectorOpen(!inspectorOpen)}>{inspectorOpen ? "Hide details" : "Details"}</MenuItem>
-              {listed && sessionRules(listed).close && <MenuItem onClick={() => { void sessionCommands.close([listed]); void navigate({ to: "/sessions" }) }}>Close chat</MenuItem>}
+              {listed && sessionRules(listed).close && <MenuItem onClick={() => closeSession(listed)}>Close chat</MenuItem>}
             </ChatActionsMenu>
           )}
         </>}>
@@ -535,7 +555,7 @@ export default function ConversationPane({
         )}
         {archiveUnavailable && <div className="px-(--origin)"><p className="max-w-(--measure) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p></div>}
         <div
-          ref={threadScrollRef}
+          ref={threadScrollRef} data-context-background
           onScroll={(event) => {
             const el = event.currentTarget
             if (el.clientHeight === 0) return // hidden by Activity: the browser zeroed the offset, not the reader
@@ -551,7 +571,7 @@ export default function ConversationPane({
             // Fetch the previous page a screen before the reader reaches the top.
             if (el.scrollTop < el.clientHeight) void loadOlder()
           }}
-          tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
+          data-motion="transcript" tabIndex={0} aria-label="Conversation" className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
           <div ref={threadContentRef} className="w-full max-w-(--measure)">
             {phone && <div className="flex"><FromThread sessionId={sessionId} /></div>}
             {needsUpdate ? (
@@ -607,7 +627,7 @@ export default function ConversationPane({
                   readOnly={readOnly}
                   agent={subagent?.title || agentName}
                   working={live && (!stopping || Boolean(subagent)) && (subagent ? subagentRunning(subagent) && !thread.needs_you : thread.working && !thread.needs_you)}
-                  onQuote={readOnly || subagent ? undefined : quoteReply}
+                  onQuote={readOnly || needsUpdate || subagent ? undefined : quoteReply}
                   onFork={!subagent && canFork && !fork.isPending ? forkChat : undefined}
                   onRetry={!subagent && canRetry ? retryLastPrompt : undefined}
                   subagents={subagent ? thread.subagents : { ...thread.subagents, ...helperSubagents(thread.items, helpers) }}
@@ -725,6 +745,12 @@ export default function ConversationPane({
             </Section>
           ) : undefined}
         />
+        {confirmSession && listed && <SessionActionAlert kind={confirmSession} rows={[listed]} onClose={() => setConfirmSession(null)} onConfirm={() => {
+          if (confirmSession === "close") closeSession(listed)
+          else if (confirmSession === "stop") void sessionCommands.stop(listed)
+          else void sessionCommands.restart(listed)
+          setConfirmSession(null)
+        }} />}
         <RowSheet sheet={sheet} onClose={() => setSheet(null)} />
         {goalEditorLoaded && (
           <Suspense>

@@ -77,7 +77,7 @@ test("worktree settings are available on a phone before the first worktree", asy
   await mockMachines(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/machines/n2")
-  await expect(page.getByRole("combobox", { name: "Clean up idle worktrees" })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Clean up idle worktrees/ })).toBeVisible()
   await page.getByRole("button", { name: "Change…", exact: true }).click()
   await expect(page.getByRole("textbox", { name: "Folder" })).toHaveValue("/h")
 })

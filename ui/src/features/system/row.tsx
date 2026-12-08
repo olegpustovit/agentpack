@@ -1,23 +1,35 @@
-import { useState, type ReactNode } from "react"
+import type { ReactNode } from "react"
 import { Pending } from "@/components/kit/feedback"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { label } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
+import "./ledger.css"
 
-// A System row: words on the left, the value or action on the right. No box, no rule.
-export function Row({ label, note, children, detail, indent }: { label: ReactNode; note?: ReactNode; children?: ReactNode; detail?: ReactNode; indent?: boolean }) {
+// A System row: words, then the value or action. No box, no rule.
+// `lead` marks a state (switch, choice): a wide ledger puts it before the words (ledger.css).
+export function Row({ label, note, children, detail, indent, lead, className }: { label: ReactNode; note?: ReactNode; children?: ReactNode; detail?: ReactNode; indent?: boolean; lead?: boolean; className?: string }) {
   return (
-    <div className={cn("min-w-0 max-w-(--measure)", indent && "ps-(--s5)")}>
-      <div className="flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
-        <div className="min-w-0 flex-1 py-(--s2)">
+    <div data-lead={lead || undefined} data-indent={indent || undefined} className={cn("set-row min-w-0 max-w-(--measure)", indent && "ps-(--s5)", className)}>
+      <div className="set-line flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
+        <div className="set-label min-w-0 flex-1 py-(--s2)">
           <div className="text-(length:--t-body) leading-snug wrap-anywhere">{label}</div>
           {note && <div className="text-(length:--t-meta) text-(--text2) wrap-anywhere">{note}</div>}
         </div>
-        {children && <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-(--s3)">{children}</div>}
+        {children && <div className="set-ctl flex shrink-0 flex-wrap items-center justify-end gap-x-(--s3)">{children}</div>}
       </div>
-      {detail}
+      {detail && <div className="set-detail">{detail}</div>}
     </div>
   )
+}
+
+// Wide Settings gives the word before ⋯ a fixed column, so every ⋯ lines up.
+export function Slot({ children }: { children?: ReactNode }) {
+  return <span className="set-slot">{children}</span>
+}
+
+// A row's everyday action, shown on hover or focus in wide Settings. Narrow screens use the ⋯ menu.
+export function RowWord(props: React.ComponentProps<"button">) {
+  return <Word {...props} className="set-hover" />
 }
 
 export const word = "inline-flex min-h-(--ctl) min-w-(--ctl) cursor-pointer items-center justify-end text-(length:--t-small) font-bold text-(--text) outline-none hover:bg-(--press) focus-visible:outline-2 focus-visible:outline-(--ring) disabled:text-(--text2)"
@@ -53,21 +65,14 @@ export function Words<T extends string>({ label, value, items, onChange }: { lab
   )
 }
 
-// A row whose value word opens its details in place.
-export function Disclosure({ label, value, note, initiallyOpen = false, children }: { label: string; value: string; note?: ReactNode; initiallyOpen?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(initiallyOpen)
+export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <Row label={label} note={note} detail={open && <div className="min-w-0 py-(--s3)">{children}</div>}>
-      <Word aria-expanded={open} aria-label={`${label}: ${value}`} onClick={() => setOpen(!open)}>{open ? "Hide" : value}</Word>
-    </Row>
-  )
-}
-
-export function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="min-w-0 max-w-(--measure) pt-(--s8)">
-      <h2 className={label}>{title}</h2>
-      {children}
+    <section aria-label={title} className="set-group min-w-0 max-w-(--measure) pt-(--s8)">
+      <div className="set-head flex items-center gap-(--s4)">
+        <h2 className={cn(label, "min-w-0 flex-1")}>{title}</h2>
+        {action}
+      </div>
+      <div className="set-body min-w-0">{children}</div>
     </section>
   )
 }

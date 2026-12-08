@@ -15,14 +15,14 @@ export function AttachmentRow({ name, previewUrl, disabled, pending = false, err
 }) {
   const trace = traceOf(error)
   return (
-    <div className="flex items-center gap-(--s2)  border-[0.5px] border-(--sep) bg-(--window) p-(--s2)">
+    <div data-context-row className="flex items-center gap-(--s2)  border-[0.5px] border-(--sep) bg-(--window) p-(--s2)">
       {previewUrl && <img src={previewUrl} alt="" className="h-12 w-16  object-cover" />}
       <Pending pending={pending} className="min-w-0 flex-1 truncate text-(length:--fs-xs) text-(--fg2)">
         {!pending && !error && <>{previewUrl ? "Image attached" : "File attached"} · </>}{name}
       </Pending>
       {error && <FieldError>Couldn't attach {name}. {errorText(error)}{trace && <> · Trace <code>{trace}</code></>}</FieldError>}
-      {error && retry && <Button type="button" size="sm" onClick={retry}>Retry</Button>}
-      <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${name}`} disabled={disabled} onClick={onRemove}>
+      {error && retry && <Button type="button" size="sm" data-context-label="Retry" onClick={retry}>Retry</Button>}
+      <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${name}`} data-context-label="Remove" data-context-danger disabled={disabled} onClick={onRemove}>
         Remove
       </Button>
     </div>

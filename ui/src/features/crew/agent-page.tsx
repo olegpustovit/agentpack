@@ -3,7 +3,8 @@ import { Fragment, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { identityQuery, useMachines } from "@/features/machines/queries"
-import { head, hero, meta, pane, pick, quiet, word } from "@/features/sessions/galley"
+import { hero, meta, pane, pick, quiet, word } from "@/features/sessions/galley"
+import { Group } from "@/features/system/row"
 import { useCrewThreads } from "@/features/threads/queries"
 import { LOCAL, traceOf } from "@/lib/api"
 import { harnessName, shortAge } from "@/lib/format"
@@ -56,8 +57,14 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
   const lastAt = formatStamp(wake.last_slot, now)
   const last = [lastAt, wake.last_status].filter(Boolean).join(", ")
   return (
-    <li className={cn("flex min-h-(--row-h-2) items-center gap-(--s5) py-(--s2)", paused && yours)}>
-      <div className="min-w-0 flex-1">
+    <li className={cn("set-item flex min-h-(--row-h-2) items-center gap-(--s5) py-(--s2)", paused && yours)}>
+      {/* Paused is said in the row, with Resume; the state column stays empty. */}
+      <span className="set-state">{!paused && (
+        <button type="button" role="switch" aria-checked={wake.enabled} aria-label={name}
+          className={cn(pick, "min-h-(--ctl) w-8 shrink-0 cursor-pointer text-start text-(length:--t-small) hover:bg-(--press)", !wake.enabled && "text-(--text2)!")}
+          onClick={() => updateWake.mutate({ id: wake.id, patch: { enabled: !wake.enabled, rev: wake.rev } })}>{wake.enabled ? "On" : "Off"}</button>
+      )}</span>
+      <div className="set-label min-w-0 flex-1">
         <p className="text-(length:--t-body) leading-5"><Pending pending={updateWake.isPending}>{wake.name} <span className="text-(--text2)">· {when}</span></Pending></p>
         {paused && (
           <p className="flex items-baseline gap-(--s3) text-(length:--t-meta) leading-5">Paused after {wake.failures} failures ·
@@ -73,11 +80,6 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
         {runWake.isPending && <Working label="Running trigger" since={runWake.submittedAt} />}
       </div>
       <button type="button" aria-label={`Run ${wake.name} now`} className={cn(quiet, "shrink-0")} onClick={() => { if (!runWake.isPending) runWake.mutate(wake.id) }}>Run now</button>
-      {!paused && (
-        <button type="button" role="switch" aria-checked={wake.enabled} aria-label={name}
-          className={cn(pick, "min-h-(--ctl) w-8 shrink-0 cursor-pointer text-right text-(length:--t-small) hover:bg-(--press)", !wake.enabled && "text-(--text2)!")}
-          onClick={() => updateWake.mutate({ id: wake.id, patch: { enabled: !wake.enabled, rev: wake.rev } })}>{wake.enabled ? "On" : "Off"}</button>
-      )}
     </li>
   )
 }
@@ -116,22 +118,21 @@ export function AgentPage({ id }: { id: string }) {
             </p>
           ) : <h1 tabIndex={-1} className={hero}>No such agent</h1>}
         </div>
-        {agent && <>
-          <Charter agent={agent} machineName={machineName} />
-          {wakeQuery.isPending && <RowSkeleton className="px-0" />}
-          {!wakeQuery.data && wakeQuery.error && (
-            <p role="alert">Couldn't load triggers: {crewErrorText(wakeQuery.error)}{traceOf(wakeQuery.error) && <> · <code>{traceOf(wakeQuery.error)}</code></>}
-              {" "}<button type="button" className={word} onClick={() => void wakeQuery.refetch()}>Retry</button>
-            </p>
-          )}
-          {own.length > 0 && (
-            <section aria-label="Triggers">
-              <h2 className={head}>Triggers</h2>
+        {agent && <div className="ledger">
+          <Group title="Charter"><Charter agent={agent} machineName={machineName} /></Group>
+          {(wakeQuery.isPending || (!wakeQuery.data && wakeQuery.error) || own.length > 0) && (
+            <Group title="Triggers">
+              {wakeQuery.isPending && <RowSkeleton className="px-0" />}
+              {!wakeQuery.data && wakeQuery.error && (
+                <p role="alert">Couldn't load triggers: {crewErrorText(wakeQuery.error)}{traceOf(wakeQuery.error) && <> · <code>{traceOf(wakeQuery.error)}</code></>}
+                  {" "}<button type="button" className={word} onClick={() => void wakeQuery.refetch()}>Retry</button>
+                </p>
+              )}
               <ul>{own.map((wake) => <TriggerRow key={wake.id} wake={wake} now={now} />)}</ul>
-            </section>
+            </Group>
           )}
-          <Ledger agent={agent} title={<h2 className={head}>Memory</h2>} />
-        </>}
+          <Ledger agent={agent} />
+        </div>}
       </div>
     </div>
   )

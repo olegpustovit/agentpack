@@ -21,6 +21,7 @@ import { basename, harnessName, shortAge } from "@/lib/format"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
+import { Group } from "@/features/system/row"
 import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
 import { loginPatch, putSettings, type Patch } from "./project-settings"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
@@ -30,7 +31,7 @@ import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions }
 import { projectDirectory } from "./git"
 import { lastActivity, sessionLabel } from "./group"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
-import { head, hero, meta as metaText, pane, quiet, word , primary } from "./galley"
+import { hero, meta as metaText, pane, quiet, word , primary } from "./galley"
 
 const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
 const moduleOf = (spec: string) => spec.split("@")[0]!.toLowerCase()
@@ -354,7 +355,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     if (pendingInstalls.has(key) && !pkg && !server) return <Row key={key} {...common}><span className={metaText}>Installed</span></Row>
     if (pkg) {
       return (
-        <Row key={key} {...common} action={<button type="button" aria-label={`Remove ${entry.name}`} className={quiet}
+        <Row key={key} {...common} action={<button type="button" aria-label={`Remove ${entry.name}`} data-context-label="Remove" data-context-danger className={quiet}
           onClick={() => removePackage(key, pkg, entry.name)}>Remove</button>}>
           {needle && <span className={metaText}>Installed</span>}
         </Row>
@@ -373,14 +374,14 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
             setEditing(undefined)
           }} />
       }
-      const action = manifest && <button type="button" aria-label={`Edit ${server.name}`} className={quiet} onClick={() => setEditing(server.name)}>Edit</button>
+      const action = manifest && <button type="button" aria-label={`Edit ${server.name}`} data-context-label="Edit" className={quiet} onClick={() => setEditing(server.name)}>Edit</button>
       return (
-        <Row key={key} {...common} dim={!on} action={action}>
+        <Row key={key} {...common} dim={!on} action={action}
+          state={<button type="button" role="switch" aria-checked={on} aria-label={`Use ${server.name}`} data-context-label={on ? "Turn off" : "Turn on"} className={cn(word, "min-w-(--ctl)", !on && "font-normal text-(--text2)")} onClick={() => {
+            apply(key, { mcp_enabled: { [server.name]: !on } })
+          }}>{on ? "On" : "Off"}</button>}>
           {url && on && <ServerLogin server={server} url={url} credentials={credentials} canConnect={!connections.isPending}
             signIn={signIn} onChoose={(id, afterSignIn) => setLogin(server, url, id, afterSignIn)} />}
-          <button type="button" role="switch" aria-checked={on} aria-label={`Use ${server.name}`} className={cn(word, "min-w-(--ctl) justify-end self-center", !on && "font-normal text-(--text2)")} onClick={() => {
-            apply(key, { mcp_enabled: { [server.name]: !on } })
-          }}>{on ? "On" : "Off"}</button>
         </Row>
       )
     }
@@ -389,7 +390,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       return <PastedServerRow key={text} {...common} name={server.name} taken={taken} onInstall={(name) => installEntry(entry, { ...server, name })} />
     }
     if (entry.included) return <Row key={key} {...common}><span className={metaText}>Included by a plugin</span></Row>
-    return <Row key={key} {...common}><button type="button" aria-label={`Install ${entry.name}`} className={cn(word, "self-center")} onClick={() => installEntry(entry)}>Install</button></Row>
+    return <Row key={key} {...common}><button type="button" aria-label={`Install ${entry.name}`} data-context-label="Install" className={cn(word, "self-center")} onClick={() => installEntry(entry)}>Install</button></Row>
   }
 
   const ready = project?.available && !project.error
@@ -409,13 +410,13 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
 
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto bg-(--bg)">
-      <div data-motion="pane" className={cn(pane, "gap-(--s9) max-[760px]:pt-(--s5)!")}>
+      <div data-motion="pane" className={cn(pane, "gap-(--s5) max-[760px]:pt-(--s5)!")}>
         <header className="flex flex-col gap-(--s3)">
           <h1 className={hero}>{name}</h1>
           <p className={cn(metaText, "wrap-anywhere")}>{`${machineName} · ${directory}`}</p>
           {project?.pack && project.pack.state !== "none" && <div>{pack.chip}</div>}
           {ready && targetMachine?.online !== false && (
-            <Link to="/sessions" search={{ new: "1", machine, folder: directory }} className={cn(primary, "mt-(--s3) self-start")}>New chat here</Link>
+            <Link to="/sessions" search={{ new: "1", launch: "chat", machine, folder: directory }} className={cn(primary, "mt-(--s3) self-start")}>New chat here</Link>
           )}
         </header>
 
@@ -428,9 +429,9 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           </div>
         </div>}
 
+        <div className="ledger">
         {ready && (
-          <section aria-label="Packages" className="flex flex-col">
-            <h2 className={cn(head, "pb-(--s3)")}>Packages</h2>
+          <Group title="Packages">
             {pack.banner}
             {installed.map(row)}
             {working?.input.step && <Working label={working.input.step} since={working.since} />}
@@ -448,11 +449,10 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
                   : results.length === 0 && <p className={cn(metaText, "py-(--s3)")}>Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.</p>}
               </section>
             )}
-          </section>
+          </Group>
         )}
 
-        {(checkouts?.length ?? 0) > 1 && <section aria-label="Folders">
-          <h2 className={head}>Folders</h2>
+        {(checkouts?.length ?? 0) > 1 && <Group title="Folders">
           <CheckoutList label="Project checkouts" rows={checkouts ?? []} active={placeKey(machine, directory)} removal={removal}
             onSelect={(entry) => {
               if (entry.row.directory !== directory) {
@@ -461,13 +461,12 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
                 setSelected(entry.row.directory)
               }
             }}
-            onNewSession={(entry) => void navigate({ to: "/sessions", search: { new: "1", machine: entry.machine, folder: entry.row.directory } })} />
-        </section>}
+            onNewSession={(entry) => void navigate({ to: "/sessions", search: { new: "1", launch: "chat", machine: entry.machine, folder: entry.row.directory } })} />
+        </Group>}
 
         {ready && Boolean(identities.data?.identities.length) && <ProjectGitGroup machine={machine} machineName={machineName} directory={directory} />}
 
-        {(chats.length > 0 || sessionQueries.firstLoadPending || sessionQueries.errors[machine]) && <section aria-label="Chats">
-          <h2 className={head}>Chats</h2>
+        {(chats.length > 0 || sessionQueries.firstLoadPending || sessionQueries.errors[machine]) && <Group title="Chats">
           {sessionQueries.firstLoadPending && chats.length === 0 && <RowSkeleton />}
           {sessionQueries.errors[machine] && <FieldError>Couldn't load chats. <button type="button" className={word} onClick={() => void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })}>Retry</button>{traceOf(sessionQueries.errors[machine]) && <> · Trace {traceOf(sessionQueries.errors[machine])}</>}</FieldError>}
           <ul>
@@ -487,7 +486,8 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
             })}
           </ul>
           {!allChats && chats.length > 7 && <button type="button" className={word} onClick={() => setAllChats(true)}>{`All ${chats.length}`}</button>}
-        </section>}
+        </Group>}
+        </div>
 
         {removal.alert}
         {pack.overlays}
@@ -506,9 +506,11 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   )
 }
 
-// Name, then where it is from. `action` is the rarer control and shows on hover or focus (on touch, once the
-// row is tapped); `children` always show.
-function Row({ title, meta, description, dim, pending, error, action, children }: {
+// A ledger row (features/system/ledger.css): the state, the name and where it is from, then the controls.
+// `action` is the rarer control and shows on hover or focus (on touch, once the row is tapped); `children` always show.
+// The state slot is always there, so names line up whether or not a row has one.
+function Row({ title, meta, description, dim, pending, error, state, action, children }: {
+  state?: ReactNode
   title: ReactNode
   meta?: string
   description?: string
@@ -520,17 +522,18 @@ function Row({ title, meta, description, dim, pending, error, action, children }
 }) {
   return (
     // On touch the action waits for a tap on its row, so a stray tap on an unseen Remove does nothing.
-    <div tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center py-(--s2) outline-none">
-      <div className="flex min-w-0 items-center gap-(--s4)">
-        <span className={cn("flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
+    <div data-context-row data-context-copy tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center py-(--s2) outline-none">
+      <div className="set-item flex min-w-0 items-center gap-(--s4)">
+        <span className="set-state">{state}</span>
+        <span className={cn("set-label flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
           <Pending pending={Boolean(pending)} className="truncate text-(length:--t-body)">{title}</Pending>
           {meta && <span className={cn(metaText, "truncate")}>{meta}</span>}
           {description && <span className={cn(metaText, "line-clamp-2")}>{description}</span>}
         </span>
+        {children}
         {action && (
           <span className="opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:invisible pointer-coarse:group-focus-within/row:visible">{action}</span>
         )}
-        {children}
       </div>
       {error && <FieldError>{error}</FieldError>}
     </div>

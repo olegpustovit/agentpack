@@ -22,7 +22,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reportSlowTests: { max: 10, threshold: 2_000 },
   // The shell cache would serve one test's build to the next; caching is a deployment concern, not a behaviour under test.
-  use: { baseURL: origin, reducedMotion: "reduce", serviceWorkers: "block" },
+  use: { baseURL: origin, contextOptions: { reducedMotion: "reduce" }, serviceWorkers: "block" },
   projects: [
     // Every behaviour runs once. The other two engines cover only what can differ on them.
     { name: "chromium", testIgnore: process.env.CAPTURE ? [] : [captures], grepInvert: /@timing/, use: { ...devices["Desktop Chrome"] } },

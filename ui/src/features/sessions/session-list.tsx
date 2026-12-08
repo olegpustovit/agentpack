@@ -1,9 +1,13 @@
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, useLayoutEffect } from "react"
+import { flipList } from "@/motion"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
 import { terminalPool } from "@/features/terminal/pool"
 import { useQueryClient } from "@tanstack/react-query"
+import { contextActions, copyAction } from "@/components/kit/context-actions"
+import { useMachineQueries } from "@/features/machines/queries"
+import { newSessionActions, type LaunchKind, type RowActions } from "./context-actions"
 import { RowSkeleton } from "@/components/kit/feedback"
 import { LOCAL, traceOf } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -13,10 +17,10 @@ import { projectDirectory } from "./git"
 import { buildList, rowKey, type Family, type ListedSession } from "./group"
 import { matchesFind, OlderChats } from "./history"
 import { PendingInstalls } from "./pending-installs"
-import { sessionsQuery, useListedSessions } from "./queries"
-import { sessionRules } from "./rules"
+import { projectsQuery, sessionsQuery, useListedSessions } from "./queries"
+import { mergeProjects, sessionRules } from "./rules"
 import { SessionActionAlert } from "./session-action-alert"
-import { SessionRow, type RowActions } from "./session-row"
+import { SessionRow } from "./session-row"
 import { RowSheet, type SheetState } from "./session-sheets"
 import { sessionGlyphState } from "./session-status"
 
@@ -45,6 +49,7 @@ function readFolded(): string[] {
 
 export function SessionList() {
   const { machines, queries, sessions: stored } = useListedSessions()
+  const { byMachine: projectRows } = useMachineQueries(projectsQuery)
   const moves = usePendingSessionMoves()
   const moveByID = new Map(moves.map((item) => [item.row.id, item]))
   const sessions = stored.map((row): ListedSession => {
@@ -126,6 +131,10 @@ export function SessionList() {
   const routeRoot = routeRow && list.rootOf.get(routeRow.id)
   const tabStop = routeRoot && !query && open !== rowKey(routeRoot) ? rowKey(routeRoot) : routeRow ? routeKey : visible[0] && rowKey(visible[0].family.root)
 
+  function openNew(launch: LaunchKind, place?: { machine: string; folder: string }) {
+    void navigate({ to: '/sessions', search: (prev) => ({ ...prev, new: '1', launch, with: undefined, machine: place?.machine, folder: place?.folder }) })
+  }
+
   function openRow(row: ListedSession, replace = false) {
     void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: (prev: Record<string, unknown>) => ({ ...prev, sub: undefined }), replace })
   }
@@ -164,6 +173,8 @@ export function SessionList() {
     window.addEventListener("keydown", onCloseShortcut, true)
     return () => window.removeEventListener("keydown", onCloseShortcut, true)
   }, [])
+
+  useLayoutEffect(() => flipList(nav.current), [])
 
   // Ranges follow the rows as shown, families included.
   function pickTo(key: string, origin = anchor ?? routeKey) {
@@ -295,10 +306,10 @@ export function SessionList() {
     )
   }
 
-  function fold(text: string, expanded: boolean, toggle: () => void, count?: number): ReactNode {
+  function fold(text: string, expanded: boolean, toggle: () => void, count?: number, actions?: ReturnType<typeof contextActions>): ReactNode {
     return (
       <h2 className={heading}>
-        <button type="button" aria-expanded={expanded} data-ui="heading.fold" onClick={toggle} className="flex min-h-(--row-h) w-full items-center text-left hover:text-(--text)">
+        <button type="button" aria-expanded={expanded} data-ui="heading.fold" onClick={toggle} {...actions} className="flex min-h-(--row-h) w-full items-center text-left hover:text-(--text)">
           <span className="min-w-0 flex-1 truncate">{text}</span>
           {count !== undefined && <span className="min-w-11 text-center tabular-nums">{count}</span>}
         </button>
@@ -309,7 +320,7 @@ export function SessionList() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
       <ColumnHead view="sessions" find={find} onFind={setFind} findLabel="Find a chat" findHint="Name, project, machine"
-        create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
+        create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", launch: undefined, with: undefined, machine: undefined, folder: undefined })} {...contextActions(() => newSessionActions(mergeProjects(machines, Object.fromEntries(machines.map(({ id }) => [id, projectRows[id]?.data]))), openNew))} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
 
       <nav ref={nav} aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s6)" onKeyDown={onKeyDown} onClickCapture={onClickCapture}
         // Shift-click picks rows; without this it would also select their text.
@@ -329,9 +340,14 @@ export function SessionList() {
         )}
         {projects.map((project) => {
           const isFolded = !query && folded.includes(project.key)
+          const root = project.families.find(({ root }) => !root.offline)?.root
+          const folder = root && projectDirectory(root)
+          const inProject = () => root && folder ? [{ label: 'New chat in ' + project.label, run: () => openNew('chat', { machine: root.machine, folder }) }, copyAction('Copy path', folder), { label: 'Project settings…', run: () => void navigate(projectPage(root.machine, folder)) }] : []
           return (
-            <section key={project.key} aria-label={project.label}>
-              {fold(project.label, !isFolded, () => toggleFold(project.key), isFolded ? project.shown.length : undefined)}
+            <section key={project.key} aria-label={project.label} {...contextActions(inProject)}>
+              {fold(project.label, !isFolded, () => toggleFold(project.key), isFolded ? project.shown.length : undefined, contextActions(() => [
+                ...inProject(), { label: isFolded ? 'Expand' : 'Collapse', run: () => toggleFold(project.key) },
+              ]))}
               {!isFolded && project.shown.map(familyRows)}
             </section>
           )

@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { LoadError, RowSkeleton } from "@/components/kit/feedback"
-import type { ReactNode } from "react"
-import { LOW, limitNote, useAgentLimits } from "@/features/limits/limits-view"
-import type { AgentLimit } from "@/features/limits/model"
+import { useState, type ReactNode } from "react"
+import { useAgentLimits } from "@/features/limits/limits-view"
+import { cliRank } from "@/features/limits/model"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { sharedSignInsQuery } from "@/features/settings/vault-model"
 import { Chapter } from "@/features/system/system-page"
@@ -11,14 +11,15 @@ import { Word } from "@/features/system/row"
 import { routeMissing } from "@/lib/api"
 import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { bucketize, fmt, rangeName, reportsCost, totalsBy, type Range, type UsageHour } from "./model"
+import { LimitsLedger } from "./limits-ledger"
+import { bucketLabel, bucketize, fmt, rangeName, reportsCost, totalsBy, type Range, type UsageHour } from "./model"
 import { identity, UsageChart } from "./usage-chart"
 import { useUsage } from "./use-usage"
 
 const next: Record<Range, Range> = { week: "month", month: "day", day: "week" }
-const columns = "grid grid-cols-[minmax(0,1fr)_8rem_13rem] items-center gap-x-(--s6) max-[760px]:grid-cols-[minmax(0,1fr)_auto] max-[760px]:gap-y-(--s2)"
+const columns = "grid grid-cols-[minmax(0,1fr)_6rem_4rem_6rem] items-center gap-x-(--s5) max-[760px]:grid-cols-[minmax(0,1fr)_4.5rem_3rem_4rem] max-[760px]:gap-x-(--s3)"
 
-// Am I about to run out, and where did it go: one total, its shape by CLI, each CLI, three projects.
+// Am I about to run out, then where did it go: every limit window first, then one total, its shape, each CLI, three projects.
 export function UsageSection({ notice }: { notice?: ReactNode }) {
   const expired = (useQuery(sharedSignInsQuery).data ?? []).filter((row) => row.state === "expired").map((row) => row.harness)
   const { range, win, query, rows } = useUsage()
@@ -28,13 +29,16 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
   const local = useQuery(identityQuery).data?.node
   const reporting = query.data?.coverage?.filter((entry) => entry.state === "pending") ?? []
   const { totals, series } = bucketize(rows, win, "out", (row) => row.harness)
+  series.sort((a, b) => cliRank(a.key) - cliRank(b.key))
   const total = totals.reduce((sum, value) => sum + value, 0)
   const projects = [...totalsBy(rows, "out", (row) => row.folder_id)].filter(([id, value]) => value > 0 && id && id !== "Unknown folder").sort((a, b) => b[1] - a[1]).slice(0, 3)
   const offline = machines.filter((machine) => !machine.online).map((machine) => machine.name)
   const period = rangeName(win).toLowerCase()
-  const tightest = limits.filter((row) => row.left !== undefined).sort((a, b) => a.left! - b.left!)[0]
-  // Most used first, as the chart stacks them; an agent with a limit but no use this period keeps a row.
-  const agents = [...series.map((s) => s.key), ...limits.map((row) => row.provider).filter((id) => !series.some((s) => s.key === id))]
+  // The scrubbed bar; the number and the rows read it instead of the whole range.
+  const [scrub, setScrub] = useState<{ range: Range; bucket: number } | null>(null)
+  const shown = scrub?.range === range ? scrub.bucket : null
+  const value = (s: (typeof series)[number]) => (shown === null ? s.total : s.values[shown]!)
+  const shownTotal = shown === null ? total : totals[shown]!
   return (
     <Chapter id="usage" title="Usage">
       {notice}
@@ -43,42 +47,41 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
       ) : query.error ? (
         <LoadError what="usage" error={query.error} retry={() => void query.refetch()} />
       ) : null}
-      <div className="mt-(--s6) flex flex-wrap items-baseline gap-x-(--s4)">
-        {query.isPending && <RowSkeleton className="w-24" />}
-        {query.data && <>
-          <span className="text-(length:--t-number) leading-none font-bold tracking-[-0.03em] tabular-nums">{total ? fmt(total) : "No"}</span>
-          <span className="text-(length:--t-body)">output tokens</span>
-        </>}
-        <Word aria-label={`Range: ${period}. Show ${next[range]}`} className="text-(length:--t-body) underline decoration-2 underline-offset-4"
-          onClick={() => void navigate({ to: "/system", search: (prev) => ({ ...prev, range: next[range] === "week" ? undefined : next[range] }), hash: "usage", replace: true })}>
-          {period}
-        </Word>
-        {cost(rows) && <span className="text-(length:--t-meta) text-(--text2) tabular-nums">{cost(rows)}</span>}
-      </div>
-      {tightest && tightest.left! < LOW && !expired.includes(tightest.provider) && (
-        <p className="mt-(--s4) text-(length:--t-body)">
-          <span>{`Tightest limit: ${harnessName(tightest.provider)}, ${Math.round(tightest.left!)}% left`}</span>
-          {limitNote(tightest, now) && ` · ${limitNote(tightest, now)}`}
-        </p>
-      )}
-      {total > 0 && <UsageChart key={win.range} win={win} totals={totals} series={series} />}
       {limitsError && <LoadError what="limits" error={limitsError} retry={retryLimits} />}
       {limitsLoading && !limitsError && <RowSkeleton />}
-      {agents.length > 0 && (
-        <ul aria-label="CLIs" className="mt-(--s6)">
-          {agents.map((id) => {
-            const own = series.find((s) => s.key === id)
-            const limit = limits.find((row) => row.provider === id)
+      {limits.length > 0 && (
+        <>
+          <h2 className="section-title mt-(--s7)">Limits</h2>
+          <LimitsLedger rows={limits} signedOut={expired} now={now} />
+        </>
+      )}
+      <h2 className="section-title mt-(--s8)">Tokens</h2>
+      <div className="mt-(--s4) flex flex-wrap items-baseline gap-x-(--s4)">
+        {query.isPending && <RowSkeleton className="w-24" />}
+        {query.data && <>
+          <span className="text-(length:--t-number) leading-none font-bold tracking-[-0.03em] tabular-nums">{shownTotal ? fmt(shownTotal) : "No"}</span>
+          <span className="text-(length:--t-body)">output tokens</span>
+        </>}
+        {shown === null && <Word aria-label={`Range: ${period}. Show ${next[range]}`} className="text-(length:--t-body) underline decoration-2 underline-offset-4"
+          onClick={() => void navigate({ to: "/system", search: (prev) => ({ ...prev, range: next[range] === "week" ? undefined : next[range] }), hash: "usage", replace: true })}>
+          {period}
+        </Word>}
+        <span aria-live="polite" className="text-(length:--t-meta) text-(--text2) tabular-nums">{shown === null ? cost(rows) : bucketLabel(win, shown, true)}</span>
+      </div>
+      {total > 0 && <UsageChart key={win.range} win={win} totals={totals} series={series} shown={shown} onShow={(bucket) => setScrub(bucket === null ? null : { range, bucket })} />}
+      {series.length > 0 && (
+        <ul aria-label="CLIs" className="mt-(--s5)">
+          {series.map((own) => {
+            const paid = rows.filter((row) => row.harness === own.key && row.cost_micros > 0).reduce((sum, row) => sum + row.cost_micros, 0)
             return (
-              <li key={id} data-provider={id} className={cn(columns, "min-h-(--row-h-2) py-(--s2) text-(length:--t-body) max-[760px]:py-(--s5)")}>
+              <li key={own.key} data-context-copy className={cn(columns, "min-h-(--row-h) text-(length:--t-body) tabular-nums")}>
                 <span className="flex min-w-0 items-center gap-(--s4)">
-                  <span aria-hidden className="size-2.5 shrink-0" style={{ background: identity(id) }} />
-                  <span className="truncate">{harnessName(id)}</span>
+                  <span aria-hidden className="size-2.5 shrink-0" style={{ background: identity(own.key) }} />
+                  <span className="truncate">{harnessName(own.key)}</span>
                 </span>
-                <span className="text-end tabular-nums">
-                  {own && <>{fmt(own.total)} <span className="text-(length:--t-meta) text-(--text2)">{`${Math.round((own.total / total) * 100)}%`}</span></>}
-                </span>
-                <Left limit={limit} now={now} signedOut={expired.includes(id) || (limit !== undefined && limit.left === undefined)} />
+                <span className="text-end">{fmt(value(own))}</span>
+                <span className="text-end text-(length:--t-meta) text-(--text2)">{shownTotal ? `${Math.round((value(own) / shownTotal) * 100)}%` : ""}</span>
+                <span className="text-end text-(length:--t-meta) text-(--text2)">{paid > 0 && shown === null ? fmt(paid / 1e6, "cost") : ""}</span>
               </li>
             )
           })}
@@ -89,9 +92,10 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
           <h3 className="section-title mt-(--s8)">Top projects</h3>
           <ul aria-label="Top projects">
             {projects.map(([id, value]) => (
-              <li key={id} className={cn(columns, "min-h-(--row-h) text-(length:--t-body)")}>
+              <li key={id} data-context-copy className={cn(columns, "min-h-(--row-h) text-(length:--t-body)")}>
                 <span className="truncate">{id}</span>
-                <span className="text-end tabular-nums">{fmt(value)} <span className="text-(length:--t-meta) text-(--text2)">{`${Math.round((value / total) * 100)}%`}</span></span>
+                <span className="text-end tabular-nums">{fmt(value)}</span>
+                <span className="text-end text-(length:--t-meta) text-(--text2) tabular-nums">{`${Math.round((value / total) * 100)}%`}</span>
               </li>
             ))}
           </ul>
@@ -108,21 +112,9 @@ export function UsageSection({ notice }: { notice?: ReactNode }) {
   )
 }
 
-// Only agents that report cost count, so the line names them.
+// Only agents that report cost count, and their rows show it.
 function cost(rows: UsageHour[]): string {
   const paid = rows.filter((row) => row.cost_micros > 0)
   if (!reportsCost(paid)) return ""
-  const names = [...new Set(paid.map((row) => harnessName(row.harness)))].sort()
-  return `${fmt(paid.reduce((sum, row) => sum + row.cost_micros, 0) / 1e6, "cost")} reported by ${new Intl.ListFormat("en").format(names)}`
-}
-
-function Left({ limit, now, signedOut }: { limit?: AgentLimit; now: number; signedOut: boolean }) {
-  if (signedOut) return <span className="text-end text-(--text2) max-[760px]:col-span-2 max-[760px]:text-start">signed out</span>
-  if (limit?.left === undefined) return <span />
-  return (
-    <span className="text-end max-[760px]:col-span-2 max-[760px]:text-start">
-      <span className={"block tabular-nums max-[760px]:inline max-[760px]:me-(--s4)"}>{`${Math.round(limit.left)}% left`}</span>
-      <span className="block text-(length:--t-meta) text-(--text2) max-[760px]:inline">{[limit.window?.label, limitNote(limit, now).split(" · ").pop()].filter(Boolean).join(" · ")}</span>
-    </span>
-  )
+  return `${fmt(paid.reduce((sum, row) => sum + row.cost_micros, 0) / 1e6, "cost")} reported`
 }

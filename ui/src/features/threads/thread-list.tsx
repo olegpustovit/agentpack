@@ -1,11 +1,13 @@
+import { contextActions } from "@/components/kit/context-actions"
 import { LoadError, RowSkeleton } from "@/components/kit/feedback"
-import { Link, useParams } from "@tanstack/react-router"
-import { useState } from "react"
+import { Link, useNavigate, useParams } from "@tanstack/react-router"
+import { useLayoutEffect, useRef, useState } from "react"
 import { useCrewAgents } from "@/features/crew/queries"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { plural, shortAge } from "@/lib/format"
+import { flipList } from "@/motion"
 import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
 import { Faces } from "./faces"
@@ -13,11 +15,14 @@ import { byAttention, useCrewThreads } from "./queries"
 
 export function ThreadList() {
   const { threads, data, error, isPending, refetch } = useCrewThreads()
-  const { allAgents } = useCrewAgents()
+  const { agents, allAgents } = useCrewAgents()
+  const navigate = useNavigate()
   const { sessions } = useListedSessions()
   const { threadId } = useParams({ strict: false }) as { threadId?: string }
   const [find, setFind] = useState<string | null>(null)
   const now = useNow(true, 60_000)
+  const nav = useRef<HTMLElement>(null)
+  useLayoutEffect(() => flipList(nav.current, "a[href]"), [])
   const name = (id?: string) => allAgents.find((agent) => agent.id === id)?.name
   const needle = find?.trim().toLowerCase()
   const rows = byAttention(threads).filter((thread) => !needle ||
@@ -26,8 +31,11 @@ export function ThreadList() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
       <ColumnHead view="agents" find={find} onFind={setFind} findLabel="Find a thread" findHint="Title, agent, words"
-        create={<Link to="/agents/new-thread" data-ui="sidebar.new-thread" className={headWord}>New</Link>} />
-      <nav aria-label="Threads" className="min-h-0 flex-1 overflow-y-auto">
+        create={<Link to="/agents/new-thread" data-ui="sidebar.new-thread" {...contextActions(() => agents.slice(0, 7).map((agent) => ({
+          label: "New thread with " + agent.name,
+          run: () => void navigate({ to: "/agents/new-thread", search: { with: agent.id } }),
+        })))} className={headWord}>New</Link>} />
+      <nav ref={nav} aria-label="Threads" className="min-h-0 flex-1 overflow-y-auto">
         {isPending && <RowSkeleton lines={2} className="mx-(--margin)" />}
         {!data && error && <LoadError className="px-(--s5)" what="threads" error={error} retry={() => void refetch()} />}
         {rows.map((thread) => {
@@ -42,9 +50,9 @@ export function ThreadList() {
           const stamp = Date.parse(thread.updated_at)
           const selected = thread.id === threadId
           return (
-            <div key={thread.id} className="relative">
+            <div key={thread.id} data-context-row className="relative">
               {(ask || selected) && <span aria-hidden data-motion={ask ? "needs" : undefined} className={cn("absolute inset-y-0.5 left-0", ask ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
-              <Link to="/agents/t/$threadId" params={{ threadId: thread.id }} aria-current={selected ? "true" : undefined}
+              <Link to="/agents/t/$threadId" params={{ threadId: thread.id }} data-context-label="Open thread" data-context-copy-link aria-current={selected ? "true" : undefined}
                 className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) hover:bg-(--press) focus-visible:bg-(--press) max-[760px]:px-(--margin) max-[760px]:py-2">
                 <Faces agents={allAgents.filter((agent) => thread.members.includes(agent.id))} asks={asker} />
                 <span className="min-w-0 flex-1">

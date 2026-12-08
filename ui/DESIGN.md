@@ -52,12 +52,23 @@ Every work-pane page uses `.page` (left edge `--origin` 48px, 20px on touch; `--
 Actions are a button (ink fill or 2px outline) or a bold ink word. Underline means a changeable value. Selection is weight plus a 3px ink bar. Grey is metadata only.
 
 ## Motion
-120/200/320ms, `--ease`, at most 8px of travel (`src/motion.css`). The only loops are progress and visible character states.
+**Linecast** (`src/motion.css`, `src/motion.ts`): type is cast into place.
+1. Set, don't fade: headlines and appearing lines wipe in along the reading direction; what is under them feeds up.
+2. Reading order: cascades run top-down, `--stagger` apart, six steps at most.
+3. A sent message travels up from the composer. Nothing else flies across the screen: a chat's title sets in place in its header.
+4. The frame holds still: headings and the composer never replay; only what changed moves, once. List rows slide to their new places.
+5. Arrive soft, leave fast: `--spring` in, `--ease-out` in `--dur-1` out.
+
+Switching views sets the new list in; a chat shown casts its last three items, newest last; a phone pushes pages left and right. Pages have no exit on desktop; lists, phone pages and closing groups leave fast.
+
+Tokens: `--dur-1..4` 120/200/320/460ms, `--ease`, `--ease-out`, `--spring`, `--shift-s/-l` 4/16px, `--shift-xl` 24px, `--enter-shift` 8px. Only translate, transform, opacity and clip-path; never on hover; loops only for progress and visible characters. Reduced motion crossfades. Fill mode `backwards`.
 
 ## Frame (`features/shell/list-detail.tsx`)
 Desktop: the `--list-w` column and the work. The column is headed by the Agents / Build switch; its foot holds Crew and System (and "n machines offline"). Agents shows only when the account has agents. Phone: one of the two, with "‹ Agents" or "‹ Build" on the way back; System keeps the switch instead. The frame draws "offline · retry" and the activity line. ⌥⌘1–3 open Agents, Build and System; ⌘K opens the palette.
 
 System is one page at `/system`: the column lists Usage, Machines, Memory and Settings (a phone shows them above the section), one section at a time, chosen by the hash.
+
+Settings, a machine, a project, a crew agent and Memory are one ledger (`features/system/ledger.css`, rows from `features/system/row.tsx`), from 600px of content: section heads sit in a sticky margin column, a state (switch, choice) comes before its name, and actions follow their subject: one fixed column holds the word (the everyday one shown on hover or focus), then ⋯ with the full list. The state column holds only states. Heads align to the first text line; rows have no hover fill. Narrower keeps touch rows with the control trailing.
 
 Buttons have three levels: ink fill (primary), 2px edge, plain word.
 
