@@ -34,19 +34,19 @@ export function DiagnosticsPane() {
       {selected ? (
         <IssueDetail key={selected} fingerprint={selected} back={() => {
           setHighlighted(selected)
-          void navigate({ replace: true, search: (previous) => ({ ...previous, issue: undefined }) })
+          void navigate({ hash: "problems", replace: true, search: (previous) => ({ ...previous, issue: undefined }) })
         }} />
       ) : (
         <div className="flex min-w-0 flex-col gap-(--s4)">
           <SegmentedControl aria-label="Issue status" value={[status]} onValueChange={(values) => {
             const next = issueFilters.find((item) => item === values[0])
-            if (next) void navigate({ replace: true, search: (previous) => ({ ...previous, status: next === "open" ? undefined : next }) })
+            if (next) void navigate({ hash: "problems", replace: true, search: (previous) => ({ ...previous, status: next === "open" ? undefined : next }) })
           }}>
             {issueFilters.map((item) => <SegmentedControlItem key={item} value={item}>{issueLabels[item]}</SegmentedControlItem>)}
           </SegmentedControl>
           <IssueList status={status} highlighted={highlighted} select={(issue) => {
             setHighlighted(issue)
-            void navigate({ search: (previous) => ({ ...previous, issue }) })
+            void navigate({ hash: "problems", search: (previous) => ({ ...previous, issue }) })
           }} />
         </div>
       )}

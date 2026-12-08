@@ -80,61 +80,35 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
 })
 
-test("on phones the settings index opens the System list and a pane opens full height with Back", async ({ page }) => {
-  await mockGateway(page)
-  await page.setViewportSize({ width: 390, height: 500 })
-  await page.goto("/settings")
-  await expect(page).toHaveURL(/\/system$/)
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "General" }).click()
-  await expect(page).toHaveURL(/\/settings\/general$/)
-  await expect(page.getByRole("navigation", { name: "System" })).toHaveCount(0)
-  for (const viewport of [{ width: 390, height: 500 }, { width: 320, height: 568 }]) {
-    await page.setViewportSize(viewport)
-    for (const name of ["System", "Light", "Dark"]) {
-      const button = page.getByRole("group", { name: "Theme" }).getByRole("button", { name, exact: true })
-      await button.focus()
-      const bottom = (await button.boundingBox())!
-      const tabs = (await page.locator('[data-slot="tab-bar"]').boundingBox())!
-      expect(bottom.y + bottom.height).toBeLessThanOrEqual(tabs.y)
-    }
-  }
-  await page.getByRole("link", { name: "Back to System" }).click()
-  await expect(page).toHaveURL(/\/system$/)
-})
-
-test("the settings index opens General", async ({ page }) => {
+test("the settings index opens System settings", async ({ page }) => {
   await mockGateway(page)
   await page.goto("/settings")
-  await expect(page).toHaveURL(/\/settings\/general$/)
+  await expect(page).toHaveURL(/\/system#settings$/)
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible()
 })
 
-test("General puts Account and Appearance before settings links and machine controls", async ({ page }) => {
+test("Settings shows browser, problems and account on one page", async ({ page }) => {
   await mockGateway(page)
   await page.route("**/api/logs/issues*", (route) => answer(route, [{ regressed: true }, { regressed: false }]))
   await page.goto("/settings/general")
-  const pane = page.getByRole("region", { name: "General" })
-  const groups = pane.locator('[data-slot="form-group"]')
-  await expect(groups).toHaveCount(4)
-  await expect(groups.nth(0).getByRole("heading")).toHaveText("Account")
-  await expect(groups.nth(0).getByText("ada@example.com", { exact: true })).toBeVisible()
-  await expect(groups.nth(1).getByRole("heading")).toHaveText("Appearance")
-  await expect(groups.nth(2).getByRole("link")).toHaveText(["Sharing", "Agents", "Oh My Pi", "Diagnostics2 open"])
-  await expect(groups.nth(3).getByRole("heading")).toHaveText("host-a")
-  await expect(groups.nth(3).getByText("0.9.0 · linux", { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/system#settings$/)
+  await expect(page.getByRole("region", { name: "This browser" })).toBeVisible()
+  await expect(page.getByRole("region", { name: "Problems" })).toContainText("2 open")
+  const account = page.getByRole("region", { name: "Account" })
+  await expect(account.getByText("ada@example.com", { exact: true })).toBeVisible()
+  await expect(account.getByText("agentpack 0.9.0 · linux", { exact: true })).toBeVisible()
 })
 
-test("blocked browser delivery keeps event preferences editable", async ({ page }) => {
+test("blocked browser notifications show one clear message without dead switches", async ({ page }) => {
   await mockGateway(page)
   await page.addInitScript(() => {
     Object.defineProperty(Notification, "permission", { value: "denied", configurable: true })
   })
   await page.goto("/settings/notifications")
-  await expect(page.getByText(/Notifications are blocked for this site/)).toHaveCount(1)
-  const alert = page.getByRole("switch", { name: "A turn finishes" })
-  await expect(alert).toBeChecked()
-  await alert.click()
-  await expect(alert).not.toBeChecked()
-  await expect(page.getByRole("switch", { name: "Push to this device" })).toBeDisabled()
+  await expect(page).toHaveURL(/\/system#notifications$/)
+  const group = page.getByRole("region", { name: "Notifications" })
+  await expect(group.getByText("Notifications blocked in this browser")).toBeVisible()
+  await expect(group.getByRole("switch")).toHaveCount(0)
 })
 
 test("the sharing switch sends the new state and says when it applies", async ({ page }) => {
@@ -147,10 +121,8 @@ test("the sharing switch sends the new state and says when it applies", async ({
   await sharing.click()
 
   await expect.poll(() => calls).toEqual([{ request: "POST /api/settings/sharing", body: { enabled: false } }])
-  await expect(page.getByText("Disabled. Local CLI sessions still work.")).toBeVisible()
+  await expect(sharing).not.toBeChecked()
   await expect(page.getByText("Sharing change applies within five seconds. Local CLI sessions keep running.")).toBeVisible()
-  await page.getByRole("link", { name: "Back to General" }).click()
-  await expect(page).toHaveURL(/\/settings\/general$/)
 })
 
 test("a catch-all proxy suggests nothing; the owner types the address and it is checked", async ({ page }) => {
@@ -164,6 +136,7 @@ test("a catch-all proxy suggests nothing; the owner types the address and it is 
     return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ check: "reachable", ok: false, detail: "couldn't reach mine.example" }) + "\n" + JSON.stringify({ public: { enabled: false, catch_all: true } }) + "\n" })
   })
   await page.goto("/settings/sharing")
+  await page.getByRole("button", { name: "Public access: Off" }).click()
   const toggle = page.getByRole("switch", { name: "Public access" })
   await expect(page.getByText("Detected")).toBeHidden()
   await expect(toggle).toBeDisabled()
@@ -193,7 +166,8 @@ test("public access turns on the detected address after its checks stream in", a
     return route.fulfill({ contentType: "application/x-ndjson", body: lines.map((line) => JSON.stringify(line)).join("\n") + "\n" })
   })
   await page.goto("/settings/sharing")
-  await expect(page.getByText("agentpack.example.com", { exact: true })).toBeVisible()
+  await expect(page.getByText("A proxy forwards here: check the address")).toBeVisible()
+  await page.getByRole("button", { name: "Public access: Off" }).click()
 
   await page.getByRole("button", { name: "Check address" }).click()
 
@@ -213,50 +187,49 @@ test("public access turns on the detected address after its checks stream in", a
   await expect(page.getByText(`${origin}/mcp`)).toBeVisible()
 })
 
-test("the former Appearance URL opens General, where the theme persists across reload", async ({ page }) => {
+test("the former Appearance URL opens Settings, where the theme persists across reload", async ({ page }) => {
   await mockGateway(page)
   await page.goto("/settings/appearance")
-  await expect(page).toHaveURL(/\/settings\/general$/)
-  await page.getByRole("button", { name: "Dark" }).click()
+  await expect(page).toHaveURL(/\/system#settings$/)
+  await page.getByRole("button", { name: /^Theme:/ }).click()
+  await page.getByRole("menuitemradio", { name: "Dark", exact: true }).click()
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark")
 
   await page.reload()
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark")
 
-  await page.getByRole("button", { name: "System" }).click()
+  await page.getByRole("button", { name: /^Theme:/ }).click()
+  await page.getByRole("menuitemradio", { name: "Auto", exact: true }).click()
   await expect(page.locator("html")).not.toHaveAttribute("data-theme")
-  await page.emulateMedia({ colorScheme: "light" })
-  await expect(page.getByRole("status").filter({ hasText: "Currently light" })).toBeVisible()
 })
 
-test("the former Accessibility URL opens the screen reader setting in General", async ({ page }) => {
+test("the former Accessibility URL opens the screen reader setting in Settings", async ({ page }) => {
   await mockGateway(page)
   await page.goto("/settings/accessibility")
-  await expect(page).toHaveURL(/\/settings\/general$/)
-  await expect(page.getByRole("group", { name: "Theme" })).toBeVisible()
-  const mode = page.getByRole("switch", { name: "Terminal screen reader mode" })
+  await expect(page).toHaveURL(/\/system#settings$/)
+  const mode = page.getByRole("switch", { name: "Screen reader terminal" })
   await mode.click()
   await page.reload()
   await expect(mode).toBeChecked()
 })
 
-test("stop all agents asks first and sends nothing until confirmed", async ({ page }) => {
+test("stop all chats on the machine asks first and sends nothing until confirmed", async ({ page }) => {
   await mockGateway(page)
-  await page.goto("/settings/general")
+  await page.goto("/machines/local")
 
   await page.getByRole("button", { name: "Stop all…", exact: true }).click()
   const dialog = page.getByRole("alertdialog")
-  await expect(dialog).toContainText("Stop all agents on host-a?")
+  await expect(dialog).toContainText("Stop all chats on host-a?")
   expect(calls).toEqual([])
 
-  await dialog.getByRole("button", { name: "Stop all agents" }).click()
+  await dialog.getByRole("button", { name: "Stop all chats" }).click()
   await expect.poll(() => calls).toEqual([{ request: "POST /api/node/stop-agents", body: null }])
   await expect(page.getByText("Stopped local agents; 1 ACP session owned by another device remains running.")).toBeVisible()
 })
 
-test("stop gateway in General names the machine and how to reconnect", async ({ page }) => {
+test("stop gateway on the machine names it and how to reconnect", async ({ page }) => {
   await mockGateway(page)
-  await page.goto("/settings/general")
+  await page.goto("/machines/local")
 
   await page.getByRole("button", { name: "Stop…", exact: true }).click()
   const dialog = page.getByRole("alertdialog")
@@ -269,13 +242,13 @@ test("stop gateway in General names the machine and how to reconnect", async ({ 
 
   await dialog.getByRole("button", { name: "Stop gateway" }).click()
   await expect.poll(() => calls).toEqual([{ request: "POST /api/node/stop", body: null }])
-  await expect(page.getByRole("button", { name: "Stop…", exact: true })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Stop…", exact: true })).toHaveCount(0)
 })
 
-test("the former Account URL opens General, where Sign out returns to login", async ({ page }) => {
+test("the former Account URL opens Settings, where Sign out returns to login", async ({ page }) => {
   await mockGateway(page)
   await page.goto("/settings/account")
-  await expect(page).toHaveURL(/\/settings\/general$/)
+  await expect(page).toHaveURL(/\/system#settings$/)
 
   await page.getByRole("button", { name: "Sign out", exact: true }).click()
 
@@ -380,8 +353,7 @@ test("a failed claim keeps the consent return_to", async ({ page }) => {
 test("sign out everywhere confirms before revoking account logins", async ({ page }) => {
   await mockGateway(page)
   await page.goto("/settings/general")
-  await page.getByRole("button", { name: "Account actions" }).click()
-  await page.getByRole("menuitem", { name: "Sign out everywhere…" }).click()
+  await page.getByRole("button", { name: "Sign out everywhere…" }).click()
   const dialog = page.getByRole("alertdialog")
   await expect(dialog).toContainText("Sign out everywhere?")
   expect(calls).toEqual([])
@@ -415,16 +387,15 @@ test("connections group logins by server and a second login needs its own name",
     { id: "c2", match: linear, kind: "oauth", label: "Client", status: "connected" },
   ] }))
   await page.goto("/settings/connections")
-  const logins = page.getByRole("listitem")
+  const logins = page.getByRole("region", { name: "Vault" }).getByRole("listitem")
   await expect(logins).toHaveCount(2)
-  await expect(logins.first()).toContainText("Default")
-  await expect(logins.nth(1)).not.toContainText("Default")
-  await page.getByRole("button", { name: "Add login…" }).click()
-  const dialog = page.getByRole("dialog", { name: "Add login" })
-  await expect(dialog.getByLabel("Server URL")).toHaveValue(linear)
-  await expect(dialog.getByLabel("Server URL")).toHaveAttribute("readonly", "")
+  await expect(logins.first()).toContainText("default")
+  await expect(logins.nth(1)).not.toContainText("default")
+  await page.getByRole("region", { name: "Vault" }).getByRole("button", { name: "Add", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Connection…" }).click()
+  const dialog = page.getByRole("dialog", { name: "Add connection" })
+  await dialog.getByLabel("Server URL").fill(linear)
   await expect(dialog.getByLabel("Client ID")).toBeHidden()
-  await expect(dialog.getByLabel("Alias")).toBeFocused()
   await dialog.getByLabel("Alias").fill("Work")
   await dialog.getByRole("button", { name: "Sign in…" }).click()
   await expect(page.getByText("A login named Work exists. Choose another name.")).toBeVisible()
@@ -444,8 +415,8 @@ test("Vault offers sign-in for an installed server with no login and approves it
   })
   await page.goto("/settings/connections")
   const row = page.getByRole("listitem").filter({ hasText: "cloudflare" })
-  await expect(row).toContainText("mcp.cloudflare.com · in admin")
-  await row.getByRole("button", { name: "Sign in…" }).click()
+  await expect(row).toContainText("not signed in · mcp.cloudflare.com")
+  await row.getByRole("button", { name: "Sign in to cloudflare" }).click()
   await expect.poll(() => login).toMatchObject({ url: "https://mcp.cloudflare.com/mcp", label: "cloudflare", modules: ["github.com/cloudflare/skills"] })
 })
 
@@ -464,7 +435,7 @@ test("phone Vault shows visible actions and the OAuth return state on its row", 
   await expect(page.getByRole("listitem").filter({ hasText: "Client" }).getByRole("button", { name: "Try again" })).toHaveCount(0)
 })
 
-test("Vault shows signed-in and expired agents and opens the sign-in sheet", async ({ page }) => {
+test("Vault shows signed-in agents and Usage surfaces expired ones to sign in", async ({ page }) => {
   await mockGateway(page)
   await page.setViewportSize({ width: 390, height: 700 })
   await page.clock.setFixedTime(new Date("2026-11-27T12:00:00Z"))
@@ -479,15 +450,12 @@ test("Vault shows signed-in and expired agents and opens the sign-in sheet", asy
   await page.goto("/settings/connections")
   const pane = page.getByRole("region", { name: "Vault" })
   await expect(pane.getByText("Signed in", { exact: true })).toBeVisible()
-  await expect(pane.getByText("Expired 2 h ago", { exact: true })).toBeVisible()
   await expect(pane.getByRole("button", { name: "Claude actions" })).toBeVisible()
-  // Phones put the action under the status line.
-  const signIn = pane.getByRole("button", { name: "Sign in to Cursor CLI…" })
-  const status = await pane.getByText("Expired 2 h ago", { exact: true }).boundingBox()
-  const action = await signIn.boundingBox()
-  expect(action!.y).toBeGreaterThanOrEqual(status!.y + status!.height)
 
-  await signIn.click()
+  await page.goto("/system")
+  const notice = page.getByRole("list", { name: "Needs you" })
+  await expect(notice).toContainText("Cursor CLI is signed out")
+  await notice.getByRole("button", { name: "Sign in to Cursor CLI" }).click()
   await expect(page.getByRole("dialog").getByRole("button", { name: "Sign in with Cursor account" })).toBeVisible()
   // The sign-in is shared with every machine, so the sheet never asks where to run it.
   await expect(page.getByRole("dialog").getByRole("combobox")).toHaveCount(0)
@@ -497,7 +465,7 @@ test("Vault asks for an update when the gateway lacks shared agent sign-ins", as
   await mockGateway(page)
   await page.route("**/api/agents/shared", (route) => route.fulfill({ status: 404, body: "404 page not found" }))
   await page.goto("/settings/connections")
-  await expect(page.getByText("Update Agentpack on this machine to see agent sign-ins.")).toBeVisible()
+  await expect(page.getByText("Agent sign-ins need an update of this machine.")).toBeVisible()
 })
 
 const secret = (id: string, label: string, name: string, plugins: string[] = []) => ({ id, match: "", kind: "env", label, status: "connected", names: [name], plugins })
@@ -510,13 +478,14 @@ test("adding a shared secret refuses unsafe names and shows a refused grant unde
     : { id: "e2" }))
   await page.route("**/api/mcp/credentials/e2/approvals", (route) => refuse ? route.fulfill({ status: 400, body: "that name is refused" }) : answer(route, { approved: true }))
   await page.goto("/settings/connections")
-  await expect(page.getByRole("listitem").filter({ hasText: "cloudflare" })).toContainText("CLOUDFLARE_API_TOKENMCP servers")
+  await expect(page.getByRole("listitem").filter({ hasText: "cloudflare" })).toContainText("CLOUDFLARE_API_TOKEN · MCP servers")
 
-  await page.getByRole("button", { name: "Add secret…" }).click()
+  await page.getByRole("region", { name: "Vault" }).getByRole("button", { name: "Add", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Secret…" }).click()
   const sheet = page.getByRole("dialog", { name: "Add secret" })
   const agents = sheet.getByRole("switch", { name: "Give to agents on every machine" })
   await expect(agents).not.toBeChecked()
-  await expect(sheet).toContainText("Agents can read these values and may print them into the chat.")
+  await expect(sheet).toContainText("CLIs can read these values and may print them into the chat.")
   await expect(sheet.getByLabel("Value 1")).toHaveAttribute("type", "password")
   await sheet.getByLabel("Name", { exact: true }).fill("cloudflare")
   await sheet.getByLabel("Variable 1").fill("LD_PRELOAD")
@@ -539,7 +508,8 @@ test("adding a shared secret refuses unsafe names and shows a refused grant unde
 
   // Phones stack the name and value.
   await page.setViewportSize({ width: 390, height: 700 })
-  await page.getByRole("button", { name: "Add secret…" }).click()
+  await page.getByRole("region", { name: "Vault" }).getByRole("button", { name: "Add", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Secret…" }).click()
   // Read both in one frame: the sheet is still sliding up.
   expect(await sheet.evaluate((form) => {
     const box = (label: string) => form.querySelector(`[aria-label="${label}"]`)!.getBoundingClientRect()
@@ -583,19 +553,7 @@ test("removing a shared secret asks first", async ({ page }) => {
   await expect.poll(() => calls.map((call) => call.request)).toEqual(["DELETE /api/mcp/credentials/e1"])
 })
 
-test("the System rail has five links and exposes the Vault sign-in badge", async ({ page }) => {
-  await mockGateway(page)
-  await page.route("**/api/mcp/credentials", (route) => answer(route, { credentials: [
-    { id: "c1", match: "https://mcp.example/mcp", kind: "oauth", label: "Work", status: "needs_login" },
-  ] }))
-  await page.goto("/settings/general")
-  const rail = page.getByRole("navigation", { name: "System" })
-  await expect(rail.getByRole("link")).toHaveText(["Usage", "Machines", "General", "Vault", "Notifications"])
-  await expect(rail.getByRole("link", { name: "Vault, 1 to sign in", exact: true })).toBeVisible()
-  await expect(rail.getByRole("group", { name: "Settings" }).getByRole("link")).toHaveCount(3)
-})
-
-test("turning agentpack tools off writes only that default and disables replacement", async ({ page }) => {
+test("turning agentpack tools off writes only that default and hides dependent switches", async ({ page }) => {
   await mockGateway(page)
   let defaults = { agentpack_tools: true, replace_subagents: true }
   await page.route("**/api/agents/defaults", (route) => {
@@ -608,8 +566,7 @@ test("turning agentpack tools off writes only that default and disables replacem
   await expect(replacement).toBeChecked()
   await tools.click()
   await expect(tools).not.toBeChecked()
-  await expect(replacement).toBeDisabled()
-  await expect(replacement).not.toBeChecked()
+  await expect(replacement).toHaveCount(0)
   expect(calls).toEqual([{ request: "PUT /api/agents/defaults", body: { agentpack_tools: false } }])
 })
 
@@ -621,38 +578,40 @@ test("an owner can turn on automatic tool approvals for helper chats", async ({ 
     return answer(route, defaults)
   })
   await page.goto("/settings/agents")
-  const helpers = page.getByRole("switch", { name: "Auto-approve helper chats" })
+  const helpers = page.getByRole("switch", { name: "Helper chats skip asking" })
   await helpers.click()
   await expect(helpers).toBeChecked()
-  await expect(page.getByRole("switch", { name: "Bypass permissions by default" })).not.toBeChecked()
+  await expect(page.getByRole("button", { name: "Permissions: Ask first" })).toBeVisible()
   expect(calls).toEqual([{ request: "PUT /api/agents/defaults", body: { auto_approve_helpers: true } }])
 })
 
-test("non-owners can read agent defaults with switches disabled", async ({ page }) => {
+test("non-owners can read agent defaults as plain text without editable switches", async ({ page }) => {
   await mockGateway(page)
   await page.route("**/api/settings", (route) => answer(route, { can_manage: false }))
   await page.route("**/api/agents/defaults", (route) => answer(route, { agentpack_tools: true, replace_subagents: true, bypass_permissions: true, auto_approve_helpers: true }))
   await page.goto("/settings/agents")
-  await expect(page.getByText("Only the gateway owner can change agent defaults.")).toBeVisible()
-  for (const name of ["agentpack tools", "Replace built-in subagents", "Bypass permissions by default", "Auto-approve helper chats"]) {
-    await expect(page.getByRole("switch", { name })).toBeDisabled()
-  }
+  const group = page.getByRole("region", { name: "New chats" })
+  await expect(group.getByText("Never ask", { exact: true })).toBeVisible()
+  await expect(group.getByText("agentpack tools", { exact: true })).toBeVisible()
+  await expect(group.getByText("Replace built-in subagents", { exact: true })).toBeVisible()
+  await expect(group.getByRole("switch")).toHaveCount(0)
 })
 
-test("code mode switches stay off when the gateway omits code_mode", async ({ page }) => {
+test("code mode switches stay hidden when the gateway omits code_mode", async ({ page }) => {
   await mockGateway(page)
   await page.route("**/api/agents/defaults", (route) => answer(route, { agentpack_tools: true, replace_subagents: true, remote_commands: true }))
   await page.goto("/settings/agents")
-  await expect(page.getByText("Update this gateway to change code mode.")).toBeVisible()
-  const remote = page.getByRole("switch", { name: "Commands on other machines" })
-  await expect(remote).toBeDisabled()
-  await expect(remote).not.toBeChecked()
+  const group = page.getByRole("region", { name: "New chats" })
+  await expect(group.getByRole("switch", { name: "agentpack tools" })).toBeVisible()
+  await expect(group.getByRole("switch", { name: "Code mode" })).toHaveCount(0)
+  await expect(group.getByRole("switch", { name: "Commands on other machines" })).toHaveCount(0)
 })
 
-test("an older gateway shows Needs update for agent defaults", async ({ page }) => {
+test("an older gateway asks for an update for agent defaults", async ({ page }) => {
   await mockGateway(page)
   await page.route("**/api/agents/defaults", (route) => answer(route, { error: "not found" }, 404))
   await page.goto("/settings/agents")
-  await expect(page.getByText("Needs update", { exact: true })).toBeVisible()
-  await expect(page.getByRole("switch")).toHaveCount(0)
+  const group = page.getByRole("region", { name: "New chats" })
+  await expect(group.getByText("Update this gateway to change these.", { exact: true })).toBeVisible()
+  await expect(group.getByRole("switch")).toHaveCount(0)
 })
