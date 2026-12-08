@@ -15,7 +15,8 @@ function SessionsLayout() {
   const navigate = useNavigate()
   const isPhone = useIsPhone()
   const [draft, setDraft] = useState("")
-  const asked = search.new === "1"
+  // An open chat or project wins over a New chat left in the search.
+  const asked = search.new === "1" && !sessionId && !folder
   const newChat = (
     <Suspense fallback={null}>
       <NewChat key={`${search.machine}\0${search.folder}\0${search.with}`} initialMachine={search.machine} initialDirectory={search.folder} initialAgent={search.with} initialPrompt={draft} onPrompt={setDraft}

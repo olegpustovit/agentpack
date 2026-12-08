@@ -140,7 +140,7 @@ export function SessionRow({ session, selected, tabStop, stopping, helpers = 0, 
           <Link
             to="/sessions/$machine/$sessionId"
             params={{ machine: session.machine, sessionId: session.id }}
-            search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined })}
+            search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined, new: undefined, with: undefined, machine: undefined, folder: undefined })}
             aria-current={selected ? "true" : undefined}
             tabIndex={tabStop ? 0 : -1}
             data-row-key={rowKey(session)}

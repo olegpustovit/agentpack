@@ -425,7 +425,7 @@ export function Composer({
       }}
     >
       <div ref={dockRef} className="pointer-events-auto flex w-full flex-col bg-(--bg)">
-        <div className="w-full max-w-[calc(var(--measure)+2*var(--origin))] px-(--origin)"><QueueChips
+        <div className="px-(--origin)"><div className="max-w-(--measure)"><QueueChips
           queue={parent.queue ?? []}
           machine={machine}
           sessionId={sessionId}
@@ -434,7 +434,7 @@ export function Composer({
           steerJoins={steering}
           held={held}
           onSteer={steerQueued.mutate}
-        /></div>
+        /></div></div>
         {children}
         <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
         <div className="flex w-full max-w-(--measure) flex-col">

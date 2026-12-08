@@ -570,7 +570,10 @@ function NewChatForm({ initialMachine, initialDirectory, initialAgent, initialPr
         className={cn(pane, "gap-(--s6) max-[760px]:pt-[max(var(--s5),var(--safe-t))]!")}
       >
         {isPhone && onClose && <button type="button" onClick={onClose} className="-mb-(--s4) inline-flex min-h-(--ctl) items-center self-start text-(length:--t-body) font-bold">‹ Build</button>}
-        <h1 className={hero}>New chat</h1>
+        <div className="flex items-baseline justify-between gap-(--s4)">
+          <h1 className={hero}>New chat</h1>
+          {!isPhone && onClose && <button type="button" onClick={onClose} className={quiet}>Close</button>}
+        </div>
         <fieldset disabled={!mutable} className="m-0 min-w-0 border-0 p-0 text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2) [&_button]:text-(--text)">
           <span data-ui="sidebar.pick-project">In{" "}
             <Picker label="Project" className={pick} value={projectName} current={project?.key} items={projectItems}

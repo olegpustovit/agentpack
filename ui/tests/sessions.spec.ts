@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { attachTerminal, mockAPI, newChatPicker, openPalette, pickNewChatProject, projectRow, setNewChatTransport } from "./helpers"
+import { attachTerminal, mockAPI, newChatPicker, openPalette, pickNewChatProject, projectRow, session, setNewChatTransport } from "./helpers"
 
 const identity = { node: { id: "n1", name: "host-a", os: "linux", version: "0" }, auth: "password", tailscale_user: "" }
 const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
@@ -717,4 +717,19 @@ test("an older peer rejects a terminal launch ID with an update hint and keeps s
   await setNewChatTransport(page, "chat")
   await expect(sheet.getByRole("textbox", { name: "First message" })).toHaveValue("Stay in this setup")
   expect(posts).toBe(1)
+})
+
+test("a chat row leaves New chat, and Close returns to Build", async ({ page }) => {
+  await mockAPI(page)
+  await page.route("**/api/sessions", (route) => route.request().method() === "GET"
+    ? route.fulfill({ json: [{ ...session, id: "chat-two", transport: "acp", title: "Running one", conversation_state: "working" }] })
+    : route.fallback())
+  await page.goto("/sessions?new=1")
+  await expect(page.getByRole("heading", { name: "New chat" })).toBeVisible()
+  await page.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(page).not.toHaveURL(/new=/)
+  await page.goto("/sessions?new=1")
+  await page.getByRole("link", { name: /Running one/ }).first().click()
+  await expect(page).toHaveURL(/\/sessions\/local\/chat-two$/)
+  await expect(page.getByRole("heading", { name: "New chat" })).toHaveCount(0)
 })
