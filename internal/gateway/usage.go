@@ -151,13 +151,14 @@ func readUsage(ctx context.Context, db *sql.DB, from, to int64) (report usageRep
 	if err != nil {
 		return report, err
 	}
+	account := sessionAccount(ctx)
 	report.Sessions, err = scanRows(ctx, tx, `SELECT id,node_id,title,name,directory,folder_id,harness,model,turns,input_tokens,output_tokens,
 		cache_read_tokens,cache_write_tokens,cost_micros,started_at/1000000,last_event_at/1000000 FROM sessions
-		WHERE turns>0 AND started_at<? AND last_event_at>=? ORDER BY started_at DESC`,
+		WHERE turns>0 AND started_at<? AND last_event_at>=?`+sessionVisibilityFilter+` ORDER BY started_at DESC`,
 		func(row *sql.Rows, s *usageSession) error {
 			return row.Scan(&s.ID, &s.NodeID, &s.Title, &s.Name, &s.Directory, &s.FolderID, &s.Harness, &s.Model, &s.Turns,
 				&s.InputTokens, &s.OutputTokens, &s.CacheReadTokens, &s.CacheWriteTokens, &s.CostMicros, &s.StartedMS, &s.LastEventMS)
-		}, to*int64(time.Second), from*int64(time.Second))
+		}, to*int64(time.Second), from*int64(time.Second), account)
 	if err != nil {
 		return report, err
 	}
@@ -183,11 +184,12 @@ var worktreeDirectory = regexp.MustCompile(`[\\/]worktrees[\\/][0-9a-f]{16}[\\/]
 // has its own folder identity, so its rows take the identity of the main folder's own sessions on
 // that node, or one named after the main folder when it has none.
 func attributeWorktrees(ctx context.Context, tx *sql.Tx, report *usageReport) error {
+	account := sessionAccount(ctx)
 	type folder struct{ node, id string }
 	type row struct{ node, id, directory, main, root string }
 	rows, err := scanRows(ctx, tx, `SELECT node_id,folder_id,directory,worktree_of,definition_root FROM sessions
-		WHERE folder_id<>'' AND (worktree_of<>'' OR (definition_root<>'' AND directory LIKE '%worktrees%'))`,
-		func(rows *sql.Rows, r *row) error { return rows.Scan(&r.node, &r.id, &r.directory, &r.main, &r.root) })
+		WHERE folder_id<>'' AND (worktree_of<>'' OR (definition_root<>'' AND directory LIKE '%worktrees%'))`+sessionVisibilityFilter,
+		func(rows *sql.Rows, r *row) error { return rows.Scan(&r.node, &r.id, &r.directory, &r.main, &r.root) }, account)
 	if err != nil {
 		return err
 	}
@@ -204,8 +206,8 @@ func attributeWorktrees(ctx context.Context, tx *sql.Tx, report *usageReport) er
 		key := folder{r.node, r.main}
 		id, ok := mains[key]
 		if !ok {
-			err := tx.QueryRowContext(ctx, `SELECT folder_id FROM sessions WHERE node_id=? AND directory=? AND folder_id<>'' AND worktree_of=''
-				ORDER BY last_used DESC LIMIT 1`, r.node, r.main).Scan(&id)
+			err := tx.QueryRowContext(ctx, `SELECT folder_id FROM sessions WHERE node_id=? AND directory=? AND folder_id<>'' AND worktree_of=''`+sessionVisibilityFilter+`
+				ORDER BY last_used DESC LIMIT 1`, r.node, r.main, account).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
 				id, err = "dir:"+r.main, nil
 			}
