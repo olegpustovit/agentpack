@@ -157,6 +157,7 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 			forkKeepNativeSubagents: source.KeepNativeSubagents,
 			forkCodeMode:            source.CodeMode,
 			forkReplaceShell:        source.ReplaceShell,
+			forkAccountPrivate:      source.IsAccountPrivate(),
 		})
 		writeSessionStart(w, r, info, err)
 		return
@@ -172,6 +173,7 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 		KeepNativeSubagents: source.KeepNativeSubagents,
 		CodeMode:            source.CodeMode,
 		ReplaceShell:        source.ReplaceShell,
+		AccountPrivate:      source.IsAccountPrivate(),
 	}, source.AgentSessionID)
 	writeSessionStart(w, r, info, err)
 }
@@ -455,6 +457,7 @@ type chatStartRequest struct {
 	forkKeepNativeSubagents bool
 	forkCodeMode            bool
 	forkReplaceShell        bool
+	forkAccountPrivate      bool
 }
 
 type firstImage struct {
@@ -518,7 +521,8 @@ func startFingerprint(actor session.Actor, input chatStartRequest) [sha256.Size]
 		Fork    string            `json:",omitempty"`
 		Crew    *session.CrewLink `json:",omitempty"`
 		Project string            `json:",omitempty"`
-	}{actor, input, input.forkSessionID, input.crewLink, input.crewProjectKey}))
+		Private bool              `json:",omitempty"`
+	}{actor, input, input.forkSessionID, input.crewLink, input.crewProjectKey, input.forkAccountPrivate}))
 }
 
 func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input chatStartRequest) (session.SessionInfo, error) {
@@ -547,6 +551,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		info.KeepNativeSubagents = input.forkKeepNativeSubagents
 		info.CodeMode = input.forkCodeMode
 		info.ReplaceShell = input.forkReplaceShell
+		info.AccountPrivate = input.forkAccountPrivate
 	} else if err := g.applyAgentDefaults(ctx, &info, input.Tools); err != nil {
 		return session.SessionInfo{}, err
 	}

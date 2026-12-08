@@ -28,12 +28,17 @@ type CrewLink struct {
 	AgentID  string `json:"agent_id"`
 }
 
+func (info SessionInfo) IsAccountPrivate() bool {
+	return info.AccountPrivate || info.CrewLink != nil
+}
+
 func (info SessionInfo) CanRead(actor Actor) bool {
-	return info.CrewLink == nil || info.StartedBy != nil && info.StartedBy.Incarnation != "" && actor.SameAccount(*info.StartedBy)
+	return !info.IsAccountPrivate() || info.StartedBy != nil && info.StartedBy.Incarnation != "" && actor.SameAccount(*info.StartedBy)
 }
 
 type SessionInfo struct {
 	CrewLink          *CrewLink          `json:"crew_link,omitempty"`
+	AccountPrivate    bool               `json:"account_private,omitempty"`
 	NodeID            string             `json:"node_id,omitempty"`
 	Reachable         bool               `json:"reachable"`
 	LastSync          time.Time          `json:"last_sync,omitzero"`

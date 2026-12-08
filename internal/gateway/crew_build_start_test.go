@@ -2,19 +2,111 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
+
+func TestCrewBuildMetadataRequiresItsAccountIncarnation(t *testing.T) {
+	home := t.TempDir()
+	dir := seedFolder(t, home)
+	g, origin := identityGateway(t, home, nil)
+	t.Setenv("AGENTPACK_TEST_ACP", "3")
+	owner := session.Actor{Kind: "mcp", Account: true, User: testBrowserEmail, Incarnation: "original"}
+	folder, err := network.FolderIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := session.SessionInfo{ID: "session-private", Name: "Private build", Title: "Private title",
+		Directory: dir, FolderID: folder, Harness: "claude", Transport: "acp", AgentSessionID: "prior-1",
+		CrewLink: &session.CrewLink{ThreadID: "thread", AgentID: "agent"}, StartedBy: &owner, StartedAt: time.Unix(1, 0)}
+	if err := session.UpsertSession(t.Context(), g.store.DB, build); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.Exec("UPDATE sessions SET turns=1,last_event_at=? WHERE id=?", build.StartedAt.UnixNano(), build.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []struct{ path, id string }{
+		{"/api/usage?from=0&to=3600", build.ID},
+		{"/api/agent-sessions?directory=" + url.QueryEscape(dir) + "&harness=claude&explicit=1", build.AgentSessionID},
+		{"/api/recent", build.AgentSessionID},
+	} {
+		for _, incarnation := range []string{"recreated", owner.Incarnation, "recreated"} {
+			actor := owner
+			actor.Incarnation = incarnation
+			r := httptest.NewRequest(http.MethodGet, origin.String()+endpoint.path, nil)
+			r.Header.Set("Authorization", "Bearer "+g.local.Secret)
+			r = r.WithContext(session.WithActor(r.Context(), actor))
+			w := httptest.NewRecorder()
+			g.Handler().ServeHTTP(w, r)
+			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), strconv.Quote(endpoint.id)) != (incarnation == owner.Incarnation) {
+				t.Errorf("%s as %s: %d %s", endpoint.path, incarnation, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestCrewBuildForkKeepsVisibilityWithoutLink(t *testing.T) {
+	home := t.TempDir()
+	dir := seedFolder(t, home)
+	g, origin := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		return info.ID, nil
+	})
+	owner := session.Actor{Kind: "mcp", Account: true, User: testBrowserEmail, Incarnation: "original"}
+	source := session.SessionInfo{ID: "session-build", Directory: dir, Harness: "claude", Transport: "acp", AgentSessionID: "source-native",
+		CrewLink: &session.CrewLink{ThreadID: "thread", AgentID: "agent"}, StartedBy: &owner}
+	if err := session.UpsertSession(t.Context(), g.store.DB, source); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body string, actor session.Actor) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, origin.String()+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+g.local.Secret)
+		r = r.WithContext(session.WithActor(r.Context(), actor))
+		w := httptest.NewRecorder()
+		g.Handler().ServeHTTP(w, r)
+		return w
+	}
+	recreated := owner
+	recreated.Incarnation = "recreated"
+	defer g.starting.Wait()
+	for _, body := range []string{
+		"{}", `{"id":"session-0123456789abcdef0123456789abcdef"}`,
+	} {
+		w := request(http.MethodPost, "/api/sessions/"+source.ID+"/fork", body, owner)
+		var fork session.SessionInfo
+		if err := json.Unmarshal(w.Body.Bytes(), &fork); w.Code != http.StatusOK || err != nil || fork.ID == "" {
+			t.Fatalf("fork %s: %d %s (decode: %v)", body, w.Code, w.Body.String(), err)
+		}
+		stored, err := session.StoredSession(t.Context(), g.store.Reader, fork.ID)
+		if err != nil || stored.CrewLink != nil {
+			t.Fatalf("fork %s: link=%+v err=%v", body, stored.CrewLink, err)
+		}
+		path := "/api/sessions/" + fork.ID + "/conversation"
+		if w := request(http.MethodGet, path, "", owner); w.Code != http.StatusOK {
+			t.Fatalf("owner read: %d %s", w.Code, w.Body.String())
+		}
+		if w := request(http.MethodGet, path, "", recreated); w.Code != http.StatusNotFound {
+			t.Errorf("recreated account read fork %s: %d %s", body, w.Code, w.Body.String())
+		}
+		if w := request(http.MethodGet, "/api/sessions?history=1", "", recreated); w.Code != http.StatusOK || strings.Contains(w.Body.String(), strconv.Quote(fork.ID)) {
+			t.Errorf("recreated account history includes fork %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+}
 
 func TestCrewBuildClaimsOrdinaryChatAndScopesItsBacklink(t *testing.T) {
 	home := t.TempDir()

@@ -252,12 +252,13 @@ func RememberACPConversationOwner(ctx context.Context, store *state.Store, info 
 	})
 }
 
-func ArchivedNativeIDs(ctx context.Context, store *state.Store, folderID, name string) (map[string]bool, error) {
+func UnavailableNativeIDs(ctx context.Context, store *state.Store, folderID, name, account string) (map[string]bool, error) {
 	target, err := HarnessTarget(name)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := store.Reader.QueryContext(ctx, `SELECT harness,agent_session_id FROM sessions WHERE node_id=`+state.LocalNodeSQL+` AND folder_id=? AND archived_at>0 AND agent_session_id<>''`, folderID)
+	rows, err := store.Reader.QueryContext(ctx, `SELECT harness,agent_session_id FROM sessions WHERE node_id=`+state.LocalNodeSQL+` AND agent_session_id<>''
+		AND ((folder_id=? AND archived_at>0) OR NOT `+session.VisibleSessionSQL+`)`, folderID, account)
 	if err != nil {
 		return nil, err
 	}

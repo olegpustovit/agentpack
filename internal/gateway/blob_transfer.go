@@ -161,7 +161,7 @@ func (g *Gateway) crewBlobActor(ctx context.Context, id string) (session.Actor, 
 			return session.Actor{}, false, err
 		}
 	}
-	if info.CrewLink == nil {
+	if !info.IsAccountPrivate() {
 		return session.Actor{}, true, nil
 	}
 	if !request && info.StartedBy != nil {

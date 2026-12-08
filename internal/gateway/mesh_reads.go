@@ -46,9 +46,8 @@ func (g *Gateway) listSessions(ctx context.Context, node, directory string, rece
 	if err != nil {
 		return nil, err
 	}
-	where := "hidden=0 AND (transport<>'shell' OR parent_id='')" + crewSessionsFilter
-	actor, _ := session.ActorFrom(ctx)
-	account := crewSessionAccount(actor)
+	where := "hidden=0 AND (transport<>'shell' OR parent_id='')" + sessionVisibilityFilter
+	account := sessionAccount(ctx)
 	args := []any{account}
 	if directory != "" && node == "" {
 		node = local
@@ -62,7 +61,7 @@ func (g *Gateway) listSessions(ctx context.Context, node, directory string, rece
 		// Pick narrow index keys before loading session bodies, and keep all live
 		// sessions plus the 100 newest ended chats in the same read snapshot.
 		query += " WHERE id IN (SELECT id FROM sessions WHERE " + where + " AND ended_at=0 UNION ALL " +
-			"SELECT id FROM (SELECT id FROM sessions WHERE hidden=0 AND ended_at>0 AND transport='acp'" + crewSessionsFilter
+			"SELECT id FROM (SELECT id FROM sessions WHERE hidden=0 AND ended_at>0 AND transport='acp'" + sessionVisibilityFilter
 		args = append(args, account)
 		if node != "" {
 			query += " AND node_id=?"
@@ -131,9 +130,8 @@ func (g *Gateway) serveSessionHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, 200)
 	}
-	actor, _ := session.ActorFrom(r.Context())
-	query := sessionHistorySelect + crewSessionsFilter
-	args := []any{crewSessionAccount(actor)}
+	query := sessionHistorySelect + sessionVisibilityFilter
+	args := []any{sessionAccount(r.Context())}
 	if before := params.Get("before"); before != "" {
 		stamp, id, ok := strings.Cut(before, ":")
 		lastUsed, err := strconv.ParseInt(stamp, 10, 64)
@@ -215,7 +213,7 @@ func (g *Gateway) serveSessionRow(w http.ResponseWriter, r *http.Request) {
 		meshReadError(w, r, err)
 		return
 	}
-	if !readableCrewSession(w, r, info) {
+	if !readableSession(w, r, info) {
 		return
 	}
 	if node != "" && node != info.NodeID {
@@ -231,10 +229,10 @@ func (g *Gateway) meshRecent(ctx context.Context, node string) ([]network.Recent
 	if err != nil {
 		return nil, err
 	}
-	filter := ""
-	var args []any
+	filter := sessionVisibilityFilter
+	args := []any{sessionAccount(ctx)}
 	if node != "" {
-		filter = " AND node_id=?"
+		filter += " AND node_id=?"
 		args = append(args, node)
 	}
 	entries, err := session.QuerySessions(ctx, g.store.Reader, `SELECT `+session.SessionColumns+` FROM (
@@ -284,7 +282,7 @@ func (g *Gateway) routeMeshRequest(w http.ResponseWriter, r *http.Request) (*htt
 	}
 	actor, _ := session.ActorFrom(r.Context())
 	internalBlobCheck := r.Pattern == "GET /api/sessions/{id}/blobs/{sha}/held" && callerOf(r.Context()) == callerPeer && !actor.HasAccount()
-	if !internalBlobCheck && !readableCrewSession(w, r, info) {
+	if !internalBlobCheck && !readableSession(w, r, info) {
 		return r, true, nil
 	}
 	r = r.WithContext(context.WithValue(r.Context(), sessionRowKey{}, info))
@@ -358,16 +356,17 @@ func meshReadError(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, "replicated state unavailable", http.StatusInternalServerError)
 }
 
-const crewSessionsFilter = ` AND (crew_link='' OR json_extract(started_by,'$.incarnation')=?)`
+const sessionVisibilityFilter = " AND " + session.VisibleSessionSQL
 
-func crewSessionAccount(actor session.Actor) string {
+func sessionAccount(ctx context.Context) string {
+	actor, _ := session.ActorFrom(ctx)
 	if actor.HasAccount() {
 		return actor.Incarnation
 	}
 	return ""
 }
 
-func readableCrewSession(w http.ResponseWriter, r *http.Request, info session.SessionInfo) bool {
+func readableSession(w http.ResponseWriter, r *http.Request, info session.SessionInfo) bool {
 	actor, _ := session.ActorFrom(r.Context())
 	if !info.CanRead(actor) {
 		http.Error(w, "session not found", http.StatusNotFound)

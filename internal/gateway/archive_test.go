@@ -60,7 +60,7 @@ func TestArchivedSessionsRefuseEveryWriteAndNativeResume(t *testing.T) {
 	if err := network.PersistConversationChangesSince(t.Context(), g.store.DB, info.ID, acp.LogChanges{LastSeq: 1, Entries: []acp.LogEntry{entry}}, 0, false); err == nil {
 		t.Fatal("worker added events to archived session")
 	}
-	ids, err := network.ArchivedNativeIDs(t.Context(), g.store, folder, "agent")
+	ids, err := network.UnavailableNativeIDs(t.Context(), g.store, folder, "agent", "")
 	if err != nil || !ids[info.AgentSessionID] {
 		t.Fatalf("harness alias bypassed archive state: %v %v", ids, err)
 	}

@@ -421,10 +421,11 @@ func (g *Gateway) serveAgentSessions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "choose a recent folder from this node", http.StatusBadRequest)
 		return
 	}
+	account := sessionAccount(r.Context())
 	var definitionRoot, modeName string
 	err := g.store.Reader.QueryRowContext(r.Context(), `SELECT definition_root,mode FROM sessions
-		WHERE node_id=`+state.LocalNodeSQL+` AND hidden=0 AND transport<>'shell' AND directory=? AND harness=?
-		ORDER BY last_used DESC,id DESC LIMIT 1`, filepath.Clean(directory), harness).Scan(&definitionRoot, &modeName)
+		WHERE node_id=`+state.LocalNodeSQL+` AND hidden=0 AND transport<>'shell' AND directory=? AND harness=?`+sessionVisibilityFilter+`
+		ORDER BY last_used DESC,id DESC LIMIT 1`, filepath.Clean(directory), harness, account).Scan(&definitionRoot, &modeName)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail(w, r, err)
 		return
@@ -444,13 +445,13 @@ func (g *Gateway) serveAgentSessions(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	archived, err := network.ArchivedNativeIDs(r.Context(), g.store, folderID, harness)
+	unavailable, err := network.UnavailableNativeIDs(r.Context(), g.store, folderID, harness, account)
 	if err != nil {
 		meshReadError(w, r, err)
 		return
 	}
 	sessions = slices.Clone(sessions)
-	sessions = slices.DeleteFunc(sessions, func(session network.AgentSession) bool { return archived[session.ID] })
+	sessions = slices.DeleteFunc(sessions, func(session network.AgentSession) bool { return unavailable[session.ID] })
 	for i := range sessions {
 		sessions[i].NodeID = local
 		sessions[i].Reachable = true

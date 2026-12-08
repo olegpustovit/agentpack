@@ -141,7 +141,7 @@ func migratePending(ctx context.Context, conn *sql.Conn, files, contents []strin
 // ReplicationVersion is the mesh wire version: peers exchange changes only when their replicated
 // tables have the same columns, so a local-only migration never splits the mesh.
 // TestReplicationVersionIsPinned recomputes it from the migrations; update it with every replicated column change.
-const ReplicationVersion = 1655517949 // pinned by TestReplicationVersionIsPinned
+const ReplicationVersion = 1296311055 // pinned by TestReplicationVersionIsPinned
 
 const (
 	originLogSchema = 59
