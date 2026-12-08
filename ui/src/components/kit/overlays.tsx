@@ -1,4 +1,4 @@
-import { useRef, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
 import { Ellipsis } from "lucide-react";
 import {
   AlertDialog,
@@ -25,6 +25,16 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/kit/feedback";
+
+// For a dialog mounted only while shown: it plays its exit before the owner unmounts it.
+export function useDismiss(onClose: () => void) {
+  const [open, setOpen] = useState(true);
+  return {
+    open,
+    onOpenChange: (next: boolean) => { if (!next) setOpen(false) },
+    onOpenChangeComplete: (next: boolean) => { if (!next) onClose() },
+  };
+}
 
 // Sheet drops from the toolbar. Phone turns it into a bottom sheet.
 export const Sheet = Dialog;

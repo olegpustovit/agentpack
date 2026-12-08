@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ChartColumn, GitFork, GitPullRequest, Package, Plus, Server, Settings, Square, Minimize2, X } from "lucide-react"
 import { Kbd } from "@/components/kit/feedback"
-import { ConfirmAlert, menuRow, menuSurface } from "@/components/kit/overlays"
+import { ConfirmAlert, menuRow, menuSurface, useDismiss } from "@/components/kit/overlays"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { agentSnapshotQuery, type ConversationPage } from "@/features/conversation/queries"
 import { advertises, agentCommands } from "@/features/conversation/composer-hints"
@@ -105,6 +105,7 @@ export default function CommandPalette({
   const startSession = useStartSession()
   const [query, setQuery] = useState(initialQuery)
   const [review, setReview] = useState<Review>()
+  const dismiss = useDismiss(onClose)
   const open = sessions.find((session) => rowKey(session) === openKey)
   const machine = open?.machine ?? LOCAL
   const sessionId = open?.id ?? ""
@@ -238,7 +239,7 @@ export default function CommandPalette({
 
   if (review?.kind === "pull-request") {
     return (
-      <ConfirmAlert open onOpenChange={(next) => { if (!next) onClose() }}>
+      <ConfirmAlert {...dismiss}>
         <PullRequestConfirmation branch={review.branch} onConfirm={() => { onClose(); pr.mutate() }} />
       </ConfirmAlert>
     )
@@ -251,7 +252,7 @@ export default function CommandPalette({
   const groups = listingShortcuts ? [] : rankEntries(entries, query)
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose() }}>
+    <Dialog {...dismiss}>
       <DialogContent
         showCloseButton={false}
         aria-label="Command palette"
