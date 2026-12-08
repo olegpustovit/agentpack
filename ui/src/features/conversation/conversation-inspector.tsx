@@ -54,8 +54,8 @@ export function ConversationInspector({
         open && "max-[1040px]:absolute max-[1040px]:inset-y-0 max-[1040px]:right-0 max-[1040px]:z-30 max-[1040px]:max-w-[calc(100vw-64px)]",
       )}
     >
-      {/* Overlaying a narrow window, it covers the chat menu that opened it. */}
-      <button type="button" className={cn(word, "self-end px-(--s5) min-[1041px]:hidden")} onClick={onClose}>Hide details</button>
+      {/* Closes where it opened from: More is far from the panel, and covered by it on a narrow window. */}
+      {onClose && <button type="button" className={cn(word, "self-end px-(--s5)")} onClick={onClose}>Hide details</button>}
       {/* Xcode-style inspector: dividers run the full width between sections, never above the first one,
           and every section carries the same inset, so the column reads as one ruled list. */}
       <div id="conversation-inspector-content" className="flex min-w-0 flex-col text-(length:--fs-sm) [&>*]:px-(--s5) [&>section]:py-(--s5) [&>section:first-of-type]:pt-(--s6)">

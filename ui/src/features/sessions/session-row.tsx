@@ -95,11 +95,13 @@ function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
 
 // A title and one line of words: state first. A root's agent chats open behind its count word; a family
 // chat is one line. The lime bar is the only decoration.
-export function SessionRow({ session, title, selected, tabStop, stopping, machine, actions, renaming = false, onRenameEnd, needsBelow = false, family, via, started }: {
+export function SessionRow({ session, title, selected, picked = false, tabStop, stopping, machine, actions, renaming = false, onRenameEnd, needsBelow = false, family, via, started }: {
   session: ListedSession
   /** The shortened display title; the full one is the tooltip. */
   title: string
   selected: boolean
+  /** One of several rows picked with Shift for one Close. */
+  picked?: boolean
   tabStop: boolean
   stopping: boolean
   /** Named only when it is not this machine. */
@@ -119,6 +121,7 @@ export function SessionRow({ session, title, selected, tabStop, stopping, machin
   const state = useSteadyGlyph(sessionGlyphState(session), session.transport === "acp")
   const minute = useNow(true, 60_000)
   const needs = state === "needsYou"
+  const working = state === "running" && !stopping
   const child = via !== undefined
   const at = lastActivity(session)
   const status = sessionStatusWord(session, stopping)
@@ -132,7 +135,7 @@ export function SessionRow({ session, title, selected, tabStop, stopping, machin
   // A build is anonymous work; the personal agent that started it is named, never drawn.
   const by = useOwner(session.id)?.name
   const meta = child ? [via && `via ${via}`, needs || state === "running" ? word : started ?? word].filter(Boolean).join(" · ")
-    : [word, harnessName(session.harness), machine, by && `for ${by}`].filter(Boolean).join(" · ")
+    : [working ? undefined : word, harnessName(session.harness), machine, by && `for ${by}`].filter(Boolean).join(" · ")
   const entries = menuEntries(session, selected, actions)
 
   function onDoubleClick(event: MouseEvent<HTMLElement>) {
@@ -156,6 +159,7 @@ export function SessionRow({ session, title, selected, tabStop, stopping, machin
               params={{ machine: session.machine, sessionId: session.id }}
               search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined, new: undefined, with: undefined, machine: undefined, folder: undefined })}
               aria-current={selected ? "true" : undefined}
+              data-picked={picked || undefined}
               tabIndex={tabStop ? 0 : -1}
               title={sessionLabel(session)}
               data-row-key={rowKey(session)}
@@ -163,7 +167,7 @@ export function SessionRow({ session, title, selected, tabStop, stopping, machin
               data-source-row
               data-ui="row.open"
               className={cn("flex items-center gap-(--s4) px-(--s5) hover:bg-(--press) focus-visible:bg-(--press) max-[760px]:px-(--margin)",
-                child ? "h-(--row-h) ps-(--s8) max-[760px]:ps-[calc(var(--margin)+var(--s5))]" : "min-h-(--row-list) max-[760px]:py-2")}
+                child ? "h-(--row-h) ps-(--s8) max-[760px]:ps-[calc(var(--margin)+var(--s5))]" : "min-h-(--row-list) max-[760px]:py-2", picked && "bg-(--press)")}
             >
               {child ? (
                 <>
@@ -173,7 +177,13 @@ export function SessionRow({ session, title, selected, tabStop, stopping, machin
               ) : (
                 <span className="min-w-0 flex-1">
                   <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}>{title}</span>
-                  <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">{meta}</span>
+                  <span className="block truncate text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
+                    {/* Working is the one state in ink, over a progress line: the list never regroups to say it. */}
+                    {working && <span className="font-semibold text-(--text)">Working{meta && " · "}</span>}
+                    {meta}
+                  </span>
+                  {/* Out of flow, so a row keeps its height as turns start and end. */}
+                  {working && <span aria-hidden className="progress-line absolute bottom-1 left-(--s5) w-16 max-[760px]:left-(--margin)" />}
                 </span>
               )}
             </Link>

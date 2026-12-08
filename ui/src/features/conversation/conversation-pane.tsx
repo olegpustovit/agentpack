@@ -529,7 +529,7 @@ export default function ConversationPane({
             </div>
           </div>
         )}
-        {archiveUnavailable && <p className="px-(--origin) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p>}
+        {archiveUnavailable && <div className="px-(--origin)"><p className="max-w-(--measure) text-(length:--t-meta) text-(--text2)">{archiveUnavailable}</p></div>}
         <div
           ref={threadScrollRef}
           onScroll={(event) => {
@@ -646,9 +646,11 @@ export default function ConversationPane({
             onAction={goalAction}
           />
           {waits.length > 0 && (
-            <p data-slot="waiting-strip" role="status" className="truncate px-(--origin) py-2 text-(length:--t-meta) text-(--text2)">
-              Waiting for {waitingDetail(waits, chatName, waitNow)} · {agentName} wakes by itself
-            </p>
+            <div className="px-(--origin)">
+              <p data-slot="waiting-strip" role="status" className="max-w-(--measure) truncate py-2 text-(length:--t-meta) text-(--text2)">
+                Waiting for {waitingDetail(waits, chatName, waitNow)} · {agentName} wakes by itself
+              </p>
+            </div>
           )}
           <RequestDock key={sessionId} items={parent.items} machine={machine} sessionId={sessionId} agent={agentName}
             scope={info?.directory ? `in ${basename(info.directory)} on ${machineName}` : undefined} />

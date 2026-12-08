@@ -88,6 +88,17 @@ test("the Codex context meter leaves usage outside the loaded history unattribut
   await expect(meter).toHaveAccessibleDescription("Estimates cover loaded chat history only. The agent reports total usage.")
 })
 
+test("the waiting strip shares the message field's left edge", async ({ page }) => {
+  await page.route("**/api/sessions", (route) => route.fulfill({
+    json: [{ ...session, id: "chat-one", transport: "acp", conversation_state: "idle", waiting: [{ kind: "reply", peer: "other" }] }],
+  }))
+  await page.goto("/sessions/local/chat-one")
+  const strip = page.getByText(/wakes by itself/)
+  await expect(strip).toBeVisible()
+  const field = page.getByRole("textbox", { name: "Message" })
+  expect(Math.round((await strip.boundingBox())!.x)).toBe(Math.round((await field.boundingBox())!.x))
+})
+
 test("a reply’s report link opens from the chat instead of navigating away", async ({ page, context }) => {
   const path = "/tmp/pxui-results/REPORT.md"
   await page.route("**/api/sessions/*/conversation**", (route) =>
@@ -1438,6 +1449,28 @@ test("a live conversation uses the shared events connection", async ({ page }) =
   await expect(page.getByText("Local snapshot and live tail")).toBeVisible()
   expect(cursors[0]).toBe("5")
   expect(perChatStreams).toBe(0)
+})
+
+test("scrolling up a long conversation moves the text by the wheel, not by replies above growing", async ({ page }) => {
+  await page.route("**/api/sessions", (route) => route.fulfill({
+    json: [{ ...session, id: "chat-one", transport: "acp", state: { ...session.state, running: false } }],
+  }))
+  // Replies of varied length, much taller than the virtual row estimate.
+  const longChat = Array.from({ length: 100 }, (_, index) => [
+    { seq: index * 3 + 1, ts: index * 3, kind: "prompt", payload: { text: { text: `Question ${index}` } } },
+    { seq: index * 3 + 2, ts: index * 3 + 1, kind: "agent_message_chunk", payload: { text: { text: `Reply ${index}\n\n` + "Words in a long reply. ".repeat((index * 7) % 23 + 1) + "\n\n- a\n- b" } } },
+    { seq: index * 3 + 3, ts: index * 3 + 2, kind: "turn_end", payload: {} },
+  ]).flat().map((entry) => JSON.stringify(entry)).join("\n")
+  await page.route("**/api/sessions/chat-one/conversation", (route) => route.fulfill({ body: longChat, contentType: "application/x-ndjson" }))
+  await page.goto("/sessions/local/chat-one")
+  const anchor = page.getByText("Question 99", { exact: true })
+  await expect(anchor).toBeInViewport()
+  const box = (await page.getByLabel("Conversation", { exact: true }).boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  const top = async () => (await anchor.boundingBox())!.y
+  const start = await top()
+  for (let step = 0; step < 4; step++) await page.mouse.wheel(0, -100)
+  await expect.poll(async () => Math.round(await top() - start)).toBe(400)
 })
 
 test("a long conversation starts at the latest turn and renders only nearby rows", async ({ page }) => {

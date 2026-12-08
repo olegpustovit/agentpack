@@ -1002,6 +1002,12 @@ export function ThreadView({
       },
     }
     const instance = new Virtualizer<HTMLDivElement, HTMLDivElement>(options)
+    // Replies grow after their first paint (markdown), and the default skips a re-measured row while the
+    // reader scrolls up, so every reply above pushed the text down. Hold the reader's place in both directions.
+    instance.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, self) => {
+      const offset = self.scrollOffset ?? 0
+      return item.end <= offset || (item.start < offset && !(self as unknown as { itemSizeCache: Map<unknown, number> }).itemSizeCache.has(item.key))
+    }
     virtualizer.current = instance
     const dispose = instance._didMount()
     return () => {

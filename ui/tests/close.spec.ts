@@ -30,6 +30,23 @@ test("closing from the session menu can be undone", async ({ page }) => {
   expect(changes).toEqual([true, false])
 })
 
+test("Shift-click picks a range that one Close closes, and Escape drops it", async ({ page }) => {
+  const requests = await mockAPI(page)
+  const chats = ["One", "Two", "Three"].map((name, index) => ({ ...chat, id: `idle-${index}`, name: `Range ${name}`, started_at: new Date(Date.now() - index * 60_000).toISOString() }))
+  await page.route((url) => url.pathname === "/api/sessions", (route) => route.fulfill({ json: chats }))
+  await page.goto("/sessions")
+  const list = page.getByRole("navigation", { name: "Chats" })
+  await list.getByRole("link", { name: /Range One/ }).click()
+  await list.getByRole("link", { name: /Range Three/ }).click({ modifiers: ["Shift"] })
+  await expect(list.locator("[data-picked]")).toHaveCount(3)
+  await list.getByRole("link", { name: /Range Three/ }).press("Escape")
+  await expect(list.locator("[data-picked]")).toHaveCount(0)
+  await list.getByRole("link", { name: /Range Two/ }).click({ modifiers: ["Shift"] })
+  await list.getByRole("link", { name: /Range Two/ }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: /^Close(?: |$)/ }).click()
+  await expect.poll(() => requests.filter((request) => request.method === "PATCH").map((request) => request.path).sort()).toEqual(["/api/sessions/idle-0", "/api/sessions/idle-1"])
+})
+
 test("closing a busy chat first names the agent that will stop", async ({ page }) => {
   const requests = await mockAPI(page)
   await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, id: "busy", name: "Busy build", harness: "codex" }] }))

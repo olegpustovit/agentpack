@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
@@ -83,6 +83,9 @@ export function SessionList() {
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
   const [closing, setClosing] = useState<ReadonlySet<string>>(new Set())
+  // Shift-click or Shift+arrow picks a range of rows for one Close.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const [anchor, setAnchor] = useState<string | undefined>(undefined)
   const commands = useSessionCommands((session, pending) => {
     const key = rowKey(session)
     setClosing((current) => {
@@ -127,19 +130,44 @@ export function SessionList() {
     void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: true, replace })
   }
 
-  function closeRow(row: ListedSession) {
-    if (routeKey === rowKey(row)) {
-      const next = visible.map((entry) => entry.family.root).find((other) => rowKey(other) !== routeKey)
+  function closeRows(targets: ListedSession[]) {
+    const keys = new Set(targets.map(rowKey))
+    if (routeKey && keys.has(routeKey)) {
+      const next = visible.map((entry) => entry.family.root).find((other) => !keys.has(rowKey(other)))
       if (next) openRow(next, true)
       else void navigate({ to: "/sessions", search: true, replace: true })
     }
-    void commands.close([row])
+    setPicked(new Set())
+    void commands.close(targets)
   }
 
-  // Closing stops a busy agent first, so that case is reviewed; idle chats close at once and can be undone.
+  // Close acts on the picked rows when the row is one of them. Closing stops a busy agent first, so that
+  // case is reviewed; idle chats close at once and can be undone.
   function requestClose(row: ListedSession) {
-    if (sessionRules(row).busy) setConfirm({ kind: "close", rows: [row] })
-    else closeRow(row)
+    const targets = picked.has(rowKey(row)) ? [...picked].flatMap((key) => byKey.get(key) ?? []).filter((other) => sessionRules(other).close) : [row]
+    if (targets.some((target) => sessionRules(target).busy)) setConfirm({ kind: "close", rows: targets })
+    else closeRows(targets)
+  }
+
+  // Ranges follow the rows as shown, families included.
+  function pickTo(key: string, origin = anchor ?? routeKey) {
+    const keys = Array.from(nav.current?.querySelectorAll<HTMLElement>("[data-row-key]") ?? [], (element) => element.dataset.rowKey!)
+    const from = origin ? keys.indexOf(origin) : -1
+    const to = keys.indexOf(key)
+    if (from < 0) setAnchor(key)
+    setPicked(new Set(from < 0 ? [key] : keys.slice(Math.min(from, to), Math.max(from, to) + 1)))
+  }
+
+  function onClickCapture(event: MouseEvent<HTMLElement>) {
+    const key = (event.target as HTMLElement).closest<HTMLElement>("[data-row-key]")?.dataset.rowKey
+    if (!key) return
+    if (event.shiftKey) {
+      event.preventDefault()
+      pickTo(key)
+    } else {
+      setPicked(new Set())
+      setAnchor(key)
+    }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
@@ -148,7 +176,10 @@ export function SessionList() {
     const row = byKey.get((event.target as HTMLElement).dataset.rowKey ?? "")
     if (!row) return
     const family = list.families.get(row.id)?.chats.length ? row : list.rootOf.get(row.id)
-    if (event.key === "Enter") {
+    if (event.key === "Escape" && picked.size) {
+      event.preventDefault()
+      setPicked(new Set())
+    } else if (event.key === "Enter") {
       event.preventDefault()
       ;(event.target as HTMLElement).blur()
       openRow(row)
@@ -164,7 +195,16 @@ export function SessionList() {
       const next = Math.min(Math.max(current + (event.key === "ArrowDown" ? 1 : -1), 0), elements.length - 1)
       elements[next]?.focus()
       const target = byKey.get(elements[next]?.dataset.rowKey ?? "")
-      if (!event.repeat && target) openRow(target, /^\/sessions\/[^/]+\/[^/]+/.test(router.history.location.pathname))
+      if (!target) return
+      if (event.shiftKey) {
+        const origin = anchor ?? routeKey ?? rowKey(row)
+        setAnchor(origin)
+        pickTo(rowKey(target), origin)
+      } else {
+        setPicked(new Set())
+        setAnchor(rowKey(target))
+        if (!event.repeat) openRow(target, /^\/sessions\/[^/]+\/[^/]+/.test(router.history.location.pathname))
+      }
     } else if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && family) {
       event.preventDefault()
       const key = rowKey(family)
@@ -208,6 +248,7 @@ export function SessionList() {
         session={session}
         title={title}
         selected={key === routeKey}
+        picked={picked.size > 1 && picked.has(key)}
         tabStop={key === tabStop}
         stopping={stopping.has(key)}
         machine={session.machine === LOCAL ? undefined : session.machineName}
@@ -261,7 +302,9 @@ export function SessionList() {
       <ColumnHead view="sessions" find={find} onFind={setFind} findLabel="Find a chat" findHint="Name, project, machine"
         create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
 
-      <nav ref={nav} aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s6)" onKeyDown={onKeyDown} onScroll={(event) => keep({ scroll: event.currentTarget.scrollTop })}>
+      <nav ref={nav} aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s6)" onKeyDown={onKeyDown} onClickCapture={onClickCapture}
+        // Shift-click picks rows; without this it would also select their text.
+        onMouseDown={(event) => { if (event.shiftKey) event.preventDefault() }} onScroll={(event) => keep({ scroll: event.currentTarget.scrollTop })}>
         <PendingInstalls />
         {search.on && (
           <p className="flex items-center gap-(--s4) px-(--s5) text-(length:--t-meta) text-(--text2) max-[760px]:px-(--margin)">
@@ -309,9 +352,9 @@ export function SessionList() {
           onConfirm={() => {
             const { kind, rows: targets } = confirm
             setConfirm(null)
-            for (const row of targets) {
-              if (kind === "close") closeRow(row)
-              else if (kind === "restart") void commands.restart(row)
+            if (kind === "close") closeRows(targets)
+            else for (const row of targets) {
+              if (kind === "restart") void commands.restart(row)
               else {
                 setStopping((current) => new Set([...current, rowKey(row)]))
                 void commands.stop(row).finally(() => setStopping((current) => new Set([...current].filter((key) => key !== rowKey(row)))))
