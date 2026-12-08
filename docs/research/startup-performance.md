@@ -1,5 +1,30 @@
 # Home-workspace startup performance
 
+## Crew turn sandbox (2026-12-07)
+
+Five alternating baseline (`5a8cf8b4`) and changed runs, using prebuilt test binaries,
+on Linux amd64 (Core i9-12900K) with the 32 MiB history fixture. The host was
+running other builds and tests. Crew uses its own launch path. These benchmarks
+exercise the existing foreground setup paths, which the crew provisioning code
+never calls into.
+
+| Benchmark | Before | After |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.697 ms | 0.563 ms |
+| `BenchmarkCodexSetup/cold` | 21.141 ms | 27.683 ms |
+| `BenchmarkCodexSetup/warm` | 0.289 ms | 0.225 ms |
+| `BenchmarkCodexSetup/warm-packages` | 12.257 ms | 11.944 ms |
+
+Cold Codex timings were above 20 ms on both revisions on this loaded machine.
+The reference Linux ARM64 measurement was unavailable.
+
+```sh
+# Run go test -c once per revision from the repo root, choosing a distinct output path.
+go test -c -o /tmp/agentpack-sync-bench ./internal/sync
+# Run each binary five times from internal/sync, alternating revisions.
+/tmp/agentpack-sync-bench -test.run='^$' -test.bench='^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.cpu=2 -test.benchtime=20x
+```
+
 ## Folded project packs (2026-12-07)
 
 Five runs per revision with the 32 MiB history fixture on Linux amd64

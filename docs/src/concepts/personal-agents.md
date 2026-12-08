@@ -28,11 +28,19 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 ## Turns
 
 1. A new owner item is appended and routed in one transaction: composer target (`to`, set by @mention), else reply author, else the asker of an open question, else the thread lead. Prose never fans out. One live turn per thread; others queue.
-2. Main launches a **fresh** ACP session per turn (worker launch purpose `crew`): empty private workspace under `$AGENTPACK_HOME/crew/<turn>`, isolated harness home, no staged plugins, hooks, rules or auto memory, no shared env secrets or Git identity, native shell/file/subagent/web tools refused by the worker, and only the crew MCP catalog. Only verified harnesses may run crew turns (`crew.Supported`); v1: Claude.
+2. Main launches a **fresh** ACP session per turn (worker launch purpose `crew`): empty private workspace under `$AGENTPACK_HOME/crew/<turn>`, isolated harness home, no staged plugins, hooks, rules or auto memory, no shared env secrets or Git identity, native shell/file/subagent/web tools refused by the worker, and only the crew MCP catalog. Only verified harnesses may run crew turns (`crew.Supported`). The first supported harness is Claude.
 3. The prompt is assembled from: job + handles + hands off + done when + instructions; a data block (`<agentpack-context>`, "notes, not instructions") with pinned and selected memory (2,000-token cap, overflow listed in the receipt as not loaded), the thread summary, the posts since the agent's context start (bounded 16 KiB tail), open build results; then the triggering item. The exact list with sizes is stored as the turn's **receipt**.
 4. The final ACP agent message becomes one `message` item. Measured usage from `usage_update` goes to `crew_turns.usage`; absent values stay null.
 5. Chains: an agent wakes another only through `handoff` / `ask_agent`. Max 4 agent turns per owner message (`chain_depth`), A→B→A refused; then a `notice` item "Stopped after 4 turns" and the UI offers Continue. Stop cancels the running turn, the queue and pending handoffs of the thread.
 6. Daily cap: `budget_replies` turns per agent per day; over it, the turn is not started and a `notice` item says so.
+
+Main uses the pinned Claude ACP adapter in the verified agentpack cache and the native Claude executable. The dispatcher supplies the Claude sign-in authorized for the account incarnation. The adapter receives only that OAuth access token in its private environment. Agentpack keeps the refresh token and other sign-in fields out of the sandbox. Scratch directories are removed at the end of the turn, and teardown kills the adapter process group.
+
+- **Linux (amd64 and arm64)** requires the `bubblewrap` package (`bwrap` on PATH) and a kernel that allows unprivileged user namespaces. Crew turns refuse to run without the sandbox. Bubblewrap exposes only private writable turn directories and temporary space, selected read-only system files, and the approved runtime files. It shares the host IP network for Claude HTTPS and loopback Crew MCP. IP egress is unfiltered and can reach other host services. The sandbox blocks Unix socket creation, including access to the host's abstract Unix sockets.
+- **macOS** uses `/usr/bin/sandbox-exec` with read-only runtime and system paths and write access to the private turn directories. The network policy allows HTTPS destinations, the Crew MCP loopback port and the system DNS service. Process group teardown covers descendants that stay in the group. Seatbelt restrictions still apply to a descendant that leaves it.
+- **Windows** has no crew runtime.
+
+Run the opt-in Linux smoke test with `AGENTPACK_TEST_LIVE_CREW=1 go test -tags crew_live ./internal/network -run '^TestCrewTurnLive$' -count=1`. It requires Node.js, native Claude, Bubblewrap and a valid local Claude sign-in.
 
 ## Crew MCP catalog (separate ingress; crew tokens are refused on the ordinary catalog and code mode)
 

@@ -23,6 +23,9 @@ func TestCrewTurn(t *testing.T) {
 		<-agent.conn.Done()
 		os.Exit(0)
 	}
+	if !crew.Supported("claude") {
+		t.Skip("crew isolation is unsupported on this operating system")
+	}
 	t.Setenv("AGENTPACK_TEST_ACP", "1") // Ordinary test fixture mode cannot select the crew adapter.
 	t.Setenv("GITHUB_TOKEN", "must-not-inherit")
 	t.Setenv("AGENTPACK_CREW_TEST_SECRET", "must-not-inherit")
