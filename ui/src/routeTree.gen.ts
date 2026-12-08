@@ -31,7 +31,7 @@ import { Route as AppSessionsIndexRouteImport } from './routes/_app/sessions/ind
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsPaneRouteImport } from './routes/_app/settings/$pane'
 import { Route as AppUsageIndexRouteImport } from './routes/_app/usage/index'
-import { Route as AppUsageLimitsRouteImport } from './routes/_app/usage/limits'
+import { Route as AppUsageSplatRouteImport } from './routes/_app/usage/$'
 import { Route as AppAgentsCrewIndexRouteImport } from './routes/_app/agents.crew.index'
 import { Route as AppAgentsCrewIdRouteImport } from './routes/_app/agents.crew.$id'
 import { Route as AppAgentsTThreadIdRouteImport } from './routes/_app/agents.t.$threadId'
@@ -147,9 +147,9 @@ const AppUsageIndexRoute = AppUsageIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppUsageRoute,
 } as any)
-const AppUsageLimitsRoute = AppUsageLimitsRouteImport.update({
-  id: '/limits',
-  path: '/limits',
+const AppUsageSplatRoute = AppUsageSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
   getParentRoute: () => AppUsageRoute,
 } as any)
 const AppAgentsCrewIndexRoute = AppAgentsCrewIndexRouteImport.update({
@@ -196,7 +196,7 @@ export interface FileRoutesByFullPath {
   '/machines/$machine': typeof AppMachinesMachineRoute
   '/machines/topology': typeof AppMachinesTopologyRoute
   '/settings/$pane': typeof AppSettingsPaneRoute
-  '/usage/limits': typeof AppUsageLimitsRoute
+  '/usage/$': typeof AppUsageSplatRoute
   '/agents/': typeof AppAgentsIndexRoute
   '/library/': typeof AppLibraryIndexRoute
   '/machines/': typeof AppMachinesIndexRoute
@@ -220,7 +220,7 @@ export interface FileRoutesByTo {
   '/machines/$machine': typeof AppMachinesMachineRoute
   '/machines/topology': typeof AppMachinesTopologyRoute
   '/settings/$pane': typeof AppSettingsPaneRoute
-  '/usage/limits': typeof AppUsageLimitsRoute
+  '/usage/$': typeof AppUsageSplatRoute
   '/agents': typeof AppAgentsIndexRoute
   '/library': typeof AppLibraryIndexRoute
   '/machines': typeof AppMachinesIndexRoute
@@ -251,7 +251,7 @@ export interface FileRoutesById {
   '/_app/machines/$machine': typeof AppMachinesMachineRoute
   '/_app/machines/topology': typeof AppMachinesTopologyRoute
   '/_app/settings/$pane': typeof AppSettingsPaneRoute
-  '/_app/usage/limits': typeof AppUsageLimitsRoute
+  '/_app/usage/$': typeof AppUsageSplatRoute
   '/_app/agents/': typeof AppAgentsIndexRoute
   '/_app/library/': typeof AppLibraryIndexRoute
   '/_app/machines/': typeof AppMachinesIndexRoute
@@ -282,7 +282,7 @@ export interface FileRouteTypes {
     | '/machines/$machine'
     | '/machines/topology'
     | '/settings/$pane'
-    | '/usage/limits'
+    | '/usage/$'
     | '/agents/'
     | '/library/'
     | '/machines/'
@@ -306,7 +306,7 @@ export interface FileRouteTypes {
     | '/machines/$machine'
     | '/machines/topology'
     | '/settings/$pane'
-    | '/usage/limits'
+    | '/usage/$'
     | '/agents'
     | '/library'
     | '/machines'
@@ -336,7 +336,7 @@ export interface FileRouteTypes {
     | '/_app/machines/$machine'
     | '/_app/machines/topology'
     | '/_app/settings/$pane'
-    | '/_app/usage/limits'
+    | '/_app/usage/$'
     | '/_app/agents/'
     | '/_app/library/'
     | '/_app/machines/'
@@ -512,11 +512,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppUsageIndexRouteImport
       parentRoute: typeof AppUsageRoute
     }
-    '/_app/usage/limits': {
-      id: '/_app/usage/limits'
-      path: '/limits'
-      fullPath: '/usage/limits'
-      preLoaderRoute: typeof AppUsageLimitsRouteImport
+    '/_app/usage/$': {
+      id: '/_app/usage/$'
+      path: '/$'
+      fullPath: '/usage/$'
+      preLoaderRoute: typeof AppUsageSplatRouteImport
       parentRoute: typeof AppUsageRoute
     }
     '/_app/agents/crew/': {
@@ -624,12 +624,12 @@ const AppSessionsRouteWithChildren = AppSessionsRoute._addFileChildren(
 )
 
 interface AppUsageRouteChildren {
-  AppUsageLimitsRoute: typeof AppUsageLimitsRoute
+  AppUsageSplatRoute: typeof AppUsageSplatRoute
   AppUsageIndexRoute: typeof AppUsageIndexRoute
 }
 
 const AppUsageRouteChildren: AppUsageRouteChildren = {
-  AppUsageLimitsRoute: AppUsageLimitsRoute,
+  AppUsageSplatRoute: AppUsageSplatRoute,
   AppUsageIndexRoute: AppUsageIndexRoute,
 }
 

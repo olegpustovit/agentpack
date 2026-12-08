@@ -105,52 +105,24 @@ async function setupUsage(page: Page, override?: { usage?: object; usageStatus?:
   })
 }
 
-test("USE-01 at 320 px keeps Range, Metric, and Filters reachable without horizontal scroll", async ({ page }) => {
+test("USE-01 at 320 px keeps the range word reachable without horizontal scroll", async ({ page }) => {
   await setupUsage(page)
   await page.setViewportSize({ width: 320, height: 640 })
-  await page.goto("/usage")
+  await page.goto("/system#usage")
 
-  await expect(page.getByText("Output tokens · This Week")).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-
-  await page.getByRole("combobox", { name: "Metric" }).click()
-  await page.getByRole("option", { name: "Cost" }).click()
-  await expect(page.getByText("Cost · This Week")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Reset" })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeInViewport()
+  await expect(page.getByRole("button", { name: "Range: this week. Show month" })).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test("USE-02 offers only metrics something reported in the range", async ({ page }) => {
-  const unreported = { ...usageFixture, hourly: usageFixture.hourly.map((row) => ({ ...row, cost_micros: -1 })) }
-  await setupUsage(page, { usage: unreported })
-  await page.goto("/usage")
-  await expect(page.getByRole("group", { name: "Metric" }).getByRole("button")).toHaveText([/^Output tokens/, /^All tokens/])
-})
-
-test("USE-04 hides numbers on error with Retry, shows Partial offline notice, and names empty range", async ({ page }) => {
+test("USE-04 hides numbers on error with Retry, names offline machines, and names an empty range", async ({ page }) => {
   await setupUsage(page, { usageStatus: 500 })
-  await page.goto("/usage")
-
-  await expect(page.getByText(/Unavailable/)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible()
-  await expect(page.locator('[data-slot="usage-hero"]')).toHaveCount(0)
+  await page.goto("/system#usage")
+  await expect(page.getByText("Couldn't load usage.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Range:/ })).toHaveCount(0)
 
   await setupUsage(page, { usage: { hourly: [], sessions: [], samples: [] } })
-  await page.goto("/usage")
-  await expect(page.getByText(/Partial: cedar offline since Nov 15/)).toBeVisible()
-  await expect(page.getByText("No synced usage in this range")).toBeVisible()
-
-  await setupUsage(page, { usage: { hourly: [], sessions: [], samples: [], coverage: [
-    { node_id: "gateway", state: "current" },
-    { node_id: "peer-1", state: "stale", last_sync: "2026-11-15T12:00:00Z" },
-  ] } })
-  await page.goto("/usage")
-  await expect(page.getByText("Partial: birch sync delayed (last synced Nov 15)")).toBeVisible()
-
-  await setupUsage(page, { usage: { hourly: [], sessions: [], samples: [], coverage: [
-    { node_id: "gateway", state: "current" },
-  ] } })
-  await page.goto("/usage")
-  await expect(page.getByText("No usage in this range")).toBeVisible()
+  await page.reload()
+  await expect(page.getByText("May be missing recent turns from cedar.")).toBeVisible()
+  await expect(page.getByRole("region", { name: "Usage" })).toContainText("Nooutput tokens")
 })

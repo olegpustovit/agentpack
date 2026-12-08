@@ -52,7 +52,7 @@ async function mockMachines(page: Page) {
   await page.route("**/api/events", (route) => route.abort())
 }
 
-test("phone detail keeps agent names and the worktree disabled reason visible", async ({ page }) => {
+test("phone detail keeps CLI names, and a running worktree offers no Remove", async ({ page }) => {
   await mockMachines(page)
   await page.route(/\/api\/worktrees(\?.*)?$/, (route) => route.fulfill({
     json: {
@@ -65,23 +65,18 @@ test("phone detail keeps agent names and the worktree disabled reason visible", 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/machines/n2")
 
-  const agents = page.getByRole("table", { name: "Agents" })
-  const claudeCell = agents.getByRole("cell", { name: "Claude", exact: true })
-  await expect(claudeCell).toBeVisible()
-  expect((await claudeCell.boundingBox())!.width).toBeGreaterThan(0)
-  await expect(agents).toContainText("Not installed")
+  await expect(page.getByRole("list", { name: "CLIs" }).getByText("Claude", { exact: true })).toBeVisible()
+  await expect(page.getByText("Not installed: Cursor")).toBeVisible()
 
-  const removeBtn = page.getByRole("button", { name: "Remove…" })
-  await expect(removeBtn).toBeDisabled()
-  await expect(page.getByText("Stop 1 running session first")).toBeVisible()
+  const row = page.getByRole("list", { name: "Worktrees" }).getByRole("listitem")
+  await expect(row).toContainText("Running")
+  await expect(row.getByRole("button", { name: "Remove…" })).toHaveCount(0)
 })
 
 test("worktree settings are available on a phone before the first worktree", async ({ page }) => {
   await mockMachines(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/machines/n2")
-  await page.getByRole("button", { name: "Worktree actions" }).click()
-  await page.getByRole("menuitem", { name: "Worktree settings" }).click()
   await expect(page.getByRole("combobox", { name: "Clean up idle worktrees" })).toBeVisible()
   await page.getByRole("button", { name: "Change…", exact: true }).click()
   await expect(page.getByRole("textbox", { name: "Folder" })).toHaveValue("/h")
@@ -93,7 +88,7 @@ test("MAC-04 sign-in explains mesh sharing, surfaces polling failure, and sign-o
   await page.route(/\/api\/agents\/codex\/login\/lg1(\?.*)?$/, (route) => route.request().method() === "DELETE" ? route.fulfill({ status: 204 }) : route.fulfill({ status: 500, body: "boom" }))
   await page.goto("/machines/n2")
 
-  await page.getByRole("button", { name: "Sign in…" }).click()
+  await page.getByRole("button", { name: "Sign in to Codex" }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("shared with every enrolled machine")
   await dialog.getByRole("button", { name: "Sign in with Browser" }).click()
@@ -101,7 +96,7 @@ test("MAC-04 sign-in explains mesh sharing, surfaces polling failure, and sign-o
   await expect(dialog.getByRole("button", { name: "Retry" })).toBeVisible()
   await page.keyboard.press("Escape")
 
-  await page.getByRole("button", { name: "Sign out…" }).click()
+  await page.getByRole("button", { name: "Sign out of Claude" }).click()
   const confirm = page.getByRole("alertdialog")
   await expect(confirm).toContainText("Enrolled peers keep their own copy")
 })
@@ -125,13 +120,13 @@ test("MAC-05 update job keeps its progress across navigation and verifies the re
 
   await page.goto("/machines/n2")
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
-  await expect(page.locator('[data-slot="page"]').getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
+  await expect(page.getByText(/Updating to 0\.15\.0/)).toBeVisible()
 
   // Navigate to Machines in the same tab while the update is running.
-  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: "Machines", exact: true }).click()
-  const row = page.getByRole("table", { name: "Machines" }).getByRole("row").filter({ hasText: "birch" })
+  await page.getByRole("navigation", { name: "System" }).getByRole("link", { name: /^machines$/i }).click()
+  const row = page.getByRole("list", { name: "Machines" }).getByRole("listitem").filter({ hasText: "birch" })
   await page.clock.fastForward("00:03")
-  await expect(row).toContainText("Downloading…")
+  await expect(row).toContainText("updating · Downloading…")
 
   // Version bump marks Verified.
   currentVersion = "0.15.0"
@@ -139,19 +134,19 @@ test("MAC-05 update job keeps its progress across navigation and verifies the re
   await page.clock.fastForward("00:03")
   await expect(row).toContainText("0.15.0")
   await row.getByRole("link", { name: "birch" }).click()
-  await expect(page.getByText("Verified birch is running 0.15.0.")).toBeVisible()
+  await expect(page.getByText("Now running 0.15.0.")).toBeVisible()
 })
 
-test("MAC-05 update timeout shows Retry and View logs", async ({ page }) => {
+test("MAC-05 update timeout offers the update again and links Problems", async ({ page }) => {
   await page.clock.install()
   await mockMachines(page)
   await page.goto("/machines/n2")
   await page.getByRole("button", { name: "Update to 0.15.0" }).click()
-  await expect(page.locator('[data-slot="page"]').getByText(/Updating birch to 0\.15\.0/)).toBeVisible()
+  await expect(page.getByText(/Updating to 0\.15\.0/)).toBeVisible()
   await page.clock.fastForward("05:00")
-  await expect(page.locator('[data-slot="page"]').getByText(/Timed out/)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible()
-  await expect(page.getByRole("link", { name: "View logs" })).toBeVisible()
+  await expect(page.getByText("No new version reported yet.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Update to 0.15.0" })).toBeEnabled()
+  await expect(page.getByRole("link", { name: "Problems" })).toBeVisible()
 })
 
 test("MAC-06 distinguishes an undiscovered machine from an unknown one", async ({ page }) => {

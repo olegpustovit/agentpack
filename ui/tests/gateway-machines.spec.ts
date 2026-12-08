@@ -20,11 +20,11 @@ test("an agent signs out from the machine page after a confirmation", async ({ p
     return route.fulfill({ json: { signed_out: true } })
   })
   await page.goto("/machines/local")
-  await page.getByRole("button", { name: "Sign out…" }).click()
+  await page.getByRole("button", { name: "Sign out of Codex" }).click()
   const confirm = page.getByRole("alertdialog")
   await expect(confirm).toContainText("Sign Codex out on Gateway machine?")
   await confirm.getByRole("button", { name: "Sign out" }).click()
-  await expect(page.getByText("Not signed in")).toBeVisible()
+  await expect(page.getByText("signed out")).toBeVisible()
   expect(loggedOut).toBe(1)
 })
 
@@ -54,10 +54,10 @@ test("Limits shows replicated readings after machine discovery", async ({ page }
 
   await page.goto("/")
   await page.getByRole("link", { name: "System", exact: true }).click()
-  await expect(page).toHaveURL(/\/usage$/)
-  await expect(page.getByRole("meter", { name: "Codex left" })).toHaveCount(0)
+  await expect(page).toHaveURL(/\/system#usage$/)
+  await expect(page.getByText("63% left")).toHaveCount(0)
   releaseNodes()
-  await expect(page.getByRole("meter", { name: "Codex left" })).toHaveAttribute("value", "63")
+  await expect(page.getByRole("list", { name: "CLIs" })).toContainText("63% left")
 })
 
 test("startup and machine discovery announce pending work", async ({ page }) => {
@@ -100,16 +100,14 @@ test("settings errors finish loading and offer a working retry", async ({ page }
     return route.fulfill({ json: { running: true, platform: "macOS", sharing_enabled: true, allowed_peers: [] } })
   })
 
-  await page.goto("/settings/general")
-  const skeleton = page.locator('[data-slot="skeleton"]')
-  await expect(skeleton.first()).toBeVisible()
+  await page.goto("/system#settings")
+  await expect(page.getByText("Couldn't load sharing")).toHaveCount(0)
 
   releaseSettings()
-  await expect(page.getByText("Couldn't load gateway details: Gateway is unavailable")).toBeVisible()
-  await expect(skeleton).toHaveCount(0)
+  await expect(page.getByText("Couldn't load sharing: Gateway is unavailable")).toBeVisible()
 
   fail = false
-  await page.getByRole("button", { name: "Retry", exact: true }).click()
+  await page.getByRole("region", { name: "Network" }).getByRole("button", { name: "Retry" }).click()
   await expect(page.getByText(/ · macOS$/)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeHidden()
+  await expect(page.getByText("Couldn't load sharing")).toHaveCount(0)
 })
