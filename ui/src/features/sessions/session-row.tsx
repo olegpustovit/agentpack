@@ -170,14 +170,14 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
                 <>
                   <span className={cn("min-w-0 flex-1 truncate text-(length:--t-body)", needs ? "font-bold" : selected && "font-[650]")}><Pending pending={pending}>{title}</Pending></span>
                   <div className={cn("flex max-w-[45%] shrink-0 items-center gap-(--s2) text-(length:--t-meta) tabular-nums", needs || working ? "font-semibold text-(--text)" : "text-(--text2)")}>
-                    {working && <Working label="Working" since={since} />}<span className="truncate">{meta}</span>
+                    {working && <Working label="Working" since={since} hideLabel />}<span className="truncate">{meta}</span>
                   </div>
                 </>
               ) : (
                 <div className="min-w-0 flex-1">
                   <span className={cn("line-clamp-1 text-(length:--t-body) leading-5 font-medium [overflow-wrap:anywhere] max-[760px]:line-clamp-2 max-[760px]:leading-[22px]", needs ? "font-bold" : selected && "font-[650]")}><Pending pending={pending}>{title}</Pending></span>
                   <div className="flex items-center gap-(--s2) text-(length:--t-meta) leading-[17px] text-(--text2) tabular-nums">
-                    {working && <Working label="Working" since={since} className="inline-flex" />}{working && meta && " · "}
+                    {working && <Working label="Working" since={since} hideLabel />}
                     <span className="truncate">{meta}</span>
                   </div>
                 </div>

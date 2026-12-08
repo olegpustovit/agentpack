@@ -24,6 +24,7 @@ type movePair struct {
 	aHome, bHome string
 	aID, bID     string
 	fullRequests atomic.Int32
+	breakFull    atomic.Bool
 }
 
 func newMovePair(t *testing.T) *movePair {
@@ -59,6 +60,11 @@ func newMovePair(t *testing.T) *movePair {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("full") == "1" {
 				p.fullRequests.Add(1)
+				if p.breakFull.Load() {
+					w.Header().Set("Content-Length", "1000")
+					_, _ = w.Write([]byte("# v2 git bundle\n"))
+					return
+				}
 			}
 			account := r.Header.Get("X-Agentpack-User")
 			actor := session.Actor{Kind: "peer", User: account, Account: account != "", StableNodeID: from}
@@ -310,6 +316,10 @@ func TestMoveClonesTheProjectOnATargetWithoutIt(t *testing.T) {
 func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
 	p := newMovePair(t)
 	main, _ := moveRepo(t)
+	write(t, filepath.Join(main, "committed.txt"), "commit ahead of origin\n")
+	git(t, main, "add", "committed.txt")
+	git(t, main, "commit", "-qm", "second")
+	head := git(t, main, "rev-parse", "HEAD")
 	const origin = "https://github.com/acme/private.git"
 	git(t, main, "remote", "set-url", "origin", origin)
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file") // Reject HTTPS without depending on the network.
@@ -324,8 +334,32 @@ func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
 		t.Fatalf("handover=%t, full bundles=%d, notices=%v %v", row.NodeID == p.bID, p.fullRequests.Load(), codes, notice)
 	}
 	fileIs(t, filepath.Join(row.Directory, "README.md"), "edited")
+	fileIs(t, filepath.Join(row.Directory, "committed.txt"), "commit ahead of origin\n")
+	if got := git(t, row.Directory, "rev-list", "--count", "HEAD"); got != "2" || git(t, row.Directory, "rev-parse", "HEAD") != head {
+		t.Fatalf("restored worktree has %s commits and must be at %s", got, head)
+	}
 	if remote := git(t, row.WorktreeOf, "remote", "get-url", "origin"); remote != origin {
 		t.Errorf("the restored project's origin is %q, want %q", remote, origin)
+	}
+}
+
+func TestMoveInterruptedFullBundleLeavesTheChatOnTheSource(t *testing.T) {
+	p := newMovePair(t)
+	main, _ := moveRepo(t)
+	git(t, main, "remote", "set-url", "origin", "https://github.com/acme/private.git")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	p.chat(t, "session-move-interrupted", main, "")
+	p.breakFull.Store(true)
+	p.move(t, "session-move-interrupted")
+
+	codes, notice := p.notices(t, "session-move-interrupted")
+	if row := p.row(t, "session-move-interrupted"); row.NodeID != p.aID || p.fullRequests.Load() != 1 || strings.Join(codes, ",") != "moving,move_failed" {
+		t.Fatalf("owner=%s, full bundles=%d, notices=%v %v", row.NodeID, p.fullRequests.Load(), codes, notice)
+	}
+	p.breakFull.Store(false)
+	p.move(t, "session-move-interrupted")
+	if row := p.row(t, "session-move-interrupted"); row.NodeID != p.bID {
+		t.Fatal("retry did not hand over the chat")
 	}
 }
 

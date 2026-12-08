@@ -18,7 +18,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
@@ -62,7 +61,6 @@ type moveOut struct {
 	commits, files          int
 	seq                     int64 // last_seq once the moving notice is written: the handover needs it unchanged
 	timer                   *time.Timer
-	fullMu                  sync.Mutex
 }
 
 type moveOffer struct {
@@ -270,11 +268,7 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 		}
 		st.bundle = filepath.Join(dir, st.id+".bundle")
 		_ = os.Remove(st.bundle)
-		args := []string{"bundle", "create", st.bundle}
-		if st.branch != "" {
-			args = append(args, "refs/heads/"+st.branch)
-		}
-		args = append(args, ref)
+		args := []string{"bundle", "create", st.bundle, ref}
 		if base != "" { // thin: B has what origin has
 			args = append(args, "^"+base)
 		}
@@ -360,7 +354,6 @@ func (g *Gateway) failMove(ctx context.Context, st *moveOut, cause error) {
 func (g *Gateway) dropMoveFiles(ctx context.Context, st *moveOut) {
 	_, _ = runGit(context.WithoutCancel(ctx), gitTimeout, st.top, "update-ref", "-d", moveRefPrefix+st.id)
 	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".bundle"))
-	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".full.bundle"))
 }
 
 // handoverMove is the one transaction that gives the chat to B, only if nothing was added to it since
@@ -467,16 +460,16 @@ func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	path := st.bundle
 	if query.Get("full") == "1" {
-		var err error
-		if path, err = g.fullBundle(r.Context(), st); err != nil {
+		// Pack and send concurrently. The snapshot ref pins the exact history offered to the peer.
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if err := runGitIO(r.Context(), moveReceiveTimeout, st.top, nil, nil, w, "bundle", "create", "-", moveRefPrefix+st.id); err != nil {
 			obs.From(r.Context()).Fail(err)
-			http.Error(w, "couldn't bundle the chat's history", http.StatusInternalServerError)
-			return
+			panic(http.ErrAbortHandler)
 		}
+		return
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(st.bundle)
 	if err != nil {
 		obs.From(r.Context()).Fail(err)
 		http.Error(w, "bundle unavailable", http.StatusNotFound)
@@ -485,22 +478,6 @@ func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", time.Time{}, file)
-}
-
-// fullBundle is the whole history, for a target that has neither the thin bundle's base nor a way to fetch it.
-func (g *Gateway) fullBundle(ctx context.Context, st *moveOut) (string, error) {
-	st.fullMu.Lock()
-	defer st.fullMu.Unlock()
-	path := filepath.Join(g.options.Home, "moves", st.id+".full.bundle")
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
-	}
-	args := []string{"bundle", "create", path}
-	if st.branch != "" {
-		args = append(args, "refs/heads/"+st.branch)
-	}
-	_, err := runGit(ctx, gitSlowTimeout, st.top, append(args, moveRefPrefix+st.id)...)
-	return path, err
 }
 
 func (g *Gateway) serveMoveReady(w http.ResponseWriter, r *http.Request) {
@@ -930,7 +907,8 @@ func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root,
 			continue
 		}
 		args := []string{"worktree", "add", "-b", branch, root, head}
-		if _, err := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		_, refErr := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+		if refErr == nil {
 			if _, behind := runGit(ctx, gitTimeout, top, "merge-base", "--is-ancestor", branch, head); inUse[branch] || behind != nil {
 				continue
 			}
@@ -939,8 +917,10 @@ func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root,
 		if _, err := runGit(ctx, gitSlowTimeout, top, args...); err != nil {
 			return "", "", err
 		}
-		if _, err := runGit(ctx, gitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
-			return "", "", err
+		if refErr == nil { // An existing branch can be behind; a new one starts at head.
+			if _, err := runGit(ctx, gitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
+				return "", "", err
+			}
 		}
 		return root, branch, nil
 	}
