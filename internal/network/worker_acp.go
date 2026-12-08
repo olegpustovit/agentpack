@@ -768,7 +768,7 @@ func workerLaunchContext(launch WorkerLaunch) (base.LaunchContext, error) {
 			return base.LaunchContext{}, errors.New("invalid private crew launch")
 		}
 		return base.LaunchContext{WorkspaceRoot: workspace, Crew: &base.CrewLaunch{
-			Adapter: launch.crew.Adapter, Claude: launch.crew.Claude, OAuthToken: launch.crew.OAuthToken,
+			Adapter: launch.crew.Adapter, Native: launch.crew.Native, OAuthToken: launch.crew.OAuthToken,
 			Home: filepath.Join(filepath.Dir(workspace), "home"), Model: launch.crewModel,
 		}}, nil
 	}

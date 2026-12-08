@@ -15,22 +15,23 @@ import (
 type Host interface {
 	CrewNode(context.Context) (string, error)
 	ForwardCrew(http.ResponseWriter, *http.Request, string)
-	RunCrewTurn(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
+	RunCrewTurn(context.Context, state.CrewAgent, func(context.Context) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
 	CrewCaughtUp() bool
 }
 
 type Service struct {
-	store  *state.Store
-	host   Host
-	memory Memory
-	builds Builds
-	mu     sync.Mutex
-	active map[string]activeTurn
-	wake   chan struct{}
+	store            *state.Store
+	host             Host
+	memory           Memory
+	builds           Builds
+	mu               sync.Mutex
+	active           map[string]activeTurn
+	buildRepairEpoch int64
+	wake             chan struct{}
 }
 
-func New(store *state.Store, host Host, builds Builds) *Service {
-	return &Service{store: store, host: host, memory: Memory{Store: store}, builds: builds, active: make(map[string]activeTurn), wake: make(chan struct{}, 1)}
+func New(store *state.Store, host Host, startBuild func(context.Context, string, state.CrewBuild) error) *Service {
+	return &Service{store: store, host: host, memory: Memory{Store: store}, builds: Builds{Store: store, Start: startBuild}, active: make(map[string]activeTurn), wake: make(chan struct{}, 1)}
 }
 
 func (s *Service) signal() {
@@ -56,6 +57,19 @@ func (s *Service) ValidateCrewTurn(ctx context.Context, b runtimecrew.Binding) b
 }
 
 func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name string, input json.RawMessage) (json.RawMessage, error) {
+	if name == "start_build" {
+		item, launch, err := s.reserveBuild(ctx, b, input)
+		if err != nil {
+			return nil, err
+		}
+		if launch.Epoch != 0 {
+			item, err = s.builds.launch(ctx, b.AccountID, item, launch)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return json.Marshal(item)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -70,20 +84,36 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 	switch name {
 	case "recall", "remember", "forget":
 		out, err = s.memory.Call(ctx, b, name, input)
-	case "start_build":
-		out, err = s.builds.StartTool(ctx, b, input)
 	case "ask_owner", "handoff", "ask_agent":
 		out, err = s.routeTool(ctx, b, name, input)
 	default:
 		return nil, state.ErrCrewInvalid
 	}
 	if err == nil && name != "recall" {
-		if active, ok := s.active[b.ThreadID]; ok && active.binding == b {
-			active.visible = true
-			s.active[b.ThreadID] = active
-		}
+		s.markVisible(b)
 	}
 	return out, err
+}
+
+func (s *Service) reserveBuild(ctx context.Context, b runtimecrew.Binding, input json.RawMessage) (state.CrewItem, state.CrewBuildLaunch, error) {
+	var brief state.CrewBuildBrief
+	if err := json.Unmarshal(input, &brief); err != nil {
+		return state.CrewItem{}, state.CrewBuildLaunch{}, state.ErrCrewInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, launch, err := s.store.RequestCrewBuild(ctx, b, brief)
+	if err == nil {
+		s.markVisible(b)
+	}
+	return item, launch, err
+}
+
+func (s *Service) markVisible(b runtimecrew.Binding) {
+	if active, ok := s.active[b.ThreadID]; ok && active.binding == b {
+		active.visible = true
+		s.active[b.ThreadID] = active
+	}
 }
 
 func jsonBody(v any) json.RawMessage {

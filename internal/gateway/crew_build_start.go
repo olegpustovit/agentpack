@@ -79,16 +79,30 @@ func (g *Gateway) serveCrewBuildStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	roles, err := g.store.Main(ctx)
 	if err != nil {
-		fail(w, r, err)
+		fail(w, r, errors.New("crew_build_main_read_failed"))
 		return
 	}
 	authority, err := g.store.CrewAuthority(ctx)
 	if err != nil {
-		fail(w, r, err)
+		fail(w, r, errors.New("crew_build_authority_read_failed"))
 		return
 	}
 	actor, ok := session.ActorFrom(ctx)
-	if !ok || !actor.Account || actor.Incarnation == "" || !roles.ActsAsMain(actor.StableNodeID) || authority.NodeID != actor.StableNodeID || authority.Epoch != roles.Epoch || authority.ReleasedTo != "" {
+	var reason string
+	switch {
+	case !ok || !actor.Account || actor.Incarnation == "":
+		reason = "crew_build_actor_unbound"
+	case !roles.ActsAsMain(actor.StableNodeID):
+		reason = "crew_build_sender_not_main"
+	case authority.NodeID != actor.StableNodeID:
+		reason = "crew_build_authority_node_mismatch"
+	case authority.Epoch != roles.Epoch:
+		reason = "crew_build_authority_epoch_mismatch"
+	case authority.ReleasedTo != "":
+		reason = "crew_build_authority_released"
+	}
+	if reason != "" {
+		obs.From(ctx).Fail(errors.New(reason))
 		http.Error(w, "crew writer unavailable", http.StatusServiceUnavailable)
 		return
 	}

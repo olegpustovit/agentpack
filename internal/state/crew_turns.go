@@ -236,17 +236,6 @@ func enqueueCrewTurn(ctx context.Context, tx *sql.Tx, account string, t CrewTurn
 	return t, err
 }
 
-func (s *Store) EnqueueCrewTurn(ctx context.Context, account string, t CrewTurn) (CrewTurn, error) {
-	t.ID = ""
-	var result CrewTurn
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
-		var err error
-		result, err = enqueueCrewTurn(ctx, tx, account, t)
-		return err
-	})
-	return result, err
-}
-
 func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int64, now time.Time) (CrewTurn, error) {
 	var t CrewTurn
 	overBudget := false

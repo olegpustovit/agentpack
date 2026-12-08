@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -50,15 +53,118 @@ func buildFixture(t *testing.T, grant string) (string, *state.Store, runtimecrew
 
 const buildInput = `{"project_key":"example.com/repo","objective":"Ship this","done_when":"Tests pass","verify":"go test ./..."}`
 
-func toolBuild(t *testing.T, b Builds, binding runtimecrew.Binding, input string) (state.CrewItem, state.CrewBuild) {
+func toolBuild(t *testing.T, s *Service, binding runtimecrew.Binding, input string) (state.CrewItem, state.CrewBuild) {
 	t.Helper()
-	raw, err := b.StartTool(t.Context(), binding, json.RawMessage(input))
+	raw, err := s.CallCrewTool(t.Context(), binding, "start_build", json.RawMessage(input))
 	buildOK(t, err)
 	var item state.CrewItem
 	buildOK(t, json.Unmarshal(raw, &item))
 	var build state.CrewBuild
 	buildOK(t, json.Unmarshal(item.Body, &build))
 	return item, build
+}
+
+func TestBuildLaunchDoesNotBlockStop(t *testing.T) {
+	for _, policy := range []string{"auto", "ask"} {
+		t.Run(policy, func(t *testing.T) {
+			_, store, binding, node := buildFixture(t, policy)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			entered := make(chan time.Time, 1)
+			release := make(chan struct{})
+			service := New(store, &fakeHost{node: node}, func(rpc context.Context, _ string, _ state.CrewBuild) error {
+				deadline, _ := rpc.Deadline()
+				entered <- deadline
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			mux := http.NewServeMux()
+			service.Register(mux, &WakeScheduler{})
+			path := "/api/crew/threads/" + binding.ThreadID
+			launch := func() error {
+				_, err := service.CallCrewTool(t.Context(), binding, "start_build", json.RawMessage(buildInput))
+				return err
+			}
+			if policy == "ask" {
+				approval, _ := toolBuild(t, service, binding, buildInput)
+				launch = func() error {
+					w := request(mux, "POST", fmt.Sprintf("%s/items/%d/answer", path, approval.Seq), `{"op_id":"approve","value":"Start"}`, binding.AccountID, "browser")
+					if w.Code != http.StatusOK {
+						return fmt.Errorf("approval returned %d", w.Code)
+					}
+					return nil
+				}
+			}
+			launched := make(chan error, 1)
+			go func() { launched <- launch() }()
+			select {
+			case deadline := <-entered:
+				if remaining := time.Until(deadline); remaining <= 0 || remaining > buildLaunchTimeout {
+					t.Errorf("launch has no independent timeout: %s", remaining)
+				}
+			case <-ctx.Done():
+				t.Error("target was never contacted")
+			}
+			stopped := make(chan *httptest.ResponseRecorder, 1)
+			go func() { stopped <- request(mux, "POST", path+"/stop", "", binding.AccountID, "browser") }()
+			select {
+			case w := <-stopped:
+				if w.Code != http.StatusNoContent {
+					t.Errorf("Stop returned %d", w.Code)
+				}
+			case <-ctx.Done():
+				t.Error("Stop waited for the build RPC")
+				close(release)
+				<-launched
+				<-stopped
+				return
+			}
+			close(release)
+			buildOK(t, <-launched)
+			items, err := store.CrewBuildItems(t.Context(), binding.AccountID, binding.ThreadID, 0, 100, 1)
+			buildOK(t, err)
+			if len(items) != 1 {
+				t.Fatalf("expected a stable reservation, got %d builds", len(items))
+			}
+			var build state.CrewBuild
+			buildOK(t, json.Unmarshal(items[0].Body, &build))
+			if build.State != "starting" {
+				t.Fatal(build.State)
+			}
+		})
+	}
+}
+
+func TestBuildOutcomeCannotCrossAuthorityEpoch(t *testing.T) {
+	_, store, binding, _ := buildFixture(t, "auto")
+	service := New(store, nil, func(ctx context.Context, _ string, _ state.CrewBuild) error {
+		_, err := store.DB.ExecContext(ctx, "UPDATE mesh_settings SET value='2' WHERE key='main_epoch'; UPDATE crew_authority SET state=json_set(state,'$.epoch',2)")
+		buildOK(t, err)
+		authority, err := store.ActiveCrewAuthority(ctx)
+		buildOK(t, err)
+		if authority.Epoch != 2 {
+			t.Fatalf("expected active epoch 2, got %d", authority.Epoch)
+		}
+		return nil
+	})
+	_, err := service.CallCrewTool(t.Context(), binding, "start_build", json.RawMessage(buildInput))
+	if !errors.Is(err, state.ErrCrewUnavailable) {
+		t.Fatalf("launch outcome crossed epochs: %v", err)
+	}
+	items, err := store.CrewBuildItems(t.Context(), binding.AccountID, binding.ThreadID, 0, 100, 1)
+	buildOK(t, err)
+	if len(items) != 1 {
+		t.Fatalf("expected a stable reservation, got %d builds", len(items))
+	}
+	var build state.CrewBuild
+	buildOK(t, json.Unmarshal(items[0].Body, &build))
+	if build.State != "unknown" || build.SessionID == "" {
+		t.Fatal(build)
+	}
 }
 
 func TestBuildRefusesMissingGrantsAndStaleAttempt(t *testing.T) {
@@ -76,8 +182,8 @@ func TestBuildRefusesMissingGrantsAndStaleAttempt(t *testing.T) {
 			if tt.stale {
 				binding.Attempt++
 			}
-			b := Builds{Store: s, Start: func(context.Context, string, state.CrewBuild) error { t.Fatal("ungranted build launched"); return nil }}
-			if _, err := b.StartTool(t.Context(), binding, json.RawMessage(tt.input)); err == nil {
+			service := New(s, nil, func(context.Context, string, state.CrewBuild) error { t.Fatal("ungranted build launched"); return nil })
+			if _, err := service.CallCrewTool(t.Context(), binding, "start_build", json.RawMessage(tt.input)); err == nil {
 				t.Fatal("ungranted request accepted")
 			}
 		})
@@ -87,43 +193,56 @@ func TestBuildRefusesMissingGrantsAndStaleAttempt(t *testing.T) {
 func TestBuildAskAndAmbiguousRetryUseSameClaim(t *testing.T) {
 	_, s, binding, node := buildFixture(t, "ask")
 	var calls []state.CrewBuild
-	b := Builds{Store: s, Start: func(_ context.Context, account string, build state.CrewBuild) error {
+	service := New(s, nil, func(_ context.Context, account string, build state.CrewBuild) error {
 		if account != binding.AccountID || build.Machine != node || build.SessionID == "" {
 			t.Fatal(account, build)
 		}
 		calls = append(calls, build)
-		if len(calls) == 1 {
+		if len(calls) <= 3 {
 			return context.DeadlineExceeded
 		}
 		return nil
-	}}
-	request, pending := toolBuild(t, b, binding, buildInput)
+	})
+	request, pending := toolBuild(t, service, binding, buildInput)
 	if request.Kind != "build_request" || pending.State != "requested" || pending.SessionID != "" || len(calls) != 0 {
 		t.Fatal(request, pending, calls)
 	}
-	declined, _ := toolBuild(t, b, binding, strings.Replace(buildInput, "Ship this", "Skip this", 1))
-	_, err := b.Answer(t.Context(), binding.AccountID, binding.ThreadID, declined.Seq, "decline", "Not now")
+	declined, _ := toolBuild(t, service, binding, strings.Replace(buildInput, "Ship this", "Skip this", 1))
+	_, err := service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, declined.Seq, "decline", "Not now")
 	buildOK(t, err)
 	if len(calls) != 0 {
 		t.Fatal(calls)
 	}
-	linked, err := b.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start")
+	linked, err := service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start")
 	buildOK(t, err)
 	var unknown state.CrewBuild
 	buildOK(t, json.Unmarshal(linked.Body, &unknown))
 	if linked.Kind != "build" || unknown.State != "unknown" || unknown.SessionID != calls[0].SessionID {
 		t.Fatal(linked, unknown)
 	}
-	_, err = b.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start")
+	agent, err := s.CrewAgent(t.Context(), binding.AccountID, binding.AgentID)
 	buildOK(t, err)
-	if len(calls) != 1 {
+	agent.Builds = "never"
+	agent, err = s.SaveCrewAgent(t.Context(), binding.AccountID, agent)
+	buildOK(t, err)
+	if _, err := service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start"); !errors.Is(err, state.ErrCrewInvalid) || len(calls) != 1 {
+		t.Fatalf("replay bypassed revoked grant: %v, %d calls", err, len(calls))
+	}
+	agent.Builds = "ask"
+	_, err = s.SaveCrewAgent(t.Context(), binding.AccountID, agent)
+	buildOK(t, err)
+	_, err = service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start")
+	buildOK(t, err)
+	if len(calls) != 2 || calls[0] != calls[1] {
 		t.Fatal(calls)
 	}
-	retried, err := b.Answer(t.Context(), binding.AccountID, binding.ThreadID, linked.Seq, "retry", "Retry")
+	_, err = service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, linked.Seq, "retry", "Retry")
+	buildOK(t, err)
+	retried, err := service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, linked.Seq, "retry", "Retry")
 	buildOK(t, err)
 	var started state.CrewBuild
 	buildOK(t, json.Unmarshal(retried.Body, &started))
-	if len(calls) != 2 || calls[0] != calls[1] || started.State != "starting" {
+	if len(calls) != 4 || calls[0] != calls[2] || calls[0] != calls[3] || started.State != "starting" {
 		t.Fatal(calls, started)
 	}
 }
@@ -131,11 +250,14 @@ func TestBuildAskAndAmbiguousRetryUseSameClaim(t *testing.T) {
 func TestBuildReservationEnforcesConcurrentLimitAndReplays(t *testing.T) {
 	_, s, binding, _ := buildFixture(t, "auto")
 	calls := 0
-	b := Builds{Store: s, Start: func(context.Context, string, state.CrewBuild) error { calls++; return nil }}
+	service := New(s, nil, func(context.Context, string, state.CrewBuild) error { calls++; return nil })
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
 	for _, input := range []string{buildInput, strings.Replace(buildInput, "Ship this", "Another thing", 1)} {
-		wg.Go(func() { _, err := b.StartTool(t.Context(), binding, json.RawMessage(input)); results <- err })
+		wg.Go(func() {
+			_, err := service.CallCrewTool(t.Context(), binding, "start_build", json.RawMessage(input))
+			results <- err
+		})
 	}
 	wg.Wait()
 	close(results)
@@ -156,7 +278,7 @@ func TestBuildReservationEnforcesConcurrentLimitAndReplays(t *testing.T) {
 	buildOK(t, err)
 	var build state.CrewBuild
 	buildOK(t, json.Unmarshal(items[0].Body, &build))
-	same, replay := toolBuild(t, b, binding, strings.Replace(buildInput, "Ship this", build.Objective, 1))
+	same, replay := toolBuild(t, service, binding, strings.Replace(buildInput, "Ship this", build.Objective, 1))
 	if same.ID != items[0].ID || replay.SessionID != build.SessionID || calls != 1 {
 		t.Fatal(same, replay, calls)
 	}
@@ -164,8 +286,8 @@ func TestBuildReservationEnforcesConcurrentLimitAndReplays(t *testing.T) {
 
 func TestBuildResultAndWakeOnceAfterReopen(t *testing.T) {
 	home, s, binding, _ := buildFixture(t, "auto")
-	b := Builds{Store: s, Start: func(context.Context, string, state.CrewBuild) error { return nil }}
-	_, build := toolBuild(t, b, binding, buildInput)
+	service := New(s, nil, func(context.Context, string, state.CrewBuild) error { return nil })
+	_, build := toolBuild(t, service, binding, buildInput)
 	ctx := t.Context()
 	owner := session.Actor{Kind: "mcp", Account: true, Incarnation: binding.AccountID, User: "owner@example.com"}
 	buildOK(t, session.UpsertSession(ctx, s.DB, session.SessionInfo{ID: build.SessionID, CrewLink: &session.CrewLink{ThreadID: binding.ThreadID, AgentID: binding.AgentID}, Transport: "acp", ConversationState: "idle", StartedBy: &owner}))
@@ -186,12 +308,12 @@ func TestBuildResultAndWakeOnceAfterReopen(t *testing.T) {
 		_, err := s.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", build.SessionID, i+1, string(body))
 		buildOK(t, err)
 	}
-	buildOK(t, b.Reconcile(ctx))
+	buildOK(t, service.builds.Reconcile(ctx, false))
 	buildOK(t, s.Close())
 	reopened, err := state.Open(home)
 	buildOK(t, err)
 	defer reopened.Close()
-	buildOK(t, (Builds{Store: reopened}).Reconcile(ctx))
+	buildOK(t, (&Builds{Store: reopened}).Reconcile(ctx, false))
 	items, _, err := reopened.CrewItems(ctx, binding.AccountID, binding.ThreadID, 0, 20)
 	buildOK(t, err)
 	turns, err := reopened.CrewTurns(ctx, binding.AccountID, binding.ThreadID, "queued")
@@ -208,19 +330,24 @@ func TestBuildResultAndWakeOnceAfterReopen(t *testing.T) {
 
 func TestBuildNeedsYouWakesOnceAndFinishFreesSlot(t *testing.T) {
 	_, s, binding, _ := buildFixture(t, "auto")
-	b := Builds{Store: s, Start: func(context.Context, string, state.CrewBuild) error { return nil }}
-	_, build := toolBuild(t, b, binding, buildInput)
+	service := New(s, nil, func(context.Context, string, state.CrewBuild) error { return nil })
+	_, build := toolBuild(t, service, binding, buildInput)
 	ctx := t.Context()
 	owner := session.Actor{Kind: "mcp", Account: true, Incarnation: binding.AccountID, User: "owner@example.com"}
 	buildOK(t, session.UpsertSession(ctx, s.DB, session.SessionInfo{ID: build.SessionID, CrewLink: &session.CrewLink{ThreadID: binding.ThreadID, AgentID: binding.AgentID}, Transport: "acp", ConversationState: "needs_you", StartedBy: &owner}))
 	_, err := s.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?),(?,?,?)", build.SessionID, 1, `{"kind":"prompt","payload":{}}`, build.SessionID, 2, `{"kind":"agent_message_chunk","payload":{"text":{"text":"Which release?"}}}`)
 	buildOK(t, err)
-	buildOK(t, b.Reconcile(ctx))
+	buildOK(t, service.builds.Reconcile(ctx, false))
+	waiting, err := s.CrewBuildItems(ctx, binding.AccountID, binding.ThreadID, 0, 100, 1)
+	buildOK(t, err)
+	if len(waiting) != 1 || waiting[0].AuthorKind != "system" {
+		t.Fatal(waiting)
+	}
 	_, err = s.DB.Exec("UPDATE sessions SET conversation_state='idle' WHERE id=?", build.SessionID)
 	buildOK(t, err)
 	_, err = s.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?),(?,?,?)", build.SessionID, 3, `{"kind":"tool_call","payload":{}}`, build.SessionID, 4, `{"kind":"turn_end","payload":{}}`)
 	buildOK(t, err)
-	buildOK(t, b.Reconcile(ctx))
+	buildOK(t, service.builds.Reconcile(ctx, false))
 	items, _, err := s.CrewItems(ctx, binding.AccountID, binding.ThreadID, 0, 20)
 	buildOK(t, err)
 	turns, err := s.CrewTurns(ctx, binding.AccountID, binding.ThreadID, "queued")
@@ -231,10 +358,19 @@ func TestBuildNeedsYouWakesOnceAndFinishFreesSlot(t *testing.T) {
 	var first, result state.CrewBuild
 	buildOK(t, json.Unmarshal(items[1].Body, &first))
 	buildOK(t, json.Unmarshal(items[2].Body, &result))
-	if first.State != "finished" || result.State != "needs_you" || result.Result != "Which release?" {
+	if items[2].ID != waiting[0].ID || items[2].OpID != waiting[0].OpID || first.State != "finished" || result.State != "finished" || result.Result != "" {
 		t.Fatal(first, result)
 	}
-	_, next := toolBuild(t, b, binding, strings.Replace(buildInput, "Ship this", "Next build", 1))
+	// Older writers left the system result at needs_you after committing the terminal state.
+	_, err = s.DB.Exec("UPDATE crew_items SET body=? WHERE id=?", string(waiting[0].Body), waiting[0].ID)
+	buildOK(t, err)
+	buildOK(t, service.builds.Reconcile(ctx, true))
+	repaired, err := s.CrewItem(ctx, binding.AccountID, binding.ThreadID, waiting[0].Seq)
+	buildOK(t, err)
+	if string(repaired.Body) != string(items[2].Body) {
+		t.Fatalf("stale result was not repaired: %s", repaired.Body)
+	}
+	_, next := toolBuild(t, service, binding, strings.Replace(buildInput, "Ship this", "Next build", 1))
 	if next.SessionID == build.SessionID || next.State != "starting" {
 		t.Fatal(next)
 	}

@@ -23,7 +23,7 @@ func TestCrewCredentialOnlyCopiesClaudeAccessToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	home, work := t.TempDir(), t.TempDir()
-	launch, err := launchCrew(base.LaunchContext{WorkspaceRoot: work, Crew: &base.CrewLaunch{Adapter: adapter, Claude: adapter, Home: home, OAuthToken: token}})
+	launch, err := launchCrew(base.LaunchContext{WorkspaceRoot: work, Crew: &base.CrewLaunch{Adapter: adapter, Native: adapter, Home: home, OAuthToken: token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,5 +53,19 @@ func TestCrewCredentialOnlyCopiesClaudeAccessToken(t *testing.T) {
 				t.Fatal("accepted an unusable credential")
 			}
 		})
+	}
+}
+
+func TestCrewAdapterMountsOnlyItsPinnedModuleRoot(t *testing.T) {
+	modules := filepath.Join(t.TempDir(), "node_modules")
+	for _, tc := range []struct{ path, want string }{
+		{filepath.Join(modules, "@agentclientprotocol", "claude-agent-acp", "dist", "index.js"), modules},
+		{filepath.Join(filepath.Dir(modules), "cache", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js"), ""},
+		{filepath.Join(modules, "other-adapter", "dist", "index.js"), ""},
+	} {
+		got, err := crewAdapterModules(tc.path)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Fatalf("module root for %q = %q, %v", tc.path, got, err)
+		}
 	}
 }

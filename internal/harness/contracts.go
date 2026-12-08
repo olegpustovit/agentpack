@@ -61,7 +61,12 @@ type LaunchContext struct {
 
 // CrewLaunch contains operator-approved executables and the selected provider credential.
 type CrewLaunch struct {
-	Adapter, Claude, Model, Home, OAuthToken string
+	Adapter, Native, Model, Home, OAuthToken string
+}
+
+// CrewProvision supplies the approved adapter, module root, and native executable for isolation.
+type CrewProvision struct {
+	Adapter, Modules, Native, OAuthToken string
 }
 
 type MCPProjectedFile struct {
@@ -280,6 +285,7 @@ type Harness struct {
 	ACPAdapter        string
 	ACPStageAtSession bool
 	LaunchACP         func(LaunchContext) (ACPLaunch, error)
+	ProvisionCrew     func(context.Context, []byte) (CrewProvision, error)
 	// CodeMode is set when LaunchACP hides the agent's own shell and file tools for
 	// LaunchContext.CodeMode; only such harnesses get code mode.
 	CodeMode bool

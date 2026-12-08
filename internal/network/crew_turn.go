@@ -11,12 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/crew"
-	"github.com/olegpustovit/agentpack/internal/harness/claude"
+	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -27,41 +28,32 @@ import (
 // read-only runtime they need, with network access for crew MCP and the provider. Its release
 // callback must tear down descendants, even when the adapter was killed or failed to start.
 type CrewRuntime struct {
-	Adapter, Claude, OAuthToken string
-	Isolate                     func(ctx context.Context, cmd *exec.Cmd, workspace, home, mcpURL string) (release func() error, err error)
+	harness.CrewProvision
+	Isolate func(ctx context.Context, cmd *exec.Cmd, workspace, home, mcpURL string) (release func() error, err error)
 }
 
-// NewCrewRuntime uses Main's standard runtime paths. The dispatcher must supply the Claude
-// sign-in JSON authorized for the current account incarnation. Agent sign-ins on Main are global,
-// so only carry its owner credential into a turn when the account actually owns that sign-in.
-func NewCrewRuntime(ctx context.Context, credential []byte) (CrewRuntime, error) {
+func NewCrewRuntime(provision func() (harness.CrewProvision, error)) (CrewRuntime, error) {
 	sandbox, err := crew.Sandbox()
 	if err != nil {
 		return CrewRuntime{}, err
 	}
-	adapter, native, token, err := claude.ProvisionCrew(ctx, credential)
+	runtime, err := provision()
 	if err != nil {
 		return CrewRuntime{}, err
 	}
-	// The pinned adapter resides at <tree>/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js.
-	// Mount only that tree's node_modules, never the adapters cache or state root.
-	modules, ok := strings.CutSuffix(adapter, filepath.FromSlash("/@agentclientprotocol/claude-agent-acp/dist/index.js"))
-	if !ok || filepath.Base(modules) != "node_modules" {
-		return CrewRuntime{}, errors.New("pinned Claude ACP adapter has an unexpected layout")
-	}
-	return CrewRuntime{Adapter: adapter, Claude: native, OAuthToken: token,
+	return CrewRuntime{CrewProvision: runtime,
 		Isolate: func(_ context.Context, cmd *exec.Cmd, workspace, home, mcpURL string) (func() error, error) {
 			endpoint, err := url.Parse(mcpURL)
 			if err != nil || endpoint.Port() == "" || !net.ParseIP(endpoint.Hostname()).IsLoopback() {
 				return nil, errors.New("crew sandbox requires a valid MCP port")
 			}
-			return crew.Isolate(sandbox, cmd, workspace, home, endpoint.Port(), modules, native)
+			return crew.Isolate(sandbox, cmd, workspace, home, endpoint.Port(), runtime.Modules, runtime.Native)
 		}}, nil
 }
 
 // RunCrewTurn launches one private ACP conversation. Its scratch directory and bounded ACP log
 // are outside the generic worker registry, session tables, history and usage aggregation.
-func RunCrewTurn(ctx context.Context, home, harness, model string, blocks []sdkacp.ContentBlock, binding crew.Binding, access crew.Access, runtime CrewRuntime) (out crew.Result, result error) {
+func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(context.Context) ([]sdkacp.ContentBlock, error), binding crew.Binding, access crew.Access, runtime CrewRuntime) (out crew.Result, result error) {
 	ctx, event := obs.Start(ctx, "worker", "crew_turn")
 	event.Set("turn_id", binding.TurnID)
 	event.Set("attempt", binding.Attempt)
@@ -76,19 +68,8 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, blocks []sdka
 	if !crew.Supported(harness) || model == "" || !binding.Valid() || binding != access.Binding || !filepath.IsAbs(home) || !validCrewMCP(access) {
 		return out, errors.New("invalid crew turn configuration")
 	}
-	if runtime.Isolate == nil {
+	if runtime.Isolate == nil || admit == nil {
 		return out, errors.New("crew runtime isolation is unavailable")
-	}
-	// Galley supplies text blocks. Resource links may name files outside the private workspace.
-	size := 0
-	for _, block := range blocks {
-		if block.Text == nil || block.Validate() != nil || len(block.Text.Text) > (64<<10)-size || len(block.Text.Meta) != 0 {
-			return out, errors.New("crew prompt must contain bounded text blocks")
-		}
-		size += len(block.Text.Text)
-	}
-	if size == 0 {
-		return out, errors.New("crew prompt is empty")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -135,6 +116,27 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, blocks []sdka
 			return out, errors.New("crew provider authentication required")
 		}
 		return out, crewACPError(ctx, "crew ACP startup failed")
+	}
+	cleanup = sync.OnceFunc(cleanup)
+	defer cleanup()
+	step = "admit_prompt"
+	blocks, err := admit(ctx)
+	if err != nil {
+		return out, err
+	}
+	// Galley supplies text blocks. Resource links may name files outside the private workspace.
+	size := 0
+	for _, block := range blocks {
+		if block.Text == nil || block.Validate() != nil || len(block.Text.Text) > (64<<10)-size || len(block.Text.Meta) != 0 {
+			return out, errors.New("crew prompt must contain bounded text blocks")
+		}
+		size += len(block.Text.Text)
+	}
+	if size == 0 {
+		return out, errors.New("crew prompt is empty")
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
 	}
 	step = "prompt"
 	response, err := conv.crewPrompt(ctx, blocks)

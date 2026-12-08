@@ -78,7 +78,9 @@ func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
 		recordFailure(ctx, "claim_writer", "")
 		return
 	}
-	if err := s.builds.Reconcile(ctx); err != nil && !errors.Is(err, state.ErrCrewUnavailable) {
+	if err := s.builds.Reconcile(ctx, s.buildRepairEpoch != authority.Epoch); err == nil {
+		s.buildRepairEpoch = authority.Epoch
+	} else if !errors.Is(err, state.ErrCrewUnavailable) {
 		recordFailure(ctx, "reconcile_builds", "")
 	}
 	pending, err := s.store.CrewPendingTurns(ctx)
@@ -135,24 +137,26 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 		err = errRuntimeUnavailable
 	}
 	if err == nil {
-		step = "prompt"
-		var prompt string
-		var receipt receipt
-		prompt, receipt, err = s.prompt(ctx, p, agent)
-		if err == nil {
+		step = "launch"
+		result, err = s.host.RunCrewTurn(ctx, agent, func(ctx context.Context) (string, error) {
+			// Admitting the prompt under the mutation lock orders its context with membership and Forget.
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			prompt, receipt, err := s.prompt(ctx, p, agent)
+			if err != nil {
+				return "", err
+			}
+			if err := s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection); err != nil {
+				return "", err
+			}
+			if err := s.store.SaveCrewReceipt(ctx, b, jsonBody(receipt)); err != nil {
+				return "", err
+			}
 			event.Set("prompt_bytes", len(prompt))
-			step = "receipt"
-			err = s.store.SaveCrewReceipt(ctx, b, jsonBody(receipt))
-		}
-		if err == nil {
-			step = "memory"
-			err = s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection)
-		}
-		if err == nil {
-			step = "launch"
-			result, err = s.host.RunCrewTurn(ctx, agent, prompt, b)
-		}
+			return prompt, nil
+		}, b)
 	}
+
 	// Let a canceled launch drain before admitting another turn in the same thread.
 	s.mu.Lock()
 	defer s.mu.Unlock()

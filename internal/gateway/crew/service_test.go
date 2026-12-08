@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,9 +17,10 @@ import (
 )
 
 type fakeHost struct {
-	node    string
-	forward func(http.ResponseWriter, *http.Request, string)
-	launch  func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
+	node         string
+	forward      func(http.ResponseWriter, *http.Request, string)
+	beforePrompt func(context.Context, runtimecrew.Binding)
+	launch       func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
 }
 
 func (f *fakeHost) CrewNode(context.Context) (string, error) { return f.node, nil }
@@ -26,7 +28,14 @@ func (f *fakeHost) CrewCaughtUp() bool                       { return true }
 func (f *fakeHost) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
 	f.forward(w, r, node)
 }
-func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, prompt string, b runtimecrew.Binding) (runtimecrew.Result, error) {
+func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, admit func(context.Context) (string, error), b runtimecrew.Binding) (runtimecrew.Result, error) {
+	if f.beforePrompt != nil {
+		f.beforePrompt(ctx, b)
+	}
+	prompt, err := admit(ctx)
+	if err != nil {
+		return runtimecrew.Result{}, err
+	}
 	return f.launch(ctx, a, prompt, b)
 }
 
@@ -60,7 +69,7 @@ func fixture(t *testing.T, budget, n int) (*Service, *fakeHost, *http.ServeMux, 
 	}
 	thread, err := store.SaveCrewThread(ctx, "owner", state.CrewThread{Title: "Release"}, ids)
 	ok(t, err)
-	service := New(store, host, Builds{Store: store})
+	service := New(store, host, nil)
 	mux := http.NewServeMux()
 	service.Register(mux, &WakeScheduler{})
 	return service, host, mux, thread, ids
@@ -174,6 +183,44 @@ func TestCrewPostReplayReceiptBudgetAndIsolation(t *testing.T) {
 	ok(t, err)
 	if len(items) != 4 || items[1].Kind != "message" || itemText(items[1]) != "Ready" || itemText(items[3]) != "Daily reply budget reached" {
 		t.Fatalf("unexpected items: %+v", items)
+	}
+}
+
+func TestCrewPromptUsesMembershipAndMemoriesAtAdmission(t *testing.T) {
+	s, h, mux, thread, ids := fixture(t, 4, 1)
+	peer, err := s.store.SaveCrewAgent(t.Context(), "owner", state.CrewAgent{Name: "Peer"})
+	ok(t, err)
+	private := saveMemory(t, s.memory, "owner", "agent", ids[0], "preference", "Private preference", true)
+	forgotten := saveMemory(t, s.memory, "owner", "thread", thread.ID, "preference", "Forgotten preference", true)
+	shared := saveMemory(t, s.memory, "owner", "thread", thread.ID, "preference", "Shared preference", true)
+	path := "/api/crew/threads/" + thread.ID
+	h.beforePrompt = func(_ context.Context, _ runtimecrew.Binding) {
+		w := request(mux, "PATCH", path, fmt.Sprintf(`{"agents":[%q,%q],"rev":%d}`, ids[0], peer.ID, thread.Rev), "owner", "browser")
+		if w.Code != http.StatusOK {
+			t.Errorf("membership update: %d %s", w.Code, w.Body)
+		}
+		w = request(mux, "PATCH", memoryPath+"/"+forgotten.ID, `{"op":"forget"}`, "owner", "browser")
+		if w.Code != http.StatusOK {
+			t.Errorf("Forget: %d %s", w.Code, w.Body)
+		}
+	}
+	h.launch = func(_ context.Context, _ state.CrewAgent, prompt string, _ runtimecrew.Binding) (runtimecrew.Result, error) {
+		if !strings.Contains(prompt, shared.Text) || strings.Contains(prompt, private.Text) || strings.Contains(prompt, forgotten.Text) {
+			t.Error("prompt did not reflect the committed memory visibility")
+		}
+		return runtimecrew.Result{Message: "Ready"}, nil
+	}
+	start(t, s)
+	w := request(mux, "POST", path+"/items", `{"op_id":"prompt","text":"Check preferences"}`, "owner", "browser")
+	status(t, w, http.StatusOK)
+	var post postResult
+	ok(t, json.Unmarshal(w.Body.Bytes(), &post))
+	waitStatus(t, s, post.Turn.ID, "completed")
+	w = request(mux, "GET", path+"/turns/"+post.Turn.ID+"/receipt", "", "owner", "browser")
+	status(t, w, http.StatusOK)
+	body := w.Body.String()
+	if !strings.Contains(body, shared.ID) || strings.Contains(body, private.ID) || strings.Contains(body, forgotten.ID) {
+		t.Fatalf("stale memory receipt: %s", body)
 	}
 }
 

@@ -35,6 +35,14 @@ type CrewBuild struct {
 	Result    string `json:"result,omitempty"`
 }
 
+// CrewBuildLaunch is a reservation to submit under the authority that admitted it.
+// A zero epoch means there is no launch to submit.
+type CrewBuildLaunch struct {
+	CrewBuild
+	Epoch  int64
+	Replay bool
+}
+
 func crewBuildGrant(agent CrewAgent, brief CrewBuildBrief) (string, error) {
 	if agent.Builds != "ask" && agent.Builds != "auto" {
 		return "", crewInvalid("build grant")
@@ -81,30 +89,23 @@ func reserveCrewBuild(ctx context.Context, tx *sql.Tx, account string, agent Cre
 	return build, nil
 }
 
-func (s *Store) RequestCrewBuild(ctx context.Context, binding crew.Binding, brief CrewBuildBrief) (CrewItem, CrewBuild, bool, error) {
+func (s *Store) RequestCrewBuild(ctx context.Context, binding crew.Binding, brief CrewBuildBrief) (CrewItem, CrewBuildLaunch, error) {
 	var item CrewItem
 	var build CrewBuild
-	var launch bool
+	var launch CrewBuildLaunch
 	raw, _ := json.Marshal(brief)
 	if !binding.Valid() || brief.ProjectKey == "" || strings.TrimSpace(brief.Objective) == "" || strings.TrimSpace(brief.DoneWhen) == "" || len(raw) > 24<<10 {
-		return item, build, false, ErrCrewInvalid
+		return item, launch, ErrCrewInvalid
 	}
 	op := fmt.Sprintf("build:%x", sha256.Sum256(append([]byte(binding.TurnID+"\x00"), raw...)))
-	err := s.crewWrite(ctx, binding.AccountID, func(tx *sql.Tx, authority CrewAuthority) error {
-		turn, err := scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", binding.AccountID, binding.TurnID))
-		if err != nil {
-			return err
-		}
-		if turn.Attempt != binding.Attempt || turn.Epoch != authority.Epoch || turn.ThreadID != binding.ThreadID || turn.AgentID != binding.AgentID || turn.Status != "running" {
-			return ErrCrewConflict
-		}
+	err := s.crewWrite(WithCrewBinding(ctx, binding), binding.AccountID, func(tx *sql.Tx, authority CrewAuthority) error {
 		agent, err := crewActiveMember(ctx, tx, binding.AccountID, binding.ThreadID, binding.AgentID)
 		if err != nil {
 			return err
 		}
 		item, err = scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", binding.AccountID, binding.ThreadID, op))
 		if err == nil {
-			return json.Unmarshal(item.Body, &build)
+			return nil
 		}
 		if !errors.Is(err, ErrCrewNotFound) {
 			return err
@@ -121,13 +122,14 @@ func (s *Store) RequestCrewBuild(ctx context.Context, binding crew.Binding, brie
 			if err != nil {
 				return err
 			}
-			item.Kind, launch = "build", true
+			item.Kind = "build"
+			launch = CrewBuildLaunch{CrewBuild: build, Epoch: authority.Epoch}
 		}
 		item.Body, _ = json.Marshal(build)
 		item, _, err = appendCrewItem(ctx, tx, binding.AccountID, item)
 		return err
 	})
-	return item, build, launch, err
+	return item, launch, err
 }
 
 func updateCrewBuild(ctx context.Context, tx *sql.Tx, account string, item *CrewItem, build CrewBuild) error {
@@ -136,11 +138,11 @@ func updateCrewBuild(ctx context.Context, tx *sql.Tx, account string, item *Crew
 	return err
 }
 
-func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq int64, opID, value string) (CrewItem, CrewBuild, bool, error) {
+func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq int64, opID, value string) (CrewItem, CrewBuildLaunch, error) {
 	var item CrewItem
 	var build CrewBuild
-	var launch bool
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	var launch CrewBuildLaunch
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx, authority CrewAuthority) error {
 		request, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND seq=?", account, thread, seq))
 		if err != nil {
 			return err
@@ -161,20 +163,26 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 		if duplicate {
 			switch value {
 			case "start":
-				item, err = scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", account, thread, "launch:"+request.ID))
-				return err
+				request, err = scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", account, thread, "launch:"+request.ID))
+				if err != nil {
+					return err
+				}
 			case "retry":
-				item = request
+			default:
+				return nil
 			}
-			return nil
+			item = request
 		}
 		if err := json.Unmarshal(request.Body, &build); err != nil {
 			return err
 		}
+		if duplicate && build.State != "unknown" {
+			return nil
+		}
 		switch {
 		case request.Kind == "build_request" && build.State == "requested" && value == "not now":
 			build.State = "declined"
-		case request.Kind == "build_request" && build.State == "requested" && value == "start", request.Kind == "build" && build.State == "unknown" && value == "retry":
+		case request.Kind == "build_request" && build.State == "requested" && value == "start", request.Kind == "build" && build.State == "unknown" && (value == "retry" || duplicate):
 			agent, err := crewActiveMember(ctx, tx, account, thread, request.AuthorID)
 			if err != nil {
 				return err
@@ -183,7 +191,8 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 				return err
 			}
 			if request.Kind == "build" {
-				item, launch = request, true
+				item = request
+				launch = CrewBuildLaunch{CrewBuild: build, Epoch: authority.Epoch, Replay: true}
 				return nil
 			}
 			build, err = reserveCrewBuild(ctx, tx, account, agent, build)
@@ -197,22 +206,28 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 			}
 			body, _ := json.Marshal(build)
 			item, _, err = appendCrewItem(ctx, tx, account, CrewItem{ThreadID: thread, AuthorKind: "agent", AuthorID: request.AuthorID, Kind: "build", Body: body, ReplyTo: seq, OpID: "launch:" + request.ID})
-			launch = true
+			launch = CrewBuildLaunch{CrewBuild: build, Epoch: authority.Epoch}
 			return err
 		default:
 			return ErrCrewConflict
 		}
 		return updateCrewBuild(ctx, tx, account, &request, build)
 	})
-	return item, build, launch, err
+	return item, launch, err
 }
 
-// CrewBuildsToReconcile only returns builds whose linked session has replicated.
-func (s *Store) CrewBuildsToReconcile(ctx context.Context) ([]CrewBuildRef, error) {
+// CrewBuildsToReconcile finds changed sessions and repairs results left stale by older writers.
+func (s *Store) CrewBuildsToReconcile(ctx context.Context, repair bool) ([]CrewBuildRef, error) {
 	rows, err := s.Reader.QueryContext(ctx, `SELECT account,thread_id,seq FROM crew_items i
   WHERE kind='build' AND author_kind='agent' AND json_extract(body,'$.state') IN ('unknown','starting','working','needs_you')`+crewAccount+`
   AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=json_extract(i.body,'$.session_id') AND
-   (json_extract(i.body,'$.state')<>s.conversation_state OR s.ended_at<>0))`)
+   (json_extract(i.body,'$.state')<>s.conversation_state OR s.ended_at<>0))
+  UNION ALL
+  SELECT b.account,b.thread_id,b.seq FROM crew_items r
+  JOIN crew_items b ON b.thread_id=r.thread_id AND b.seq=r.reply_to AND b.account=r.account
+  WHERE ? AND r.kind='build' AND r.author_kind='system' AND json_extract(r.body,'$.state')='needs_you'
+    AND b.kind='build' AND b.author_kind='agent' AND json_extract(b.body,'$.state') IN ('finished','failed')
+    AND r.op_id='result:'||b.id AND b.account IN (SELECT incarnation FROM users WHERE disabled=0)`, repair)
 	if err != nil {
 		return nil, err
 	}
@@ -233,9 +248,12 @@ type CrewBuildRef struct {
 	Seq             int64
 }
 
-func (s *Store) UpdateCrewBuildStart(ctx context.Context, ref CrewBuildRef, status string) (CrewItem, error) {
+func (s *Store) UpdateCrewBuildStart(ctx context.Context, ref CrewBuildRef, epoch int64, status string) (CrewItem, error) {
 	var item CrewItem
-	err := s.crewWrite(ctx, ref.Account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, ref.Account, func(tx *sql.Tx, authority CrewAuthority) error {
+		if authority.Epoch != epoch {
+			return ErrCrewUnavailable
+		}
 		var err error
 		item, err = scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND seq=?", ref.Account, ref.Thread, ref.Seq))
 		if err != nil {
@@ -264,6 +282,9 @@ func (s *Store) ReconcileCrewBuild(ctx context.Context, ref CrewBuildRef) error 
 		var build CrewBuild
 		if err := json.Unmarshal(item.Body, &build); err != nil {
 			return err
+		}
+		if build.State == "finished" || build.State == "failed" {
+			return repairCrewBuildResult(ctx, tx, ref, item, build)
 		}
 		var status string
 		var ended int64
@@ -305,41 +326,60 @@ func (s *Store) ReconcileCrewBuild(ctx context.Context, ref CrewBuildRef) error 
 		}
 		build.State = status
 		op := "result:" + item.ID
-		if status == "needs_you" || status == "finished" || status == "failed" {
-			old, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", ref.Account, ref.Thread, op))
-			if err != nil && !errors.Is(err, ErrCrewNotFound) {
+		old, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", ref.Account, ref.Thread, op))
+		if err != nil && !errors.Is(err, ErrCrewNotFound) {
+			return err
+		}
+		publish := status == "needs_you" || status == "finished" || status == "failed"
+		if publish {
+			build.Result, err = crewBuildSummary(ctx, tx, build.SessionID, prompt)
+			if err != nil {
 				return err
 			}
-			if old.ID == "" || status == "finished" {
-				build.Result, err = crewBuildSummary(ctx, tx, build.SessionID, prompt)
-				if err != nil {
-					return err
-				}
+		}
+		result := crewBuildResult(build)
+		if old.ID != "" {
+			if err := updateCrewBuild(ctx, tx, ref.Account, &old, result); err != nil {
+				return err
 			}
-			if old.ID == "" {
-				thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", ref.Account, ref.Thread))
+		} else if publish {
+			thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", ref.Account, ref.Thread))
+			if err != nil {
+				return err
+			}
+			if thread.ArchivedAt == 0 {
+				body, _ := json.Marshal(result)
+				posted, _, err := appendCrewItem(ctx, tx, ref.Account, CrewItem{ThreadID: ref.Thread, AuthorKind: "system", Kind: "build", Body: body, ReplyTo: item.Seq, OpID: op})
 				if err != nil {
 					return err
 				}
-				if thread.ArchivedAt == 0 {
-					result := CrewBuild{CrewBuildBrief: CrewBuildBrief{ProjectKey: build.ProjectKey, Machine: build.Machine}, SessionID: build.SessionID, ThreadID: ref.Thread, AgentID: build.AgentID, Title: build.Title, State: status, Result: build.Result}
-					body, _ := json.Marshal(result)
-					posted, _, err := appendCrewItem(ctx, tx, ref.Account, CrewItem{ThreadID: ref.Thread, AuthorKind: "system", Kind: "build", Body: body, ReplyTo: item.Seq, OpID: op})
-					if err != nil {
+				if _, err := crewActiveMember(ctx, tx, ref.Account, ref.Thread, build.AgentID); err == nil {
+					if _, err := enqueueCrewTurn(ctx, tx, ref.Account, CrewTurn{ID: "route:" + posted.ID, ThreadID: ref.Thread, AgentID: build.AgentID, TriggerSeq: posted.Seq}); err != nil {
 						return err
 					}
-					if _, err := crewActiveMember(ctx, tx, ref.Account, ref.Thread, build.AgentID); err == nil {
-						if _, err := enqueueCrewTurn(ctx, tx, ref.Account, CrewTurn{ID: "route:" + posted.ID, ThreadID: ref.Thread, AgentID: build.AgentID, TriggerSeq: posted.Seq}); err != nil {
-							return err
-						}
-					} else if !errors.Is(err, ErrCrewConflict) && !errors.Is(err, ErrCrewNotFound) {
-						return err
-					}
+				} else if !errors.Is(err, ErrCrewConflict) && !errors.Is(err, ErrCrewNotFound) {
+					return err
 				}
 			}
 		}
 		return updateCrewBuild(ctx, tx, ref.Account, &item, build)
 	})
+}
+
+func repairCrewBuildResult(ctx context.Context, tx *sql.Tx, ref CrewBuildRef, item CrewItem, build CrewBuild) error {
+	old, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", ref.Account, ref.Thread, "result:"+item.ID))
+	if errors.Is(err, ErrCrewNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return updateCrewBuild(ctx, tx, ref.Account, &old, crewBuildResult(build))
+}
+
+func crewBuildResult(build CrewBuild) CrewBuild {
+	return CrewBuild{CrewBuildBrief: CrewBuildBrief{ProjectKey: build.ProjectKey, Machine: build.Machine}, SessionID: build.SessionID,
+		ThreadID: build.ThreadID, AgentID: build.AgentID, Title: build.Title, State: build.State, Result: build.Result}
 }
 
 func crewBuildSummary(ctx context.Context, tx *sql.Tx, id string, after int64) (string, error) {

@@ -14,6 +14,7 @@ import (
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp/acptest"
 	"github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestCrewTurn(t *testing.T) {
@@ -36,18 +37,25 @@ func TestCrewTurn(t *testing.T) {
 	home := t.TempDir()
 	binding := crew.Binding{AccountID: "incarnation", ThreadID: "thread", AgentID: "agent", TurnID: "turn", Attempt: 1}
 	access := crew.Access{Binding: binding, URL: "http://127.0.0.1:7480" + crew.MCPPath, Token: crew.TokenPrefix + "test"}
-	blocks := []sdkacp.ContentBlock{sdkacp.TextBlock("one"), sdkacp.TextBlock("two")}
-	if _, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", blocks, binding, access, CrewRuntime{}); err == nil {
+	var workspace string
+	admit := func(context.Context) ([]sdkacp.ContentBlock, error) {
+		if _, err := os.Stat(filepath.Join(workspace, "handshake-complete")); err != nil {
+			return nil, fmt.Errorf("prompt admitted before session handshake: %w", err)
+		}
+		return []sdkacp.ContentBlock{sdkacp.TextBlock("one"), sdkacp.TextBlock("two")}, nil
+	}
+	if _, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", admit, binding, access, CrewRuntime{}); err == nil {
 		t.Fatal("ran without a configured isolation boundary")
 	}
 	mismatched := access
 	mismatched.Binding.Attempt++
-	if _, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", blocks, binding, mismatched, CrewRuntime{}); err == nil || !strings.Contains(err.Error(), "configuration") {
+	if _, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", admit, binding, mismatched, CrewRuntime{}); err == nil || !strings.Contains(err.Error(), "configuration") {
 		t.Fatalf("mismatched MCP access: %v", err)
 	}
 	released := make(chan struct{}, 2)
-	runtime := CrewRuntime{Adapter: program, Claude: program, OAuthToken: "crew-fake-auth"}
-	runtime.Isolate = func(_ context.Context, cmd *exec.Cmd, workspace, privateHome, mcpURL string) (func() error, error) {
+	runtime := CrewRuntime{CrewProvision: harness.CrewProvision{Adapter: program, Native: program, OAuthToken: "crew-fake-auth"}}
+	runtime.Isolate = func(_ context.Context, cmd *exec.Cmd, work, privateHome, mcpURL string) (func() error, error) {
+		workspace = work
 		if mcpURL != access.URL || cmd.Dir != workspace || workspace == privateHome {
 			return nil, errors.New("wrong confinement inputs")
 		}
@@ -63,7 +71,7 @@ func TestCrewTurn(t *testing.T) {
 	}
 	var previous string
 	for range 2 {
-		got, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", blocks, binding, access, runtime)
+		got, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", admit, binding, access, runtime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,6 +138,9 @@ func (*crewTestAgent) NewSession(_ context.Context, req sdkacp.NewSessionRequest
 		os.Getenv("AGENTPACK_CREW_TEST_SECRET") != "" || os.Getenv("AGENTPACK_TEST_ACP") != "" ||
 		filepath.Dir(os.Getenv("HOME")) != filepath.Dir(req.Cwd) || filepath.Base(req.Cwd) != "work" {
 		return sdkacp.NewSessionResponse{}, errors.New("ambient configuration leaked")
+	}
+	if err := os.WriteFile(filepath.Join(req.Cwd, "handshake-complete"), nil, 0600); err != nil {
+		return sdkacp.NewSessionResponse{}, err
 	}
 	return sdkacp.NewSessionResponse{SessionId: "private-fake"}, nil
 }
