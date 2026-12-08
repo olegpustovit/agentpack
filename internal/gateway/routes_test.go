@@ -151,6 +151,22 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	}
 	// The expected peer allow list.
 	old := []string{
+		"POST /api/crew/agents",
+		"PATCH /api/crew/agents/{id}",
+		"DELETE /api/crew/agents/{id}",
+		"POST /api/crew/threads",
+		"PATCH /api/crew/threads/{id}",
+		"DELETE /api/crew/threads/{id}",
+		"POST /api/crew/threads/{id}/items",
+		"POST /api/crew/threads/{id}/stop",
+		"POST /api/crew/threads/{id}/continue",
+		"POST /api/crew/threads/{id}/items/{seq}/answer",
+		"POST /api/crew/memories",
+		"PATCH /api/crew/memories/{id}",
+		"POST /api/crew/wakes",
+		"PATCH /api/crew/wakes/{id}",
+		"DELETE /api/crew/wakes/{id}",
+		"POST /api/crew/wakes/{id}/run",
 		"GET /api/git-identities", "POST /api/git-identities", "PATCH /api/git-identities/{id}", "DELETE /api/git-identities/{id}",
 		"PUT /api/git-identities/default", "POST /api/git-identities/{id}/key", "GET /api/git-identity",
 		"POST /api/git-identities/github/login",

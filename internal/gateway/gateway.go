@@ -21,6 +21,8 @@ import (
 
 	"github.com/gofrs/flock"
 
+	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -48,6 +50,9 @@ type GatewayOptions struct {
 
 	// ProjectMCPLogin saves the login a project uses for a remote MCP server; "" restores the first.
 	ProjectMCPLogin func(ctx context.Context, directory, url, credential string) error
+
+	// CrewRuntime provisions the verified, account-scoped and confined runtime for a turn.
+	CrewRuntime func(context.Context, runtimecrew.Binding) (network.CrewRuntime, error)
 }
 
 type Gateway struct {
@@ -67,6 +72,9 @@ type Gateway struct {
 	store             *state.Store
 	logs              *obs.Store
 	auth              *gatewayAuth
+	crewInit          sync.Once
+	crewService       *crew.Service
+	crewWakes         *crew.WakeScheduler
 	mcp               *mcp.Server
 	mcpNodes          func(node string) http.Handler // nil: MCP calls for a node take the mesh; tests stand another gateway in
 	local             network.NodeRecord
@@ -214,7 +222,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		run  func(context.Context)
 	}{{"gateway.tailnet_sharing", func(ctx context.Context) { gateway.tailnet.Serve(ctx, gateway.store, gateway) }}, {"gateway.log_spool", gateway.runLogSpool}, {"gateway.state_sync", gateway.runStateSync}, {"gateway.replication_effects", gateway.runReplicationEffects}, {"gateway.project_packs", gateway.runProjectPacks}, {"gateway.project_origins", func(ctx context.Context) { gateway.runProjectOrigins(ctx, time.Minute) }}, {"gateway.log_forwarding", gateway.runLogForwarding}, {"gateway.archive", func(ctx context.Context) { gateway.runArchive(ctx, time.Hour, time.Now) }}, {"gateway.content_locations", func(ctx context.Context) { gateway.runContentLocations(ctx, 5*time.Minute) }}, {"gateway.mcp_credentials", func(ctx context.Context) { gateway.runMCPCredentials(ctx, 30*time.Second) }}, {"gateway.limits_after_turn", func(ctx context.Context) { gateway.runLimitsAfterTurns(ctx, time.Minute) }}, {"gateway.reaper", func(ctx context.Context) { gateway.runReaper(ctx, 15*time.Second) }}, {"gateway.push", func(ctx context.Context) { gateway.runPush(ctx, pushInterval) }}, {"gateway.worktrees", func(ctx context.Context) { gateway.runWorktreeCleanup(ctx, time.Hour) }}, {"gateway.agent_tasks", func(ctx context.Context) {
 		gateway.mcp.RunTasks(obs.WithSink(ctx, logs, obs.BuildMetadata(options.Version, nodeID, "gateway")), mcp.TasksInterval)
-	}}, {"gateway.omp_settings", func(ctx context.Context) { gateway.runOMPSettings(ctx, 30*time.Second) }}, {"gateway.agent_credentials", func(ctx context.Context) { gateway.runAgentCredentials(ctx, 30*time.Second) }}, {"gateway.ui_usage", func(ctx context.Context) { gateway.runUIUsagePrune(ctx, time.Hour) }}} {
+	}}, {"gateway.omp_settings", func(ctx context.Context) { gateway.runOMPSettings(ctx, 30*time.Second) }}, {"gateway.agent_credentials", func(ctx context.Context) { gateway.runAgentCredentials(ctx, 30*time.Second) }}, {"gateway.ui_usage", func(ctx context.Context) { gateway.runUIUsagePrune(ctx, time.Hour) }}, {"gateway.crew", gateway.crewService.Run}, {"gateway.crew_wakes", gateway.crewWakes.Run}} {
 		background.Add(1)
 		obs.Go(task.name, func() { defer background.Done(); task.run(ctx) })
 	}
@@ -404,6 +412,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerCacheTransfer(mux)
 	g.registerLimits(mux)
 	g.registerAgents(mux)
+	g.registerCrew(mux)
 	g.registerDiagnostics(mux)
 	g.registerMCPCredentials(mux)
 	g.registerGitIdentities(mux)
@@ -491,7 +500,7 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 			}
 		}
 		if node := r.URL.Query().Get("node"); node != "" && strings.HasPrefix(r.URL.Path, "/api/") &&
-			row.pattern != "GET /api/sessions/{id}" &&
+			row.pattern != "GET /api/sessions/{id}" && !strings.HasPrefix(r.URL.Path, "/api/crew/") &&
 			!(r.Method == http.MethodGet && meshListRoute(r.URL.Path) && (isSessionHistory(r) || g.peer(node).Mesh)) {
 			w.Header().Del("Cache-Control") // the peer's Cache-Control passes through unchanged
 			g.tailnet.Proxy(w, r, g.store, g, node)

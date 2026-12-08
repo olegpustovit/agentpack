@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -118,6 +119,10 @@ func (s *Store) AppendItem(ctx context.Context, account string, item CrewItem) (
 
 // AppendItemAndEnqueue commits the triggering item and its routed turn in one batch.
 func (s *Store) AppendItemAndEnqueue(ctx context.Context, account string, item CrewItem, turn CrewTurn) (CrewItem, CrewTurn, error) {
+	return s.appendItemAndRoute(ctx, account, item, turn, nil)
+}
+
+func (s *Store) appendItemAndRoute(ctx context.Context, account string, item CrewItem, turn CrewTurn, resolve func(*sql.Tx) (string, error)) (CrewItem, CrewTurn, error) {
 	var result CrewItem
 	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
 		var duplicate bool
@@ -129,6 +134,12 @@ func (s *Store) AppendItemAndEnqueue(ctx context.Context, account string, item C
 		if duplicate {
 			turn, err = scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", account, "route:"+result.ID))
 			return err
+		}
+		if resolve != nil {
+			turn.AgentID, err = resolve(tx)
+			if err != nil {
+				return err
+			}
 		}
 		turn.ID, turn.ThreadID, turn.TriggerSeq = "route:"+result.ID, result.ThreadID, result.Seq
 		turn, err = enqueueCrewTurn(ctx, tx, account, turn)
@@ -148,6 +159,7 @@ type CrewTurn struct {
 }
 
 type CrewTurnExecution struct {
+	Visible   bool            `json:"visible,omitempty"`
 	Status    string          `json:"status"`
 	Attempt   int             `json:"attempt"`
 	Epoch     int64           `json:"epoch"`
@@ -250,7 +262,7 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 			return ErrCrewConflict
 		}
 		var live bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_turns WHERE account=? AND thread_id=? AND json_extract(execution,'$.status') IN ('running','needs_you'))", account, t.ThreadID).Scan(&live); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_turns WHERE account=? AND thread_id=? AND json_extract(execution,'$.status') IN ('running'))", account, t.ThreadID).Scan(&live); err != nil {
 			return err
 		}
 		if live {
@@ -330,6 +342,7 @@ func (s *Store) finishCrewTurn(ctx context.Context, account, id string, epoch in
 			}
 		}
 		t.Status = result.Status
+		t.Visible = t.Visible || result.Visible || item != nil
 		if t.Status != "needs_you" {
 			t.EndedAt = now.UnixMilli()
 		}
@@ -348,10 +361,54 @@ func (s *Store) finishCrewTurn(ctx context.Context, account, id string, epoch in
 
 func (s *Store) StopCrewThread(ctx context.Context, account, thread string, now time.Time) error {
 	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
-		if _, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, thread)); err != nil {
+		row, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, thread))
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,'$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND thread_id=? AND json_extract(execution,'$.status') IN ('queued','running','needs_you')", now.UnixMilli(), account, thread)
+		if row.ArchivedAt != 0 {
+			return nil
+		}
+		return stopCrewThread(ctx, tx, account, thread, now)
+	})
+}
+
+func stopCrewThread(ctx context.Context, tx *sql.Tx, account, thread string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,'$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND thread_id=? AND json_extract(execution,'$.status') IN ('queued','running','needs_you')", now.UnixMilli(), account, thread); err != nil {
 		return err
+	}
+	notice, err := crewChainNotice(ctx, tx, account, thread)
+	if errors.Is(err, ErrCrewNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(notice.OpID, "cap:") {
+		return nil
+	}
+	if _, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", account, thread, "continue:"+notice.ID)); err == nil {
+		return nil
+	} else if !errors.Is(err, ErrCrewNotFound) {
+		return err
+	}
+	_, _, err = appendCrewItem(ctx, tx, account, CrewItem{ThreadID: thread, AuthorKind: "system", Kind: "notice", Body: json.RawMessage(`{"text":"Stopped"}`), OpID: "stopped:" + notice.ID})
+	return err
+}
+
+// ArchiveCrewThread cancels pending work and archives its thread in the same commit.
+func (s *Store) ArchiveCrewThread(ctx context.Context, account, thread string, now time.Time) error {
+	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+		row, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, thread))
+		if err != nil {
+			return err
+		}
+		if row.ArchivedAt != 0 {
+			return nil
+		}
+		if err := stopCrewThread(ctx, tx, account, thread, now); err != nil {
+			return err
+		}
+		row.ArchivedAt, row.Rev = now.UnixMilli(), row.Rev+1
+		return crewJSON(ctx, tx, row, "UPDATE crew_threads SET spec=? WHERE account=? AND id=?", account, thread)
 	})
 }

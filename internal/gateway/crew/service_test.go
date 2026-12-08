@@ -1,0 +1,369 @@
+package crew
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+type fakeHost struct {
+	node    string
+	forward func(http.ResponseWriter, *http.Request, string)
+	launch  func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
+}
+
+func (f *fakeHost) CrewNode(context.Context) (string, error) { return f.node, nil }
+func (f *fakeHost) CrewCaughtUp() bool                       { return true }
+func (f *fakeHost) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
+	f.forward(w, r, node)
+}
+func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, prompt string, b runtimecrew.Binding) (runtimecrew.Result, error) {
+	return f.launch(ctx, a, prompt, b)
+}
+
+func ok(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fixture(t *testing.T, budget, n int) (*Service, *fakeHost, *http.ServeMux, state.CrewThread, []string) {
+	t.Helper()
+	ctx := t.Context()
+	store, err := state.Open(t.TempDir())
+	ok(t, err)
+	t.Cleanup(func() { ok(t, store.Close()) })
+	host := &fakeHost{}
+	host.node, err = store.NodeID(ctx)
+	ok(t, err)
+	_, err = store.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner'),('other@example.com','other')")
+	ok(t, err)
+	_, err = store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", host.node)
+	ok(t, err)
+	_, err = store.ClaimCrewAuthority(ctx, 1)
+	ok(t, err)
+	var ids []string
+	for i := range n {
+		a, err := store.SaveCrewAgent(ctx, "owner", state.CrewAgent{Name: string(rune('A' + i)), Harness: "claude", Model: "fake", BudgetReplies: budget, Job: "Review the release"})
+		ok(t, err)
+		ids = append(ids, a.ID)
+	}
+	thread, err := store.SaveCrewThread(ctx, "owner", state.CrewThread{Title: "Release"}, ids)
+	ok(t, err)
+	service := New(store, host, Builds{Store: store})
+	mux := http.NewServeMux()
+	service.Register(mux, &WakeScheduler{})
+	return service, host, mux, thread, ids
+}
+
+func request(mux http.Handler, method, path, body, account, kind string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r = r.WithContext(session.WithActor(r.Context(), session.Actor{Kind: kind, Incarnation: account, User: account + "@example.com"}))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	return w
+}
+
+func status(t *testing.T, w *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("status %d, want %d: %s", w.Code, want, w.Body.String())
+	}
+}
+
+func start(t *testing.T, s *Service) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("dispatcher did not stop")
+		}
+	})
+}
+
+func waitStatus(t *testing.T, s *Service, id, want string) state.CrewTurn {
+	t.Helper()
+	var turn state.CrewTurn
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		var err error
+		turn, err = s.store.CrewTurn(t.Context(), "owner", id)
+		ok(t, err)
+		if turn.Status == want {
+			return turn
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("turn %s status %s, want %s", id, turn.Status, want)
+	return turn
+}
+
+func TestCrewRoutingTable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		to        []string
+		reply     state.CrewItem
+		questions []state.CrewItem
+		want      string
+		invalid   bool
+	}{
+		{name: "explicit over reply and question", to: []string{"explicit"}, reply: state.CrewItem{AuthorKind: "agent", AuthorID: "reply"}, questions: []state.CrewItem{{AuthorID: "asker"}}, want: "explicit"},
+		{name: "reply over question", reply: state.CrewItem{AuthorKind: "agent", AuthorID: "reply"}, questions: []state.CrewItem{{AuthorID: "asker"}}, want: "reply"},
+		{name: "question over lead", reply: state.CrewItem{AuthorKind: "owner", AuthorID: "owner"}, questions: []state.CrewItem{{AuthorID: "asker"}}, want: "asker"},
+		{name: "lead", want: "lead"},
+		{name: "no fanout", to: []string{"one", "two"}, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := routeAgent(tc.to, tc.reply, tc.questions, "lead")
+			if got != tc.want || errors.Is(err, state.ErrCrewInvalid) != tc.invalid {
+				t.Fatalf("route=%q %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCrewPostReplayReceiptBudgetAndIsolation(t *testing.T) {
+	s, h, mux, thread, _ := fixture(t, 1, 1)
+	h.launch = func(_ context.Context, _ state.CrewAgent, prompt string, _ runtimecrew.Binding) (runtimecrew.Result, error) {
+		if !strings.Contains(prompt, "Review the release") || !strings.Contains(prompt, "hello") {
+			t.Error("missing prompt inputs")
+		}
+		tokens := int64(42)
+		return runtimecrew.Result{Message: "Ready", SessionID: "scratch", Usage: runtimecrew.Usage{Used: &tokens}}, nil
+	}
+	start(t, s)
+	p := "/api/crew/threads/" + thread.ID
+	for _, path := range []string{p, p + "/items", p + "/turns/unknown/receipt"} {
+		status(t, request(mux, "GET", path, "", "other", "browser"), 404)
+	}
+	status(t, request(mux, "POST", p+"/stop", "", "other", "browser"), 404)
+	post := func(op, text string) postResult {
+		w := request(mux, "POST", p+"/items", string(jsonBody(postInput{OpID: op, Text: text})), "owner", "browser")
+		status(t, w, 200)
+		var out postResult
+		ok(t, json.Unmarshal(w.Body.Bytes(), &out))
+		return out
+	}
+	first := post("first", "hello")
+	turn := waitStatus(t, s, first.Turn.ID, "completed")
+	if again := post("first", "hello"); again.Turn.ID != first.Turn.ID || again.Item.ID != first.Item.ID {
+		t.Fatal("replay diverged")
+	}
+	status(t, request(mux, "POST", p+"/items", `{"op_id":"first","text":"different"}`, "owner", "browser"), 409)
+	w := request(mux, "GET", p+"/turns/"+turn.ID+"/receipt", "", "owner", "browser")
+	status(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"used":42`) || strings.Contains(w.Body.String(), "Ready") {
+		t.Fatalf("receipt: %s", w.Body.String())
+	}
+	waitStatus(t, s, post("second", "blocked").Turn.ID, "canceled")
+	items, _, err := s.store.CrewItems(t.Context(), "owner", thread.ID, 0, 20)
+	ok(t, err)
+	if len(items) != 4 || items[1].Kind != "message" || itemText(items[1]) != "Ready" || itemText(items[3]) != "Daily reply budget reached" {
+		t.Fatalf("unexpected items: %+v", items)
+	}
+}
+
+func TestCrewStopRevokesAttemptAndDiscardsLateOutput(t *testing.T) {
+	s, h, mux, thread, _ := fixture(t, 5, 1)
+	running := make(chan runtimecrew.Binding, 1)
+	h.launch = func(ctx context.Context, _ state.CrewAgent, _ string, b runtimecrew.Binding) (runtimecrew.Result, error) {
+		running <- b
+		<-ctx.Done()
+		return runtimecrew.Result{Message: "Late"}, nil
+	}
+	start(t, s)
+	p := "/api/crew/threads/" + thread.ID
+	status(t, request(mux, "POST", p+"/items", `{"op_id":"first","text":"start"}`, "owner", "browser"), 200)
+	var b runtimecrew.Binding
+	select {
+	case b = <-running:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn never launched")
+	}
+	if !s.ValidateCrewTurn(t.Context(), b) {
+		t.Fatal("running attempt refused")
+	}
+	status(t, request(mux, "POST", p+"/items", `{"op_id":"second","text":"wait"}`, "owner", "browser"), 200)
+	status(t, request(mux, "POST", p+"/stop", "", "owner", "browser"), 204)
+	if s.ValidateCrewTurn(t.Context(), b) {
+		t.Fatal("stopped attempt remained valid")
+	}
+	if _, err := s.CallCrewTool(t.Context(), b, "ask_owner", jsonBody(map[string]string{"question": "Late?"})); !errors.Is(err, state.ErrCrewNotFound) {
+		t.Fatalf("late tool: %v", err)
+	}
+	waitStatus(t, s, b.TurnID, "canceled")
+	turns, err := s.store.CrewTurns(t.Context(), "owner", thread.ID, "canceled")
+	ok(t, err)
+	if len(turns) != 2 {
+		t.Fatalf("canceled %d turns", len(turns))
+	}
+	s.mu.Lock()
+	active := s.active[thread.ID]
+	s.mu.Unlock()
+	if active.binding.Valid() {
+		deadline := time.Now().Add(time.Second)
+		for active.binding.Valid() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+			s.mu.Lock()
+			active = s.active[thread.ID]
+			s.mu.Unlock()
+		}
+	}
+	if active.binding.Valid() {
+		t.Fatal("canceled runtime did not drain")
+	}
+	items, _, err := s.store.CrewItems(t.Context(), "owner", thread.ID, 0, 10)
+	ok(t, err)
+	if len(items) != 2 {
+		t.Fatalf("late item: %+v", items)
+	}
+}
+
+func TestCrewChainCapContinueAndCycle(t *testing.T) {
+	s, h, mux, thread, ids := fixture(t, 10, 5)
+	h.launch = func(ctx context.Context, a state.CrewAgent, _ string, b runtimecrew.Binding) (runtimecrew.Result, error) {
+		idx := int(a.Name[0] - 'A')
+		handoff := func(to string) error {
+			_, err := s.CallCrewTool(ctx, b, "handoff", jsonBody(transfer{To: to, Objective: "Next", DoneWhen: "Done"}))
+			return err
+		}
+		if idx == 1 && !errors.Is(handoff(ids[0]), state.ErrCrewConflict) {
+			t.Error("cycle accepted")
+		}
+		if idx < 4 {
+			return runtimecrew.Result{}, handoff(ids[idx+1])
+		}
+		return runtimecrew.Result{Message: "Continued"}, nil
+	}
+	start(t, s)
+	p := "/api/crew/threads/" + thread.ID
+	status(t, request(mux, "POST", p+"/items", `{"op_id":"chain","text":"start chain"}`, "owner", "browser"), 200)
+	var capped state.CrewTurn
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		turns, err := s.store.CrewTurns(t.Context(), "owner", thread.ID, "completed")
+		ok(t, err)
+		if len(turns) == 4 {
+			capped = turns[3]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if capped.ChainDepth != 4 {
+		t.Fatalf("chain did not stop after four: %+v", capped)
+	}
+	notice, err := s.store.CrewChainNotice(t.Context(), "owner", thread.ID)
+	ok(t, err)
+	if itemText(notice) != "Stopped after 4 turns" {
+		t.Fatal(itemText(notice))
+	}
+	w := request(mux, "POST", p+"/continue", "", "owner", "browser")
+	status(t, w, 200)
+	var out postResult
+	ok(t, json.Unmarshal(w.Body.Bytes(), &out))
+	waitStatus(t, s, out.Turn.ID, "completed")
+	status(t, request(mux, "POST", p+"/continue", "", "owner", "browser"), 200)
+	turns, err := s.store.CrewTurns(t.Context(), "owner", thread.ID, "")
+	ok(t, err)
+	if len(turns) != 5 || turns[4].ChainDepth != 1 {
+		t.Fatalf("continuation: %+v", turns)
+	}
+}
+
+func TestCrewForwardNonMainWithoutBounce(t *testing.T) {
+	s, h, mux, thread, _ := fixture(t, 1, 1)
+	_, err := s.store.DB.Exec("UPDATE mesh_settings SET value='remote' WHERE key='main_node'")
+	ok(t, err)
+	count := 0
+	h.forward = func(w http.ResponseWriter, r *http.Request, node string) {
+		count++
+		if node != "remote" || Account(r) != "owner" || r.Method != "POST" {
+			t.Errorf("wrong forwarding target: %s %s %s", node, Account(r), r.Method)
+		}
+		w.WriteHeader(204)
+	}
+	p := "/api/crew/threads/" + thread.ID
+	status(t, request(mux, "GET", p, "", "owner", "browser"), 200)
+	status(t, request(mux, "POST", p+"/stop", "", "owner", "browser"), 204)
+	w := request(mux, "POST", p+"/stop", "", "owner", "peer")
+	status(t, w, 503)
+	if count != 1 || !strings.Contains(w.Body.String(), "main_unavailable") {
+		t.Fatalf("count=%d body=%s", count, w.Body.String())
+	}
+}
+
+func TestCrewQuestionAnswerReplay(t *testing.T) {
+	s, h, mux, thread, _ := fixture(t, 5, 1)
+	h.launch = func(ctx context.Context, _ state.CrewAgent, prompt string, b runtimecrew.Binding) (runtimecrew.Result, error) {
+		// The second trigger is the explicit answer, even though its history includes the first post.
+		if strings.Contains(prompt, `"kind":"answer"`) {
+			return runtimecrew.Result{Message: "Thank you"}, nil
+		}
+		_, err := s.CallCrewTool(ctx, b, "ask_owner", jsonBody(map[string]string{"question": "Proceed?"}))
+		return runtimecrew.Result{}, err
+	}
+	start(t, s)
+	p := "/api/crew/threads/" + thread.ID
+	w := request(mux, "POST", p+"/items", `{"op_id":"post","text":"do this"}`, "owner", "browser")
+	status(t, w, 200)
+	var out postResult
+	ok(t, json.Unmarshal(w.Body.Bytes(), &out))
+	waitStatus(t, s, out.Turn.ID, "needs_you")
+	asks, err := s.store.CrewOpenQuestions(t.Context(), "owner", thread.ID)
+	ok(t, err)
+	if len(asks) != 1 {
+		t.Fatalf("questions: %+v", asks)
+	}
+	p += "/items/2/answer"
+	for range 2 {
+		status(t, request(mux, "POST", p, `{"op_id":"answer","value":"yes"}`, "owner", "browser"), 200)
+	}
+	status(t, request(mux, "POST", p, `{"op_id":"answer-again","value":"yes"}`, "owner", "browser"), 409)
+	turns, err := s.store.CrewTurns(t.Context(), "owner", thread.ID, "")
+	ok(t, err)
+	if len(turns) != 2 {
+		t.Fatalf("answer spawned %d turns", len(turns))
+	}
+	waitStatus(t, s, turns[1].ID, "completed")
+}
+
+func TestCrewPromptTailAndBuildReceipt(t *testing.T) {
+	s, _, _, thread, ids := fixture(t, 5, 1)
+	ctx := t.Context()
+	add := func(kind, key string, body json.RawMessage) {
+		_, err := s.store.AppendItem(ctx, "owner", state.CrewItem{ThreadID: thread.ID, AuthorKind: "system", Kind: kind, OpID: key, Body: body})
+		ok(t, err)
+	}
+	add("message", "old", jsonBody(map[string]string{"text": "Excluded older post " + strings.Repeat("a", 9<<10)}))
+	add("message", "recent", jsonBody(map[string]string{"text": "Latest post " + strings.Repeat("b", 9<<10)}))
+	add("memory", "memory", jsonBody(map[string]string{"text": "memory text must stay out"}))
+	add("memory_used", "used", jsonBody(map[string]string{"text": "memory reference must stay out"}))
+	add("build", "build", jsonBody(map[string]string{"session_id": "build-1", "title": "Verification", "state": "finished", "result": "Build passed"}))
+	saved, err := s.post(ctx, "owner", thread.ID, postInput{OpID: "owner", Text: "Wrap up"})
+	ok(t, err)
+	turn, err := s.store.CrewTurn(ctx, "owner", saved.Turn.ID)
+	ok(t, err)
+	agent, err := s.store.CrewAgent(ctx, "owner", ids[0])
+	ok(t, err)
+	prompt, receipt, err := s.prompt(ctx, state.CrewPendingTurn{Account: "owner", CrewTurn: turn}, agent)
+	ok(t, err)
+	if !strings.Contains(prompt, "Latest post") || !strings.Contains(prompt, "Build passed") || !strings.Contains(prompt, "Wrap up") || strings.Contains(prompt, "Excluded older post") || strings.Contains(prompt, "must stay out") {
+		t.Error("prompt supplied the wrong inputs")
+	}
+	if receipt.PostsCount != 1 || receipt.PostsBytes > 16<<10 || len(receipt.Results) != 1 || receipt.Results[0].SessionID != "build-1" || receipt.Trigger.Seq != turn.TriggerSeq {
+		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+}
