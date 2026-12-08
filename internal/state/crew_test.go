@@ -251,6 +251,14 @@ func TestCrewAuthorityRelease(t *testing.T) {
 		t.Fatalf("old writer stayed live: %v", err)
 	}
 	replicateCrew(t, a, b, next)
+	// Seeing the authority cell alone is insufficient if an origin position was rewound.
+	_, err = b.DB.Exec("UPDATE peer_positions SET seq=? WHERE origin=?", release.ReleaseWatermark-1, release.ReleaseOrigin)
+	crewOK(t, err)
+	if _, err := b.ClaimCrewAuthority(ctx, 2); !errors.Is(err, ErrCrewUnavailable) {
+		t.Fatalf("claimed before ingesting release watermark: %v", err)
+	}
+	_, err = b.DB.Exec("UPDATE peer_positions SET seq=? WHERE origin=?", release.ReleaseWatermark, release.ReleaseOrigin)
+	crewOK(t, err)
 	authority, err := b.ClaimCrewAuthority(ctx, 2)
 	crewOK(t, err)
 	if authority.NodeID != node || authority.Epoch != 2 || authority.Rev <= release.Rev {

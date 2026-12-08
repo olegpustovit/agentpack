@@ -69,6 +69,33 @@ func (runner Runner) runGatewayMain(ctx context.Context, home string, args []str
 				return 1, errors.New("main gateway switch cancelled")
 			}
 		}
+		// Fence the pinned writer while the incumbent can still identify its epoch.
+		// Repeating main set retries a handoff whose old writer was unreachable.
+		authority, err := store.CrewAuthority(ctx)
+		if err != nil {
+			return 1, err
+		}
+		writer, crewEpoch := authority.NodeID, authority.Epoch
+		if writer == "" {
+			writer, crewEpoch = roles.MainNode, roles.Epoch
+			if writer == local && crewEpoch > 1 {
+				crewEpoch--
+				writer, err = store.MainAtEpoch(ctx, crewEpoch)
+				if err != nil {
+					return 1, err
+				}
+			}
+		}
+		if writer != "" && writer != local && crewEpoch > 0 && authority.ReleasedTo != local {
+			releaseCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, releaseErr := gateway.ReleaseMainCrew(releaseCtx, home, writer, local, crewEpoch)
+			cancel()
+			if releaseErr != nil {
+				if _, err := fmt.Fprintln(runner.Stderr, "warning: crew writer release unavailable. Crew stays paused until the old writer releases and its log arrives. Run ap gateway main set again when the old writer is reachable."); err != nil {
+					return 1, err
+				}
+			}
+		}
 		if err := store.SetMain(ctx, roles, home); err != nil {
 			return 1, err
 		}

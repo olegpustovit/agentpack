@@ -5,7 +5,7 @@ Personal agents ("crew") sit above builds. An agent has one job, a memory and th
 ## Authority
 
 - **Main** stores every crew write and runs every crew turn and wake. Other gateways read replicated rows and forward writes to Main over the mesh (`/api/crew/*` proxied like other account-scoped routes). No Main, or Main unreachable: reads work, writes return 503 `{"error":"main_unavailable"}`, the UI disables the composer and says so.
-- The crew writer is pinned in `crew_authority` (node id + epoch). A Main switch pauses crew until the new Main has a durable release from the old one and has ingested its origin log to the release watermark (`gateway main set` performs the handoff when the old Main is reachable). Wakes never run on two nodes: slot key = wake id + due time, inserted in the writer's transaction.
+- The crew writer is pinned in `crew_authority` (node id + epoch). A Main switch pauses crew until the new Main has a durable release from the old one and has ingested its origin log to the release watermark. `gateway main set` requests the release before switching. If the writer is unreachable, Main can still switch and running `gateway main set` again retries the Crew handoff. Wakes never run on two nodes: slot key = wake id + due time, inserted in the writer's transaction.
 - Every row carries `account` = the user's immutable **incarnation id** (`users.incarnation`, new column, random, created with the user, never reused when an email is recreated). Every read and write checks it.
 
 ## Tables (internal/state, replicated, shared HLC fields unless noted)
@@ -48,6 +48,14 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 
 Room privacy: in a thread with more than one member, prompts and `recall` see only owner-scope facts marked for all agents, the thread's facts and the project's facts; never another agent's private facts.
 
+## Wakes
+
+- Main waits for state catch-up before scheduling. Each run writes a unique slot and a thread wake item in one writer transaction. Dispatch checks the writer epoch again. Pausing or deleting a wake cancels its queued turn. Run now can test a paused wake and uses the same reply budget and 15-minute minimum between runs.
+- A one-time wake takes a future RFC 3339 timestamp in `spec.time`. A daily wake takes `HH:MM` and an IANA zone in `spec.tz`. A repeated wall time runs at the earlier instant. A missing wall time is skipped. Missed slots coalesce into one run when Main resumes.
+- Build wakes observe account-owned sessions linked by a thread build item with `session_id`. `spec.project_key` optionally narrows the linked builds to one project. Pending input and turn completion signals are recovered from retained session state and conversation events.
+- CI wakes take `spec.project_key`, `spec.repo` (`owner/repo`) and `spec.branch`. Main uses the Git identity of a matching account-owned project session and polls GitHub check runs every five minutes. It records the initial aggregate state as the baseline. A subsequent change in aggregate state can wake the thread. Failed polls are recorded as failed runs subject to the 15-minute minimum.
+- Recurring wakes expire after 30 days. PATCH with `renew: true` extends the lifetime, and resuming a paused wake renews it. Three consecutive failures or ten consecutive silent runs pause a wake. Silence means completion without an owner-visible response or action.
+
 ## HTTP (account-scoped; 404 masks other accounts; 409 stale `rev`; 503 no writer)
 
 ```
@@ -67,7 +75,11 @@ GET  /api/crew/threads/{id}/turns/{turn}/receipt -> Receipt
 GET  /api/crew/memories?scope=&scope_id=&status= -> {memories}
 POST /api/crew/memories          {text, kind, scope, scope_id, pinned?}  (owner save: active, stated)
 PATCH /api/crew/memories/{id}    {op: approve|dismiss|edit|pin|unpin|forget|restore, text?}
-GET/POST /api/crew/wakes, PATCH/DELETE /api/crew/wakes/{id}, POST /api/crew/wakes/{id}/run
+GET/POST /api/crew/wakes                    -> {wakes} / Wake
+PATCH /api/crew/wakes/{id}       {rev, enabled?, renew?, name?, kind?, spec?} -> Wake
+DELETE /api/crew/wakes/{id}?rev=rev
+POST /api/crew/wakes/{id}/run               -> 202 (optional Idempotency-Key header)
+GET  /api/crew/wakes/{id}/runs              -> {runs} (latest 200)
 ```
 
 `/api/events` `state` events name the changed tables; the UI refetches crew queries for `crew_*`. Older peers answer 404: the UI shows Needs update and hides Agents.
