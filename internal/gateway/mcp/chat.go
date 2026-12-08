@@ -789,7 +789,7 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		if err != nil {
 			return nil, out, err
 		}
-		if _, out.Session, err = m.startSession(ctx, nil, mcpStartInput{ChatStartOptions: in.ChatStartOptions, Directory: self.Directory, Agent: mcpAgent(network.CmpOr(string(in.Agent), self.Harness)), Mode: self.Mode}); err != nil {
+		if _, out.Session, err = m.startSession(ctx, nil, mcpStartInput{ChatStartOptions: in.ChatStartOptions, Directory: self.Directory, Agent: mcpAgent(network.CmpOr(string(in.Agent), self.Harness)), Mode: self.Mode, GitIdentity: self.GitIdentity}); err != nil {
 			return nil, out, err
 		}
 		asked, err := m.ask(ctx, "", out.Session.ID, in.Prompt, "", false, images)

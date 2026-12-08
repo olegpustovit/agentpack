@@ -18,11 +18,12 @@ import (
 // chatShell is what code mode's sh needs from a chat's running agent: the client that logs and asks
 // for it, the agent's environment, and the staged hooks of its harness (none for Grok).
 type chatShell struct {
-	client *acp.HarnessClient
-	env    []string
-	dir    string
-	life   context.Context
-	staged commandHooks
+	client                 *acp.HarnessClient
+	env                    []string
+	dir                    string
+	life                   context.Context
+	staged                 commandHooks
+	secretsHome, sessionID string
 }
 
 // newChatShell is the shell of a chat whose agent runs launchCtx's staging with env.
@@ -30,7 +31,7 @@ func newChatShell(life context.Context, client *acp.HarnessClient, env []string,
 	staged, _ := stagedCommandHooks(base.StageContext{
 		ProjectRoot: launchCtx.ProjectRoot, WorkspaceRoot: launchCtx.WorkspaceRoot, Mode: launchCtx.Mode, LaunchTarget: &target,
 	}, target, launch.Session.ID)
-	return &chatShell{client: client, env: env, dir: launchCtx.WorkspaceRoot, life: life, staged: staged}
+	return &chatShell{client: client, env: env, dir: launchCtx.WorkspaceRoot, life: life, staged: staged, secretsHome: launch.secretsHome, sessionID: launch.Session.ID}
 }
 
 func (cs *ConversationSession) setShell(shell *chatShell) {
@@ -222,7 +223,17 @@ func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult
 	if err := s.permit(ctx, call, req.Cmd); err != nil {
 		return ExecResult{}, err
 	}
-	return s.staged.run(ctx, dir, s.env, req)
+	env := s.env
+	if s.secretsHome != "" {
+		git, err := requestAgentEnvironment(ctx, s.secretsHome, s.sessionID, "?git=1")
+		if err != nil {
+			return ExecResult{}, errors.New("could not read this chat's Git identity")
+		}
+		if len(git) != 0 {
+			env = append(append([]string(nil), env...), git...)
+		}
+	}
+	return s.staged.run(ctx, dir, env, req)
 }
 
 // runFile is a code mode file tool on the chat's machine. Changes ask like the agent's own edits

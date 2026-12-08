@@ -182,9 +182,13 @@ func TestGitIdentityAgentSecrets(t *testing.T) {
 			if err := session.UpsertSession(ctx, g.store.DB, session.SessionInfo{ID: id, Transport: tc.transport, StartedBy: tc.actor, GitIdentity: &identity.ID}); err != nil {
 				t.Fatal(err)
 			}
-			got, err := g.agentSecrets(ctx, id)
+			got, err := g.agentSecrets(ctx, id, false)
 			if err != nil || len(got.Env) != tc.envCount {
 				t.Fatalf("unexpected agent environment size %d, %v", len(got.Env), err)
+			}
+			git, err := g.agentSecrets(ctx, id, true)
+			if err != nil || git.Env["APP_TOKEN"] != "" || (git.Env["GH_TOKEN"] != "") != (tc.envCount != 0) {
+				t.Fatal("Code mode did not receive only the Git identity of its owning agent session")
 			}
 			if tc.envCount != 0 && (got.Env["GIT_AUTHOR_NAME"] != "Work" || got.Env["GH_TOKEN"] != "fixture-token" ||
 				got.Env["git_author_name"] != "" || got.Env["gh_token"] != "" || got.Env["APP_TOKEN"] != "fixture-app" ||
@@ -237,7 +241,7 @@ func TestGitHubIdentityOrganizationAndSSHRemotes(t *testing.T) {
 	}
 	assertToken := func(want string) map[string]string {
 		t.Helper()
-		secrets, err := g.agentSecrets(ctx, info.ID)
+		secrets, err := g.agentSecrets(ctx, info.ID, false)
 		if err != nil || secrets.Env["GH_TOKEN"] != want {
 			t.Fatalf("session got the wrong credential: %v", err)
 		}

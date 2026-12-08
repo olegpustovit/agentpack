@@ -343,20 +343,28 @@ type AgentSecrets struct {
 // session id. The values belong in the agent process's environment and nowhere else: not the launch,
 // the session row, a file or a log. When they cannot be read the agent starts without them.
 func agentSecretEnvironment(ctx context.Context, home, id string) []string {
+	env, _ := requestAgentEnvironment(ctx, home, id, "")
+	return env
+}
+
+func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]string, error) {
 	node, err := LoadNode(home)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil // no gateway has run on this machine, so there is nothing to give
+		return nil, nil // no gateway has run on this machine, so there is nothing to give
 	}
 	var secrets AgentSecrets
 	if err == nil {
 		err = func() error {
-			response, err := LocalRequest(ctx, WorkerRecord{Address: node.Address, Secret: node.Secret}, http.MethodGet, "/api/sessions/"+url.PathEscape(id)+"/agent-env", "", 5*time.Second)
+			response, err := LocalRequest(ctx, WorkerRecord{Address: node.Address, Secret: node.Secret}, http.MethodGet, "/api/sessions/"+url.PathEscape(id)+"/agent-env"+query, "", 5*time.Second)
 			if err != nil {
 				return err
 			}
 			defer response.Body.Close()
 			if response.StatusCode != http.StatusOK {
 				return fmt.Errorf("gateway refused the agent environment: %s", response.Status)
+			}
+			if query != "" && response.Header.Get("X-Agentpack-Agent-Env") != "git" {
+				return nil // older gateways ignored the query and returned every agent secret
 			}
 			if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&secrets) != nil {
 				secrets = AgentSecrets{}
@@ -366,7 +374,7 @@ func agentSecretEnvironment(ctx context.Context, home, id string) []string {
 		}()
 	}
 	if err == nil && len(secrets.Credentials) == 0 {
-		return nil
+		return nil, nil
 	}
 	_, event := obs.Start(ctx, "vault", "use")
 	event.Set("session_id", id)
@@ -383,7 +391,7 @@ func agentSecretEnvironment(ctx context.Context, home, id string) []string {
 		slices.Sort(names)
 		environment = append(environment, sharedEnvMarker+"="+strings.Join(names, ","))
 	}
-	return environment
+	return environment, err
 }
 
 // sharedEnvMarker names the variables an agent got from shared secrets. The AGENTPACK_ prefix is

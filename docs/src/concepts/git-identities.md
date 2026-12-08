@@ -8,7 +8,7 @@ In **Vault → Git identities**, add a GitHub identity or sign in on an existing
 
 Agentpack recognizes SSH aliases from the launch machine's OpenSSH configuration. For a checkout that must work on machines without that configuration, use **Edit GitHub SSH aliases** on the identity in Vault and enter the alias, such as `github-cx2`. Agents rewrite GitHub SSH remotes to HTTPS in their session environment, including GitHub fetch and push URLs. Your checkout and machine settings stay as they were. For an organization visible to more than one connected account, bind the owner or repository to the identity that has access.
 
-**Disconnect GitHub** removes the saved token from new agent environments as the change replicates. It preserves the identity, repository bindings, and any SSH key. Restart existing chats to remove their copy of the token, or revoke the GitHub CLI authorization on GitHub to invalidate the token immediately. Sign in again in Vault if GitHub expires or revokes the token. `list_secrets` shows connected GitHub account names and any recorded OAuth scopes.
+**Disconnect GitHub** removes the saved token from new agent environments as the change replicates. It preserves the identity, repository bindings, and any SSH key. Code-mode commands on the chat’s machine read the current Git identity before each command. Restart existing chats to remove the adapter’s copy of the token, or revoke the GitHub CLI authorization on GitHub to invalidate the token immediately. Sign in again in Vault if GitHub expires or revokes the token. `list_secrets` shows connected GitHub account names and any recorded OAuth scopes.
 
 ## Resolution
 

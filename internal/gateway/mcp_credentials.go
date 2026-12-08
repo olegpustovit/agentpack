@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -575,7 +576,7 @@ func reservedForAgents(values map[string]string) error {
 // agentSecrets is what the agent of session id gets as environment variables: the env credentials
 // that the account which started the session gives to agents. The machine's local account binding
 // plays no part, and names are checked again because rows replicate.
-func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSecrets, error) {
+func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly bool) (network.AgentSecrets, error) {
 	var secrets network.AgentSecrets
 	info, err := session.StoredSession(ctx, g.store.Reader, id)
 	if err != nil {
@@ -584,6 +585,9 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 	owner := info.StartedBy
 	if info.Transport == "shell" || owner == nil || !owner.HasAccount() || !g.accountEnabled(ctx, owner.User) {
 		return secrets, nil
+	}
+	if gitOnly {
+		return g.agentGitSecrets(ctx, info)
 	}
 	credentials, err := g.listMCPCredentials(ctx, owner.User)
 	if err != nil {
@@ -608,33 +612,38 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
 	}
-	// A git identity that cannot be resolved or written must not cost the agent its other secrets.
-	resolved, identity, err := g.resolveGitIdentity(ctx, owner.User, info, false)
-	var env map[string]string
-	if err == nil && identity.ID != "" {
-		env, err = gitIdentityEnv(ctx, g.options.Home, info.Directory, resolved.Remote, identity)
-	}
+	git, err := g.agentGitSecrets(ctx, info)
 	if err != nil {
 		_, event := obs.Start(ctx, "git_identity", "agent_env")
 		event.Set("session_id", id)
 		event.Fail(err)
 		event.End()
 	}
-	if err == nil && identity.ID != "" {
+	if len(git.Env) != 0 {
 		if secrets.Env == nil {
-			secrets.Env = make(map[string]string, len(env))
+			secrets.Env = make(map[string]string, len(git.Env))
 		}
 		for name := range secrets.Env {
-			if _, overridden := env[strings.ToUpper(name)]; overridden {
+			if _, overridden := git.Env[strings.ToUpper(name)]; overridden {
 				delete(secrets.Env, name)
 			}
 		}
-		for name, value := range env {
-			secrets.Env[name] = value
-		}
-		secrets.Credentials = append(secrets.Credentials, identity.ID)
+		maps.Copy(secrets.Env, git.Env)
+		secrets.Credentials = append(secrets.Credentials, git.Credentials...)
 	}
 	return secrets, nil
+}
+
+func (g *Gateway) agentGitSecrets(ctx context.Context, info session.SessionInfo) (network.AgentSecrets, error) {
+	resolved, identity, err := g.resolveGitIdentity(ctx, info.StartedBy.User, info, false)
+	if err != nil || identity.ID == "" {
+		return network.AgentSecrets{}, err
+	}
+	env, err := gitIdentityEnv(ctx, g.options.Home, info.Directory, resolved.Remote, identity)
+	if err != nil {
+		return network.AgentSecrets{}, err
+	}
+	return network.AgentSecrets{Env: env, Credentials: []string{identity.ID}}, nil
 }
 
 func credentialFailure(w http.ResponseWriter, r *http.Request, err error) {
@@ -888,7 +897,11 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	// A session worker asks what to put in its agent's environment. The route is cli-only: values
 	// never go to a peer, a browser or an MCP client.
 	mux.HandleFunc("GET /api/sessions/{id}/agent-env", func(w http.ResponseWriter, r *http.Request) {
-		secrets, err := g.agentSecrets(r.Context(), r.PathValue("id"))
+		gitOnly := r.URL.Query().Get("git") == "1"
+		if gitOnly {
+			w.Header().Set("X-Agentpack-Agent-Env", "git")
+		}
+		secrets, err := g.agentSecrets(r.Context(), r.PathValue("id"), gitOnly)
 		if errors.Is(err, session.ErrSessionNotFound) {
 			http.Error(w, "session not found", http.StatusNotFound)
 			return
