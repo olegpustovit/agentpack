@@ -554,7 +554,7 @@ export function Composer({
             </div>
           </div>
           {asked && !draft && !attachments.length && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
-          <div data-slot="composer-controls" className="mt-(--s2) flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
+          <div data-slot="composer-controls" className="mt-(--s2) flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]:not([data-danger=true])]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
             <input
               ref={fileInputRef}
               type="file"
