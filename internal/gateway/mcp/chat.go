@@ -293,10 +293,15 @@ func (m *Server) postWhileStarting(ctx context.Context, node, id, path string, b
 	}
 }
 
+var errHelperName = errors.New("give the helper a short task name, such as ‘Check OAuth redirects’")
+
 func (m *Server) startSession(ctx context.Context, _ *mcp.CallToolRequest, in mcpStartInput) (*mcp.CallToolResult, mcpSession, error) {
 	actor, _ := session.ActorFrom(ctx)
 	if actor.Chat != "" && in.Terminal {
 		return nil, mcpSession{}, errAgentScope
+	}
+	if actor.Chat != "" && !in.TopLevel && strings.TrimSpace(in.Name) == "" {
+		return nil, mcpSession{}, errHelperName
 	}
 	var err error
 	if _, in.Node, err = m.localNode(ctx, in.Node); err != nil {
@@ -753,12 +758,19 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		}](ctx, m, in.Node, "POST", "/api/sessions/"+url.PathEscape(in.SessionID)+"/conversation/cancel", body)
 		return nil, out, err
 	})
-	addTool(m, server, cat, "fork_session", "Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionInput) (*mcp.CallToolResult, mcpSession, error) {
+	addTool(m, server, cat, "fork_session", "Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork. Give a helper fork a short task name.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		mcpSessionInput
+		Name string `json:"name,omitempty" jsonschema:"Required for agents. Give the fork a short task name, up to 80 characters."`
+	}) (*mcp.CallToolResult, mcpSession, error) {
+		actor, _ := session.ActorFrom(ctx)
+		if actor.Chat != "" && strings.TrimSpace(in.Name) == "" {
+			return nil, mcpSession{}, errHelperName
+		}
 		parent := ""
 		info, err := m.startHelper(ctx, &parent, func() (session.SessionInfo, error) {
 			var body any
-			if parent != "" {
-				body = map[string]string{"parent_id": parent}
+			if parent != "" || in.Name != "" {
+				body = map[string]string{"parent_id": parent, "name": in.Name}
 			}
 			return callAPI[session.SessionInfo](ctx, m, in.Node, "POST", "/api/sessions/"+url.PathEscape(in.SessionID)+"/fork", body)
 		})
@@ -767,9 +779,10 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		}
 		return nil, sessionView(info), nil
 	})
-	addTool(m, server, cat, "run_helper", "Delegate a task to a new helper chat. Use this instead of a built-in subagent tool whose work this chat cannot show, such as Antigravity's invoke_subagent. The person can watch, open and stop the helper. It uses the gateway's chat permission defaults and runs in this chat's folder and mode. It returns at once; the helper's answer arrives in this chat as a reply that wakes it, so you may start several helpers and end your turn."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	addTool(m, server, cat, "run_helper", "Delegate a task to a new helper chat with a short, specific task name shown to the person. Use this instead of a built-in subagent tool whose work this chat cannot show, such as Antigravity's invoke_subagent. The person can watch, open and stop the helper. It uses the gateway's chat permission defaults and runs in this chat's folder and mode. It returns at once; the helper's answer arrives in this chat as a reply that wakes it, so you may start several helpers and end your turn."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		network.ChatStartOptions
 		messageImageInput
+		Name   string   `json:"name" jsonschema:"Short task name, up to 80 characters. Example: Check OAuth redirects."`
 		Prompt string   `json:"prompt,omitempty" jsonschema:"The whole task; the helper sees nothing else of this chat."`
 		Agent  mcpAgent `json:"agent,omitempty" jsonschema:"Agent for the helper; defaults to this chat's agent."`
 	}) (*mcp.CallToolResult, mcpHelperResult, error) {
@@ -789,7 +802,7 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		if err != nil {
 			return nil, out, err
 		}
-		if _, out.Session, err = m.startSession(ctx, nil, mcpStartInput{ChatStartOptions: in.ChatStartOptions, Directory: self.Directory, Agent: mcpAgent(network.CmpOr(string(in.Agent), self.Harness)), Mode: self.Mode, GitIdentity: self.GitIdentity}); err != nil {
+		if _, out.Session, err = m.startSession(ctx, nil, mcpStartInput{ChatStartOptions: in.ChatStartOptions, Directory: self.Directory, Agent: mcpAgent(network.CmpOr(string(in.Agent), self.Harness)), Mode: self.Mode, GitIdentity: self.GitIdentity, Name: in.Name}); err != nil {
 			return nil, out, err
 		}
 		asked, err := m.ask(ctx, "", out.Session.ID, in.Prompt, "", false, images)

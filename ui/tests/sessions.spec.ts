@@ -404,7 +404,7 @@ test("the palette names what Close stops before sending the request", async ({ p
 
 test("a chat's row menu switches agentpack tools, and its count word opens the chats its agent started", async ({ page }) => {
   const chat = { ...sessions[0], id: "c1", name: "lead", transport: "acp", conversation_state: "working", tools: true }
-  const helper = { ...chat, id: "c2", name: "helper", parent_id: "c1", started_by: { kind: "browser", user: "oleg@", agent: "claude" } }
+  const helper = { ...chat, id: "c2", name: "helper", harness: "codex", parent_id: "c1", started_by: { kind: "browser", user: "oleg@", agent: "claude" } }
   reply = [helper, sessions[1], chat]
   const bodies: unknown[] = []
   await page.route("**/api/sessions/c1/tools", (route) => {
@@ -415,6 +415,7 @@ test("a chat's row menu switches agentpack tools, and its count word opens the c
   const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
   await expect(rows).toHaveCount(2)
   await page.getByRole("button", { name: "1 chat" }).click()
+  await expect(rows.filter({ hasText: "helper" })).toContainText("Codex · ")
   for (const name of ["lead", "helper"]) {
     const status = rows.filter({ hasText: name }).getByRole("status")
     await expect(status.locator(".progress-line")).toBeVisible()

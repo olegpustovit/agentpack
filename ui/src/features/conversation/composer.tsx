@@ -288,7 +288,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
 
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
 export function Composer({
-  composer, machine, sessionId, info, parent, history, chatConfig, commands, compact,
+  composer, machine, sessionId, info, parent, history, chatConfig, commands, compact, contextReport,
   starting, needsUpdate, stopping, onFork, onSwitchTerminal, onGoalCommand,
   threadScrollRef, stickToBottomRef, children, to, mentions,
 }: {
@@ -306,6 +306,7 @@ export function Composer({
   commands: AgentCommand[]
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
+  contextReport?: () => void
   starting: boolean
   needsUpdate: boolean
   stopping?: boolean
@@ -645,6 +646,8 @@ export function Composer({
                 limit={parent.context_limit}
                 items={parent.items}
                 hasOlder={hasOlder}
+                claude={info?.harness === "claude"}
+                report={contextReport}
                 compact={compact}
                 compactReason={`${agentName} doesn't offer compaction.`}
                 onCompactDraft={() => {

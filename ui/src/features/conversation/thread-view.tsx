@@ -1119,6 +1119,7 @@ export function ThreadView({
             <SubagentCard
               key={subagent.id}
               subagent={subagent}
+              parentHarness={authHarness}
               toolTitle={item.kind === "tool" ? (item.data as ToolPayload).title : undefined}
               renderPermission={permission}
               onOpen={onOpenSubagent ? () => onOpenSubagent(subagent.id) : undefined}

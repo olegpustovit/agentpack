@@ -54,6 +54,7 @@ export type QueuedPrompt = UserMessagePayload & { queueId: string; steer?: boole
 
 export type Subagent = {
   id: string
+  harness?: string
   title?: string
   description?: string
   state: string

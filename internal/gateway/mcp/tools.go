@@ -112,7 +112,7 @@ type mcpStartInput struct {
 	Mode        string   `json:"mode,omitempty" jsonschema:"Project mode; omit for default."`
 	Prompt      string   `json:"prompt,omitempty" jsonschema:"Optional first message, sent once the chat is ready."`
 	ParentID    string   `json:"parent_id,omitempty" jsonschema:"Optional parent for a person's client. An agent's starts are its own helpers unless top_level is true."`
-	Name        string   `json:"name,omitempty" jsonschema:"Optional session display name, up to 80 characters after trimming whitespace."`
+	Name        string   `json:"name,omitempty" jsonschema:"Short task name shown in the session list, up to 80 characters after trimming whitespace. Required when an agent starts a helper."`
 	TopLevel    bool     `json:"top_level,omitempty" jsonschema:"Start a standalone chat without a parent. Use when the person asks for a new top-level chat."`
 	Terminal    bool     `json:"terminal,omitempty" jsonschema:"Start a terminal session instead of a chat; it takes no prompt."`
 	GitIdentity *string  `json:"git_identity,omitempty" jsonschema:"Git identity ID from list_chat_options. Omit to use folder resolution or pass an empty string to use the machine Git settings."`
@@ -495,7 +495,7 @@ func (m *Server) tools(server *mcp.Server, cat *catalog) {
 		}
 		return nil, out, nil
 	})
-	addTool(m, server, cat, "start_session", "Start a chat (or a terminal session) in a previously used folder. Set top_level for a standalone chat. Use list_chat_options for model, effort and Git identity IDs. Returns while the chat starts; the first prompt waits for the agent and any selected options."+messageImageDescription, mutating, m.startSession)
+	addTool(m, server, cat, "start_session", "Start a chat (or a terminal session) in a previously used folder. Set top_level for a standalone chat. Give each helper a short, specific task name. Use list_chat_options for model, effort and Git identity IDs. Returns while the chat starts; the first prompt waits for the agent and any selected options."+messageImageDescription, mutating, m.startSession)
 	addTool(m, server, cat, "stop_session", "Terminate an agent session. Native-stdio sessions stop only their directly owned process. Unsaved conversation state may be lost.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionInput) (*mcp.CallToolResult, struct {
 		Stopped bool `json:"stopped"`
 	}, error) {
