@@ -59,6 +59,26 @@ exec bun run turbo run dev --ui=stream --env-mode=loose
 url_path = "/lagrange/"
 ```
 
+### On Windows
+
+Run and Prepare run in PowerShell on Windows, not `sh`, so read ports from `$env:PORT` and compute with `[int]`. PowerShell has no `exec`, so the dev server stays a child of the shell. Stop still ends the whole tree. The Windows equivalents of the two run commands are:
+
+```toml
+[apps.satdb]
+run = '''
+$env:SATDB_PORT = $env:PORT; $env:SATDB_BACKEND_PORT = [int]$env:PORT + 1
+bun run turbo run dev --ui=stream --env-mode=loose --filter=@phenixspace-ui/satdb-backend --filter=@phenixspace-ui/satdb-ui --filter=@phenixspace-ui/satdb-importer
+'''
+
+[apps.lagrange]
+run = '''
+$env:LAGRANGE_PORT = $env:PORT; $env:LAGRANGE_API_PORT = [int]$env:PORT + 1
+bun run turbo run dev --ui=stream --env-mode=loose
+'''
+```
+
+A definition is shared by every machine, so a project that also runs on Windows needs a command both shells accept, or separate apps per platform.
+
 Both projects' usual development command enables Turbo's terminal UI. Run the underlying Turbo tasks with `--ui=stream` so the worker can retain readable output.
 
 ## Use apps from a chat

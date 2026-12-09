@@ -52,7 +52,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 8192,
-                  "description": "One foreground shell command that stays up and serves HTTP (no TUI; use the tool's stream/plain log mode). Each checkout gets its own block of 10 free ports, PORT..PORT+9: listen on $PORT and derive any other port in the command, e.g. API_PORT=$((PORT+1)). Never hard-code a port."
+                  "description": "One foreground shell command that stays up and serves HTTP (no TUI; use the tool's stream/plain log mode). Each checkout gets its own block of 10 free ports, PORT..PORT+9: listen on $PORT and derive any other port in the command, e.g. API_PORT=$((PORT+1)). Never hard-code a port. On Windows it runs in PowerShell: $env:PORT and [int]$env:PORT+1."
                 },
                 "prepare": {
                   "type": "array",
