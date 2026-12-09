@@ -102,11 +102,33 @@ const codeModeCatalogFile = "agentpack-code-mode-catalog.json"
 // apply_patch and own code mode removed and responses-lite off, so agentpack's code mode is its only way to act. Codex
 // picks these per model from the catalog (tool_mode is code_mode_only for every current model),
 // and model_catalog_json replaces the whole catalog. It returns the catalog's path.
+// Each generation home gets a copy of the newest catalog of its mode's generations, so a rebuild does
+// not run Codex again, and a failed read falls back to an older copy rather than refusing the chat.
 // shortcut: a catalog is reused for a day; a model published since then is missing until it ages out.
 func codeModeCatalog(adapter *exec.Cmd, home string) (string, error) {
 	path := filepath.Join(home, codeModeCatalogFile)
-	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
-		return path, nil
+	newest, newestTime := "", time.Time{}
+	siblings, _ := filepath.Glob(filepath.Join(filepath.Dir(home), "*", codeModeCatalogFile))
+	for _, candidate := range append(siblings, path) {
+		if info, err := os.Stat(candidate); err == nil && info.ModTime().After(newestTime) {
+			newest, newestTime = candidate, info.ModTime()
+		}
+	}
+	reuse := func() (string, error) {
+		if newest == path {
+			return path, nil
+		}
+		data, err := os.ReadFile(newest)
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return "", err
+		}
+		return path, os.Chtimes(path, newestTime, newestTime) // the copy ages with its source
+	}
+	if newest != "" && time.Since(newestTime) < 24*time.Hour {
+		return reuse()
 	}
 	codex := exec.Command(os.Getenv("CODEX_PATH"))
 	if codex.Path == "" {
@@ -118,6 +140,13 @@ func codeModeCatalog(adapter *exec.Cmd, home string) (string, error) {
 	codex.Env = append(os.Environ(), "CODEX_HOME="+home)
 	out, err := codex.Output()
 	if err != nil {
+		if newest != "" {
+			return reuse()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr[max(0, len(exit.Stderr)-500):])))
+		}
 		return "", fmt.Errorf("read Codex model catalog for code mode: %w", err)
 	}
 	data, err := withoutNativeTools(out)

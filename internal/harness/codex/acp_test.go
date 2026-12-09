@@ -2,8 +2,58 @@ package codex
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestCodeModeCatalogReusesAGenerationsCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake codex is a shell script")
+	}
+	mode := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	fake := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntouch "+marker+"\necho 'not signed in' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_PATH", fake)
+	older, home := filepath.Join(mode, "g-1"), filepath.Join(mode, "g-2")
+	for _, dir := range []string{older, home} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(older, codeModeCatalogFile)
+	if err := os.WriteFile(source, []byte(`{"models":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantRun bool) {
+		t.Helper()
+		path, err := codeModeCatalog(exec.Command("node"), home)
+		data, _ := os.ReadFile(path)
+		if _, ran := os.Stat(marker); err != nil || path != filepath.Join(home, codeModeCatalogFile) || string(data) != `{"models":[]}` || (ran == nil) != wantRun {
+			t.Fatalf("path %s, data %s, ran %v, %v", path, data, ran == nil, err)
+		}
+		_ = os.Remove(path)
+	}
+	check(false) // a fresh copy: Codex does not run
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(source, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	check(true) // Codex fails: the stale copy still starts the chat
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codeModeCatalog(exec.Command("node"), home); err == nil || !strings.Contains(err.Error(), "not signed in") {
+		t.Fatalf("no catalog anywhere: %v", err)
+	}
+}
 
 func TestSessionConfigKeepsExistingConfig(t *testing.T) {
 	got, err := sessionConfig(`{"model":"gpt-5"}`, map[string]any{"agents.enabled": false})
