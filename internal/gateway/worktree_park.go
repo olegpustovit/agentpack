@@ -62,22 +62,23 @@ func worktreeGitdirMissing(path string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-// snapshot records tracked and untracked (not ignored) files as a commit on top of HEAD using a
-// temporary index. It touches neither the worktree, the main folder, nor the stash list. A clean
-// worktree returns "" without writing a commit.
 func snapshot(ctx context.Context, worktree string) (string, error) {
 	status, err := readStatus(ctx, worktree)
 	if err != nil {
 		return "", err
 	}
+	return snapshotChanges(ctx, worktree, status, status.Head)
+}
+
+// snapshotChanges uses a temporary index to record tracked and untracked (not ignored) changes.
+// It returns "" for a clean worktree.
+func snapshotChanges(ctx context.Context, worktree string, status worktreeStatus, base string) (string, error) {
 	if status.Dirty+status.Untracked == 0 {
 		return "", nil
 	}
-	head, err := gitLine(ctx, worktree, "rev-parse", "HEAD")
-	if err != nil {
-		return "", err
+	if base == "" {
+		return "", errors.New("the repository has no commits yet")
 	}
-	branch, _ := gitLine(ctx, worktree, "symbolic-ref", "--short", "-q", "HEAD")
 	tmp, err := os.CreateTemp("", "agentpack-park-index-*")
 	if err != nil {
 		return "", err
@@ -86,8 +87,18 @@ func snapshot(ctx context.Context, worktree string) (string, error) {
 	_ = tmp.Close()
 	defer os.Remove(index)
 	env := []string{"GIT_INDEX_FILE=" + index}
-	if _, err := runGitEnv(ctx, gitTimeout, worktree, env, "read-tree", "HEAD"); err != nil {
+	if _, err := runGitEnv(ctx, gitTimeout, worktree, env, "read-tree", base); err != nil {
 		return "", err
+	}
+	if status.Head == "" {
+		// Before the first commit, the real index is the only record of tracked files.
+		staged, err := runGit(ctx, gitTimeout, worktree, "ls-files", "--stage", "-z")
+		if err != nil {
+			return "", err
+		}
+		if _, err := runGitInput(ctx, gitTimeout, worktree, env, strings.NewReader(staged), "update-index", "-z", "--index-info"); err != nil {
+			return "", err
+		}
 	}
 	if _, err := runGitEnv(ctx, gitSlowTimeout, worktree, env, "add", "-A"); err != nil {
 		return "", err
@@ -97,10 +108,10 @@ func snapshot(ctx context.Context, worktree string) (string, error) {
 		return "", err
 	}
 	message := "agentpack"
-	if branch != "" {
-		message = "agentpack " + branch
+	if status.Branch != "" {
+		message = "agentpack " + status.Branch
 	}
-	return gitLine(ctx, worktree, "commit-tree", tree, "-p", head, "-m", message)
+	return gitLine(ctx, worktree, "commit-tree", tree, "-p", base, "-m", message)
 }
 
 func untrackedKeepBytes(ctx context.Context, worktree string) (int64, error) {
@@ -475,6 +486,10 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 		}
 	}
 	if err := copyWorktreeIncludes(ctx, top, root); err != nil {
+		event.Fail(err)
+		return err
+	}
+	if err := ensureWorktreeFolder(root, info.Directory); err != nil {
 		event.Fail(err)
 		return err
 	}

@@ -19,6 +19,16 @@ import (
 // gitRepo makes a repository with one commit and isolates git from the user's configuration.
 func gitRepo(t *testing.T) string {
 	t.Helper()
+	dir := emptyGitRepo(t)
+	write(t, filepath.Join(dir, "README.md"), "hello\n")
+	write(t, filepath.Join(dir, ".gitignore"), ".env\nsecrets/\nnode_modules/\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "initial")
+	return dir
+}
+
+func emptyGitRepo(t *testing.T) string {
+	t.Helper()
 	if !gitAvailable() {
 		t.Skip("git is not installed")
 	}
@@ -34,10 +44,6 @@ func gitRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	git(t, dir, "init", "-q", "-b", "main")
-	write(t, filepath.Join(dir, "README.md"), "hello\n")
-	write(t, filepath.Join(dir, ".gitignore"), ".env\nsecrets/\nnode_modules/\n")
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "initial")
 	return dir
 }
 
