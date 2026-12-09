@@ -65,7 +65,7 @@ func TestCrewMCPIsolationAndBinding(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"ask_agent", "ask_owner", "forget", "handoff", "recall", "remember", "start_build", "update_charter"}) {
+	if !slices.Equal(names, []string{"ask_agent", "ask_owner", "forget", "handoff", "recall", "remember", "save_skill", "start_build", "update_charter"}) {
 		t.Fatalf("crew catalog = %v", names)
 	}
 	if w := call(crew.MCPPath, access.Token, recall, false); w.Code != 200 || !strings.Contains(w.Body.String(), "recalled") || host.calls != 1 {

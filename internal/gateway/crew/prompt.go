@@ -80,6 +80,7 @@ Instructions: %s`, a.Job, strings.Join(a.Handles, ", "), a.HandsOff, a.DoneWhen,
 	charter = boundedText(charter, 8<<10)
 	r.InstructionsBytes = len(charter)
 	r.InstructionsTokens = estimateTokens(charter)
+	charter += "\n\nIf this turn taught you something reusable, save a lesson with remember or a procedure with save_skill."
 	summary := ""
 	if r.ContextStart <= 1 && thread.SummaryThrough < p.TriggerSeq {
 		summary = string(jsonBody(boundedText(thread.Summary, 1<<10)))

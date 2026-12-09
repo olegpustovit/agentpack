@@ -21,7 +21,7 @@ var _ mcp.CrewHost = (*crew.Service)(nil)
 
 func (g *Gateway) registerCrew(mux routeMux) {
 	g.crewInit.Do(func() {
-		g.crewService = crew.New(g.store, g, g.startCrewBuild)
+		g.crewService = crew.New(g.store, g, g.startCrewBuild).WithHome(g.options.Home)
 		g.crewWakes = g.crewWakeScheduler()
 	})
 	g.crewService.Register(mux, g.crewWakes)

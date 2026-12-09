@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +19,10 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-type Memory struct{ Store *state.Store }
+type Memory struct {
+	Store *state.Store
+	Home  string // AGENTPACK_HOME, where agent workspaces live
+}
 
 const (
 	memoryPath   = "/api/crew/memories"
@@ -77,7 +82,7 @@ func (m Memory) Call(ctx context.Context, binding crew.Binding, tool string, inp
 		if json.Unmarshal(input, &args) != nil || args.Scope != "" && !slices.Contains(memoryScopes, args.Scope) {
 			return nil, state.ErrCrewInvalid
 		}
-		found, err := m.Store.RecallCrewMemory(ctx, binding, args.Query, args.Scope)
+		found, history, err := m.Store.RecallCrewMemory(ctx, binding, args.Query, args.Scope)
 		if err != nil {
 			return nil, err
 		}
@@ -99,7 +104,16 @@ func (m Memory) Call(ctx context.Context, binding crew.Binding, tool string, inp
 			}
 			matches = append(matches, entry)
 		}
-		return json.Marshal(matches)
+		if history == nil {
+			history = []state.CrewHistoryHit{}
+		}
+		return json.Marshal(map[string]any{"memories": matches, "history": history})
+	case "save_skill":
+		var args struct{ Name, Description, Body string }
+		if json.Unmarshal(input, &args) != nil {
+			return nil, state.ErrCrewInvalid
+		}
+		return json.RawMessage(`{"status":"saved"}`), m.saveSkill(ctx, binding, args.Name, strings.TrimSpace(args.Description), args.Body)
 	case "forget":
 		var args struct{ ID, Reason string }
 		if json.Unmarshal(input, &args) != nil || args.ID == "" {
@@ -294,4 +308,34 @@ func (m Memory) patch(r *http.Request, account string) (any, error) {
 	}
 	memory, err := m.Store.UpdateCrewMemory(r.Context(), account, r.PathValue("id"), args.Op, strings.TrimSpace(args.Text), args.Rev, checkMemorySecrets)
 	return memoryJSON(memory), err
+}
+
+var skillName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,47}$`)
+
+const skillBodyLimit = 32 << 10
+
+// saveSkill writes the agent's own SKILL.md so later turns stage it. The old
+// file stays as SKILL.md.bak.
+func (m Memory) saveSkill(ctx context.Context, b crew.Binding, name, description, body string) error {
+	if !skillName.MatchString(name) || description == "" || len(description) > 500 || strings.TrimSpace(body) == "" || len(body) > skillBodyLimit ||
+		!utf8.ValidString(description) || !utf8.ValidString(body) || m.Home == "" {
+		return state.ErrCrewInvalid
+	}
+	// JSON strings are valid YAML double-quoted scalars.
+	quoted, err := json.Marshal(description)
+	if err != nil {
+		return err
+	}
+	doc := "---\nname: " + name + "\ndescription: " + string(quoted) + "\n---\n\n" + strings.TrimSpace(body) + "\n"
+	dir := filepath.Join(Workspace(m.Home, b.AgentID), ".agents", "skills", name)
+	return m.Store.SaveCrewSkill(ctx, b, name, checkMemorySecrets, []string{name, description, body}, func() error {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		path := filepath.Join(dir, "SKILL.md")
+		if err := os.Rename(path, path+".bak"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.WriteFile(path, []byte(doc), 0o644)
+	})
 }

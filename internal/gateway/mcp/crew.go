@@ -110,8 +110,9 @@ func (m *Server) serveCrew(w http.ResponseWriter, r *http.Request, stream http.H
 
 func newCrewStream() http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "agentpack-crew", Version: "1"}, nil)
-	addCrewTool[crewRecall](server, "recall", "Search room-visible active memories.", readOnly)
+	addCrewTool[crewRecall](server, "recall", "Search room-visible active memories and past messages of your threads.", readOnly)
 	addCrewTool[crewRemember](server, "remember", "Save or propose a memory from this turn.", mutating)
+	addCrewTool[crewSaveSkill](server, "save_skill", "Save a reusable procedure you learned as one of your own skills, staged into your later turns.", mutating)
 	addCrewTool[crewForget](server, "forget", "Ask the owner to forget a memory.", mutating)
 	addCrewTool[crewAskOwner](server, "ask_owner", "Ask the owner a question and end this turn.", mutating)
 	addCrewTool[crewHandoff](server, "handoff", "Transfer the next reply to another agent.", mutating)
@@ -182,6 +183,12 @@ func addCrewTool[In any](server *mcp.Server, name, description string, hints mcp
 type crewRecall struct {
 	Query string `json:"query"`
 	Scope string `json:"scope,omitempty"`
+}
+
+type crewSaveSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Body        string `json:"body"`
 }
 
 type crewRemember struct {

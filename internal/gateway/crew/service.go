@@ -33,6 +33,12 @@ func New(store *state.Store, host Host, startBuild func(context.Context, string,
 	return &Service{store: store, host: host, memory: Memory{Store: store}, builds: Builds{Store: store, Start: startBuild}, active: make(map[string]activeTurn), wake: make(chan struct{}, 1)}
 }
 
+// WithHome tells the service where agent workspaces live.
+func (s *Service) WithHome(home string) *Service {
+	s.memory.Home = home
+	return s
+}
+
 func (s *Service) signal() {
 	select {
 	case s.wake <- struct{}{}:
@@ -70,7 +76,7 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 	var out json.RawMessage
 	var err error
 	switch name {
-	case "recall", "remember", "forget":
+	case "recall", "remember", "forget", "save_skill":
 		out, err = s.memory.Call(ctx, b, name, input)
 	case "ask_owner", "handoff", "ask_agent":
 		out, err = s.routeTool(ctx, b, name, input)
