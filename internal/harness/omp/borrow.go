@@ -13,6 +13,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // oauthData is the JSON OMP keeps in auth_credentials.data for an oauth row. Borrowed rows have an
@@ -25,6 +26,31 @@ type oauthData struct {
 	AccountID string `json:"accountId,omitempty"`
 	OrgID     string `json:"orgId,omitempty"`
 	Email     string `json:"email,omitempty"`
+}
+
+func LocalSignedIn(ctx context.Context) bool {
+	dir, err := agentDir()
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(dir, "agent.db")
+	return !paths.RequiresUserAccess(path) && signedInDB(ctx, path, time.Now())
+}
+
+func signedInDB(ctx context.Context, path string, now time.Time) bool {
+	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path))+"?mode=ro")
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var signedIn bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_credentials
+		WHERE disabled_cause IS NULL AND CASE WHEN json_valid(data) THEN
+			CASE credential_type WHEN 'oauth' THEN coalesce(json_extract(data,'$.access'),'') <> ''
+				AND (json_extract(data,'$.expires') > ? OR coalesce(json_extract(data,'$.refresh'),'') <> '')
+			WHEN 'api_key' THEN coalesce(json_extract(data,'$.key'),'') <> '' END
+		END)`, now.UnixMilli()).Scan(&signedIn)
+	return err == nil && signedIn
 }
 
 // Borrow signs OMP in to openai-codex from Codex's sign-in and xai-oauth from Grok's, in OMP's

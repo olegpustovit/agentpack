@@ -244,6 +244,8 @@ type CrewThread struct {
 	Title          string `json:"title"`
 	Lead           string `json:"lead"`
 	ProjectKey     string `json:"project_key"`
+	Harness        string `json:"harness,omitempty"`
+	Model          string `json:"model,omitempty"`
 	ArchivedAt     int64  `json:"archived_at"`
 	Summary        string `json:"summary"`
 	SummaryThrough int64  `json:"summary_through"`

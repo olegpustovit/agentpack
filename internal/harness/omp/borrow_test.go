@@ -24,6 +24,35 @@ CREATE TRIGGER rev_update AFTER UPDATE ON auth_credentials BEGIN UPDATE auth_cha
 INSERT INTO auth_credentials (provider, credential_type, data, created_at, updated_at) VALUES ('anthropic', 'oauth', '{"access":"a","refresh":"r","expires":1}', 0, 0);
 `
 
+func TestSignedInDB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ompSchema); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, tt := range []struct {
+		sql  string
+		want bool
+	}{
+		{"UPDATE auth_credentials SET data='bad'", false},
+		{`UPDATE auth_credentials SET data='{"access":"a","expires":1}'`, false},
+		{`UPDATE auth_credentials SET data='{"access":"a","refresh":"r","expires":1}'`, true},
+		{"UPDATE auth_credentials SET disabled_cause='revoked'", false},
+	} {
+		if _, err := db.Exec(tt.sql); err != nil {
+			t.Fatal(err)
+		}
+		if got := signedInDB(t.Context(), path, now); got != tt.want {
+			t.Errorf("after %q: signed in %v, want %v", tt.sql, got, tt.want)
+		}
+	}
+}
+
 func TestBorrowWritesCodexAndGrokOnce(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	path := filepath.Join(t.TempDir(), "agent.db")

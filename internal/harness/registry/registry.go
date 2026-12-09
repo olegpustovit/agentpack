@@ -44,7 +44,7 @@ func All() []Entry {
 			// shortcut: no Freshness, Antigravity's token file has no token age agentpack reads; add one when a stale copy of it wins.
 			Login: &base.LoginSpec{Methods: agy.LoginMethods, Account: agy.Account, Login: agy.Login, Credential: agy.CredentialFile}},
 		{Harness: omp.New(), Hooks: omp.HookRenderer{}, Limits: omp.ReadLimits,
-			Login: &base.LoginSpec{Methods: omp.LoginMethods, Account: omp.Account, Login: omp.Login, Borrow: omp.Borrow}},
+			Login: &base.LoginSpec{Methods: omp.LoginMethods, Account: omp.Account, LocalSignedIn: omp.LocalSignedIn, Login: omp.Login, Borrow: omp.Borrow}},
 	}
 }
 
