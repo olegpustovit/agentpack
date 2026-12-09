@@ -2,7 +2,7 @@ import { Crew, type CrewState } from "@/features/crew/crew"
 import type { CrewAgent } from "@/features/crew/queries"
 
 export const Face = ({ agent, size = 24, state }: { agent: CrewAgent; size?: number; state?: CrewState }) =>
-  <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={size} state={state} label={agent.name} />
+  <Crew seed={agent.seed} traits={agent.traits} size={size} state={state} label={agent.name} />
 
 /** Participants, side by side. In a list: 32px, two at most, in a fixed slot so titles align. */
 export function Faces({ agents, size = 32, asks }: { agents: CrewAgent[]; size?: number; asks?: string }) {

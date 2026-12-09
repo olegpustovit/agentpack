@@ -105,7 +105,7 @@ export function AgentPage({ id }: { id: string }) {
           <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>
           {agent ? (
             <div className="flex w-full items-center gap-(--s4)">
-              <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={48} />
+              <Crew seed={agent.seed} traits={agent.traits} size={48} />
               <div className="min-w-0 flex-1">
                 <h1 tabIndex={-1} className={hero}><Pending pending={Boolean(agent.pending)}>{agent.name}</Pending></h1>
                 <p className="text-(length:--t-body) wrap-anywhere">{agent.job}</p>

@@ -90,7 +90,7 @@ export function NewAgent() {
           <h1 tabIndex={-1} className={hero}>New agent</h1>
         </div>
         <div className="flex items-center gap-(--s5)">
-          <Crew seed={seed} traits={{}} harness="" size={96} label={name.trim() || "New agent"} />
+          <Crew seed={seed} traits={{}} size={96} label={name.trim() || "New agent"} />
           <div className="flex min-w-0 flex-1 flex-col items-start gap-(--s2)">
             <input aria-label="Name" placeholder="Name" maxLength={18} value={name} onChange={(event) => setName(event.target.value)} className={cn(field, "h-(--ctl)")} />
             <div className="flex items-center gap-(--s4)">
@@ -258,7 +258,7 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
               <input aria-label="Done when" value={draft.done_when} onChange={(event) => set({ done_when: event.target.value })} className={cn(field, "h-(--ctl)")} />
             </Row>
             <div className="flex items-center gap-(--s6) pt-(--s4)">
-              <Crew seed={draft.seed} traits={draft.traits} harness={draft.harness} size={120} label={draft.name || saved.name} />
+              <Crew seed={draft.seed} traits={draft.traits} size={120} label={draft.name || saved.name} />
               <div className="flex min-w-0 flex-1 flex-col items-start">
                 <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={word}>Shuffle</button>
                 <Choose label="Body" value={nearest(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
