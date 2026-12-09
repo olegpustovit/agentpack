@@ -14,12 +14,13 @@ import (
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
 // WithPeerCache adds an optional download source; it opens nothing on a cached launch.
 func WithPeerCache(ctx context.Context, home string) context.Context {
-	return cache.WithPeerRestore(ctx, func(ctx context.Context, pkg lockfile.Package, destination string) error {
+	ctx = cache.WithPeerRestore(ctx, func(ctx context.Context, pkg lockfile.Package, destination string) error {
 		localHome := home
 		if localHome == "" {
 			var err error
@@ -29,6 +30,32 @@ func WithPeerCache(ctx context.Context, home string) context.Context {
 			}
 		}
 		return FetchCache(ctx, localHome, pkg, destination)
+	})
+	open := func() (*registry.Store, error) {
+		localHome := home
+		if localHome == "" {
+			var err error
+			localHome, err = paths.UserAgentpackHome()
+			if err != nil {
+				return nil, err
+			}
+		}
+		return registry.New(localHome)
+	}
+	return cache.WithLibrarySource(ctx, func(id, commit string, live bool) (lockfile.Package, error) {
+		store, err := open()
+		if err != nil {
+			return lockfile.Package{}, err
+		}
+		defer store.Close()
+		return store.LookupSavedPackage(id, commit, live)
+	}, func(pkg lockfile.Package, destination string) error {
+		store, err := open()
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		return store.FillSavedPackage(pkg, destination)
 	})
 }
 
@@ -107,6 +134,30 @@ func (g *Gateway) serveCacheFrom(w http.ResponseWriter, r *http.Request, targetF
 				event.Fail(errors.New("cache tree differs from its verified content hash"))
 			}
 			http.Error(w, "cache integrity mismatch", http.StatusConflict)
+			return
+		}
+	}
+	if library := g.options.Library.Store; library != nil && expected != "" {
+		pkg, err := library.SavedPackageByCacheKey(key, expected)
+		if err != nil && !errors.Is(err, registry.ErrSavedUnavailable) {
+			meshReadError(w, r, errors.New("read verified Library package for cache transfer"))
+			return
+		}
+		if err == nil {
+			root, err := os.MkdirTemp("", "ap-library-cache-")
+			if err != nil {
+				meshReadError(w, r, err)
+				return
+			}
+			defer os.RemoveAll(root)
+			if err := library.FillSavedPackage(pkg, root); err != nil {
+				meshReadError(w, r, errors.New("materialize verified Library package for cache transfer"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-tar")
+			if err := cache.WritePeerTar(root, w); err != nil {
+				obs.From(r.Context()).Fail(err)
+			}
 			return
 		}
 	}

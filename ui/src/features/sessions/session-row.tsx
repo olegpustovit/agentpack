@@ -55,7 +55,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
   const minute = useNow(true, 60_000)
   const needs = state === "needsYou"
   const working = (state === "running" || state === "restarting") && !stopping
-  const pending = state === "starting" || stopping || Boolean(session.pendingIntents)
+  const pending = stopping || Boolean(session.pendingIntents)
   const since = Date.parse(session.last_used ?? session.started_at ?? "") || undefined
   const child = via !== undefined
   const at = lastActivity(session)

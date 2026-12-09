@@ -68,8 +68,8 @@ Package changes automatically restart interactive sessions whose selected mode i
 
 Install, remove and MCP sign-in live on each project's page in Sessions
 (`/sessions/project/…`, or **Install package…** from a chat). Search covers what
-is already installed there, packages pinned elsewhere in the mesh, and the public
-catalogs. MCP credentials stay in private local bindings.
+is already installed there, packages pinned elsewhere in the mesh, saved Library
+packages, and the public catalogs. MCP credentials stay in private local bindings.
 
 Gateways pair automatically: every gateway on the tailnet sharing allow list joins
 the mesh as soon as discovery reaches it, and an unclaimed one takes the peer's

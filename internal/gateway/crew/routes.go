@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -52,6 +53,10 @@ func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
 		mux.Handle(pattern, s.accountRoute(handler))
 	}
 	mux.Handle("POST /api/crew/threads/{id}/items/{seq}/answer", s.accountRoute(s.threadRoute(handleEndpoint(s.answerItem), false)))
+	// Attachments stream their own bounded body, so they skip accountRoute's small JSON read.
+	blobs := s.ownerRoute(s.threadRoute(http.HandlerFunc(s.threadBlob), false))
+	mux.Handle("POST /api/crew/threads/{id}/blobs", blobs)
+	mux.Handle("GET /api/crew/threads/{id}/blobs/{sha}", blobs)
 	memory := s.accountRoute(s.serialize(s.memory.Handler(Account)))
 	for _, pattern := range []string{"GET /api/crew/memories", "POST /api/crew/memories", "PATCH /api/crew/memories/{id}"} {
 		mux.Handle(pattern, memory)
@@ -80,10 +85,10 @@ func handleEndpoint(fn endpoint) http.Handler {
 	})
 }
 
-func (s *Service) accountRoute(handler http.Handler) http.Handler {
+// Crew is owner-only: turns run on the machine-wide sign-in. 404 makes the UI hide Agents.
+func (s *Service) ownerRoute(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _ := session.ActorFrom(r.Context())
-		// Crew is owner-only: turns run on the machine-wide sign-in. 404 makes the UI hide Agents.
 		owner, err := s.store.CrewOwner(r.Context(), actor.Incarnation)
 		if err == nil && !owner {
 			err = state.ErrCrewNotFound
@@ -92,6 +97,12 @@ func (s *Service) accountRoute(handler http.Handler) http.Handler {
 			writeError(w, r, err)
 			return
 		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+func (s *Service) accountRoute(handler http.Handler) http.Handler {
+	return s.ownerRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			handler.ServeHTTP(w, r)
 			return
@@ -108,13 +119,24 @@ func (s *Service) accountRoute(handler http.Handler) http.Handler {
 		r.Body = io.NopCloser(strings.NewReader(string(raw)))
 		handler.ServeHTTP(w, r)
 		s.signal()
-	})
+	}))
+}
+
+// threadBlob stores and serves a thread's attachments with the chat blob store's limits.
+func (s *Service) threadBlob(w http.ResponseWriter, r *http.Request) {
+	dir := runtimecrew.ThreadBlobDir(s.Home, r.PathValue("id"))
+	if r.Method == http.MethodGet {
+		network.ServeSessionBlob(w, r, dir, r.PathValue("sha"))
+		return
+	}
+	network.UploadSessionBlob(w, r, dir, nil)
 }
 
 // threadRoute resolves the owner before locking local dispatch or forwarding.
 func (s *Service) threadRoute(handler http.Handler, wakeRun bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		// Reads use replicated rows, except attachments, which only the thread's gateway has.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.PathValue("sha") == "" {
 			handler.ServeHTTP(w, r)
 			return
 		}

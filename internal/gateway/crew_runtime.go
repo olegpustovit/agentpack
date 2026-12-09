@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harness, model string, admit func(context.Context, string, string) (string, error), binding runtimecrew.Binding) (out runtimecrew.Result, err error) {
+func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harness, model string, admit func(context.Context, string, string) (string, []runtimecrew.Image, error), binding runtimecrew.Binding) (out runtimecrew.Result, err error) {
 	if err := g.store.ValidateCrewBinding(ctx, binding); err != nil {
 		return out, err
 	}
@@ -61,9 +62,20 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 	if err != nil {
 		return out, err
 	}
-	prompt, err := admit(ctx, info.ID, model)
+	prompt, images, err := admit(ctx, info.ID, model)
 	if err != nil {
 		return out, err
+	}
+	path, body := "/conversation/prompt", any(map[string]string{"text": prompt})
+	if len(images) > 0 {
+		if err := g.copyCrewImages(ctx, binding.ThreadID, info.ID, images); err != nil {
+			return out, err
+		}
+		files := make([]map[string]any, len(images))
+		for i, image := range images {
+			files[i] = map[string]any{"sha": image.Sha, "name": image.Name, "width": image.Width, "height": image.Height}
+		}
+		path, body = "/conversation/prompt/images", map[string]any{"text": prompt, "images": files}
 	}
 	var cursor int64
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT last_seq FROM sessions WHERE id=?", info.ID).Scan(&cursor); err != nil {
@@ -71,7 +83,7 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 	}
 	startCursor := cursor
 	queueID := crewPromptID(binding.TurnID, binding.Attempt)
-	status, err := crewWorkerRequest(ctx, record, http.MethodPost, "/conversation/prompt", queueID, map[string]string{"text": prompt})
+	status, err := crewWorkerRequest(ctx, record, http.MethodPost, path, queueID, body)
 	if err != nil || status != http.StatusOK {
 		// Submission can race with a canceled or lost HTTP response.
 		return out, errors.Join(err, fmt.Errorf("submit crew prompt: HTTP %d", status), g.stopCrewPrompt(ctx, record, queueID, startCursor))
@@ -377,6 +389,25 @@ func (g *Gateway) stopCrewPrompt(ctx context.Context, record network.WorkerRecor
 	_, err = g.stopAndWait(cleanup, info)
 	if err != nil {
 		return fmt.Errorf("drain stopped crew prompt: %w", err)
+	}
+	return nil
+}
+
+// copyCrewImages puts a thread's attachments in the agent chat's blob store, where its prompt reads them.
+func (g *Gateway) copyCrewImages(ctx context.Context, thread, sessionID string, images []runtimecrew.Image) error {
+	from := runtimecrew.ThreadBlobDir(g.options.Home, thread)
+	to := filepath.Join(g.options.Home, "network", "sessions", sessionID)
+	for _, image := range images {
+		data, err := network.ReadSessionBlob(from, image.Sha)
+		if err != nil {
+			return fmt.Errorf("read crew attachment: %w", err)
+		}
+		if _, err := network.StoreSessionBlob(to, data); err != nil {
+			return fmt.Errorf("copy crew attachment: %w", err)
+		}
+		if err := network.AdvertiseBlob(ctx, g.store, sessionID, image.Sha, int64(len(data))); err != nil {
+			return err
+		}
 	}
 	return nil
 }

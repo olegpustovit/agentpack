@@ -119,27 +119,31 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 		if err == nil {
 			harness, model, reason, err = s.host.PickCrewHarness(ctx, agent, thread)
 			if err == nil {
-				result, err = s.host.RunCrewTurn(ctx, agent, harness, model, func(ctx context.Context, sessionID, actualModel string) (string, error) {
+				result, err = s.host.RunCrewTurn(ctx, agent, harness, model, func(ctx context.Context, sessionID, actualModel string) (string, []runtimecrew.Image, error) {
 					// Admit context after startup, ordered with membership and Forget.
 					s.mu.Lock()
 					defer s.mu.Unlock()
 					prompt, receipt, err := s.prompt(ctx, p, agent)
 					if err != nil {
-						return "", err
+						return "", nil, err
+					}
+					images, err := s.triggerImages(ctx, p)
+					if err != nil {
+						return "", nil, err
 					}
 					receipt.Harness, receipt.Model, receipt.HarnessReason = harness, actualModel, reason
 					if err := s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection); err != nil {
-						return "", err
+						return "", nil, err
 					}
 					if err := s.store.SaveCrewReceipt(ctx, b, sessionID, jsonBody(receipt)); err != nil {
-						return "", err
+						return "", nil, err
 					}
 					active := s.active[p.ThreadID]
 					active.sessionID = sessionID
 					s.active[p.ThreadID] = active
 					event.Set("session_id", sessionID)
 					event.Set("prompt_bytes", len(prompt))
-					return prompt, nil
+					return prompt, images, nil
 				}, b)
 			}
 		}
@@ -209,4 +213,18 @@ func recordFailure(ctx context.Context, operation, id string) {
 		e.Set("turn_id", id)
 	}
 	e.Fail(errors.New("crew operation failed"))
+}
+
+// triggerImages are the files the owner attached to the message that started this turn.
+// shortcut: images on earlier messages reach only the turn they started; send them again to show another agent.
+func (s *Service) triggerImages(ctx context.Context, p state.CrewPendingTurn) ([]runtimecrew.Image, error) {
+	trigger, err := s.store.CrewItem(ctx, p.Account, p.ThreadID, p.TriggerSeq)
+	if err != nil || trigger.AuthorKind != "owner" || trigger.Kind != "message" {
+		return nil, err
+	}
+	var body struct {
+		Images []runtimecrew.Image `json:"images"`
+	}
+	_ = json.Unmarshal(trigger.Body, &body)
+	return body.Images, nil
 }

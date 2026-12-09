@@ -1,4 +1,3 @@
-import { contextActions, pasteText } from "@/components/kit/context-actions"
 import { useQuery } from "@tanstack/react-query"
 import { Link, Navigate, useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
@@ -6,9 +5,10 @@ import { useStickToBottom } from "@/features/conversation/stick-to-bottom"
 import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
-import type { ThreadItem } from "@/features/conversation/model"
+import { Composer, useComposerDraft, type SendInput } from "@/features/conversation/composer"
+import { isPreviewImage } from "@/features/conversation/composer-attach"
+import type { ThreadItem, ThreadState, UserAttachmentPayload } from "@/features/conversation/model"
+import { uploadBlob } from "@/features/conversation/upload-blob"
 import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
 import { charterUndo, crewErrorText, projectLabel, useCrewAgents, useUpdateAgent, type CrewAgent } from "@/features/crew/queries"
 import { agentsQuery } from "@/features/agents/queries"
@@ -25,15 +25,18 @@ import { ApiError, LOCAL, traceOf } from "@/lib/api"
 import { newIntentID } from "@/lib/intent"
 import { basename, harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { mentioned, mentionHints } from "./context"
+import { mentioned } from "./context"
 import { Face, Faces } from "./faces"
 import { Inspector } from "./inspector"
 import {
   answerValue,
   crewReceiptQuery,
   crewThreadItemsQuery,
+  crewBlobSrc,
   crewThreadQuery,
   isAnswered,
+  threadDraftKey,
+  type CrewImage,
   loadThreadSends,
   provisionalThread,
   readThreadDraft,
@@ -96,7 +99,16 @@ function BuildRow({ body }: { body: Record<string, unknown> }) {
   ) : <div className={cls}>{inner}</div>
 }
 
-function toViewItems(items: CrewItem[], contextStartSeq?: number): ThreadItem[] {
+const idleThread: ThreadState = { items: [], needs_you: false, working: false }
+
+function ownerImages(item: CrewItem, threadId: string): UserAttachmentPayload[] {
+  const images = Array.isArray(item.body.images) ? item.body.images as CrewImage[] : []
+  return images.filter((image) => typeof image?.sha === "string").map(({ sha, name, mime, width, height }) => ({
+    blob: sha, src: crewBlobSrc(threadId, sha), name, mime, width, height, kind: !mime || isPreviewImage(mime) ? "image" : "file",
+  }))
+}
+
+function toViewItems(items: CrewItem[], threadId: string, contextStartSeq?: number): ThreadItem[] {
   let speaker: string | undefined
   const out: ThreadItem[] = []
   for (const item of items) {
@@ -106,7 +118,7 @@ function toViewItems(items: CrewItem[], contextStartSeq?: number): ThreadItem[] 
     if (item.kind === "answer") continue
     if (item.kind === "message" && item.author_kind === "owner") {
       speaker = undefined
-      out.push({ kind: "user_message_chunk", seq: item.seq, pending: item.pending && !item.failure, data: { text: { text: itemText(item) } } })
+      out.push({ kind: "user_message_chunk", seq: item.seq, pending: item.pending && !item.failure, data: { text: { text: itemText(item) }, images: ownerImages(item, threadId) } })
       if (item.failure) out.push({ kind: "crew-post-failed", seq: item.seq + 0.1, data: item.failure })
       continue
     }
@@ -273,19 +285,15 @@ function Conversation({ threadId }: { threadId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const stickRef = useStickToBottom(scrollRef, contentRef, Boolean(provisional) || !itemsQuery.isPending)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-  const dockRef = useRef<HTMLDivElement>(null)
-  const [draft, setDraft] = useState(() => readThreadDraft(threadId))
-  const changeDraft = (value: string) => {
-    setDraft(value)
-    writeThreadDraft(threadId, value)
-  }
   const [to, setTo] = useState(() => readThreadDraft(threadId + "/to"))
-  const [caret, setCaret] = useState(0)
-  const [hintIndex, setHintIndex] = useState(0)
-  const [hintsClosed, setHintsClosed] = useState(false)
-  const [asked, setAsked] = useState(false)
   const unavailable = Boolean(thread.archived_at) || (!known && !provisional && detail.error instanceof ApiError && detail.error.status === 404)
+  const composer = useComposerDraft({
+    key: threadDraftKey(threadId),
+    upload: (file) => uploadBlob(`/api/crew/threads/${encodeURIComponent(threadId)}/blobs`, file),
+    previewSrc: (sha) => crewBlobSrc(threadId, sha),
+    readOnly: unavailable,
+  })
+  const { draft, setDraft, inputRef } = composer
   const postItem = usePostThreadItem(threadId, Boolean(provisional))
   const claim = useClaimThread(threadId, (created) => {
     if (router.state.location.pathname === "/agents/t/" + threadId) {
@@ -306,26 +314,6 @@ function Conversation({ threadId }: { threadId: string }) {
   const firstSeq = items.find((item) => !item.pending)?.seq ?? 1
   const deleteThread = useDeleteThread()
   const [confirmDelete, setConfirmDelete] = useState(false)
-
-  useEffect(() => {
-    const el = dockRef.current
-    if (!el) return
-    const update = () => {
-      scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
-      if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-    }
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
-
-  useEffect(() => {
-    const input = inputRef.current
-    if (!input) return
-    input.style.height = "auto"
-    input.style.height = `${Math.min(input.scrollHeight, 180)}px`
-  }, [draft])
 
   const agents = thread.members
     .map((id) => allAgents.find((agent) => agent.id === id))
@@ -361,36 +349,26 @@ function Conversation({ threadId }: { threadId: string }) {
   const named = mentioned(draft, agents)
   // An @name in the draft wins over the picker, so it never goes to the lead instead.
   const addressee = named.length ? named.map(name).join(", ") : to ? name(to) : firstLabel
-  const hints = hintsClosed ? [] : mentionHints(draft.slice(0, caret), agents.map((agent) => agent.name))
-  const activeHint = Math.min(hintIndex, Math.max(hints.length - 1, 0))
-  const canSend = Boolean(draft.trim()) && !unavailable
-
-  const pickHint = (chosen: ComposerHint) => {
-    setHintIndex(0)
-    insertComposerHint(inputRef.current, draft, caret, chosen, (value, at) => {
-      changeDraft(value)
-      setCaret(at)
-    })
-  }
-
-  const submit = () => {
-    const text = draft.trim()
-    if (!text) return setAsked(true)
+  // The message goes out once its attachments are uploaded; a failed upload stays in the composer with Retry.
+  const send = (input: SendInput) => {
     if (unavailable) return
+    const { text, attachments, uploads = [] } = input
     const targetIds = named.length ? named : to ? [to] : undefined
-    changeDraft("")
-    setAsked(false)
-    setHintsClosed(true)
-    const id = newIntentID()
-    stickRef.current = true
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-    postItem.mutate({ id, text, to: targetIds }, id)
+    setDraft((current) => current.trim() === text ? "" : current)
+    void Promise.all(uploads.map(composer.uploadFile)).then((uploaded) => {
+      composer.setAttachments((current) => current.filter((item) => !attachments.includes(item)))
+      composer.sentUploads(uploads)
+      for (const item of uploads) composer.forgetUpload(item.id)
+      const images = [...attachments, ...uploaded].map(({ sha, name, mime, width, height }) => ({ sha, name, mime, width, height }))
+      const id = newIntentID()
+      postItem.mutate({ id, text, images: images.length ? images : undefined, to: targetIds }, id)
+    }, () => setDraft((current) => current || text))
   }
 
   const contextStartSeq = shown && selectedTurn
     ? (activeReceipt?.context_start_seq ?? items.find((item) => item.kind === "message")?.seq)
     : undefined
-  const viewItems = toViewItems(items, contextStartSeq)
+  const viewItems = toViewItems(items, thread.id, contextStartSeq)
   const workingAgent = thread.working_agent && name(thread.working_agent)
   const activeTurn = itemsQuery.data?.turns?.findLast((turn) => turn.agent_id === thread.working_agent && !turn.ended_at)
   const workSince = Date.parse(activeTurn?.started_at || thread.last_item?.at || thread.updated_at)
@@ -452,7 +430,7 @@ function Conversation({ threadId }: { threadId: string }) {
             )}
             <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
               onQuote={unavailable ? undefined : (text) => {
-                changeDraft(draft + (draft ? "\n\n" : "") + quoteMessage(text) + "\n")
+                setDraft(draft + (draft ? "\n\n" : "") + quoteMessage(text) + "\n")
                 inputRef.current?.focus()
               }}
               custom={(viewItem) => {
@@ -550,94 +528,23 @@ function Conversation({ threadId }: { threadId: string }) {
           </div>
         </div>
 
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col">
-          <div ref={dockRef} className="pointer-events-auto flex w-full flex-col bg-(--bg)">
-            <ThreadAskDock key={asks[0]?.seq} draftKey={threadId + "/answer/" + asks[0]?.seq} asks={asks} agents={allAgents} disabled={unavailable} machineName={machineName}
-              onAnswer={(seq, value) => answerItem.mutate({ seq, value })} />
-            {unavailable && (
-              <div className="px-(--origin) pt-(--s3)">
-                <Banner className="max-w-(--measure)">{thread.archived_at ? "Read-only" : "No such thread."}</Banner>
-              </div>
-            )}
-            <div {...contextActions(() => unavailable ? [] : [{ label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, changeDraft) }])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
-              <div className="flex w-full max-w-(--measure) flex-col">
-                <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
-                  <ComposerHintsMenu id="thread-hints-list" activeIndex={activeHint} title="Agents" hints={hints} onPick={pickHint} />
-                  <div className="flex items-end gap-(--s4) border-b-2 border-(--edge) py-(--s1)">
-                    <div className="relative min-w-0 flex-1">
-                      <textarea
-                        ref={inputRef}
-                        id="thread-message"
-                        data-ui="composer.message"
-                        aria-label="Message"
-                        rows={1}
-                        placeholder="Message"
-                        value={draft}
-                        disabled={unavailable}
-                        aria-controls={hints.length > 0 ? "thread-hints-list" : undefined}
-                        aria-activedescendant={hints.length > 0 ? `thread-hints-list-${activeHint}` : undefined}
-                        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-                        onChange={(event) => {
-                          setAsked(false)
-                          changeDraft(event.currentTarget.value)
-                          setCaret(event.currentTarget.selectionStart)
-                          setHintIndex(0)
-                          setHintsClosed(false)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                          if (hints.length > 0) {
-                            const move = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
-                            if (move) {
-                              event.preventDefault()
-                              setHintIndex(moveHint(activeHint, move, hints.length))
-                              return
-                            }
-                            if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
-                              event.preventDefault()
-                              pickHint(hints[activeHint]!)
-                              return
-                            }
-                            if (event.key === "Escape") {
-                              event.preventDefault()
-                              setHintsClosed(true)
-                              return
-                            }
-                          }
-                          if (event.key === "Enter" && !event.shiftKey ) {
-                            event.preventDefault()
-                            if (!event.repeat) submit()
-                          }
-                        }}
-                        className="relative block field-sizing-content min-h-7 max-h-45 w-full resize-none border-0 bg-transparent py-0.5 text-(length:--t-chat) leading-6 text-(--text) caret-(--signal-text) outline-none! placeholder:text-(--text2)"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      data-ui="composer.send"
-                      aria-disabled={!canSend}
-                      disabled={unavailable}
-                      className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
-                      onClick={submit}
-                    >
-                      Send
-                    </button>
-                  </div>
-                </div>
-                {asked && !draft.trim() && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
-                <div data-slot="composer-controls" className="mt-(--s2) flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small)">
-                  <span className="flex shrink-0 items-center gap-(--s2)">To{" "}
-                    {agents.length > 1 && !named.length ? (
-                      <Picker label="To" className={underlined} value={addressee} current={to}
-                        items={[{ value: "", label: firstLabel }, ...others.map((agent) => ({ value: agent.id, label: agent.name, icon: <Face agent={agent} size={20} /> }))]}
-                        onPick={(value) => { setTo(value); writeThreadDraft(threadId + "/to", value) }} />
-                    ) : <span>{addressee}</span>}
-                  </span>
-                </div>
-              </div>
+        <Composer composer={{ ...composer, send: { mutate: send } }} machine={LOCAL} sessionId={thread.id} parent={idleThread} commands={[]}
+          starting={false} needsUpdate={unavailable} threadScrollRef={scrollRef} stickToBottomRef={stickRef} mentions={agents.map((agent) => agent.name)}
+          to={<span className="flex shrink-0 items-center gap-(--s2)">To{" "}
+            {agents.length > 1 && !named.length ? (
+              <Picker label="To" className={underlined} value={addressee} current={to}
+                items={[{ value: "", label: firstLabel }, ...others.map((agent) => ({ value: agent.id, label: agent.name, icon: <Face agent={agent} size={20} /> }))]}
+                onPick={(value) => { setTo(value); writeThreadDraft(threadId + "/to", value) }} />
+            ) : <span>{addressee}</span>}
+          </span>}>
+          <ThreadAskDock key={asks[0]?.seq} draftKey={threadId + "/answer/" + asks[0]?.seq} asks={asks} agents={allAgents} disabled={unavailable} machineName={machineName}
+            onAnswer={(seq, value) => answerItem.mutate({ seq, value })} />
+          {unavailable && (
+            <div className="px-(--origin) pt-(--s3)">
+              <Banner className="max-w-(--measure)">{thread.archived_at ? "Read-only" : "No such thread."}</Banner>
             </div>
-          </div>
-        </div>
+          )}
+        </Composer>
       </div>
       {shown && selectedTurn && (
         <Inspector threadId={thread.id} members={membersWithTurns} agent={shown} turn={selectedTurn} onPick={inspect} onClose={() => inspect()} />

@@ -55,6 +55,16 @@ describe("responseError", () => {
     expect(error.message).not.toContain("<")
     expect(error.status).toBe(502)
   })
+
+  it("reads structured JSON code and message fields", () => {
+    const error = responseError(
+      new Response(null, { status: 409 }),
+      JSON.stringify({ code: "name_taken", message: "A package named trustmind-eng already exists." }),
+    )
+    expect(error.status).toBe(409)
+    expect(error.code).toBe("name_taken")
+    expect(error.message).toBe("A package named trustmind-eng already exists.")
+  })
 })
 
 describe("one fetch core", () => {

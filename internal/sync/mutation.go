@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -21,6 +22,15 @@ type mutationHeld struct{ path string }
 // called with it does not wait on its own caller; any other caller, in this
 // process or another, waits. It also finishes an interrupted Library restore.
 func LockDefinition(ctx context.Context, root string) (held context.Context, release func() error, err error) {
+	return lockDefinition(ctx, root, false)
+}
+
+// LockArtifactDefinition permits the artifact transaction owner to recover its journal.
+func LockArtifactDefinition(ctx context.Context, root string) (context.Context, func() error, error) {
+	return lockDefinition(ctx, root, true)
+}
+
+func lockDefinition(ctx context.Context, root string, artifactRecovery bool) (held context.Context, release func() error, err error) {
 	path, err := paths.ProjectStateFile(root, "mutation.lock")
 	if err != nil {
 		return ctx, nil, err
@@ -45,6 +55,9 @@ func LockDefinition(ctx context.Context, root string) (held context.Context, rel
 	home, err := paths.UserAgentpackHome()
 	if err == nil {
 		err = library.RecoverDefinition(home, root)
+		if artifactRecovery && errors.Is(err, library.ErrArtifactMovePending) {
+			err = nil
+		}
 	}
 	if err != nil {
 		_ = lock.Close()

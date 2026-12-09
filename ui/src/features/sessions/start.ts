@@ -79,7 +79,9 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
     })
     queryClient.setQueryData<SessionInfo[]>(key, (current) => {
       const replicated = current?.find((row) => row.id === info.id && !row.provisionalStart)
+      const claimed = current?.find((row) => row.id === id)
       return [replicated ?? {
+        project_key: claimed?.project_key, project_origin: claimed?.project_origin, worktree_of: claimed?.worktree_of,
         ...info,
         directory: info.directory || input.directory,
         state: input.view === "terminal" ? { ...info.state, interactive: true } : info.state,
@@ -160,7 +162,10 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
       }
       queryClient.setQueryData<SessionInfo[]>(key, (current) => {
         if (current?.some((row) => row.id === id && row.provisionalStart !== "claim")) return current
-        return [info, ...(current ?? []).filter((row) => row.id !== id)]
+        // Join the folder's project group at once instead of appearing apart and merging later.
+        const sibling = current?.find((row) => row.directory === input.directory && row.node_id === info.node_id && row.project_key)
+        const placed = sibling ? { ...info, project_key: sibling.project_key, project_origin: sibling.project_origin, worktree_of: sibling.worktree_of } : info
+        return [placed, ...(current ?? []).filter((row) => row.id !== id)]
       })
       const text = startSessionBody(input).first_message ?? ""
       const files = (!input.agentSessionId || input.sendOnResume) ? input.files?.map((file) => file.name) : undefined

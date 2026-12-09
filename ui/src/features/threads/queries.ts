@@ -558,18 +558,21 @@ export function useOwner(sessionId: string): CrewAgent | undefined {
 }
 
 type NewThread = { title: string; agents: string[]; lead: string; wanted?: string }
-type ThreadSend = { id: string; text: string; to?: string[]; reply_to?: number }
-const threadDraft = (id: string) => "agentpack:draft:crew/" + id
+/** A file attached to an owner's message, stored with the thread on its gateway. */
+export type CrewImage = { sha: string; name?: string; mime?: string; width?: number; height?: number }
+type ThreadSend = { id: string; text: string; images?: CrewImage[]; to?: string[]; reply_to?: number }
+export const crewBlobSrc = (threadId: string, sha: string) => `/api/crew/threads/${encodeURIComponent(threadId)}/blobs/${sha}` as const
+export const threadDraftKey = (id: string) => "agentpack:draft:crew/" + id
 const pendingKey = (id: string) => sendingKey(LOCAL, "crew-" + id)
 
 export function readThreadDraft(key: string) {
-  try { return sessionStorage.getItem(threadDraft(key)) ?? "" } catch { return "" }
+  try { return sessionStorage.getItem(threadDraftKey(key)) ?? "" } catch { return "" }
 }
 
 export function writeThreadDraft(key: string, value: string) {
   try {
-    if (value) sessionStorage.setItem(threadDraft(key), value)
-    else sessionStorage.removeItem(threadDraft(key))
+    if (value) sessionStorage.setItem(threadDraftKey(key), value)
+    else sessionStorage.removeItem(threadDraftKey(key))
   } catch { /* Storage may be unavailable. */ }
 }
 
@@ -595,9 +598,9 @@ export function threadPlaceholder(id: string, input?: NewThread): CrewThreadSumm
   }
 }
 
-function postThreadMessage(threadId: string, { id: op_id, text, to, reply_to }: ThreadSend) {
+function postThreadMessage(threadId: string, { id: op_id, text, images, to, reply_to }: ThreadSend) {
   return api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}/items`, {
-    method: "POST", body: { op_id, text, to, reply_to }, signal: AbortSignal.timeout(15_000),
+    method: "POST", body: { op_id, text, images, to, reply_to }, signal: AbortSignal.timeout(15_000),
   }).then(readPostItemResult)
 }
 
@@ -775,7 +778,7 @@ export function usePostThreadItem(threadId: string, provisional: boolean) {
 export function optimisticMessage(send: ThreadSend, seq: number): CrewItem {
   return {
     id: "pending-" + send.id, seq, at: new Date().toISOString(), author_kind: "owner", author_id: "owner",
-    kind: "message", body: { text: send.text }, to: send.to ?? [], reply_to: send.reply_to, op_id: send.id, pending: true,
+    kind: "message", body: { text: send.text, images: send.images }, to: send.to ?? [], reply_to: send.reply_to, op_id: send.id, pending: true,
   }
 }
 

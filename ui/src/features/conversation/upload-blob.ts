@@ -10,13 +10,10 @@ export type PendingAttachment = {
   previewUrl: string
 }
 
-export async function uploadConversationBlob(
-  machine: string,
-  sessionId: string,
-  file: File,
-): Promise<PendingAttachment> {
+// Uploads to a chat's (or an agent thread's) blob store at path.
+export async function uploadBlob(path: `/api/${string}`, file: File, machine?: string): Promise<PendingAttachment> {
   // request() turns a proxy's error page (Cloudflare during a restart) into a sentence.
-  const { text } = await request(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/blobs`, { machine, upload: file })
+  const { text } = await request(path, { machine, upload: file })
   let data: { sha?: string; mime?: string }
   try {
     data = JSON.parse(text) as typeof data

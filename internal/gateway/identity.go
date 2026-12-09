@@ -84,6 +84,7 @@ type identityNode struct {
 }
 
 type identityResponse struct {
+	SavedPackages bool         `json:"saved_packages"`
 	Node          identityNode `json:"node"`
 	Auth          string       `json:"auth"`
 	TailscaleUser string       `json:"tailscale_user"`
@@ -100,6 +101,7 @@ func (g *Gateway) identity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	network.WriteJSON(w, identityResponse{
+		SavedPackages: true,
 		Node:          identityNode{Main: roles.MainNode != "" && roles.MainNode == self.ID, ID: self.ID, Name: self.displayName(), OS: runtime.GOOS, Version: g.options.Version, Schema: replicationVersion},
 		Auth:          g.auth.email(r),
 		TailscaleUser: self.User,

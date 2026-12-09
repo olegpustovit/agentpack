@@ -33,6 +33,8 @@ import (
 var (
 	gitTimeout     = 15 * time.Second
 	gitSlowTimeout = 2 * time.Minute
+	// A large repository with Git LFS files takes minutes to clone and check out.
+	gitCloneTimeout = 30 * time.Minute
 )
 
 // worktreeIncludes are copied from the main folder when Git ignores them, besides .worktreeinclude.
@@ -88,6 +90,8 @@ func runGitIO(ctx context.Context, timeout time.Duration, dir string, env []stri
 	}
 	command := exec.CommandContext(ctx, exe, append([]string{"-C", dir}, args...)...)
 	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
+	// A killed git can leave a child (an LFS filter, a hook) holding its pipes open.
+	command.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	command.Stdin = input

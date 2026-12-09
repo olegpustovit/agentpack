@@ -305,7 +305,7 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["agent_snapshots"])).toEqual([["agent-snapshot"]])
     expect(stateFamilies(["omp_settings"])).toEqual([["omp-settings"]])
     expect(stateFamilies(["agent_credentials"])).toEqual([["agents"]])
-    expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["drafts"]])
+    expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["library", "catalog"], ["drafts"]])
     expect(stateFamilies(["node_settings"])).toContainEqual(["settings"])
     expect(stateFamilies(["app_instances"])).toEqual([["project-apps"]])
     expect(stateFamilies(["project_app_configs", "project_app_secret_bindings"])).toEqual([["project-apps"]])

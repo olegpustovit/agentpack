@@ -315,17 +315,18 @@ type optionalFile struct {
 }
 
 type restoreJournal struct {
-	PackEject     *PackEject  `json:"pack_eject,omitempty"`
-	EjectManifest []byte      `json:"eject_manifest,omitempty"`
-	EjectLock     []byte      `json:"eject_lock,omitempty"`
-	PackFold      *PackFold   `json:"pack_fold,omitempty"`
-	Project       string      `json:"project"`
-	Manifest      []byte      `json:"manifest"`
-	Lock          []byte      `json:"lock"`
-	HadManifest   bool        `json:"had_manifest"`
-	HadLock       bool        `json:"had_lock"`
-	ManifestMode  os.FileMode `json:"manifest_mode"`
-	LockMode      os.FileMode `json:"lock_mode"`
+	ArtifactOperation string      `json:"artifact_operation,omitempty"`
+	PackEject         *PackEject  `json:"pack_eject,omitempty"`
+	EjectManifest     []byte      `json:"eject_manifest,omitempty"`
+	EjectLock         []byte      `json:"eject_lock,omitempty"`
+	PackFold          *PackFold   `json:"pack_fold,omitempty"`
+	Project           string      `json:"project"`
+	Manifest          []byte      `json:"manifest"`
+	Lock              []byte      `json:"lock"`
+	HadManifest       bool        `json:"had_manifest"`
+	HadLock           bool        `json:"had_lock"`
+	ManifestMode      os.FileMode `json:"manifest_mode"`
+	LockMode          os.FileMode `json:"lock_mode"`
 }
 
 func (s *Store) journalPath(project string) (string, error) {
@@ -398,6 +399,9 @@ func (s *Store) Recover(directory string) error {
 	var journal restoreJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
 		return fmt.Errorf("parse interrupted restore journal")
+	}
+	if journal.ArtifactOperation != "" {
+		return ErrArtifactMovePending
 	}
 	if err := validateJournal(data, journal, root); err != nil {
 		return err
@@ -472,6 +476,9 @@ func PendingRestore(home, directory string) (bool, error) {
 	var journal restoreJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
 		return false, fmt.Errorf("parse interrupted restore journal")
+	}
+	if journal.ArtifactOperation != "" {
+		return true, nil
 	}
 	if err := validateJournal(data, journal, project); err != nil {
 		return false, err
@@ -766,4 +773,46 @@ func (s *Store) RecoverPackEject(eject PackEject, committed bool, restoreIndex f
 
 func unchangedEjectFile(current []byte, present bool, original []byte, existed bool, target []byte) bool {
 	return present == existed && bytes.Equal(current, original) || present && bytes.Equal(current, target)
+}
+
+// ArtifactTransactions locates checkout-local journals outside the worktree.
+func (s *Store) ArtifactTransactions(checkout string) string {
+	return filepath.Join(s.root, transactionsDir, "artifacts", fmt.Sprintf("%x", sha256.Sum256([]byte(checkout))))
+}
+
+var ErrArtifactMovePending = errors.New("a project artifact move needs recovery; retry the operation on the project page")
+
+// GuardArtifactMove reserves the existing definition-journal slot. Launches
+// and unrelated mutations fail closed if an artifact operation is interrupted.
+func (s *Store) GuardArtifactMove(definition, operation string, active bool) error {
+	if len(operation) != 32 || !validDigest(operation+operation) {
+		return fmt.Errorf("invalid artifact operation")
+	}
+	path, err := s.journalPath(definition)
+	if err != nil {
+		return err
+	}
+	data, err := readRegular(path)
+	if err == nil {
+		var existing restoreJournal
+		if json.Unmarshal(data, &existing) != nil || existing.Project != definition || existing.ArtifactOperation != operation {
+			return ErrPreviewChanged
+		}
+		if !active {
+			return removeDurable(path)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) || !active {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	// Omit restore-only fields so an older reader also refuses to use this definition.
+	marker, err := json.Marshal(map[string]string{"project": definition, "artifact_operation": operation})
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, marker, 0o600)
 }

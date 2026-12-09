@@ -147,6 +147,8 @@ describe("MCP calls", () => {
     expect(mcpLabel({ server: "agentpack", tool: "wait" }, { task_ids: ["t_1", "t_2"] }, names, String)).toEqual(["Waited for", "2 tasks"])
     expect(mcpLabel({ server: "agentpack", tool: "wait" }, { session_ids: ["session-c501"], task_ids: ["t_1"] }, names, String)).toEqual(["Waited for", "Images not rendered, 1 task"])
     expect(mcpLabel({ server: "agentpack", tool: "install_package" }, { spec: "github:org/skill", directory: "/work/agentpack" }, names, String)).toEqual(["Installed", "github:org/skill in agentpack"])
+    expect(mcpLabel({ server: "agentpack", tool: "save_project_package" }, { name: "trustmind-evals", directory: "/work/trustmind", items: [] }, names, String)).toEqual(["Saved", "trustmind-evals to the Library from trustmind"])
+    expect(mcpLabel({ server: "agentpack", tool: "install_package" }, { spec: "library/9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c", directory: "/work/alpha" }, names, String)).toEqual(["Installed", "a Library package in alpha"])
     expect(mcpLabel({ server: "agentpack", tool: "get_issue" }, { fingerprint: "fp_1234" }, names, String)).toEqual(["Read issue", "fp_1234"])
     expect(mcpLabel({ server: "agentpack", tool: "resolve_issue" }, { fingerprint: "fp_1234", version: "0.14.5" }, names, String)).toEqual(["Resolved issue", "fp_1234"])
     expect(mcpLabel({ server: "agentpack", tool: "get_trace" }, { trace_id: "abcdef012345" }, names, String)).toEqual(["Read a trace", "abcdef012345"])

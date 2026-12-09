@@ -148,7 +148,7 @@ func (worker *WorkerHTTP) RegisterConversation(mux *http.ServeMux) {
 	mux.HandleFunc("POST /conversation/config", worker.receiveConfig)
 	mux.HandleFunc("POST /conversation/show", worker.receiveShow)
 	mux.HandleFunc("GET /blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		serveSessionBlob(w, r, worker.SessionDir, r.PathValue("sha"))
+		ServeSessionBlob(w, r, worker.SessionDir, r.PathValue("sha"))
 	})
 	mux.HandleFunc("POST /conversation/blobs", func(w http.ResponseWriter, r *http.Request) {
 		worker.blobMu.Lock()

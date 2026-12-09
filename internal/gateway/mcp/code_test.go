@@ -165,6 +165,13 @@ func TestToolCatalogMatchesList(t *testing.T) {
 			names := map[string]bool{}
 			for _, tool := range listed.Tools {
 				names[tool.Name] = true
+				if tool.Name == "save_project_package" && (!tool.Annotations.IdempotentHint || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint) {
+					t.Fatalf("save annotations: %+v", tool.Annotations)
+				}
+				if tool.Name == "list_project_artifacts" && !tool.Annotations.ReadOnlyHint {
+					t.Fatalf("list annotations: %+v", tool.Annotations)
+				}
+
 				// Only execute skips Claude Code's tool search.
 				if loaded := tool.Meta["anthropic/alwaysLoad"] == true; loaded != (tool.Name == "execute") {
 					t.Fatalf("%s alwaysLoad=%v", tool.Name, loaded)

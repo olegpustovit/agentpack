@@ -4,21 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 const chainLimit = 4
 
 type postInput struct {
-	OpID    string   `json:"op_id"`
-	Text    string   `json:"text"`
-	To      []string `json:"to"`
-	ReplyTo int64    `json:"reply_to"`
+	OpID    string              `json:"op_id"`
+	Text    string              `json:"text"`
+	Images  []runtimecrew.Image `json:"images"`
+	To      []string            `json:"to"`
+	ReplyTo int64               `json:"reply_to"`
 }
 
 type postResult struct {
@@ -63,10 +66,25 @@ func routeAgent(to []string, reply state.CrewItem, open []state.CrewItem, lead s
 }
 
 func (s *Service) post(ctx context.Context, account, thread string, in postInput) (postResult, error) {
-	if strings.TrimSpace(in.Text) == "" || len(in.Text) > 64<<10 || !validOwnerOp(in.OpID) || in.ReplyTo < 0 {
+	if strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 || len(in.Text) > 64<<10 || !validOwnerOp(in.OpID) || in.ReplyTo < 0 || len(in.Images) > network.MaxPromptImages {
 		return postResult{}, state.ErrCrewInvalid
 	}
-	item := state.CrewItem{ThreadID: thread, AuthorKind: "owner", Kind: "message", Body: jsonBody(map[string]string{"text": in.Text}), OpID: in.OpID, To: in.To, ReplyTo: in.ReplyTo}
+	for i, image := range in.Images {
+		sha, err := network.ValidateBlobSHA(image.Sha)
+		if err != nil || image.Width < 0 || image.Height < 0 || len(image.Mime) > 128 {
+			return postResult{}, state.ErrCrewInvalid
+		}
+		// Uploaded to this thread first, so the turn can hand it to the agent's chat.
+		if _, err := os.Stat(network.BlobPath(runtimecrew.ThreadBlobDir(s.Home, thread), sha)); err != nil {
+			return postResult{}, state.ErrCrewInvalid
+		}
+		in.Images[i] = runtimecrew.Image{Sha: sha, Name: network.SanitizePromptImageName(image.Name), Mime: image.Mime, Width: image.Width, Height: image.Height}
+	}
+	body := map[string]any{"text": in.Text}
+	if len(in.Images) > 0 {
+		body["images"] = in.Images
+	}
+	item := state.CrewItem{ThreadID: thread, AuthorKind: "owner", Kind: "message", Body: jsonBody(body), OpID: in.OpID, To: in.To, ReplyTo: in.ReplyTo}
 	saved, turn, err := s.store.RouteCrewMessage(ctx, account, item, routeAgent)
 	return routed(saved, turn), err
 }

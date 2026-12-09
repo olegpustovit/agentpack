@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -32,6 +33,9 @@ func (g *Gateway) registerProjects(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/projects", g.serveProjects)
 	mux.HandleFunc("POST /api/projects/pack", g.serveProjectPack)
 	mux.HandleFunc("GET /api/projects/files", g.serveProjectFiles)
+	mux.HandleFunc("GET /api/projects/artifacts", g.serveProjectArtifacts)
+	mux.HandleFunc("POST /api/projects/artifacts/extract", g.serveExtractProjectArtifacts)
+	mux.HandleFunc("POST /api/projects/artifacts/put-back", g.servePutBackProjectArtifacts)
 	mux.HandleFunc("GET /api/folders", g.serveFolders)
 	mux.HandleFunc("POST /api/folders", serveCreateFolder)
 	mux.HandleFunc("GET /api/folders/found", g.serveFoundFolders)
@@ -107,7 +111,15 @@ func (g *Gateway) serveInstallPackage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "choose a recent folder and package", 400)
 		return
 	}
+	isLibrary := strings.HasPrefix(strings.TrimSpace(input.Spec), cache.LibraryModulePrefix)
+	if isLibrary && !g.allowProjectArtifacts(w, r) {
+		return
+	}
 	if err := g.options.Install(r.Context(), input.Directory, input.Spec, input.Restart == nil || *input.Restart, input.PreviewDigest); err != nil {
+		if isLibrary {
+			writeProjectArtifactError(w, r, err)
+			return
+		}
 		if errors.Is(err, registry.ErrPreviewChanged) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -657,7 +669,11 @@ func checkoutContaining(checkouts map[string]int, dir string) string {
 // Browser project actions can select checkouts discovered through a verified recent repository.
 func (g *Gateway) knownProjectCheckout(ctx context.Context, directory string) bool {
 	actor, _ := session.ActorFrom(ctx)
-	if !actor.CanStartNewFolder() || !folderMarker(directory, ".git") {
+	return actor.CanStartNewFolder() && g.recognizedProjectCheckout(ctx, directory)
+}
+
+func (g *Gateway) recognizedProjectCheckout(ctx context.Context, directory string) bool {
+	if !filepath.IsAbs(directory) || !folderMarker(directory, ".git") {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)

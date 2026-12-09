@@ -472,6 +472,14 @@ func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	if query.Get("lfs") == "1" {
+		w.Header().Set("Content-Type", moveLFSContentType)
+		if err := writeMoveLFS(r.Context(), st.top, st.head, moveRefPrefix+st.id, w); err != nil {
+			obs.From(r.Context()).Fail(err)
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
 	if query.Get("includes") == "1" {
 		w.Header().Set("Content-Type", "application/x-tar")
 		if err := writeMoveIncludes(r.Context(), st.top, w); err != nil {
@@ -718,9 +726,16 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	if _, err := runGit(ctx, gitTimeout, top, "update-ref", snapshotRef, snap); err != nil {
 		return moveReady{}, err
 	}
+	if err := g.fetchMoveLFS(ctx, from, account, offer.ID, top, offer.Head, snap); err != nil {
+		return moveReady{}, fmt.Errorf("transfer Git LFS objects: %w", err)
+	}
 	if fromBundle {
 		// A project made from a bundle starts at the chat's commit, so it has a branch to make worktrees from.
-		if _, err := runGit(ctx, gitSlowTimeout, top, "reset", "--quiet", "--hard", offer.Head); err != nil {
+		args := []string{"reset", "--quiet", "--hard", offer.Head}
+		if offer.Origin != "" {
+			args = append([]string{"-c", "remote.origin.url=" + offer.Origin}, args...)
+		}
+		if _, err := runGitEnv(ctx, gitSlowTimeout, top, gitHubGitEnv(offer.Origin, offer.Origin, token), args...); err != nil {
 			return moveReady{}, err
 		}
 		if offer.Origin != "" {
@@ -806,7 +821,12 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		args = append([]string{"clone", "--quiet"}, cloneArgs...)
 		args = append(args, "--", origin, dir)
 	}
-	if _, err := runGitEnv(ctx, gitSlowTimeout, root, env, args...); err != nil {
+	_, statErr := os.Lstat(dir)
+	if _, err := runGitEnv(ctx, gitCloneTimeout, root, env, args...); err != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			// A clone cut short would otherwise be reused as the project's checkout.
+			_ = os.RemoveAll(dir)
+		}
 		return "", false, err
 	}
 	top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")

@@ -100,11 +100,11 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 	turn, err = g.store.ClaimCrewTurn(ctx, "owner", turn.ID, time.Now())
 	check(err)
 	binding := crew.Binding{AccountID: "owner", ThreadID: thread.ID, AgentID: agent.ID, TurnID: turn.ID, Attempt: turn.Attempt}
-	first, err := g.RunCrewTurn(ctx, agent, "claude", "", func(_ context.Context, _, model string) (string, error) {
+	first, err := g.RunCrewTurn(ctx, agent, "claude", "", func(_ context.Context, _, model string) (string, []crew.Image, error) {
 		if model != "default-model" {
 			t.Fatalf("model = %q", model)
 		}
-		return "run", nil
+		return "run", nil, nil
 	}, binding)
 	check(err)
 	if first.Message != "ready" || first.SessionID == "" {
@@ -137,7 +137,7 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 		case <-turnCtx.Done():
 		}
 	}()
-	second, err := g.RunCrewTurn(turnCtx, agent, "claude", "", func(context.Context, string, string) (string, error) { return "hold", nil }, binding)
+	second, err := g.RunCrewTurn(turnCtx, agent, "claude", "", func(context.Context, string, string) (string, []crew.Image, error) { return "hold", nil, nil }, binding)
 	g.starting.Wait()
 	if !errors.Is(err, context.Canceled) || second.SessionID != first.SessionID || starts != 1 || cancels.Load() != 1 {
 		t.Fatalf("starts=%d cancels=%d first=%s second=%s err=%v", starts, cancels.Load(), first.SessionID, second.SessionID, err)
