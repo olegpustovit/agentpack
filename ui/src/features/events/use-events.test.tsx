@@ -307,6 +307,8 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["agent_credentials"])).toEqual([["agents"]])
     expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["drafts"]])
     expect(stateFamilies(["node_settings"])).toContainEqual(["settings"])
+    expect(stateFamilies(["app_instances"])).toEqual([["project-apps"]])
+    expect(stateFamilies(["project_app_configs", "project_app_secret_bindings"])).toEqual([["project-apps"]])
     expect(stateFamilies(["agent_defaults"])).toEqual([["agent-defaults"]])
     expect(stateFamilies(["crew_agents"])).toEqual([["crew", "agents"]])
     expect(stateFamilies(["crew_items", "crew_turns"])).toEqual([["crew", "threads"], ["crew", "thread-items"], ["crew", "receipt"]])
@@ -314,8 +316,8 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["crew_wakes"])).toEqual([["crew", "wakes"]])
     expect(stateFamilies(["crew_threads"])).toEqual([["crew", "threads"], ["crew", "thread"]])
     expect(stateFamilies(["crew_future_table"])).toEqual([["crew"]])
-    expect(stateFamilies(undefined)).toHaveLength(21)
-    expect(stateFamilies(["a_future_table"])).toHaveLength(21)
+    expect(stateFamilies(undefined)).toHaveLength(22)
+    expect(stateFamilies(["a_future_table"])).toHaveLength(22)
   })
 
   // internal/state TestReplicatedTablesMatchUIList keeps the JSON in step with the schema.

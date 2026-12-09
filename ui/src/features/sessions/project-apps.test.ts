@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { mcpLabel } from "@/features/conversation/tool-title"
 import { applyChange, failedLine } from "./project-apps"
+import { readProjectApps } from "@/lib/validate"
 
 const data = () => ({
   apps: [{ name: "web", run: "bun run dev", instance: { state: "running" as const, url: "http://localhost:4000/" } }],
@@ -49,4 +50,10 @@ describe("project apps", () => {
     expect(label("define_app", { name: "web", app: null })).toEqual(["Removed app", "web"])
     expect(label("set_project_env", { name: "GITHUB_TOKEN", entry: { secret: true } })).toEqual(["Set", "GITHUB_TOKEN"])
   })
+})
+
+
+it("reads gateway apps payloads", () => {
+  const data = readProjectApps({ source: "folded", apps: [{ name: "web", run: "bun run dev", instance: { state: "running", url: "http://localhost:1/" } }], env: [{ name: "A", value: "1" }] })
+  expect(data.apps[0]?.instance?.url).toBe("http://localhost:1/")
 })

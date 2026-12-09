@@ -8,7 +8,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { connectionsQuery } from "@/features/settings/connections-model"
 import { Group } from "@/features/system/row"
-import { api, errorText, routeMissing, traceOf } from "@/lib/api"
+import { LOCAL, api, errorText, routeMissing, traceOf } from "@/lib/api"
+import { reconnectDelay } from "@/features/events/use-events"
+import { readProjectApps } from "@/lib/validate"
 import { hud, useCopied } from "@/lib/hud"
 import { useIntent } from "@/lib/intent"
 import { cn } from "@/lib/utils"
@@ -27,11 +29,7 @@ type Apps = { source?: "folded" | "repo" | "snapshot"; apps: ProjectApp[]; env: 
 
 export const appsQuery = (machine: string, directory: string) => queryOptions({
   queryKey: ["project-apps", machine, directory],
-  // shortcut: shapes are trusted as SPEC.md writes them; add validate.ts readers with the real route.
-  queryFn: async ({ signal }): Promise<Apps> => {
-    const reply = await api<Partial<Apps>>("/api/projects/apps", { machine, query: { directory }, signal })
-    return { source: reply?.source, apps: reply?.apps ?? [], env: reply?.env ?? [] }
-  },
+  queryFn: async ({ signal }): Promise<Apps> => readProjectApps(await api<unknown>("/api/projects/apps", { machine, query: { directory }, signal })) as Apps,
 })
 
 const busy = (state?: AppState) => state === "preparing" || state === "starting" || state === "stopping"
@@ -175,7 +173,7 @@ export function AppsGroup({ machine, machineName, directory }: { machine: string
                 </MenuContent>
               </Menu>}
             </Row>
-            {showing && <AppLogs machine={machine} directory={directory} name={app.name} />}
+            {showing && <AppLogs machine={machine} directory={directory} name={app.name} runId={instance.run_id} />}
             {copies.map((copy) => {
               const key = `${app.name}@${copy.directory}`
               return (
@@ -187,7 +185,7 @@ export function AppsGroup({ machine, machineName, directory }: { machine: string
                     {!readOnly && copy.state !== "stopping" && <button type="button" aria-label={`Stop ${app.name} on ${copy.branch}`} className={quiet}
                       onClick={() => change.mutate({ kind: "stop", app: app.name, directory: copy.directory })}>Stop</button>}
                   </Row>
-                  {logs === key && <AppLogs machine={machine} directory={copy.directory} name={app.name} />}
+                  {logs === key && <AppLogs machine={machine} directory={copy.directory} name={app.name} runId={copy.run_id} />}
                 </div>
               )
             })}
@@ -204,31 +202,86 @@ export function AppsGroup({ machine, machineName, directory }: { machine: string
   )
 }
 
-// The latest run's output, secrets redacted by the worker. It shares the apps reply's key, so every pushed
-// app change rereads it (no polling while events are live), and stays at the end unless the reader scrolled up.
-function AppLogs({ machine, directory, name }: { machine: string; directory: string; name: string }) {
-  const logs = useQuery({
-    queryKey: [...appsQuery(machine, directory).queryKey, "logs", name],
-    queryFn: ({ signal }) => api<{ text: string; truncated?: boolean }>(`/api/projects/apps/${path(name)}/logs`, { machine, query: { directory, max_bytes: "32768" }, signal }),
-  })
+// Live output while Logs is open: follow=1 SSE appends redacted chunks after the tail.
+function AppLogs({ machine, directory, name, runId }: { machine: string; directory: string; name: string; runId?: string }) {
+  const [text, setText] = useState("")
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<unknown>()
+  const [generation, setGeneration] = useState(0)
   const [copied, copy] = useCopied()
   const box = useRef<HTMLPreElement>(null)
   const atEnd = useRef(true)
-  const text = logs.data?.text ?? ""
   useEffect(() => {
     if (atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight
   }, [text])
+  useEffect(() => {
+    setText("")
+    setLoading(true)
+    setError(undefined)
+    let source: EventSource | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let idle: ReturnType<typeof setTimeout> | undefined
+    let attempt = 0
+    let sawLine = false
+    const close = () => {
+      clearTimeout(retry)
+      clearTimeout(idle)
+      source?.close()
+      source = undefined
+    }
+    const open = () => {
+      if (source) return
+      const url = new URL(`/api/projects/apps/${path(name)}/logs`, location.origin)
+      url.searchParams.set("directory", directory)
+      url.searchParams.set("follow", "1")
+      url.searchParams.set("max_bytes", "32768")
+      if (machine && machine !== LOCAL) url.searchParams.set("node", machine)
+      source = new EventSource(url)
+      source.addEventListener("line", (event: MessageEvent<string>) => {
+        sawLine = true
+        setLoading(false)
+        setError(undefined)
+        setText((current) => current + event.data)
+      })
+      source.onopen = () => {
+        attempt = 0
+        idle = setTimeout(() => setLoading(false), 400)
+      }
+      source.onerror = () => {
+        if (source?.readyState !== EventSource.CLOSED) return
+        close()
+        attempt += 1
+        if (attempt > 4 && !sawLine) {
+          setLoading(false)
+          setError(new Error("Couldn't stream logs"))
+          return
+        }
+        retry = setTimeout(open, reconnectDelay(attempt - 1))
+      }
+    }
+    const onHide = () => {
+      if (document.visibilityState === "hidden") close()
+      else open()
+    }
+    document.addEventListener("visibilitychange", onHide)
+    open()
+    return () => {
+      document.removeEventListener("visibilitychange", onHide)
+      close()
+    }
+  }, [machine, directory, name, runId, generation])
+  const showOutput = text || (!loading && !error)
   return (
     <section aria-label={`Logs of ${name}`} className="mb-(--s3) flex flex-col">
-      {logs.isPending ? <RowSkeleton />
-        : logs.isError ? <FieldError>{`Couldn't load logs. ${errorText(logs.error)}`} <button type="button" className={word} onClick={() => void logs.refetch()}>Retry</button>{traceOf(logs.error) && <> · Trace {traceOf(logs.error)}</>}</FieldError>
-        : <>
+      {loading && !text ? <RowSkeleton /> : null}
+      {error && !text ? <FieldError>{`Couldn't load logs. ${errorText(error)}`} <button type="button" className={word} onClick={() => setGeneration((n) => n + 1)}>Retry</button>{traceOf(error) && <> · Trace {traceOf(error)}</>}</FieldError> : null}
+      {showOutput ? <>
           <pre ref={box} tabIndex={0} onScroll={(event) => { const el = event.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24 }}
             className="max-h-[min(360px,50vh)] min-h-(--row-h-2) overflow-auto bg-(--surface) p-(--s4) font-(family-name:--mono) text-(length:--t-meta) leading-relaxed whitespace-pre-wrap wrap-anywhere">
             {text || "No output yet"}
           </pre>
           {text && <button type="button" className={cn(word, "self-end")} onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>}
-        </>}
+        </> : null}
     </section>
   )
 }
