@@ -116,6 +116,11 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 	if slices.ContainsFunc(listed, func(info session.SessionInfo) bool { return info.ID == first.SessionID }) {
 		t.Fatal("turn chat appeared in the Build list")
 	}
+	recent, err := network.RecentIn(ctx, g.store.Reader)
+	check(err)
+	if len(recent) != 0 {
+		t.Fatalf("agent workspace appeared in recent folders: %+v", recent)
+	}
 	_, err = g.store.FinishCrewTurn(ctx, "owner", turn.ID, turn.Attempt, state.CrewTurnExecution{Status: "completed"}, time.Now())
 	check(err)
 	_, turn, err = g.store.AppendItemAndEnqueue(ctx, "owner", state.CrewItem{ThreadID: thread.ID, AuthorKind: "owner", Kind: "message", Body: json.RawMessage(`{"text":"Continue"}`), OpID: "next"}, state.CrewTurn{AgentID: agent.ID})
@@ -193,5 +198,24 @@ func TestCrewReplyUsesOnlyTheFinalParentMessageOfItsPrompt(t *testing.T) {
 	}
 	if !reply.apply(acp.LogEntry{Kind: "turn_end", Payload: json.RawMessage(`{"stopReason":"end_turn"}`)}) || reply.failure != nil || reply.message.String() != "Final answer" {
 		t.Fatalf("reply = %q, error = %v", reply.message.String(), reply.failure)
+	}
+}
+
+func TestCrewReplyRereadsMessageRowsThatGrewAfterFirstRead(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	insert := func(seq int64, kind, payload string) {
+		t.Helper()
+		body := network.MustRawJSON(acp.LogEntry{Seq: seq, Kind: kind, Payload: json.RawMessage(payload)})
+		if _, err := g.store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES ('s',?,?) ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body", seq, string(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, "prompt", `{"queueId":"q"}`)
+	insert(2, "agent_message_chunk", `{"text":{"text":"Online:"}}`)
+	// The store coalesced later chunks into the same row before the turn ended.
+	insert(2, "agent_message_chunk", `{"text":{"text":"Online: all five machines on .263"}}`)
+	insert(3, "turn_end", `{"stopReason":"end_turn"}`)
+	if got := g.finalCrewReply(t.Context(), "s", "q", 0); got.message.String() != "Online: all five machines on .263" || got.failure != nil {
+		t.Fatalf("reply = %q, %v", got.message.String(), got.failure)
 	}
 }

@@ -21,11 +21,14 @@ func Recent(home string) ([]session.SessionInfo, error) {
 	return RecentIn(context.Background(), store.Reader)
 }
 
+// NotCrewTurnChat keeps crew turn chats, which live in agent workspaces, out of folder and chat lists.
+const NotCrewTurnChat = " AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0"
+
 // RecentIn reads recent launches from an open store; the gateway passes its own.
 func RecentIn(ctx context.Context, db *sql.DB) ([]session.SessionInfo, error) {
 	entries, err := session.QuerySessions(ctx, db, `SELECT `+session.SessionColumns+` FROM (
         SELECT *,row_number() OVER (PARTITION BY directory,harness,mode ORDER BY last_used DESC,id DESC) AS rank
-        FROM sessions WHERE node_id=`+state.LocalNodeSQL+` AND hidden=0 AND transport<>'shell' AND directory<>''
+        FROM sessions WHERE node_id=`+state.LocalNodeSQL+` AND hidden=0 AND transport<>'shell' AND directory<>''`+NotCrewTurnChat+`
     ) WHERE rank=1 ORDER BY last_used DESC,id DESC LIMIT 100`)
 	for i := range entries {
 		entries[i].ID = ""

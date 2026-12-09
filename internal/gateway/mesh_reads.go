@@ -122,7 +122,7 @@ type sessionHistoryPage struct {
 	Next     string                `json:"next"`
 }
 
-const buildListFilter = " AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0"
+const buildListFilter = network.NotCrewTurnChat
 
 const sessionHistorySelect = "SELECT " + session.SessionColumns + " FROM sessions WHERE hidden=0 AND transport='acp' AND parent_id=''" + buildListFilter
 const sessionHistoryBefore = " AND (last_used,id)<(?,?)"

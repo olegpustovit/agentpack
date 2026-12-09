@@ -87,6 +87,9 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 			return out, errors.Join(err, g.stopCrewPrompt(ctx, record, queueID, startCursor))
 		}
 		if done {
+			if final := g.finalCrewReply(ctx, info.ID, queueID, startCursor); final.started {
+				reply = final
+			}
 			out.Usage, out.Message = reply.usage, strings.ToValidUTF8(reply.message.String(), "�")
 			return out, reply.failure
 		}
@@ -284,6 +287,18 @@ func (r *crewChatReply) apply(entry acp.LogEntry) (done bool) {
 		return true
 	}
 	return false
+}
+
+// finalCrewReply rereads the turn: streamed message rows grow in place after they are first read.
+func (g *Gateway) finalCrewReply(ctx context.Context, id, queueID string, from int64) crewChatReply {
+	final := crewChatReply{queueID: queueID}
+	for {
+		last := from
+		done, err := g.readCrewReply(ctx, id, &from, &final)
+		if err != nil || done || from == last {
+			return final
+		}
+	}
 }
 
 func (g *Gateway) readCrewReply(ctx context.Context, id string, cursor *int64, reply *crewChatReply) (bool, error) {
