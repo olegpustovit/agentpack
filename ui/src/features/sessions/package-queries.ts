@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { queryOptions } from "@tanstack/react-query"
 import { api } from "@/lib/api"
-import type { Agentpack, AgentpackWithRevisions, Catalog, Draft, Package, ReplicationPeers } from "@/lib/api-types"
+import type { Agentpack, AgentpackWithRevisions, Catalog, Draft, Package, ProjectArtifacts, ReplicationPeers } from "@/lib/api-types"
 
 const FIVE_MINUTES = 5 * 60 * 1000
 
@@ -45,6 +45,20 @@ export const catalogQuery = (q: string) =>
     },
     staleTime: 60 * 60 * 1000,
     placeholderData: (previous) => previous,
+  })
+
+// What the checkout keeps in .claude/ and .agents/. An older peer answers 404 and the page shows nothing.
+export const artifactsQuery = (machine: string, directory: string) =>
+  queryOptions({
+    queryKey: ["m", machine, "artifacts", directory],
+    queryFn: async (): Promise<ProjectArtifacts> => {
+      const value = await api<Partial<ProjectArtifacts> | undefined>("/api/projects/artifacts", { machine, query: { directory } })
+      const items = Array.isArray(value?.items) ? value.items.filter((item) => typeof item?.id === "string")
+        .map((item) => ({ ...item, paths: item.paths ?? [], blockers: item.blockers ?? [], duplicates: item.duplicates ?? [], saved: item.saved ?? [] })) : []
+      return { directory, items, extracted: Array.isArray(value?.extracted) ? value.extracted : [], extraction: { allowed: value?.extraction?.allowed === true } }
+    },
+    staleTime: FIVE_MINUTES,
+    retry: false,
   })
 
 export const draftsQuery = queryOptions({

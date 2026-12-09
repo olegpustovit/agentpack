@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
+import { RowSkeleton, Working } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { ProjectGitGroup } from "@/features/git-identities/commits-as"
 import { identitiesQuery } from "@/features/git-identities/model"
@@ -11,14 +11,14 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { installMCP, installPackage } from "@/features/sessions/package-mutations"
 import type { LibraryProject, PackageItem } from "@/features/sessions/package-model"
-import { agentpacksQuery, catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
+import { agentpacksQuery, artifactsQuery, catalogQuery, packagesQuery, useSettled } from "@/features/sessions/package-queries"
 import { useLibrary } from "@/features/sessions/use-library"
 import { useMachines } from "@/features/machines/queries"
 import { connectionsQuery, serverName } from "@/features/settings/connections-model"
 import { api, ApiError, errorText, routeMissing, traceOf } from "@/lib/api"
 import type { CatalogItem, MCPServerInput, ProjectMCP, ProjectPackage } from "@/lib/api-types"
 import { basename, harnessName, shortAge } from "@/lib/format"
-import { useIntent } from "@/lib/intent"
+import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { Group } from "@/features/system/row"
@@ -26,6 +26,8 @@ import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-si
 import { loginPatch, putSettings, type Patch } from "./project-settings"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { useProjectPack } from "./project-pack"
+import { Row } from "./project-row"
+import { counted, LocalGroup, type LocalChange } from "./local-items"
 import { mergeProjects, placeKey } from "./rules"
 import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions } from "./queries"
 import { projectDirectory } from "./git"
@@ -33,7 +35,8 @@ import { lastActivity, sessionLabel } from "./group"
 import { sessionGlyphState, sessionStatusWord } from "./session-status"
 import { hero, meta as metaText, pane, quiet, word , primary } from "./galley"
 
-const shortSource = (module: string) => module.replace(/^github\.com\//i, "")
+// Saved from a project's own skills: library/<id>.
+const shortSource = (module: string) => module.startsWith("library/") ? "Library" : module.replace(/^github\.com\//i, "")
 const moduleOf = (spec: string) => spec.split("@")[0]!.toLowerCase()
 // A server is named for agents by the project; anything that runs it from a package manager or a container is a command.
 const mcpNamePattern = /^[a-z0-9_-]+$/i
@@ -111,6 +114,7 @@ type ProjectChange = {
   step?: string
   pasted?: string
   outcome?: { message: string; undo: () => Promise<unknown> }
+  local?: LocalChange
 }
 
 const kindLabel = { skill: "Skill", plugin: "Plugin", mcp: "MCP server" }
@@ -142,6 +146,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const search = useSettled(text.trim())
   const catalog = useQuery(catalogQuery(search))
   const catalogLoading = search !== text.trim() || catalog.isPending || catalog.isPlaceholderData
+  const artifacts = useQuery({ ...artifactsQuery(machine, directory), enabled: Boolean(project?.available) })
   const connections = useQuery(connectionsQuery(false))
   const credentials = connections.data?.credentials ?? []
   const signIn = useProjectSignIn(() => connections.refetch({ throwOnError: true }))
@@ -158,6 +163,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     queryClient.invalidateQueries({ queryKey: packagesQuery(machine).queryKey }),
     queryClient.invalidateQueries({ queryKey: agentpacksQuery(machine).queryKey }),
     queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }),
+    queryClient.invalidateQueries({ queryKey: artifactsQuery(machine, directory).queryKey }),
   ])
   const pack = useProjectPack(machine, directory, project, inputs.find((input) => input.machine.id === machine)?.agentpacks ?? [], refresh)
   const failure = (error: unknown) => routeMissing(error) ? `Update agentpack on ${machineName} to change this project.` : errorText(error)
@@ -283,6 +289,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
       pendingRows.add(key)
     }
   }
+  const localPending = changes.flatMap(({ input }) => input.directory === directory && input.local ? [input.local] : [])
   const working = changes.find(({ input }) => input.directory === directory && input.step)
   const taken = [...entries.values()].filter((entry) => entry.server || (entry.kind === "mcp" && pendingInstalls.has(entry.key))).map((entry) => entry.name)
   const all = [...entries.values()]
@@ -336,6 +343,37 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     })
   }
 
+  // Saving copies the files into the Library; moving also deletes them here and depends on the package instead.
+  const selection = (change: LocalChange) => ({
+    directory, operation_id: change.operation, items: change.items.map(({ id, content_hash }) => ({ id, content_hash })),
+    ...(change.package ? { package_id: change.package.id, expected_revision: change.package.revision } : { name: change.name }),
+  })
+  const extract = (body: object) => api<{ preview_digest: string }>("/api/projects/artifacts/extract", { machine, body, signal: AbortSignal.timeout(60_000) })
+  function saveLocal(change: LocalChange) {
+    const key = `local:${change.name}`
+    changeProject.mutate({
+      key, directory, local: change,
+      request: async () => change.digest
+        ? extract({ ...selection(change), preview_digest: await change.digest })
+        : api("/api/library/packages", { machine, body: selection(change), signal: AbortSignal.timeout(60_000) }),
+      describeFailure: (error) => `Couldn't ${change.move ? "move" : "save"} ${change.name}. ${failure(error)}`,
+      add: change.move ? { key, kind: "plugin", name: change.name, from: "Library", elsewhere: [] } : undefined,
+      step: `${change.move ? "Moving" : "Saving"} ${counted(change.items)} to ${change.name}`,
+    })
+  }
+
+  // Put back undoes a move the person made here, so it previews and applies in one go.
+  function putBack(key: string, receipt: string, title: string) {
+    const operation_id = newIntentID()
+    const putBackRequest = (body: object) => api<{ preview_digest: string }>("/api/projects/artifacts/put-back", { machine, body: { directory, receipt, operation_id, ...body }, signal: AbortSignal.timeout(60_000) })
+    changeProject.mutate({
+      key, directory, remove: true,
+      request: async () => putBackRequest({ preview_digest: (await putBackRequest({})).preview_digest }),
+      describeFailure: (error) => `Couldn't put back ${title}. ${failure(error)}`,
+      step: `Putting back ${title}`,
+    })
+  }
+
   function removeServer(server: ProjectMCP) {
     // A command server's arguments are not in the project read, so it cannot be put back: that one asks first.
     if (!server.url) return setConfirm(server)
@@ -352,7 +390,12 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     // Installed rows say where it comes from; results also say what it is.
     const meta = [needle || server ? kindLabel[entry.kind] : undefined, entry.from].filter(Boolean).join(" · ")
     const common = { title: entry.name, meta, description: needle ? entry.description : undefined, pending: pendingRows.has(key) }
-    if (pendingInstalls.has(key) && !pkg && !server) return <Row key={key} {...common}><span className={metaText}>Installed</span></Row>
+    if (pendingInstalls.has(key) && !pkg && !server) return <Row key={key} {...common}>{needle && <span className={metaText}>Installed</span>}</Row>
+    const receipt = pkg && artifacts.data?.extracted?.find((moved) => moved.name === pkg.name)
+    if (pkg && receipt) {
+      return <Row key={key} {...common} meta="Library · moved out of this repo" action={<button type="button" data-context-label="Put back" className={quiet}
+        onClick={() => putBack(key, receipt.id, entry.name)}>Put back</button>} />
+    }
     if (pkg) {
       return (
         <Row key={key} {...common} action={<button type="button" aria-label={`Remove ${entry.name}`} data-context-label="Remove" data-context-danger className={quiet}
@@ -452,6 +495,9 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           </Group>
         )}
 
+        {ready && artifacts.data && <LocalGroup project={name} items={artifacts.data.items} pending={localPending} canMove={artifacts.data.extraction.allowed}
+          onSave={saveLocal} preview={async (change) => (await extract(selection(change))).preview_digest} />}
+
         {(checkouts?.length ?? 0) > 1 && <Group title="Folders">
           <CheckoutList label="Project checkouts" rows={checkouts ?? []} active={placeKey(machine, directory)} removal={removal}
             onSelect={(entry) => {
@@ -502,40 +548,6 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           )}
         </ConfirmAlert>
       </div>
-    </div>
-  )
-}
-
-// A ledger row (features/system/ledger.css): the state, the name and where it is from, then the controls.
-// `action` is the rarer control and shows on hover or focus (on touch, once the row is tapped); `children` always show.
-// The state slot is always there, so names line up whether or not a row has one.
-function Row({ title, meta, description, dim, pending, error, state, action, children }: {
-  state?: ReactNode
-  title: ReactNode
-  meta?: string
-  description?: string
-  dim?: boolean
-  pending?: boolean
-  error?: string
-  action?: ReactNode
-  children?: ReactNode
-}) {
-  return (
-    // On touch the action waits for a tap on its row, so a stray tap on an unseen Remove does nothing.
-    <div data-context-row data-context-copy tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center py-(--s2) outline-none">
-      <div className="set-item flex min-w-0 items-center gap-(--s4)">
-        <span className="set-state">{state}</span>
-        <span className={cn("set-label flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
-          <Pending pending={Boolean(pending)} className="truncate text-(length:--t-body)">{title}</Pending>
-          {meta && <span className={cn(metaText, "truncate")}>{meta}</span>}
-          {description && <span className={cn(metaText, "line-clamp-2")}>{description}</span>}
-        </span>
-        {children}
-        {action && (
-          <span className="opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:invisible pointer-coarse:group-focus-within/row:visible">{action}</span>
-        )}
-      </div>
-      {error && <FieldError>{error}</FieldError>}
     </div>
   )
 }

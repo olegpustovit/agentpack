@@ -42,6 +42,8 @@ const agentpack: Record<string, [LucideIcon, string]> = {
   write_terminal: [SquareTerminal, "Typed into"],
   list_packages: [Package, "Listed packages in"],
   install_package: [Package, "Installed"],
+  list_project_artifacts: [Package, "Listed local skills in"],
+  save_project_package: [Package, "Saved"],
 }
 
 export function mcpIcon(call: McpCall): LucideIcon {
@@ -66,13 +68,14 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
     ...sessionIds.map(sessionName),
     ...(taskIds.length ? [taskIds.length === 1 ? "1 task" : `${taskIds.length} tasks`] : []),
   ]
-  const spec = call.tool === "install_package" ? text("spec") : ""
+  // A saved package's spec is library/<id>; its name is in the save call, not here.
+  const spec = call.tool === "install_package" ? text("spec").replace(/^library\/[0-9a-f]+(@.*)?$/, "a Library package") : call.tool === "save_project_package" ? `${text("name")} to the Library` : ""
   const issue = text("fingerprint") || text("issue_id") || text("id")
   const target = [
     text("session_id") && sessionName(text("session_id")),
     waitTargets.join(", "),
     spec,
-    folder && (spec ? `in ${base(folder)}` : base(folder)),
+    folder && (spec ? `${call.tool === "save_project_package" ? "from" : "in"} ${base(folder)}` : base(folder)),
     call.tool.endsWith("issue") && issue,
     call.tool === "get_trace" && text("trace_id"),
     call.tool === "cancel_task" && text("task_id"),
