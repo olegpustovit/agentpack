@@ -85,7 +85,7 @@ func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
 		}
 		t, err := s.store.ClaimCrewTurn(ctx, p.Account, p.ID, time.Now())
 		switch {
-		case errors.Is(err, state.ErrCrewBusy), errors.Is(err, state.ErrCrewBudget):
+		case errors.Is(err, state.ErrCrewBusy):
 			continue
 		case errors.Is(err, state.ErrCrewConflict), errors.Is(err, state.ErrCrewNotFound):
 			if err := s.store.CancelCrewQueued(ctx, p.Account, p.ID); err != nil && !errors.Is(err, state.ErrCrewNotFound) {

@@ -276,7 +276,7 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		agentSession = func() string { id, _ := handler.agentSession.Load().(string); return id }
 	} else if conversation != nil {
 		if environment, ok := agent.environment(*agent.launch); ok {
-			handler.environment = &environment
+			handler.environment.Store(&environment)
 		}
 		handler.validate = validate
 		agent.handler = handler
@@ -849,6 +849,8 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 	agent.handler.Conversation = next
 	agent.handler.mu.Unlock()
 	if recordable {
+		// A reload can follow the chat into a new project pack; check later prompts against what it launched.
+		agent.handler.environment.Store(&environment)
 		if previous, current, err := environment.record(); err != nil {
 			_, event := obs.Start(ctx, "worker", "record_environment")
 			event.Set("session_id", agent.record.ID)

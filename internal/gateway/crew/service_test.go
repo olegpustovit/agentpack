@@ -60,7 +60,7 @@ func ok(t *testing.T, err error) {
 	}
 }
 
-func fixture(t *testing.T, budget, n int) (*Service, *fakeHost, *http.ServeMux, state.CrewThread, []string) {
+func fixture(t *testing.T, n int) (*Service, *fakeHost, *http.ServeMux, state.CrewThread, []string) {
 	t.Helper()
 	ctx := t.Context()
 	store, err := state.Open(t.TempDir())
@@ -71,7 +71,7 @@ func fixture(t *testing.T, budget, n int) (*Service, *fakeHost, *http.ServeMux, 
 	ok(t, err)
 	var ids []string
 	for i := range n {
-		a, err := store.SaveCrewAgent(ctx, "owner", state.CrewAgent{Name: string(rune('A' + i)), Harness: "claude", Model: "fake", BudgetReplies: budget, Job: "Review the release"})
+		a, err := store.SaveCrewAgent(ctx, "owner", state.CrewAgent{Name: string(rune('A' + i)), Harness: "claude", Model: "fake", Job: "Review the release"})
 		ok(t, err)
 		ids = append(ids, a.ID)
 	}
@@ -99,7 +99,7 @@ func status(t *testing.T, w *httptest.ResponseRecorder, want int) {
 }
 
 func TestCrewRoutesAreOwnerOnly(t *testing.T) {
-	_, _, mux, thread, _ := fixture(t, 1, 1)
+	_, _, mux, thread, _ := fixture(t, 1)
 	p := "/api/crew/threads/" + thread.ID
 	status(t, request(mux, "GET", "/api/crew/agents", "", "owner", "browser"), 200)
 	for _, call := range [][2]string{
@@ -112,7 +112,7 @@ func TestCrewRoutesAreOwnerOnly(t *testing.T) {
 }
 
 func TestCrewThreadHarnessPatch(t *testing.T) {
-	_, _, mux, thread, _ := fixture(t, 1, 1)
+	_, _, mux, thread, _ := fixture(t, 1)
 	p := "/api/crew/threads/" + thread.ID
 	patch := func(body string) *httptest.ResponseRecorder {
 		return request(mux, "PATCH", p, body, "owner", "browser")
@@ -148,7 +148,7 @@ func TestCrewThreadHarnessPatch(t *testing.T) {
 }
 
 func TestCrewItemsOpenOnTheLatestPage(t *testing.T) {
-	s, _, mux, thread, _ := fixture(t, 1, 1)
+	s, _, mux, thread, _ := fixture(t, 1)
 	for i := range 201 {
 		_, err := s.store.AppendItem(t.Context(), "owner", state.CrewItem{ThreadID: thread.ID, AuthorKind: "owner", AuthorID: "owner", Kind: "message", Body: jsonBody(map[string]string{"text": "hi"}), OpID: strconv.Itoa(i)})
 		ok(t, err)
@@ -221,8 +221,8 @@ func TestCrewRoutingTable(t *testing.T) {
 	}
 }
 
-func TestCrewPostReplayReceiptBudgetAndIsolation(t *testing.T) {
-	s, h, mux, thread, _ := fixture(t, 1, 1)
+func TestCrewPostReplayReceiptAndIsolation(t *testing.T) {
+	s, h, mux, thread, _ := fixture(t, 1)
 	h.launch = func(_ context.Context, _ state.CrewAgent, prompt string, _ runtimecrew.Binding) (runtimecrew.Result, error) {
 		if !strings.Contains(prompt, "Review the release") || !strings.Contains(prompt, "hello") {
 			t.Error("missing prompt inputs")
@@ -254,16 +254,17 @@ func TestCrewPostReplayReceiptBudgetAndIsolation(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"used":42`) || strings.Contains(w.Body.String(), "Ready") {
 		t.Fatalf("receipt: %s", w.Body.String())
 	}
-	waitStatus(t, s, post("second", "blocked").Turn.ID, "canceled")
+	// No daily reply cap: a second post gets its own reply.
+	waitStatus(t, s, post("second", "again").Turn.ID, "completed")
 	items, _, err := s.store.CrewItems(t.Context(), "owner", thread.ID, 0, 20)
 	ok(t, err)
-	if len(items) != 4 || items[1].Kind != "message" || itemText(items[1]) != "Ready" || itemText(items[3]) != "Daily reply budget reached" {
+	if len(items) != 4 || items[1].Kind != "message" || itemText(items[1]) != "Ready" || itemText(items[3]) != "Ready" {
 		t.Fatalf("unexpected items: %+v", items)
 	}
 }
 
 func TestCrewPromptUsesMembershipAndMemoriesAtAdmission(t *testing.T) {
-	s, h, mux, thread, ids := fixture(t, 4, 1)
+	s, h, mux, thread, ids := fixture(t, 1)
 	peer, err := s.store.SaveCrewAgent(t.Context(), "owner", state.CrewAgent{Name: "Peer"})
 	ok(t, err)
 	private := saveMemory(t, s.memory, "owner", "agent", ids[0], "preference", "Private preference", true)
@@ -301,7 +302,7 @@ func TestCrewPromptUsesMembershipAndMemoriesAtAdmission(t *testing.T) {
 }
 
 func TestCrewStopRevokesAttemptAndDiscardsLateOutput(t *testing.T) {
-	s, h, mux, thread, _ := fixture(t, 5, 1)
+	s, h, mux, thread, _ := fixture(t, 1)
 	running := make(chan runtimecrew.Binding, 1)
 	h.launch = func(ctx context.Context, _ state.CrewAgent, _ string, b runtimecrew.Binding) (runtimecrew.Result, error) {
 		running <- b
@@ -357,7 +358,7 @@ func TestCrewStopRevokesAttemptAndDiscardsLateOutput(t *testing.T) {
 }
 
 func TestCrewChainCapContinueAndCycle(t *testing.T) {
-	s, h, mux, thread, ids := fixture(t, 10, 5)
+	s, h, mux, thread, ids := fixture(t, 5)
 	h.launch = func(ctx context.Context, a state.CrewAgent, _ string, b runtimecrew.Binding) (runtimecrew.Result, error) {
 		idx := int(a.Name[0] - 'A')
 		handoff := func(to string) error {
@@ -407,7 +408,7 @@ func TestCrewChainCapContinueAndCycle(t *testing.T) {
 }
 
 func TestCrewForwardToThreadOwnerWithoutBounce(t *testing.T) {
-	s, h, mux, thread, _ := fixture(t, 1, 1)
+	s, h, mux, thread, _ := fixture(t, 1)
 	_, err := s.store.DB.Exec("UPDATE crew_threads SET node_id='remote' WHERE id=?", thread.ID)
 	ok(t, err)
 	count := 0
@@ -429,7 +430,7 @@ func TestCrewForwardToThreadOwnerWithoutBounce(t *testing.T) {
 }
 
 func TestCrewQuestionAnswerReplay(t *testing.T) {
-	s, h, mux, thread, _ := fixture(t, 5, 1)
+	s, h, mux, thread, _ := fixture(t, 1)
 	h.launch = func(ctx context.Context, _ state.CrewAgent, prompt string, b runtimecrew.Binding) (runtimecrew.Result, error) {
 		// The second trigger is the explicit answer, even though its history includes the first post.
 		if strings.Contains(prompt, `"kind":"answer"`) {
@@ -464,7 +465,7 @@ func TestCrewQuestionAnswerReplay(t *testing.T) {
 }
 
 func TestCrewPromptTailAndBuildReceipt(t *testing.T) {
-	s, _, _, thread, ids := fixture(t, 5, 1)
+	s, _, _, thread, ids := fixture(t, 1)
 	ctx := t.Context()
 	add := func(kind, key string, body json.RawMessage) {
 		_, err := s.store.AppendItem(ctx, "owner", state.CrewItem{ThreadID: thread.ID, AuthorKind: "system", Kind: kind, OpID: key, Body: body})
@@ -492,7 +493,7 @@ func TestCrewPromptTailAndBuildReceipt(t *testing.T) {
 }
 
 func TestCrewAttachmentReachesTheTurnItStarts(t *testing.T) {
-	s, h, mux, thread, _ := fixture(t, 2, 1)
+	s, h, mux, thread, _ := fixture(t, 1)
 	s.WithHome(t.TempDir())
 	h.admitted = make(chan []runtimecrew.Image, 1)
 	h.launch = func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error) {

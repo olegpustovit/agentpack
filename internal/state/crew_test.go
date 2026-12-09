@@ -26,7 +26,7 @@ func crewFixture(t *testing.T) (*Store, CrewAgent, CrewThread) {
 	ctx := t.Context()
 	_, err = s.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner-a'),('other@example.com','owner-b')")
 	crewOK(t, err)
-	a, err := s.SaveCrewAgent(ctx, "owner-a", CrewAgent{Name: "Agent", BudgetReplies: 2})
+	a, err := s.SaveCrewAgent(ctx, "owner-a", CrewAgent{Name: "Agent"})
 	crewOK(t, err)
 	thread, err := s.SaveCrewThread(ctx, "owner-a", CrewThread{Title: "Thread"}, []string{a.ID})
 	crewOK(t, err)
@@ -130,12 +130,12 @@ func TestCrewConcurrentAppendAndTurnBudget(t *testing.T) {
 	crewOK(t, err)
 	_, err = s.FinishCrewTurn(ctx, "owner-a", second.ID, second.Attempt, CrewTurnExecution{Status: "completed"}, now)
 	crewOK(t, err)
-	if _, err := s.ClaimCrewTurn(ctx, "owner-a", third.ID, now); !errors.Is(err, ErrCrewBudget) {
-		t.Fatalf("budget escaped: %v", err)
-	}
+	// No daily reply cap: the third turn starts like the others.
+	_, err = s.ClaimCrewTurn(ctx, "owner-a", third.ID, now)
+	crewOK(t, err)
 	items, high, err := s.CrewItems(ctx, "owner-a", thread.ID, 0, 200)
 	crewOK(t, err)
-	if high != 5 || len(items) != 5 || items[3].AuthorID != a.ID || items[4].Kind != "notice" {
+	if high != 4 || len(items) != 4 || items[3].AuthorID != a.ID {
 		t.Fatalf("items = %+v, high=%d", items, high)
 	}
 }

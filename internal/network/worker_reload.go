@@ -94,7 +94,8 @@ func (worker *WorkerHTTP) reloadLostAgent(recoverTurn bool) {
 // hashes content only after the launch fingerprint moved; a failed check never holds a prompt up.
 func (worker *WorkerHTTP) reloadBeforePrompt(ctx context.Context) (reloaded bool, err error) {
 	conversation := worker.conversationSession()
-	if conversation == nil || worker.environment == nil && !worker.reloadPending() {
+	environment := worker.environment.Load()
+	if conversation == nil || environment == nil && !worker.reloadPending() {
 		return false, nil
 	}
 	conversation.queueMu.Lock()
@@ -103,8 +104,8 @@ func (worker *WorkerHTTP) reloadBeforePrompt(ctx context.Context) (reloaded bool
 		return false, nil // a running turn queues the prompt; the reload follows at its end
 	}
 	stale := worker.reloadPending()
-	if !stale && worker.environment != nil {
-		if stale, err = worker.environment.stale(); err != nil {
+	if !stale && environment != nil {
+		if stale, err = environment.stale(); err != nil {
 			event := worker.observe(ctx, "environment_check")
 			event.Fail(err)
 			event.End()

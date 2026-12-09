@@ -139,7 +139,7 @@ test("family rows fit long titles and show working and attention states", async 
   }
 })
 
-test("agent starts nest under their creator, legacy ones fold under From agents, and a folded project stays folded", async ({ page }) => {
+test("agent starts nest under their creator, others list open under From agents, and a folded project stays folded", async ({ page }) => {
   await list(page, [
     { ...chat, title: "Session list jumping" },
     { ...chat, id: "made", title: "Fix linked build privacy leaks", origin_id: "local-one", started_by: byAgent },
@@ -149,11 +149,12 @@ test("agent starts nest under their creator, legacy ones fold under From agents,
   const nav = page.getByRole("navigation", { name: "Chats" })
   const rows = nav.locator("[data-row-key]")
   await expect(nav.getByRole("button", { name: "1 chat" })).toBeVisible()
-  await expect(rows).toHaveCount(1)
+  // A chat an agent started without a listed creator (such as a Crew helper) shows without a click.
   const agents = nav.getByRole("button", { name: /From agents/ })
-  await expect(agents).toHaveAttribute("aria-expanded", "false")
-  await agents.click()
+  await expect(agents).toHaveAttribute("aria-expanded", "true")
   await expect(rows.filter({ hasText: "Galley review fixes" })).toBeVisible()
+  await agents.click()
+  await expect(rows).toHaveCount(1)
   await nav.getByRole("button", { name: "my-project" }).click()
   await expect(rows.filter({ hasText: "Session list jumping" })).toHaveCount(0)
   await page.reload()

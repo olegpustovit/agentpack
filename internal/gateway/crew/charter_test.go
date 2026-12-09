@@ -15,7 +15,7 @@ import (
 )
 
 func TestCrewCreateWithJobOnlyAndRunOnAuto(t *testing.T) {
-	s, h, mux, _, _ := fixture(t, 4, 1)
+	s, h, mux, _, _ := fixture(t, 1)
 	ctx := t.Context()
 	const path = "/api/crew/agents"
 	makeAgent := func(body string) agentResponse {
@@ -78,7 +78,7 @@ func claimCharterTurn(t *testing.T, s *Service, thread, agent, authorKind string
 }
 
 func TestCrewUpdateCharterChecksTriggerAndWritesUndoNotice(t *testing.T) {
-	s, _, _, thread, ids := fixture(t, 4, 2)
+	s, _, _, thread, ids := fixture(t, 2)
 	ctx := t.Context()
 	original, err := s.store.CrewAgent(ctx, "owner", ids[0])
 	ok(t, err)

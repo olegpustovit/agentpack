@@ -45,7 +45,7 @@ func (g *Gateway) registerMachines(mux routeRegistrar) {
 	})
 }
 
-type tailnetSelf struct{ ID, User, Name string }
+type tailnetSelf struct{ ID, User, Name, DNS string }
 
 func (self tailnetSelf) displayName() string {
 	if self.Name != "" {
@@ -66,6 +66,7 @@ func (g *Gateway) selfIdentity(ctx context.Context) tailnetSelf {
 	if status, err := mesh.Snapshot(ctx); err == nil {
 		self.ID = status.Self.ID
 		self.Name = status.Self.HostName
+		self.DNS, _, _ = strings.Cut(status.Self.DNSName, ".")
 		self.User = status.User[strconv.FormatInt(status.Self.UserID, 10)].LoginName
 	}
 	if ctx.Err() == nil {

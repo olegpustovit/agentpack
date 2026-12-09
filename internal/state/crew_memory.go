@@ -310,7 +310,7 @@ func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, sco
 			}
 		}
 		if len(t.RecalledMemoryIDs) > 128 {
-			return ErrCrewBudget
+			return crewInvalid("recalled memories")
 		}
 		if len(t.RecalledMemoryIDs) == before {
 			return nil

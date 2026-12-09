@@ -38,7 +38,7 @@ func wakeFixture(t *testing.T) (*WakeScheduler, *time.Time, state.CrewAgent, sta
 	ctx := t.Context()
 	_, err = store.DB.ExecContext(ctx, "INSERT INTO users(email,incarnation,role) VALUES ('owner@example.test',?,'owner'),('other@example.test','other','owner')", wakeOwner)
 	wakeOK(t, err)
-	agent, err := store.SaveCrewAgent(ctx, wakeOwner, state.CrewAgent{Name: "Agent", BudgetReplies: 50})
+	agent, err := store.SaveCrewAgent(ctx, wakeOwner, state.CrewAgent{Name: "Agent"})
 	wakeOK(t, err)
 	thread, err := store.SaveCrewThread(ctx, wakeOwner, state.CrewThread{Title: "Wakes"}, []string{agent.ID})
 	wakeOK(t, err)
