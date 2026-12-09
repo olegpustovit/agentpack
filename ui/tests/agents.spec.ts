@@ -139,11 +139,11 @@ async function mockCrew(page: Page, initial: {
       if (method === "POST") {
         const input = body as Partial<MockAgent>
         const created: MockAgent = {
-          id: `${(input.name ?? "agent").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-1`,
-          name: input.name ?? "",
+          id: "moss-1",
+          name: input.name || "Moss",
           seed: input.seed ?? 1,
           traits: input.traits ?? {},
-          harness: input.harness ?? "claude",
+          harness: input.harness ?? "",
           model: input.model ?? "",
           instructions: input.instructions ?? "",
           job: input.job ?? "",
@@ -322,19 +322,26 @@ test("no agents hides Agents tab but keeps Crew to create the first agent", asyn
   await page.getByRole("link", { name: "Crew" }).click()
   await expect(page.getByRole("heading", { name: "Crew" })).toBeVisible()
   await page.getByRole("link", { name: "New agent" }).click()
-  await page.getByRole("textbox", { name: "Name" }).fill("Pip")
-  await page.getByRole("textbox", { name: "Job" }).fill("Ships agentpack releases")
-  await page.getByRole("textbox", { name: "Handles" }).fill("Cutting a version\nInstaller breakage")
-  await page.getByRole("button", { name: "Save" }).click()
+  const job = page.getByRole("textbox", { name: "What should it do?" })
+  await expect(job).toBeFocused()
+  await page.getByRole("button", { name: "Tell me when main breaks on CI" }).click()
+  await expect(job).toHaveValue("Tell me when main breaks on CI")
+  await job.press("Enter")
 
-  await expect(page.getByRole("link", { name: "New thread with Pip" })).toBeVisible()
+  await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
+  await expect(page.getByLabel("Conversation").getByText("Tell me when main breaks on CI")).toBeVisible()
   await expect(page.getByRole("link", { name: "Agents" })).toBeVisible()
-  expect(crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/agents")?.body).toMatchObject({
-    name: "Pip",
-    job: "Ships agentpack releases",
-    handles: ["Cutting a version", "Installer breakage"],
-    connectors: [],
+  expect(crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/agents")?.body).toEqual({
+    job: "Tell me when main breaks on CI",
+    seed: expect.any(Number),
   })
+  expect(crew.calls.find((c) => c.path === "/api/crew/threads/thread-1/items" && c.method === "POST")?.body).toMatchObject({
+    text: "Tell me when main breaks on CI",
+    to: ["moss-1"],
+  })
+
+  await page.goto("/agents/crew/moss-1")
+  await expect(page.getByRole("definition").filter({ hasText: /^Auto$/ })).toBeVisible()
 })
 
 test("start thread and send a message with @mention", async ({ page }) => {

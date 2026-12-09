@@ -10,7 +10,7 @@ import { moveHint, type ComposerHint } from "@/features/conversation/composer-hi
 import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import type { ThreadItem } from "@/features/conversation/model"
 import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
-import { crewErrorText, projectLabel, useCrewAgents, type CrewAgent } from "@/features/crew/queries"
+import { charterUndo, crewErrorText, projectLabel, useCrewAgents, useUpdateAgent, type CrewAgent } from "@/features/crew/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
 import { projectDirectory } from "@/features/sessions/git"
@@ -238,6 +238,7 @@ function Conversation({ threadId }: { threadId: string }) {
   const known = threads.find((row) => row.id === threadId) ?? detail.data
   const thread = known ?? threadPlaceholder(threadId, provisional)
   const { allAgents } = useCrewAgents()
+  const updateAgent = useUpdateAgent()
   const itemsQuery = useQuery({ ...crewThreadItemsQuery(threadId), enabled: !provisional })
   const [queued] = useState(() => loadThreadSends(threadId).map((send, index) => optimisticMessage(send, index + 1)))
   const items = itemsQuery.data?.items ?? queued
@@ -506,7 +507,8 @@ function Conversation({ threadId }: { threadId: string }) {
                   const canContinue = item.body.can_continue === true || /stopped after/i.test(text)
                   const continued = items.some((row) => row.kind === "handoff" && row.reply_to === item.seq && row.op_id?.startsWith("continue:"))
                   const pending = continueThread.isPending && continueThread.input === item.seq
-                  return <NoticeRow text={text} pending={pending} canContinue={canContinue && !continued && !pending && !unavailable} onContinue={() => continueThread.mutate(item.seq)} />
+                  const undo = charterUndo(item, allAgents)
+                  return <NoticeRow onUndo={undo && (() => updateAgent.mutate(undo))} text={text} pending={pending} canContinue={canContinue && !continued && !pending && !unavailable} onContinue={() => continueThread.mutate(item.seq)} />
                 }
                 return null
               }}

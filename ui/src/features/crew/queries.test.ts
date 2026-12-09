@@ -10,6 +10,7 @@ import {
   readWakes,
   wakeWhen,
   type CrewMemory,
+  charterUndo,
 } from "./queries"
 
 describe("crew readers", () => {
@@ -166,5 +167,14 @@ describe("crew readers", () => {
     expect(edited[0]!.status).toBe("superseded")
     expect(edited[1]).toMatchObject({ text: "Two", status: "active", supersedes: "m1", stated: true })
     expect(applyMemoryOp(base, "m1", "dismiss")).toEqual([])
+  })
+})
+
+describe("charterUndo", () => {
+  const agent = readAgent({ id: "moss", name: "Moss", job: "new job", rev: 3 })
+  const item = { author_id: "moss", body: { previous: { job: "old job", name: "Moss", harness: "x" } } }
+  test("restores only changed charter fields at the current rev", () => {
+    expect(charterUndo(item, [agent])).toEqual({ id: "moss", patch: { job: "old job", rev: 3 } })
+    expect(charterUndo(item, [{ ...agent, job: "old job" }])).toBeUndefined()
   })
 })

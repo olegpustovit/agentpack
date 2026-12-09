@@ -29,7 +29,7 @@ export function CrewSheet({ saved }: { saved?: string }) {
               <li key={agent.id} {...contextActions(() => agent.pending ? [] : [
                 { label: "Open agent", run: () => void navigate({ to: "/agents/crew/$id", params: { id: agent.id } }) },
                 { label: "New thread with " + agent.name, disabled: Boolean(agent.pending), run: () => void navigate({ to: "/agents/new-thread", search: { with: agent.id } }) },
-              ])} className="flex flex-wrap items-center gap-x-(--s5)">
+              ])} className="flex items-center">
                 <Link to="/agents/crew/$id" params={{ id: agent.id }} data-saved={agent.id === saved || undefined}
                   className="flex min-h-14 min-w-0 flex-1 items-center gap-(--s4) border-l-[3px] border-transparent px-(--s4) hover:bg-(--press) focus-visible:bg-(--press) data-saved:border-(--text) data-saved:bg-(--press)">
                   <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={32} />
@@ -38,7 +38,6 @@ export function CrewSheet({ saved }: { saved?: string }) {
                     <span className={cn(meta, "block truncate")}>{agent.job}</span>
                   </Pending>
                 </Link>
-                {agent.id === saved && !agent.pending && <Link to="/agents/new-thread" search={{ with: agent.id }} className={cn(word, "self-center")}>New thread with {agent.name}</Link>}
               </li>
             ))}
           </ul>

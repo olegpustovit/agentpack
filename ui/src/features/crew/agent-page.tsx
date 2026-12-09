@@ -34,7 +34,7 @@ function Charter({ agent, machineName }: { agent: CrewAgent; machineName: (id: s
     ))],
     ["Connectors", agent.connectors.join(", ")],
     ["Budget", <>{agent.used_today} of {agent.budget_replies} replies today</>],
-    ["Coding agent", [harnessName(agent.harness), agent.model].filter(Boolean).join(" · ")],
+    ["Coding agent", [agent.harness ? harnessName(agent.harness) : "Auto", agent.model].filter(Boolean).join(" · ")],
   ]
   return (
     <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-x-(--s3) gap-y-(--s3) text-(length:--t-body) leading-5">

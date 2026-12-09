@@ -32,7 +32,7 @@ export function Crew({ seed, traits, harness, state = "idle", size = 96, label, 
   const tiny = size <= 32
   const still = size <= 48
   // The markup is built from numbers and fixed words only; no name or other typed text reaches it.
-  const svg = build(generate(seed, traits), state, { tiny, color: harness === "agent" ? "cursor" : harness })
+  const svg = build(generate(seed, traits), state, { tiny, color: harness === "agent" ? "cursor" : harness || "claude" })
   return (
     <span ref={ref} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
       className={cn("ch", still && "still", visible && "live", className)} data-s={state} style={{ width: size, height: size }}

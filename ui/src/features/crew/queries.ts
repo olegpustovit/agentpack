@@ -131,7 +131,7 @@ export function readAgent(value: unknown, path = "agent"): CrewAgent {
     name: string(raw.name, `${path}.name`),
     seed: optional(raw.seed, `${path}.seed`, number) ?? 0,
     traits: readTraits(raw.traits, `${path}.traits`),
-    harness: string(raw.harness, `${path}.harness`),
+    harness: optional(raw.harness, `${path}.harness`, string) ?? "",
     model: optional(raw.model, `${path}.model`, string) ?? "",
     instructions: optional(raw.instructions, `${path}.instructions`, string) ?? "",
     job: optional(raw.job, `${path}.job`, string) ?? "",
@@ -269,6 +269,18 @@ export function overlap(draft: Pick<CrewAgent, "id" | "job" | "handles">, agents
   }
 }
 
+const CHARTER = ["name", "job", "instructions", "handles", "hands_off", "done_when"] as const
+
+/** The PATCH that restores what an update_charter notice replaced, while the agent still differs from it. */
+export function charterUndo(item: { author_id: string; body: Record<string, unknown> }, agents: CrewAgent[]) {
+  const previous = item.body.previous
+  const agent = agents.find((row) => row.id === (item.body.agent_id ?? item.author_id))
+  if (!agent || agent.retired_at || agent.pending || !previous || typeof previous !== "object") return
+  const old = previous as Record<string, unknown>
+  const changed = CHARTER.filter((key) => key in old && JSON.stringify(old[key]) !== JSON.stringify(agent[key]))
+  if (changed.length) return { id: agent.id, patch: { ...Object.fromEntries(changed.map((key) => [key, old[key]])), rev: agent.rev } }
+}
+
 export const crewAgentsQuery = queryOptions({
   queryKey: ["crew", "agents"] as const,
   queryFn: async (): Promise<CrewAgentsResult> => {
@@ -392,11 +404,15 @@ export function useCreateAgent(onSaved: (id: string, created: CrewAgent) => void
   const patch = (update: (agents: CrewAgent[]) => CrewAgent[]) =>
     client.setQueryData<CrewAgentsResult>(key, (current) => ({ available: true, agents: update(current?.agents ?? []) }))
   return useIntent({
-    request: async (input: CrewAgentInput) =>
+    // The gateway names the agent and picks its coding agent.
+    request: async (input: { job: string; seed: number }) =>
       readAgent(await api<unknown>("/api/crew/agents", { method: "POST", body: input, signal: AbortSignal.timeout(15_000) })),
     apply: (input, id) => {
       void client.cancelQueries({ queryKey: key }, { revert: false })
-      patch((agents) => [...agents, { ...input, id, rev: 0, used_today: 0, pending: true }])
+      patch((agents) => [...agents, {
+        ...input, id, name: "New agent", traits: {}, harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
+        builds: "ask", builds_max: 1, projects: [], connectors: [], budget_replies: 40, rev: 0, used_today: 0, pending: true,
+      }])
       return () => patch((agents) => agents.filter((agent) => agent.id !== id))
     },
     accepted: (created, _input, id) => {
