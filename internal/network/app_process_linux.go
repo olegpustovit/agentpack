@@ -26,6 +26,11 @@ func appProcessBirth(pid int) string {
 	return strings.TrimSpace(string(boot)) + ":" + rest[19]
 }
 
+func appRebootedSince(birth string) bool {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	return err == nil && !strings.HasPrefix(birth, strings.TrimSpace(string(boot))+":")
+}
+
 func waitAppProcess(term *terminal, cmd *exec.Cmd) {
 	// Keep the child PID allocated until all children in its process group have been signaled.
 	var info unix.Siginfo

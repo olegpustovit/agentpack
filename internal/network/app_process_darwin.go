@@ -14,6 +14,12 @@ func appProcessBirth(pid int) string {
 	return strconv.FormatInt(p.Proc.P_starttime.Nano(), 10)
 }
 
+func appRebootedSince(birth string) bool {
+	boot, err := unix.SysctlTimeval("kern.boottime")
+	started, parseErr := strconv.ParseInt(birth, 10, 64)
+	return err == nil && parseErr == nil && started < boot.Nano()
+}
+
 func waitAppProcess(term *terminal, cmd *exec.Cmd) {
 	// Observe exit without reaping the leader, so its group ID cannot be reused.
 	if fd, err := unix.Kqueue(); err == nil {

@@ -25,7 +25,8 @@ func rememberAppProcess(file string, process *os.Process) error {
 	return paths.WriteAtomic(file, data, 0600)
 }
 
-// RecoverAppProcess stops an orphan only while the recorded group leader still has its original identity.
+// RecoverAppProcess stops a recorded app process group that is still ours; a group that ended, or whose ID
+// now belongs to someone else (a reused PID, a reboot), needs nothing.
 func RecoverAppProcess(file string) error {
 	data, err := os.ReadFile(file)
 	if os.IsNotExist(err) {
@@ -41,8 +42,13 @@ func RecoverAppProcess(file string) error {
 	if err := syscall.Kill(-process.PID, 0); errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
-	if appProcessBirth(process.PID) != process.Birth {
-		return errors.New("cannot verify the app process group")
+	if appRebootedSince(process.Birth) {
+		return nil
+	}
+	// No birth: the leader exited while its group lives on. A PID is never reused while it names a group,
+	// so that group is still ours. Another birth: the PID was reused after the group ended.
+	if birth := appProcessBirth(process.PID); birth != "" && birth != process.Birth {
+		return nil
 	}
 	if err := syscall.Kill(-process.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err

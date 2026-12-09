@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,41 +195,51 @@ func (g *Gateway) reapAppWorkers(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		root := filepath.Join(g.options.Home, "network", "apps", a.RunID)
-		record, err := network.ReadAppWorker(g.options.Home, a.RunID)
-		if err == nil {
-			response, err := network.LocalRequest(ctx, record, "GET", "/state", "", time.Second)
-			if err == nil {
-				response.Body.Close()
-				if response.StatusCode == 204 {
-					continue
-				}
-			}
-			alive, err := workerProcessAlive(record.PID)
-			if alive || err != nil {
-				continue
-			}
-		} else if !os.IsNotExist(err) || time.Since(time.UnixMilli(a.StartedAt)) < time.Minute {
+		if _, err := g.appWorker(ctx, a.RunID); err == nil || os.IsNotExist(err) && time.Since(time.UnixMilli(a.StartedAt)) < time.Minute {
 			continue
 		}
-		_, event := obs.Start(ctx, "app", "worker_lost")
-		event.Set("run_id", a.RunID)
-		event.Fail(errors.New("app worker exited without recording its final state"))
-		if !network.ValidSessionID(a.RunID) {
-			event.End()
-			continue
+		if err := g.recoverAppRun(ctx, a.RunID); err != nil {
+			obs.From(ctx).Fail(err)
 		}
-		if err := network.RecoverAppProcess(filepath.Join(root, "child.json")); err != nil {
-			event.Fail(err)
-			event.End()
-			continue
-		}
-		if err := g.store.SetAppPhase(ctx, a.RunID, "failed", "worker_lost", nil); err != nil {
-			event.Fail(err)
-		}
-		if err := os.Remove(filepath.Join(root, "worker.json")); err != nil && !os.IsNotExist(err) {
-			event.Fail(err)
-		}
-		event.End()
 	}
+}
+
+// appWorker returns the run's worker only if it answers: a live worker always serves /state from its own
+// listener, so a stale worker.json (a crash, a reboot that reused its PID) reads as dead.
+func (g *Gateway) appWorker(ctx context.Context, run string) (network.WorkerRecord, error) {
+	record, err := network.ReadAppWorker(g.options.Home, run)
+	if err != nil {
+		return record, err
+	}
+	response, err := network.LocalRequest(ctx, record, http.MethodGet, "/state", "", 2*time.Second)
+	if err != nil {
+		return record, err
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return record, errors.New("app worker does not answer")
+	}
+	return record, nil
+}
+
+// recoverAppRun ends a run whose worker is gone: it stops the verified process group and records the loss.
+func (g *Gateway) recoverAppRun(ctx context.Context, run string) error {
+	ctx, event := obs.Start(ctx, "app", "worker_lost")
+	defer event.End()
+	event.Set("run_id", run)
+	event.Fail(errors.New("app worker exited without recording its final state"))
+	if !network.ValidSessionID(run) {
+		return errors.New("invalid app run ID")
+	}
+	root := filepath.Join(g.options.Home, "network", "apps", run)
+	if err := network.RecoverAppProcess(filepath.Join(root, "child.json")); err != nil {
+		return err
+	}
+	if err := g.store.SetAppPhase(ctx, run, "failed", "worker_lost", nil); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(root, "worker.json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }

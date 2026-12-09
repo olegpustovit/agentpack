@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -121,5 +122,42 @@ func TestLostAppWorkerKeepsLastSafeTail(t *testing.T) {
 	tail, err := network.ReadAppLog(g.options.Home, row.RunID, 0)
 	if err != nil || tail.Text != "safe tail" {
 		t.Fatalf("lost app tail unavailable, err=%v", err)
+	}
+}
+
+func TestStopRecoversAppWhoseWorkerIsGone(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.AppInstance{NodeID: node, Directory: t.TempDir(), ProjectKey: "fixture", RunID: network.NewSessionID(), Name: "demo", State: "running", AccountID: "owner", StartedAt: time.Now().UnixMilli()}
+	if ok, err := g.store.ClaimApp(ctx, row, "", false); err != nil || !ok {
+		t.Fatalf("claim=%v err=%v", ok, err)
+	}
+	// A worker.json left by a reboot: its PID is alive (reused), its address answers nothing.
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := closed.Addr().String()
+	closed.Close()
+	dir := filepath.Join(g.options.Home, "network", "apps", row.RunID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: row.RunID, PID: os.Getpid(), Address: address, Secret: network.RandomToken()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.stopAppsIn(ctx, row.Directory); err != nil {
+		t.Fatalf("worktree removal blocked by a dead worker: %v", err)
+	}
+	a, err := g.store.LocalAppRun(ctx, row.RunID)
+	if err != nil || a.State != "failed" || a.ErrorCode != "worker_lost" {
+		t.Fatalf("state=%s code=%s err=%v", a.State, a.ErrorCode, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "worker.json")); !os.IsNotExist(err) {
+		t.Fatalf("stale worker.json kept: %v", err)
 	}
 }

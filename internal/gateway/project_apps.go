@@ -652,9 +652,9 @@ func (g *Gateway) stopProjectApp(ctx context.Context, a state.AppInstance) error
 	if !a.Active() {
 		return nil
 	}
-	record, err := network.ReadAppWorker(g.options.Home, a.RunID)
+	record, err := g.appWorker(ctx, a.RunID)
 	if err != nil {
-		return err
+		return g.recoverAppRun(ctx, a.RunID)
 	}
 	if err := g.store.SetAppPhase(ctx, a.RunID, "stopping", "", nil); err != nil {
 		return err
