@@ -30,9 +30,11 @@ import (
 )
 
 const (
-	codeCellRetention   = 10 * time.Minute
-	codeDefaultYield    = 10 * time.Second
-	codeMaxCellLife     = 30 * time.Minute
+	codeCellRetention = 10 * time.Minute
+	codeDefaultYield  = 10 * time.Second
+	codeMaxCellLife   = 30 * time.Minute
+	// One wait returns before MCP clients give up on a tool call (Cursor and Codex: about 60 s).
+	codeMaxYield        = 40 * time.Second
 	codeOutputBudget    = 40 << 10
 	codeImageBudget     = 640 << 10 // Leaves room for base64, text and JSON below the MCP result limit.
 	codeMaxCellsPerChat = 4
@@ -62,7 +64,7 @@ const codeInstructions = "execute is how you act: it runs JavaScript in which ev
 	"Keep execute scripts and apply_patch inputs within 128 KiB. For larger edits, use smaller chunks or read and process files on disk. " +
 	"tools.sh(cmd) runs a shell command and returns {exit_code, stdout, stderr}. tools.read(path) returns a file's text, tools.write({path, content}) replaces a file, " +
 	"tools.edit({path, old, new}) replaces exact text, and tools.apply_patch(patch) applies a patch in apply_patch format. Each takes cwd and node to act in another folder or on another machine. " +
-	"agentpack tools (run_helper, ask, reply, tasks, wait, list_sessions, show and the rest) and connected MCP tools are functions there too. " +
+	"agentpack tools (run_helper, send_message, reply, tasks, wait, list_sessions, show and the rest) and connected MCP tools are functions there too. " +
 	"Every execute call is a model round trip, so do a whole step in one script: read the files you need, run independent calls together with Promise.all, " +
 	"chain the next step on their results (for example edit, then run the tests), and return only the lines you need. " +
 	"To delegate, give each helper a short task name and a full prompt. Start them with Promise.all(jobs.map(({name, prompt}) => tools.run_helper({name, prompt}))) and get their replies with await answers(started)."
@@ -100,6 +102,8 @@ type codeWaitIn struct {
 	codeExecLimits
 	Terminate bool `json:"terminate,omitempty"`
 }
+
+var errUnknownCell = errors.New("unknown cell: a finished cell's result is kept for 10 minutes, only for the chat that ran it, and not across gateway restarts; run the script again")
 
 type codeSearchIn struct {
 	Query string `json:"query"`
@@ -149,7 +153,7 @@ func (e *codeEngine) executeDescription(cat *catalog) string {
 	b.WriteString("Code is limited to 128 KiB. Split larger changes into smaller chunks or work with files on disk. ")
 	b.WriteString("Call catalog tools as tools.<name>(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. ")
 	b.WriteString("text(value), image({image_url}) with up to 640 KiB of image bytes per response, notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. ")
-	b.WriteString("await answers(task_ids) waits for run_helper or ask tasks and returns [{task_id, state, result}]. ")
+	b.WriteString("await answers(tasks) waits for run_helper or send_message tasks (their results or task IDs) and returns [{task_id, state, result}]; each answer it returns is not sent to this chat again. A cell yields after at most 40 s: call wait_cell with its cell_id. ")
 	b.WriteString("When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n")
 	for _, entry := range codeTools(cat) {
 		if codeExcluded[entry.name] {
@@ -285,7 +289,7 @@ func (e *codeEngine) handleWait(ctx context.Context, in codeWaitIn) (*mcp.CallTo
 	cell := e.cells[in.CellID]
 	e.mu.Unlock()
 	if cell == nil || cell.chat != actor.Chat {
-		return nil, codeExecuteOut{}, errors.New("unknown cell")
+		return nil, codeExecuteOut{}, errUnknownCell
 	}
 	cell.mu.Lock()
 	cell.waiters++
@@ -411,7 +415,9 @@ type codeCell struct {
 	images     []mcp.Content
 	imageBytes int
 	result     codeExecuteOut
-	expiry     *time.Timer // nil once the final result has been taken
+	expiry     *time.Timer
+	// final is the finished cell's response, repeated to every later wait until expiry.
+	final *codeExecuteOut
 
 	// Only the VM goroutine updates the nested call count.
 	nested int
@@ -493,24 +499,26 @@ func (c *codeCell) appendOutput(s string) {
 	c.output.WriteString(s[:min(len(s), codeOutputBudget-c.output.Len())])
 }
 
+// appendImage takes a base64 data URL or bare base64, as the base64 command prints it (wrapped
+// lines included). The bytes decide the type: agents often label a JPEG as PNG.
 func (c *codeCell) appendImage(url string) error {
-	header, data, ok := strings.Cut(url, ",")
-	mime, okMime := strings.CutPrefix(header, "data:")
-	mime, okEncoding := strings.CutSuffix(mime, ";base64")
-	if !ok || !okMime || !okEncoding {
-		return errors.New("image expects a base64 data URL")
+	data := url
+	if header, rest, ok := strings.Cut(url, ","); ok && strings.HasPrefix(header, "data:") {
+		data = rest
 	}
+	data = strings.Join(strings.Fields(data), "")
 	if len(data) > base64.StdEncoding.EncodedLen(codeImageBudget) {
 		return errors.New("image output exceeds 640 KiB per response")
 	}
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return errors.New("image expects base64 image bytes or a base64 data URL")
+	}
+	mime := http.DetectContentType(decoded)
 	switch mime {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 	default:
-		return errors.New("unsupported image MIME type")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(data)
-	if err != nil || http.DetectContentType(decoded) != mime {
-		return errors.New("image data does not match its MIME type")
+		return errors.New("image data is not PNG, JPEG, GIF or WebP")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -642,7 +650,7 @@ func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bo
 	} else {
 		delay := codeDefaultYield
 		if limits.YieldMS > 0 {
-			delay = time.Duration(min(limits.YieldMS, int(codeMaxCellLife/time.Millisecond))) * time.Millisecond
+			delay = time.Duration(min(limits.YieldMS, int(codeMaxYield/time.Millisecond))) * time.Millisecond
 		}
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
@@ -670,16 +678,14 @@ func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bo
 	if waitErr != nil {
 		return out, waitErr
 	}
+	if c.final != nil {
+		return *c.final, nil
+	}
 	if c.finished() {
-		if c.expiry == nil || !c.expiry.Stop() {
-			return out, errors.New("unknown cell")
-		}
-		c.expiry = nil
 		out = c.result
 		if terminate && strings.Contains(out.Error, context.Canceled.Error()) {
 			out.Error, out.Line = "Stopped by wait_cell terminate", 0
 		}
-		c.e.forgetCell(c.id)
 	} else {
 		out.Running = true
 		out.Message = c.progress(time.Now())
@@ -693,6 +699,10 @@ func (c *codeCell) wait(ctx context.Context, limits codeExecLimits, terminate bo
 		tokens = c.maxOutputTokens
 	}
 	c.takeOutput(&out, tokens)
+	if c.finished() {
+		final := out
+		c.final = &final
+	}
 	return out, nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -316,8 +317,9 @@ func TestNestedToolCallSurvivesYield(t *testing.T) {
 			t.Fatalf("script update %d: %+v, %v", i, got, err)
 		}
 	}
-	if _, _, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID}); err == nil || err.Error() != "unknown cell" {
-		t.Fatalf("wait after consuming final result: %v", err)
+	// A caller whose client gave up before the answer arrived gets the same final result again.
+	if _, again, err := m.codeMode.handleWait(ctx, codeWaitIn{CellID: first.CellID}); err != nil || again.Result != last.Result || again.Output != "after" {
+		t.Fatalf("wait after the final result: %+v, %v", again, err)
 	}
 }
 
@@ -385,7 +387,7 @@ func TestWaitCellRejectsOtherChats(t *testing.T) {
 	}
 	other := withChatActor(t, m, "other")
 	for _, terminate := range []bool{false, true} {
-		if _, _, err := m.codeMode.handleWait(other, codeWaitIn{CellID: first.CellID, Terminate: terminate}); err == nil || err.Error() != "unknown cell" {
+		if _, _, err := m.codeMode.handleWait(other, codeWaitIn{CellID: first.CellID, Terminate: terminate}); !errors.Is(err, errUnknownCell) {
 			t.Fatalf("foreign wait (terminate=%t): %v", terminate, err)
 		}
 	}
@@ -1044,6 +1046,22 @@ func TestRunningCellNamesTheCallItWaitsOn(t *testing.T) {
 	}
 	if got := ansiEscape.ReplaceAllString("\x1b[32m✓\x1b[39m ok \x1b[2K", ""); got != "✓ ok " {
 		t.Fatalf("ansi: %q", got)
+	}
+}
+
+// The base64 command wraps lines and ends with a newline, and agents mislabel types: the bytes decide.
+func TestCodeImageAcceptsShellBase64AndSniffsType(t *testing.T) {
+	jpeg := "\xff\xd8\xff\xe0\x00\x10JFIF\x00" + strings.Repeat("y", 200)
+	encoded := base64.StdEncoding.EncodeToString([]byte(jpeg))
+	wrapped := encoded[:76] + "\n" + encoded[76:] + "\n"
+	for _, url := range []string{"data:image/png;base64," + wrapped, wrapped} {
+		cell := &codeCell{}
+		if err := cell.appendImage(url); err != nil || cell.images[0].(*mcp.ImageContent).MIMEType != "image/jpeg" {
+			t.Fatalf("%q: %v", url[:30], err)
+		}
+	}
+	if err := (&codeCell{}).appendImage("data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("plain text"))); err == nil {
+		t.Fatal("text accepted as an image")
 	}
 }
 
