@@ -113,7 +113,8 @@ export async function mockAPI(page: Page, { authenticated = true, unclaimed = fa
     } else if (url.pathname === "/api/packages") data = req.method() === "POST" ? {} : [{ module: "github.com/acme/tools", commit: "abcd1234" }]
     else if (url.pathname === "/api/settings") data = { running: true, platform: "linux", sharing_enabled: true, allowed_peers: ["tag:server"] }
     else if (url.pathname === "/api/logs/issues") data = []
-    else if (url.pathname === "/api/mcp/credentials") data = { credentials: [] }
+    else if (url.pathname === "/api/mcp/credentials") data = { credentials: [{ id: "vault-env", label: "OpenAI", kind: "env", status: "connected", names: ["API_KEY"] }] }
+    else if (url.pathname === "/api/projects/apps") data = { source: "folded", apps: [], env: [] }
     else if (url.pathname === "/api/settings/sharing") data = { sharing_enabled: body?.enabled }
     else if (url.pathname === "/api/topology") data = { self: { id: "gateway", name: "Gateway machine", os: "linux", relay: "" }, peers: [] }
     else if (url.pathname === "/api/library/packages") data = []
@@ -176,4 +177,154 @@ export async function setNewChatTransport(page: Page, transport: "terminal" | "c
 export async function pickNewChatProject(page: Page, name: string | RegExp) {
   await newChatPicker(page, "Project").click()
   await page.getByRole("dialog", { name: "Project", exact: true }).getByRole("button", { name, exact: true }).click()
+}
+
+
+export type MockAppInstance = { run_id?: string; state: string; port?: number; url?: string; started_at?: number; exit_code?: number; error_code?: string; trace_id?: string; directory?: string; branch?: string; own?: boolean }
+export type MockProjectApp = { name: string; run?: string; prepare?: string[]; cwd?: string; url_path?: string; port?: number; instance?: MockAppInstance; instances?: MockAppInstance[] }
+export type MockProjectEnv = { name: string; secret?: boolean; optional?: boolean; bound?: boolean; value?: string }
+export type ProjectAppsStore = {
+  directory: string
+  worktree?: { directory: string; branch: string }
+  source?: "folded" | "repo" | "snapshot"
+  apps: MockProjectApp[]
+  env: MockProjectEnv[]
+  logs: Record<string, string>
+  stream: Record<string, string[]>
+  missing?: boolean
+}
+
+export const defaultProjectApps = (directory: string): ProjectAppsStore => ({
+  directory,
+  source: "folded",
+  apps: [{
+    name: "web",
+    run: "bun run dev",
+    instance: { run_id: "r-web", state: "stopped" },
+    instances: [{
+      directory: "/work/my-project-wt",
+      branch: "feature",
+      state: "running",
+      run_id: "r-feature",
+      url: "http://localhost:41010/",
+      own: false,
+    }],
+  }],
+  env: [{ name: "API_KEY", secret: true, bound: false }],
+  logs: { web: "Run: bun run dev\n" },
+  stream: { web: ["Ready on port 4000\n"] },
+})
+
+export async function routeProjectApps(page: Page, store: ProjectAppsStore) {
+  await page.addInitScript(() => {
+    class LogFeed extends EventTarget {
+      static readonly CLOSED = 2
+      static readonly OPEN = 1
+      static readonly CONNECTING = 0
+      readyState = LogFeed.CONNECTING
+      onopen?: () => void
+      live = false
+      constructor(url: string | URL) {
+        super()
+        const target = new URL(url, location.origin)
+        if (!target.pathname.includes("/api/projects/apps/") || !target.pathname.endsWith("/logs") || target.searchParams.get("follow") !== "1") return
+        this.live = true
+        const name = decodeURIComponent(target.pathname.split("/").at(-2) ?? "")
+        queueMicrotask(() => {
+          this.readyState = LogFeed.OPEN
+          this.onopen?.()
+          const tail = (window as unknown as { __appLogs?: Record<string, string> }).__appLogs?.[name] ?? ""
+          const extra = (window as unknown as { __appStream?: Record<string, string[]> }).__appStream?.[name] ?? []
+          for (const chunk of [tail, ...extra]) {
+            if (chunk) this.dispatchEvent(new MessageEvent("line", { data: chunk }))
+          }
+        })
+      }
+      close() { this.readyState = LogFeed.CLOSED }
+    }
+    const Native = window.EventSource
+    const Wrapped = function (url: string | URL, init?: EventSourceInit) {
+      const feed = new LogFeed(url)
+      if (feed.live) return feed as unknown as EventSource
+      return new Native(url, init)
+    } as unknown as typeof EventSource
+    Object.assign(Wrapped, { CONNECTING: Native.CONNECTING, OPEN: Native.OPEN, CLOSED: Native.CLOSED })
+    window.EventSource = Wrapped
+  })
+  await page.addInitScript((payload) => {
+    const data = payload as { logs: Record<string, string>; stream: Record<string, string[]> }
+    ;(window as unknown as { __appLogs: Record<string, string> }).__appLogs = data.logs
+    ;(window as unknown as { __appStream: Record<string, string[]> }).__appStream = data.stream
+  }, { logs: store.logs, stream: store.stream })
+
+  const reply = (directory: string) => {
+    const apps = store.apps.map((app) => {
+      const instance = app.instance ?? { state: "stopped" }
+      const copies = (app.instances ?? []).map((copy) => ({ ...copy, own: copy.directory === directory }))
+      const ownCopy = copies.find((copy) => copy.own)
+      return {
+        ...app,
+        instance: directory === store.directory ? instance : (ownCopy ?? instance),
+        instances: directory === store.directory
+          ? [{ ...instance, directory: store.directory, branch: "main", own: true }, ...copies.filter((copy) => !copy.own)]
+          : copies,
+      }
+    })
+    return { source: store.source ?? "folded", apps, env: store.env }
+  }
+
+  await page.route("**/api/projects/apps**", async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (store.missing) return route.fulfill({ status: 404, body: "not found" })
+    const directory = String(url.searchParams.get("directory") ?? req.postDataJSON()?.directory ?? store.directory)
+    const nameMatch = /^\/api\/projects\/apps\/([^/]+)(?:\/(start|stop|logs))?$/.exec(url.pathname)
+    const name = nameMatch ? decodeURIComponent(nameMatch[1]!) : ""
+    const action = nameMatch?.[2]
+    if (url.pathname === "/api/projects/apps" && req.method() === "GET") return route.fulfill({ json: reply(directory) })
+    if (action === "logs") {
+      if (url.searchParams.get("follow") === "1") return route.fulfill({ status: 204, body: "" })
+      return route.fulfill({ json: { text: store.logs[name] ?? "", truncated: false } })
+    }
+    const app = store.apps.find((row) => row.name === name)
+    if (req.method() === "PUT") {
+      const spec = req.postDataJSON()?.app
+      store.apps = store.apps.filter((row) => row.name !== name)
+      if (spec) store.apps.push({ ...spec, name, instance: app?.instance })
+      store.apps.sort((a, b) => a.name.localeCompare(b.name))
+      return route.fulfill({ json: { name, saved: Boolean(spec) } })
+    }
+    if (action === "stop" && app?.instance) {
+      app.instance.state = "stopped"
+      app.instance.url = undefined
+      const copy = app.instances?.find((row) => row.directory === directory)
+      if (copy) { copy.state = "stopped"; copy.url = undefined }
+      return route.fulfill({ json: { run_id: app.instance.run_id, state: "stopped" } })
+    }
+    if (action === "start" && app) {
+      const target = directory === store.directory ? (app.instance ??= { state: "stopped" }) : (app.instances ?? []).find((row) => row.directory === directory)
+      if (target) {
+        Object.assign(target, { state: "running", run_id: "r-live", url: "http://localhost:4000/", started_at: Date.now() })
+        if (directory === store.directory && app.instance) app.instance.run_id = "r-live"
+      }
+      return route.fulfill({ status: 202, json: { run_id: target?.run_id, state: "running", url: target?.url } })
+    }
+    return route.fulfill({ json: {} })
+  })
+  await page.route("**/api/projects/app-env/**", async (route) => {
+    if (store.missing) return route.fulfill({ status: 404, body: "not found" })
+    const req = route.request()
+    const url = new URL(req.url())
+    const name = decodeURIComponent(/^\/api\/projects\/app-env\/([^/]+)/.exec(url.pathname)?.[1] ?? "")
+    if (url.pathname.endsWith("/binding")) {
+      const row = store.env.find((item) => item.name === name)
+      if (row) row.bound = Boolean(req.postDataJSON()?.credential_id)
+      return route.fulfill({ json: { name, bound: Boolean(row?.bound) } })
+    }
+    const entry = req.postDataJSON()?.entry
+    store.env = store.env.filter((row) => row.name !== name)
+    if (entry) store.env.push({ name, ...entry, ...(entry.secret ? { bound: false } : {}) })
+    store.env.sort((a, b) => a.name.localeCompare(b.name))
+    return route.fulfill({ json: { name, removed: !entry } })
+  })
 }

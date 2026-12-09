@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
+import { RowSkeleton, Working } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { ProjectGitGroup } from "@/features/git-identities/commits-as"
 import { identitiesQuery } from "@/features/git-identities/model"
@@ -26,6 +26,8 @@ import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-si
 import { loginPatch, putSettings, type Patch } from "./project-settings"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { useProjectPack } from "./project-pack"
+import { AppsGroup, EnvGroup } from "./project-apps"
+import { Row } from "./project-row"
 import { mergeProjects, placeKey } from "./rules"
 import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions } from "./queries"
 import { projectDirectory } from "./git"
@@ -430,6 +432,8 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
         </div>}
 
         <div className="ledger">
+        {ready && <AppsGroup machine={machine} machineName={machineName} directory={directory} />}
+        {ready && <EnvGroup machine={machine} machineName={machineName} directory={directory} />}
         {ready && (
           <Group title="Packages">
             {pack.banner}
@@ -502,40 +506,6 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           )}
         </ConfirmAlert>
       </div>
-    </div>
-  )
-}
-
-// A ledger row (features/system/ledger.css): the state, the name and where it is from, then the controls.
-// `action` is the rarer control and shows on hover or focus (on touch, once the row is tapped); `children` always show.
-// The state slot is always there, so names line up whether or not a row has one.
-function Row({ title, meta, description, dim, pending, error, state, action, children }: {
-  state?: ReactNode
-  title: ReactNode
-  meta?: string
-  description?: string
-  dim?: boolean
-  pending?: boolean
-  error?: string
-  action?: ReactNode
-  children?: ReactNode
-}) {
-  return (
-    // On touch the action waits for a tap on its row, so a stray tap on an unseen Remove does nothing.
-    <div data-context-row data-context-copy tabIndex={action ? -1 : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-col justify-center py-(--s2) outline-none">
-      <div className="set-item flex min-w-0 items-center gap-(--s4)">
-        <span className="set-state">{state}</span>
-        <span className={cn("set-label flex min-w-0 flex-1 flex-col", dim && "text-(--text2)")}>
-          <Pending pending={Boolean(pending)} className="truncate text-(length:--t-body)">{title}</Pending>
-          {meta && <span className={cn(metaText, "truncate")}>{meta}</span>}
-          {description && <span className={cn(metaText, "line-clamp-2")}>{description}</span>}
-        </span>
-        {children}
-        {action && (
-          <span className="opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:invisible pointer-coarse:group-focus-within/row:visible">{action}</span>
-        )}
-      </div>
-      {error && <FieldError>{error}</FieldError>}
     </div>
   )
 }

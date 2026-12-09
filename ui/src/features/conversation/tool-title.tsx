@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import {
-  Activity, Bell, Bot, Bug, ChartColumn, CircleStop, Folder, Gauge, GitFork, Hourglass, ListChecks, MessageCircleQuestion,
-  MessagesSquare, Monitor, Package, PanelTop, Play, Plug, Reply, RotateCcw, Send, ShieldCheck, Square, SquareTerminal, type LucideIcon,
+  Activity, AppWindow, Bell, Bot, Bug, ChartColumn, CircleStop, Folder, Gauge, GitFork, Hourglass, ListChecks, MessageCircleQuestion,
+  MessagesSquare, Monitor, Package, PanelTop, Play, Plug, Reply, ScrollText, SlidersHorizontal, RotateCcw, Send, ShieldCheck, Square, SquareTerminal, type LucideIcon,
 } from "lucide-react"
 import { useEventsConnected } from "@/features/events/use-events"
 import { identityQuery, useMachines, type Machine } from "@/features/machines/queries"
@@ -42,6 +42,12 @@ const agentpack: Record<string, [LucideIcon, string]> = {
   write_terminal: [SquareTerminal, "Typed into"],
   list_packages: [Package, "Listed packages in"],
   install_package: [Package, "Installed"],
+  list_apps: [AppWindow, "Listed apps"],
+  define_app: [AppWindow, "Defined app"],
+  set_project_env: [SlidersHorizontal, "Set"],
+  start_app: [Play, "Started app"],
+  stop_app: [Square, "Stopped app"],
+  read_app_logs: [ScrollText, "Read logs of"],
 }
 
 export function mcpIcon(call: McpCall): LucideIcon {
@@ -52,7 +58,7 @@ const words = (name: string) => name.replace(/[_-]+/g, " ").trim()
 const base = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path
 
 // The verb and its object. Names come from the replicated lists the sidebar already holds.
-export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string) => string, machineName: (id: string) => string): [string, string] {
+export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string) => string, machineName: (id: string) => string, pending = false): [string, string] {
   if (call.server !== "agentpack" || !agentpack[call.tool]) {
     return [words(call.tool), call.fallback ? `${call.server} · ${call.fallback}` : call.server]
   }
@@ -67,12 +73,15 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
     ...(taskIds.length ? [taskIds.length === 1 ? "1 task" : `${taskIds.length} tasks`] : []),
   ]
   const spec = call.tool === "install_package" ? text("spec") : ""
+  const app = call.tool.endsWith("_app") || call.tool === "read_app_logs" || call.tool === "set_project_env" ? text("name") : ""
+  // define_app with app null removes it.
+  const removed = call.tool === "define_app" && fields.app === null
   const issue = text("fingerprint") || text("issue_id") || text("id")
   const target = [
     text("session_id") && sessionName(text("session_id")),
     waitTargets.join(", "),
-    spec,
-    folder && (spec ? `in ${base(folder)}` : base(folder)),
+    spec || app,
+    folder && (spec || app ? `in ${base(folder)}` : base(folder)),
     call.tool.endsWith("issue") && issue,
     call.tool === "get_trace" && text("trace_id"),
     call.tool === "cancel_task" && text("task_id"),
@@ -82,7 +91,10 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
   ].filter(Boolean).join(" ")
   const quote = text("text") || text("prompt") || text("answer") || text("task")
   const detail = [target, quote && `“${quote.split("\n")[0]}”`].filter(Boolean).join(" · ")
-  return [agentpack[call.tool]![1], detail || call.fallback || ""]
+  // A start waits for the app to answer, so while it waits it says so instead of "Started".
+  const restart = fields.restart === true
+  const verb = removed ? "Removed app" : call.tool === "start_app" ? (pending ? (restart ? "Restarting app" : "Starting app") : restart ? "Restarted app" : "Started app") : agentpack[call.tool]![1]
+  return [verb, detail || call.fallback || ""]
 }
 
 // Text carried in rawOutput: a plain string, or Codex's `{error}` / `{result: {content: [{text}]}}`.
@@ -134,7 +146,7 @@ function McpTitleText({ verb, detail }: { verb: string; detail: string }) {
   )
 }
 
-function AgentpackMcpTitle({ call, input }: { call: McpCall; input: unknown }) {
+function AgentpackMcpTitle({ call, input, pending }: { call: McpCall; input: unknown; pending?: boolean }) {
   const live = useEventsConnected()
   const { data: sessions } = useQuery(sessionsQuery(live))
   const machines = useMachines()
@@ -143,13 +155,13 @@ function AgentpackMcpTitle({ call, input }: { call: McpCall; input: unknown }) {
   const machineNames = machineNameMap(machines, localNode)
   const sessionName = (id: string) => sessionNames.get(id) ?? sessionNames.get(id.replace(/^session-/, "")) ?? id.replace(/^session-/, "").slice(0, 8)
   const machineName = (id: string) => machineNames.get(id) ?? id
-  const [verb, detail] = mcpLabel(call, input, sessionName, machineName)
+  const [verb, detail] = mcpLabel(call, input, sessionName, machineName, pending)
   return <McpTitleText verb={verb} detail={detail} />
 }
 
-export function McpTitle({ call, input }: { call: McpCall; input?: unknown }) {
+export function McpTitle({ call, input, pending }: { call: McpCall; input?: unknown; pending?: boolean }) {
   const args = input ?? call.args
-  if (call.server === "agentpack") return <AgentpackMcpTitle call={call} input={args} />
+  if (call.server === "agentpack") return <AgentpackMcpTitle call={call} input={args} pending={pending} />
   const [verb, detail] = mcpLabel(call, args, String, String)
   return <McpTitleText verb={verb} detail={detail} />
 }

@@ -24,6 +24,7 @@ import { HtmlFrame } from "./html-frame"
 import { listDiffChanges } from "./diff-summary"
 import { failureReason, McpTitle, rawOutputText } from "./tool-title"
 import { mcpCall, record } from "./mcp-call"
+import { failedLine, type AppInstance } from "@/features/sessions/project-apps"
 
 // The diff library loads with the first opened diff, not with the chat.
 const ToolDiffBody = lazy(() => import("./tool-diff").then((module) => ({ default: module.ToolDiffBody })))
@@ -253,6 +254,14 @@ function toolAttachments(tool: ToolPayload, extra?: ToolDiffBlock[]): UserAttach
   })
 }
 
+function startOutcome(output: string): AppInstance | undefined {
+  try {
+    return record(JSON.parse(output)) as AppInstance | undefined
+  } catch {
+    return undefined
+  }
+}
+
 // An update whose call lies before the loaded window has no title or kind: name it from what it carries.
 function toolTitle(tool: ToolPayload, none = "Tool"): string {
   const input = tool.rawInput as { command?: unknown; description?: unknown } | undefined
@@ -339,7 +348,12 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
   const status = tool.status ?? "pending"
   const hasDiff = (tool.content ?? []).some((block) => block.type === "diff" && (block.oldText || block.newText))
   const output = script ? "" : toolOutput(tool)
-  const reason = mcp && status === "failed" ? failureReason(output, tool.rawOutput) : ""
+  // start_app returns its outcome: a running app opens from its row, a failed one says what the project page says.
+  const startApp = mcp?.server === "agentpack" && mcp.tool === "start_app"
+  const started = startApp && status === "completed" ? startOutcome(output) : undefined
+  const appURL = started?.state === "running" ? started.url : undefined
+  const reason = mcp && status === "failed" ? failureReason(output, tool.rawOutput)
+    : started?.state === "failed" ? failedLine(started) : ""
   const terminalBody = shell ? output || (tool.kind === "terminal" ? command ?? "" : "") : ""
   const took = !script && item.ts !== undefined && item.endTs !== undefined && item.endTs - item.ts >= 1000 ? formatDuration(item.endTs - item.ts) : ""
   const { open, onToggle } = useOpen(Boolean(!script && fresh && (hasDiff || terminalBody)))
@@ -374,10 +388,11 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
           {/* The braces tell a code-mode script from a native shell row with the same command. */}
           <span className="min-w-0 flex-1 truncate">{scriptLabel}</span>
         </> : <>
-          {mcp ? <McpTitle call={mcp} /> : <span className={`min-w-0 flex-1 truncate text-(--fg) ${shell ? "font-(family-name:--mono) text-(length:--fs-xs)" : ""}`}>{title}</span>}
+          {mcp ? <McpTitle call={mcp} pending={status === "in_progress"} /> : <span className={`min-w-0 flex-1 truncate text-(--fg) ${shell ? "font-(family-name:--mono) text-(length:--fs-xs)" : ""}`}>{title}</span>}
           {reason && <span className="max-w-[40%] shrink-0 truncate text-(--danger-word)">{reason}</span>}
+          {appURL && <a href={appURL} target="_blank" rel="noreferrer" title={appURL} onClick={(event) => event.stopPropagation()} className="shrink-0 font-bold text-(--text) hover:bg-(--press)">Open</a>}
           {took && <span className="shrink-0 tabular-nums text-(length:--fs-xs) text-(--fg3)">{took}</span>}
-          {statusGlyph(status)}
+          {!(startApp && status === "in_progress") && statusGlyph(status)}
         </>}
       </summary>
       {!open ? null : script ? (
@@ -872,6 +887,10 @@ export function livePhase(items: ThreadItem[], subagents: Record<string, Subagen
     const data = tool.data as ToolPayload
     if (scriptTool(data)) return { label: runningCallLabel(), since: tool.ts }
     const command = data.command ?? (data.rawInput as { command?: string } | undefined)?.command
+    // start_app waits until the app answers, which can take minutes.
+    const mcp = mcpCall(data)
+    const app = mcp?.server === "agentpack" && mcp.tool === "start_app" ? record(mcp.args)?.name : undefined
+    if (typeof app === "string") return { label: `Starting ${app}`, since: tool.ts }
     return { label: `Running ${command ?? toolTitle(data, "a tool")}`, since: tool.ts }
   }
   if (last?.kind === "agent_message_chunk") return { label: "Writing", since: last.ts }
