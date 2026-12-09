@@ -62,18 +62,7 @@
                     "minLength": 1,
                     "maxLength": 8192
                   },
-                  "description": "Commands run in order before run (install, migrate, seed). Skipped when prepare_inputs are unchanged."
-                },
-                "prepare_inputs": {
-                  "type": "array",
-                  "maxItems": 64,
-                  "uniqueItems": true,
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1024
-                  },
-                  "description": "Checkout-relative files whose content decides whether prepare reruns, e.g. lockfiles. Empty means prepare runs every start."
+                  "description": "Commands run in order before run on every start (install, migrate, seed). Restart skips them."
                 },
                 "cwd": {
                   "type": "string",
@@ -198,7 +187,7 @@
   },
   {
     "name": "start_app",
-    "description": "Start a saved app in this checkout (default: the chat's directory) and wait for its URL, or a failure with the log tail and the ports the process listens on. Starting a running app returns its URL. Set restart to replace the process; set prepare to rerun preparation. Other checkouts' copies are not touched.AGENTPACK_WORKTREE (worktree name, empty on main) is set for opt-in isolation, e.g. DB_NAME=app_${AGENTPACK_WORKTREE:-main}; databases are shared by default.",
+    "description": "Start a saved app in this checkout (default: the chat's directory) and wait for its URL, or a failure with the log tail and the ports the process listens on. Starting a running app returns its URL. Start runs prepare first; set restart to replace the process without rerunning prepare. Other checkouts' copies are not touched. AGENTPACK_WORKTREE (worktree name, empty on main) is set for opt-in isolation, e.g. DB_NAME=app_${AGENTPACK_WORKTREE:-main}; databases are shared by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -219,10 +208,6 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
         },
         "restart": {
-          "type": "boolean",
-          "default": false
-        },
-        "prepare": {
           "type": "boolean",
           "default": false
         },

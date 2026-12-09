@@ -32,7 +32,6 @@ type appToolInput struct {
 	App       json.RawMessage `json:"app"`
 	Entry     json.RawMessage `json:"entry"`
 	Restart   bool            `json:"restart,omitempty"`
-	Prepare   bool            `json:"prepare,omitempty"`
 	RequestID string          `json:"request_id,omitempty"`
 	MaxBytes  int             `json:"max_bytes"`
 }
