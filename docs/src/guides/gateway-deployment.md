@@ -68,8 +68,26 @@ Package changes automatically restart interactive sessions whose selected mode i
 
 Install, remove and MCP sign-in live on each project's page in Sessions
 (`/sessions/project/…`, or **Install package…** from a chat). Search covers what
-is already installed there, packages pinned elsewhere in the mesh, and the public
-catalogs. MCP credentials stay in private local bindings.
+is already installed there, packages pinned elsewhere in the mesh, saved Library
+packages, and the public catalogs. MCP credentials stay in private local bindings.
+
+### Local skills on the project page
+
+Each project page lists skills, commands and agents the checkout keeps under
+`.claude/` and `.agents/` in **In this repo**. Identical copies across
+`.claude` and `.agents` collapse into one row, items that link outside their
+folder are marked **Blocked**, and items that match an installed package are
+marked **Duplicate**.
+
+Select rows, choose a lowercase package name, and click **Save to Library** (or
+**Save to _name_** to save a new revision when a row reads **Changed**) to copy
+them into the Library without editing the repository. Saved packages replicate
+across your mesh and appear under **Add a package or MCP server** on any other
+project page.
+
+When a checkout supports extraction, **Move out of repo** removes the confirmed
+files from the checkout and pins the Library package instead; **Put back** on
+the moved package row restores the original files.
 
 Gateways pair automatically: every gateway on the tailnet sharing allow list joins
 the mesh as soon as discovery reaches it, and an unclaimed one takes the peer's

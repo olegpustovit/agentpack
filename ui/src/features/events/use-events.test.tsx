@@ -305,7 +305,7 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["agent_snapshots"])).toEqual([["agent-snapshot"]])
     expect(stateFamilies(["omp_settings"])).toEqual([["omp-settings"]])
     expect(stateFamilies(["agent_credentials"])).toEqual([["agents"]])
-    expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["drafts"]])
+    expect(stateFamilies(["registry_heads"])).toEqual([["m", LOCAL, "library"], ["library", "catalog"], ["drafts"]])
     expect(stateFamilies(["node_settings"])).toContainEqual(["settings"])
     expect(stateFamilies(["agent_defaults"])).toEqual([["agent-defaults"]])
     expect(stateFamilies(["crew_agents"])).toEqual([["crew", "agents"]])
@@ -314,8 +314,8 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["crew_wakes"])).toEqual([["crew", "wakes"]])
     expect(stateFamilies(["crew_threads"])).toEqual([["crew", "threads"], ["crew", "thread"]])
     expect(stateFamilies(["crew_future_table"])).toEqual([["crew"]])
-    expect(stateFamilies(undefined)).toHaveLength(21)
-    expect(stateFamilies(["a_future_table"])).toHaveLength(21)
+    expect(stateFamilies(undefined)).toHaveLength(22)
+    expect(stateFamilies(["a_future_table"])).toHaveLength(22)
   })
 
   // internal/state TestReplicatedTablesMatchUIList keeps the JSON in step with the schema.

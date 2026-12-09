@@ -5,6 +5,7 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly headers?: Headers,
+    readonly code?: string,
   ) {
     super(message)
     this.name = "ApiError"
@@ -47,15 +48,20 @@ export function traceOf(error: unknown): string | undefined {
 // The error a failed response carries: the gateway's JSON error, or its plain text.
 export function responseError(res: Response, text: string, method = "GET"): ApiError {
   let error = ""
+  let code: string | undefined
   try {
     const data: unknown = JSON.parse(text)
-    if (data && typeof data === "object" && "error" in data && typeof data.error === "string") error = data.error
+    if (data && typeof data === "object") {
+      if ("error" in data && typeof data.error === "string") error = data.error
+      else if ("message" in data && typeof data.message === "string") error = data.message
+      if ("code" in data && typeof data.code === "string") code = data.code
+    }
   } catch {
     // Not JSON.
   }
   // A proxy in front of the gateway can answer with its own error page.
   if (!error) error = /^\s*<(!doctype|html)/i.test(text) ? unreachableMessage(res.status, method) : text.slice(0, 200) || res.statusText
-  return new ApiError(readableError(error.trim(), res.status), res.status, res.headers)
+  return new ApiError(readableError(error.trim(), res.status), res.status, res.headers, code)
 }
 
 type ApiOptions = {

@@ -228,6 +228,40 @@ export type ProjectRow = {
   git?: { branch?: string; head: string; dirty: number; origin?: string }
 }
 
+// GET /api/projects/artifacts: skills, commands and agents the checkout keeps in .claude/ and .agents/.
+export type ArtifactItem = {
+  // "skill:writing-evals", "command:ops/check"
+  id: string
+  kind: "skill" | "command" | "agent"
+  name: string
+  paths: string[]
+  content_hash?: string
+  // Why it can't be packaged, e.g. outside_reference with the target it links to.
+  blockers: { code: string; path: string; target?: string }[]
+  // Installed packages that provide the same item.
+  duplicates: { module: string; commit: string; match: "exact" | "name_collision" }[]
+  // Library packages it was saved into, and whether the files changed since.
+  saved: { id: string; name: string; revision: string; state: "saved" | "changed" }[]
+}
+
+export type ExtractedReceipt = {
+  id: string
+  module?: string
+  name: string
+  revision: string
+  paths: string[]
+  content_hash: string
+}
+
+export type ProjectArtifacts = {
+  directory: string
+  items: ArtifactItem[]
+  // Items moved out of the repo, which Put back returns.
+  extracted?: ExtractedReceipt[]
+  extraction: { allowed: boolean; reason?: string }
+  duplicate_check?: "incomplete"
+}
+
 export type LimitWindow = {
   id: string
   label: string
@@ -293,6 +327,9 @@ export type CatalogItem = {
   publisher?: string
   source: string
   spec?: string
+  library_id?: string
+  revision?: string
+  commit?: string
   command?: string
   server?: MCPServerInput
   url?: string

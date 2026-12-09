@@ -100,6 +100,14 @@ export async function mockAPI(page: Page, { authenticated = true, unclaimed = fa
       data = req.method() === "POST" ? { ...session, ...body, id: "created" } : list
     } else if (url.pathname === "/api/projects") data = fleet ? fleetProjects(machine) : [projectRow("/work/previous", [{ harness: "codex" }])]
     else if (url.pathname === "/api/projects/files") data = { files: [], truncated: false }
+    else if (url.pathname === "/api/projects/artifacts") data = { directory: url.searchParams.get("directory") ?? "", items: [], extracted: [], extraction: { allowed: false } }
+    else if (url.pathname === "/api/projects/artifacts/extract") {
+      data = body?.preview_digest
+        ? { id: "pkg-1", module: "library/pkg-1", name: body?.name ?? "", revision: "rev-1", spec: "library/pkg-1", changed: true, extracted: true }
+        : { preview_digest: "preview-1", paths: [], package_name: body?.name ?? "", definition: "folded", modes: [] }
+    } else if (url.pathname === "/api/projects/artifacts/put-back") {
+      data = body?.preview_digest ? { restored: true, paths: [] } : { preview_digest: "put-back-1" }
+    } else if (url.pathname === "/api/library/catalog") data = { items: [], sources: [] }
     else if (url.pathname === "/api/folders/found") data = []
     else if (url.pathname === "/api/github/accounts") data = { accounts: [] }
     else if (url.pathname === "/api/folders") {
@@ -116,7 +124,11 @@ export async function mockAPI(page: Page, { authenticated = true, unclaimed = fa
     else if (url.pathname === "/api/mcp/credentials") data = { credentials: [] }
     else if (url.pathname === "/api/settings/sharing") data = { sharing_enabled: body?.enabled }
     else if (url.pathname === "/api/topology") data = { self: { id: "gateway", name: "Gateway machine", os: "linux", relay: "" }, peers: [] }
-    else if (url.pathname === "/api/library/packages") data = []
+    else if (url.pathname === "/api/library/packages") {
+      data = req.method() === "POST"
+        ? { id: "pkg-1", module: "library/pkg-1", name: body?.name ?? "", revision: "rev-1", spec: "library/pkg-1", changed: true }
+        : []
+    }
     else if (url.pathname === "/api/library/agentpacks") data = []
     else if (url.pathname === "/api/limits") {
       data = { limits: [{ harness: "codex", state: "available", source: "codex app-server account/rateLimits/read", observed_at: new Date().toISOString(), windows: [{ id: "codex/primary", label: "Codex 5h", used_percent: 28, remaining_percent: 72, reset_at: "2026-10-30T16:10:00Z" }] }, { harness: "grok", state: "error", source: "grok agent stdio _x.ai/billing", observed_at: new Date().toISOString(), error: "grok billing: authentication required", windows: [] }] }
