@@ -393,6 +393,36 @@ func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestMoveBundleCarriesCommittedAndUncommittedLFSObjects(t *testing.T) {
+	p := newMovePair(t)
+	main := gitRepo(t)
+	if _, err := runGit(t.Context(), gitTimeout, main, "lfs", "version"); err != nil {
+		t.Skip("git lfs is not installed")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	git(t, main, "lfs", "install", "--skip-repo")
+	git(t, main, "config", "lfs.storage", filepath.Join(t.TempDir(), "lfs-cache"))
+	git(t, main, "lfs", "track", "*.bin")
+	write(t, filepath.Join(main, "data.bin"), "committed large-object content\n")
+	git(t, main, "add", "--", ".gitattributes", "data.bin")
+	git(t, main, "commit", "-qm", "LFS fixture")
+	if pointer := git(t, main, "show", "HEAD:data.bin"); !strings.Contains(pointer, "oid sha256:") {
+		t.Fatalf("expected an LFS pointer, got %q", pointer)
+	}
+	write(t, filepath.Join(main, "data.bin"), "edited large-object content\n")
+	const id = "session-move-lfs"
+	p.chat(t, id, main, "")
+	p.move(t, id)
+	row := p.row(t, id)
+	if row.NodeID != p.bID {
+		codes, notice := p.notices(t, id)
+		t.Fatalf("chat did not move: %v %v", codes, notice)
+	}
+	fileIs(t, filepath.Join(row.WorktreeOf, "data.bin"), "committed large-object content\n")
+	fileIs(t, filepath.Join(row.Directory, "data.bin"), "edited large-object content\n")
+	fileIs(t, filepath.Join(main, "data.bin"), "edited large-object content\n")
+}
+
 func TestMoveInterruptedFullBundleLeavesTheChatOnTheSource(t *testing.T) {
 	p := newMovePair(t)
 	main, _ := moveRepo(t)
