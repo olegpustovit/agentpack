@@ -182,7 +182,7 @@ func (s *Store) loadRevision(id string) (Revision, error) {
 	if err := s.readObject(id, &r); err != nil {
 		return r, err
 	}
-	if !validID(r.AgentpackID) {
+	if !validID(r.AgentpackID) || !validSavedSource(r) {
 		return r, fmt.Errorf("invalid agentpack revision object")
 	}
 	if r.Schema != 0 && r.Schema != objectSchema {
@@ -354,6 +354,7 @@ func (s *Store) buildIndex() (index, error) {
 		}
 		pack := Agentpack{ID: id, Name: name, Revisions: make([]string, 0, len(packRevisions))}
 		for _, revision := range packRevisions {
+			pack.saved = pack.saved || revision.SavedPackage != nil
 			pack.Revisions = append(pack.Revisions, revision.ID)
 		}
 		pack.Heads, err = s.revisionHeads(pack.Revisions)

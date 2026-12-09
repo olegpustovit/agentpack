@@ -51,12 +51,20 @@ func (s *Store) storedIDs(table string) ([]string, error) {
 }
 
 func (s *Store) objectIDs() ([]string, error) {
-	objects, err := s.storedIDs("registry_objects")
+	rows, err := s.sql.Reader.Query(`SELECT digest FROM registry_objects WHERE coalesce(json_extract(body,'$.object_type'),'') NOT IN (?,?) UNION ALL SELECT digest FROM registry_names ORDER BY digest`, savedTreeType, savedOperationType)
 	if err != nil {
 		return nil, err
 	}
-	names, err := s.storedIDs("registry_names")
-	return append(objects, names...), err
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *Store) storeObject(table, id string, data []byte) error {

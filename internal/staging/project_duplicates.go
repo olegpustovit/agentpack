@@ -111,7 +111,7 @@ func packageArtifactGroups(root string, pkg lockfile.Package, wanted map[string]
 			group = &portableGroup{}
 			groups[id] = group
 		}
-		if len(group.files) >= ProjectPackageMaxFiles {
+		if len(group.files) >= cache.PortableTreeMaxFiles {
 			group.incomplete = true
 			continue
 		}
@@ -124,19 +124,19 @@ func packageArtifactGroups(root string, pkg lockfile.Package, wanted map[string]
 			opened.Close()
 			return groups, false
 		}
-		data, err := io.ReadAll(io.LimitReader(opened, int64(ProjectPackageMaxBytes-group.size)+1))
+		data, err := io.ReadAll(io.LimitReader(opened, int64(cache.PortableTreeMaxBytes-group.size)+1))
 		opened.Close()
 		if err != nil {
 			return groups, false
 		}
 		if entry {
 			parsed, err := artifacts.Parse(virtual, string(data), "")
-			if len(data)+group.size <= ProjectPackageMaxBytes && (err != nil || parsed == nil) {
+			if len(data)+group.size <= cache.PortableTreeMaxBytes && (err != nil || parsed == nil) {
 				continue
 			}
 			group.entrypoint = true
 		}
-		if len(data)+group.size > ProjectPackageMaxBytes {
+		if len(data)+group.size > cache.PortableTreeMaxBytes {
 			group.incomplete = true
 			continue
 		}

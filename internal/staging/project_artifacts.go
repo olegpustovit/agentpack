@@ -16,11 +16,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 )
 
-const (
-	ProjectPackageMaxBytes = 1 << 20
-	ProjectPackageMaxFiles = 512
-)
-
 type ProjectArtifact struct {
 	ID          string            `json:"id"`
 	Kind        string            `json:"kind"`
@@ -35,27 +30,6 @@ type ArtifactBlocker struct {
 	Code   string `json:"code"`
 	Path   string `json:"path"`
 	Target string `json:"target,omitempty"`
-}
-
-// PortableArtifactPath checks a slash-separated package path on every host.
-func PortableArtifactPath(name string) bool {
-	if !fs.ValidPath(name) || name == "." || len(name) > 512 || strings.Count(name, "/") >= 32 {
-		return false
-	}
-	for part := range strings.SplitSeq(name, "/") {
-		if len(part) > 255 || strings.TrimRight(part, " .") != part || strings.ContainsAny(part, `<>:"\|?*`) || strings.ContainsFunc(part, func(r rune) bool { return r < 32 }) {
-			return false
-		}
-		stem, _, _ := strings.Cut(strings.ToUpper(part), ".")
-		switch strings.TrimRight(stem, " ") {
-		case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³":
-			return false
-		}
-		if strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	return true
 }
 
 // DiscoverProjectArtifacts inventories physical copies in the selected checkout.
@@ -131,7 +105,7 @@ func DiscoverProjectArtifacts(directory string) ([]ProjectArtifact, error) {
 					id = kind + ":" + tail
 				}
 				item := ProjectArtifact{ID: id, Kind: kind, Name: strings.TrimPrefix(id, kind+":"), Paths: []string{name}, Blockers: []ArtifactBlocker{}}
-				limit := ProjectPackageMaxBytes
+				limit := cache.PortableTreeMaxBytes
 				seen := map[string]string{}
 				capture := func(file string, e fs.DirEntry, err error) error {
 					if err != nil {
@@ -143,7 +117,7 @@ func DiscoverProjectArtifacts(directory string) ([]ProjectArtifact, error) {
 					}
 					destination := portable + strings.TrimPrefix(file, name)
 					folded := strings.ToUpper(destination)
-					if !PortableArtifactPath(destination) {
+					if !cache.PortableTreePath(destination) {
 						item.block("invalid_path", file, "")
 						if e.IsDir() {
 							return fs.SkipDir
@@ -162,7 +136,7 @@ func DiscoverProjectArtifacts(directory string) ([]ProjectArtifact, error) {
 						return nil
 					}
 					ignoredPaths = append(ignoredPaths, filepath.FromSlash(file))
-					if len(item.Files) >= ProjectPackageMaxFiles || limit <= 0 {
+					if len(item.Files) >= cache.PortableTreeMaxFiles || limit <= 0 {
 						item.block("too_large", file, "")
 						return nil
 					}
@@ -176,7 +150,7 @@ func DiscoverProjectArtifacts(directory string) ([]ProjectArtifact, error) {
 					}
 					limit -= len(data)
 					readBytes += len(data)
-					if readBytes > 32*ProjectPackageMaxBytes {
+					if readBytes > 32*cache.PortableTreeMaxBytes {
 						return fmt.Errorf("project artifact inventory exceeds 32 MiB")
 					}
 					item.Files = append(item.Files, cache.TreeFile{Path: destination, Data: data, Executable: info.Mode()&0o111 != 0})
