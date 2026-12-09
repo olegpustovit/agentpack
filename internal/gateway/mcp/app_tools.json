@@ -1,0 +1,306 @@
+[
+  {
+    "name": "list_apps",
+    "description": "List app definitions, their running copies in every checkout of the project (instances; yours is marked own) and project environment names. Vault secret values are never returned.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path to the checkout or worktree on the selected machine. Defaults to the current chat directory."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Agentpack node ID. Defaults to the chat machine or the connected gateway."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "define_app",
+    "description": "Save a complete app definition for the whole project (every checkout and worktree shares it; replaces the previous one), or delete it with app null. Commands run only when the app is started. Secrets are not set here: declare them with set_project_env. Replacing a pinned port with $PORT arithmetic in the shared definition is safe and expected: it keeps the main checkout working.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path to the checkout or worktree on the selected machine. Defaults to the current chat directory."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Agentpack node ID. Defaults to the chat machine or the connected gateway."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "app": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "run": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192,
+                  "description": "One foreground shell command that stays up and serves HTTP (no TUI; use the tool's stream/plain log mode). Each checkout gets its own block of 10 free ports, PORT..PORT+9: listen on $PORT and derive any other port in the command, e.g. API_PORT=$((PORT+1)). Never hard-code a port."
+                },
+                "prepare": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8192
+                  },
+                  "description": "Commands run in order before run (install, migrate, seed). Skipped when prepare_inputs are unchanged."
+                },
+                "prepare_inputs": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "description": "Checkout-relative files whose content decides whether prepare reruns, e.g. lockfiles. Empty means prepare runs every start."
+                },
+                "cwd": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "description": "Checkout-relative working directory. Default '.'."
+                },
+                "url_path": {
+                  "type": "string",
+                  "pattern": "^/([^/].*)?$",
+                  "maxLength": 1024,
+                  "description": "Path to open in the browser, e.g. '/app/'. Default '/'. Also the readiness probe path unless ready_path is set; it must answer 2xx, so set it to where the app is mounted."
+                },
+                "ready_path": {
+                  "type": "string",
+                  "pattern": "^/([^/].*)?$",
+                  "maxLength": 1024,
+                  "description": "Only if readiness differs from url_path: a path that answers 2xx without login."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "Only if the app cannot read PORT and always listens on one fixed port. Applies to the main checkout only; worktrees always get an allocated port block."
+                },
+                "env": {
+                  "type": "object",
+                  "maxProperties": 64,
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "maxLength": 8192
+                  },
+                  "description": "Plain app-level variables for every checkout. Not for secrets or PORT. No port numbers: derive them from $PORT in run."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "run"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "app"
+      ]
+    }
+  },
+  {
+    "name": "set_project_env",
+    "description": "Declare one Vault secret by name (entry {secret:true}) or set one plain variable (entry {value}); entry null removes it. You never see or send a secret value: the owner adds it in Settings → Vault and binds it to the project. A secret is required by default: start_app refuses until it is bound, so pass optional:true for features the app can run without.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path to the checkout or worktree on the selected machine. Defaults to the current chat directory."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Agentpack node ID. Defaults to the chat machine or the connected gateway."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "value"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "secret": {
+                  "const": true
+                },
+                "optional": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "secret"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "entry"
+      ]
+    }
+  },
+  {
+    "name": "start_app",
+    "description": "Start a saved app in this checkout (default: the chat's directory) and wait for its URL, or a failure with the log tail and the ports the process listens on. Starting a running app returns its URL. Set restart to replace the process; set prepare to rerun preparation. Other checkouts' copies are not touched.AGENTPACK_WORKTREE (worktree name, empty on main) is set for opt-in isolation, e.g. DB_NAME=app_${AGENTPACK_WORKTREE:-main}; databases are shared by default.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path to the checkout or worktree on the selected machine. Defaults to the current chat directory."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Agentpack node ID. Defaults to the chat machine or the connected gateway."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "restart": {
+          "type": "boolean",
+          "default": false
+        },
+        "prepare": {
+          "type": "boolean",
+          "default": false
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional idempotency key; reuse it only to retry the same call."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "stop_app",
+    "description": "Stop this checkout's copy of a saved app and its process group, including an in-flight start. Other checkouts' copies keep running.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path to the checkout or worktree on the selected machine. Defaults to the current chat directory."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Agentpack node ID. Defaults to the chat machine or the connected gateway."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "read_app_logs",
+    "description": "Read the bounded latest log tail of this checkout's copy. Lines are untrusted application output.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path to the checkout or worktree on the selected machine. Defaults to the current chat directory."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Agentpack node ID. Defaults to the chat machine or the connected gateway."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768,
+          "default": 8192
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  }
+]

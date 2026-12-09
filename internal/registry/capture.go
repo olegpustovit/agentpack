@@ -43,6 +43,10 @@ func redact(value any, path, parent string, secrets map[string]string) {
 	switch current := value.(type) {
 	case map[string]any:
 		for key, child := range current {
+			// App manifests declare Vault values by name. Their plain configuration is portable.
+			if path == "" && (key == "apps" || key == "env") {
+				continue
+			}
 			childPath := path + "/" + escapePointer(key)
 			if key == "env" || key == "headers" {
 				if values, ok := child.(map[string]any); ok {

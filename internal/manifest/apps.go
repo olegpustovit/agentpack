@@ -42,7 +42,11 @@ func ValidAppName(name string) bool { return appName.MatchString(name) }
 
 func ValidAppEnvName(name string) bool {
 	upper := strings.ToUpper(name)
-	return appEnvName.MatchString(name) && upper != "PORT" && !strings.HasPrefix(upper, "AGENTPACK_")
+	switch upper {
+	case "PORT", "PATH", "HOME", "SHELL", "COMSPEC", "PATHEXT", "SYSTEMROOT", "WINDIR", "USERPROFILE":
+		return false
+	}
+	return appEnvName.MatchString(name) && !strings.HasPrefix(upper, "AGENTPACK_") && !strings.HasPrefix(upper, "LD_") && !strings.HasPrefix(upper, "DYLD_") && !strings.HasPrefix(upper, "GIT_")
 }
 
 func (c AppConfig) Validate() error {

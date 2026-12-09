@@ -180,13 +180,14 @@ func TestToolCatalogMatchesList(t *testing.T) {
 				}
 				return
 			}
-			if len(names) != len(pair.cat.entries) {
-				t.Fatalf("catalog: %d names, tools/list: %d", len(pair.cat.entries), len(names))
-			}
+			want := map[string]bool{}
 			for _, entry := range pair.cat.entries {
-				if !names[entry.name] {
-					t.Fatalf("catalog lists %q but tools/list does not", entry.name)
+				if !isAppTool(entry.name) {
+					want[entry.name] = true
 				}
+			}
+			if !maps.Equal(names, want) {
+				t.Fatalf("tools/list = %v, want %v", names, want)
 			}
 		})
 	}

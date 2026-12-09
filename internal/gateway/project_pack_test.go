@@ -222,7 +222,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupted := errors.New("interrupted before updating the index")
-	err = library.RestorePackEject(id, head.ID, checkout, digest, eject, func() error {
+	err = library.RestorePackEject(id, head.ID, checkout, digest, eject, nil, func() error {
 		git(t, checkout, "add", paths.ManifestName)
 		return interrupted
 	}, func() error { return interrupted })

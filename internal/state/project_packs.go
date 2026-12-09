@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
+
+	"github.com/olegpustovit/agentpack/internal/manifest"
 )
 
 type ProjectPack struct {
@@ -105,12 +108,19 @@ func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack Project
 }
 
 // CommitPackEject records a receipt in the same transaction as the location change.
-func (s *Store) CommitPackEject(ctx context.Context, pack ProjectPack, token string) error {
+func (s *Store) CommitPackEject(ctx context.Context, pack ProjectPack, token string, expected manifest.AppConfig) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	current, err := readAppConfig(tx.QueryRowContext(ctx, "SELECT spec FROM project_app_configs WHERE project_key=?", pack.Key))
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(current, expected) {
+		return errors.New("project app configuration changed")
+	}
 	result, err := tx.ExecContext(ctx, "UPDATE project_packs SET location='repo' WHERE key=? AND agentpack_id=? AND location='agentpack'", pack.Key, pack.AgentpackID)
 	if err != nil {
 		return err

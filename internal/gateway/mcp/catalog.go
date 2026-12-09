@@ -43,8 +43,12 @@ func (c *catalog) add(entry toolCatalogEntry) {
 var alwaysLoaded = map[string]bool{"execute": true}
 
 // addTool adds a tool to cat for scripts and, unless server is nil, as a direct MCP tool.
-func addTool[In, Out any](m *Server, server *mcp.Server, cat *catalog, name, description string, hints mcp.ToolAnnotations, handler mcp.ToolHandlerFor[In, Out]) {
-	tool := &mcp.Tool{Name: name, Description: description, Annotations: &hints, InputSchema: schemaFor[In]()}
+func addTool[In, Out any](m *Server, server *mcp.Server, cat *catalog, name, description string, hints mcp.ToolAnnotations, handler mcp.ToolHandlerFor[In, Out], exact ...*jsonschema.Schema) {
+	inputSchema := schemaFor[In]()
+	if len(exact) != 0 {
+		inputSchema = exact[0]
+	}
+	tool := &mcp.Tool{Name: name, Description: description, Annotations: &hints, InputSchema: inputSchema}
 	if output := schemaFor[Out](); output.Type != "" {
 		tool.OutputSchema = output // An untyped (any) result is text content only.
 	}
@@ -54,7 +58,6 @@ func addTool[In, Out any](m *Server, server *mcp.Server, cat *catalog, name, des
 	if server != nil {
 		mcp.AddTool(server, tool, handler)
 	}
-	inputSchema := schemaFor[In]()
 	cat.add(toolCatalogEntry{
 		name: name, description: description, input: inputSchema, output: schemaFor[Out](),
 		call: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {

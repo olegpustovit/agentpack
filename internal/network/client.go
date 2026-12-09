@@ -241,6 +241,10 @@ func StartWorker(ctx context.Context, home, executable string, launch WorkerLaun
 		if err := workerStartupError(id); err != nil {
 			return "", err
 		}
+		if launch.App != nil && id == launch.App.RunID {
+			failed = false
+			return id, nil
+		}
 		if _, err = ReadWorkerRecord(home, id); err != nil {
 			if id == "" {
 				// It exited without announcing itself; wait (briefly) for its last words.

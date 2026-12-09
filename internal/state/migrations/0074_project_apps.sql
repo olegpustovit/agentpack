@@ -30,3 +30,12 @@ CREATE TABLE app_instances (
     PRIMARY KEY (node_id, directory, name)
 );
 CREATE INDEX app_instances_project ON app_instances(project_key, node_id, account_id);
+
+CREATE TABLE app_start_requests (
+    directory TEXT NOT NULL,
+    name TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    restart INTEGER NOT NULL,
+    PRIMARY KEY (directory, name)
+);
