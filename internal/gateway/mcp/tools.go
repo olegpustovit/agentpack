@@ -80,6 +80,9 @@ func schemaFor[T any]() *jsonschema.Schema {
 	if err != nil {
 		panic(err) // a tool type the schema cannot describe; TestMCPToolsPublishTypedSchemas catches it
 	}
+	if reflect.TypeFor[T]() == reflect.TypeFor[mcpProjectPackageInput]() {
+		constrainProjectPackageSchema(schema)
+	}
 	return schema
 }
 
@@ -549,6 +552,7 @@ func (m *Server) tools(server *mcp.Server, cat *catalog) {
 		out, err := callAPI[accepted](ctx, m, in.Node, "POST", "/api/sessions/"+url.PathEscape(in.SessionID)+"/input", []byte(in.Input))
 		return nil, out, err
 	})
+	registerProjectPackageTools(m, server, cat)
 	addTool(m, server, cat, "list_packages", "List packages installed in a previously used folder.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpPackagesInput) (*mcp.CallToolResult, struct {
 		Packages []network.ProjectPackage `json:"packages"`
 	}, error) {
