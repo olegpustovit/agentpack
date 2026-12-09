@@ -155,11 +155,11 @@ func (g *Gateway) lockArtifactDestination(ctx context.Context, dir artifactDesti
 			return ctx, nil, errArtifactMoveUnavailable
 		}
 	}
-	held, release, err := packSync.LockDefinition(ctx, root)
+	held, release, err := packSync.LockArtifactDefinition(ctx, root)
 	if err != nil {
 		return ctx, nil, err
 	}
-	held, releaseCheckout, err := packSync.LockDefinition(held, dir.Checkout)
+	held, releaseCheckout, err := packSync.LockArtifactDefinition(held, dir.Checkout)
 	if err != nil {
 		release()
 		return ctx, nil, err

@@ -49,6 +49,9 @@ func ModuleIDFromOwnerRepoPath(owner, repo, path string) ModuleID {
 }
 
 func (module ModuleID) OwnerRepoPath() (owner, repo, path string) {
+	if id, ok := cache.LibraryID(string(module)); ok {
+		return "library", id, ""
+	}
 	parts := strings.Split(string(module), "/")
 	owner, repo = parts[1], parts[2]
 	if len(parts) > 3 {

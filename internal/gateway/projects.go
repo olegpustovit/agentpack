@@ -669,7 +669,11 @@ func checkoutContaining(checkouts map[string]int, dir string) string {
 // Browser project actions can select checkouts discovered through a verified recent repository.
 func (g *Gateway) knownProjectCheckout(ctx context.Context, directory string) bool {
 	actor, _ := session.ActorFrom(ctx)
-	if !actor.CanStartNewFolder() || !folderMarker(directory, ".git") {
+	return actor.CanStartNewFolder() && g.recognizedProjectCheckout(ctx, directory)
+}
+
+func (g *Gateway) recognizedProjectCheckout(ctx context.Context, directory string) bool {
+	if !filepath.IsAbs(directory) || !folderMarker(directory, ".git") {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)

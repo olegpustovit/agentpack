@@ -388,13 +388,14 @@ func (g *Gateway) applyArtifactMove(ctx context.Context, journal *artifactMoveJo
 	if err := g.writeArtifactJournal(*journal); err != nil {
 		return err
 	}
+	if err := g.guardArtifactMove(*journal, true); err != nil {
+		journal.Phase = "rolled_back"
+		return errors.Join(err, g.writeArtifactJournal(*journal), g.guardArtifactMove(*journal, false))
+	}
 	// An interrupted or timed-out request still completes the local transaction.
 	apply, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 	err := g.changeArtifactFiles(apply, *journal)
-	if err == nil {
-		err = replaceArtifactDefinition(journal.Directory.Root, journal.Before, journal.After)
-	}
 	if err == nil {
 		err = journal.syncArtifacts(apply, visible)
 	}
@@ -465,28 +466,26 @@ func preserveArtifactAliasRoot(checkout string) error {
 
 func (journal artifactMoveJournal) syncArtifacts(ctx context.Context, visible map[string]map[string]bool) error {
 	service := packSync.Service{WorkspaceRoot: journal.Directory.Checkout}
-	for _, name := range journal.Modes {
-		options := packSync.SyncOptions{WorkspaceRoot: journal.Directory.Checkout, Mode: name, Frozen: true}
-		options.VerifyCandidate = func(pipeline staging.Pipeline) error {
-			if !journal.Returning {
-				if err := pipeline.VerifyLibraryProjection(journal.pin(), visible[name], true); err != nil {
-					return err
-				}
-			}
-			changes, recorded, err := pipeline.StagedDrift(true)
-			if err != nil {
+	verify := func(pipeline staging.Pipeline) error {
+		if !journal.Returning {
+			if err := pipeline.VerifyLibraryProjection(journal.pin(), visible[pipeline.Mode.Name()], true); err != nil {
 				return err
 			}
-			if !recorded || len(changes) != 0 {
-				return errors.New("artifact staging manifest verification failed")
-			}
-			return nil
-		}
-		if _, err := service.Sync(ctx, journal.Directory.Root, options); err != nil {
+		} else if err := journal.validateFiles(false); err != nil {
 			return err
 		}
+		changes, recorded, err := pipeline.StagedDrift(true)
+		if err != nil {
+			return err
+		}
+		if !recorded || len(changes) != 0 {
+			return errors.New("artifact staging manifest verification failed")
+		}
+		return nil
 	}
-	return nil
+	return service.SyncReviewed(ctx, journal.Directory.Root, journal.Modes, journal.After[0].Bytes, journal.After[1].Bytes, verify, func() error {
+		return replaceArtifactDefinition(journal.Directory.Root, journal.Before, journal.After)
+	})
 }
 
 func (g *Gateway) publishArtifactMove(ctx context.Context, journal *artifactMoveJournal) error {
@@ -540,14 +539,23 @@ func (g *Gateway) publishArtifactMove(ctx context.Context, journal *artifactMove
 			return err
 		}
 	}
-	journal.Phase = "done"
+	journal.Phase = "reload"
 	if err := g.writeArtifactJournal(*journal); err != nil {
 		return err
 	}
-	if err := g.reloadPack(ctx, directory.Root); err != nil {
+	g.emitEvent(eventMessage{Topic: "projects"})
+	return g.reloadArtifactMove(ctx, journal)
+}
+
+func (g *Gateway) reloadArtifactMove(ctx context.Context, journal *artifactMoveJournal) error {
+	if err := g.guardArtifactMove(*journal, false); err != nil {
+		return err
+	}
+	if err := g.reloadPack(ctx, journal.Directory.Root); err != nil {
 		return errors.Join(ErrProjectReload, err)
 	}
-	return nil
+	journal.Phase = "done"
+	return g.writeArtifactJournal(*journal)
 }
 
 func (g *Gateway) rollbackArtifactMove(ctx context.Context, journal artifactMoveJournal) error {
@@ -612,7 +620,10 @@ func (g *Gateway) rollbackArtifactMove(ctx context.Context, journal artifactMove
 		}
 	}
 	journal.Phase = "rolled_back"
-	return g.writeArtifactJournal(journal)
+	if err := g.writeArtifactJournal(journal); err != nil {
+		return err
+	}
+	return g.guardArtifactMove(journal, false)
 }
 
 func (g *Gateway) writeArtifactJournal(journal artifactMoveJournal) error {
@@ -692,6 +703,10 @@ func (g *Gateway) replayArtifactMove(ctx context.Context, checkout, operation, d
 		if err := g.publishArtifactMove(held, &journal); err != nil {
 			return nil, true, err
 		}
+	case "reload":
+		if err := g.reloadArtifactMove(held, &journal); err != nil {
+			return nil, true, err
+		}
 	case "prepared":
 		if err := g.rollbackArtifactMove(held, journal); err != nil {
 			if event := obs.From(ctx); event != nil {
@@ -701,7 +716,7 @@ func (g *Gateway) replayArtifactMove(ctx context.Context, checkout, operation, d
 		}
 		return nil, false, nil
 	case "rolled_back":
-		return nil, false, nil
+		return nil, false, g.guardArtifactMove(journal, false)
 	case "done":
 	default:
 		return nil, true, registry.ErrSavedInput
@@ -746,6 +761,18 @@ func (journal artifactMoveJournal) checkIndexBytes() error {
 		if present, err := artifactWorktreeFile(checkout, file, data); err != nil || !present {
 			return registry.ErrPreviewChanged
 		}
+	}
+	return nil
+}
+
+func (g *Gateway) guardArtifactMove(journal artifactMoveJournal, active bool) error {
+	library := g.options.Library.Store
+	directory := journal.Directory
+	if err := library.GuardArtifactMove(directory.Root, journal.Operation, active); err != nil {
+		return err
+	}
+	if directory.Checkout != directory.Root {
+		return library.GuardArtifactMove(directory.Checkout, journal.Operation, active)
 	}
 	return nil
 }

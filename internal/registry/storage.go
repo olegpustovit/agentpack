@@ -51,7 +51,9 @@ func (s *Store) storedIDs(table string) ([]string, error) {
 }
 
 func (s *Store) objectIDs() ([]string, error) {
-	rows, err := s.sql.Reader.Query(`SELECT digest FROM registry_objects WHERE coalesce(json_extract(body,'$.object_type'),'') NOT IN (?,?) UNION ALL SELECT digest FROM registry_names ORDER BY digest`, savedTreeType, savedOperationType)
+	// Saved payloads and receipts have a canonical type prefix. Project only
+	// row IDs here, without JSON-decoding a payload just to exclude it.
+	rows, err := s.sql.Reader.Query(`SELECT digest FROM registry_objects WHERE substr(body,1,64) NOT GLOB ? AND substr(body,1,64) NOT GLOB ? UNION ALL SELECT digest FROM registry_names ORDER BY digest`, `{"object_type":"`+savedTreeType+`"*`, `{"object_type":"`+savedOperationType+`"*`)
 	if err != nil {
 		return nil, err
 	}

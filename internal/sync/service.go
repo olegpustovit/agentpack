@@ -49,8 +49,7 @@ type SyncOptions struct {
 	Target           *base.Target
 	// WorkspaceRoot selects checkout inputs (.agents); empty means projectRoot.
 	WorkspaceRoot string
-	// VerifyCandidate checks the rebuilt generation before its pointer is published.
-	VerifyCandidate func(staging.Pipeline) error
+	reviewed      *reviewedSync
 	// StrictExternal refuses Cursor/Agy workspace overlay writes.
 	StrictExternal bool
 	// Progress, when set, names the step about to run.
@@ -406,7 +405,13 @@ func (service Service) Sync(ctx context.Context, projectRoot string, options Syn
 // sync is Sync on file, the pack.lock its caller read under the lock (readErr
 // is that read's error). It returns the lock it staged.
 func (service Service) sync(ctx context.Context, projectRoot string, options SyncOptions, file lockFile, readErr error) (SyncResult, lockFile, error) {
-	project, err := manifest.Load(projectRoot)
+	var project *manifest.Manifest
+	var err error
+	if options.reviewed != nil {
+		project = options.reviewed.manifest
+	} else {
+		project, err = manifest.Load(projectRoot)
+	}
 	if err != nil {
 		return SyncResult{}, file, err
 	}
@@ -526,9 +531,9 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		default:
 			err = pipeline.Verify()
 		}
-	} else if fresh, freshErr := service.stagingIsCurrent(pipeline, options, recorded && len(drift) == 0, file.digest); freshErr != nil {
+	} else if fresh, freshErr := service.stagingIsCurrent(pipeline, options, recorded && len(drift) == 0 && options.reviewed == nil, file.digest); freshErr != nil {
 		return result, file, freshErr
-	} else if fresh && options.VerifyCandidate == nil {
+	} else if fresh {
 		tidyTempDirectories(projectRoot, false, "")
 	} else {
 		if len(drift) != 0 {
@@ -549,37 +554,55 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		if lockErr != nil {
 			return result, file, lockErr
 		}
-		defer publisher.Unlock()
 		generation, generationErr := paths.BeginStagingGeneration(projectRoot, effective.Name())
 		if generationErr != nil {
+			publisher.Unlock()
 			return result, file, generationErr
 		}
-		defer generation.Abort()
+		cleanup := func() { generation.Abort(); publisher.Unlock() }
+		prepared := false
+		defer func() {
+			if !prepared {
+				cleanup()
+			}
+		}()
 		options.step("staging skills, commands and MCP config")
 		// Rebuild verifies what it staged before returning.
-		_, err = pipeline.Rebuild()
-		if err == nil && options.VerifyCandidate != nil {
-			err = options.VerifyCandidate(pipeline)
+		if _, err := pipeline.Rebuild(); err != nil {
+			return result, file, err
 		}
-		if err == nil {
-			var in Inputs
-			var digest string
-			if in, err = readInputs(projectRoot, workspace, effective, options.Target, file.digest); err == nil {
-				digest, err = in.materialized(workspace, options.Target)
+		publish := func() error {
+			in, err := readInputs(projectRoot, workspace, effective, options.Target, file.digest)
+			if err != nil {
+				return err
 			}
-			if err == nil {
-				err = writeMaterializationDigest(projectRoot, effective.Name(), options.Target, digest)
+			digest, err := in.materialized(workspace, options.Target)
+			if err != nil {
+				return err
 			}
-			if err == nil && options.Target == nil {
-				err = writeSyncedDigest(projectRoot, effective.Name(), in.synced(digest))
+			if err := writeMaterializationDigest(projectRoot, effective.Name(), options.Target, digest); err != nil {
+				return err
 			}
-		}
-		if err == nil {
-			err = generation.Commit()
-		}
-		if err == nil {
+			if options.Target == nil {
+				if err := writeSyncedDigest(projectRoot, effective.Name(), in.synced(digest)); err != nil {
+					return err
+				}
+			}
+			if err := generation.Commit(); err != nil {
+				return err
+			}
 			tidyTempDirectories(projectRoot, options.Target != nil, effective.Name())
+			return nil
 		}
+		if options.reviewed != nil {
+			if err := options.reviewed.verify(pipeline); err != nil {
+				return result, file, err
+			}
+			options.reviewed.stages = append(options.reviewed.stages, reviewedStage{publish: publish, cleanup: cleanup})
+			prepared = true
+			return result, file, nil
+		}
+		err = publish()
 	}
 	if err != nil {
 		return result, file, err

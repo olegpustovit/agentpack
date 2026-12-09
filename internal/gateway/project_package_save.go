@@ -57,7 +57,7 @@ func (g *Gateway) allowProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 }
 
 func (g *Gateway) artifactCheckout(ctx context.Context, directory string) (string, string, error) {
-	if !g.knownDirectory(ctx, directory) {
+	if !g.knownDirectory(ctx, directory) && !g.recognizedProjectCheckout(ctx, directory) {
 		return "", "", errUnknownArtifactFolder
 	}
 	resolved, err := filepath.EvalSymlinks(directory)
@@ -284,7 +284,11 @@ func writeProjectArtifactError(w http.ResponseWriter, r *http.Request, err error
 		artifactError(w, r, 409, "library_removed", "The Library package was removed.")
 	case errors.Is(err, registry.ErrPreviewChanged):
 		artifactError(w, r, 409, "source_changed", "List the folder again and review the current selection.")
-	case errors.Is(err, errArtifactMoveUnavailable), errors.Is(err, errArtifactGit), errors.Is(err, errArtifactBlocked), errors.Is(err, packSync.ErrLibraryConflict):
+	case errors.Is(err, errArtifactMoveUnavailable):
+		artifactError(w, r, 409, "source_conflict", "Move out and Put back require a standalone checkout and an unshared pack.")
+	case errors.Is(err, errArtifactGit):
+		artifactError(w, r, 409, "source_conflict", "Resolve Git operations and keep selected paths clean and tracked before moving them.")
+	case errors.Is(err, errArtifactBlocked), errors.Is(err, packSync.ErrLibraryConflict):
 		artifactError(w, r, 409, "source_conflict", "A selected item has a packaging conflict.")
 	case errors.Is(err, errArtifactReference):
 		artifactError(w, r, 422, "outside_reference", "A selected item references a file outside the package item.")

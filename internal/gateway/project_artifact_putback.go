@@ -64,7 +64,7 @@ func (g *Gateway) putBackProjectArtifacts(ctx context.Context, in putBackPackage
 	if err != nil {
 		return nil, err
 	}
-	if extract.Phase != "done" || extract.Returning || extract.Directory.Root != dir.Root || extract.Directory.Identity != dir.Identity {
+	if !extract.committed() || extract.Returning || extract.Directory.Root != dir.Root || extract.Directory.Identity != dir.Identity {
 		return nil, registry.ErrPreviewChanged
 	}
 	if err := g.recoverOtherArtifactMoves(ctx, dir, operation); err != nil {
@@ -187,12 +187,12 @@ func (g *Gateway) artifactExtractions(checkout string) ([]artifactExtraction, er
 	}
 	closed := map[string]bool{}
 	for _, journal := range journals {
-		if journal.Phase == "done" && journal.Returning {
+		if journal.committed() && journal.Returning {
 			closed[journal.ClosingReceipt] = true
 		}
 	}
 	for _, journal := range journals {
-		if journal.Phase != "done" || journal.Returning || closed[journal.Receipt] {
+		if !journal.committed() || journal.Returning || closed[journal.Receipt] {
 			continue
 		}
 		pkg := journal.Package
@@ -216,6 +216,9 @@ func (g *Gateway) artifactJournals(checkout string) ([]artifactMoveJournal, erro
 			continue
 		}
 		journal, err := g.readArtifactJournal(checkout, operation)
+		if errors.Is(err, registry.ErrPreviewChanged) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -272,4 +275,8 @@ func validArtifactReceipt(journal artifactMoveJournal) bool {
 		return false
 	}
 	return journal.Package.Module == pin.Module && journal.Package.CacheKey == pin.CacheKey && cache.CheckLockEntries(lockfile.PackLock{Packages: []lockfile.Package{pin}}) == nil
+}
+
+func (journal artifactMoveJournal) committed() bool {
+	return journal.Phase == "done" || journal.Phase == "reload"
 }

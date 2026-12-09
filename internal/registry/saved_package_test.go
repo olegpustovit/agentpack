@@ -11,11 +11,10 @@ import (
 
 func TestSavedTreeReplicatesWithoutEnteringIndex(t *testing.T) {
 	a, b := newStore(t), newStore(t)
-	files := []cache.TreeFile{
-		{Path: ".claude-plugin/plugin.json", Data: []byte("{\"name\":\"portable\"}")},
-		{Path: "skills/portable/SKILL.md", Data: make([]byte, cache.PortableTreeMaxBytes-100), Executable: true},
+	tree, err := normalizedSavedTree("portable", []cache.TreeFile{{Path: "skills/portable/SKILL.md", Data: make([]byte, cache.PortableTreeMaxBytes-512), Executable: true}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	tree := savedTree{ObjectType: savedTreeType, Schema: objectSchema, ContentHash: cache.TreeFilesDigest(files), Files: files}
 	id, err := a.writeObject(tree)
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +27,7 @@ func TestSavedTreeReplicatesWithoutEnteringIndex(t *testing.T) {
 	if err := b.readObject(id, &restored); err != nil || !validSavedTree(restored) {
 		t.Fatalf("read tree: %v", err)
 	}
-	tree.Files[1].Path = "skills/../outside"
+	tree.Files[len(tree.Files)-1].Path = "skills/../outside"
 	data, err := json.Marshal(tree)
 	if err != nil {
 		t.Fatal(err)

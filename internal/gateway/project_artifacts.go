@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -60,6 +61,12 @@ func (g *Gateway) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		definition = paths.FoldedPackRoot(g.options.Home, key)
+		if binding, found, err := environment.LoadBinding(checkout); err == nil && found {
+			identity, err := network.FolderIdentity(checkout)
+			if err == nil && network.SameFolder(binding.FolderID, identity) {
+				definition = binding.DefinitionRoot
+			}
+		}
 	}
 	lock, err := lockfile.Load(definition)
 	matches, complete := staging.ArtifactDuplicates(lock, items)
@@ -130,10 +137,12 @@ func (g *Gateway) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 }
 
 func artifactError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	payload := map[string]string{"code": code, "message": message}
 	if event := obs.From(r.Context()); event != nil {
+		payload["trace_id"] = event.TraceID
 		event.Fail(errors.New(code))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	network.WriteJSON(w, map[string]string{"code": code, "message": message})
+	network.WriteJSON(w, payload)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/staging"
+	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
 func TestMoveAndPutBackArtifacts(t *testing.T) {
@@ -109,6 +110,15 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 				if err := g.writeArtifactJournal(journal); err != nil {
 					t.Fatal(err)
 				}
+				if err := g.guardArtifactMove(journal, true); err != nil {
+					t.Fatal(err)
+				}
+				if _, release, err := packSync.LockDefinition(ctx, checkout); !errors.Is(err, registry.ErrArtifactMovePending) {
+					if release != nil {
+						release()
+					}
+					t.Fatalf("ordinary launch acquired a partially edited definition: %v", err)
+				}
 				edited := append(append([]byte(nil), journal.After[0].Bytes...), []byte("\n# later user edit\n")...)
 				if err := os.WriteFile(paths.ManifestPath(checkout), edited, journal.After[0].Mode); err != nil {
 					t.Fatal(err)
@@ -124,6 +134,9 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 				}
 				journal.Phase = "done"
 				if err := g.writeArtifactJournal(journal); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.guardArtifactMove(journal, false); err != nil {
 					t.Fatal(err)
 				}
 			}

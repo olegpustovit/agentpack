@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -58,6 +59,8 @@ func validSavedTree(tree savedTree) bool {
 		return false
 	}
 	paths := make(map[string]string)
+	manifests := 0
+	var name string
 	size := 0
 	for index, file := range tree.Files {
 		size += len(file.Data)
@@ -66,6 +69,14 @@ func validSavedTree(tree savedTree) bool {
 		}
 		if !savedManifestPath(file.Path) && !strings.HasPrefix(file.Path, "skills/") && !strings.HasPrefix(file.Path, "agents/") && !strings.HasPrefix(file.Path, "commands/") {
 			return false
+		}
+		if savedManifestPath(file.Path) {
+			plugin, ok := readSavedManifest(file)
+			if !ok || (name != "" && name != plugin) {
+				return false
+			}
+			name = plugin
+			manifests++
 		}
 		for current := file.Path; current != "."; current = path.Dir(current) {
 			name := strings.ToUpper(current)
@@ -82,7 +93,30 @@ func validSavedTree(tree savedTree) bool {
 			paths[name] = current
 		}
 	}
-	return cache.TreeFilesDigest(tree.Files) == tree.ContentHash
+	return manifests == 3 && len(tree.Files) > manifests && cache.TreeFilesDigest(tree.Files) == tree.ContentHash
+}
+
+// The normalized stubs must never carry hook or MCP configuration.
+func readSavedManifest(file cache.TreeFile) (string, bool) {
+	var manifest struct {
+		Name        string
+		Version     string
+		Description string
+		DisplayName string
+	}
+	dec := json.NewDecoder(bytes.NewReader(file.Data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&manifest) != nil || !json.Valid(file.Data) || !ValidSavedPackageName(manifest.Name) || file.Executable || manifest.Description != "" {
+		return "", false
+	}
+	switch file.Path {
+	case ".claude-plugin/plugin.json":
+		return manifest.Name, manifest.Version == "" && manifest.DisplayName == ""
+	case ".cursor-plugin/plugin.json":
+		return manifest.Name, manifest.Version == "1.0.0" && manifest.DisplayName == manifest.Name
+	default:
+		return manifest.Name, manifest.Version == "1.0.0" && manifest.DisplayName == ""
+	}
 }
 
 func decodeSavedObject(kind string, data []byte) (bool, error) {
@@ -455,7 +489,11 @@ func (s *Store) LookupSavedPackage(id, commit string, live bool) (lockfile.Packa
 		return cache.LibraryPackage(id, result.Commit, result.Name, result.ContentHash), nil
 	}
 	var packageID string
-	err := s.sql.Reader.QueryRow("SELECT digest FROM registry_objects WHERE json_extract(body,'$.module')=? AND json_extract(body,'$.commit')=? AND json_extract(body,'$.url')=? ORDER BY digest LIMIT 1", cache.LibraryModulePrefix+id, commit, cache.LibraryURLPrefix+id+"@"+commit).Scan(&packageID)
+	err := s.sql.Reader.QueryRow(`SELECT p.digest FROM registry_objects r,
+ json_each(r.body,'$.package_ids') AS refs JOIN registry_objects p ON p.digest=refs.value
+ WHERE json_extract(r.body,'$.agentpack_id')=? AND json_type(r.body,'$.saved_package')='object'
+ AND json_extract(p.body,'$.module')=? AND json_extract(p.body,'$.commit')=? AND json_extract(p.body,'$.url')=?
+ ORDER BY p.digest LIMIT 1`, id, cache.LibraryModulePrefix+id, commit, cache.LibraryURLPrefix+id+"@"+commit).Scan(&packageID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockfile.Package{}, ErrSavedUnavailable
 	}
