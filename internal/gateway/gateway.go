@@ -64,8 +64,9 @@ type Gateway struct {
 	startingChats     sync.Map
 	closingChats      sync.Map       // session ID → close cleanup in flight
 	starting          sync.WaitGroup // session launches that outlive a request
-	chatLifecycle     sync.Mutex     // serializes resume claims with settling dead chats
-	verifiedEndpoints sync.Map       // worker.json path → mod time of an endpoint whose worker answered
+	appLifecycle      sync.Mutex
+	chatLifecycle     sync.Mutex // serializes resume claims with settling dead chats
+	verifiedEndpoints sync.Map   // worker.json path → mod time of an endpoint whose worker answered
 	store             *state.Store
 	logs              *obs.Store
 	auth              *gatewayAuth
@@ -209,6 +210,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		return err
 	}
 	gateway.reapStoppedChats(ctx)
+	gateway.reapAppWorkers(ctx)
 	gateway.endLeftoverStarts(ctx)
 	gateway.mcp, err = mcp.New(store, options.Home, origin.String(), gateway)
 	if err != nil {
@@ -430,6 +432,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerSessionStreams(mux)
 	g.registerExec(mux)
 	g.registerProjects(mux)
+	g.registerProjectApps(mux)
 	g.registerGatewayLifecycle(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

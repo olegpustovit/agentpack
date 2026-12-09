@@ -181,3 +181,54 @@ func (g *Gateway) reapUnpublishedWorker(ctx context.Context, info session.Sessio
  AND node_id=`+state.LocalNodeSQL+` AND transport<>'acp' AND last_used=?`, now.UnixNano(), info.ID, session.SessionTimestamp(info.LastUsed))
 	return err
 }
+
+func (g *Gateway) reapAppWorkers(ctx context.Context) {
+	g.appLifecycle.Lock()
+	defer g.appLifecycle.Unlock()
+	rows, err := g.store.ActiveLocalApps(ctx)
+	if err != nil {
+		obs.From(ctx).Fail(err)
+		return
+	}
+	for _, a := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		root := filepath.Join(g.options.Home, "network", "apps", a.RunID)
+		record, err := network.ReadAppWorker(g.options.Home, a.RunID)
+		if err == nil {
+			response, err := network.LocalRequest(ctx, record, "GET", "/state", "", time.Second)
+			if err == nil {
+				response.Body.Close()
+				if response.StatusCode == 204 {
+					continue
+				}
+			}
+			alive, err := workerProcessAlive(record.PID)
+			if alive || err != nil {
+				continue
+			}
+		} else if !os.IsNotExist(err) || time.Since(time.UnixMilli(a.StartedAt)) < time.Minute {
+			continue
+		}
+		_, event := obs.Start(ctx, "app", "worker_lost")
+		event.Set("run_id", a.RunID)
+		event.Fail(errors.New("app worker exited without recording its final state"))
+		if !network.ValidSessionID(a.RunID) {
+			event.End()
+			continue
+		}
+		if err := network.RecoverAppProcess(filepath.Join(root, "child.json")); err != nil {
+			event.Fail(err)
+			event.End()
+			continue
+		}
+		if err := g.store.SetAppPhase(ctx, a.RunID, "failed", "worker_lost", nil); err != nil {
+			event.Fail(err)
+		}
+		if err := os.Remove(filepath.Join(root, "worker.json")); err != nil && !os.IsNotExist(err) {
+			event.Fail(err)
+		}
+		event.End()
+	}
+}

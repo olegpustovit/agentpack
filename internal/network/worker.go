@@ -32,6 +32,7 @@ import (
 // WorkerLaunch is delivered through a private startup pipe, never HTTP or disk.
 // Launching agentpack itself here keeps staging, auth and cleanup in the CLI.
 type WorkerLaunch struct {
+	App           *AppLaunch          `json:"app,omitempty"`
 	Session       session.SessionInfo `json:"session"`
 	Transport     string              `json:"transport,omitempty"`
 	StageInWorker bool                `json:"stage_in_worker,omitempty"`
@@ -87,6 +88,9 @@ func ValidSessionID(id string) bool {
 // RunWorker owns a restartable PTY independently of a gateway. ready receives
 // only the non-secret worker ID, which survives supervised child restarts.
 func RunWorker(ctx context.Context, home, version string, launch WorkerLaunch, ready func(string) error) (code int, result error) {
+	if launch.App != nil {
+		return runAppWorker(ctx, home, version, *launch.App, ready)
+	}
 	ctx, cancelWorker := context.WithCancelCause(ctx)
 	defer cancelWorker(nil)
 	spool, err := obs.OpenSpool(home, obs.SpoolOptions{Proc: "worker"})

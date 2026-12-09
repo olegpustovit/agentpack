@@ -209,8 +209,15 @@ func (g *Gateway) promoteLocalPack(ctx context.Context, key, directory string) e
 
 func (g *Gateway) promotePack(ctx context.Context, node, oldKey, key, directory string) error {
 	previous, err := g.store.ProjectPack(ctx, oldKey)
-	if err != nil || previous.Location == "" {
+	if err != nil {
 		return err
+	}
+	if previous.Location == "" {
+		hasApps, err := g.store.HasProjectApps(ctx, oldKey)
+		if err != nil || !hasApps {
+			return err
+		}
+		return g.store.RekeySessions(ctx, oldKey, key)
 	}
 	oldRoot, newRoot := paths.FoldedPackRoot(g.options.Home, oldKey), paths.FoldedPackRoot(g.options.Home, key)
 	if err := paths.EnsurePrivateDirectory(newRoot); err != nil {

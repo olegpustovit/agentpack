@@ -101,12 +101,12 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
 		"PUT /api/git-identity-bindings/target", "DELETE /api/git-identity-bindings/target",
 	}
-	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
+	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env", "GET /api/local/app-runs/{run}/env"}
 	// These reads require a forwarded account because they touch a live stream or an on-machine file.
 	accountReads := []string{"GET /api/sessions/{id}/terminal", "GET /api/projects/mcp-command", "GET /api/sessions/{id}/conversation/file"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
 	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release"}
-	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle", "GET /api/sessions/{id}/conversation/file"}
+	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle", "GET /api/sessions/{id}/conversation/file", "GET /api/local/app-runs/{run}/env", "GET /api/projects/apps/{name}/instance", "GET /api/projects/apps/{name}/logs"}
 	for _, row := range routeTable {
 		want := account
 		switch {
@@ -212,6 +212,9 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"PATCH /api/sessions/{id}/conversation/queue/{queueId}", "DELETE /api/sessions/{id}/conversation/queue/{queueId}",
 		"POST /api/sessions/{id}/conversation/queue/{queueId}/steer", "GET /api/sessions/{id}/blobs/{sha}/held",
 		"GET /api/projects/mcp-command", "PUT /api/projects/mcp-login", "PUT /api/projects/settings",
+		"GET /api/projects/apps", "GET /api/projects/apps/{name}/instance", "GET /api/projects/apps/{name}/logs",
+		"PUT /api/projects/apps/{name}", "PUT /api/projects/app-env/{name}", "PUT /api/projects/app-env/{name}/binding",
+		"POST /api/projects/apps/{name}/start", "POST /api/projects/apps/{name}/stop",
 	}
 	got := peerPatterns()
 	slices.Sort(old)

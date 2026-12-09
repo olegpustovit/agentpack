@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -222,7 +223,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupted := errors.New("interrupted before updating the index")
-	err = library.RestorePackEject(id, head.ID, checkout, digest, eject, func() error {
+	err = library.RestorePackEject(id, head.ID, checkout, digest, eject, nil, func() error {
 		git(t, checkout, "add", paths.ManifestName)
 		return interrupted
 	}, func() error { return interrupted })
@@ -300,5 +301,57 @@ func TestPackDiscoveryPreservesUserBinding(t *testing.T) {
 	}
 	if bound, found, err := environment.LoadBinding(checkout); err != nil || !found || bound.DefinitionRoot != userRoot {
 		t.Fatalf("changed user binding: %+v %v", bound, err)
+	}
+}
+
+func TestAppsOnlyPackEjectAndFold(t *testing.T) {
+	checkout := gitRepo(t)
+	home := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	library, err := registry.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer library.Close()
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	ctx := t.Context()
+	key, _, _, err := packIdentity(ctx, g.store, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := "shared"
+	if err := g.store.EditProjectAppConfig(ctx, key, func(c *manifest.AppConfig) error {
+		c.Apps["demo"] = manifest.AppSpec{Run: "echo demo", Env: map[string]string{"APP_MODE": "dev"}}
+		c.Env["DATABASE"] = manifest.AppEnv{Value: &old}
+		c.Env["TOKEN"] = manifest.AppEnv{Secret: true, Optional: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := packState(ctx, library, home, key, checkout)
+	if err != nil || p.State != "folded" || p.PreviewDigest == "" {
+		t.Fatalf("initial apps pack=%+v err=%v", p, err)
+	}
+	if _, err := g.movePack(ctx, PackAction{Key: key, Directory: checkout, Action: "eject", PreviewDigest: p.PreviewDigest}); err != nil {
+		t.Fatal(err)
+	}
+	ejected, err := manifest.Load(checkout)
+	if err != nil || ejected == nil || ejected.AppConfig.Apps["demo"].Env["APP_MODE"] != "dev" || !ejected.AppConfig.Env["TOKEN"].Secret {
+		t.Fatalf("ejected=%+v err=%v", ejected, err)
+	}
+	config := ejected.AppConfig
+	changed := "isolated"
+	config.Env["DATABASE"] = manifest.AppEnv{Value: &changed}
+	if err := manifest.ReplaceAppConfig(checkout, config); err != nil {
+		t.Fatal(err)
+	}
+	git(t, checkout, "add", "agentpack.toml", "pack.lock")
+	git(t, checkout, "commit", "-m", "change app settings")
+	if _, err := g.movePack(ctx, PackAction{Key: key, Directory: checkout, Action: "fold"}); err != nil {
+		t.Fatal(err)
+	}
+	folded, err := g.store.ProjectAppConfig(ctx, key)
+	if err != nil || folded.Env["DATABASE"].Value == nil || *folded.Env["DATABASE"].Value != changed || folded.Apps["demo"].Env["APP_MODE"] != "dev" {
+		t.Fatalf("folded=%+v err=%v", folded, err)
 	}
 }

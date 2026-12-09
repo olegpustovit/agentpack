@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
+
+	"github.com/olegpustovit/agentpack/internal/manifest"
 )
 
 type ProjectPack struct {
@@ -68,10 +71,21 @@ func (s *Store) OwnGitHubProjectKeys(ctx context.Context) ([]string, error) {
 
 // RekeySessions moves this node's sessions from a repository's old origin to its current one.
 func (s *Store) RekeySessions(ctx context.Context, old, current string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE sessions SET project_key=?2,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `UPDATE sessions SET project_key=?2,
  project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END
  WHERE node_id=`+LocalNodeSQL+` AND project_key=?1`, old, current)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := rekeyProjectApps(ctx, tx, old, current); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PromoteProjectPack publishes the origin as the canonical key and retires the local key.
@@ -87,16 +101,26 @@ func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack Project
 	if _, err := tx.ExecContext(ctx, "DELETE FROM project_packs WHERE key=?", old); err != nil {
 		return err
 	}
+	if err := rekeyProjectApps(ctx, tx, old, pack.Key); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // CommitPackEject records a receipt in the same transaction as the location change.
-func (s *Store) CommitPackEject(ctx context.Context, pack ProjectPack, token string) error {
+func (s *Store) CommitPackEject(ctx context.Context, pack ProjectPack, token string, expected manifest.AppConfig) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	current, err := readAppConfig(tx.QueryRowContext(ctx, "SELECT spec FROM project_app_configs WHERE project_key=?", pack.Key))
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(current, expected) {
+		return errors.New("project app configuration changed")
+	}
 	result, err := tx.ExecContext(ctx, "UPDATE project_packs SET location='repo' WHERE key=? AND agentpack_id=? AND location='agentpack'", pack.Key, pack.AgentpackID)
 	if err != nil {
 		return err

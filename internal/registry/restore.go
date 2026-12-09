@@ -16,15 +16,15 @@ import (
 
 // Restore writes the selected definition, runs apply, and restores both original files on any failure.
 func (s *Store) Restore(id, revisionID, directory, previewDigest string, apply func() error) error {
-	return s.restore(id, revisionID, directory, previewDigest, nil, apply, nil)
+	return s.restore(id, revisionID, directory, previewDigest, nil, nil, apply, nil)
 }
 
 // RestorePackEject keeps the Git index snapshot in the working-file journal.
-func (s *Store) RestorePackEject(id, revisionID, directory, previewDigest string, eject PackEject, apply, rollbackIndex func() error) error {
-	return s.restore(id, revisionID, directory, previewDigest, &eject, apply, rollbackIndex)
+func (s *Store) RestorePackEject(id, revisionID, directory, previewDigest string, eject PackEject, overlay func([]byte) ([]byte, error), apply, rollbackIndex func() error) error {
+	return s.restore(id, revisionID, directory, previewDigest, &eject, overlay, apply, rollbackIndex)
 }
 
-func (s *Store) restore(id, revisionID, directory, previewDigest string, eject *PackEject, apply, rollbackIndex func() error) error {
+func (s *Store) restore(id, revisionID, directory, previewDigest string, eject *PackEject, overlay func([]byte) ([]byte, error), apply, rollbackIndex func() error) error {
 	if err := s.Recover(directory); err != nil {
 		return err
 	}
@@ -48,6 +48,12 @@ func (s *Store) restore(id, revisionID, directory, previewDigest string, eject *
 	manifestData, lockData, err := s.restoreBytes(*target)
 	if err != nil {
 		return err
+	}
+	if overlay != nil {
+		manifestData, err = overlay(manifestData)
+		if err != nil {
+			return err
+		}
 	}
 	root, err := canonicalDirectory(directory)
 	if err != nil {

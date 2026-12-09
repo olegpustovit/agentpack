@@ -856,12 +856,18 @@ func (c *codeCell) callFile(op string) func(context.Context, json.RawMessage) (j
 }
 
 func (c *codeCell) callLoggedTool(ctx context.Context, name string, input json.RawMessage, call func(context.Context, json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
-	finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.logID, Title: name, Input: input})
+	logInput, _ := appToolActivity(name, input, nil)
+	finish := c.e.m.host.BeginCellTool(ctx, c.chat, network.CellToolStart{Cell: c.logID, Title: name, Input: logInput})
 	done := c.track(name)
 	out, err := call(ctx, input)
 	done()
 	if finish != nil {
-		finish(out, err)
+		_, logOutput := appToolActivity(name, input, out)
+		if isAppTool(name) && err != nil {
+			finish(logOutput, errors.New("App tool failed"))
+		} else {
+			finish(logOutput, err)
+		}
 	}
 	return out, err
 }

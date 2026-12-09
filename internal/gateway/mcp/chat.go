@@ -194,8 +194,11 @@ func (m *Server) guardToolCalls(next mcp.MethodHandler) mcp.MethodHandler {
 		actor, _ := session.ActorFrom(ctx)
 		if method != "tools/call" {
 			result, err := next(ctx, method, request)
-			if list, ok := result.(*mcp.ListToolsResult); ok && err == nil && actor.Kind == "mcp" && actor.Chat == "" {
-				list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == "show" })
+			if list, ok := result.(*mcp.ListToolsResult); ok && err == nil {
+				owner := m.isAppOwner(ctx)
+				list.Tools = slices.DeleteFunc(list.Tools, func(tool *mcp.Tool) bool {
+					return (tool.Name == "show" && actor.Kind == "mcp" && actor.Chat == "") || (isAppTool(tool.Name) && !owner)
+				})
 			}
 			return result, err
 		}

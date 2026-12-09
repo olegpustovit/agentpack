@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -84,7 +85,7 @@ func restorePackIndex(ctx context.Context, eject registry.PackEject) error {
 	return err
 }
 
-func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head registry.Revision, checkout string) error {
+func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head registry.Revision, checkout string, config manifest.AppConfig) error {
 	library := g.options.Library.Store
 	digest, err := library.CheckPackDestination(head, checkout)
 	if err != nil {
@@ -101,7 +102,9 @@ func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head reg
 	eject := registry.PackEject{Directory: checkout, FolderID: identity, Token: network.RandomToken(), Index: index}
 	originalEntries := strings.SplitN(index, "\x00", 3)[2]
 	attempted := false
-	if err := library.RestorePackEject(row.AgentpackID, head.ID, checkout, digest, eject, func() error {
+	if err := library.RestorePackEject(row.AgentpackID, head.ID, checkout, digest, eject, func(data []byte) ([]byte, error) {
+		return manifest.EditAppConfig(data, config)
+	}, func() error {
 		current, err := runGit(ctx, gitTimeout, checkout, "ls-files", "--stage", "-z", "--", paths.ManifestName, paths.LockfileName)
 		if err != nil {
 			return err
@@ -113,7 +116,7 @@ func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head reg
 		if _, err := gitLine(ctx, checkout, "add", "--", paths.ManifestName, paths.LockfileName); err != nil {
 			return err
 		}
-		return g.store.CommitPackEject(ctx, row, eject.Token)
+		return g.store.CommitPackEject(ctx, row, eject.Token, config)
 	}, func() error {
 		if !attempted {
 			return nil

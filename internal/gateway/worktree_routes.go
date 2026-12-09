@@ -484,6 +484,12 @@ func (g *Gateway) serveWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	folder, _ := g.workspaceFor(r.Context(), path)
+	g.appLifecycle.Lock()
+	defer g.appLifecycle.Unlock()
+	if err := g.stopAppsIn(r.Context(), path); err != nil {
+		gitFailure(w, r, http.StatusConflict, err, nil)
+		return
+	}
 	if err := removeWorktree(r.Context(), folder, path, input.Discard); err != nil {
 		gitFailure(w, r, http.StatusConflict, err, nil)
 		return
@@ -621,6 +627,11 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 			return err
 		}
 	} else {
+		g.appLifecycle.Lock()
+		defer g.appLifecycle.Unlock()
+		if err := g.stopAppsIn(ctx, root); err != nil {
+			return err
+		}
 		args := []string{"worktree", "remove"}
 		if force {
 			args = append(args, "--force")

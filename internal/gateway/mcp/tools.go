@@ -364,6 +364,7 @@ func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode, with
 	if withCrew {
 		m.crewTools(direct, cat)
 	}
+	m.appTools(direct, cat)
 	if withCode {
 		m.codeMode.registerTools(m, server, cat)
 		server.AddReceivingMiddleware(m.codeMode.listConnected)

@@ -46,6 +46,8 @@ type MCPSection struct {
 }
 
 type fileSchema struct {
+	Apps         map[string]AppSpec         `toml:"apps"`
+	Env          map[string]any             `toml:"env"`
 	Name         string                     `toml:"name"`
 	Version      string                     `toml:"version"`
 	Description  string                     `toml:"description"`
@@ -55,6 +57,7 @@ type fileSchema struct {
 }
 
 type Manifest struct {
+	AppConfig    AppConfig
 	Name         string
 	Version      string
 	Description  string
@@ -98,8 +101,13 @@ func parse(data []byte, projectRoot string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	config, err := decodeAppConfig(schema.Apps, schema.Env)
+	if err != nil {
+		return nil, fmt.Errorf("parse agentpack.toml apps: %w", err)
+	}
 	return &Manifest{
-		Name: schema.Name, Version: schema.Version, Description: schema.Description,
+		AppConfig: config,
+		Name:      schema.Name, Version: schema.Version, Description: schema.Description,
 		Dependencies: dependencies, MCP: schema.MCP,
 		Modes: nonnilModes(schema.Modes),
 	}, nil

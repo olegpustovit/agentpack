@@ -357,6 +357,12 @@ func (g *Gateway) park(ctx context.Context, root string) error {
 		event.Fail(err)
 		return err
 	}
+	g.appLifecycle.Lock()
+	defer g.appLifecycle.Unlock()
+	if err := g.stopAppsIn(ctx, root); err != nil {
+		event.Fail(err)
+		return err
+	}
 	snap, err := snapshot(ctx, root)
 	if err != nil {
 		event.Fail(err)
@@ -638,6 +644,12 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 	if clean && isMerged {
 		size := dirSize(path)
 		branch := status.Branch
+		g.appLifecycle.Lock()
+		defer g.appLifecycle.Unlock()
+		if err := g.stopAppsIn(ctx, top); err != nil {
+			obs.From(ctx).Fail(err)
+			return
+		}
 		if err := removeWorktree(ctx, folder, top, false); err != nil {
 			return
 		}

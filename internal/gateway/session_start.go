@@ -1408,6 +1408,7 @@ func (g *Gateway) runReaper(ctx context.Context, interval time.Duration) {
 			g.chatLifecycle.Lock()
 			g.reapStoppedChats(ctx)
 			g.chatLifecycle.Unlock()
+			g.reapAppWorkers(ctx)
 			g.closeCodeMCP(ctx, "", false)
 		}
 	}

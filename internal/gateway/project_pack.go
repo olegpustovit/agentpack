@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -87,7 +91,27 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 		return result, nil
 	}
 	row, err := library.StateStore().ProjectPack(ctx, key)
-	if err != nil || row.Location == "" {
+	if err != nil {
+		return result, err
+	}
+	if row.Location == "" {
+		if repo != "" {
+			return result, nil
+		}
+		config, err := library.StateStore().ProjectAppConfig(ctx, key)
+		if err != nil || len(config.Apps) == 0 && len(config.Env) == 0 {
+			return result, err
+		}
+		result.Location, result.State = "agentpack", "folded"
+		root, _ := paths.CheckoutDefinition(directory)
+		if root == "" {
+			root = directory
+		}
+		_, head, err := packHead(library, registry.KeyedProjectID(key))
+		if err != nil {
+			return result, err
+		}
+		result.PreviewDigest, err = appPackPreview(root, "", head.ID, config)
 		return result, err
 	}
 	result.Location, result.AgentpackID = row.Location, row.AgentpackID
@@ -100,7 +124,14 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 	if checkout, _ := paths.CheckoutDefinition(directory); checkout != "" {
 		previewRoot = checkout
 	}
-	result.PreviewDigest, _ = registry.PackDigest(previewRoot, "pack:"+row.Location+":"+head.ID)
+	config, err := library.StateStore().ProjectAppConfig(ctx, key)
+	if err != nil {
+		return result, err
+	}
+	result.PreviewDigest, err = appPackPreview(previewRoot, row.Location, head.ID, config)
+	if err != nil {
+		return result, err
+	}
 	root := paths.FoldedPackRoot(home, key)
 	switch {
 	case row.Location == "agentpack":
@@ -133,7 +164,7 @@ func (g *Gateway) projectPackState(ctx context.Context, key, directory string) P
 		}
 	}
 	result, err := packState(ctx, g.options.Library.Store, g.options.Home, key, directory)
-	if err == nil && result.Location != "none" {
+	if err == nil && result.Location != "none" && (result.Location != "agentpack" || result.DefinitionRoot != "") {
 		err = bindPackCheckout(g.options.Home, key, directory)
 	}
 	if err != nil {
@@ -217,6 +248,9 @@ func (g *Gateway) bindPackCheckouts(ctx context.Context, key, directory string) 
 
 func capturePack(ctx context.Context, library *registry.Store, row state.ProjectPack, root, directory, parent string) (registry.Revision, error) {
 	if _, err := (packSync.Service{}).LoadLock(root); err != nil {
+		return registry.Revision{}, err
+	}
+	if _, err := manifest.Load(root); err != nil {
 		return registry.Revision{}, err
 	}
 	node, err := library.StateStore().NodeID(ctx)
@@ -423,7 +457,11 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	if len(pack.Heads) > 1 {
 		return PackState{}, packRefusal("Resolve the Library heads before moving the pack")
 	}
-	preview, err := registry.PackDigest(checkout, "pack:"+row.Location+":"+head.ID)
+	config, err := g.store.ProjectAppConfig(ctx, key)
+	if err != nil {
+		return PackState{}, err
+	}
+	preview, err := appPackPreview(checkout, row.Location, head.ID, config)
 	if err != nil {
 		return PackState{}, err
 	}
@@ -432,13 +470,25 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	}
 	switch input.Action {
 	case "eject":
+		if row.Location == "" && (len(config.Apps) != 0 || len(config.Env) != 0) && repo == "" {
+			if head.ID == "" {
+				head, err = g.initAppPack(ctx, row, root, checkout)
+			} else {
+				row.Location = "agentpack"
+				err = g.store.PutProjectPack(ctx, row)
+			}
+			if err != nil {
+				return PackState{}, err
+			}
+			row.Location = "agentpack"
+		}
 		if row.Location != "agentpack" || head.ID == "" {
 			return PackState{}, packRefusal("This project has no folded pack to eject")
 		}
 		if head.NeedsLocalConfiguration {
 			return PackState{}, packRefusal("Move local values to an MCP connection or other local configuration before ejecting")
 		}
-		if err := g.ejectPack(ctx, row, head, checkout); err != nil {
+		if err := g.ejectPack(ctx, row, head, checkout, config); err != nil {
 			return PackState{}, err
 		}
 	case "fold", "fold_again", "use_repo":
@@ -466,7 +516,7 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 				return PackState{}, err
 			}
 			row.Location = "repo"
-			if err := g.store.PutProjectPack(ctx, row); err != nil {
+			if err := g.putPackWithApps(ctx, row, root); err != nil {
 				return PackState{}, err
 			}
 			if err := g.bindPackCheckouts(ctx, key, checkout); err != nil {
@@ -518,7 +568,7 @@ func (g *Gateway) finishPackFold(ctx context.Context, fold registry.PackFold, ro
 		return err
 	}
 	row.Location = "agentpack"
-	if err := g.store.PutProjectPack(ctx, row); err != nil {
+	if err := g.putPackWithApps(ctx, row, root); err != nil {
 		return err
 	}
 	if err := g.bindPackCheckouts(ctx, fold.Key, fold.Directory); err != nil {
@@ -706,4 +756,47 @@ func packFailure(err error) error {
 		return refusal
 	}
 	return errors.New("project pack operation failed")
+}
+
+func appPackPreview(directory, location, head string, config manifest.AppConfig) (string, error) {
+	data, err := json.Marshal(config)
+	if err != nil {
+		return "", err
+	}
+	return registry.PackDigest(directory, fmt.Sprintf("pack:%s:%s:%x", location, head, sha256.Sum256(data)))
+}
+
+func (g *Gateway) putPackWithApps(ctx context.Context, row state.ProjectPack, root string) error {
+	definition, err := manifest.Load(root)
+	if err != nil {
+		return err
+	}
+	if definition == nil {
+		return registry.ErrPreviewChanged
+	}
+	return g.store.PutProjectPackWithApps(ctx, row, definition.AppConfig)
+}
+
+func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, checkout string) (registry.Revision, error) {
+	const version = "0.0.1"
+	if !paths.IsRegularFile(paths.ManifestPath(root)) {
+		if err := manifest.WriteStub(root, row.Name, version); err != nil {
+			return registry.Revision{}, err
+		}
+	}
+	if !paths.IsRegularFile(paths.LockPath(root)) {
+		if err := lockfile.Init(root, row.Name, version); err != nil {
+			return registry.Revision{}, err
+		}
+	}
+	library := g.options.Library.Store
+	head, err := capturePack(ctx, library, row, root, checkout, "")
+	if err != nil {
+		return head, err
+	}
+	if err := markPackMaterialized(library, root, head); err != nil {
+		return head, err
+	}
+	row.Location = "agentpack"
+	return head, g.store.PutProjectPack(ctx, row)
 }

@@ -73,6 +73,10 @@ var fieldPolicies = map[string]fieldPolicy{
 	"sessions":                 {owner: "node_id", shared: "name title closed_at archived_at archived_seq"},
 	"usage_hourly":             {owner: "node_id"},
 	"users":                    {},
+
+	"app_instances":               {owner: "node_id"},
+	"project_app_configs":         {},
+	"project_app_secret_bindings": {},
 }
 
 func (p fieldPolicy) kind(column string) fieldKind {
@@ -100,7 +104,8 @@ type schemaReader interface {
 func loadFields(ctx context.Context, db schemaReader, schemaVersion int) (map[string]tableFields, error) {
 	out := make(map[string]tableFields, len(fieldPolicies))
 	for _, table := range slices.Sorted(maps.Keys(fieldPolicies)) {
-		if schemaVersion < crewSchema && strings.HasPrefix(table, "crew_") {
+		if schemaVersion < crewSchema && strings.HasPrefix(table, "crew_") ||
+			schemaVersion < 74 && (table == "app_instances" || strings.HasPrefix(table, "project_app_")) {
 			continue
 		}
 		fields := tableFields{fieldPolicy: fieldPolicies[table], blobs: map[string]bool{}, defaults: map[string]string{}}
