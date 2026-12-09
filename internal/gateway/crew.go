@@ -2,13 +2,17 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 var _ crew.Host = (*Gateway)(nil)
@@ -55,7 +59,20 @@ func (w *crewForwardResponse) Write(data []byte) (int, error) {
 }
 
 func (g *Gateway) CallCrewSessionTool(ctx context.Context, actor session.Actor, link session.CrewLink, name string, in json.RawMessage) (json.RawMessage, error) {
-	return g.crewService.CallSessionTool(ctx, actor, link, name, in)
+	out, err := g.crewService.CallSessionTool(ctx, actor, link, name, in)
+	if err != nil || name != "save_skill" {
+		return out, err
+	}
+	ctx, event := obs.Start(ctx, "crew", "reload_skills")
+	defer event.End()
+	chats, reloadErr := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+" FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND directory=? AND transport='acp' AND ended_at=0 AND crew_link<>''"+sessionVisibilityFilter,
+		crew.Workspace(g.options.Home, link.AgentID), actor.Incarnation)
+	for _, chat := range chats {
+		_, err := network.RestartWorkerWhenIdle(ctx, g.options.Home, chat.ID, rand.Text())
+		reloadErr = errors.Join(reloadErr, err)
+	}
+	event.Fail(reloadErr)
+	return out, nil
 }
 
 // Recognize an owner's agent workspace before it has launched its first chat.

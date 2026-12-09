@@ -1126,6 +1126,10 @@ type sentPrompt struct {
 func configureACPSteering(conv *ConversationSession, prompter *acpPrompter, acpLaunch base.ACPLaunch, setup acpSessionSetup) {
 	conv.mu.Lock()
 	defer conv.mu.Unlock()
+	if link := conv.store.info.CrewLink; link != nil && link.TurnChat {
+		// Each Crew prompt needs its own reply boundary in the transcript.
+		return
+	}
 	conv.queuesPrompts = acpLaunch.QueuesPrompts
 	switch {
 	case acpLaunch.Steers:

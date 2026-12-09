@@ -29,6 +29,11 @@ const networkRetryPrompt = "The connection to your model service dropped and you
 func (cs *ConversationSession) retryAfterNetworkDrop(err error) {
 	cs.mu.Lock()
 	cs.turnsEnded++
+	if link := cs.store.info.CrewLink; link != nil && link.TurnChat {
+		// Crew attributes each prompt to a specific attempt. A retry is a new Crew turn.
+		cs.mu.Unlock()
+		return
+	}
 	reply := strings.TrimSpace(string(cs.turnText))
 	last := reply[strings.LastIndexByte(reply, '\n')+1:]
 	dropped := len(last) < 400 && networkFailureLine.MatchString(last) || err != nil && networkFailure.MatchString(err.Error())

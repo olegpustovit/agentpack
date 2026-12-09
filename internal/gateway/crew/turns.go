@@ -111,12 +111,12 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 	event.Set("turn_id", p.ID)
 	event.Set("attempt", p.Attempt)
 	var result runtimecrew.Result
+	var harness, model, reason string
 	agent, err := s.store.CrewAgent(ctx, p.Account, p.AgentID)
 	if err == nil {
 		var thread state.CrewThread
 		thread, err = s.store.CrewThread(ctx, p.Account, p.ThreadID)
 		if err == nil {
-			var harness, model, reason string
 			harness, model, reason, err = s.host.PickCrewHarness(ctx, agent, thread)
 			if err == nil {
 				result, err = s.host.RunCrewTurn(ctx, agent, harness, model, func(ctx context.Context, sessionID, actualModel string) (string, error) {
@@ -163,12 +163,15 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 	}
 	outcome := state.CrewTurnExecution{Status: "completed", SessionID: result.SessionID, Usage: state.CrewTurnUsage(result.Usage), Visible: active.visible}
 	if current.Status == "needs_you" {
-		// ask_owner closed the prompt. Commit only its measured usage and scratch reference.
+		// ask_owner closed the prompt. Commit only its measured usage and chat reference.
 		outcome.Status = "needs_you"
 		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Attempt, outcome, time.Now())
 	} else if err != nil {
 		event.Fail(fmt.Errorf("crew turn failed: %w", err))
 		outcome.Status = "failed"
+		if len(current.Receipt) == 0 && harness != "" {
+			outcome.Receipt = jsonBody(receipt{TurnID: p.ID, AgentID: p.AgentID, Harness: harness, Model: model, HarnessReason: reason})
+		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			outcome.Status = "interrupted"
 		}

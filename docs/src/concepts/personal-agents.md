@@ -1,6 +1,6 @@
 # Personal agents
 
-Personal agents ("crew") sit above builds. An agent has one job, a memory and threads. It never runs a shell or edits files: it talks, remembers, asks, hands off and starts **builds**, which are ordinary agentpack chat sessions with today's permissions. This page is the contract the gateway, worker, MCP server and web UI implement.
+Personal agents ("crew") have a job, memory and threads. They work in ordinary Agentpack chats with the owner's permissions. A personal agent can also start a **build** in a project granted by the owner.
 
 ## Authority
 
@@ -36,6 +36,8 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 6. The thread owner checks the agent’s daily reply budget against its local copy of the replicated turns. At the limit, it cancels the queued turn and adds a notice. Concurrent turns on different gateways can exceed the shared budget before replication catches up.
 
 The turn chat uses the same workspace and account permission model as an ordinary chat. Stop cancels the prompt and keeps the chat available for later turns. Turn chats are accessible through the thread’s turn receipt and stay out of Build and History lists.
+
+Agent responses include `workspace` with the serving machine’s stable `node` ID and absolute `path`. The turn list and receipt include `session_id` when a chat has been linked.
 
 ## Crew MCP catalog
 

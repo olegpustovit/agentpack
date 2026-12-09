@@ -98,7 +98,7 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 }
 
 func (g *Gateway) crewChat(ctx context.Context, b runtimecrew.Binding, name, harness string) (session.SessionInfo, error) {
-	var actor = session.Actor{Kind: "browser", Account: true, Incarnation: b.AccountID}
+	actor := session.Actor{Kind: "browser", Account: true, Incarnation: b.AccountID}
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0 AND role='owner'", b.AccountID).Scan(&actor.User); err != nil {
 		return session.SessionInfo{}, fmt.Errorf("resolve crew owner: %w", err)
 	}
@@ -130,7 +130,7 @@ func (g *Gateway) crewChat(ctx context.Context, b runtimecrew.Binding, name, har
 		return info, err
 	}
 	if !info.EndedAt.IsZero() {
-		return g.resumeSession(ctx, id, "", "")
+		return g.resumeSession(session.WithActor(ctx, actor), id, "", "")
 	}
 	if !info.ClosedAt.IsZero() {
 		return info, errors.New("crew chat is closing")
@@ -161,7 +161,10 @@ func (g *Gateway) configureCrewModel(ctx context.Context, record network.WorkerR
 		return "", err
 	}
 	var config struct {
-		Options []struct{ ID, Category, CurrentValue string } `json:"configOptions"`
+		Options []struct {
+			ID, Category string
+			CurrentValue json.RawMessage
+		} `json:"configOptions"`
 	}
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &config); err != nil {
@@ -172,8 +175,10 @@ func (g *Gateway) configureCrewModel(ctx context.Context, record network.WorkerR
 		if option.Category != "model" && option.ID != "model" {
 			continue
 		}
-		if want == "" || option.CurrentValue == want {
-			return option.CurrentValue, nil
+		var current string
+		_ = json.Unmarshal(option.CurrentValue, &current)
+		if want == "" || current == want {
+			return current, nil
 		}
 		choice := network.ConfigSelection{Key: option.ID, Value: network.MustRawJSON(want)}
 		status, err := crewWorkerRequest(ctx, record, http.MethodPost, "/conversation/config", "", choice)
