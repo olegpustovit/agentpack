@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Reac
 import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, type VirtualItem } from "@tanstack/virtual-core"
 import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { Button } from "@/components/ui/button"
-import { Pending, Working } from "@/components/kit/feedback"
+import { Working } from "@/components/kit/feedback"
 import { LOCAL } from "@/lib/api"
 import { useCopied } from "@/lib/hud"
 import { SignInCard } from "@/features/agents/sign-in"
@@ -730,8 +730,8 @@ function ThreadItemView({
 }) {
   switch (item.kind) {
     case "user_message_chunk": {
-      const message = <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
-      return item.pending ? <Pending pending className="block">{message}</Pending> : message
+      // A sent message looks the same before and after the agent records it.
+      return <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
     }
     case "agent_message_chunk": {
       const attachments = chunkAttachments(item.data as TextChunkPayload)
