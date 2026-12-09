@@ -692,8 +692,8 @@ func (reducer *ThreadReducer) applyWaiting(entry LogEntry) {
 		if name == "" {
 			name = call.Title
 		}
-		if call.Cell != "" && name == "ask" {
-			name = "agentpack: ask" // a code-mode script's ask: its row is titled with the bare tool name
+		if call.Cell != "" && (name == "ask" || name == "send_message") {
+			name = "agentpack: " + name // a code-mode script's call: its row is titled with the bare tool name
 		}
 		if name == "ScheduleWakeup" || isAskTool(name) {
 			if reducer.waitTools == nil {
@@ -748,10 +748,21 @@ func (reducer *ThreadReducer) closeWait(key string) {
 	reducer.state.Waiting = slices.DeleteFunc(reducer.state.Waiting, func(w WaitItem) bool { return w.key == key })
 }
 
-// isAskTool matches the agentpack ask tool as Claude (mcp__agentpack__ask) and title-only adapters name it.
+// isAskTool matches the agentpack send_message tool (ask in older transcripts) as Claude
+// (mcp__agentpack__send_message) and title-only adapters name it.
 func isAskTool(name string) bool {
 	name = strings.ToLower(name)
-	return strings.Contains(name, "agentpack") && (strings.HasSuffix(name, "__ask") || strings.HasSuffix(name, ".ask") || strings.HasSuffix(name, "/ask") || strings.HasSuffix(name, ": ask"))
+	if !strings.Contains(name, "agentpack") {
+		return false
+	}
+	for _, tool := range []string{"ask", "send_message"} {
+		for _, sep := range []string{"__", ".", "/", ": "} {
+			if strings.HasSuffix(name, sep+tool) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // taskKind names an AIR task type without its description, which can carry a command.

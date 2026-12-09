@@ -67,7 +67,7 @@
     if (value instanceof ScriptError) value = toString(value);
     write(typeof value === "string", encodeOutput(value) ?? "null");
   };
-  // answers waits for tasks from run_helper or ask, so a script needs no polling loop of its own.
+  // answers waits for tasks from run_helper or send_message, so a script needs no polling loop of its own.
   const {tasks: listTasks, wait: awaitTasks} = tools;
   const answers = async (ids) => {
     if (!listTasks || !awaitTasks) throw new ScriptTypeError("answers needs the tasks and wait tools");

@@ -442,7 +442,7 @@ func TestThreadReducerWaitsForAskedChatReply(t *testing.T) {
 	apply := func(kind, payload string) ThreadState {
 		return reducer.Apply(LogEntry{TS: 1000, Kind: kind, Payload: json.RawMessage(payload)})
 	}
-	apply("tool_call", `{"toolCallId":"a1","title":"ask","_meta":{"claudeCode":{"toolName":"mcp__agentpack__ask"}}}`)
+	apply("tool_call", `{"toolCallId":"a1","title":"send_message","_meta":{"claudeCode":{"toolName":"mcp__agentpack__send_message"}}}`)
 	state := apply("tool_call_update", `{"toolCallId":"a1","rawInput":{"session_id":"session-b","text":"secret request"}}`)
 	if len(state.Waiting) != 1 || state.Waiting[0].Kind != "reply" || state.Waiting[0].Peer != "session-b" || state.Waiting[0].Until != 1000+replyLimit {
 		t.Fatalf("ask: %+v", state.Waiting)
@@ -456,7 +456,7 @@ func TestThreadReducerWaitsForAskedChatReply(t *testing.T) {
 	if state = apply("prompt", `{"text":{"text":"x"},"from":{"session":"session-b","kind":"reply","task":"t1"}}`); len(state.Waiting) != 0 {
 		t.Fatalf("reply did not close the wait: %+v", state.Waiting)
 	}
-	// A code-mode script's ask waits the same way.
+	// A code-mode script's call (named ask in older transcripts) waits the same way.
 	if state = apply("tool_call", `{"toolCallId":"cell-1","title":"ask","_cell":"`+ScriptCallPrefix+`1234567890abcdef","rawInput":{"session_id":"session-d"}}`); len(state.Waiting) != 1 || state.Waiting[0].Peer != "session-d" {
 		t.Fatalf("script ask: %+v", state.Waiting)
 	}

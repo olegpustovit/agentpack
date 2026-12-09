@@ -156,14 +156,14 @@ type mcpSession struct {
 	Agent     string            `json:"agent"`
 	Directory string            `json:"directory"`
 	Mode      string            `json:"mode,omitempty"`
-	Chat      bool              `json:"chat" jsonschema:"A chat: read_conversation and send_prompt work on it."`
+	Chat      bool              `json:"chat" jsonschema:"A chat: read_conversation and send_message work on it."`
 	State     network.ChatState `json:"state"`
 	ParentID  string            `json:"parent_id,omitempty" jsonschema:"The chat whose agent started this helper."`
 	Tools     bool              `json:"tools,omitempty" jsonschema:"The chat's agent may use agentpack tools."`
 	Reachable bool              `json:"reachable" jsonschema:"The machine answered recently; false means last-known state."`
 	LastUsed  time.Time         `json:"last_used,omitzero"`
 	// Not named waiting: get_attention's view embeds this one and has its own.
-	Background  []acp.WaitItem `json:"background,omitempty" jsonschema:"Background work an idle chat will wake for: shell, monitor, agent, task, wake (a timer) or reply (an ask)."`
+	Background  []acp.WaitItem `json:"background,omitempty" jsonschema:"Background work an idle chat will wake for: shell, monitor, agent, task, wake (a timer) or reply (a message it sent)."`
 	LastEventAt time.Time      `json:"last_event_at,omitzero" jsonschema:"The chat's latest transcript event."`
 }
 
@@ -274,7 +274,8 @@ type Server struct {
 	// Fetcher fetches Client ID Metadata Documents; nil uses metadataFetcher. Tests point it at a local server.
 	Fetcher *http.Client
 
-	agentTasks     sync.Map         // task IDs whose answer is being delivered
+	agentTasks     sync.Map // task IDs whose answer is being delivered
+	replyWaits     replyWaits
 	agentTaskSeen  map[string]int64 // last_seq each asked chat had at the last pass; owned by RunTasks
 	agentTaskRetry time.Time        // when undelivered answers are tried again; owned by RunTasks
 

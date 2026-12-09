@@ -165,7 +165,7 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 	toA, toB := fakeChatWorker(t, h, "session-a"), fakeChatWorker(t, h, "session-b")
 
 	// A asks B, a separate top-level chat of the same account.
-	asked, text, failed := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Review auth.go"})
+	asked, text, failed := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Review auth.go"})
 	if failed || asked.TaskID == "" || asked.State != "submitted" || asked.ContextID != asked.TaskID {
 		t.Fatalf("ask: %s %+v", text, asked)
 	}
@@ -200,7 +200,7 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 	}
 
 	// B asks A a question first; A answers it; the task goes back to B.
-	asked, _, _ = structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Fix the bug"})
+	asked, _, _ = structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Fix the bug"})
 	if _, text, failed := structured[taskReplied](t, h, tokenB, "reply", map[string]any{"task_id": asked.TaskID, "text": "Which bug?", "state": "input_required"}); failed {
 		t.Fatal(text)
 	}
@@ -240,7 +240,7 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 	}
 
 	// B declines.
-	asked, _, _ = structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Delete prod"})
+	asked, _, _ = structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Delete prod"})
 	if _, text, failed := structured[taskReplied](t, h, tokenB, "reply", map[string]any{"task_id": asked.TaskID, "text": "No.", "state": "rejected"}); failed {
 		t.Fatal(text)
 	}
@@ -252,7 +252,7 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 	// fails it and wakes the asker.
 	chatFixture(t, h, "session-c", "")
 	fakeChatWorker(t, h, "session-c")
-	asked, _, _ = structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-c", "text": "Anything"})
+	asked, _, _ = structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-c", "text": "Anything"})
 	if err := session.EndSession(t.Context(), h.gateway.store.DB, "session-c", session.TerminalState{}); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 	}
 
 	// An asking chat that stopped gets the answer stored, and is woken with it once it runs again.
-	asked, _, _ = structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Last one"})
+	asked, _, _ = structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Last one"})
 	if err := session.EndSession(t.Context(), h.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestTaskWaitsForTheChatsBackgroundWork(t *testing.T) {
 		return acp.LogEntry{Seq: seq, Kind: kind, Payload: json.RawMessage(payload)}
 	}
 
-	asked, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Deploy and report"})
+	asked, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Deploy and report"})
 	waiting(`[{"kind":"shell"}]`, "idle")
 	appendEvents(t, h, "session-b", taskPrompt(1, asked.TaskID), message(2, "Waiting for the deploy."), turnEnd(3))
 	pass()
@@ -363,7 +363,7 @@ func TestTaskWaitsForTheChatsBackgroundWork(t *testing.T) {
 	}
 
 	// A held task whose chat stops fails, naming the running work and keeping its last message.
-	asked, _, _ = structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Render the PDF"})
+	asked, _, _ = structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Render the PDF"})
 	waiting(`[{"kind":"shell"}]`, "idle")
 	appendEvents(t, h, "session-b", taskPrompt(8, asked.TaskID), message(9, "Rendering."), turnEnd(10))
 	pass()
@@ -383,7 +383,7 @@ func TestTaskSurvivesAChatThatResumesAfterItsWorkerDied(t *testing.T) {
 	chatFixture(t, h, "session-b", "")
 	toA := fakeChatWorker(t, h, "session-a")
 	fakeChatWorker(t, h, "session-b")
-	asked, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Check the links"})
+	asked, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Check the links"})
 	appendEvents(t, h, "session-b", taskPrompt(1, asked.TaskID), message(2, "Checking."))
 	// A stopping agent ends its turn in an error after it exits; that is no answer.
 	appendEvents(t, h, "session-b", acp.LogEntry{Seq: 3, Kind: "agent_exit", Payload: json.RawMessage(`{}`)},
@@ -434,7 +434,7 @@ func TestAgentTaskStaysOpenThroughADelayedResume(t *testing.T) {
 	chatFixture(t, h, "session-b", "")
 	fakeChatWorker(t, h, "session-a")
 	fakeChatWorker(t, h, "session-b")
-	asked, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Check the links"})
+	asked, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Check the links"})
 	appendEvents(t, h, "session-b", taskPrompt(1, asked.TaskID), message(2, "Checking."), acp.LogEntry{Seq: 3, Kind: "agent_exit", Payload: json.RawMessage(`{}`)})
 	stoppedFor := func(ago time.Duration, want ...string) {
 		t.Helper()
@@ -478,21 +478,21 @@ func TestCancelTaskStopsTheWorkAndRefusesTheAnswer(t *testing.T) {
 		return calls[len(calls)-1]
 	}
 	// Still queued: the queued prompt is removed.
-	queued, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "one"})
+	queued, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "one"})
 	var operation string
 	if err := h.gateway.store.DB.QueryRow("SELECT operation FROM agent_tasks WHERE id=? AND role='in'", queued.TaskID).Scan(&operation); err != nil {
 		t.Fatal(err)
 	}
-	if out, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel_task", map[string]any{"task_id": queued.TaskID}); failed || out.State != "canceled" {
+	if out, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel", map[string]any{"task_id": queued.TaskID}); failed || out.State != "canceled" {
 		t.Fatal("cancel:", text)
 	}
 	if got := last(); got != "DELETE /conversation/queue/"+operation {
 		t.Fatal("queued prompt not removed:", got)
 	}
 	// Working: the turn it started is cancelled.
-	working, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "two"})
+	working, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "two"})
 	appendEvents(t, h, "session-b", taskPrompt(1, working.TaskID))
-	if _, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel_task", map[string]any{"task_id": working.TaskID}); failed {
+	if _, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel", map[string]any{"task_id": working.TaskID}); failed {
 		t.Fatal(text)
 	}
 	if got := last(); got != "POST /conversation/cancel" {
@@ -506,7 +506,7 @@ func TestCancelTaskStopsTheWorkAndRefusesTheAnswer(t *testing.T) {
 			t.Fatal("answer to a canceled task accepted:", text)
 		}
 	}
-	if _, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel_task", map[string]any{"task_id": working.TaskID}); !failed || !strings.Contains(text, "already ended") {
+	if _, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel", map[string]any{"task_id": working.TaskID}); !failed || !strings.Contains(text, "already ended") {
 		t.Fatal("second cancel:", text)
 	}
 }
@@ -519,11 +519,11 @@ func TestCancelRemovesAPromptQueuedWhileTheChatStarts(t *testing.T) {
 	if err := session.UpsertSession(t.Context(), h.gateway.store.DB, session.SessionInfo{ID: "session-new", Harness: "claude", Transport: "acp", StartedBy: &owner, ConversationState: "starting", State: session.TerminalState{Running: true}}); err != nil {
 		t.Fatal(err)
 	}
-	asked, text, failed := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-new", "text": "hi"})
+	asked, text, failed := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-new", "text": "hi"})
 	if failed {
 		t.Fatal(text)
 	}
-	if _, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel_task", map[string]any{"task_id": asked.TaskID}); failed {
+	if _, text, failed := structured[struct{ State string }](t, h, tokenA, "cancel", map[string]any{"task_id": asked.TaskID}); failed {
 		t.Fatal(text)
 	}
 	// The worker that starts replays the log: the prompt was queued, then removed, so it is never sent.
@@ -555,7 +555,7 @@ func TestAskLimitsAndContexts(t *testing.T) {
 	fakeChatWorker(t, h, "session-a")
 	fakeChatWorker(t, h, "session-b")
 	fakeChatWorker(t, h, "session-c")
-	if _, text, failed := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-a", "text": "hi"}); !failed || !strings.Contains(text, "itself") {
+	if _, text, failed := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-a", "text": "hi"}); !failed || !strings.Contains(text, "itself") {
 		t.Fatal("asked itself:", text)
 	}
 	// A chat of another account cannot be asked.
@@ -563,15 +563,15 @@ func TestAskLimitsAndContexts(t *testing.T) {
 	if err := session.UpsertSession(t.Context(), h.gateway.store.DB, session.SessionInfo{ID: "session-other", Harness: "claude", Transport: "acp", StartedBy: &other, ConversationState: "idle", State: session.TerminalState{Running: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, text, failed := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-other", "text": "hi"}); !failed {
+	if _, text, failed := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-other", "text": "hi"}); !failed {
 		t.Fatal("asked another account's chat:", text)
 	}
 	if n := countRows(t, h, "SELECT count(*) FROM agent_tasks"); n != 0 {
 		t.Fatal("a refused ask left rows:", n)
 	}
 	// An ask made while answering one continues its context, one hop further.
-	first, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "hi", "context_id": "ctx-1"})
-	second, _, _ := structured[taskAsked](t, h, tokenB, "ask", map[string]any{"session_id": "session-c", "text": "sub"})
+	first, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "hi", "context_id": "ctx-1"})
+	second, _, _ := structured[taskAsked](t, h, tokenB, "send_message", map[string]any{"session_id": "session-c", "text": "sub"})
 	if first.ContextID != "ctx-1" || second.ContextID != "ctx-1" || countRows(t, h, "SELECT hops FROM agent_tasks WHERE id='"+second.TaskID+"' AND role='in'") != 1 {
 		t.Fatalf("context %+v %+v", first, second)
 	}
@@ -583,21 +583,21 @@ func TestAskLimitsAndContexts(t *testing.T) {
 	if _, err := h.gateway.store.DB.Exec("UPDATE agent_tasks SET hops=? WHERE id=?", 4, first.TaskID); err != nil {
 		t.Fatal(err)
 	}
-	if _, text, failed := structured[taskAsked](t, h, tokenB, "ask", map[string]any{"session_id": "session-c", "text": "hi"}); !failed || !strings.Contains(text, "passed through") {
+	if _, text, failed := structured[taskAsked](t, h, tokenB, "send_message", map[string]any{"session_id": "session-c", "text": "hi"}); !failed || !strings.Contains(text, "passed through") {
 		t.Fatal("hop limit:", text)
 	}
 	for range 20 - 1 { // 20 asks a minute per chat
-		if _, text, failed := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-c", "text": "hi"}); failed {
+		if _, text, failed := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-c", "text": "hi"}); failed {
 			t.Fatal(text)
 		}
 	}
-	if _, text, failed := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-c", "text": "hi"}); !failed || !strings.Contains(text, "last minute") {
+	if _, text, failed := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-c", "text": "hi"}); !failed || !strings.Contains(text, "last minute") {
 		t.Fatal("rate limit:", text)
 	}
-	// A person's MCP client has no chat to be woken.
+	// A person's MCP client has no chat to be woken: its message is sent as the person.
 	person := h.exchange(t, h.codeForm(h.code(t)), 200).Access
-	if _, text, failed := structured[taskAsked](t, h, person, "ask", map[string]any{"session_id": "session-b", "text": "hi"}); !failed || !strings.Contains(text, "are for a chat's agent") {
-		t.Fatal("person asked:", text)
+	if asked, text, failed := structured[taskAsked](t, h, person, "send_message", map[string]any{"session_id": "session-b", "text": "hi"}); failed || asked.TaskID != "" {
+		t.Fatal("person sent:", text)
 	}
 }
 
@@ -609,7 +609,7 @@ func TestWaitReturnsWhenATaskIsAnswered(t *testing.T) {
 	poll := gatewaymcp.WaitPoll
 	gatewaymcp.WaitPoll = time.Millisecond
 	t.Cleanup(func() { gatewaymcp.WaitPoll = poll })
-	asked, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "hi"})
+	asked, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "hi"})
 	type waited struct {
 		Reached bool
 		Tasks   []taskView
@@ -666,7 +666,7 @@ func TestAgentsMessageAcrossMachines(t *testing.T) {
 	one, two, idOne, idTwo := meshPair(t)
 	tokenA, tokenB := chatFixture(t, one, "session-a", ""), chatFixture(t, two, "session-b", "")
 	toA, toB := fakeChatWorker(t, one, "session-a"), fakeChatWorker(t, two, "session-b")
-	asked, text, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Change course before the next GPU benchmark", "send_now": true})
+	asked, text, failed := structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Change course before the next GPU benchmark", "send_now": true})
 	if failed {
 		t.Fatal("ask across machines:", text)
 	}
@@ -696,15 +696,15 @@ func TestAgentsMessageAcrossMachines(t *testing.T) {
 		t.Fatalf("A's tasks %+v", list.Tasks)
 	}
 	// Cancel across machines.
-	asked, _, _ = structured[taskAsked](t, one, tokenA, "ask", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Another"})
-	if _, text, failed := structured[struct{ State string }](t, one, tokenA, "cancel_task", map[string]any{"task_id": asked.TaskID}); failed {
+	asked, _, _ = structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Another"})
+	if _, text, failed := structured[struct{ State string }](t, one, tokenA, "cancel", map[string]any{"task_id": asked.TaskID}); failed {
 		t.Fatal(text)
 	}
 	if state, _ := taskRow(t, two, asked.TaskID, "in"); state != "canceled" {
 		t.Fatal("cancel across machines:", state)
 	}
 	// A stopped asking chat on the other machine gets its answer in tasks; the wake waits for it to run.
-	asked, _, _ = structured[taskAsked](t, one, tokenA, "ask", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Last"})
+	asked, _, _ = structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Last"})
 	if err := session.EndSession(t.Context(), one.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +719,7 @@ func TestAgentsMessageAcrossMachines(t *testing.T) {
 	}
 	// An older machine without the route says so.
 	one.gateway.mcpNodes = func(string) http.Handler { return http.NotFoundHandler() }
-	if _, text, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{"session_id": "session-b", "node": idTwo, "text": "hi"}); !failed || !strings.Contains(text, "update it") {
+	if _, text, failed := structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"session_id": "session-b", "node": idTwo, "text": "hi"}); !failed || !strings.Contains(text, "update it") {
 		t.Fatal("old peer:", text)
 	}
 }
@@ -736,7 +736,7 @@ func TestSendPromptQueuesInlineImageWhileChatStarts(t *testing.T) {
 	}
 	token := h.exchange(t, h.codeForm(h.code(t)), 200).Access
 	data := []byte("\x89PNG\r\n\x1a\nimage bytes")
-	if result, message := callTool(t, mcpClient(t, h, token), "send_prompt", map[string]any{
+	if result, message := callTool(t, mcpClient(t, h, token), "send_message", map[string]any{
 		"session_id": "session-a", "images": []map[string]string{{"data": base64.StdEncoding.EncodeToString(data)}},
 	}); result.IsError {
 		t.Fatal(message)
@@ -769,7 +769,7 @@ func TestAgentImagesAcrossMachinesAndReplyAfterRestart(t *testing.T) {
 	if err := os.Truncate(oversize, (8<<20)+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, msg, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{
+	if _, msg, failed := structured[taskAsked](t, one, tokenA, "send_message", map[string]any{
 		"session_id": "session-b", "node": idTwo, "images": []map[string]string{{"path": oversize}},
 	}); !failed || !strings.Contains(msg, "8 MiB") {
 		t.Fatalf("oversize image error = %q", msg)
@@ -778,7 +778,7 @@ func TestAgentImagesAcrossMachinesAndReplyAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asked, message, failed := structured[taskAsked](t, one, tokenA, "ask", map[string]any{
+	asked, message, failed := structured[taskAsked](t, one, tokenA, "send_message", map[string]any{
 		"session_id": "session-b", "node": idTwo, "images": []map[string]string{{"path": source}, {"blob": "sha256:" + sha}},
 	})
 	if failed {
@@ -866,8 +866,8 @@ func TestMessageDeliveredMidTurnSharesTheAnswer(t *testing.T) {
 	chatFixture(t, h, "session-b", "")
 	fakeChatWorker(t, h, "session-a")
 	fakeChatWorker(t, h, "session-b")
-	first, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Rewrite section 3"})
-	second, _, _ := structured[taskAsked](t, h, tokenA, "ask", map[string]any{"session_id": "session-b", "text": "Also keep it under 6 pages"})
+	first, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Rewrite section 3"})
+	second, _, _ := structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Also keep it under 6 pages"})
 	appendEvents(t, h, "session-b", taskPrompt(1, first.TaskID), message(2, "Rewriting."), taskPrompt(3, second.TaskID), message(4, "Section 3 rewritten; 6 pages."), turnEnd(5))
 	if err := h.gateway.mcp.TaskPass(t.Context()); err != nil {
 		t.Fatal(err)

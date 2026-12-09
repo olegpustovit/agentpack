@@ -146,7 +146,7 @@ func (m *Server) startHelper(ctx context.Context, parent *string, start func() (
 }
 
 // agentMayChange keeps an in-chat agent to its own tree: it may read every session, but it stops,
-// restarts and cancels only itself and its helpers, on any machine. It messages other chats only with ask.
+// restarts and cancels only itself and its helpers, on any machine. Its send_message is a task that names its chat.
 // restart_session's revival of a stopped chat is the one exception.
 func (m *Server) agentMayChange(ctx context.Context, node, id string) error {
 	actor, _ := session.ActorFrom(ctx)
@@ -217,7 +217,7 @@ func (m *Server) guardToolCalls(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-// WaitPoll is the send_prompt retry interval; tests shorten it.
+// WaitPoll is the send_message retry interval for a chat still starting; tests shorten it.
 var WaitPoll = 500 * time.Millisecond
 
 // mcpWaitMax stays inside codemode's 60 s run limit.
@@ -263,6 +263,34 @@ func helperReply(entries []acp.LogEntry) (bool, string) {
 type mcpPromptResult struct {
 	Accepted bool   `json:"accepted"`
 	Queued   string `json:"queued,omitempty" jsonschema:"Queue ID when the prompt waits behind a running turn."`
+}
+
+type mcpCancelled struct {
+	Cancelled bool      `json:"cancelled"`
+	State     taskState `json:"state,omitempty" jsonschema:"The task's state after cancelling a task."`
+}
+
+// mcpSent answers send_message: a person's message is queued, an agent's becomes a task.
+type mcpSent struct {
+	mcpPromptResult
+	mcpAsked
+}
+
+// message sends as the person, or, from a chat's agent, as an ask that names the sending chat.
+func (m *Server) message(ctx context.Context, node, id, text, contextID string, now bool, input []imageInput) (mcpSent, error) {
+	if strings.TrimSpace(text) == "" && len(input) == 0 {
+		return mcpSent{}, network.ErrEmptyPrompt
+	}
+	images, err := m.messageImages(ctx, input)
+	if err != nil {
+		return mcpSent{}, err
+	}
+	if actor, _ := session.ActorFrom(ctx); actor.Chat != "" {
+		asked, err := m.ask(ctx, node, id, text, contextID, now, images)
+		return mcpSent{mcpPromptResult{Accepted: err == nil}, asked}, err
+	}
+	sent, err := m.sendPrompt(ctx, node, id, text, now, mcpWaitMax, images)
+	return mcpSent{mcpPromptResult: sent}, err
 }
 
 // sendPrompt queues behind a running turn (the worker's queue) and waits out a chat still starting.
@@ -583,7 +611,7 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 	})
 	addTool(m, server, cat, "wait", "Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds. reached is false when the time ran out. An answered task also arrives in this chat as a message.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		SessionIDs     []string  `json:"session_ids,omitempty" jsonschema:"Sessions to watch, from list_sessions."`
-		TaskIDs        []string  `json:"task_ids,omitempty" jsonschema:"Tasks this chat sent or received, from ask, run_helper or tasks."`
+		TaskIDs        []string  `json:"task_ids,omitempty" jsonschema:"Tasks this chat sent or received, from send_message, run_helper or tasks."`
 		Until          waitUntil `json:"until,omitempty" jsonschema:"Condition for sessions; defaults to any."`
 		TimeoutSeconds int       `json:"timeout_seconds,omitempty" jsonschema:"At most 25, the default."`
 	}) (*mcp.CallToolResult, struct {
@@ -600,6 +628,12 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 			return nil, out, fmt.Errorf("list 1 to %d session IDs or task IDs", mcpPageSize)
 		}
 		until := network.CmpOr(string(in.Until), string(untilAny))
+		if actor, _ := session.ActorFrom(ctx); actor.Chat != "" && len(in.TaskIDs) > 0 {
+			m.replyWaits.start(in.TaskIDs)
+			defer m.replyWaits.end(in.TaskIDs, func(id string) bool {
+				return slices.ContainsFunc(out.Tasks, func(task mcpTask) bool { return task.TaskID == id && !task.State.open() })
+			})
+		}
 		timeout := mcpWaitMax
 		if in.TimeoutSeconds > 0 && time.Duration(in.TimeoutSeconds)*time.Second < timeout {
 			timeout = time.Duration(in.TimeoutSeconds) * time.Second
@@ -680,25 +714,6 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		out.Truncated = truncated
 		return nil, out, nil
 	})
-	addTool(m, server, cat, "send_prompt", "Send a message as the person. Normal delivery waits if the agent is busy. Set steer for Send now when the current work needs to change. Waits up to 25 seconds for a chat that is still starting."+messageImageDescription, mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
-		mcpSessionInput
-		messageImageInput
-		Text  string `json:"text,omitempty" jsonschema:"The message."`
-		Steer bool   `json:"steer,omitempty" jsonschema:"Send now. Steer the running turn where supported, or interrupt it and send this first."`
-	}) (*mcp.CallToolResult, mcpPromptResult, error) {
-		if strings.TrimSpace(in.Text) == "" && len(in.Images) == 0 {
-			return nil, mcpPromptResult{}, network.ErrEmptyPrompt
-		}
-		if actor, _ := session.ActorFrom(ctx); actor.Chat != "" {
-			return nil, mcpPromptResult{}, errAgentSend
-		}
-		images, err := m.messageImages(ctx, in.Images)
-		if err != nil {
-			return nil, mcpPromptResult{}, err
-		}
-		out, err := m.sendPrompt(ctx, in.Node, in.SessionID, in.Text, in.Steer, mcpWaitMax, images)
-		return nil, out, err
-	})
 	addTool(m, server, cat, "respond_permission", "Approve or deny a chat's permission request, by decision kind or option_id from get_attention or read_conversation. Repeating an applied answer succeeds without a change. Agents cannot use this.", idempotent, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		mcpSessionInput
 		RequestID string                      `json:"request_id" jsonschema:"Permission request ID."`
@@ -741,24 +756,27 @@ func (m *Server) chatTools(server *mcp.Server, cat *catalog) {
 		})
 		return nil, out, err
 	})
-	addTool(m, server, cat, "cancel", "Cancel a chat's running turn, or only one of its subagents.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
-		mcpSessionInput
-		Subagent string `json:"subagent,omitempty" jsonschema:"A subagent ID from read_conversation; omit to cancel the turn."`
-	}) (*mcp.CallToolResult, struct {
-		Cancelled bool `json:"cancelled"`
-	}, error) {
+	addTool(m, server, cat, "cancel", "Cancel a task this chat sent (task_id: the other agent stops working on it and its answer is refused), or a chat's running turn (session_id), or only one of its subagents.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		TaskID    string `json:"task_id,omitempty" jsonschema:"A task this chat sent with send_message or run_helper."`
+		SessionID string `json:"session_id,omitempty" jsonschema:"A chat whose running turn to cancel, from list_sessions."`
+		Node      string `json:"node,omitempty" jsonschema:"Machine ID from list_nodes; omit for this machine."`
+		Subagent  string `json:"subagent,omitempty" jsonschema:"With session_id: a subagent ID from read_conversation, to cancel only it."`
+	}) (*mcp.CallToolResult, mcpCancelled, error) {
+		if (in.TaskID == "") == (in.SessionID == "") {
+			return nil, mcpCancelled{}, errors.New("pass task_id or session_id")
+		}
+		if in.TaskID != "" {
+			state, err := m.cancelTask(ctx, in.TaskID)
+			return nil, mcpCancelled{Cancelled: err == nil, State: state}, err
+		}
 		if err := m.agentMayChange(ctx, in.Node, in.SessionID); err != nil {
-			return nil, struct {
-				Cancelled bool `json:"cancelled"`
-			}{}, err
+			return nil, mcpCancelled{}, err
 		}
 		var body any
 		if in.Subagent != "" {
 			body = map[string]string{"subagent": in.Subagent}
 		}
-		out, err := callAPI[struct {
-			Cancelled bool `json:"cancelled"`
-		}](ctx, m, in.Node, "POST", "/api/sessions/"+url.PathEscape(in.SessionID)+"/conversation/cancel", body)
+		out, err := callAPI[mcpCancelled](ctx, m, in.Node, "POST", "/api/sessions/"+url.PathEscape(in.SessionID)+"/conversation/cancel", body)
 		return nil, out, err
 	})
 	addTool(m, server, cat, "fork_session", "Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork. Give a helper fork a short task name.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {

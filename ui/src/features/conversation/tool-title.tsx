@@ -15,6 +15,7 @@ const agentpack: Record<string, [LucideIcon, string]> = {
   get_attention: [Bell, "Checked what needs you"],
   wait: [Hourglass, "Waited for"],
   read_conversation: [MessagesSquare, "Read chat"],
+  send_message: [Send, "Sent a message to"],
   send_prompt: [Send, "Sent a message to"],
   respond_permission: [ShieldCheck, "Answered a permission in"],
   answer_question: [MessageCircleQuestion, "Answered a question in"],
@@ -87,7 +88,7 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
     folder && (spec || app ? `${call.tool === "save_project_package" ? "from" : "in"} ${base(folder)}` : base(folder)),
     call.tool.endsWith("issue") && issue,
     call.tool === "get_trace" && text("trace_id"),
-    call.tool === "cancel_task" && text("task_id"),
+    (call.tool === "cancel_task" || call.tool === "cancel") && text("task_id"),
     call.tool === "list_issues" && text("status"),
     call.tool === "show" && text("title"),
     text("node") && `on ${machineName(text("node"))}`,
@@ -96,7 +97,7 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
   const detail = [target, quote && `“${quote.split("\n")[0]}”`].filter(Boolean).join(" · ")
   // A start waits for the app to answer, so while it waits it says so instead of "Started".
   const restart = fields.restart === true
-  const verb = removed ? "Removed app" : call.tool === "start_app" ? (pending ? (restart ? "Restarting app" : "Starting app") : restart ? "Restarted app" : "Started app") : agentpack[call.tool]![1]
+  const verb = removed ? "Removed app" : call.tool === "cancel" && text("task_id") ? "Cancelled a task" : call.tool === "start_app" ? (pending ? (restart ? "Restarting app" : "Starting app") : restart ? "Restarted app" : "Started app") : agentpack[call.tool]![1]
   return [verb, detail || call.fallback || ""]
 }
 

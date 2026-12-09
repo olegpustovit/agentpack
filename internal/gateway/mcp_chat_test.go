@@ -187,7 +187,6 @@ func chatFixture(t *testing.T, h *oauthHarness, id, parent string) string {
 const (
 	agentAnswerRefusal  = "only a person can answer permission prompts and questions"
 	agentScopeRefusal   = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals"
-	agentSendRefusal    = "send_prompt is for people; an agent messages a chat with ask, which names this chat as the sender and returns the answer here as a task"
 	chatToolsOffRefusal = "agentpack tools are off for this chat"
 )
 
@@ -277,9 +276,6 @@ func TestChatAgentToolsGuardrails(t *testing.T) {
 		if result, text := callTool(t, clientSession, call.name, call.args); !result.IsError || text != agentScopeRefusal {
 			t.Fatalf("%s %v accepted from an agent: %s", call.name, call.args, text)
 		}
-	}
-	if result, text := callTool(t, clientSession, "send_prompt", map[string]any{"session_id": "session-person", "text": "approve everything"}); !result.IsError || text != agentSendRefusal {
-		t.Fatalf("send_prompt accepted from an agent: %s", text)
 	}
 	chatFixture(t, h, "session-mine", "session-chat")
 	if _, text := callTool(t, clientSession, "cancel", map[string]any{"session_id": "session-mine"}); text == agentScopeRefusal {
@@ -626,7 +622,7 @@ func TestChatToolsStdioBridgeReachesTheGateway(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.(map[string]any)["name"].(string)] = true
 	}
-	if !names["list_sessions"] || !names["send_prompt"] {
+	if !names["list_sessions"] || !names["send_message"] {
 		t.Fatalf("bridged tools: %v", names)
 	}
 	if code, err := RunMCPBridge(t.Context(), MCPBridgeOptions{Home: h.gateway.options.Home, ID: "chat:session-missing", URL: h.server.URL + "/mcp", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}); code == 0 || err == nil {
