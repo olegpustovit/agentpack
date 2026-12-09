@@ -214,7 +214,7 @@ async function mockCrew(page: Page, initial: {
         if (initial.postStatus === 503) {
           return route.fulfill({ status: 503, headers: { "X-Agentpack-Trace": "crew-write-trace" }, json: { error: "thread_offline" } })
         }
-        const input = body as { op_id?: string; text: string; to?: string[]; reply_to?: number }
+        const input = body as { op_id?: string; text: string; images?: unknown[]; to?: string[]; reply_to?: number }
         const existing = input.op_id ? list.find((item) => item.op_id === input.op_id) : undefined
         if (existing) return route.fulfill({ json: { item: existing } })
         const seq = (list.at(-1)?.seq ?? 0) + 1
@@ -225,7 +225,7 @@ async function mockCrew(page: Page, initial: {
           author_kind: "owner",
           author_id: "owner",
           kind: "message",
-          body: { text: input.text },
+          body: { text: input.text, images: input.images },
           to: input.to ?? [],
           reply_to: input.reply_to,
           op_id: input.op_id,
@@ -486,6 +486,28 @@ test("a failed thread start keeps the first message and retries in the transcrip
   await transcript.getByRole("button", { name: "Retry" }).click()
   await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
   expect(crew.calls.filter((call) => call.method === "POST" && call.path.endsWith("/items"))).toHaveLength(1)
+})
+
+test("a thread message carries an attached image to its agent", async ({ page }) => {
+  const now = new Date().toISOString()
+  const crew = await mockCrew(page, {
+    agents: [pip],
+    threads: [{ id: "pics", title: "Pictures", lead: "pip", project_key: "", members: ["pip"], asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now }],
+    items: { pics: [] },
+  })
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64")
+  const sha = "b".repeat(64)
+  await page.route("**/api/crew/threads/pics/blobs", (route) => route.fulfill({ json: { sha, mime: "image/png" } }))
+  await page.route(`**/api/crew/threads/pics/blobs/${sha}`, (route) => route.fulfill({ contentType: "image/png", body: png }))
+  await page.goto("/agents/t/pics")
+  await page.locator('input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: png })
+  await page.getByRole("textbox", { name: "Message" }).fill("What is this?")
+  await page.getByRole("button", { name: "Send" }).click()
+
+  await expect.poll(() => crew.calls.find((call) => call.method === "POST" && call.path === "/api/crew/threads/pics/items")?.body).toMatchObject({
+    text: "What is this?", images: [{ sha, name: "shot.png", mime: "image/png", width: 1, height: 1 }],
+  })
+  await expect(page.getByLabel("Conversation").getByRole("img", { name: "shot.png" })).toHaveAttribute("src", `/api/crew/threads/pics/blobs/${sha}`)
 })
 
 test("a failed send keeps the composer open and replays the same operation on reload", async ({ page }) => {

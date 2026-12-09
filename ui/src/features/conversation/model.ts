@@ -72,6 +72,8 @@ export type Subagent = {
 
 export type UserAttachmentPayload = {
   pendingFile?: File
+  /** Where the blob is served, when not from the chat's own store (an agent thread's attachment). */
+  src?: string
   blob?: string
   mime?: string
   width?: number

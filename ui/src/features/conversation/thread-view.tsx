@@ -123,7 +123,7 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
         if (item.pendingFile instanceof File && isPreviewImage(item.pendingFile.type)) {
           return <PendingImage key={index} file={item.pendingFile} />
         }
-        const src = userImageSrc(machine, sessionId, item.blob)
+        const src = item.src ?? userImageSrc(machine, sessionId, item.blob)
         const label = item.name || `image ${index + 1}`
         if (src && item.kind !== "file") {
           return (
@@ -146,7 +146,7 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
           </span>
         )
       })}
-      {open?.blob && <QuickLook src={userImageSrc(machine, sessionId, open.blob)} label={open.name || "Attached image"} onClose={() => setQuickLook(null)} />}
+      {open?.blob && <QuickLook src={open.src ?? userImageSrc(machine, sessionId, open.blob)} label={open.name || "Attached image"} onClose={() => setQuickLook(null)} />}
     </div>
   )
 }

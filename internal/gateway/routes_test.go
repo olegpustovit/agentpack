@@ -162,6 +162,8 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"PATCH /api/crew/threads/{id}",
 		"DELETE /api/crew/threads/{id}",
 		"POST /api/crew/threads/{id}/items",
+		"POST /api/crew/threads/{id}/blobs",
+		"GET /api/crew/threads/{id}/blobs/{sha}",
 		"POST /api/crew/threads/{id}/stop",
 		"POST /api/crew/threads/{id}/continue",
 		"POST /api/crew/threads/{id}/items/{seq}/answer",

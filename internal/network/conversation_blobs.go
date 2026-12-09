@@ -74,7 +74,7 @@ func AttachmentMIME(data []byte) string {
 	return "application/octet-stream"
 }
 
-func serveSessionBlob(w http.ResponseWriter, _ *http.Request, sessionDir, shaParam string) {
+func ServeSessionBlob(w http.ResponseWriter, _ *http.Request, sessionDir, shaParam string) {
 	sha, err := ValidateBlobSHA(shaParam)
 	if err != nil || sessionDir == "" {
 		http.Error(w, "blob not found", http.StatusNotFound)

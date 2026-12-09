@@ -35,6 +35,7 @@ GET /api/crew/agents
 GET /api/crew/memories
 GET /api/crew/threads
 GET /api/crew/threads/{id}
+GET /api/crew/threads/{id}/blobs/{sha}
 GET /api/crew/threads/{id}/items
 GET /api/crew/threads/{id}/turns/{turn}/receipt
 GET /api/crew/wakes
@@ -123,6 +124,7 @@ POST /api/claim
 POST /api/crew/agents
 POST /api/crew/memories
 POST /api/crew/threads
+POST /api/crew/threads/{id}/blobs
 POST /api/crew/threads/{id}/continue
 POST /api/crew/threads/{id}/items
 POST /api/crew/threads/{id}/items/{seq}/answer

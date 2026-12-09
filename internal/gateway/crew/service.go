@@ -15,7 +15,7 @@ import (
 type Host interface {
 	ForwardCrew(http.ResponseWriter, *http.Request, string)
 	PickCrewHarness(context.Context, state.CrewAgent, state.CrewThread) (harness, model, reason string, err error)
-	RunCrewTurn(context.Context, state.CrewAgent, string, string, func(context.Context, string, string) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
+	RunCrewTurn(context.Context, state.CrewAgent, string, string, func(context.Context, string, string) (string, []runtimecrew.Image, error), runtimecrew.Binding) (runtimecrew.Result, error)
 	CrewCaughtUp() bool
 }
 

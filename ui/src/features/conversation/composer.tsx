@@ -31,7 +31,7 @@ import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveH
 import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
 import { mentionHints } from "@/features/threads/context"
-import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadConversationBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
+import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
 import { filesFromClipboard, isPreviewImage, promptRequest } from "./composer-attach"
 
 type UploadedAttachment = PendingAttachment & { name: string }
@@ -96,32 +96,27 @@ function loadUploads(key: string): DraftUpload[] {
   }
 }
 
-// The draft, its attachments and the sends in flight. The pane holds it because quoting, retrying,
-// sign-in and the inspector also write to the composer or send through it.
-export function useComposer({ machine, sessionId, info, entries, reportTimings, readOnly }: {
-  machine: string
-  sessionId: string
-  info?: SessionInfo
-  entries: LogEntry[]
-  reportTimings: boolean
+// The text, attachments and uploads of one draft, kept under key so switching away and reloading keep them.
+export function useComposerDraft({ key, upload, previewSrc, readOnly }: {
+  key: string
+  upload: (file: File) => Promise<PendingAttachment>
+  previewSrc: (sha: string) => string
   readOnly?: boolean
 }) {
-  const [draft, setDraft] = useState(() => loadDraft(draftKey(machine, sessionId)))
+  const [draft, setDraft] = useState(() => loadDraft(key))
   const recalledPromptRef = useRef<{ index: number; text: string } | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const [attachments, setAttachmentsState] = useState<UploadedAttachment[]>(() =>
-    loadAttachments(`${draftKey(machine, sessionId)}:attachments`, (sha) => userImageSrc(machine, sessionId, sha)),
-  )
+  const [attachments, setAttachmentsState] = useState<UploadedAttachment[]>(() => loadAttachments(`${key}:attachments`, previewSrc))
   // Saved with the draft, so switching chats and coming back keeps them.
   function setAttachments(update: (current: UploadedAttachment[]) => UploadedAttachment[]) {
     setAttachmentsState((current) => {
       const next = update(current)
       for (const item of current) if (!next.includes(item)) revokePreview(item.previewUrl)
-      saveAttachments(`${draftKey(machine, sessionId)}:attachments`, next)
+      saveAttachments(`${key}:attachments`, next)
       return next
     })
   }
-  const uploadKey = draftKey(machine, sessionId) + ":uploads"
+  const uploadKey = key + ":uploads"
   const [uploads, setUploads] = useState<(DraftUpload & { error?: Error })[]>(() => loadUploads(uploadKey))
   const draftUploads = useRef(uploads)
   const uploading = useRef(new Map<string, Promise<UploadedAttachment>>())
@@ -135,10 +130,10 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
       // Storage can be blocked; the files then stay in this draft until it closes.
     }
   }
-  function uploadFile(item: DraftUpload, target: string) {
+  function uploadFile(item: DraftUpload) {
     const previous = uploading.current.get(item.id)
     if (previous) return previous
-    const promise = readStagedFile(item).then(async (file) => ({ ...await uploadConversationBlob(machine, target, file), name: item.name }))
+    const promise = readStagedFile(item).then(async (file) => ({ ...await upload(file), name: item.name }))
     uploading.current.set(item.id, promise)
     void promise.catch(() => { uploading.current.delete(item.id) })
     return promise
@@ -152,9 +147,13 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
     void uploading.current.get(id)?.then(({ previewUrl }) => revokePreview(previewUrl), () => undefined)
     forgetUpload(id)
   }
+  // Uploads that went out with a message leave the draft.
+  function sentUploads(sent: DraftUpload[] = []) {
+    updateUploads(draftUploads.current.filter((item) => !sent.some(({ id }) => id === item.id)))
+  }
   function retryUpload(item: DraftUpload) {
     updateUploads(draftUploads.current.map((current) => current.id === item.id ? { id: item.id, name: item.name } : current))
-    void Promise.resolve(pendingChatClaim(sessionId) ?? pendingSessionMove(sessionId)).then((claimed) => uploadFile(item, claimed?.id ?? sessionId)).then((attachment) => {
+    void uploadFile(item).then((attachment) => {
       if (!draftUploads.current.some(({ id }) => id === item.id)) return
       setAttachments((current) => [...current, attachment])
       updateUploads(draftUploads.current.filter(({ id }) => id !== item.id))
@@ -182,19 +181,39 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
   useEffect(() => {
     const save = draft && recalledPromptRef.current?.text !== draft
     try {
-      const key = draftKey(machine, sessionId)
       if (save) sessionStorage.setItem(key, draft)
       else sessionStorage.removeItem(key)
     } catch {
       // Storage can be blocked; the draft then lives only in memory.
     }
-  }, [draft, machine, sessionId])
+  }, [draft, key])
   useEffect(() => {
     const input = inputRef.current
     if (!input) return
     input.style.height = "auto"
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`
   }, [draft])
+  return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, uploadFile, forgetUpload, sentUploads, uploading }
+}
+
+// The draft and the sends in flight. The pane holds it because quoting, retrying,
+// sign-in and the inspector also write to the composer or send through it.
+export function useComposer({ machine, sessionId, info, entries, reportTimings, readOnly }: {
+  machine: string
+  sessionId: string
+  info?: SessionInfo
+  entries: LogEntry[]
+  reportTimings: boolean
+  readOnly?: boolean
+}) {
+  const target = async () => (await (pendingChatClaim(sessionId) ?? pendingSessionMove(sessionId)))?.id ?? sessionId
+  const composerDraft = useComposerDraft({
+    key: draftKey(machine, sessionId),
+    upload: async (file) => uploadBlob(`/api/sessions/${encodeURIComponent(await target())}/conversation/blobs`, file, machine),
+    previewSrc: (sha) => userImageSrc(machine, sessionId, sha),
+    readOnly,
+  })
+  const { setDraft, setAttachments, uploadFile, forgetUpload, sentUploads, uploading } = composerDraft
 
   // Messages on their way are saved with the draft: after a reload they show again and go out once more
   // under the same ID, which the gateway and worker take only once.
@@ -224,9 +243,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
   const send = useIntent({
     scope: { id: sessionId },
     request: async (input: SendInput, id) => {
-      const claimed = await (pendingChatClaim(sessionId) ?? pendingSessionMove(sessionId))
-      const target = claimed?.id ?? sessionId
-      const uploaded = await Promise.all((input.uploads ?? []).map((item) => uploadFile(item, target)))
+      const uploaded = await Promise.all((input.uploads ?? []).map(uploadFile))
       const attachments = [...input.attachments, ...uploaded]
       const request = promptRequest(
         input.text,
@@ -234,7 +251,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
         info?.conversation_state === "starting" ? undefined : info?.agent_capabilities?.promptCapabilities?.image,
         input.resourceLink,
       )
-      const path = `/api/sessions/${encodeURIComponent(target)}` as const
+      const path = `/api/sessions/${encodeURIComponent(await target())}` as const
       const result = await api<{ queued?: string }>(`${path}/conversation/${request.path}`, {
         machine,
         method: "POST",
@@ -251,7 +268,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
       if (input.clearComposer) {
         setDraft((current) => current.trim() === input.text ? "" : current)
         setAttachments((current) => current.filter((item) => !input.attachments.includes(item)))
-        updateUploads(draftUploads.current.filter((item) => !input.uploads?.some((sent) => sent.id === item.id)))
+        sentUploads(input.uploads)
       }
       return () => {
         setFailedSends((current) => [...current, id])
@@ -283,7 +300,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
     // A start's attachments are not in storage; one with nothing else to send waits for its start to record it.
     for (const item of loadSending<SendingIntent>(key)) if (item.text || item.attachments.length || item.uploads?.length) send.mutate({ ...item, clearComposer: false }, item.id)
   }, [send, key, sessionId, readOnly])
-  return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, pendingSends: pendingSends.filter(({ id }) => !received.has(id) && !failedSends.includes(id)), send }
+  return { ...composerDraft, pendingSends: pendingSends.filter(({ id }) => !received.has(id) && !failedSends.includes(id)), send }
 }
 
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
@@ -292,12 +309,14 @@ export function Composer({
   starting, needsUpdate, stopping, onFork, onSwitchTerminal, onGoalCommand,
   threadScrollRef, stickToBottomRef, children, to, mentions,
 }: {
-  composer: ReturnType<typeof useComposer>
+  /** A chat's useComposer, or an agent thread's draft with its own send. */
+  composer: ReturnType<typeof useComposerDraft> & { send: { mutate: (input: SendInput) => void } }
   machine: string
   sessionId: string
   info?: SessionInfo
   parent: ThreadState
-  history: ReturnType<typeof useHistoryPaging>
+  /** Absent in an agent thread, whose earlier prompts are not recalled. */
+  history?: ReturnType<typeof useHistoryPaging>
   /** Absent in an agent thread, which shows `to` instead of the model controls. */
   chatConfig?: ReturnType<typeof useChatConfig>
   to?: ReactNode
@@ -313,14 +332,13 @@ export function Composer({
   /** Absent when the chat can't be forked now. */
   onFork?: () => void
   onSwitchTerminal?: () => void
-  onGoalCommand: (command: GoalCommand) => void
+  onGoalCommand?: (command: GoalCommand) => void
   threadScrollRef: RefObject<HTMLDivElement | null>
   stickToBottomRef: RefObject<boolean>
   children?: ReactNode
 }) {
   const queryClient = useQueryClient()
   const { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, send } = composer
-  const { transcript, hasOlder, loadOlder, historyKey } = history
   const [hintIndex, setHintIndex] = useState(0)
   const [asked, setAsked] = useState(false)
   const [hintsClosed, setHintsClosed] = useState(false)
@@ -401,10 +419,10 @@ export function Composer({
     recalledPromptRef.current = null
     const text = draft.trim()
     if (text) rememberPrompt(promptKey, text)
-    const goalCommand = attachments.length === 0 && uploads.length === 0 ? parseGoalCommand(text) : undefined
+    const goalCommand = attachments.length === 0 && uploads.length === 0 && !mentions ? parseGoalCommand(text) : undefined
     if (goalCommand) {
       setDraft("")
-      onGoalCommand(goalCommand)
+      onGoalCommand?.(goalCommand)
       return
     }
     // An agent that takes messages mid-turn gets them at once; one that would have to be interrupted queues them.
@@ -414,9 +432,10 @@ export function Composer({
   const diffPaths = listDiffChanges(parent.items).map((change) => change.path)
   const caretAt = caret?.draft === draft ? caret.at : draft.length
   const beforeCaret = draft.slice(0, caretAt)
-  const slashHints = filterSlashHints(beforeCaret, commands).filter((hint) => hint.value !== "/fork" || onFork)
+  // An agent thread runs no gateway commands.
+  const slashHints = filterSlashHints(beforeCaret, commands, { includeGateway: !mentions }).filter((hint) => hint.value !== "/fork" || onFork)
   const atHints = mentions ? mentionHints(beforeCaret, mentions) : filterAtHints(beforeCaret, diffPaths)
-  const spans = draft.includes("/") ? commandSpans(draft, commands) : []
+  const spans = draft.includes("/") ? commandSpans(draft, commands, { includeGateway: !mentions }) : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))
   const hintTitle = slashHints.length > 0 ? "Commands" : mentions ? "Agents" : "Files in this thread"
@@ -424,12 +443,12 @@ export function Composer({
   async function recallPrompt(direction: -1 | 1, input: HTMLTextAreaElement) {
     const current = recalledPromptRef.current
     const index = (current?.text === draft ? current.index : -1) - direction
-    let prompts = projectPrompts(transcript.items)
-    if (index >= prompts.length && hasOlder && prompts.length < PROMPT_HISTORY) {
+    let prompts = projectPrompts(history?.transcript.items ?? [])
+    if (index >= prompts.length && history?.hasOlder && prompts.length < PROMPT_HISTORY) {
       const known = prompts.length
-      const loaded = await loadOlder(true, (rows) => projectPrompts(reduceThread(historyKey, rows).items).length > known)
+      const loaded = await history.loadOlder(true, (rows) => projectPrompts(reduceThread(history.historyKey, rows).items).length > known)
       if (!loaded || inputRef.current !== input || input.value !== draft || recalledPromptRef.current !== current) return
-      prompts = projectPrompts(reduceThread(historyKey, loaded).items)
+      prompts = projectPrompts(reduceThread(history.historyKey, loaded).items)
     }
     if (index >= prompts.length) return
     const next = index >= 0 ? { index, text: prompts[index]!.text } : null
@@ -509,7 +528,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate ? "Update this peer to open the conversation…" : held || nextQueued || (working && !steering) ? "Message · sends after this turn" : "Message"}
+                placeholder={needsUpdate && !mentions ? "Update this peer to open the conversation…" : held || nextQueued || (working && !steering) ? "Message · sends after this turn" : "Message"}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -645,7 +664,7 @@ export function Composer({
                 used={parent.context_tokens}
                 limit={parent.context_limit}
                 items={parent.items}
-                hasOlder={hasOlder}
+                hasOlder={history?.hasOlder ?? false}
                 claude={info?.harness === "claude"}
                 report={contextReport}
                 compact={compact}

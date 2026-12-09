@@ -21,6 +21,7 @@ type fakeHost struct {
 	forward      func(http.ResponseWriter, *http.Request, string)
 	beforePrompt func(context.Context, runtimecrew.Binding)
 	launch       func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
+	admitted     chan []runtimecrew.Image
 }
 
 func (f *fakeHost) CrewCaughtUp() bool { return true }
@@ -38,13 +39,16 @@ func (f *fakeHost) PickCrewHarness(_ context.Context, a state.CrewAgent, _ state
 	return harness, model, "fixture", nil
 }
 
-func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, _, model string, admit func(context.Context, string, string) (string, error), b runtimecrew.Binding) (runtimecrew.Result, error) {
+func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, _, model string, admit func(context.Context, string, string) (string, []runtimecrew.Image, error), b runtimecrew.Binding) (runtimecrew.Result, error) {
 	if f.beforePrompt != nil {
 		f.beforePrompt(ctx, b)
 	}
-	prompt, err := admit(ctx, "", model)
+	prompt, images, err := admit(ctx, "", model)
 	if err != nil {
 		return runtimecrew.Result{}, err
+	}
+	if f.admitted != nil {
+		f.admitted <- images
 	}
 	return f.launch(ctx, a, prompt, b)
 }
@@ -484,5 +488,39 @@ func TestCrewPromptTailAndBuildReceipt(t *testing.T) {
 	}
 	if receipt.PostsCount != 1 || receipt.PostsBytes > 16<<10 || len(receipt.Results) != 1 || receipt.Results[0].SessionID != "build-1" || receipt.Trigger.Seq != turn.TriggerSeq {
 		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+}
+
+func TestCrewAttachmentReachesTheTurnItStarts(t *testing.T) {
+	s, h, mux, thread, _ := fixture(t, 2, 1)
+	s.WithHome(t.TempDir())
+	h.admitted = make(chan []runtimecrew.Image, 1)
+	h.launch = func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error) {
+		return runtimecrew.Result{Message: "Seen"}, nil
+	}
+	start(t, s)
+	p := "/api/crew/threads/" + thread.ID
+	png := "\x89PNG\r\n\x1a\nimage"
+	up := request(mux, "POST", p+"/blobs", png, "owner", "browser")
+	status(t, up, http.StatusOK)
+	var blob struct{ Sha string }
+	ok(t, json.Unmarshal(up.Body.Bytes(), &blob))
+	got := request(mux, "GET", p+"/blobs/"+blob.Sha, "", "owner", "browser")
+	status(t, got, http.StatusOK)
+	if got.Body.String() != png {
+		t.Fatal("attachment bytes differ")
+	}
+	status(t, request(mux, "GET", p+"/blobs/"+blob.Sha, "", "member", "browser"), http.StatusNotFound)
+	missing := fmt.Sprintf(`{"op_id":"missing","images":[{"sha":%q}]}`, strings.Repeat("0", 64))
+	status(t, request(mux, "POST", p+"/items", missing, "owner", "browser"), http.StatusBadRequest)
+	sent := fmt.Sprintf(`{"op_id":"picture","images":[{"sha":%q,"name":"shot.png","width":2,"height":3}]}`, blob.Sha)
+	status(t, request(mux, "POST", p+"/items", sent, "owner", "browser"), http.StatusOK)
+	select {
+	case images := <-h.admitted:
+		if len(images) != 1 || images[0] != (runtimecrew.Image{Sha: blob.Sha, Name: "shot.png", Width: 2, Height: 3}) {
+			t.Fatalf("turn images = %+v", images)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no turn admitted")
 	}
 }

@@ -806,7 +806,12 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		args = append([]string{"clone", "--quiet"}, cloneArgs...)
 		args = append(args, "--", origin, dir)
 	}
-	if _, err := runGitEnv(ctx, gitSlowTimeout, root, env, args...); err != nil {
+	_, statErr := os.Lstat(dir)
+	if _, err := runGitEnv(ctx, gitCloneTimeout, root, env, args...); err != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			// A clone cut short would otherwise be reused as the project's checkout.
+			_ = os.RemoveAll(dir)
+		}
 		return "", false, err
 	}
 	top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")

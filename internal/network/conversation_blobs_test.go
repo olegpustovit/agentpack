@@ -25,7 +25,7 @@ func TestStoreAndServeSessionBlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	serveSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), dir, sha)
+	ServeSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), dir, sha)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -48,7 +48,7 @@ func TestStoreAndServeSessionBlob(t *testing.T) {
 
 func TestServeSessionBlobRejectsBadSHA(t *testing.T) {
 	rec := httptest.NewRecorder()
-	serveSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), t.TempDir(), "not-a-sha")
+	ServeSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), t.TempDir(), "not-a-sha")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -62,7 +62,7 @@ func TestSessionBlobDownloadsActiveContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	serveSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), dir, sha)
+	ServeSessionBlob(rec, httptest.NewRequest(http.MethodGet, "/", nil), dir, sha)
 	if rec.Code != http.StatusOK || rec.Body.String() != string(data) ||
 		rec.Header().Get("Content-Type") != "application/octet-stream" ||
 		rec.Header().Get("Content-Disposition") != "attachment" ||

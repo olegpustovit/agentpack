@@ -3,8 +3,23 @@ package crew
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 )
+
+// Image is a file the owner attached to a thread message.
+type Image struct {
+	Sha    string `json:"sha"`
+	Name   string `json:"name,omitempty"`
+	Mime   string `json:"mime,omitempty"` // as the browser reported it, for display only
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+}
+
+// ThreadBlobDir holds a thread's attachments, on the gateway that owns the thread.
+func ThreadBlobDir(home, thread string) string {
+	return filepath.Join(home, "crew", "threads", thread)
+}
 
 var ErrCharterOwnerTrigger = errors.New("update_charter requires a turn triggered by the owner")
 
