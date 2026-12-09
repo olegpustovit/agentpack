@@ -58,6 +58,8 @@ const EXAMPLES = ["Tell me when main breaks on CI", "Every morning, summarise wh
 
 export function NewAgent() {
   const [job, setJob] = useState("")
+  const [name, setName] = useState("")
+  const [seed, setSeed] = useState(randomSeed)
   const [tried, setTried] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const navigate = useNavigate()
@@ -76,7 +78,7 @@ export function NewAgent() {
     event.preventDefault()
     if (!job.trim()) return setTried(true)
     const id = "pending-" + newIntentID()
-    createAgent.mutate({ job: job.trim(), seed: randomSeed() }, id)
+    createAgent.mutate({ name: name.trim() || undefined, job: job.trim(), seed, traits: {} }, id)
     void navigate({ to: "/agents/crew", search: { saved: id } })
   }
 
@@ -86,6 +88,16 @@ export function NewAgent() {
         <div className="flex flex-col items-start gap-(--s2)">
           <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>
           <h1 tabIndex={-1} className={hero}>New agent</h1>
+        </div>
+        <div className="flex items-center gap-(--s5)">
+          <Crew seed={seed} traits={{}} harness="" size={96} label={name.trim() || "New agent"} />
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-(--s2)">
+            <input aria-label="Name" placeholder="Name" maxLength={18} value={name} onChange={(event) => setName(event.target.value)} className={cn(field, "h-(--ctl)")} />
+            <div className="flex items-center gap-(--s4)">
+              <button type="button" onClick={() => setSeed(randomSeed())} className={word}>Shuffle</button>
+              <input type="number" min={0} aria-label="Seed" value={seed} onChange={(event) => setSeed(Math.max(0, event.target.valueAsNumber || 0))} className={cn(field, "h-(--ctl) w-28!")} />
+            </div>
+          </div>
         </div>
         <div>
           <textarea ref={input} autoFocus rows={3} aria-label="What should it do?" placeholder="What should it do?" aria-invalid={(tried && !job.trim()) || undefined}
