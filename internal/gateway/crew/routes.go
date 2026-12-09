@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -317,6 +318,8 @@ type buildRef struct {
 
 type threadResponse struct {
 	state.CrewThread
+	Harness       string             `json:"harness"`
+	Model         string             `json:"model"`
 	CreatedAt     string             `json:"created_at"`
 	ArchivedAt    string             `json:"archived_at,omitempty"`
 	Members       []state.CrewMember `json:"members"`
@@ -330,7 +333,7 @@ type threadResponse struct {
 }
 
 func (s *Service) threadView(r *http.Request, a string, t state.CrewThread) (threadResponse, error) {
-	v := threadResponse{CrewThread: t, CreatedAt: timestamp(t.CreatedAt), ArchivedAt: timestamp(t.ArchivedAt), Builds: []buildRef{}}
+	v := threadResponse{CrewThread: t, Harness: t.Harness, Model: t.Model, CreatedAt: timestamp(t.CreatedAt), ArchivedAt: timestamp(t.ArchivedAt), Builds: []buildRef{}}
 	ctx := r.Context()
 	var err error
 	v.Members, err = s.store.CrewMembers(ctx, a, t.ID)
@@ -427,6 +430,8 @@ func (s *Service) saveThread(_ http.ResponseWriter, r *http.Request, account str
 		Title      *string  `json:"title"`
 		Lead       *string  `json:"lead"`
 		ProjectKey *string  `json:"project_key"`
+		Harness    *string  `json:"harness"`
+		Model      *string  `json:"model"`
 		Agents     []string `json:"agents"`
 		Rev        int64    `json:"rev"`
 	}{}
@@ -445,6 +450,17 @@ func (s *Service) saveThread(_ http.ResponseWriter, r *http.Request, account str
 	}
 	if in.ProjectKey != nil {
 		t.ProjectKey = *in.ProjectKey
+	}
+	if in.Harness != nil {
+		if *in.Harness != "" {
+			if _, err := harness.ParseTarget(*in.Harness); err != nil {
+				return nil, state.ErrCrewInvalid
+			}
+		}
+		t.Harness = *in.Harness
+	}
+	if in.Model != nil {
+		t.Model = *in.Model
 	}
 	if len(t.Title) > 512 || len(t.ProjectKey) > 1024 || len(in.Agents) > 64 {
 		return nil, state.ErrCrewInvalid

@@ -14,7 +14,7 @@ Personal agents ("crew") sit above builds. An agent has one job, a memory and th
 | Table | Key | Columns |
 |---|---|---|
 | `crew_agents` | id | account, name, seed, traits (JSON), harness, model, instructions, job, handles (JSON string[]), hands_off, done_when, builds (`never`/`ask`/`auto`), builds_max, projects (JSON [{project_key, machines: node ids}]), connectors (JSON string[], default []), budget_replies, rev, retired_at, created_at |
-| `crew_threads` | id | account, node_id (owner), title, lead, project_key, archived_at, summary, summary_through, rev, created_at |
+| `crew_threads` | id | account, node_id (owner), title, lead, project_key, archived_at, summary, summary_through, rev, created_at, optional harness and model (in spec JSON) |
 | `crew_members` | thread_id, agent_id | account, active, joined_seq, rev |
 | `crew_items` | thread_id, seq | id (unique), account, at, author_kind (`owner`/`agent`/`system`), author_id, kind, body (JSON, ≤ 64 KiB), to (JSON agent ids), reply_to, op_id (unique per thread) |
 | `crew_turns` | id | account, thread_id, agent_id, trigger_seq, chain_root, chain_depth, status (`queued`/`running`/`needs_you`/`completed`/`failed`/`interrupted`/`canceled`), attempt, session_id, started_at, ended_at, receipt (JSON), usage (JSON: used, size, input, output, cost — nullable fields) |
@@ -82,6 +82,8 @@ Crew is owner-only in v1, because turns run on the machine-wide agent sign-in: e
 
 `POST /api/crew/agents` accepts a job on its own. If the name is empty, the gateway uses the optional seed to pick a friendly name available among the account's live agents. The gateway generates a seed when omitted. Agent responses include `harness` and `model`, where an empty value means Auto.
 
+Thread responses include `harness`, `model` and `rev`. PATCH requires the current `rev`, accepts a known harness target and an optional model, and returns the full updated thread. Omitted fields keep their values. Send empty strings for both fields to restore the agent's setting or Auto when the agent has no harness set. A thread harness without a model uses that harness's default. A model-only override applies to the agent's harness or the harness selected by Auto.
+
 ```
 GET  /api/crew/agents                       -> {agents: Agent[]}
 POST /api/crew/agents            Agent      -> Agent
@@ -89,7 +91,8 @@ PATCH/DELETE /api/crew/agents/{id}          (rev required on PATCH)
 GET  /api/crew/threads                      -> {threads: ThreadSummary[]}   (title, members, lead, last item, asks, working)
 POST /api/crew/threads           {title?, agents: id[], lead?}
 GET  /api/crew/threads/{id}                 -> Thread (+ members)
-PATCH/DELETE /api/crew/threads/{id}
+PATCH /api/crew/threads/{id}      {rev, harness?, model?, ...} -> Thread (+ members)
+DELETE /api/crew/threads/{id}
 GET  /api/crew/threads/{id}/items?after=seq&limit=200 -> {items, high_water}
 POST /api/crew/threads/{id}/items {op_id, text, to?: id[], reply_to?} -> {item, turn?}
 POST /api/crew/threads/{id}/stop

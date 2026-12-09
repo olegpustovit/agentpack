@@ -103,6 +103,42 @@ func TestCrewRoutesAreOwnerOnly(t *testing.T) {
 	}
 }
 
+func TestCrewThreadHarnessPatch(t *testing.T) {
+	_, _, mux, thread, _ := fixture(t, 1, 1)
+	p := "/api/crew/threads/" + thread.ID
+	patch := func(body string) *httptest.ResponseRecorder {
+		return request(mux, "PATCH", p, body, "owner", "browser")
+	}
+	status(t, patch(`{"harness":"codex"}`), 400)
+	status(t, patch(fmt.Sprintf(`{"rev":%d,"harness":"unknown"}`, thread.Rev)), 400)
+	w := patch(fmt.Sprintf(`{"rev":%d,"harness":"codex","model":"gpt-5.4"}`, thread.Rev))
+	status(t, w, 200)
+	var got threadResponse
+	ok(t, json.Unmarshal(w.Body.Bytes(), &got))
+	if got.Harness != "codex" || got.Model != "gpt-5.4" || got.Rev != thread.Rev+1 || got.Title != thread.Title || len(got.Members) != 1 {
+		t.Fatalf("updated thread: %+v", got)
+	}
+	fetched := request(mux, "GET", p, "", "owner", "browser")
+	status(t, fetched, 200)
+	if fetched.Body.String() != w.Body.String() {
+		t.Fatalf("GET and PATCH thread responses differ")
+	}
+	status(t, patch(fmt.Sprintf(`{"rev":%d,"harness":"claude"}`, thread.Rev)), 409)
+	w = patch(fmt.Sprintf(`{"rev":%d,"title":"Keep selection"}`, got.Rev))
+	status(t, w, 200)
+	ok(t, json.Unmarshal(w.Body.Bytes(), &got))
+	if got.Harness != "codex" || got.Model != "gpt-5.4" {
+		t.Fatalf("ordinary patch lost selection: %+v", got)
+	}
+	w = patch(fmt.Sprintf(`{"rev":%d,"harness":"","model":""}`, got.Rev))
+	status(t, w, 200)
+	var cleared map[string]any
+	ok(t, json.Unmarshal(w.Body.Bytes(), &cleared))
+	if cleared["harness"] != "" || cleared["model"] != "" {
+		t.Fatalf("reset should return empty selection fields")
+	}
+}
+
 func TestCrewItemsOpenOnTheLatestPage(t *testing.T) {
 	s, _, mux, thread, _ := fixture(t, 1, 1)
 	for i := range 201 {

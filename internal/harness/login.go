@@ -123,8 +123,10 @@ func (e RefreshRefused) Error() string { return "token refresh answered " + e.St
 type LoginSpec struct {
 	Methods []LoginMethod
 	Account func(context.Context) Account
-	Login   func(method string) (LoginFlow, error)
-	Logout  func(context.Context) error // nil when the agent has no way to sign out without a terminal
+	// LocalSignedIn reads native sign-in state without starting the agent or using the network.
+	LocalSignedIn func(context.Context) bool
+	Login         func(method string) (LoginFlow, error)
+	Logout        func(context.Context) error // nil when the agent has no way to sign out without a terminal
 	// Credential is the file holding the agent's sign-in, shared with every node; nil when its
 	// sign-in is not a file another machine can use (for example, OMP's database).
 	Credential func() string
