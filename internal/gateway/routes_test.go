@@ -193,7 +193,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"POST /api/library/agentpacks/{id}/resolve", "GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview",
 		"POST /api/library/agentpacks/{id}/revisions/{revision}/restore",
 		"GET /api/identity", "GET /api/machine", "GET /api/events", "GET /api/agent-sessions", "GET /api/recent", "DELETE /api/recent", "GET /api/packages",
-		"POST /api/packages", "DELETE /api/packages", "POST /api/projects/pack", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/artifacts", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
+		"POST /api/packages", "DELETE /api/packages", "POST /api/projects/pack", "POST /api/projects/artifacts/extract", "POST /api/projects/artifacts/put-back", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/artifacts", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
 		"GET /api/worktrees/settings", "PUT /api/worktrees/settings", "POST /api/worktrees/clean",
 		"DELETE /api/projects/checkouts", "POST /api/worktrees/remove", "POST /api/worktrees/push", "GET /api/limits", "POST /api/limits/refresh", "GET /api/ui-usage", "GET /api/agents",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",

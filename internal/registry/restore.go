@@ -761,3 +761,8 @@ func (s *Store) RecoverPackEject(eject PackEject, committed bool, restoreIndex f
 func unchangedEjectFile(current []byte, present bool, original []byte, existed bool, target []byte) bool {
 	return present == existed && bytes.Equal(current, original) || present && bytes.Equal(current, target)
 }
+
+// ArtifactTransactions locates checkout-local journals outside the worktree.
+func (s *Store) ArtifactTransactions(checkout string) string {
+	return filepath.Join(s.root, transactionsDir, "artifacts", fmt.Sprintf("%x", sha256.Sum256([]byte(checkout))))
+}

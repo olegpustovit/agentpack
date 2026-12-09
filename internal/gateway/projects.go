@@ -34,6 +34,8 @@ func (g *Gateway) registerProjects(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/projects/pack", g.serveProjectPack)
 	mux.HandleFunc("GET /api/projects/files", g.serveProjectFiles)
 	mux.HandleFunc("GET /api/projects/artifacts", g.serveProjectArtifacts)
+	mux.HandleFunc("POST /api/projects/artifacts/extract", g.serveExtractProjectArtifacts)
+	mux.HandleFunc("POST /api/projects/artifacts/put-back", g.servePutBackProjectArtifacts)
 	mux.HandleFunc("GET /api/folders", g.serveFolders)
 	mux.HandleFunc("POST /api/folders", serveCreateFolder)
 	mux.HandleFunc("GET /api/folders/found", g.serveFoundFolders)

@@ -172,6 +172,8 @@ POST /api/node/stop
 POST /api/node/stop-agents
 POST /api/node/update
 POST /api/packages
+POST /api/projects/artifacts/extract
+POST /api/projects/artifacts/put-back
 POST /api/projects/pack
 POST /api/push/subscription
 POST /api/push/test

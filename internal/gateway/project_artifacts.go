@@ -26,9 +26,10 @@ type artifactSaved struct {
 }
 
 type projectArtifactListing struct {
-	Directory      string            `json:"directory"`
-	Items          []projectArtifact `json:"items"`
-	DuplicateCheck string            `json:"duplicate_check,omitempty"`
+	Directory      string               `json:"directory"`
+	Items          []projectArtifact    `json:"items"`
+	Extracted      []artifactExtraction `json:"extracted,omitempty"`
+	DuplicateCheck string               `json:"duplicate_check,omitempty"`
 	Extraction     struct {
 		Allowed bool   `json:"allowed"`
 		Reason  string `json:"reason,omitempty"`
@@ -51,6 +52,7 @@ func (g *Gateway) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 		fail(w, r, errors.New("inventory project artifacts"))
 		return
 	}
+	repoDefinition := definition
 	if definition == "" {
 		key, _, _, err := packIdentity(ctx, g.store, checkout)
 		if err != nil {
@@ -65,7 +67,19 @@ func (g *Gateway) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 	if !complete || err != nil && !errors.Is(err, os.ErrNotExist) {
 		result.DuplicateCheck = "incomplete"
 	}
-	result.Extraction.Reason = "move_unavailable"
+	if _, err := g.artifactDestination(ctx, checkout, repoDefinition); err == nil {
+		result.Extraction.Allowed = true
+	} else {
+		result.Extraction.Reason = "move_unavailable"
+	}
+	if g.options.Library.Store != nil {
+		receipts, err := g.artifactExtractions(checkout)
+		if err != nil {
+			writeProjectArtifactError(w, r, err)
+			return
+		}
+		result.Extracted = extractedWithActivePins(receipts, lock)
+	}
 	saved := map[string][]artifactSaved{}
 	if library := g.options.Library.Store; library != nil {
 		heads, err := library.SavedHeads()
