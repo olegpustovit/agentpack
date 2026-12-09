@@ -239,3 +239,9 @@ func (s *Store) AppStartRequest(ctx context.Context, a AppInstance) (string, boo
 	}
 	return request, restart, err
 }
+
+func (s *Store) HasProjectApps(ctx context.Context, key string) (bool, error) {
+	var found bool
+	err := s.Reader.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM project_app_configs WHERE project_key=?1 UNION ALL SELECT 1 FROM project_app_secret_bindings WHERE project_key=?1 UNION ALL SELECT 1 FROM app_instances WHERE project_key=?1 AND node_id="+LocalNodeSQL+")", key).Scan(&found)
+	return found, err
+}

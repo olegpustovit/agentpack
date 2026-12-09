@@ -64,6 +64,7 @@ GET /api/library/drafts
 GET /api/library/packages
 GET /api/library/replication/peers
 GET /api/limits
+GET /api/local/app-runs/{run}/env
 GET /api/logs/issues
 GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
@@ -79,6 +80,9 @@ GET /api/omp/models
 GET /api/omp/settings
 GET /api/packages
 GET /api/projects
+GET /api/projects/apps
+GET /api/projects/apps/{name}/instance
+GET /api/projects/apps/{name}/logs
 GET /api/projects/files
 GET /api/projects/mcp-command
 GET /api/push/key
@@ -169,6 +173,8 @@ POST /api/node/stop
 POST /api/node/stop-agents
 POST /api/node/update
 POST /api/packages
+POST /api/projects/apps/{name}/start
+POST /api/projects/apps/{name}/stop
 POST /api/projects/pack
 POST /api/push/subscription
 POST /api/push/test
@@ -211,6 +217,9 @@ PUT /api/git-identities/{id}/github/aliases
 PUT /api/git-identity-bindings
 PUT /api/git-identity-bindings/target
 PUT /api/omp/settings/{key}
+PUT /api/projects/app-env/{name}
+PUT /api/projects/app-env/{name}/binding
+PUT /api/projects/apps/{name}
 PUT /api/projects/mcp-login
 PUT /api/projects/settings
 PUT /api/worktrees/settings

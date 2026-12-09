@@ -1,18 +1,26 @@
 package network
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/tmaxmax/go-sse"
 )
@@ -28,7 +36,7 @@ type AppLogTail struct {
 
 type appLog struct {
 	mu       sync.Mutex
-	text     string
+	text     bytes.Buffer
 	offset   int64
 	changed  chan struct{}
 	ended    bool
@@ -43,13 +51,13 @@ func (l *appLog) append(text string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.text += text
-	if len(l.text) > appLogLimit {
-		cut := len(l.text) - appLogLimit
-		for !utf8.RuneStart(l.text[cut]) {
+	l.text.WriteString(text)
+	if l.text.Len() > appLogLimit {
+		cut := l.text.Len() - appLogLimit
+		for !utf8.RuneStart(l.text.Bytes()[cut]) {
 			cut++
 		}
-		l.text = strings.Clone(l.text[cut:])
+		l.text.Next(cut)
 		l.offset += int64(cut)
 	}
 	close(l.changed)
@@ -60,7 +68,7 @@ func (l *appLog) append(text string) {
 }
 
 func (l *appLog) save() {
-	data, _ := json.Marshal(logTail(l.text, l.offset != 0, appLogLimit))
+	data, _ := json.Marshal(logTail(l.text.String(), l.offset != 0, appLogLimit))
 	l.writeErr = paths.WriteAtomic(l.file, data, 0600)
 	l.lastSave = time.Now()
 }
@@ -78,7 +86,7 @@ func (l *appLog) serve(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("max_bytes"))
 	if r.URL.Query().Get("follow") != "1" {
 		l.mu.Lock()
-		tail := logTail(l.text, l.offset != 0, limit)
+		tail := logTail(l.text.String(), l.offset != 0, limit)
 		l.mu.Unlock()
 		WriteJSON(w, tail)
 		return
@@ -86,15 +94,16 @@ func (l *appLog) serve(w http.ResponseWriter, r *http.Request) {
 	serveAppLogStream(w, r, func(after int64) (string, int64, bool, <-chan struct{}) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		end := l.offset + int64(len(l.text))
+		text := l.text.Bytes()
+		end := l.offset + int64(len(text))
 		start := max(l.offset, after)
 		if after < 0 {
 			start = max(start, end-AppLogReadLimit)
 		}
-		for start < end && !utf8.RuneStart(l.text[start-l.offset]) {
+		for start < end && !utf8.RuneStart(text[start-l.offset]) {
 			start++
 		}
-		return l.text[start-l.offset:], end, l.ended, l.changed
+		return string(text[start-l.offset:]), end, l.ended, l.changed
 	})
 }
 
@@ -113,11 +122,14 @@ func serveAppLogStream(w http.ResponseWriter, r *http.Request, next func(int64) 
 		text, end, done, changed := next(after)
 		after = end
 		if text != "" {
+			controller := http.NewResponseController(w)
+			_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			msg := sse.Message{Type: line}
 			msg.AppendData(text)
 			if stream.Send(&msg) != nil || stream.Flush() != nil {
 				return
 			}
+			_ = controller.SetWriteDeadline(time.Time{})
 		}
 		if done {
 			return
@@ -167,12 +179,24 @@ func logTail(text string, truncated bool, limit int) AppLogTail {
 
 // The pending suffix may complete a secret on the next PTY read. Only redacted output enters the tail.
 type appRedactor struct {
+	parser  *ansi.Parser
+	printed strings.Builder
 	byFirst map[byte][]string
 	pending string
 }
 
 func newAppRedactor(secrets map[string]string) *appRedactor {
-	f := &appRedactor{byFirst: make(map[byte][]string)}
+	f := &appRedactor{byFirst: make(map[byte][]string), parser: ansi.NewParser()}
+	f.parser.SetDataSize(1)
+	f.parser.SetHandler(ansi.Handler{Print: func(r rune) {
+		if r >= 32 && (r < 127 || r >= 160) {
+			f.printed.WriteRune(r)
+		}
+	}, Execute: func(b byte) {
+		if b == '\n' {
+			f.printed.WriteByte(b)
+		}
+	}})
 	for _, value := range secrets {
 		value = acp.StripControls(value)
 		if value != "" {
@@ -183,7 +207,11 @@ func newAppRedactor(secrets map[string]string) *appRedactor {
 }
 
 func (f *appRedactor) filter(text string, end bool) string {
-	text = f.pending + acp.StripControls(text)
+	for i := range len(text) {
+		f.parser.Advance(text[i])
+	}
+	text = f.pending + f.printed.String()
+	f.printed.Reset()
 	f.pending = ""
 	var safe strings.Builder
 	for len(text) != 0 {
@@ -209,4 +237,89 @@ func (f *appRedactor) filter(text string, end bool) string {
 		text = text[1:]
 	}
 	return safe.String()
+}
+
+func pruneAppTails(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	type tail struct {
+		dir   string
+		saved time.Time
+	}
+	var completed []tail
+	for _, entry := range entries {
+		if !entry.IsDir() || !ValidSessionID(entry.Name()) {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		if _, err := os.Lstat(filepath.Join(dir, "worker.json")); !os.IsNotExist(err) {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(dir, "tail.json")); err == nil && info.Mode().IsRegular() {
+			completed = append(completed, tail{dir, info.ModTime()})
+		}
+	}
+	if len(completed) <= 128 {
+		return nil
+	}
+	slices.SortFunc(completed, func(a, b tail) int { return a.saved.Compare(b.saved) })
+	for _, log := range completed[:len(completed)-128] {
+		if err := os.Remove(filepath.Join(log.dir, "tail.json")); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		// Leave process identity in place while recovery may still need it.
+		_ = os.Remove(filepath.Join(log.dir, "ports.json"))
+		_ = os.Remove(log.dir)
+	}
+	return nil
+}
+
+// Collect diagnostics while the app process group still holds its sockets.
+func (l *appLog) recordListeningPorts(ctx context.Context, pid int) {
+	// shortcut: the platform's lsof provides process-group socket ownership when available.
+	program, err := paths.LookPathForBackground("lsof")
+	if err != nil {
+		return
+	}
+	probe, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+	output, err := exec.CommandContext(probe, program, "-nP", "-a", "-g", strconv.Itoa(pid), "-iTCP", "-sTCP:LISTEN", "-Fn").Output()
+	if err != nil {
+		return
+	}
+	var ports []int
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if !strings.HasPrefix(line, "n") {
+			continue
+		}
+		_, raw, err := net.SplitHostPort(line[1:])
+		if err != nil {
+			continue
+		}
+		if port, err := strconv.Atoi(raw); err == nil {
+			ports = append(ports, port)
+		}
+	}
+	slices.Sort(ports)
+	data, _ := json.Marshal(slices.Compact(ports))
+	if err := paths.WriteAtomic(filepath.Join(filepath.Dir(l.file), "ports.json"), data, 0600); err != nil {
+		obs.From(ctx).Fail(errors.New("save app listening ports"))
+	}
+}
+
+func ReadAppListeningPorts(home, run string) []int {
+	if !ValidSessionID(run) {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(appWorkerRoot(home), run, "ports.json"))
+	if err != nil {
+		return nil
+	}
+	var ports []int
+	if json.Unmarshal(data, &ports) != nil {
+		return nil
+	}
+	return ports
 }

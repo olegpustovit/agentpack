@@ -1,7 +1,6 @@
 package network
 
 import (
-	"bufio"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -34,7 +33,7 @@ type AppLaunch struct {
 	Worktree    string
 	Spec        manifest.AppSpec
 	Plain       map[string]string
-	Secrets     bool
+	Secrets     map[string]bool
 	SkipPrepare bool
 }
 
@@ -127,7 +126,14 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 	if err != nil {
 		return 1, err
 	}
-	defer removeWorkerEndpoint(dir)
+	defer func() {
+		if err := removeWorkerEndpoint(dir); err != nil {
+			event.Fail(err)
+		}
+		if err := pruneAppTails(root); err != nil {
+			event.Fail(err)
+		}
+	}()
 	logs := &appLog{file: filepath.Join(dir, "tail.json"), changed: make(chan struct{})}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -183,9 +189,6 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 	if err := PublishWorkerEndpoint(dir, record); err != nil {
 		return 1, err
 	}
-	if err := ready(a.RunID); err != nil {
-		return 1, err
-	}
 	started, cancel := context.WithTimeout(lifetime, 20*time.Minute)
 	defer cancel()
 	if lifetime.Err() != nil {
@@ -199,9 +202,15 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 			phase, code = "stopped", ""
 		}
 		logs.append("No app port block is available\n")
-		return 0, nil
+		if err := store.SetAppPhase(ctx, a.RunID, phase, code, nil); err != nil {
+			return 1, err
+		}
+		return 0, ready(a.RunID)
 	}
 	defer release()
+	if err := ready(a.RunID); err != nil {
+		return 1, err
+	}
 	secrets, err := appEnvironment(started, home, record, a.Secrets)
 	if err != nil {
 		phase, code = appOutcome(lifetime, "secret_unavailable")
@@ -299,8 +308,8 @@ func appPort(ctx context.Context, store *state.Store, run string, fixed int, wor
 	return 0, nil, errors.New("app port block unavailable")
 }
 
-func appEnvironment(ctx context.Context, home string, record WorkerRecord, required bool) (map[string]string, error) {
-	if !required {
+func appEnvironment(ctx context.Context, home string, record WorkerRecord, expected map[string]bool) (map[string]string, error) {
+	if len(expected) == 0 {
 		return nil, nil
 	}
 	node, err := LoadNode(home)
@@ -317,11 +326,23 @@ func appEnvironment(ctx context.Context, home string, record WorkerRecord, requi
 		return nil, errors.New("app environment request refused")
 	}
 	var values map[string]string
-	err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&values)
-	return values, err
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&values); err != nil {
+		return nil, err
+	}
+	for name := range values {
+		if _, ok := expected[name]; !ok {
+			delete(values, name)
+		}
+	}
+	for name, optional := range expected {
+		if _, ok := values[name]; !ok && !optional {
+			return nil, errors.New("app Vault binding changed")
+		}
+	}
+	return values, nil
 }
 
-func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []string {
+func appHostEnvironment() []string {
 	var env []string
 	// Start from the host essentials. Inherited Git or Vault values enter only through explicit bindings.
 	for _, key := range []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TERM", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES"} {
@@ -329,6 +350,11 @@ func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []s
 			env = append(env, key+"="+v)
 		}
 	}
+	return env
+}
+
+func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []string {
+	env := appHostEnvironment()
 	for _, values := range []map[string]string{a.Plain, a.Spec.Env, secrets} {
 		for k, v := range values {
 			env = append(env, k+"="+v)
@@ -339,7 +365,7 @@ func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []s
 
 func runAppCommand(started, lifetime context.Context, childFile string, a AppLaunch, script string, env []string, secrets map[string]string, logs *appLog, probe func(context.Context) bool) (string, *int) {
 	if started.Err() != nil {
-		return "ready_timeout", nil
+		return "timeout", nil
 	}
 	cwd, err := a.CheckFolders()
 	if err != nil {
@@ -362,17 +388,17 @@ func runAppCommand(started, lifetime context.Context, childFile string, a AppLau
 	obs.Go("app.read_output", func() {
 		defer close(readDone)
 		redactor := newAppRedactor(secrets)
-		reader := bufio.NewReaderSize(term, 16<<10)
+		buffer := make([]byte, 16<<10)
 		for {
-			data, err := reader.ReadSlice('\n')
-			logs.append(redactor.filter(string(data), err != nil && !errors.Is(err, bufio.ErrBufferFull)))
-			if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			n, err := term.Read(buffer)
+			logs.append(redactor.filter(string(buffer[:n]), err != nil))
+			if err != nil {
 				return
 			}
 		}
 	})
 	obs.Go("app.reap_child", func() {
-		_ = term.wait(command)
+		waitAppProcess(term, command)
 		term.finish(readDone)
 		if err := RecoverAppProcess(childFile); err == nil {
 			_ = os.Remove(childFile)
@@ -402,8 +428,11 @@ func runAppCommand(started, lifetime context.Context, childFile string, a AppLau
 			stopAppProcess(term, command.Process, done)
 			return "stopped", nil
 		case <-deadline:
+			if probe != nil {
+				logs.recordListeningPorts(lifetime, command.Process.Pid)
+			}
 			stopAppProcess(term, command.Process, done)
-			return "ready_timeout", nil
+			return "timeout", nil
 		case <-tick:
 			probeCtx, cancel := context.WithTimeout(started, time.Second)
 			ok := probe(probeCtx)

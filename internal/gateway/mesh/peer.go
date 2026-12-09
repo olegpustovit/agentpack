@@ -34,6 +34,8 @@ type Host interface {
 	MeshPeer(id string) bool
 	// ServeConversation serves a conversation from replicated history.
 	ServeConversation(w http.ResponseWriter, r *http.Request)
+	// ServeOfflineApps answers authorized read-only app metadata for an unavailable peer.
+	ServeOfflineApps(w http.ResponseWriter, r *http.Request, node string) bool
 	// Authenticated returns a check that the viewer behind r is still signed in.
 	Authenticated(r *http.Request) func() bool
 	// Done is closed when the gateway stops.
@@ -50,6 +52,9 @@ func (c *Cache) Proxy(w http.ResponseWriter, r *http.Request, store *state.Store
 	target, err := c.Target(r.Context(), store, id)
 	if err != nil {
 		if r.Context().Err() != nil {
+			return
+		}
+		if host.MeshPeer(id) && host.ServeOfflineApps(w, r, id) {
 			return
 		}
 		if canServeSavedConversation(r, host, id) {
@@ -119,6 +124,9 @@ func ProxyTo(w http.ResponseWriter, r *http.Request, host Host, id string, targe
 	proxy.Transport = host.RequestTransport(r.Method, r.URL.Path)
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		if r.Context().Err() != nil {
+			return
+		}
+		if host.MeshPeer(id) && host.ServeOfflineApps(w, r, id) {
 			return
 		}
 		if savedConversation {

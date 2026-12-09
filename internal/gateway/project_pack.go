@@ -107,7 +107,11 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 		if root == "" {
 			root = directory
 		}
-		result.PreviewDigest, err = appPackPreview(root, "", "", config)
+		_, head, err := packHead(library, registry.KeyedProjectID(key))
+		if err != nil {
+			return result, err
+		}
+		result.PreviewDigest, err = appPackPreview(root, "", head.ID, config)
 		return result, err
 	}
 	result.Location, result.AgentpackID = row.Location, row.AgentpackID
@@ -244,6 +248,9 @@ func (g *Gateway) bindPackCheckouts(ctx context.Context, key, directory string) 
 
 func capturePack(ctx context.Context, library *registry.Store, row state.ProjectPack, root, directory, parent string) (registry.Revision, error) {
 	if _, err := (packSync.Service{}).LoadLock(root); err != nil {
+		return registry.Revision{}, err
+	}
+	if _, err := manifest.Load(root); err != nil {
 		return registry.Revision{}, err
 	}
 	node, err := library.StateStore().NodeID(ctx)
@@ -463,8 +470,13 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	}
 	switch input.Action {
 	case "eject":
-		if row.Location == "" && head.ID == "" && (len(config.Apps) != 0 || len(config.Env) != 0) && repo == "" {
-			head, err = g.initAppPack(ctx, row, root, checkout)
+		if row.Location == "" && (len(config.Apps) != 0 || len(config.Env) != 0) && repo == "" {
+			if head.ID == "" {
+				head, err = g.initAppPack(ctx, row, root, checkout)
+			} else {
+				row.Location = "agentpack"
+				err = g.store.PutProjectPack(ctx, row)
+			}
 			if err != nil {
 				return PackState{}, err
 			}

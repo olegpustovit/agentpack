@@ -174,7 +174,11 @@ func StartWorker(ctx context.Context, home, executable string, launch WorkerLaun
 	defer log.Close()
 	command := exec.Command(executable, "session-worker")
 	trace := obs.ParseTraceParent(obs.TraceParent(ctx))
-	command.Env = append(os.Environ(), "AGENTPACK_TRACE="+trace.ID)
+	base := os.Environ()
+	if launch.App != nil {
+		base = append(appHostEnvironment(), "AGENTPACK_HOME="+home)
+	}
+	command.Env = append(base, "AGENTPACK_TRACE="+trace.ID)
 	ConfigureDetached(command)
 	// The worker outlives the gateway, so its stderr must be the file itself: a pipe read by this
 	// process breaks when the gateway stops and the worker's next log line kills it with SIGPIPE.

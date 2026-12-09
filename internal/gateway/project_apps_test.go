@@ -1,0 +1,125 @@
+package gateway
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	if _, err := g.store.DB.Exec("UPDATE users SET incarnation = ? WHERE email=?", "fixture-owner", testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	owner, other := "owner-session", "other-session"
+	testBrowserSession(t, g.auth, testBrowserEmail, owner)
+	testBrowserSession(t, g.auth, "other@example.com", other)
+	h := g.Handler()
+	checkout := gitRepo(t)
+	directory := "?directory=" + url.QueryEscape(checkout)
+	if r := browserRequest(t, h, origin.String(), other, http.MethodGet, appRoutes+directory, nil); r.Code != 404 {
+		t.Fatalf("non-owner app list status=%d", r.Code)
+	}
+	define := map[string]any{"directory": checkout, "app": map[string]any{"run": "echo demo"}}
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appRoutes+"/demo", define); r.Code != 200 {
+		t.Fatalf("define status=%d body=%s", r.Code, r.Body.String())
+	}
+	secret := map[string]any{"directory": checkout, "entry": map[string]any{"secret": true}}
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appEnvRoutes+"/TOKEN", secret); r.Code != 200 || !strings.Contains(r.Body.String(), "next") {
+		t.Fatalf("declare status=%d body=%s", r.Code, r.Body.String())
+	}
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPost, appRoutes+"/demo/start", map[string]any{"directory": checkout}); r.Code != 409 {
+		t.Fatalf("unbound start status=%d", r.Code)
+	}
+	value := "fixture-vault-value"
+	credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialEnv, "", "demo", map[string]string{"TOKEN": value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := g.saveMCPCredential(t.Context(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appEnvRoutes+"/TOKEN/binding", map[string]any{"directory": checkout, "credential_id": id}); r.Code != 200 || strings.Contains(r.Body.String(), value) {
+		t.Fatalf("bind status=%d", r.Code)
+	}
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodGet, appRoutes+directory, nil); r.Code != 200 || !strings.Contains(r.Body.String(), "\"bound\":true") || strings.Contains(r.Body.String(), value) {
+		t.Fatalf("list status=%d", r.Code)
+	}
+	ctx := t.Context()
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accountID string
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT incarnation FROM users WHERE email=?", testBrowserEmail).Scan(&accountID); err != nil {
+		t.Fatal(err)
+	}
+	project, err := g.resolveAppProject(ctx, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := network.NewSessionID()
+	row := state.AppInstance{NodeID: node, Directory: project.checkout, ProjectKey: project.key, RunID: run, Name: "demo", State: "starting", AccountID: accountID}
+	if ok, err := g.store.ClaimApp(ctx, row, "", false); err != nil || !ok {
+		t.Fatalf("claim=%v err=%v", ok, err)
+	}
+	workerDir := filepath.Join(g.options.Home, "network", "apps", run)
+	if err := os.MkdirAll(workerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	worker := network.WorkerRecord{ID: run, Address: "127.0.0.1:12345", Secret: network.RandomToken()}
+	if err := network.PublishWorkerEndpoint(workerDir, worker); err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []struct {
+		token  string
+		status int
+	}{{"wrong", 404}, {worker.Secret, 200}} {
+		path := strings.Replace(network.AppEnvironmentPath, "{run}", run, 1)
+		req := httptest.NewRequest(http.MethodGet, origin.String()+path, nil)
+		req.Header.Set("Authorization", "Bearer "+g.local.Secret)
+		req.Header.Set("Idempotency-Key", attempt.token)
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		if response.Code != attempt.status || strings.Contains(response.Body.String(), value) != (attempt.status == 200) {
+			t.Fatalf("worker env status=%d, want %d", response.Code, attempt.status)
+		}
+	}
+}
+
+func TestLostAppWorkerKeepsLastSafeTail(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	node, err := g.nodeID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.AppInstance{NodeID: node, Directory: t.TempDir(), ProjectKey: "fixture", RunID: network.NewSessionID(), Name: "demo", State: "running", AccountID: "owner", StartedAt: time.Now().Add(-2 * time.Minute).UnixMilli()}
+	if ok, err := g.store.ClaimApp(ctx, row, "", false); err != nil || !ok {
+		t.Fatalf("claim=%v err=%v", ok, err)
+	}
+	dir := filepath.Join(g.options.Home, "network", "apps", row.RunID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "tail.json"), "{\"text\":\"safe tail\",\"truncated\":false}")
+	g.reapAppWorkers(ctx)
+	a, err := g.store.LocalAppRun(ctx, row.RunID)
+	if err != nil || a.State != "failed" || a.ErrorCode != "worker_lost" {
+		t.Fatalf("lost app state=%s code=%s err=%v", a.State, a.ErrorCode, err)
+	}
+	tail, err := network.ReadAppLog(g.options.Home, row.RunID, 0)
+	if err != nil || tail.Text != "safe tail" {
+		t.Fatalf("lost app tail unavailable, err=%v", err)
+	}
+}

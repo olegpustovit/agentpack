@@ -33,8 +33,9 @@ const appRoutes = "/api/projects/apps"
 const appEnvRoutes = "/api/projects/app-env"
 
 type appProject struct {
-	key, checkout, repo, source string
-	config                      manifest.AppConfig
+	key, checkout, repo, source, folderID string
+	offline                               bool
+	config                                manifest.AppConfig
 }
 
 type appEnvView struct {
@@ -49,9 +50,10 @@ type appEnvView struct {
 
 type appCopy struct {
 	state.AppInstance
-	URL    string `json:"url,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Own    bool   `json:"own,omitempty"`
+	URL            string `json:"url,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Own            bool   `json:"own,omitempty"`
+	ListeningPorts []int  `json:"listening_ports,omitempty"`
 }
 
 type appView struct {
@@ -100,12 +102,14 @@ func (g *Gateway) serveProjectApps(w http.ResponseWriter, r *http.Request) {
 		obs.From(ctx).Fail(errors.New("invalid project app request"))
 		return
 	}
-	project, err := g.loadAppProject(ctx, input.Directory)
-	if err != nil {
+	instanceOnly := name != "" && (r.Method == http.MethodGet || strings.HasSuffix(r.URL.Path, "/stop"))
+	project, err := g.resolveAppProject(ctx, input.Directory)
+	if err != nil && instanceOnly && filepath.IsAbs(input.Directory) {
+		project.checkout = filepath.Clean(input.Directory)
+	} else if err != nil {
 		appFailure(w, r, 400, err.Error())
 		return
-	}
-	if (callerOf(ctx) == callerMCP || actor.Agent != "" || actor.Kind == "peer" && !actor.ForwardedBrowser) && !g.knownAppCheckout(ctx, actor, project.checkout, input.Directory) {
+	} else if !instanceOnly && (callerOf(ctx) == callerMCP || actor.Agent != "" || actor.Kind == "peer" && !actor.ForwardedBrowser) && !g.knownAppCheckout(ctx, actor, project.checkout, input.Directory) {
 		appFailure(w, r, 404, "Checkout is not known on this machine")
 		return
 	}
@@ -113,6 +117,18 @@ func (g *Gateway) serveProjectApps(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		appFailure(w, r, 500, "Cannot read app node")
 		return
+	}
+	if !instanceOnly {
+		if g.options.Library.Store != nil {
+			if err := g.promoteLocalPack(ctx, project.key, project.checkout); err != nil {
+				appFailure(w, r, 409, "Cannot update project identity")
+				return
+			}
+		}
+		if err := g.readAppConfig(ctx, &project); err != nil {
+			appFailure(w, r, 400, err.Error())
+			return
+		}
 	}
 	if name == "" {
 		g.listProjectApps(w, r, project, node, actor)
@@ -188,7 +204,7 @@ func decodeAppField(raw json.RawMessage, out any) bool {
 	return decoder.Decode(out) == nil
 }
 
-func (g *Gateway) loadAppProject(ctx context.Context, directory string) (appProject, error) {
+func (g *Gateway) resolveAppProject(ctx context.Context, directory string) (appProject, error) {
 	if !filepath.IsAbs(directory) || len(directory) > 4096 {
 		return appProject{}, errors.New("An absolute checkout path is required")
 	}
@@ -206,28 +222,46 @@ func (g *Gateway) loadAppProject(ctx context.Context, directory string) (appProj
 	}
 	if checkout == "" {
 		checkout = directory
+	} else {
+		_, repo = paths.CheckoutDefinition(checkout)
 	}
-	p := appProject{key: key, checkout: checkout, repo: repo, source: "folded"}
-	if repo != "" && paths.IsRegularFile(paths.ManifestPath(repo)) {
-		definition, err := manifest.Load(repo)
+	folderID, err := network.FolderIdentity(checkout)
+	if err != nil {
+		return appProject{}, errors.New("Cannot verify app checkout")
+	}
+	return appProject{key: key, checkout: checkout, repo: repo, source: "folded", folderID: folderID}, nil
+}
+
+func (g *Gateway) loadAppProject(ctx context.Context, directory string) (appProject, error) {
+	p, err := g.resolveAppProject(ctx, directory)
+	if err != nil {
+		return p, err
+	}
+	err = g.readAppConfig(ctx, &p)
+	return p, err
+}
+
+func (g *Gateway) readAppConfig(ctx context.Context, p *appProject) error {
+	if p.repo != "" && paths.IsRegularFile(paths.ManifestPath(p.repo)) {
+		definition, err := manifest.Load(p.repo)
 		if err != nil || definition == nil {
-			return p, errors.New("Invalid project app manifest")
+			return errors.New("Invalid project app manifest")
 		}
 		p.source, p.config = "repo", definition.AppConfig
 	} else {
-		row, err := g.store.ProjectPack(ctx, key)
+		row, err := g.store.ProjectPack(ctx, p.key)
 		if err != nil {
-			return p, errors.New("Cannot read project pack")
+			return errors.New("Cannot read project pack")
 		}
 		if row.Location == "repo" {
 			p.source = "snapshot"
 		}
-		p.config, err = g.store.ProjectAppConfig(ctx, key)
+		p.config, err = g.store.ProjectAppConfig(ctx, p.key)
 		if err != nil || p.config.Validate() != nil {
-			return p, errors.New("Invalid stored app configuration")
+			return errors.New("Invalid stored app configuration")
 		}
 	}
-	return p, nil
+	return nil
 }
 
 func (g *Gateway) editAppProject(ctx context.Context, p appProject, change func(*manifest.AppConfig)) error {
@@ -248,6 +282,9 @@ func (g *Gateway) editAppProject(ctx context.Context, p appProject, change func(
 	current, err := g.loadAppProject(held, p.checkout)
 	if err != nil {
 		return err
+	}
+	if current.key != p.key || !network.SameFolder(current.folderID, p.folderID) {
+		return errors.New("App checkout changed")
 	}
 	if current.source == "snapshot" {
 		return errors.New("This branch has no pack files to edit")
@@ -288,7 +325,10 @@ func (g *Gateway) listProjectApps(w http.ResponseWriter, r *http.Request, p appP
 	for name, spec := range p.config.Apps {
 		table[name] = &appView{AppSpec: &spec, Name: name, Instances: []appCopy{}}
 	}
-	host := appHost(r)
+	host := ""
+	if !p.offline {
+		host = appHost(r)
+	}
 	branches := make(map[string]string)
 	for _, a := range instances {
 		if table[a.Name] == nil {
@@ -296,11 +336,16 @@ func (g *Gateway) listProjectApps(w http.ResponseWriter, r *http.Request, p appP
 		}
 		branch, ok := branches[a.Directory]
 		if !ok {
-			branch, _ = gitLine(ctx, a.Directory, "rev-parse", "--abbrev-ref", "HEAD")
+			if !p.offline {
+				branch, _ = gitLine(ctx, a.Directory, "rev-parse", "--abbrev-ref", "HEAD")
+			}
 			if branch == "" || branch == "HEAD" {
 				branch = filepath.Base(a.Directory)
 			}
 			branches[a.Directory] = branch
+		}
+		if p.offline {
+			a.RunID = ""
 		}
 		copy := appCopy{AppInstance: a, URL: appURL(host, a), Branch: branch, Own: a.Directory == p.checkout}
 		entry := table[a.Name]
@@ -472,6 +517,10 @@ func (g *Gateway) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 		writeAppStart(w, r, a)
 		return
 	}
+	if p.source == "snapshot" {
+		appFailure(w, r, 409, "This branch has no pack files to run")
+		return
+	}
 	spec, ok := p.config.Apps[name]
 	if !ok {
 		appFailure(w, r, 404, "App definition not found")
@@ -490,14 +539,17 @@ func (g *Gateway) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 	if entries, err := listWorktrees(ctx, p.checkout); err == nil && len(entries) > 0 && filepath.Clean(entries[0].path) != p.checkout {
 		worktree = filepath.Base(p.checkout)
 	}
-	launch := network.AppLaunch{RunID: network.NewSessionID(), Checkout: p.checkout, Spec: spec, Worktree: worktree, SkipPrepare: in.Restart, Plain: make(map[string]string)}
+	launch := network.AppLaunch{RunID: network.NewSessionID(), Checkout: p.checkout, FolderID: p.folderID, Spec: spec, Worktree: worktree, SkipPrepare: in.Restart, Plain: make(map[string]string)}
 	if _, err := launch.CheckFolders(); err != nil {
 		appFailure(w, r, 400, err.Error())
 		return
 	}
 	for key, entry := range p.config.Env {
 		if entry.Secret {
-			launch.Secrets = true
+			if launch.Secrets == nil {
+				launch.Secrets = make(map[string]bool)
+			}
+			launch.Secrets[key] = entry.Optional
 		} else {
 			launch.Plain[key] = *entry.Value
 		}
@@ -530,12 +582,17 @@ func (g *Gateway) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 	}
 	exe, err := os.Executable()
 	if err == nil {
-		_, err = network.StartWorker(ctx, g.options.Home, exe, network.WorkerLaunch{Transport: "app", App: &launch})
+		launchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, err = network.StartWorker(launchCtx, g.options.Home, exe, network.WorkerLaunch{Transport: "app", App: &launch})
 	}
 	if err != nil {
 		_ = g.store.SetAppPhase(context.WithoutCancel(ctx), a.RunID, "failed", "worker_start", nil)
 		appFailure(w, r, 503, "App worker did not start")
 		return
+	}
+	if current, err := g.store.LocalAppRun(ctx, a.RunID); err == nil {
+		a = current
 	}
 	writeAppStart(w, r, a)
 }
@@ -543,7 +600,10 @@ func (g *Gateway) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 func writeAppStart(w http.ResponseWriter, r *http.Request, a state.AppInstance) {
 	w.Header().Set("Content-Type", "application/json")
 	status := http.StatusAccepted
-	if a.State == "running" {
+	switch {
+	case a.ErrorCode == "port_busy":
+		status = http.StatusConflict
+	case a.State == "running":
 		status = http.StatusOK
 	}
 	w.WriteHeader(status)
@@ -580,7 +640,11 @@ func (g *Gateway) serveAppInstance(w http.ResponseWriter, r *http.Request, p app
 	case strings.HasSuffix(r.URL.Path, "/logs"):
 		g.serveProjectAppLogs(w, r, a)
 	default:
-		network.WriteJSON(w, appCopy{AppInstance: a, URL: appURL(appHost(r), a)})
+		copy := appCopy{AppInstance: a, URL: appURL(appHost(r), a)}
+		if a.State == "failed" {
+			copy.ListeningPorts = network.ReadAppListeningPorts(g.options.Home, a.RunID)
+		}
+		network.WriteJSON(w, copy)
 	}
 }
 
@@ -703,6 +767,10 @@ func (g *Gateway) knownAppCheckout(ctx context.Context, actor session.Actor, che
 				if from == checkout || root == checkout {
 					return true
 				}
+				git, _ := paths.LookPathForBackground("git")
+				if common := network.ProjectCommonDir(ctx, git, from); common != "" && common == network.ProjectCommonDir(ctx, git, checkout) {
+					return true
+				}
 			}
 		}
 	}
@@ -725,4 +793,38 @@ func (g *Gateway) knownAppCheckout(ctx context.Context, actor session.Actor, che
 		}
 	}
 	return false
+}
+
+func (g *Gateway) ServeOfflineApps(w http.ResponseWriter, r *http.Request, node string) bool {
+	if r.Method != http.MethodGet || r.URL.Path != appRoutes || callerOf(r.Context()) == callerMCP {
+		return false
+	}
+	ctx := r.Context()
+	actor, _ := session.ActorFrom(ctx)
+	if allowed, err := g.isOwner(ctx); err != nil || !allowed || actor.Incarnation == "" {
+		return false
+	}
+	directory := r.URL.Query().Get("directory")
+	if directory == "" {
+		return false
+	}
+	var key string
+	err := g.store.Reader.QueryRowContext(ctx, "SELECT project_key FROM app_instances WHERE node_id=? AND directory=? AND account_id=? LIMIT 1", node, directory, actor.Incarnation).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = g.store.Reader.QueryRowContext(ctx, "SELECT project_key FROM sessions WHERE node_id=? AND directory=? AND project_key<>'' ORDER BY last_used DESC LIMIT 1", node, directory).Scan(&key)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		obs.From(ctx).Fail(err)
+	}
+	if key == "" {
+		return false
+	}
+	config, err := g.store.ProjectAppConfig(ctx, key)
+	if err != nil {
+		obs.From(ctx).Fail(err)
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	g.listProjectApps(w, r, appProject{key: key, checkout: directory, source: "snapshot", offline: true, config: config}, node, actor)
+	return true
 }

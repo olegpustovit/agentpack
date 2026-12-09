@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -145,6 +146,10 @@ func (m *Server) appTarget(ctx context.Context, in *appToolInput) error {
 		if target == from || targetCheckout != "" && targetCheckout == fromCheckout {
 			return nil
 		}
+		git, _ := paths.LookPathForBackground("git")
+		if key := network.ProjectKey(ctx, git, node, from); key != "" && key == network.ProjectKey(ctx, git, node, target) {
+			return nil
+		}
 	}
 	defaults, err := state.ReadAgentDefaults(ctx, m.store.Reader)
 	if err != nil {
@@ -209,7 +214,7 @@ func (m *Server) waitForApp(ctx context.Context, node, base string, query url.Va
 	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	a, err := callAPI[appStartResult](wait, m, node, "POST", base+"/start", body)
-	if err != nil {
+	if err != nil && (apiStatus(err) != http.StatusConflict || json.Unmarshal([]byte(err.Error()), &a) != nil || a.State != "failed" || a.RunID == "") {
 		return a, err
 	}
 	query.Set("run_id", a.RunID)
@@ -245,8 +250,10 @@ func (m *Server) waitForApp(ctx context.Context, node, base string, query url.Va
 		if err == nil {
 			a.LogTail, a.Truncated = tail.Text, &tail.Truncated
 		}
-		ports := []int{}
-		a.ListeningPorts = &ports
+		if a.ListeningPorts == nil {
+			ports := []int{}
+			a.ListeningPorts = &ports
+		}
 	}
 	return a, nil
 }
