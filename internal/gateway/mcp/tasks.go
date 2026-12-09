@@ -713,8 +713,8 @@ func (w *replyWaits) hold(id string, queue func(taken bool)) bool {
 	return false
 }
 
-// takenReply is the note queued for a reply the agent's wait already returned.
-const takenReply = "(Your wait or answers call already returned this answer; nothing more to do.)"
+// takenReply is the note queued for a reply (an answer or a question) the agent's wait already returned.
+const takenReply = "(Your wait or answers call already returned this; act on it there.)"
 
 // deliverReplies sends answered tasks back to the chats that asked; only (when set) the given task.
 func (m *Server) deliverReplies(ctx context.Context, only string) error {
