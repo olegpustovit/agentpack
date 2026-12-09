@@ -33,8 +33,6 @@ describe("crew readers", () => {
           builds_max: 2,
           projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
           connectors: [],
-          budget_replies: 60,
-          used_today: 12,
           rev: 3,
           retired_at: null,
         },
@@ -46,7 +44,6 @@ describe("crew readers", () => {
       id: "pip",
       builds: "ask",
       builds_max: 2,
-      used_today: 12,
       rev: 3,
       retired_at: undefined,
       projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
@@ -58,8 +55,6 @@ describe("crew readers", () => {
       handles: [],
       projects: [],
       connectors: [],
-      budget_replies: 40,
-      used_today: 0,
       rev: 0,
     })
 

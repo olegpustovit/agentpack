@@ -17,8 +17,6 @@ type MockAgent = {
   builds_max: number
   projects: { project_key: string; machines: string[] }[]
   connectors: string[]
-  budget_replies: number
-  used_today: number
   rev: number
 }
 
@@ -82,8 +80,6 @@ const pip: MockAgent = {
   builds_max: 2,
   projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
   connectors: [],
-  budget_replies: 60,
-  used_today: 23,
   rev: 1,
 }
 
@@ -103,8 +99,6 @@ const honey: MockAgent = {
   builds_max: 1,
   projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
   connectors: [],
-  budget_replies: 30,
-  used_today: 6,
   rev: 1,
 }
 
@@ -154,8 +148,6 @@ async function mockCrew(page: Page, initial: {
           builds_max: input.builds_max ?? 1,
           projects: input.projects ?? [],
           connectors: input.connectors ?? [],
-          budget_replies: input.budget_replies ?? 40,
-          used_today: 0,
           rev: 1,
         }
         agents.push(created)

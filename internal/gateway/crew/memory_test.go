@@ -38,7 +38,7 @@ func memoryFixture(t *testing.T) (Memory, state.CrewAgent, state.CrewThread) {
 	})
 	result, err := store.DB.ExecContext(ctx, "INSERT INTO users(email,incarnation) VALUES ('owner@example.com',?),('other@example.com',?)", memoryOwner, memoryOther)
 	requireMemoryResult(t, result, err)
-	a, err := store.SaveCrewAgent(ctx, memoryOwner, state.CrewAgent{Name: "Agent", BudgetReplies: 100})
+	a, err := store.SaveCrewAgent(ctx, memoryOwner, state.CrewAgent{Name: "Agent"})
 	requireMemoryResult(t, a, err)
 	thread, err := store.SaveCrewThread(ctx, memoryOwner, state.CrewThread{Title: "Direct", ProjectKey: "orchard"}, []string{a.ID})
 	return Memory{Store: store}, a, requireMemoryResult(t, thread, err)
@@ -243,7 +243,7 @@ func TestMemorySecrets(t *testing.T) {
 
 func TestMemoryRoomPrivacyAndReceipt(t *testing.T) {
 	m, a, direct := memoryFixture(t)
-	b, err := m.Store.SaveCrewAgent(t.Context(), memoryOwner, state.CrewAgent{Name: "Peer", BudgetReplies: 10})
+	b, err := m.Store.SaveCrewAgent(t.Context(), memoryOwner, state.CrewAgent{Name: "Peer"})
 	requireMemoryResult(t, b, err)
 	room, err := m.Store.SaveCrewThread(t.Context(), memoryOwner, state.CrewThread{Title: "Room", ProjectKey: "orchard"}, []string{a.ID, b.ID})
 	requireMemoryResult(t, room, err)

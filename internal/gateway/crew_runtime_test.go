@@ -50,7 +50,10 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 					return
 				}
 				log.Append("prompt", 1, network.PromptLogPayload(prompt))
-				if prompt.Text == "hold" {
+				if !strings.Contains(prompt.Text, "tools.sh runs shell commands on this machine") {
+					t.Error("crew prompt does not say where the agent runs")
+				}
+				if strings.HasSuffix(prompt.Text, "hold") {
 					prompted <- struct{}{}
 				} else {
 					log.Append("agent_message_chunk", 2, json.RawMessage(`{"text":{"text":"ready"}}`))
@@ -91,7 +94,7 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 	}
 	_, err := g.store.DB.Exec("UPDATE users SET incarnation='owner',role='owner' WHERE email=?", testBrowserEmail)
 	check(err)
-	agent, err := g.store.SaveCrewAgent(ctx, "owner", state.CrewAgent{Name: "Pip", BudgetReplies: 10})
+	agent, err := g.store.SaveCrewAgent(ctx, "owner", state.CrewAgent{Name: "Pip"})
 	check(err)
 	thread, err := g.store.SaveCrewThread(ctx, "owner", state.CrewThread{}, []string{agent.ID})
 	check(err)
@@ -217,5 +220,61 @@ func TestCrewReplyRereadsMessageRowsThatGrewAfterFirstRead(t *testing.T) {
 	insert(3, "turn_end", `{"stopReason":"end_turn"}`)
 	if got := g.finalCrewReply(t.Context(), "s", "q", 0); got.message.String() != "Online: all five machines on .263" || got.failure != nil {
 		t.Fatalf("reply = %q, %v", got.message.String(), got.failure)
+	}
+}
+
+func TestCrewWakeReplyReachesThread(t *testing.T) {
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := g.store.DB.Exec("UPDATE users SET incarnation='owner',role='owner' WHERE email=?", testBrowserEmail)
+	check(err)
+	agent, err := g.store.SaveCrewAgent(ctx, "owner", state.CrewAgent{Name: "Pip"})
+	check(err)
+	thread, err := g.store.SaveCrewThread(ctx, "owner", state.CrewThread{}, []string{agent.ID})
+	check(err)
+	link := session.CrewLink{ThreadID: thread.ID, AgentID: agent.ID, TurnChat: true}
+	check(session.UpsertSession(ctx, g.store.DB, session.SessionInfo{ID: "session-crew", Harness: "claude", Transport: "acp", CrewLink: &link}))
+	log, err := network.NewConversationLog(ctx, g.store, "session-crew", func(err error) { t.Error(err) }, nil)
+	check(err)
+	defer log.Close()
+	turn := func(queue, text string, end bool) {
+		log.Append("prompt", 1, json.RawMessage(`{"queueId":"`+queue+`"}`))
+		log.Append("agent_message_chunk", 2, json.RawMessage(`{"text":{"text":"`+text+`"}}`))
+		if end {
+			log.Append("turn_end", 3, json.RawMessage(`{"stopReason":"end_turn"}`))
+		}
+		check(log.Flush())
+	}
+	messages := func() []string {
+		items, _, err := g.store.CrewItems(ctx, "owner", thread.ID, 0, 50)
+		check(err)
+		var out []string
+		for _, item := range items {
+			if item.AuthorKind == "agent" {
+				out = append(out, string(item.Body))
+			}
+		}
+		return out
+	}
+	seen := map[string]int64{}
+	turn("crew-abc", "Spun up a helper", true) // A crew turn's reply is posted by its turn, not the relay.
+	turn("t_1-r-1", "Helper found Hermes", true)
+	turn("t_2-r-1", "Still work", false)
+	check(g.relayCrewWakesOnce(ctx, seen))
+	check(g.relayCrewWakesOnce(ctx, map[string]int64{})) // A restarted gateway rereads without duplicating.
+	if got := messages(); len(got) != 1 || !strings.Contains(got[0], "Helper found Hermes") {
+		t.Fatalf("thread agent messages = %q", got)
+	}
+	log.Append("turn_end", 3, json.RawMessage(`{"stopReason":"end_turn"}`))
+	check(log.Flush())
+	check(g.relayCrewWakesOnce(ctx, seen))
+	if got := messages(); len(got) != 2 || !strings.Contains(got[1], "Still work") {
+		t.Fatalf("unfinished turn was not posted once it ended: %q", got)
 	}
 }

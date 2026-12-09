@@ -36,7 +36,7 @@ func buildFixture(t *testing.T, grant string) (string, *state.Store, runtimecrew
 	buildOK(t, err)
 	_, err = s.DB.Exec("INSERT INTO users(email,incarnation,role) VALUES ('owner@example.com','owner-a','owner')")
 	buildOK(t, err)
-	a, err := s.SaveCrewAgent(ctx, "owner-a", state.CrewAgent{Name: "Pip", Harness: "claude", Builds: grant, BuildsMax: 1, BudgetReplies: 4, Projects: []state.CrewProject{{ProjectKey: "example.com/repo", Machines: []string{node}}}})
+	a, err := s.SaveCrewAgent(ctx, "owner-a", state.CrewAgent{Name: "Pip", Harness: "claude", Builds: grant, BuildsMax: 1, Projects: []state.CrewProject{{ProjectKey: "example.com/repo", Machines: []string{node}}}})
 	buildOK(t, err)
 	thread, err := s.SaveCrewThread(ctx, "owner-a", state.CrewThread{Title: "Weekly release"}, []string{a.ID})
 	buildOK(t, err)

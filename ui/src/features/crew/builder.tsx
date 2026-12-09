@@ -182,7 +182,6 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
       builds_max: draft.builds_max,
       projects: draft.projects,
       connectors: [],
-      budget_replies: draft.budget_replies,
     }
     updateAgent.mutate({ id: saved.id, patch: { ...payload, rev: saved.rev } })
     void navigate({ to: "/agents/crew/$id", params: { id: saved.id } })
@@ -239,13 +238,6 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
               <Picker label="Add project" className={cn(pick, "min-h-(--ctl)")} value="add"
                 items={mergedProjects.filter((project) => !draft.projects.some((p) => p.project_key === project.key)).map((project) => ({ value: project.key, label: project.name }))}
                 onPick={(key) => set({ projects: [...draft.projects, { project_key: key, machines: machineOptions.slice(0, 1).map((m) => m.id) }] })} />
-            </Row>
-            <Row label="Daily budget">
-              <span className="flex items-center gap-(--s3) text-(length:--t-body)">
-                <input type="number" min={1} aria-label="Daily budget in replies" value={draft.budget_replies}
-                  onChange={(event) => set({ budget_replies: Math.max(1, event.target.valueAsNumber || 1) })} className={cn(field, "h-(--ctl) w-20!")} />
-                replies {draft.used_today > 0 && <span className={meta}>{draft.used_today} used today</span>}
-              </span>
             </Row>
             <Row label="Handles">
               <textarea aria-label="Handles" rows={3} value={draft.handles.join("\n")} placeholder="One per line, 2 to 5"

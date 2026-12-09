@@ -21,7 +21,6 @@ var (
 	ErrCrewThreadOffline = errors.New("crew thread owner unavailable")
 	ErrCrewInvalid       = errors.New("invalid crew record")
 	ErrCrewBusy          = errors.New("crew thread already has a live turn")
-	ErrCrewBudget        = errors.New("crew agent daily reply budget reached")
 )
 
 type crewQueryer interface {
@@ -98,26 +97,25 @@ type CrewProject struct {
 }
 
 type CrewAgent struct {
-	ID            string          `json:"id"`
-	Account       string          `json:"-"`
-	CreatedAt     int64           `json:"created_at"`
-	Name          string          `json:"name"`
-	Seed          string          `json:"seed"`
-	Traits        json.RawMessage `json:"traits"`
-	Harness       string          `json:"harness"`
-	Model         string          `json:"model"`
-	Instructions  string          `json:"instructions"`
-	Job           string          `json:"job"`
-	Handles       []string        `json:"handles"`
-	HandsOff      string          `json:"hands_off"`
-	DoneWhen      string          `json:"done_when"`
-	Builds        string          `json:"builds"`
-	BuildsMax     int             `json:"builds_max"`
-	Projects      []CrewProject   `json:"projects"`
-	Connectors    []string        `json:"connectors"`
-	BudgetReplies int             `json:"budget_replies"`
-	Rev           int64           `json:"rev"`
-	RetiredAt     int64           `json:"retired_at"`
+	ID           string          `json:"id"`
+	Account      string          `json:"-"`
+	CreatedAt    int64           `json:"created_at"`
+	Name         string          `json:"name"`
+	Seed         string          `json:"seed"`
+	Traits       json.RawMessage `json:"traits"`
+	Harness      string          `json:"harness"`
+	Model        string          `json:"model"`
+	Instructions string          `json:"instructions"`
+	Job          string          `json:"job"`
+	Handles      []string        `json:"handles"`
+	HandsOff     string          `json:"hands_off"`
+	DoneWhen     string          `json:"done_when"`
+	Builds       string          `json:"builds"`
+	BuildsMax    int             `json:"builds_max"`
+	Projects     []CrewProject   `json:"projects"`
+	Connectors   []string        `json:"connectors"`
+	Rev          int64           `json:"rev"`
+	RetiredAt    int64           `json:"retired_at"`
 }
 
 // Use the canonical SQL identity fields when decoding a replicated spec.
@@ -141,7 +139,7 @@ func (s *Store) CrewAgent(ctx context.Context, account, id string) (CrewAgent, e
 }
 
 func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) (CrewAgent, error) {
-	if strings.TrimSpace(a.Name) == "" || a.BudgetReplies < 0 || a.BuildsMax < 0 || len(a.Connectors) != 0 {
+	if strings.TrimSpace(a.Name) == "" || a.BuildsMax < 0 || len(a.Connectors) != 0 {
 		return CrewAgent{}, ErrCrewInvalid
 	}
 	if a.Builds == "" {

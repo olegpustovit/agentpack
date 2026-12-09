@@ -247,7 +247,6 @@ func enqueueCrewTurn(ctx context.Context, tx *sql.Tx, account string, t CrewTurn
 
 func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, now time.Time) (CrewTurn, error) {
 	var t CrewTurn
-	overBudget := false
 	wakeCanceled := false
 	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var err error
@@ -287,38 +286,17 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, now time.
 		if thread.ArchivedAt != 0 {
 			return ErrCrewConflict
 		}
-		agent, err := crewActiveMember(ctx, tx, account, t.ThreadID, t.AgentID)
-		if err != nil {
-			return err
-		}
-		day := now.UTC().Truncate(24 * time.Hour)
-		var used int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM crew_turns WHERE account=? AND agent_id=? AND json_extract(execution,'$.started_at')>=? AND json_extract(execution,'$.started_at')<?", account, t.AgentID, day.UnixMilli(), day.Add(24*time.Hour).UnixMilli()).Scan(&used); err != nil {
+		if _, err := crewActiveMember(ctx, tx, account, t.ThreadID, t.AgentID); err != nil {
 			return err
 		}
 		t.Rev++
-		if used >= agent.BudgetReplies {
-			t.Status, t.EndedAt = "canceled", now.UnixMilli()
-			overBudget = true
-			if err := finishCrewWakeTurn(ctx, tx, account, t, false); err != nil {
-				return err
-			}
-			_, _, err := appendCrewItem(ctx, tx, account, CrewItem{ThreadID: t.ThreadID, AuthorKind: "system", Kind: "notice", Body: json.RawMessage(`{"text":"Daily reply budget reached"}`), OpID: "budget:" + id})
-			if err != nil {
-				return err
-			}
-		} else {
-			t.Status, t.StartedAt = "running", now.UnixMilli()
-			t.RecalledMemoryIDs = nil
-			t.Attempt++
-		}
+		t.Status, t.StartedAt = "running", now.UnixMilli()
+		t.RecalledMemoryIDs = nil
+		t.Attempt++
 		return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", account, id)
 	})
 	if err == nil && wakeCanceled {
 		err = ErrCrewConflict
-	}
-	if err == nil && overBudget {
-		err = ErrCrewBudget
 	}
 	return t, err
 }

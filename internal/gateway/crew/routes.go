@@ -229,13 +229,12 @@ type agentResponse struct {
 	Seed      int64           `json:"seed"`
 	CreatedAt string          `json:"created_at,omitempty"`
 	RetiredAt string          `json:"retired_at,omitempty"`
-	UsedToday int             `json:"used_today"`
 	Workspace *agentWorkspace `json:"workspace,omitempty"`
 }
 
-func (s *Service) showAgent(ctx context.Context, a state.CrewAgent, used int) (agentResponse, error) {
+func (s *Service) showAgent(ctx context.Context, a state.CrewAgent) (agentResponse, error) {
 	seed, _ := strconv.ParseInt(a.Seed, 10, 64)
-	out := agentResponse{CrewAgent: a, Seed: seed, CreatedAt: timestamp(a.CreatedAt), RetiredAt: timestamp(a.RetiredAt), UsedToday: used}
+	out := agentResponse{CrewAgent: a, Seed: seed, CreatedAt: timestamp(a.CreatedAt), RetiredAt: timestamp(a.RetiredAt)}
 	if s.Home == "" {
 		return out, nil
 	}
@@ -256,13 +255,9 @@ func (s *Service) listAgents(_ http.ResponseWriter, r *http.Request, account str
 	if err != nil {
 		return nil, err
 	}
-	counts, err := s.store.CrewRepliesToday(r.Context(), account, time.Now())
-	if err != nil {
-		return nil, err
-	}
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
-		agent, err := s.showAgent(r.Context(), a, counts[a.ID])
+		agent, err := s.showAgent(r.Context(), a)
 		if err != nil {
 			return nil, err
 		}
@@ -282,7 +277,6 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 		}
 		agent.Rev = 0
 	} else {
-		agent.BudgetReplies = 40
 		agent.BuildsMax = 1
 	}
 	input := struct {
@@ -324,11 +318,7 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 	if err != nil {
 		return nil, err
 	}
-	counts, err := s.store.CrewRepliesToday(r.Context(), account, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	return s.showAgent(r.Context(), saved, counts[saved.ID])
+	return s.showAgent(r.Context(), saved)
 }
 
 func (s *Service) deleteAgent(_ http.ResponseWriter, r *http.Request, account string) (any, error) {

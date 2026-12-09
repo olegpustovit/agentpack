@@ -33,7 +33,7 @@ const SHOWN = 7
 const heading = cn(label, "ps-(--s5) pt-(--s4) max-[760px]:ps-(--margin)")
 const FOLDED_KEY = "agentpack.build.folded"
 // A phone unmounts the list behind a chat; coming back restores the query, open family and scroll.
-const kept: { find: string | null; open?: string; strays: boolean; scroll: number } = { find: null, strays: false, scroll: 0 }
+const kept: { find: string | null; open?: string; strays: boolean; scroll: number } = { find: null, strays: true, scroll: 0 }
 function keep(patch: Partial<typeof kept>) {
   Object.assign(kept, patch)
 }

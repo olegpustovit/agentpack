@@ -33,7 +33,6 @@ function Charter({ agent, machineName }: { agent: CrewAgent; machineName: (id: s
       </div>
     ))],
     ["Connectors", agent.connectors.join(", ")],
-    ["Budget", <>{agent.used_today} of {agent.budget_replies} replies today</>],
     ["Coding agent", [agent.harness ? harnessName(agent.harness) : "Auto", agent.model].filter(Boolean).join(" · ")],
   ]
   return (

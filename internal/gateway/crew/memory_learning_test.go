@@ -28,7 +28,7 @@ func TestAgentRememberIsActiveAndForgettable(t *testing.T) {
 func TestRecallSearchesOnlyMemberThreadHistory(t *testing.T) {
 	m, a, direct := memoryFixture(t)
 	ctx := t.Context()
-	other, err := m.Store.SaveCrewAgent(ctx, memoryOwner, state.CrewAgent{Name: "Other", BudgetReplies: 10})
+	other, err := m.Store.SaveCrewAgent(ctx, memoryOwner, state.CrewAgent{Name: "Other"})
 	requireMemoryResult(t, other, err)
 	elsewhere, err := m.Store.SaveCrewThread(ctx, memoryOwner, state.CrewThread{Title: "Elsewhere"}, []string{other.ID})
 	requireMemoryResult(t, elsewhere, err)

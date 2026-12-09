@@ -144,25 +144,6 @@ func crewChainNotice(ctx context.Context, db crewQueryer, account, thread string
 	return scanCrewItem(db.QueryRowContext(ctx, crewItems+" AND kind='notice' AND (op_id LIKE 'cap:%' OR op_id LIKE 'stopped:%') ORDER BY seq DESC LIMIT 1", account, thread))
 }
 
-func (s *Store) CrewRepliesToday(ctx context.Context, account string, now time.Time) (map[string]int, error) {
-	day := now.UTC().Truncate(24 * time.Hour)
-	rows, err := s.Reader.QueryContext(ctx, "SELECT agent_id,count(*) FROM crew_turns WHERE account=?"+crewAccount+" AND json_extract(execution,'$.started_at')>=? AND json_extract(execution,'$.started_at')<? GROUP BY agent_id", account, day.UnixMilli(), day.Add(24*time.Hour).UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	counts := map[string]int{}
-	for rows.Next() {
-		var id string
-		var count int
-		if err := rows.Scan(&id, &count); err != nil {
-			return nil, err
-		}
-		counts[id] = count
-	}
-	return counts, rows.Err()
-}
-
 // RouteCrewMessage orders a new owner post against the same snapshot used for its append.
 func (s *Store) RouteCrewMessage(ctx context.Context, account string, item CrewItem, choose func([]string, CrewItem, []CrewItem, string) (string, error)) (CrewItem, CrewTurn, error) {
 	return s.appendItemAndRoute(ctx, account, item, CrewTurn{}, func(tx *sql.Tx) (string, error) {

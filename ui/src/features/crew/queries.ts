@@ -24,8 +24,6 @@ export type CrewAgent = {
   builds_max: number
   projects: CrewProject[]
   connectors: string[]
-  budget_replies: number
-  used_today: number
   rev: number
   /** The agent's own folder on its owner machine, whose project pack holds its packages. Older gateways omit it. */
   workspace?: { node: string; path: string }
@@ -34,7 +32,7 @@ export type CrewAgent = {
   created_at?: string
 }
 
-export type CrewAgentInput = Omit<CrewAgent, "id" | "used_today" | "rev" | "workspace" | "retired_at" | "created_at"> & {
+export type CrewAgentInput = Omit<CrewAgent, "id" | "rev" | "workspace" | "retired_at" | "created_at"> & {
   id?: string
   rev?: number
 }
@@ -152,11 +150,6 @@ export function readAgent(value: unknown, path = "agent"): CrewAgent {
     builds_max: optional(raw.builds_max, `${path}.builds_max`, number) ?? 1,
     projects,
     connectors: stringList(raw.connectors, `${path}.connectors`),
-    budget_replies: optional(raw.budget_replies, `${path}.budget_replies`, number) ?? 40,
-    used_today: optional(raw.used_today, `${path}.used_today`, number)
-      ?? optional(raw.replies_today, `${path}.replies_today`, number)
-      ?? optional(raw.used, `${path}.used`, number)
-      ?? 0,
     rev: optional(raw.rev, `${path}.rev`, number) ?? 0,
     workspace: readWorkspace(raw.workspace, `${path}.workspace`),
     retired_at: retired || undefined,
@@ -422,7 +415,7 @@ export function useCreateAgent(onSaved: (id: string, created: CrewAgent) => void
       void client.cancelQueries({ queryKey: key }, { revert: false })
       patch((agents) => [...agents, {
         ...input, id, name: input.name || "New agent", harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
-        builds: "ask", builds_max: 1, projects: [], connectors: [], budget_replies: 40, rev: 0, used_today: 0, pending: true,
+        builds: "ask", builds_max: 1, projects: [], connectors: [], rev: 0, pending: true,
       }])
       return () => patch((agents) => agents.filter((agent) => agent.id !== id))
     },
