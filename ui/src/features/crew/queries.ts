@@ -215,8 +215,8 @@ export function readWakes(value: unknown): CrewWake[] {
   return array(object(value, "crew.wakes").wakes, "crew.wakes.wakes").map((item, index) => readWake(item, `wakes[${index}]`))
 }
 
-export function isMainUnavailable(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 503 || error.message === "main_unavailable")
+export function isThreadOffline(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503
 }
 
 export function isStaleRev(error: unknown): boolean {
@@ -224,7 +224,7 @@ export function isStaleRev(error: unknown): boolean {
 }
 
 export function crewErrorText(error: unknown, fallback = "the request did not complete"): string {
-  if (isMainUnavailable(error)) return "Main is unavailable — reads work, writes are paused until Main reconnects."
+  if (isThreadOffline(error)) return "This thread's machine is offline"
   if (isStaleRev(error)) return "Updated elsewhere — refreshed. Try again."
   return errorText(error, fallback)
 }
@@ -404,13 +404,13 @@ export function useCreateAgent(onSaved: (id: string, created: CrewAgent) => void
   const patch = (update: (agents: CrewAgent[]) => CrewAgent[]) =>
     client.setQueryData<CrewAgentsResult>(key, (current) => ({ available: true, agents: update(current?.agents ?? []) }))
   return useIntent({
-    // The gateway names the agent and picks its coding agent.
-    request: async (input: { job: string; seed: number }) =>
+    // An empty name is chosen by the gateway, which also picks the coding agent.
+    request: async (input: { name?: string; job: string; seed: number; traits: Traits }) =>
       readAgent(await api<unknown>("/api/crew/agents", { method: "POST", body: input, signal: AbortSignal.timeout(15_000) })),
     apply: (input, id) => {
       void client.cancelQueries({ queryKey: key }, { revert: false })
       patch((agents) => [...agents, {
-        ...input, id, name: "New agent", traits: {}, harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
+        ...input, id, name: input.name || "New agent", harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
         builds: "ask", builds_max: 1, projects: [], connectors: [], budget_replies: 40, rev: 0, used_today: 0, pending: true,
       }])
       return () => patch((agents) => agents.filter((agent) => agent.id !== id))
