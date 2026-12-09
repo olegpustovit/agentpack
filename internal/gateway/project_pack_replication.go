@@ -217,7 +217,9 @@ func (g *Gateway) promotePack(ctx context.Context, node, oldKey, key, directory 
 		if err != nil || !hasApps {
 			return err
 		}
-		return g.store.RekeySessions(ctx, oldKey, key)
+		clashes, err := g.store.RekeySessions(ctx, oldKey, key)
+		logAppClashes(ctx, clashes)
+		return err
 	}
 	oldRoot, newRoot := paths.FoldedPackRoot(g.options.Home, oldKey), paths.FoldedPackRoot(g.options.Home, key)
 	if err := paths.EnsurePrivateDirectory(newRoot); err != nil {
@@ -255,7 +257,9 @@ func (g *Gateway) promotePack(ctx context.Context, node, oldKey, key, directory 
 			if err := library.MergeHeads(); err != nil {
 				return err
 			}
-			return g.store.PromoteProjectPack(ctx, oldKey, row)
+			clashes, err := g.store.PromoteProjectPack(ctx, oldKey, row)
+			logAppClashes(ctx, clashes)
+			return err
 		})
 	})
 	if err != nil {
@@ -292,10 +296,19 @@ func (g *Gateway) rekeyMovedOrigins(ctx context.Context) {
 	keys, err := g.store.OwnGitHubProjectKeys(ctx)
 	for _, key := range keys {
 		if moved := network.CanonicalOrigin(key); moved != key && err == nil {
-			err = g.store.RekeySessions(ctx, key, moved)
+			var clashes []string
+			clashes, err = g.store.RekeySessions(ctx, key, moved)
+			logAppClashes(ctx, clashes)
 		}
 	}
 	if err != nil {
 		obs.From(ctx).Fail(fmt.Errorf("rekey moved project origins: %w", err))
+	}
+}
+
+// logAppClashes records app or environment names that two project keys both defined; the newer won.
+func logAppClashes(ctx context.Context, clashes []string) {
+	if len(clashes) != 0 {
+		obs.From(ctx).Fail(fmt.Errorf("project rekey kept the newer of clashing app definitions: %s", strings.Join(clashes, ", ")))
 	}
 }

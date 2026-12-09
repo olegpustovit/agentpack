@@ -69,42 +69,46 @@ func (s *Store) OwnGitHubProjectKeys(ctx context.Context) ([]string, error) {
 	return keys, rows.Err()
 }
 
-// RekeySessions moves this node's sessions from a repository's old origin to its current one.
-func (s *Store) RekeySessions(ctx context.Context, old, current string) error {
+// RekeySessions moves this node's sessions and the project's apps from a repository's old origin to its
+// current one. It returns the app names that clashed between the two keys (see rekeyProjectApps).
+func (s *Store) RekeySessions(ctx context.Context, old, current string) ([]string, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `UPDATE sessions SET project_key=?2,
  project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END
  WHERE node_id=`+LocalNodeSQL+` AND project_key=?1`, old, current)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := rekeyProjectApps(ctx, tx, old, current); err != nil {
-		return err
+	clashes, err := rekeyProjectApps(ctx, tx, old, current)
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	return clashes, tx.Commit()
 }
 
-// PromoteProjectPack publishes the origin as the canonical key and retires the local key.
-func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack ProjectPack) error {
+// PromoteProjectPack publishes the origin as the canonical key and retires the local key. It returns the
+// app names that clashed between the two keys (see rekeyProjectApps).
+func (s *Store) PromoteProjectPack(ctx context.Context, old string, pack ProjectPack) ([]string, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if err := putProjectPack(ctx, tx, pack); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM project_packs WHERE key=?", old); err != nil {
-		return err
+		return nil, err
 	}
-	if err := rekeyProjectApps(ctx, tx, old, pack.Key); err != nil {
-		return err
+	clashes, err := rekeyProjectApps(ctx, tx, old, pack.Key)
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	return clashes, tx.Commit()
 }
 
 // CommitPackEject records a receipt in the same transaction as the location change.

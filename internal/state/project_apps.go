@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -105,19 +107,85 @@ func (s *Store) BindProjectAppSecret(ctx context.Context, key, account, name str
 	return err
 }
 
-func rekeyProjectApps(ctx context.Context, tx *sql.Tx, old, current string) error {
+// rekeyProjectApps moves a project's apps to its new key. Both keys can hold definitions (one machine
+// defined apps under the origin while another still used its local key), so it merges them: on a name
+// clash the more recently written document wins, and the clashing names are returned for the caller to log.
+func rekeyProjectApps(ctx context.Context, tx *sql.Tx, old, current string) ([]string, error) {
+	if old == current {
+		return nil, nil
+	}
+	clashes, err := mergeProjectAppConfigs(ctx, tx, old, current)
+	if err != nil {
+		return nil, err
+	}
 	for _, query := range []string{
-		"INSERT INTO project_app_configs(project_key,spec) SELECT ?2,spec FROM project_app_configs WHERE project_key=?1 ON CONFLICT DO NOTHING",
-		"DELETE FROM project_app_configs WHERE project_key=?1 AND project_key<>?2",
 		"INSERT INTO project_app_secret_bindings(project_key,account_id,name,credential_id) SELECT ?2,account_id,name,credential_id FROM project_app_secret_bindings WHERE project_key=?1 ON CONFLICT DO NOTHING",
 		"DELETE FROM project_app_secret_bindings WHERE project_key=?1 AND project_key<>?2",
 		"UPDATE app_instances SET project_key=?2 WHERE project_key=?1 AND node_id=" + LocalNodeSQL,
 	} {
 		if _, err := tx.ExecContext(ctx, query, old, current); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return clashes, nil
+}
+
+func mergeProjectAppConfigs(ctx context.Context, tx *sql.Tx, old, current string) ([]string, error) {
+	const query = "SELECT spec FROM project_app_configs WHERE project_key=?"
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS("+query+")", old).Scan(&exists); err != nil || !exists {
+		return nil, err
+	}
+	from, err := readAppConfig(tx.QueryRowContext(ctx, query, old))
+	if err != nil {
+		return nil, err
+	}
+	into, err := readAppConfig(tx.QueryRowContext(ctx, query, current))
+	if err != nil {
+		return nil, err
+	}
+	var fromClock, intoClock int64
+	for key, clock := range map[string]*int64{old: &fromClock, current: &intoClock} {
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(hlc),0) FROM field_clock WHERE "table"='project_app_configs' AND pk=CAST(json_array(?) AS BLOB)`, key).Scan(clock); err != nil {
+			return nil, err
+		}
+	}
+	newer := fromClock > intoClock
+	var clashes []string
+	for name, app := range from.Apps {
+		if existing, ok := into.Apps[name]; ok && !reflect.DeepEqual(existing, app) {
+			clashes = append(clashes, "app "+name)
+			if !newer {
+				continue
+			}
+		}
+		into.Apps[name] = app
+	}
+	for name, entry := range from.Env {
+		if existing, ok := into.Env[name]; ok && !reflect.DeepEqual(existing, entry) {
+			clashes = append(clashes, "env "+name)
+			if !newer {
+				continue
+			}
+		}
+		into.Env[name] = entry
+	}
+	if into.Validate() != nil {
+		// The halves conflict (an app override shadows a secret): keep the newer document whole.
+		clashes = append(clashes, "configuration")
+		into = from
+		if !newer {
+			if into, err = readAppConfig(tx.QueryRowContext(ctx, query, current)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	slices.Sort(clashes)
+	if err := putProjectAppConfig(ctx, tx, current, into); err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM project_app_configs WHERE project_key=?", old)
+	return clashes, err
 }
 
 // AppInstance is the latest run of a checkout's app on one node.

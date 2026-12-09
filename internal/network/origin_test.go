@@ -67,7 +67,7 @@ func TestCanonicalOriginFollowsGitHubRename(t *testing.T) {
 	if keys, err := store.OwnGitHubProjectKeys(t.Context()); err != nil || !slices.Equal(keys, []string{"github.com/oldowner/tool"}) {
 		t.Fatalf("own keys = %v, %v", keys, err)
 	}
-	if err := store.RekeySessions(t.Context(), "github.com/oldowner/tool", "github.com/newowner/tool"); err != nil {
+	if _, err := store.RekeySessions(t.Context(), "github.com/oldowner/tool", "github.com/newowner/tool"); err != nil {
 		t.Fatal(err)
 	}
 	var got []string
