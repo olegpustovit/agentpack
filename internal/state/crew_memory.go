@@ -38,19 +38,43 @@ CREATE TRIGGER crew_fts_delete AFTER DELETE ON crew_memories
  DELETE FROM crew_memory_fts WHERE rowid=OLD.rowid;
 END;`
 
+// Both indexes are local-only and rebuilt from the replicated rows when missing.
+const crewItemsIndexDDL = `
+DROP TRIGGER IF EXISTS crew_items_fts_insert;
+DROP TRIGGER IF EXISTS crew_items_fts_delete;
+CREATE VIRTUAL TABLE crew_items_fts USING fts5(text);
+INSERT INTO crew_items_fts(rowid,text) SELECT rowid,json_extract(body,'$.text') FROM crew_items
+ WHERE kind='message' AND json_valid(body) AND json_type(body,'$.text')='text';
+CREATE TRIGGER crew_items_fts_insert AFTER INSERT ON crew_items
+ WHEN NEW.kind='message' AND json_valid(NEW.body) AND json_type(NEW.body,'$.text')='text' BEGIN
+ INSERT INTO crew_items_fts(rowid,text) VALUES(NEW.rowid,json_extract(NEW.body,'$.text'));
+END;
+CREATE TRIGGER crew_items_fts_delete AFTER DELETE ON crew_items
+ WHEN OLD.kind='message' BEGIN
+ DELETE FROM crew_items_fts WHERE rowid=OLD.rowid;
+END;`
+
 func ensureCrewMemoryIndex(ctx context.Context, db *sql.DB) error {
-	const exists = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='crew_memory_fts' AND type='table')"
-	var ok bool
-	if err := db.QueryRowContext(ctx, exists).Scan(&ok); err != nil || ok {
-		return err
-	}
-	return Transaction(ctx, db, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, exists).Scan(&ok); err != nil || ok {
+	for _, index := range []struct{ table, ddl string }{{"crew_memory_fts", crewMemoryIndexDDL}, {"crew_items_fts", crewItemsIndexDDL}} {
+		exists := "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='" + index.table + "' AND type='table')"
+		var ok bool
+		if err := db.QueryRowContext(ctx, exists).Scan(&ok); err != nil {
+			return err
+		} else if ok {
+			continue
+		}
+		err := Transaction(ctx, db, func(tx *sql.Tx) error {
+			if err := tx.QueryRowContext(ctx, exists).Scan(&ok); err != nil || ok {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, index.ddl)
+			return err
+		})
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, crewMemoryIndexDDL)
-		return err
-	})
+	}
+	return nil
 }
 
 type CrewMemory struct {
@@ -217,8 +241,51 @@ func crewMemoryTurn(ctx context.Context, tx *sql.Tx, b crew.Binding) (CrewTurn, 
 	return t, thread, scopes, err
 }
 
-func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, scope string) ([]CrewMemory, error) {
+// CrewHistoryHit is a past message of a thread the agent belongs to.
+type CrewHistoryHit struct {
+	ThreadID string `json:"thread_id"`
+	Seq      int64  `json:"seq"`
+	Excerpt  string `json:"excerpt"`
+}
+
+// searchCrewHistory sees only what the agent's prompts could: active member
+// threads that are not archived, from the seq the agent joined at. The turn's
+// own trigger and anything after it are left out.
+func searchCrewHistory(ctx context.Context, tx *sql.Tx, account string, t CrewTurn, query string) ([]CrewHistoryHit, error) {
+	words := strings.Fields(query)
+	words = words[:min(len(words), 64)]
+	if len(words) == 0 {
+		return []CrewHistoryHit{}, nil
+	}
+	for i, word := range words {
+		words[i] = `"` + strings.ReplaceAll(word, `"`, `""`) + `"`
+	}
+	hits, err := crewList(ctx, tx, func(row crewScanner) (CrewHistoryHit, error) {
+		var h CrewHistoryHit
+		err := row.Scan(&h.ThreadID, &h.Seq, &h.Excerpt)
+		return h, err
+	}, `SELECT i.thread_id,i.seq,snippet(crew_items_fts,0,'','','…',40) FROM crew_items_fts
+ JOIN crew_items i ON i.rowid=crew_items_fts.rowid
+ JOIN crew_members m ON m.account=i.account AND m.thread_id=i.thread_id AND m.agent_id=? AND json_extract(m.spec,'$.active')=1 AND i.seq>=json_extract(m.spec,'$.joined_seq')
+ JOIN crew_threads th ON th.account=i.account AND th.id=i.thread_id AND json_extract(th.spec,'$.archived_at')=0
+ WHERE crew_items_fts MATCH ? AND i.account=? AND NOT (i.thread_id=? AND i.seq>=?) ORDER BY rank LIMIT 5`,
+		t.AgentID, strings.Join(words, " AND "), account, t.ThreadID, t.TriggerSeq)
+	for i := range hits {
+		hits[i].Excerpt = boundedUTF8(hits[i].Excerpt, 300)
+	}
+	return hits, err
+}
+
+func boundedUTF8(s string, n int) string {
+	if len(s) > n {
+		s = s[:n]
+	}
+	return strings.ToValidUTF8(s, "")
+}
+
+func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, scope string) ([]CrewMemory, []CrewHistoryHit, error) {
 	var found []CrewMemory
+	var history []CrewHistoryHit
 	err := s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx) error {
 		t, _, scopes, err := crewMemoryTurn(ctx, tx, b)
 		if err != nil {
@@ -226,6 +293,11 @@ func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, sco
 		}
 		if scope != "" {
 			scopes = slices.DeleteFunc(scopes, func(s CrewMemoryScope) bool { return s.Scope != scope })
+		}
+		if scope == "" || scope == "thread" {
+			if history, err = searchCrewHistory(ctx, tx, b.AccountID, t, query); err != nil {
+				return err
+			}
 		}
 		found, err = searchCrewMemories(ctx, tx, b.AccountID, query, scopes, 5, false)
 		if err != nil || len(found) == 0 {
@@ -246,7 +318,26 @@ func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, sco
 		t.Rev++
 		return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", b.AccountID, t.ID)
 	})
-	return found, err
+	return found, history, err
+}
+
+// SaveCrewSkill runs write inside the transaction of a live turn, after the
+// secret check, then records the save in the thread. A replayed call is a no-op.
+func (s *Store) SaveCrewSkill(ctx context.Context, b crew.Binding, name string, check CrewMemoryCheck, texts []string, write func() error) error {
+	return s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx) error {
+		t, _, _, err := crewMemoryTurn(ctx, tx, b)
+		if err != nil {
+			return err
+		}
+		if err := check(ctx, tx, b.AccountID, texts...); err != nil {
+			return err
+		}
+		if err := write(); err != nil {
+			return err
+		}
+		op := fmt.Sprintf("memory:skill:%x", sha256.Sum256([]byte(t.ID+":"+name)))
+		return appendCrewMemoryItem(ctx, tx, b.AccountID, t, op, crewMemoryItem{Action: "skill_saved", Name: name})
+	})
 }
 
 // RememberCrewMemory binds the source and item to a current turn. classify
@@ -273,7 +364,8 @@ func (s *Store) RememberCrewMemory(ctx context.Context, b crew.Binding, m CrewMe
 		m.Author, m.Status = t.AgentID, "proposed"
 		m.SourceQuote = classify(trigger)
 		m.Stated = m.SourceQuote != ""
-		if m.Stated {
+		// An agent's own notes need no approval; the owner can still forget them.
+		if m.Stated || m.Scope == "agent" {
 			m.Status = "active"
 		}
 		key, err := json.Marshal([]string{t.AgentID, m.Scope, m.ScopeID, m.Kind, m.Text, m.Supersedes})
@@ -312,9 +404,10 @@ func (s *Store) RememberCrewMemory(ctx context.Context, b crew.Binding, m CrewMe
 }
 
 type crewMemoryItem struct {
-	ID     string `json:"memory_id"`
+	ID     string `json:"memory_id,omitempty"`
 	Action string `json:"action"`
 	Reason string `json:"reason,omitempty"`
+	Name   string `json:"name,omitempty"`
 }
 
 func appendCrewMemoryItem(ctx context.Context, tx *sql.Tx, account string, t CrewTurn, op string, body crewMemoryItem) error {

@@ -284,7 +284,7 @@ func TestMemoryRoomPrivacyAndReceipt(t *testing.T) {
 	if _, err := m.Call(t.Context(), stale, "recall", json.RawMessage(`{"query":"apple"}`)); !errors.Is(err, state.ErrCrewConflict) {
 		t.Fatalf("stale recall: %v", err)
 	}
-	if got := string(callMemoryTool(t, m, binding, "recall", `{"query":"apple","scope":"agent"}`)); got != "[]" {
+	if got := string(callMemoryTool(t, m, binding, "recall", `{"query":"apple","scope":"agent"}`)); got != `{"history":[],"memories":[]}` {
 		t.Fatalf("private recall: %s", got)
 	}
 	raw := string(callMemoryTool(t, m, binding, "recall", `{"query":"apple"}`))

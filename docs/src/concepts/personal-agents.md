@@ -24,7 +24,7 @@ Personal agents ("crew") have a job, memory and threads. They work in ordinary A
 
 Local only (not replicated): `crew_memory_fts` (FTS5 over text and source_quote, rebuilt from `crew_memories` on open if missing), `crew_memory_use` (id, uses, last_used).
 
-Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_id, machine, title, state, result), `build_request` (Ask card), `wake`, `memory` (body: `memory_id`, `action` of `saved`, `proposed` or `forget_requested`, plus `reason` for a forget request), `memory_used` (body: `ids` and optional `recalled`, reply-to the completed message), `summary`, `notice`.
+Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_id, machine, title, state, result), `build_request` (Ask card), `wake`, `memory` (body: `memory_id`, `action` of `saved`, `proposed` or `forget_requested`, plus `reason` for a forget request; `skill_saved` carries `name` instead of `memory_id`), `memory_used` (body: `ids` and optional `recalled`, reply-to the completed message), `summary`, `notice`.
 
 ## Turns
 
@@ -45,8 +45,9 @@ The ordinary `/mcp` catalog exposes these tools to chats with a Crew link. Agent
 
 | Tool | Effect |
 |---|---|
-| `recall(query, scope?)` | FTS5 search over room-visible active memories; returns id, text, scope, source |
-| `remember(text, kind, scope, replaces?)` | a verbatim owner fact in this turn’s standalone `Remember: …` instruction saves with Undo. Owner scope requires an explicit `Remember everywhere: …` (or `Remember for all agents: …`). Other inputs create proposals. Writes a `memory` item |
+| `recall(query, scope?)` | FTS5 search over room-visible active memories (id, text, scope, source) plus up to five past messages of threads the agent belongs to, from the seq it joined at, never archived threads or the turn's trigger (thread id, seq, 300-byte excerpt; skipped when `scope` is neither empty nor `thread`). The message index is local and rebuilt on open |
+| `remember(text, kind, scope, replaces?)` | a verbatim owner fact in this turn’s standalone `Remember: …` instruction saves with Undo. Owner scope requires an explicit `Remember everywhere: …` (or `Remember for all agents: …`). Other inputs create proposals, except the agent's own `agent` scope, which is active at once (the owner can forget it). Writes a `memory` item |
+| `save_skill(name, description, body)` | writes `<agent workspace>/.agents/skills/<name>/SKILL.md` (name `^[a-z0-9][a-z0-9-]{1,47}$`, body up to 32 KiB, same secret scan as memory; the previous file is kept as `SKILL.md.bak`) so later turns stage the procedure. Writes a `memory` item with action `skill_saved` and the skill name |
 | `update_charter(name?, job?, instructions?, handles?, hands_off?, done_when?)` | applies a lasting request from the owner to the calling agent's charter during an owner-triggered turn. It keeps unmentioned fields, accepts up to five handles, and commits the new revision with a visible `notice` containing the previous values of changed fields |
 | `forget(id, reason)` | creates a `forget_requested` item and leaves the memory active for owner review |
 | `ask_owner(question, options?)` | `question` item; the turn ends; the answer starts a new turn |

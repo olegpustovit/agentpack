@@ -35,6 +35,12 @@ func New(store *state.Store, host Host, startBuild func(context.Context, string,
 	return &Service{store: store, host: host, memory: Memory{Store: store}, builds: Builds{Store: store, Start: startBuild}, active: make(map[string]activeTurn), wake: make(chan struct{}, 1)}
 }
 
+// WithHome tells the service where agent workspaces live.
+func (s *Service) WithHome(home string) *Service {
+	s.Home, s.memory.Home = home, home
+	return s
+}
+
 func (s *Service) signal() {
 	select {
 	case s.wake <- struct{}{}:
