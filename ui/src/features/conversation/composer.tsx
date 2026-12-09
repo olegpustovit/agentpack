@@ -16,7 +16,7 @@ import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { api } from "@/lib/api"
 import { use as trackUse } from "@/lib/telemetry"
-import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
+import { conversationErrorMessage, conversationNeedsUpdate, promptNotQueued } from "./queries"
 import type { LogEntry, ThreadItem, ThreadState, UserMessagePayload } from "./model"
 import { reduceThread } from "./reducer"
 import { userImageSrc } from "./thread-view"
@@ -373,7 +373,7 @@ export function Composer({
   const steerQueued = useIntent({
     request: (queueId: string, idempotencyKey) =>
       api(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/queue/${encodeURIComponent(queueId)}/steer`, { machine, method: "POST", idempotencyKey }),
-    failed: (error, _queueId, retry) => hud.error(
+    failed: (error, _queueId, retry) => promptNotQueued(error) ? undefined : hud.error(
       conversationErrorMessage(machine, "steer with the queued message", error), conversationNeedsUpdate(error) ? undefined : retry, error,
     ),
   })

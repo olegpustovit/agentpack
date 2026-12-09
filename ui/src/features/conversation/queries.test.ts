@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ApiError, LOCAL } from "@/lib/api"
-import { agentSnapshotQuery, archiveUnavailableMessage, conversationEventsQuery, conversationErrorMessage, conversationNeedsUpdate, joinHistory, mergeConversationPages, olderConversationPage } from "./queries"
+import { agentSnapshotQuery, archiveUnavailableMessage, conversationEventsQuery, conversationErrorMessage, conversationNeedsUpdate, promptNotQueued, joinHistory, mergeConversationPages, olderConversationPage } from "./queries"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -13,6 +13,12 @@ describe("conversation peer compatibility", () => {
     expect(archiveUnavailableMessage(error)).toBe("Archived history on Sleeping computer is unavailable right now")
     expect(conversationNeedsUpdate(error)).toBe(false)
     expect(archiveUnavailableMessage(new ApiError("worker offline", 503))).toBeUndefined()
+  })
+  it("reads a prompt the worker already sent as settled, not as a missing route", () => {
+    const sent = new ApiError("prompt is not queued", 404)
+    expect(promptNotQueued(sent)).toBe(true)
+    expect(conversationNeedsUpdate(sent)).toBe(false)
+    expect(promptNotQueued(new ApiError("404 page not found", 404))).toBe(false)
   })
   it("maps missing conversation endpoints to Needs update", () => {
     const missing = new ApiError("404 page not found", 404)
