@@ -177,17 +177,10 @@ func (s *Store) SavePackage(ctx context.Context, in SavePackageInput) (SavedPack
 	} else if !ValidSavedPackageName(in.Name) {
 		return result, ErrSavedInput
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(in.Node+"\x00"+in.Source.Checkout+"\x00"+in.Operation)))
+	key := savedOperationKey(in)
 	err := s.withLock(func() error {
-		prior, err := s.savedOperation(key)
-		if err != nil {
-			return err
-		}
-		if prior.Revision != "" {
-			if prior.Request != in.RequestDigest {
-				return ErrPreviewChanged
-			}
-			result, err = s.savedResult(prior.Revision, prior.Changed)
+		if prior, ok, err := s.ReplaySavedPackage(in); ok || err != nil {
+			result = prior
 			return err
 		}
 		idx, err := s.readIndex()
@@ -207,6 +200,11 @@ func (s *Store) SavePackage(ctx context.Context, in SavePackageInput) (SavedPack
 				return err
 			}
 		} else {
+			if _, deleted, err := s.tombstoneFor(id); err != nil {
+				return err
+			} else if deleted {
+				return ErrSavedRemoved
+			}
 			pack := idx.Agentpacks[id]
 			if !pack.saved || len(pack.Heads) != 1 || pack.Heads[0] != in.ExpectedRevision {
 				return ErrPreviewChanged
@@ -347,6 +345,22 @@ func normalizedSavedTree(name string, files []cache.TreeFile) (savedTree, error)
 	return tree, nil
 }
 
+func savedOperationKey(in SavePackageInput) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(in.Node+"\x00"+in.Source.Checkout+"\x00"+in.Operation)))
+}
+
+func (s *Store) ReplaySavedPackage(in SavePackageInput) (SavedPackage, bool, error) {
+	prior, err := s.savedOperation(savedOperationKey(in))
+	if err != nil || prior.Revision == "" {
+		return SavedPackage{}, false, err
+	}
+	if prior.Request != in.RequestDigest {
+		return SavedPackage{}, true, ErrPreviewChanged
+	}
+	result, err := s.savedResult(prior.Revision, prior.Changed)
+	return result, true, err
+}
+
 func (s *Store) savedOperation(key string) (savedOperation, error) {
 	var id string
 	err := s.sql.Reader.QueryRow("SELECT digest FROM registry_objects WHERE json_extract(body,'$.object_type')=? AND json_extract(body,'$.key')=?", savedOperationType, key).Scan(&id)
@@ -373,7 +387,11 @@ func (s *Store) savedResult(revisionID string, changed bool) (SavedPackage, erro
 	if err != nil {
 		return SavedPackage{}, err
 	}
-	return packageResult(cache.LibraryPackage(rev.AgentpackID, pkg.Commit, pkg.Name, pkg.ContentHash), rev.ID, changed), nil
+	pin := cache.LibraryPackage(rev.AgentpackID, pkg.Commit, pkg.Name, pkg.ContentHash)
+	if pkg.Module != pin.Module || pkg.CacheKey != pin.CacheKey || pkg.URL != pin.URL {
+		return SavedPackage{}, ErrSavedInput
+	}
+	return packageResult(pin, rev.ID, changed), nil
 }
 
 func packageResult(pkg lockfile.Package, revision string, changed bool) SavedPackage {
@@ -391,6 +409,9 @@ func (s *Store) SavedHeads() ([]SavedPackage, error) {
 			continue
 		}
 		result, err := s.savedResult(pack.Heads[0], false)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -425,6 +446,9 @@ func (s *Store) LookupSavedPackage(id, commit string, live bool) (lockfile.Packa
 			return lockfile.Package{}, ErrSavedUnavailable
 		}
 		result, err := s.savedResult(pack.Heads[0], false)
+		if errors.Is(err, os.ErrNotExist) {
+			err = ErrSavedUnavailable
+		}
 		if err != nil {
 			return lockfile.Package{}, err
 		}

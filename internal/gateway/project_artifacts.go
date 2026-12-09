@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -38,28 +37,13 @@ type projectArtifactListing struct {
 
 func (g *Gateway) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	allowed, err := g.isOwner(ctx)
-	if err != nil {
-		fail(w, r, errors.New("check project artifact access"))
-		return
-	}
-	if !allowed {
-		http.NotFound(w, r)
+	if !g.allowProjectArtifacts(w, r) {
 		return
 	}
 	directory := r.URL.Query().Get("directory")
-	if !g.knownDirectory(ctx, directory) {
-		artifactError(w, r, http.StatusNotFound, "unknown_folder", "Choose a known project checkout.")
-		return
-	}
-	resolved, err := filepath.EvalSymlinks(directory)
+	checkout, definition, err := g.artifactCheckout(ctx, directory)
 	if err != nil {
-		artifactError(w, r, http.StatusNotFound, "unknown_folder", "The project checkout is unavailable.")
-		return
-	}
-	checkout, definition := paths.CheckoutDefinition(resolved)
-	if checkout != resolved {
-		artifactError(w, r, http.StatusNotFound, "unknown_folder", "Choose the root of a known project checkout.")
+		writeProjectArtifactError(w, r, err)
 		return
 	}
 	items, err := staging.DiscoverProjectArtifacts(checkout)
@@ -82,8 +66,51 @@ func (g *Gateway) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 		result.DuplicateCheck = "incomplete"
 	}
 	result.Extraction.Reason = "move_unavailable"
+	saved := map[string][]artifactSaved{}
+	if library := g.options.Library.Store; library != nil {
+		heads, err := library.SavedHeads()
+		if err != nil {
+			writeProjectArtifactError(w, r, err)
+			return
+		}
+		node, err := g.nodeID(ctx)
+		if err != nil {
+			writeProjectArtifactError(w, r, err)
+			return
+		}
+		identity, err := artifactCheckoutID(checkout)
+		if err != nil {
+			writeProjectArtifactError(w, r, err)
+			return
+		}
+		hashes := make(map[string]string, len(items))
+		for _, item := range items {
+			hashes[item.ID] = item.ContentHash
+		}
+		for _, head := range heads {
+			revision, err := library.SavedSource(head.Revision)
+			if err != nil {
+				writeProjectArtifactError(w, r, err)
+				return
+			}
+			if revision.SourceNode != node || revision.Project != checkout || revision.SavedPackage.Checkout != identity {
+				continue
+			}
+			for _, item := range revision.SavedPackage.Items {
+				current, exists := hashes[item.ID]
+				if !exists {
+					continue
+				}
+				state := "changed"
+				if current == item.ContentHash {
+					state = "saved"
+				}
+				saved[item.ID] = append(saved[item.ID], artifactSaved{ID: head.ID, Name: head.Name, Revision: head.Revision, State: state})
+			}
+		}
+	}
 	for _, item := range items {
-		result.Items = append(result.Items, projectArtifact{ProjectArtifact: item, Duplicates: append([]staging.ArtifactDuplicate{}, matches[item.ID]...), Saved: []artifactSaved{}})
+		result.Items = append(result.Items, projectArtifact{ProjectArtifact: item, Duplicates: append([]staging.ArtifactDuplicate{}, matches[item.ID]...), Saved: append([]artifactSaved{}, saved[item.ID]...)})
 	}
 	network.WriteJSON(w, result)
 }

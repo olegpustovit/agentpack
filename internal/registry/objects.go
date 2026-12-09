@@ -312,6 +312,10 @@ func (s *Store) buildIndex() (index, error) {
 			if !validID(revision.AgentpackID) {
 				return index{}, fmt.Errorf("invalid agentpack revision owner")
 			}
+			if revision.SavedPackage != nil {
+				revisions[revision.AgentpackID] = append(revisions[revision.AgentpackID], revision)
+				continue
+			}
 			revisions[revision.AgentpackID] = append(revisions[revision.AgentpackID], revision)
 			for _, packageID := range revision.PackageIDs {
 				if _, err := s.readPackage(packageID); err != nil {
@@ -322,6 +326,9 @@ func (s *Store) buildIndex() (index, error) {
 			continue
 		}
 		if obj.packageRecord != nil {
+			if strings.HasPrefix(obj.packageRecord.Module, "library/") {
+				continue
+			}
 			if _, err := s.readPackage(id); err != nil {
 				return index{}, err
 			}
@@ -356,6 +363,22 @@ func (s *Store) buildIndex() (index, error) {
 		for _, revision := range packRevisions {
 			pack.saved = pack.saved || revision.SavedPackage != nil
 			pack.Revisions = append(pack.Revisions, revision.ID)
+		}
+		if pack.saved {
+			parents := map[string]bool{}
+			for _, rev := range packRevisions {
+				for _, parent := range rev.ParentIDs {
+					parents[parent] = true
+				}
+			}
+			for _, rev := range packRevisions {
+				if !parents[rev.ID] {
+					pack.Heads = append(pack.Heads, rev.ID)
+				}
+			}
+			sort.Strings(pack.Heads)
+			result.Agentpacks[id] = pack
+			continue
 		}
 		pack.Heads, err = s.revisionHeads(pack.Revisions)
 		if err != nil {

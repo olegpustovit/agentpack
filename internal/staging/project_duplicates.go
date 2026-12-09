@@ -153,3 +153,43 @@ func packageArtifactGroups(root string, pkg lockfile.Package, wanted map[string]
 	}
 	return groups, true
 }
+
+// PackageArtifactIDs lists logical item IDs using the source projection used by staging.
+func PackageArtifactIDs(pkg lockfile.Package) ([]string, error) {
+	root, err := cache.EntryDir(pkg.CacheKey)
+	if err != nil {
+		return nil, err
+	}
+	plugin := pkg.Kind == lockfile.PackagePlugin
+	files, err := PackageFiles(root, pkg.Module, plugin)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, file := range files {
+		virtual := artifacts.StripHarnessPrefix(file.Virtual)
+		if !plugin {
+			if file.Virtual != "SKILL.md" {
+				continue
+			}
+			virtual = "skills/" + SkillFolderName(pkg) + "/SKILL.md"
+		}
+		component, relative, ok := strings.Cut(virtual, "/")
+		if !ok {
+			continue
+		}
+		switch component {
+		case "skills":
+			name, tail, ok := strings.Cut(relative, "/")
+			if ok && tail == "SKILL.md" {
+				ids = append(ids, "skill:"+name)
+			}
+		case "agents", "commands":
+			extension := path.Ext(relative)
+			if strings.EqualFold(extension, ".md") || strings.EqualFold(extension, ".mdc") {
+				ids = append(ids, strings.TrimSuffix(component, "s")+":"+strings.TrimSuffix(relative, extension))
+			}
+		}
+	}
+	return ids, nil
+}

@@ -199,6 +199,8 @@ var routeTable = append([]route{
 
 	{pattern: "/api/library/", timeout: timeoutSlow}, // 503 while no Library store is configured
 	{pattern: "GET /api/library/catalog", timeout: timeoutSlow},
+	{pattern: "POST /api/library/packages", peer: peerWrite, timeout: timeoutMinute},
+	{pattern: "DELETE /api/library/packages/{id}", peer: peerWrite, timeout: timeoutSlow},
 	{pattern: "GET /api/library/packages", peer: peerRead, timeout: timeoutSlow},
 	{pattern: "GET /api/library/agentpacks", peer: peerRead, timeout: timeoutSlow},
 	{pattern: "POST /api/library/agentpacks", peer: peerWrite, timeout: timeoutSlow},

@@ -332,6 +332,15 @@ func (service Service) add(ctx context.Context, projectRoot, spec string) (lockf
 	if err != nil {
 		return lockfile.Package{}, err
 	}
+	if strings.HasPrefix(resolved.Package.Module, cache.LibraryModulePrefix) {
+		workspace := service.WorkspaceRoot
+		if workspace == "" {
+			workspace = projectRoot
+		}
+		if err := checkLibraryInstall(projectRoot, workspace, resolved.Package); err != nil {
+			return lockfile.Package{}, err
+		}
+	}
 	key := cache.DependencyKey(resolved.Package.Module, resolved.Package.Owner, resolved.Package.Repo, resolved.Package.Path)
 	if err := manifest.AppendDependencyPin(projectRoot, key, resolved.GitRef); err != nil {
 		return lockfile.Package{}, err

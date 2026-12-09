@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -108,7 +109,15 @@ func (g *Gateway) serveInstallPackage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "choose a recent folder and package", 400)
 		return
 	}
+	isLibrary := strings.HasPrefix(strings.TrimSpace(input.Spec), cache.LibraryModulePrefix)
+	if isLibrary && !g.allowProjectArtifacts(w, r) {
+		return
+	}
 	if err := g.options.Install(r.Context(), input.Directory, input.Spec, input.Restart == nil || *input.Restart, input.PreviewDigest); err != nil {
+		if isLibrary {
+			writeProjectArtifactError(w, r, err)
+			return
+		}
 		if errors.Is(err, registry.ErrPreviewChanged) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return

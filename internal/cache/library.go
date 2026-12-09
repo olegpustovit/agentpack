@@ -32,7 +32,7 @@ func checkLibraryEntry(pkg lockfile.Package) error {
 	expected := LibraryPackage(id, pkg.Commit, pkg.Name, pkg.ContentHash)
 	expected.Direct = pkg.Direct
 	if !ok || !IsLibraryCommit(pkg.Commit) || !strings.HasPrefix(pkg.ContentHash, lockfile.ContentHashPrefix) || !lockfile.ValidContentHash(pkg.ContentHash) || expected != pkg {
-		return fmt.Errorf("invalid Library pin in pack.lock; restore the lock from version control")
+		return &LockEntryError{Package: pkg, Expected: expected.CacheKey}
 	}
 	return nil
 }

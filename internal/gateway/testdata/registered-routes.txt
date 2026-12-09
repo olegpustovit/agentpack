@@ -12,6 +12,7 @@ DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
 DELETE /api/library/agentpacks/{id}
 DELETE /api/library/drafts/{id}
+DELETE /api/library/packages/{id}
 DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
@@ -145,6 +146,7 @@ POST /api/library/draft-state
 POST /api/library/drafts
 POST /api/library/drafts/{id}/review
 POST /api/library/latest
+POST /api/library/packages
 POST /api/library/replication/peers
 POST /api/library/replication/sync
 POST /api/limits/refresh
