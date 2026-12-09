@@ -168,6 +168,7 @@ var (
 	ErrSavedRemoved     = errors.New("Library package removed")
 	ErrSavedUnavailable = errors.New("Library revision unavailable; retry after replication")
 	ErrSavedTooLarge    = errors.New("Library package exceeds the file or byte limit")
+	ErrSavedIntegrity   = errors.New("saved Library package failed verification")
 	ErrSavedInput       = errors.New("invalid saved Library package")
 )
 
@@ -517,17 +518,20 @@ func (s *Store) FillSavedPackage(pin lockfile.Package, destination string) error
 		return err
 	}
 	pkg.Direct = pin.Direct
+	if pkg.ContentHash != pin.ContentHash {
+		return &cache.IntegrityError{Package: pin, Expected: pin.ContentHash, Actual: pkg.ContentHash, Fetched: true}
+	}
 	if pkg != pin {
-		return ErrSavedInput
+		return ErrSavedIntegrity
 	}
 	var tree savedTree
 	if err := s.readObject(pkg.Commit, &tree); errors.Is(err, os.ErrNotExist) {
 		return ErrSavedUnavailable
 	} else if err != nil {
-		return err
+		return ErrSavedIntegrity
 	}
 	if tree.ObjectType != savedTreeType || !validSavedTree(tree) || tree.ContentHash != pkg.ContentHash {
-		return ErrSavedInput
+		return ErrSavedIntegrity
 	}
 	root, err := os.OpenRoot(destination)
 	if err != nil {

@@ -268,7 +268,7 @@ func (g *Gateway) servePackageCatalog(w http.ResponseWriter, r *http.Request) {
 func writeProjectArtifactError(w http.ResponseWriter, r *http.Request, err error) {
 	var integrity *cache.IntegrityError
 	switch {
-	case errors.As(err, &integrity):
+	case errors.As(err, &integrity), errors.Is(err, registry.ErrSavedIntegrity):
 		artifactError(w, r, 409, "integrity_error", "A package failed content verification.")
 	case errors.Is(err, ErrProjectReload):
 		artifactError(w, r, 503, "reload_failed", "The dependency was installed. A session could not reload.")
