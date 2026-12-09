@@ -316,8 +316,8 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["crew_wakes"])).toEqual([["crew", "wakes"]])
     expect(stateFamilies(["crew_threads"])).toEqual([["crew", "threads"], ["crew", "thread"]])
     expect(stateFamilies(["crew_future_table"])).toEqual([["crew"]])
-    expect(stateFamilies(undefined)).toHaveLength(22)
-    expect(stateFamilies(["a_future_table"])).toHaveLength(22)
+    expect(stateFamilies(undefined)).toHaveLength(23)
+    expect(stateFamilies(["a_future_table"])).toHaveLength(23)
   })
 
   // internal/state TestReplicatedTablesMatchUIList keeps the JSON in step with the schema.
