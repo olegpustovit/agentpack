@@ -42,8 +42,8 @@ type WorkerHTTP struct {
 	agentState atomic.Value
 	// agentSession is the agent's own session ID a terminal agent's hooks reported, for a native resume.
 	agentSession atomic.Value
-	// environment is what a chat's agent launched with, checked before a prompt; nil for terminals.
-	environment *launchEnvironment
+	// environment is what a chat's agent last launched with, checked before a prompt; nil for terminals.
+	environment atomic.Pointer[launchEnvironment]
 	// reloadFailed marks a chat whose last reload failed; its next prompt retries.
 	reloadFailed atomic.Bool
 	Start        func(uint16, uint16) (*Session, error)

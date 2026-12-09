@@ -164,7 +164,8 @@ func TestPreTurnCheckReloadsAfterAnUnannouncedEdit(t *testing.T) {
 	}
 	session, agent := newFakeAgentSession(t)
 	var order []string
-	worker := &WorkerHTTP{Conversation: session, SessionDir: directory, environment: &environment, Diagnostics: t.Context(), done: make(chan struct{})}
+	worker := &WorkerHTTP{Conversation: session, SessionDir: directory, Diagnostics: t.Context(), done: make(chan struct{})}
+	worker.environment.Store(&environment)
 	worker.restartACP = func(context.Context) error {
 		order = append(order, "session/load")
 		_, _, err := environment.record() // what the restarted agent records at start
