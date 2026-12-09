@@ -708,7 +708,7 @@ describe("helperSubagents", () => {
   it("cards the helper on the tool call that started it, not on later reads", () => {
     const cards = helperSubagents([tool(1, "start", { session: { id: "session-H1" } }), tool(2, "wait", { sessions: [{ id: "session-H1" }] })], [helper])
     expect(Object.keys(cards)).toEqual(["helper:session-H1"])
-    expect(cards["helper:session-H1"]).toMatchObject({ toolCallId: "start", title: "Find the bug", state: "working", cancellable: true })
+    expect(cards["helper:session-H1"]).toMatchObject({ toolCallId: "start", title: "Find the bug", harness: "claude", state: "working", cancellable: true })
   })
 
   it("keeps a script card when its result mentions a helper ID", () => {

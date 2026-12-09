@@ -65,7 +65,7 @@ const codeInstructions = "execute is how you act: it runs JavaScript in which ev
 	"agentpack tools (run_helper, ask, reply, tasks, wait, list_sessions, show and the rest) and connected MCP tools are functions there too. " +
 	"Every execute call is a model round trip, so do a whole step in one script: read the files you need, run independent calls together with Promise.all, " +
 	"chain the next step on their results (for example edit, then run the tests), and return only the lines you need. " +
-	"To delegate, start helpers with Promise.all(prompts.map(p => tools.run_helper({prompt: p}))) and get their replies in the same script with await answers(started)."
+	"To delegate, give each helper a short task name and a full prompt. Start them with Promise.all(jobs.map(({name, prompt}) => tools.run_helper({name, prompt}))) and get their replies with await answers(started)."
 
 func newCodeEngine(m *Server) *codeEngine {
 	return &codeEngine{m: m, cells: map[string]*codeCell{}, store: map[string]*codeStore{}}

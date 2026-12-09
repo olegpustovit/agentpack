@@ -128,9 +128,16 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ID       string `json:"id"`
 		ParentID string `json:"parent_id"`
+		Name     string `json:"name"`
 	}
+	// Agentpack tools can set a helper’s parent and display name.
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	name, err := network.NormalizeSessionName(input.Name)
+	if err != nil {
+		badRequest(w, err.Error())
 		return
 	}
 	if input.ID == "" {
@@ -138,7 +145,7 @@ func (g *Gateway) serveForkSession(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := g.claimChatStart(r.Context(), actor, chatStartRequest{
 		ID: input.ID, Directory: source.Directory, Harness: source.Harness,
-		Mode: source.Mode, Transport: "acp", ParentID: input.ParentID, Tools: &source.Tools,
+		Mode: source.Mode, Transport: "acp", ParentID: input.ParentID, Name: name, Tools: &source.Tools,
 		forkSessionID: source.AgentSessionID, definitionRoot: source.DefinitionRoot,
 		forkKeepNativeSubagents: source.KeepNativeSubagents,
 		forkCodeMode:            source.CodeMode,

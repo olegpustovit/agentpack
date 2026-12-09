@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { harnessName } from "@/lib/format"
 import { clock } from "@/lib/goal"
 import { Working } from "@/components/kit/feedback"
 import { quiet, word } from "@/features/sessions/galley"
@@ -39,12 +40,14 @@ function subagentStats(subagent: Subagent): string {
 // Shown where the subagent was spawned. Approvals it waits on render inside the card.
 export function SubagentCard({
   subagent,
+  parentHarness,
   toolTitle,
   renderPermission,
   onOpen,
   onStop,
 }: {
   subagent: Subagent
+  parentHarness?: string
   toolTitle?: string
   renderPermission: (item: ThreadItem) => ReactNode
   onOpen?: () => void
@@ -53,15 +56,17 @@ export function SubagentCard({
   const running = subagentRunning(subagent)
   const pending = subagentPending(subagent)
   const title = subagentTitle(subagent, toolTitle)
+  const harness = subagent.harness || parentHarness
+  const name = harness && harnessName(harness)
   const failed = subagent.stopReason === "error"
   return (
     <div data-slot="subagent-card" data-state={pending ? "requires_action" : subagent.state} className="border-s-2 border-(--edge) ps-(--s5)">
       <div className="flex min-h-(--row-list) items-center gap-(--s5)">
         <div className="min-w-0 flex-1">
           <p className="truncate text-(length:--t-body) font-semibold text-(--text)">{title}</p>
-          {running ? !pending && <Working label={subagent.lastTool ? `now: ${subagent.lastTool}` : "working"} since={subagent.startedTs} /> : (
+          {running && !subagent.thread.needs_you ? !pending && <Working label={[name, subagent.lastTool ? `now: ${subagent.lastTool}` : "working"].filter(Boolean).join(" · ")} since={subagent.startedTs} /> : (
             <p className="truncate text-(length:--t-meta) text-(--text2) tabular-nums">
-              {[failed ? "failed" : subagent.stopReason === "cancelled" ? "stopped" : "done", subagentStats(subagent)].filter(Boolean).join(" · ")}
+              {[name, subagent.thread.needs_you ? "needs you" : failed ? "failed" : subagent.stopReason === "cancelled" ? "stopped" : "done", subagentStats(subagent)].filter(Boolean).join(" · ")}
             </p>
           )}
         </div>

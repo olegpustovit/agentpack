@@ -524,7 +524,7 @@ export default function ConversationPane({
           <div className="shrink-0 border-b border-(--edge) px-(--origin) py-(--s3)">
             <div className="flex max-w-(--measure) flex-col gap-(--s3)">
               {helperList.map((sub) => (
-                <SubagentCard key={sub.id} subagent={sub} renderPermission={() => <span className="text-(length:--t-meta) font-bold">needs you</span>}
+                <SubagentCard key={sub.id} subagent={sub} parentHarness={info?.harness} renderPermission={() => <span className="text-(length:--t-meta) font-bold">needs you</span>}
                   onOpen={() => openSubagent(sub.id)} onStop={readOnly ? undefined : () => stopSubagent.mutate(sub.id)} />
               ))}
             </div>
@@ -640,6 +640,8 @@ export default function ConversationPane({
         <Composer
           composer={composer} machine={machine} sessionId={sessionId} info={info} parent={failedStart ? { ...parent, queue: [] } : parent} history={history}
           chatConfig={chatConfig} commands={commands} compact={canCompact ? compact : undefined}
+          contextReport={info?.harness === "claude" && advertises(commands, "context")
+            ? () => submitPrompt({ text: "/context", attachments: [], clearComposer: false }) : undefined}
           starting={starting} needsUpdate={needsUpdate} stopping={stopping}
           onFork={canFork && !fork.isPending ? forkChat : undefined} onSwitchTerminal={onSwitchTerminal} onGoalCommand={goalCommand}
           threadScrollRef={threadScrollRef} stickToBottomRef={stickToBottomRef}

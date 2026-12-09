@@ -638,6 +638,7 @@ export function helperSubagents(items: ThreadItem[], helpers: SessionInfo[]): Re
     const needsYou = running && helper.conversation_state === "needs_you"
     out[`helper:${helper.id}`] = {
       id: `helper:${helper.id}`,
+      harness: helper.harness,
       title: helper.name || helper.title || "Helper chat",
       description: `${harnessName(helper.harness)} helper chat${needsYou ? " · needs you" : ""}`,
       state: running ? "working" : "idle",

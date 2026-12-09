@@ -2,6 +2,9 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +20,59 @@ func helperFixture(t *testing.T, m *Server, id, parent string) {
 	if err := session.UpsertSession(t.Context(), m.store.DB, session.SessionInfo{ID: id, Harness: "claude", Transport: "acp", Tools: true, ParentID: parent,
 		StartedBy: &owner, ConversationState: "idle", State: session.TerminalState{Running: true}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type helperStartHost struct {
+	fakeHost
+	start func(*http.Request)
+}
+
+func (h helperStartHost) ServeAPI(w http.ResponseWriter, r *http.Request, _ string) {
+	h.start(r)
+	// Stop after inspecting the start request, before run_helper sends its task.
+	http.Error(w, "fixture stopped the start", http.StatusBadRequest)
+}
+
+func TestMCPHelperStartsUseTaskNames(t *testing.T) {
+	m := testServer(t)
+	helperFixture(t, m, "session-root", "")
+	ctx := session.WithActor(t.Context(), session.Actor{Chat: "session-root", Agent: "claude", User: "owner@example.com"})
+	for _, tc := range []struct {
+		tool, path, args string
+	}{
+		{"run_helper", "/api/sessions", `{"prompt":"Find the bug"`},
+		{"start_session", "/api/sessions", `{"directory":"/project","agent":"codex"`},
+		{"fork_session", "/api/sessions/session-root/fork", `{"session_id":"session-root"`},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			entry := m.stdCat.entries[m.stdCat.byName[tc.tool]]
+			if tc.tool == "run_helper" && !slices.Contains(entry.input.Required, "name") {
+				t.Fatal("run_helper must require a name in the advertised schema")
+			}
+			called := false
+			m.host = helperStartHost{start: func(r *http.Request) {
+				called = true
+				var body struct {
+					Name     string `json:"name"`
+					ParentID string `json:"parent_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if r.URL.Path != tc.path || body.Name != "Check OAuth redirects" || body.ParentID != "session-root" {
+					t.Fatalf("start at %s with %+v", r.URL.Path, body)
+				}
+			}}
+			for _, field := range []string{"}", `,"name":" "}`} {
+				if _, err := entry.call(ctx, json.RawMessage(tc.args+field)); !errors.Is(err, errHelperName) || called {
+					t.Fatalf("unnamed helper dispatched=%v err=%v", called, err)
+				}
+			}
+			if _, err := entry.call(ctx, json.RawMessage(tc.args+`,"name":"Check OAuth redirects"}`)); !called || err == nil || !strings.Contains(err.Error(), "fixture stopped the start") {
+				t.Fatalf("named helper dispatched=%v err=%v", called, err)
+			}
+		})
 	}
 }
 
