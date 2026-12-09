@@ -112,7 +112,8 @@ func (g *Gateway) crewChat(ctx context.Context, b runtimecrew.Binding, name, har
 	}
 	link := &session.CrewLink{ThreadID: b.ThreadID, AgentID: b.AgentID, TurnChat: true}
 	var id string
-	err = g.store.Reader.QueryRowContext(ctx, "SELECT id FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND directory=? AND harness=? AND crew_link=? AND archived_at=0"+sessionVisibilityFilter+" ORDER BY started_at DESC LIMIT 1",
+	// Resume only a chat that started; a failed start leaves a row without a native session.
+	err = g.store.Reader.QueryRowContext(ctx, "SELECT id FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND directory=? AND harness=? AND crew_link=? AND archived_at=0 AND agent_session_id!=''"+sessionVisibilityFilter+" ORDER BY started_at DESC LIMIT 1",
 		directory, harness, string(network.MustRawJSON(link)), b.AccountID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		info := session.SessionInfo{Directory: directory, Harness: harness, Name: name, Transport: "acp", CrewLink: link}

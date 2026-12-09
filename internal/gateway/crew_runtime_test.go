@@ -78,7 +78,7 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 		if err := log.Flush(); err != nil {
 			return "", err
 		}
-		_, err = g.store.DB.ExecContext(ctx, "UPDATE sessions SET conversation_state='idle' WHERE id=?", info.ID)
+		_, err = g.store.DB.ExecContext(ctx, "UPDATE sessions SET conversation_state='idle',agent_session_id=? WHERE id=?", "native-"+info.ID, info.ID)
 		return info.ID, err
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
