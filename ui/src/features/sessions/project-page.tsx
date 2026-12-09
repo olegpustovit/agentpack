@@ -21,13 +21,14 @@ import { basename, harnessName, shortAge } from "@/lib/format"
 import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
+import { object, string } from "@/lib/validate"
 import { Group } from "@/features/system/row"
 import { ProjectSignInStatus, ServerLogin, useProjectSignIn } from "./project-sign-in"
 import { loginPatch, putSettings, type Patch } from "./project-settings"
 import { CheckoutList, useCheckoutRemoval } from "./checkout-list"
 import { useProjectPack } from "./project-pack"
 import { Row } from "./project-row"
-import { counted, LocalGroup, type LocalChange } from "./local-items"
+import { counted, LocalGroup, type LocalChange, type LocalRejection } from "./local-items"
 import { mergeProjects, placeKey } from "./rules"
 import { projectsQuery, selectedProjectQuery, sessionsQuery, useListedSessions } from "./queries"
 import { projectDirectory } from "./git"
@@ -37,6 +38,8 @@ import { hero, meta as metaText, pane, quiet, word , primary } from "./galley"
 
 // Saved from a project's own skills: library/<id>.
 const shortSource = (module: string) => module.startsWith("library/") ? "Library" : module.replace(/^github\.com\//i, "")
+const isNameTaken = (error: unknown) => error instanceof ApiError && error.status === 409 && (error.code === "name_taken" || error.message === "name_taken")
+const previewDigest = (raw: unknown, label: string) => string(object(raw, label).preview_digest, `${label}.preview_digest`)
 const moduleOf = (spec: string) => spec.split("@")[0]!.toLowerCase()
 // A server is named for agents by the project; anything that runs it from a package manager or a container is a command.
 const mcpNamePattern = /^[a-z0-9_-]+$/i
@@ -153,6 +156,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   const [changes, setChanges] = useState<{ id: string; input: ProjectChange; since: number }[]>([])
   const [editing, setEditing] = useState<string>()
   const [confirm, setConfirm] = useState<ProjectMCP>()
+  const [localRejected, setLocalRejected] = useState<LocalRejection>()
   const [allChats, setAllChats] = useState(false)
   const identities = useQuery(identitiesQuery)
   const { sessions, queries: sessionQueries } = useListedSessions()
@@ -164,6 +168,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     queryClient.invalidateQueries({ queryKey: agentpacksQuery(machine).queryKey }),
     queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }),
     queryClient.invalidateQueries({ queryKey: artifactsQuery(machine, directory).queryKey }),
+    queryClient.invalidateQueries({ queryKey: ["library", "catalog"] }),
   ])
   const pack = useProjectPack(machine, directory, project, inputs.find((input) => input.machine.id === machine)?.agentpacks ?? [], refresh)
   const failure = (error: unknown) => routeMissing(error) ? `Update agentpack on ${machineName} to change this project.` : errorText(error)
@@ -189,7 +194,15 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
         hud.success(outcome.message, undo)
       }
     },
-    failed: (error, input, retry) => hud.error(input.describeFailure(error), routeMissing(error) ? undefined : retry, error),
+    failed: (error, input, retry) => {
+      if (input.local && isNameTaken(error)) {
+        const message = error.message === "name_taken" ? `A package named ${input.local.name} already exists.` : error.message
+        setLocalRejected({ key: input.local.operation, items: input.local.items.map((item) => item.id), name: input.local.name, message })
+        return
+      }
+      if (error instanceof ApiError && error.status === 409) void refresh()
+      hud.error(input.describeFailure(error), routeMissing(error) ? undefined : retry, error)
+    },
   })
 
   // `undo` reverses the change from the activity viewer, as Close does.
@@ -246,6 +259,8 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   }
   for (const item of library) {
     if (item.type !== "skill" && item.type !== "plugin") continue
+    // Saved Library packages come from /api/library/catalog so live heads install as following and tombstones stay hidden.
+    if (item.module.startsWith("library/")) continue
     const key = `pkg:${item.module.toLowerCase()}`
     if (entries.has(key)) continue
     const info = described.get(key)
@@ -256,7 +271,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     if (entries.has(key) || (!item.spec && !item.server)) continue
     entries.set(key, {
       key, kind: item.kind, name: item.name, description: item.description, from: item.publisher ?? item.source,
-      elsewhere: item.kind === "mcp" ? others(libraryServers.get(item.name.toLowerCase())) : [],
+      elsewhere: item.kind === "mcp" ? others(libraryServers.get(item.name.toLowerCase())) : item.spec ? others(libraryByModule.get(moduleOf(item.spec))?.projects) : [],
       ...(item.spec ? { spec: item.spec } : { add: item.server }),
     })
   }
@@ -348,14 +363,23 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     directory, operation_id: change.operation, items: change.items.map(({ id, content_hash }) => ({ id, content_hash })),
     ...(change.package ? { package_id: change.package.id, expected_revision: change.package.revision } : { name: change.name }),
   })
-  const extract = (body: object) => api<{ preview_digest: string }>("/api/projects/artifacts/extract", { machine, body, signal: AbortSignal.timeout(60_000) })
+  const extract = (body: object) => api<unknown>("/api/projects/artifacts/extract", { machine, body, signal: AbortSignal.timeout(60_000) })
+  const previewExtract = async (change: LocalChange) => previewDigest(await extract(selection(change)), "extract preview")
   function saveLocal(change: LocalChange) {
+    setLocalRejected(undefined)
     const key = `local:${change.name}`
+    let digest = change.digest
     changeProject.mutate({
       key, directory, local: change,
-      request: async () => change.digest
-        ? extract({ ...selection(change), preview_digest: await change.digest })
-        : api("/api/library/packages", { machine, body: selection(change), signal: AbortSignal.timeout(60_000) }),
+      request: async () => {
+        if (!change.move) return api("/api/library/packages", { machine, body: selection(change), signal: AbortSignal.timeout(60_000) })
+        const pending = digest ?? previewExtract(change)
+        const preview_digest = await pending.catch((error: unknown) => {
+          digest = undefined
+          throw error
+        })
+        return extract({ ...selection(change), preview_digest })
+      },
       describeFailure: (error) => `Couldn't ${change.move ? "move" : "save"} ${change.name}. ${failure(error)}`,
       add: change.move ? { key, kind: "plugin", name: change.name, from: "Library", elsewhere: [] } : undefined,
       step: `${change.move ? "Moving" : "Saving"} ${counted(change.items)} to ${change.name}`,
@@ -365,10 +389,10 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
   // Put back undoes a move the person made here, so it previews and applies in one go.
   function putBack(key: string, receipt: string, title: string) {
     const operation_id = newIntentID()
-    const putBackRequest = (body: object) => api<{ preview_digest: string }>("/api/projects/artifacts/put-back", { machine, body: { directory, receipt, operation_id, ...body }, signal: AbortSignal.timeout(60_000) })
+    const putBackRequest = (body: object) => api<unknown>("/api/projects/artifacts/put-back", { machine, body: { directory, receipt, operation_id, ...body }, signal: AbortSignal.timeout(60_000) })
     changeProject.mutate({
       key, directory, remove: true,
-      request: async () => putBackRequest({ preview_digest: (await putBackRequest({})).preview_digest }),
+      request: async () => putBackRequest({ preview_digest: previewDigest(await putBackRequest({}), "put-back preview") }),
       describeFailure: (error) => `Couldn't put back ${title}. ${failure(error)}`,
       step: `Putting back ${title}`,
     })
@@ -391,7 +415,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
     const meta = [needle || server ? kindLabel[entry.kind] : undefined, entry.from].filter(Boolean).join(" · ")
     const common = { title: entry.name, meta, description: needle ? entry.description : undefined, pending: pendingRows.has(key) }
     if (pendingInstalls.has(key) && !pkg && !server) return <Row key={key} {...common}>{needle && <span className={metaText}>Installed</span>}</Row>
-    const receipt = pkg && artifacts.data?.extracted?.find((moved) => moved.name === pkg.name)
+    const receipt = pkg && artifacts.data?.extracted?.find((moved) => moved.module ? moved.module.toLowerCase() === pkg.module.toLowerCase() : moved.name === pkg.name)
     if (pkg && receipt) {
       return <Row key={key} {...common} meta="Library · moved out of this repo" action={<button type="button" data-context-label="Put back" className={quiet}
         onClick={() => putBack(key, receipt.id, entry.name)}>Put back</button>} />
@@ -495,8 +519,18 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
           </Group>
         )}
 
-        {ready && artifacts.data && <LocalGroup project={name} items={artifacts.data.items} pending={localPending} canMove={artifacts.data.extraction.allowed}
-          onSave={saveLocal} preview={async (change) => (await extract(selection(change))).preview_digest} />}
+        {ready && (artifacts.data ? (
+          <LocalGroup key={directory} project={name} items={artifacts.data.items} pending={localPending} canMove={artifacts.data.extraction.allowed}
+            rejected={localRejected} onSave={saveLocal} preview={previewExtract} />
+        ) : routeMissing(artifacts.error) ? (
+          <Group title="In this repo">
+            <Row state={<span className={metaText}>Needs update</span>} title={`Update agentpack on ${machineName} to see local skills.`} dim />
+          </Group>
+        ) : artifacts.isError && !(artifacts.error instanceof ApiError && artifacts.error.status === 403) ? (
+          <Group title="In this repo">
+            <FieldError>Couldn't load local skills. <button type="button" className={word} onClick={() => void artifacts.refetch()}>Retry</button>{traceOf(artifacts.error) && <> · Trace {traceOf(artifacts.error)}</>}</FieldError>
+          </Group>
+        ) : null)}
 
         {(checkouts?.length ?? 0) > 1 && <Group title="Folders">
           <CheckoutList label="Project checkouts" rows={checkouts ?? []} active={placeKey(machine, directory)} removal={removal}
@@ -504,6 +538,7 @@ export function ProjectPage({ machine, directory: initialDirectory, install, fin
               if (entry.row.directory !== directory) {
                 pack.reset()
                 setEditing(undefined)
+                setLocalRejected(undefined)
                 setSelected(entry.row.directory)
               }
             }}

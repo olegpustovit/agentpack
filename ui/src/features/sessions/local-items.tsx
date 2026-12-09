@@ -9,7 +9,6 @@ import { basename } from "@/lib/format"
 import { newIntentID } from "@/lib/intent"
 import { cn } from "@/lib/utils"
 import { label, meta as metaText, primary, quiet, word } from "./galley"
-import { Row } from "./project-row"
 
 // One save or move the person started, shown in place until the listing reads it back. `operation` makes a retry
 // idempotent; a move carries the digest of the preview its confirmation showed.
@@ -22,6 +21,8 @@ export type LocalChange = {
   package?: { id: string; revision: string }
   digest?: Promise<string>
 }
+
+export type LocalRejection = { key: string; items: string[]; name: string; message: string }
 
 const kinds = [["skill", "Skills"], ["command", "Commands"], ["agent", "Agents"]] as const
 const packageName = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -38,11 +39,12 @@ const blocker = (item: ArtifactItem) => item.blockers[0] && (item.blockers[0].ta
 // What the checkout keeps in .claude/ and .agents/. Tapping rows selects them; a selection saves to the Library as one
 // package, or moves out of the repo into one. A saved row names its package; a Changed row saves again the same way.
 // A blocked item is listed with its reason and can't be picked.
-export function LocalGroup({ project, items, pending, canMove, preview, onSave }: {
+export function LocalGroup({ project, items, pending, canMove, rejected, preview, onSave }: {
   project: string
   items: ArtifactItem[]
   pending: LocalChange[]
   canMove: boolean
+  rejected?: LocalRejection
   preview: (change: LocalChange) => Promise<string>
   onSave: (change: LocalChange) => void
 }) {
@@ -50,6 +52,13 @@ export function LocalGroup({ project, items, pending, canMove, preview, onSave }
   const [name, setName] = useState<string>()
   const [problem, setProblem] = useState("")
   const [confirm, setConfirm] = useState<LocalChange>()
+  const [seenRejected, setSeenRejected] = useState<string>()
+  if (rejected && rejected.key !== seenRejected) {
+    setSeenRejected(rejected.key)
+    setSelected(rejected.items)
+    setName(rejected.name)
+    setProblem(rejected.message)
+  }
   const moving = new Set(pending.filter((change) => change.move).flatMap((change) => change.items.map((item) => item.id)))
   const saving = new Map(pending.filter((change) => !change.move).flatMap((change) => change.items.map((item) => [item.id, change.name] as const)))
   const shown = items.filter((item) => !moving.has(item.id))
@@ -74,7 +83,7 @@ export function LocalGroup({ project, items, pending, canMove, preview, onSave }
   function submit(move: boolean) {
     if (!packageName.test(target) || target.length > 48) return setProblem("Use lowercase letters, numbers and single hyphens, starting with a letter.")
     // A revision carries the whole package, and a move takes all of it: a copy left here would load twice.
-    const members = existing ? shown.filter((item) => item.saved.some((entry) => entry.id === existing.id) && !chosen.includes(item)) : []
+    const members = existing ? open.filter((item) => item.saved.some((entry) => entry.id === existing.id) && !chosen.includes(item)) : []
     const provided = [...chosen, ...members].filter((item) => item.duplicates.length > 0)
     if (move && provided[0]) return setProblem(`${provided.map((item) => item.name).join(", ")} already come${provided.length === 1 ? "s" : ""} with ${provider(provided[0].duplicates[0]!.module)}, so moving would load two copies.`)
     const change: LocalChange = { items: [...chosen, ...members], name: target, move, operation: newIntentID(), package: existing && { id: existing.id, revision: existing.revision } }

@@ -244,11 +244,20 @@ export type ArtifactItem = {
   saved: { id: string; name: string; revision: string; state: "saved" | "changed" }[]
 }
 
+export type ExtractedReceipt = {
+  id: string
+  module?: string
+  name: string
+  revision: string
+  paths: string[]
+  content_hash: string
+}
+
 export type ProjectArtifacts = {
   directory: string
   items: ArtifactItem[]
   // Items moved out of the repo, which Put back returns.
-  extracted?: { id: string; name: string; revision: string; paths: string[]; content_hash: string }[]
+  extracted?: ExtractedReceipt[]
   extraction: { allowed: boolean; reason?: string }
   duplicate_check?: "incomplete"
 }
@@ -318,6 +327,9 @@ export type CatalogItem = {
   publisher?: string
   source: string
   spec?: string
+  library_id?: string
+  revision?: string
+  commit?: string
   command?: string
   server?: MCPServerInput
   url?: string
