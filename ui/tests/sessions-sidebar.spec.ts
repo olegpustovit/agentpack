@@ -107,6 +107,33 @@ test("Find opens the family around a hit, and Escape restores the list", async (
   await expect(rows).toHaveCount(1)
 })
 
+test("family rows fit long titles and prioritize attention over live timers", async ({ page }) => {
+  await list(page, [
+    { ...chat, title: "Fleet redesign" },
+    { ...chat, id: "working", title: "Galley Files, Notes and Approvals", parent_id: "local-one", started_by: byAgent, harness: "agy", conversation_state: "working" },
+    { ...chat, id: "attention", title: "Galley Agent Console follow-up", parent_id: "working", started_by: byAgent, conversation_state: "needs_you" },
+  ])
+  const family = page.getByRole("group", { name: "Chats started from Fleet redesign" })
+  const running = family.locator('[data-row-key="local:working"]')
+  const attention = family.locator('[data-row-key="local:attention"]')
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto("/sessions")
+    await page.getByRole("button", { name: "2 chats" }).click()
+    await expect(running).toHaveAccessibleName("Galley Files, Notes and Approvals Antigravity")
+    await expect(attention).toContainText(/needs you · .* · via Galley Files/)
+    for (const row of [running, attention]) {
+      await expect(row).toBeVisible()
+      expect(await row.evaluate((link) => {
+        const [title, metadata] = link.children
+        if (!title || !metadata) return false
+        const right = link.getBoundingClientRect().right - parseFloat(getComputedStyle(link).paddingRight)
+        return title.getBoundingClientRect().right < metadata.getBoundingClientRect().left && metadata.getBoundingClientRect().right <= right
+      })).toBe(true)
+    }
+  }
+})
+
 test("agent starts nest under their creator, legacy ones fold under From agents, and a folded project stays folded", async ({ page }) => {
   await list(page, [
     { ...chat, title: "Session list jumping" },

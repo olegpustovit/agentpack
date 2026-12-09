@@ -66,7 +66,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
     : status ? status.toLowerCase() : at && shortAge(new Date(at), minute)
   // A build is anonymous work; the personal agent that started it is named, never drawn.
   const by = useOwner(session.id)?.name
-  const meta = child ? [harnessName(session.harness), via && `via ${via}`, needs || state === "running" ? word : started ?? word].filter(Boolean).join(" · ")
+  const meta = child ? [needs ? word : undefined, harnessName(session.harness), !needs && !working ? started ?? word : undefined, via && `via ${via}`].filter(Boolean).join(" · ")
     : [working ? undefined : word, harnessName(session.harness), machine, by && `for ${by}`].filter(Boolean).join(" · ")
   const entries = sessionMenuActions(session, selected, actions)
 
@@ -103,9 +103,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
               {child ? (
                 <>
                   <span className={cn("min-w-0 flex-1 truncate text-(length:--t-body)", needs ? "font-bold" : selected && "font-[650]")}><Pending pending={pending}>{title}</Pending></span>
-                  <div className={cn("flex max-w-[45%] shrink-0 items-center gap-(--s2) text-(length:--t-meta) tabular-nums", needs || working ? "font-semibold text-(--text)" : "text-(--text2)")}>
-                    {working && <Working label="Working" since={since} hideLabel />}<span className="truncate">{meta}</span>
-                  </div>
+                  <span className={cn("max-w-[45%] shrink-0 truncate text-(length:--t-meta) tabular-nums", needs ? "font-semibold text-(--text)" : "text-(--text2)")}>{meta}</span>
                 </>
               ) : (
                 <div className="min-w-0 flex-1">
