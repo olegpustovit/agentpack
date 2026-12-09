@@ -230,7 +230,7 @@ func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult
 			return ExecResult{}, errors.New("could not read this chat's Git identity")
 		}
 		if len(git) != 0 {
-			env = append(append([]string(nil), env...), git...)
+			env = markSessionEnv(env, append(append([]string(nil), env...), git...))
 		}
 	}
 	return s.staged.run(ctx, dir, env, req)

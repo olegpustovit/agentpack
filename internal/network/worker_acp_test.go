@@ -1718,6 +1718,41 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 	}
 }
 
+// A gateway restarted from a code mode chat shell once kept that chat's CODEX_CONFIG, so every later
+// Codex chat got its mcp_servers.playwright override and failed with "invalid transport".
+func TestGatewayStartedFromAChatDropsItsLaunchEnvironment(t *testing.T) {
+	home := t.TempDir()
+	launch := WorkerLaunch{Session: session.SessionInfo{ID: "session-env"}, Environment: []string{"KEEP=1", "CODEX_HOME=/old"}}
+	agent := exec.Command("agent")
+	agent.Env = append(slices.Clone(launch.Environment), "CODEX_HOME=/chat", `CODEX_CONFIG={"mcp_servers.playwright.enabled":false}`)
+	acpLaunch := base.ACPLaunch{Cmd: agent}
+	client := acp.NewHarnessClient(home, acp.NewEventLog(0), acp.NewBroker(nil, nil, nil, nil))
+	process, err := connectACP(t.Context(), launch, home, &acpLaunch, client, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = process.agentOutW.Close()
+	_ = process.clientInW.Close()
+	_ = process.stdin.Close()
+	<-process.adapted
+	for _, env := range [][]string{process.cmd.Env, process.shellEnv} {
+		t.Setenv("KEEP", "1")
+		for _, entry := range env {
+			name, value, _ := strings.Cut(entry, "=")
+			t.Setenv(name, value)
+		}
+		DropSharedEnv()
+		for _, name := range []string{"CODEX_CONFIG", "CODEX_HOME", "AGENTPACK_SESSION", "AGENTPACK_TRACE", sharedEnvMarker} {
+			if _, ok := os.LookupEnv(name); ok {
+				t.Fatalf("%s survived in a gateway started from the chat", name)
+			}
+		}
+		if os.Getenv("KEEP") != "1" {
+			t.Fatal("the gateway's own environment was dropped")
+		}
+	}
+}
+
 func TestDropSharedEnvRemovesAnAgentsSecrets(t *testing.T) {
 	t.Setenv("STRIPE_API_KEY", "sk")
 	t.Setenv("OTHER", "kept")

@@ -511,6 +511,11 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 		if launch.secretsHome != "" {
 			cmd.Env = append(cmd.Env, agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)...)
 		}
+		base := launch.Environment
+		if base == nil {
+			base = os.Environ()
+		}
+		cmd.Env, shellEnv = markSessionEnv(base, cmd.Env), markSessionEnv(base, shellEnv)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

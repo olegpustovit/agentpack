@@ -190,7 +190,7 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 	}
 	work, personal := newShellFixture(t), newShellFixture(t)
 	// Use one adapter/base environment for both shells, with the wrong inherited login.
-	base := append(append([]string(nil), work.shell.env...), "GH_TOKEN=fixture-ambient")
+	base := append(append([]string(nil), work.shell.env...), "GH_TOKEN=fixture-ambient", sharedEnvMarker+"=CODEX_CONFIG")
 	for id, fixture := range map[string]*shellFixture{"work": work, "personal": personal} {
 		fixture.shell.env = base
 		fixture.shell.secretsHome, fixture.shell.sessionID = home, id
@@ -198,9 +198,9 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 	}
 	check := func(f *shellFixture, identity string) {
 		t.Helper()
-		status, result, body := f.exec(t, ExecRequest{Cmd: "test \"$GH_TOKEN\" = fixture-" + identity + " && printf '%s' \"$GH_TOKEN\""})
+		status, result, body := f.exec(t, ExecRequest{Cmd: "test \"$GH_TOKEN\" = fixture-" + identity + " && test \"$AGENTPACK_SHARED_ENV\" = CODEX_CONFIG,GH_TOKEN && printf '%s' \"$GH_TOKEN\""})
 		if status != http.StatusOK || result.ExitCode != 0 || result.Output != "[redacted]" || strings.Contains(body, "fixture-"+identity) {
-			t.Fatal("command did not receive its chat's Git identity with redacted output")
+			t.Fatal("command did not receive its chat's Git identity, marked for DropSharedEnv, with redacted output")
 		}
 	}
 	check(work, "work")

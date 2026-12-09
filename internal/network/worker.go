@@ -326,6 +326,7 @@ func (worker *workerRuntime) startTerminal(ctx context.Context, validate func() 
 	if launch.Transport != "shell" {
 		command.Env = append(command.Env, agentSecretEnvironment(ctx, worker.home, filepath.Base(directory))...)
 	}
+	command.Env = markSessionEnv(environment, command.Env)
 	session, err := StartSession(command, rows, columns)
 	if session != nil {
 		session.shell = launch.Transport == "shell"
@@ -381,25 +382,48 @@ func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]str
 	event.Set("connections", secrets.Credentials) // IDs only; obs would redact a key named credentials
 	event.Fail(err)
 	event.End()
-	environment := make([]string, 0, len(secrets.Env)+1)
-	names := make([]string, 0, len(secrets.Env))
+	environment := make([]string, 0, len(secrets.Env))
 	for name, value := range secrets.Env {
 		environment = append(environment, name+"="+value)
-		names = append(names, name)
-	}
-	if len(names) > 0 {
-		slices.Sort(names)
-		environment = append(environment, sharedEnvMarker+"="+strings.Join(names, ","))
 	}
 	return environment, err
 }
 
-// sharedEnvMarker names the variables an agent got from shared secrets. The AGENTPACK_ prefix is
-// reserved, so no secret can set it.
+// sharedEnvMarker names the variables a session's agent or shell got beyond its gateway's environment:
+// shared secrets, the git identity and the harness launch (CODEX_CONFIG, CODEX_HOME). The AGENTPACK_
+// prefix is reserved, so no secret can set it.
 const sharedEnvMarker = "AGENTPACK_SHARED_ENV"
 
-// DropSharedEnv removes an agent's shared secrets from this process, so a gateway that an agent
-// started never hands them to other accounts' agents and shells.
+// markSessionEnv appends sharedEnvMarker to env, naming every variable env sets beyond base and every
+// name a marker already in env lists.
+func markSessionEnv(base, env []string) []string {
+	inherited := make(map[string]string, len(base))
+	for _, entry := range base {
+		name, value, _ := strings.Cut(entry, "=")
+		inherited[name] = value
+	}
+	var names []string
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if name == sharedEnvMarker {
+			names = append(names, strings.Split(value, ",")...)
+		} else if old, ok := inherited[name]; !ok || old != value {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if len(names) != 0 && names[0] == "" {
+		names = names[1:]
+	}
+	if len(names) == 0 {
+		return env
+	}
+	return append(env[:len(env):len(env)], sharedEnvMarker+"="+strings.Join(names, ","))
+}
+
+// DropSharedEnv removes what a session added to this process's environment, so a gateway started
+// from an agent or chat shell never hands its secrets, git identity or launch settings to other sessions.
 func DropSharedEnv() {
 	for name := range strings.SplitSeq(os.Getenv(sharedEnvMarker), ",") {
 		if name != "" {
