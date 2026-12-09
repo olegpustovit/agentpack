@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
@@ -26,20 +27,13 @@ func (g *Gateway) registerCrew(mux routeMux) {
 	g.crewService.Register(mux, g.crewWakes)
 }
 
-func (g *Gateway) CrewNode(ctx context.Context) (string, error) { return g.nodeID(ctx) }
-func (g *Gateway) CrewCaughtUp() bool                           { return g.caughtUp() }
+func (g *Gateway) CrewCaughtUp() bool { return g.stateCaughtUp(false) }
 
-func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, admit func(context.Context) (string, error), binding runtimecrew.Binding) (runtimecrew.Result, error) {
+func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, admit func(context.Context, string, string) (string, error), binding runtimecrew.Binding) (runtimecrew.Result, error) {
 	if g.mcp == nil {
 		return runtimecrew.Result{}, errors.New("crew runtime is not provisioned")
 	}
-	var runtime network.CrewRuntime
-	var err error
-	if provision := g.options.CrewRuntime; provision != nil {
-		runtime, err = provision(ctx, binding)
-	} else {
-		runtime, err = g.crewRuntime(ctx, agent.Harness, binding)
-	}
+	name, runtime, err := g.crewTurnRuntime(ctx, agent.Harness, binding)
 	if err != nil {
 		return runtimecrew.Result{}, err
 	}
@@ -48,13 +42,36 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, admit 
 		return runtimecrew.Result{}, err
 	}
 	defer revoke()
-	return network.RunCrewTurn(ctx, g.options.Home, agent.Harness, agent.Model, func(ctx context.Context) ([]sdkacp.ContentBlock, error) {
-		prompt, err := admit(ctx)
+	return network.RunCrewTurn(ctx, g.options.Home, name, agent.Model, func(ctx context.Context, model string) ([]sdkacp.ContentBlock, error) {
+		prompt, err := admit(ctx, name, model)
 		if err != nil {
 			return nil, err
 		}
 		return []sdkacp.ContentBlock{sdkacp.TextBlock(prompt)}, nil
 	}, binding, access, runtime)
+}
+
+var errCrewSignedOut = errors.New("crew harness is not signed in")
+
+func (g *Gateway) crewTurnRuntime(ctx context.Context, name string, binding runtimecrew.Binding) (string, network.CrewRuntime, error) {
+	names := []string{name}
+	if name == "" {
+		names = []string{"claude", "codex"}
+	}
+	for _, candidate := range names {
+		if !runtimecrew.Supported(candidate) {
+			continue
+		}
+		if provision := g.options.CrewRuntime; provision != nil {
+			runtime, err := provision(ctx, binding)
+			return candidate, runtime, err
+		}
+		runtime, err := g.crewRuntime(ctx, candidate, binding)
+		if name != "" || !errors.Is(err, errCrewSignedOut) {
+			return candidate, runtime, err
+		}
+	}
+	return "", network.CrewRuntime{}, errors.New("no supported crew harness is signed in")
 }
 
 // crewRuntime lends the mesh-wide harness sign-in only to the enabled owner: agent sign-ins are
@@ -86,8 +103,13 @@ func (g *Gateway) crewRuntime(ctx context.Context, name string, binding runtimec
 			return network.CrewRuntime{}, err
 		}
 	}
-	if len(data) == 0 {
-		return network.CrewRuntime{}, errors.New("crew harness is not signed in")
+	if len(data) == 0 || entry.Login.ValidCredential != nil && !entry.Login.ValidCredential(data) {
+		return network.CrewRuntime{}, errCrewSignedOut
+	}
+	if entry.Login.FreshnessExpires && entry.Login.Freshness != nil {
+		if expires := entry.Login.Freshness(data); !expires.IsZero() && !expires.After(time.Now()) {
+			return network.CrewRuntime{}, errCrewSignedOut
+		}
 	}
 	return network.NewCrewRuntime(func() (harness.CrewProvision, error) {
 		return entry.ProvisionCrew(ctx, data)
@@ -114,7 +136,7 @@ func (w *crewForwardResponse) WriteHeader(status int) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.ResponseWriter.WriteHeader(http.StatusServiceUnavailable)
-	network.WriteJSON(w.ResponseWriter, map[string]string{"error": "main_unavailable"})
+	network.WriteJSON(w.ResponseWriter, map[string]string{"error": "thread_offline"})
 }
 
 func (w *crewForwardResponse) Write(data []byte) (int, error) {

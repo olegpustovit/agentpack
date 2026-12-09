@@ -5,6 +5,7 @@ import {
   mergeOptimisticItem,
   olderThreadItems,
   openAsks,
+  optimisticMessage,
   readItem,
   readItemsPage,
   readPostItemResult,
@@ -169,6 +170,14 @@ describe("thread paging", () => {
   }
 
   const seqs = (items: CrewItem[]) => [items[0]?.seq, items.at(-1)?.seq, items.length]
+
+  test("a refetch renumbers a pending row without losing its operation ID", async () => {
+    serve(() => 2)
+    const queued = optimisticMessage({ id: "local-op", text: "queued" }, 2)
+    const refreshed = await refreshThreadItems("t", () => [queued])
+    expect(refreshed.items.map((row) => [row.seq, row.id])).toEqual([[1, "i1"], [2, "i2"], [3, "pending-local-op"]])
+    expect(refreshed.items.at(-1)).toMatchObject({ op_id: "local-op", pending: true })
+  })
 
   test("opens on the latest page, pages back, and keeps additions after a reload", async () => {
     let count = 201

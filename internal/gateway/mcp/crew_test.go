@@ -65,11 +65,15 @@ func TestCrewMCPIsolationAndBinding(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"ask_agent", "ask_owner", "forget", "handoff", "recall", "remember", "start_build"}) {
+	if !slices.Equal(names, []string{"ask_agent", "ask_owner", "forget", "handoff", "recall", "remember", "start_build", "update_charter"}) {
 		t.Fatalf("crew catalog = %v", names)
 	}
 	if w := call(crew.MCPPath, access.Token, recall, false); w.Code != 200 || !strings.Contains(w.Body.String(), "recalled") || host.calls != 1 {
 		t.Fatalf("crew call did not dispatch: %d %s", w.Code, w.Body)
+	}
+	charter := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"update_charter","arguments":{"handles":[]}}}`
+	if w := call(crew.MCPPath, access.Token, charter, false); w.Code != 200 || !strings.Contains(w.Body.String(), crew.ErrCharterOwnerTrigger.Error()) {
+		t.Fatalf("crew charter refusal: %d %s", w.Code, w.Body)
 	}
 	if w := call(crew.MCPPath, access.Token, execute, false); w.Code != 200 || !strings.Contains(w.Body.String(), "error") || host.calls != 1 {
 		t.Fatalf("ordinary execute leaked to crew: %d %s", w.Code, w.Body)
@@ -129,6 +133,9 @@ func (h *crewTestHost) ValidateCrewTurn(_ context.Context, binding crew.Binding)
 }
 
 func (h *crewTestHost) CallCrewTool(ctx context.Context, binding crew.Binding, tool string, in json.RawMessage) (json.RawMessage, error) {
+	if h.ValidateCrewTurn(ctx, binding) && tool == "update_charter" && string(in) == `{"handles":[]}` {
+		return nil, crew.ErrCharterOwnerTrigger
+	}
 	if !h.ValidateCrewTurn(ctx, binding) || tool != "recall" || string(in) != `{"query":"test"}` {
 		return nil, context.Canceled
 	}

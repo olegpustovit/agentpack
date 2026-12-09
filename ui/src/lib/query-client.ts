@@ -1,4 +1,4 @@
-import { isCancelledError, MutationCache, QueryCache, QueryClient } from "@tanstack/react-query"
+import { isCancelledError, MutationCache, QueryCache, QueryClient, type DataTag, type QueryKey } from "@tanstack/react-query"
 import { ApiError } from "./api"
 import { reportError } from "./telemetry"
 
@@ -18,4 +18,16 @@ export function createQueryClient() {
       },
     },
   })
+}
+
+// Roll back only while the cache still holds this intent's result.
+export function patchQuery<T>(client: QueryClient, queryKey: DataTag<QueryKey, T, unknown>, patch: (current: T) => T) {
+  void client.cancelQueries({ queryKey })
+  const previous = client.getQueryData<T>(queryKey)
+  if (previous === undefined) return
+  const optimistic = client.setQueryData<T>(queryKey, patch(previous))
+  return () => {
+    if (client.getQueryData(queryKey) === optimistic) client.setQueryData<T>(queryKey, previous)
+    else void client.invalidateQueries({ queryKey })
+  }
 }

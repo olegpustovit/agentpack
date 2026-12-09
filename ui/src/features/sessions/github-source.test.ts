@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import {
   filterGithubRepos,
   githubNote,
-  githubStartLabel,
   mergeGithubRepos,
   readGithubAccounts,
   readGithubBranches,
@@ -54,9 +53,7 @@ describe("github source helpers", () => {
     expect(filterGithubRepos(merged.repos, { query: "x", excludeOrigins: exclude }).map((repo) => repo.name)).toEqual(["new"])
   })
 
-  it("labels start and describes reuse vs clone", () => {
-    expect(githubStartLabel(false)).toBe("Clone and start chat")
-    expect(githubStartLabel(true)).toBe("Start chat")
+  it("describes checkout reuse and clone", () => {
     expect(githubNote(true, "Birch", "octo")).toContain("existing checkout")
     expect(githubNote(false, "Birch", "octo")).toContain("@octo")
   })

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { harnessName } from "@/lib/format"
 import { clock } from "@/lib/goal"
-import { useNow } from "@/lib/use-now"
+import { Working } from "@/components/kit/feedback"
 import { quiet, word } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import type { Subagent, ThreadItem } from "./model"
@@ -25,11 +25,10 @@ function subagentTitle(subagent: Subagent, fallback?: string): string {
   return subagent.title || fallback || "Subagent"
 }
 
-// Summary line: "✓ 41s · 18 tools · 22k tokens" once done, live counters while running.
-function subagentStats(subagent: Subagent, now: number): string {
-  const end = subagent.endTs ?? now
+function subagentStats(subagent: Subagent): string {
+  const end = subagent.endTs
   const parts = [
-    subagent.startedTs !== undefined ? clock(Math.max(0, end - subagent.startedTs)) : undefined,
+    subagent.startedTs !== undefined && end !== undefined ? clock(Math.max(0, end - subagent.startedTs)) : undefined,
     // A helper chat's tools are in its own chat, not counted here.
     subagent.id.startsWith("helper:") ? undefined : `${subagent.tools} ${subagent.tools === 1 ? "tool" : "tools"}`,
     subagent.tokens ? `${compactCount(subagent.tokens)} tokens` : undefined,
@@ -55,20 +54,21 @@ export function SubagentCard({
   onStop?: () => void
 }) {
   const running = subagentRunning(subagent)
-  const now = useNow(running)
   const pending = subagentPending(subagent)
   const title = subagentTitle(subagent, toolTitle)
   const harness = subagent.harness || parentHarness
+  const name = harness && harnessName(harness)
   const failed = subagent.stopReason === "error"
-  const cancelled = subagent.stopReason === "cancelled"
   return (
     <div data-slot="subagent-card" data-state={pending ? "requires_action" : subagent.state} className="border-s-2 border-(--edge) ps-(--s5)">
       <div className="flex min-h-(--row-list) items-center gap-(--s5)">
         <div className="min-w-0 flex-1">
           <p className="truncate text-(length:--t-body) font-semibold text-(--text)">{title}</p>
-          <p className="truncate text-(length:--t-meta) text-(--text2) tabular-nums">
-            {[harness && harnessName(harness), subagent.thread.needs_you ? "needs you" : running ? (subagent.lastTool ? `now: ${subagent.lastTool}` : "working") : failed ? "failed" : cancelled ? "stopped" : "done", subagentStats(subagent, now)].filter(Boolean).join(" · ")}
-          </p>
+          {running && !subagent.thread.needs_you ? !pending && <Working label={[name, subagent.lastTool ? `now: ${subagent.lastTool}` : "working"].filter(Boolean).join(" · ")} since={subagent.startedTs} /> : (
+            <p className="truncate text-(length:--t-meta) text-(--text2) tabular-nums">
+              {[name, subagent.thread.needs_you ? "needs you" : failed ? "failed" : subagent.stopReason === "cancelled" ? "stopped" : "done", subagentStats(subagent)].filter(Boolean).join(" · ")}
+            </p>
+          )}
         </div>
         {onOpen && <button type="button" aria-label={`Open ${title}`} className={cn(word, "shrink-0 self-center")} onClick={onOpen}>Open</button>}
         {running && onStop && subagent.cancellable && <button type="button" aria-label={`Stop ${title}`} className={cn(quiet, "shrink-0")} onClick={onStop}>Stop</button>}

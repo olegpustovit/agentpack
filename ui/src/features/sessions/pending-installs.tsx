@@ -1,7 +1,7 @@
-import { ApiError, errorText } from "@/lib/api"
+import { ApiError, errorText, LOCAL, traceOf } from "@/lib/api"
 import { useState, type FormEvent } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Banner, Spinner } from "@/components/kit/feedback"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
@@ -9,6 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { projectsQuery, sessionsQuery } from "@/features/sessions/queries"
 import type { Draft } from "@/lib/api-types"
+import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { affectedAgentLabels, canApplyDraft } from "./install-state"
 import type { LibraryInput } from "./package-model"
@@ -51,20 +52,23 @@ export function PendingInstalls() {
   const [reviewing, setReviewing] = useState<Draft>()
   const [discarding, setDiscarding] = useState<Draft>()
   const queryClient = useQueryClient()
-  const discard = useMutation({
-    mutationFn: (id: string) => discardDraft(id),
-    onSuccess: async () => {
+  const discard = useIntent({
+    apply: (id: string) => {
+      void queryClient.cancelQueries({ queryKey: draftsQuery.queryKey })
       setDiscarding(undefined)
+      const removed = queryClient.getQueryData(draftsQuery.queryKey)?.find((draft) => draft.id === id)
+      queryClient.setQueryData(draftsQuery.queryKey, (drafts) => drafts?.filter((draft) => draft.id !== id))
+      return () => { if (removed) queryClient.setQueryData(draftsQuery.queryKey, (drafts) => [...(drafts ?? []), removed]) }
+    },
+    request: (id: string) => discardDraft(id),
+    accepted: async () => {
       await queryClient.invalidateQueries({ queryKey: draftsQuery.queryKey })
       hud.success("Pending change discarded")
     },
-    onError: (error, id) => {
-      setDiscarding(undefined)
-      hud.error(`Couldn't discard the pending change: ${errorText(error)}`, () => discard.mutate(id))
-    },
+    failed: (error, _, retry) => hud.error("Couldn't discard the pending change: " + errorText(error), retry, error),
   })
 
-  if (drafts.error) return <Banner tone="danger">{`Pending changes unavailable: ${errorText(drafts.error)}`}</Banner>
+  if (drafts.error) return <Banner tone="danger">Couldn't load pending changes. <button type="button" onClick={() => void drafts.refetch()}>Retry</button>{traceOf(drafts.error) && <> · Trace {traceOf(drafts.error)}</>}</Banner>
   const list = drafts.data ?? []
   if (list.length === 0) return null
 
@@ -145,16 +149,14 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
   const activeDigest = current?.diff?.preview_digest
 
   async function recheck() {
-    const fresh = await review.refetch()
+    const fresh = await review.refetch({ cancelRefetch: false })
     if (!fresh.isError) setChangedSinceReview(activeDigest !== undefined && fresh.data?.diff?.preview_digest !== activeDigest)
   }
 
-  const apply = useMutation({
-    mutationFn: async () => {
-      if (!activeDigest) throw new Error("Needs update")
-      const { data: fresh, isError } = await review.refetch()
-      if (isError) return "changed" as const
-      if (fresh?.diff?.preview_digest !== activeDigest) {
+  const apply = useIntent({
+    request: async ({ restart, digest }: { restart: boolean; digest: string }) => {
+      const { data: fresh } = await review.refetch({ cancelRefetch: false, throwOnError: true })
+      if (fresh?.diff?.preview_digest !== digest) {
         setChangedSinceReview(true)
         return "changed" as const
       }
@@ -162,7 +164,7 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
         throw new Error(fresh.reason || "This pending change can't be applied now. Review the destination again.")
       }
       try {
-        await applyDraft(draft, restart, activeDigest)
+        await applyDraft(draft, restart, digest)
         return "applied" as const
       } catch (error) {
         if (error instanceof ApiError && error.status === 409) {
@@ -173,38 +175,34 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
         throw error
       }
     },
-    onSuccess: async (outcome) => {
+    accepted: async (outcome) => {
       if (outcome === "changed") return
       await queryClient.invalidateQueries({ queryKey: draftsQuery.queryKey })
       await queryClient.invalidateQueries({ queryKey: projectsQuery(draft.node).queryKey })
       hud.success(draft.pack_id ? "Agentpack restored" : "Package installed")
       onDone()
     },
+    failed: (error, _, retry) => hud.error(`Couldn't apply the pending change. ${errorText(error)}`, retry, error),
   })
 
   const ready = current !== undefined && !review.isError && canApplyDraft(current)
   const needsUpdate = current?.ready === true && !activeDigest
   const label = draft.pack_id ? "Restore" : "Install"
-  const busy = draft.pack_id ? "Restoring…" : "Installing…"
+  const reviewTrace = traceOf(review.error)
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (ready && !review.isFetching && !apply.isPending) apply.mutate()
+    if (ready && activeDigest && !apply.isPending) apply.mutate({ restart, digest: activeDigest })
   }
 
   return (
     <form onSubmit={submit} className="contents">
-      <SheetTitle>{review.isPending ? "Checking pending change" : ready ? "Review pending change" : "Draft needs attention"}</SheetTitle>
+      <SheetTitle>{current && !ready ? "Draft needs attention" : "Review pending change"}</SheetTitle>
       <SheetDescription>{`${title} · ${machineName} · ${draft.directory}`}</SheetDescription>
       {changedSinceReview && (
         <Banner tone="warn">Changed since you reviewed. Check the updated changes below and confirm again.</Banner>
       )}
-      {review.isPending && (
-        <div className="flex items-center gap-(--s2) text-(--fg2)">
-          <Spinner />
-          Checking the destination…
-        </div>
-      )}
+      {review.isPending && <RowSkeleton lines={2} />}
       {current?.ready && !current.pins_match ? (
         <Banner tone="warn">Destination pins changed since the draft was saved. Review the current changes below.</Banner>
       ) : current && (
@@ -213,22 +211,22 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
       {needsUpdate && <Banner tone="warn">Needs update. Update the destination gateway to apply this draft.</Banner>}
       {current?.diff && <DiffList diff={current.diff} />}
       {ready && draft.pack_id && (
-        <RestoreRestartChoice machine={draft.node} directory={draft.directory} restart={restart} disabled={apply.isPending} onChange={setRestart} />
+        <RestoreRestartChoice machine={draft.node} directory={draft.directory} restart={restart} onChange={setRestart} />
       )}
       {ready && !draft.pack_id && (
-        <label className="flex min-h-6 items-center gap-(--s3) text-(length:--fs-sm) max-[760px]:min-h-(--ctl)">
-          <Checkbox checked={restart} disabled={apply.isPending} onCheckedChange={setRestart} />
+        <label className="flex min-h-6 items-center gap-(--s3) text-(length:--fs-sm) max-[760px]:min-h-11">
+          <Checkbox checked={restart} onCheckedChange={setRestart} />
           Restart affected agents after install
         </label>
       )}
-      {review.error && <FieldError>{`Couldn't check this pending change: ${errorText(review.error)}`}</FieldError>}
-      {apply.error && <FieldError>{apply.error.message}</FieldError>}
+      {review.error && <FieldError>Couldn't check this pending change. {errorText(review.error)}{reviewTrace && <> · Trace <code>{reviewTrace}</code></>}</FieldError>}
+      {apply.isPending && <Working label={draft.pack_id ? "Restoring agentpack" : "Installing package"} since={apply.submittedAt} />}
       <SheetActions>
-        <Button type="button" disabled={review.isFetching || apply.isPending} onClick={() => void recheck()}>
-          {review.isFetching ? "Checking…" : "Review again"}
+        <Button type="button" onClick={() => void recheck()}>
+          {review.isError ? "Retry" : "Review again"}
         </Button>
-        <Button type="submit" variant="primary" disabled={!ready || review.isFetching || apply.isPending}>
-          {apply.isPending ? busy : changedSinceReview ? `Confirm ${label.toLowerCase()}` : label}
+        <Button type="submit" variant="primary" disabled={!ready}>
+          <Pending pending={apply.isPending}>{changedSinceReview ? `Confirm ${label.toLowerCase()}` : label}</Pending>
         </Button>
       </SheetActions>
     </form>
@@ -236,18 +234,20 @@ function DraftReviewForm({ draft, title, machineName, onDone }: { draft: Draft; 
 }
 
 function RestoreRestartChoice({
-  machine, directory, restart, disabled, onChange,
+  machine, directory, restart, onChange,
 }: {
   machine: string
   directory: string
   restart: boolean
-  disabled: boolean
   onChange: (restart: boolean) => void
 }) {
   const sessions = useReplicatedQueries(sessionsQuery)
+  const queryClient = useQueryClient()
   const target = sessions.byMachine[machine]
   const agents = affectedAgentLabels(target?.data ?? [], directory)
   const checking = target?.pending ?? sessions.firstLoadPending
+  const error = target?.error ?? sessions.errors[LOCAL]
+  const trace = traceOf(error)
   return (
     <div className="flex min-w-0 flex-col gap-(--s2) text-(length:--fs-sm)">
       {agents.length > 0 && (
@@ -258,10 +258,13 @@ function RestoreRestartChoice({
           </ul>
         </section>
       )}
-      {checking && <p className="text-(--fg2)">Checking affected sessions…</p>}
-      {target?.error && <FieldError>{`Couldn't check affected sessions: ${errorText(target.error)}`}</FieldError>}
-      <label className="flex min-h-6 items-center gap-(--s3) max-[760px]:min-h-(--ctl)">
-        <Checkbox checked={restart} disabled={disabled || checking || Boolean(target?.error)} onCheckedChange={onChange} />
+      {checking && !target?.data && <RowSkeleton />}
+      {error && <div className="flex flex-wrap items-center gap-(--s2)">
+        <FieldError>Couldn't check affected sessions. {errorText(error)}{trace && <> · Trace <code>{trace}</code></>}</FieldError>
+        <Button type="button" size="sm" onClick={() => void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })}>Retry</Button>
+      </div>}
+      <label className="flex min-h-6 items-center gap-(--s3) max-[760px]:min-h-11">
+        <Checkbox checked={restart} onCheckedChange={onChange} />
         Restart affected agents after restore
       </label>
     </div>

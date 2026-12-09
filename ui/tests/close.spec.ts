@@ -60,6 +60,40 @@ test("closing a busy chat first names the agent that will stop", async ({ page }
   await expect.poll(() => requests.filter((request) => request.method !== "GET").map((request) => request.path)).toContain("/api/sessions/busy")
 })
 
+test("the close shortcut works from the stopped chat's composer", async ({ page }) => {
+  const requests = await mockAPI(page)
+  let closed = false
+  const parent = { ...chat, id: "parent", name: "Parent chat" }
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [parent, { ...chat, parent_id: parent.id, closed_at: closed ? closedAt : undefined }] }))
+  await page.route("**/api/sessions/local-one", (route) => {
+    if (route.request().method() === "PATCH") closed = route.request().postDataJSON().closed
+    return route.fallback()
+  })
+  await page.goto("/sessions/local/local-one")
+  const list = page.getByRole("navigation", { name: "Chats" })
+  await list.getByRole("button", { name: /1 chat/ }).click()
+  const row = list.getByRole("link", { name: /Release review/ })
+  await expect(row).toBeVisible()
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("draft")
+  await composer.press("End")
+  await composer.press("Backspace")
+  await expect(composer).toHaveValue("draf")
+  await composer.press("ControlOrMeta+Backspace")
+  await expect.poll(() => requests.find((request) => request.method === "PATCH")?.body).toEqual({ closed: true })
+  await expect(row).toHaveCount(0)
+})
+
+test("the close shortcut can stop a chat that is still starting", async ({ page }) => {
+  const requests = await mockAPI(page)
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...chat, id: "starting", ended_at: undefined, conversation_state: "starting" }] }))
+  await page.goto("/sessions/local/starting")
+  const row = page.getByRole("navigation", { name: "Chats" }).getByRole("link", { name: /Release review/ })
+  await row.press("ControlOrMeta+Delete")
+  await page.getByRole("alertdialog").getByRole("button", { name: "Stop and Close" }).click()
+  await expect.poll(() => requests.find((request) => request.method === "PATCH")?.body).toEqual({ closed: true })
+})
+
 test("a closed chat is readable when opened by URL", async ({ page }) => {
   await mockAPI(page)
   await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...chat, closed_at: closedAt }] }))

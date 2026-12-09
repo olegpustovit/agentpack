@@ -106,7 +106,7 @@ func (s *Service) routeTool(ctx context.Context, b runtimecrew.Binding, name str
 			}
 		}
 		item := state.CrewItem{Kind: "question", OpID: "question:" + b.TurnID, ReplyTo: turn.TriggerSeq, Body: jsonBody(map[string]any{"question": req.Question, "options": req.Options, "turn_id": b.TurnID})}
-		_, err = s.store.FinishCrewTurnAndAppend(ctx, b.AccountID, b.TurnID, turn.Epoch, b.Attempt, state.CrewTurnExecution{Status: "needs_you"}, time.Now(), item)
+		_, err = s.store.FinishCrewTurnAndAppend(ctx, b.AccountID, b.TurnID, b.Attempt, state.CrewTurnExecution{Status: "needs_you"}, time.Now(), item)
 		if err == nil {
 			s.cancelThread(b.ThreadID)
 		}

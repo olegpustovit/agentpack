@@ -43,15 +43,21 @@ func (g *Gateway) serveAgentSnapshot(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	harness := query.Get("harness")
+	const hasChoices = `(coalesce(json_array_length(snapshot,'$.config.configOptions'),0)>0
+		OR coalesce(json_array_length(snapshot,'$.config.modes.availableModes'),0)>0)`
 	var body string
-	err := g.store.Reader.QueryRowContext(ctx, `SELECT snapshot FROM agent_snapshots
+	var hasOptions bool
+	err := g.store.Reader.QueryRowContext(ctx, `SELECT snapshot,`+hasChoices+` FROM agent_snapshots
 		WHERE node_id=? AND harness=? AND definition_root=? AND mode=? ORDER BY updated_at DESC,agent_version DESC LIMIT 1`,
-		owner, harness, query.Get("definition_root"), network.CmpOr(query.Get("mode"), "default")).Scan(&body)
-	if errors.Is(err, sql.ErrNoRows) && query.Get("model_fallback") == "1" {
-		// Commands can come from project-local skills, so only exact snapshots supply them.
-		err = g.store.Reader.QueryRowContext(ctx, `SELECT json_object('config',json_extract(snapshot,'$.config'))
-			FROM agent_snapshots WHERE node_id=? AND harness=? AND json_array_length(snapshot,'$.config.configOptions')>0
-			ORDER BY updated_at DESC,agent_version DESC LIMIT 1`, owner, harness).Scan(&body)
+		owner, harness, query.Get("definition_root"), network.CmpOr(query.Get("mode"), "default")).Scan(&body, &hasOptions)
+	if !hasOptions && (err == nil || errors.Is(err, sql.ErrNoRows)) && query.Get("model_fallback") == "1" {
+		// Commands belong to the exact project, even when its options come from a different one.
+		fallbackErr := g.store.Reader.QueryRowContext(ctx, `SELECT json_set(?, '$.config', json_extract(snapshot,'$.config'))
+			FROM agent_snapshots WHERE node_id=? AND harness=? AND `+hasChoices+`
+			ORDER BY updated_at DESC,agent_version DESC LIMIT 1`, network.CmpOr(body, "{}"), owner, harness).Scan(&body)
+		if !errors.Is(fallbackErr, sql.ErrNoRows) {
+			err = fallbackErr
+		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		network.WriteJSON(w, nil)
@@ -66,18 +72,22 @@ func (g *Gateway) serveAgentSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) serveWantedConfig(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
-	if record, err := g.workerRecord(ctx, id); err == nil {
+	if record, err := g.workerRecord(ctx, id); err == nil && record.Session.EndedAt.IsZero() {
 		if session.AuthorizeWrite(w, r, record.Session) {
 			network.ProxyWorkerConversation(w, r, record, "/config")
 		}
 		return
 	}
 	info, err := session.StoredSession(ctx, g.store.Reader, id)
-	if err != nil || !network.ValidSessionID(id) || info.Transport != "acp" || info.ConversationState != "starting" || !info.EndedAt.IsZero() {
+	if err != nil || !network.ValidSessionID(id) || info.Transport != "acp" {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
 	if !session.AuthorizeWrite(w, r, info) {
+		return
+	}
+	if info.ConversationState != "starting" && info.EndedAt.IsZero() {
+		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
 	var input network.ConfigSelection
@@ -98,7 +108,7 @@ func (g *Gateway) serveWantedConfig(w http.ResponseWriter, r *http.Request) {
 		network.ConfigWriteError(w, r, err)
 		return
 	}
-	if record, err := g.workerRecord(ctx, id); err == nil {
+	if record, err := g.workerRecord(ctx, id); err == nil && record.Session.EndedAt.IsZero() {
 		_ = lock.Close()
 		r.Body = io.NopCloser(bytes.NewReader(network.MustRawJSON(input)))
 		if session.AuthorizeWrite(w, r, record.Session) {

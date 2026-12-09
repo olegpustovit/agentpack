@@ -1,4 +1,8 @@
-import { type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { errorText, traceOf } from "@/lib/api";
+import { clock } from "@/lib/goal";
+import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 
 // A sentence and its action. Tones differ by weight and word colour; no box, no icon.
@@ -18,6 +22,15 @@ export function Banner({ tone = "info", action, children, className }: { tone?: 
   );
 }
 
+export function LoadError({ what, error, retry, className }: { what: string; error: unknown; retry: () => void; className?: string }) {
+  const trace = traceOf(error)
+  return (
+    <Banner tone="danger" className={className} action={<Button variant="ghost" onClick={retry}>Retry</Button>}>
+      {`Couldn't load ${what}: ${errorText(error)}`} {trace && <code>{trace}</code>}
+    </Banner>
+  )
+}
+
 // `icon` is accepted and ignored.
 export function Empty({ title, children, className }: { icon?: ReactNode; title: string; children: ReactNode; className?: string }) {
   return (
@@ -28,22 +41,20 @@ export function Empty({ title, children, className }: { icon?: ReactNode; title:
   );
 }
 
-// No skeleton bars: a 2px line, only once a wait passes 400ms.
 export function RowSkeleton({ className }: { lines?: 1 | 2; className?: string }) {
-  return <div aria-hidden className={cn("progress-line", className)} />;
+  return <div aria-hidden className={cn("row-skeleton max-w-full", className)} />;
 }
 
-export function Spinner({ className, ...props }: ComponentProps<"span">) {
+export function Working({ label, since, className, hideLabel }: { label: string; since?: number; className?: string; hideLabel?: boolean }) {
+  const [mountedAt] = useState(Date.now);
+  const now = useNow(true);
   return (
-    <span role="status" aria-label="Loading" className={cn("inline-block w-6", className)} {...props}>
-      <span aria-hidden className="progress-line" />
+    <span role="status" data-slot="thread-working" className={cn("flex min-w-0 items-center gap-(--s3) text-(length:--t-meta) text-(--text2)", className)}>
+      <span aria-hidden className="progress-line w-6 shrink-0" />
+      <span className={hideLabel ? "sr-only" : "min-w-0 truncate"}>{label}</span>
+      <span aria-hidden className="shrink-0 tabular-nums">{clock(Math.max(0, now - (since ?? mountedAt)))}</span>
     </span>
   );
-}
-
-// The polite status line: startup and machine discovery announce through it.
-export function Announcement({ className, children }: { className?: string; children: ReactNode }) {
-  return <p role="status" className={cn("min-w-0 truncate text-(length:--fs-sm) text-(--fg2)", className)}>{children}</p>;
 }
 
 export function Kbd({ className, ...props }: ComponentProps<"kbd">) {
@@ -52,5 +63,14 @@ export function Kbd({ className, ...props }: ComponentProps<"kbd">) {
       className={cn("font-(family-name:--mono) text-(length:--fs-xs) text-(--fg3)", className)}
       {...props}
     />
+  );
+}
+
+// The person's own result, already in place while the server catches up (ui/STATES.md: Pending).
+export function Pending({ pending, children, className }: { pending: boolean; children: ReactNode; className?: string }) {
+  return (
+    <span data-pending={pending || undefined} aria-busy={pending || undefined} className={cn("transition-opacity", pending && "opacity-60", className)}>
+      {children}
+    </span>
   );
 }

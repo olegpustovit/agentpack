@@ -1,8 +1,8 @@
 import { useDeferredValue, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { DataGrid, DataGridCell, DataGridHead, DataGridHeaderCell, DataGridRow } from "@/components/kit/data"
-import { Empty, RowSkeleton } from "@/components/kit/feedback"
+import { LoadError, Empty, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { FieldError, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
 import { SearchField, SegmentedControl, SegmentedControlItem } from "@/components/kit/list"
 import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { api, errorText, LOCAL, routeMissing } from "@/lib/api"
+import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import {
   chatRoles,
@@ -38,7 +39,7 @@ import {
   type OmpSetting,
   type OmpSettings,
 } from "./omp-model"
-import { LoadError, Pane } from "./panes"
+import { Pane } from "./panes"
 
 type Role = { id: string; name: string }
 type Availability = { id: string; name: string; models?: OmpModel[]; needsUpdate: boolean }
@@ -56,14 +57,16 @@ const switchingRows: OmpSetting[] = [
 function useOmpSetting(key: string) {
   const queryClient = useQueryClient()
   const path = `/api/omp/settings/${encodeURIComponent(key)}` as const
-  return useMutation<unknown, Error, { value?: unknown }>({
-    mutationFn: ({ value }) => (value === undefined ? api(path, { method: "DELETE" }) : api(path, { method: "PUT", body: { value } })),
-    onSuccess: async (_response, { value }) => {
+  return useIntent({
+    scope: { id: `omp-setting:${key}` },
+    request: ({ value }: { value?: unknown }) => (value === undefined ? api(path, { method: "DELETE" }) : api(path, { method: "PUT", body: { value } })),
+    accepted: async (_response, { value }) => {
       const queryKey = ompSettingsQuery(LOCAL).queryKey
       await queryClient.cancelQueries({ queryKey })
       queryClient.setQueryData(queryKey, (old) => old && withOverride(old, key, value))
       await queryClient.invalidateQueries({ queryKey })
     },
+    failed: (error, _, retry) => hud.error(`Couldn’t change ${key}. ${errorText(error)}`, retry, error),
   })
 }
 
@@ -167,8 +170,9 @@ function SettingRow({ setting, settings }: { setting: OmpSetting; settings: OmpS
   const save = useOmpSetting(setting.key)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<{ value: unknown } | null>(null)
-  const value = effectiveValue(settings, setting.key) ?? setting.default
-  const hasOverride = isChanged(settings, setting.key)
+  const shown = save.isPending && save.input ? withOverride(settings, setting.key, save.input.value) : settings
+  const value = effectiveValue(shown, setting.key) ?? setting.default
+  const hasOverride = isChanged(shown, setting.key)
   const scalar = ["boolean", "enum", "number", "string"].includes(setting.type)
   const typed = setting.type === "number" || (setting.type === "string" && !isRoleReference(value) && !isRoleReference(setting.default))
   const number = setting.type === "number"
@@ -176,10 +180,11 @@ function SettingRow({ setting, settings }: { setting: OmpSetting; settings: OmpS
   const id = `omp-${setting.key}`
   function commit(next?: unknown) {
     if (next !== undefined && Object.is(next, value)) return setDraft(null)
-    save.mutate({ value: next }, { onSuccess: () => setDraft(null) })
+    const submitted = draft
+    save.mutate({ value: next }, undefined, { onSuccess: () => setDraft((current) => current === submitted ? null : current) })
   }
   function commitDraft() {
-    if (draft === null || invalidNumber || save.isPending) return
+    if (draft === null || invalidNumber) return
     commit(number ? Number(draft.value) : draft.value)
   }
   return (
@@ -188,23 +193,23 @@ function SettingRow({ setting, settings }: { setting: OmpSetting; settings: OmpS
       htmlFor={id}
       description={<>
         {setting.description}
-        <SettingValues settings={settings} settingKey={setting.key} fallback={setting.default} />
+        <SettingValues settings={shown} settingKey={setting.key} fallback={setting.default} />
       </>}
-      detail={(invalidNumber || save.error) && <FieldError id={`${id}-error`}>{invalidNumber ? "Enter a valid number." : errorText(save.error)}</FieldError>}
+      detail={invalidNumber && <FieldError id={`${id}-error`}>Enter a valid number.</FieldError>}
     >
-      {hasOverride && <Button variant="ghost" size="sm" className="text-(--accent)" aria-label={`Reset ${setting.label}`} disabled={save.isPending} onClick={() => commit()}>Reset</Button>}
+      {hasOverride && <Button variant="ghost" size="sm" className="text-(--accent)" aria-label={`Reset ${setting.label}`} onClick={() => commit()}>Reset</Button>}
       {scalar ? (
         <form className="contents" onSubmit={(event) => { event.preventDefault(); commitDraft() }} onBlur={() => typed && commitDraft()}>
-          <SettingControl id={id} setting={setting} value={draft?.value ?? value} invalid={invalidNumber} disabled={save.isPending} edit={(next) => {
+          <Pending pending={save.isPending}><SettingControl id={id} setting={setting} value={draft?.value ?? value} invalid={invalidNumber} edit={(next) => {
             if (save.error) save.reset()
             if (typed) setDraft({ value: next })
             else commit(next)
-          }} />
+          }} /></Pending>
         </form>
       ) : (
         <>
           <span className="max-w-48 truncate text-(length:--fs-sm)">{valueLabel(value)}</span>
-          <Button id={id} size="sm" disabled={save.isPending} onClick={() => { save.reset(); setEditing(true) }}>Edit…</Button>
+          <Button id={id} size="sm" onClick={() => { save.reset(); setEditing(true) }}>Edit…</Button>
           <Sheet open={editing} onOpenChange={setEditing}>
             {editing && <ValueEditor setting={setting} value={value} save={save} onDone={() => setEditing(false)} />}
           </Sheet>
@@ -214,9 +219,9 @@ function SettingRow({ setting, settings }: { setting: OmpSetting; settings: OmpS
   )
 }
 
-function SettingControl({ id, setting, value, invalid, disabled, edit }: { id: string; setting: OmpSetting; value: unknown; invalid: boolean; disabled: boolean; edit: (value: unknown) => void }) {
+function SettingControl({ id, setting, value, invalid, edit }: { id: string; setting: OmpSetting; value: unknown; invalid: boolean; edit: (value: unknown) => void }) {
   if (setting.type === "boolean") {
-    return <Switch id={id} aria-label={setting.label} checked={value === true} disabled={disabled} onCheckedChange={edit} />
+    return <Switch id={id} aria-label={setting.label} checked={value === true} onCheckedChange={edit} />
   }
   if (setting.type === "enum") {
     const options = setting.values ?? (value === undefined ? [] : [value])
@@ -226,7 +231,6 @@ function SettingControl({ id, setting, value, invalid, disabled, edit }: { id: s
           label={setting.label}
           value={String(value ?? "")}
           items={options.map((option) => ({ value: String(option), label: String(option) }))}
-          disabled={disabled}
           onValueChange={(next) => edit(options.find((option) => String(option) === next) ?? next)}
         />
       </div>
@@ -237,7 +241,7 @@ function SettingControl({ id, setting, value, invalid, disabled, edit }: { id: s
     if (typeof value === "string" && !items.some((item) => item.value === value)) items.push({ value, label: value })
     return (
       <div className="w-40 max-w-full">
-        <PopupSelect label={setting.label} value={String(value ?? "")} items={items} disabled={disabled} onValueChange={edit} />
+        <PopupSelect label={setting.label} value={String(value ?? "")} items={items} onValueChange={edit} />
       </div>
     )
   }
@@ -251,7 +255,6 @@ function SettingControl({ id, setting, value, invalid, disabled, edit }: { id: s
       value={String(value ?? "")}
       aria-invalid={invalid}
       aria-describedby={invalid ? `${id}-error` : undefined}
-      disabled={disabled}
       onChange={(event) => edit(event.currentTarget.value)}
     />
   )
@@ -274,7 +277,7 @@ function ValueEditor({ setting, value, save, onDone }: { setting: OmpSetting; va
       }
     }
     setInvalid("")
-    save.mutate({ value: next }, { onSuccess: onDone })
+    save.mutate({ value: next }, undefined, { onSuccess: onDone })
   }
   const id = `omp-edit-${setting.key}`
   return (
@@ -299,9 +302,9 @@ function ValueEditor({ setting, value, save, onDone }: { setting: OmpSetting; va
           onChange={(event) => setText(event.currentTarget.value)}
           className="w-full resize-y border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none placeholder:text-(--fg3) focus:ring-2 focus:ring-(--accent-soft)"
         />
-        {(invalid || save.error) && <FieldError>{invalid || errorText(save.error)}</FieldError>}
+        {invalid && <FieldError>{invalid}</FieldError>}
         <SheetActions>
-          <Button type="submit" variant="primary" disabled={save.isPending}>Save</Button>
+          <Pending pending={save.isPending}><Button type="submit" variant="primary">Save</Button></Pending>
         </SheetActions>
       </form>
     </SheetContent>
@@ -374,9 +377,10 @@ function Machines({ provider, availability }: { provider: string; availability: 
 // A role reads like a System Settings popup row: name, then its model as a button that opens the browser.
 function RoleRow({ role, settings, catalog, availability, onChoose }: { role: Role; settings: OmpSettings; catalog: Map<string, OmpModel>; availability: Availability[]; onChoose: () => void }) {
   const reset = useOmpSetting(roleKey(role.id))
-  const current = parseRoleModel(effectiveValue(settings, roleKey(role.id)))
+  const shown = reset.isPending ? withOverride(settings, roleKey(role.id), undefined) : settings
+  const current = parseRoleModel(effectiveValue(shown, roleKey(role.id)))
   const name = current ? catalog.get(current.selector)?.name ?? current.selector : "Automatic"
-  const changed = isChanged(settings, roleKey(role.id))
+  const changed = isChanged(shown, roleKey(role.id))
   return (
     <FormRow
       label={<>{changed && <ChangedDot />}{role.name}</>}
@@ -388,14 +392,13 @@ function RoleRow({ role, settings, catalog, availability, onChoose }: { role: Ro
           size="sm"
           className="text-(--accent)"
           aria-label={`Reset ${role.name}`}
-          disabled={reset.isPending}
-          onClick={() => reset.mutate({}, { onError: (error) => hud.error(`Couldn't reset the ${role.name} role: ${errorText(error)}`, () => reset.mutate({})) })}
+          onClick={() => reset.mutate({})}
         >
           Reset
         </Button>
       )}
       <Button aria-label={`${role.name} model`} className="max-w-80 justify-between gap-(--s3)" onClick={onChoose}>
-        <span className={current ? "truncate" : "truncate text-(--fg2)"}>{name}</span>
+        <Pending pending={reset.isPending} className={current ? "truncate" : "truncate text-(--fg2)"}>{name}</Pending>
         {current?.level && <Level level={current.level} />}
       </Button>
     </FormRow>
@@ -489,11 +492,12 @@ function ModelBrowser({ role, settings, catalog, availability, onDone }: { role:
           <span>{picked ? "This model has no thinking levels." : "Choose a model."}</span>
         )}
       </div>
-      {save.error && <FieldError>{errorText(save.error)}</FieldError>}
       <SheetActions>
-        <Button variant="primary" disabled={!pick || save.isPending} onClick={() => pick && save.mutate({ value: formatRoleModel(pick, usable) }, { onSuccess: onDone })}>
-          {`Use for ${role.name}`}
-        </Button>
+        <Pending pending={save.isPending}>
+          <Button variant="primary" disabled={!pick} onClick={() => pick && save.mutate({ value: formatRoleModel(pick, usable) }, undefined, { onSuccess: onDone })}>
+            {`Use for ${role.name}`}
+          </Button>
+        </Pending>
       </SheetActions>
     </SheetContent>
   )

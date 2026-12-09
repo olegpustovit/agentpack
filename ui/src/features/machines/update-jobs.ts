@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
 import type { QueryClient } from "@tanstack/react-query"
+import { api, errorText, traceOf } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { onSignOut } from "@/lib/persist"
 import { machineInfoQuery, machineUpdateQuery, type MachineUpdateStatus } from "./queries"
@@ -12,6 +13,7 @@ export type UpdateJob = {
   targetVersion: string
   phase: UpdatePhase
   error?: string
+  trace?: string
   startedAt: number
 }
 
@@ -60,15 +62,13 @@ export function isUpdateJobActive(job: UpdateJob | undefined): boolean {
 export function updateJobLabel(job: UpdateJob): string {
   switch (job.phase) {
     case "requested":
-      return "Requested…"
     case "updating":
-      return "Updating…"
     case "downloading":
-      return "Downloading…"
+      return "Downloading"
     case "restarting":
-      return "Restarting…"
+      return "Restarting"
     case "reconnecting":
-      return "Reconnecting…"
+      return "Reconnecting"
     case "verified":
       return `Verified ${job.targetVersion}`
     case "timed_out":
@@ -78,10 +78,11 @@ export function updateJobLabel(job: UpdateJob): string {
   }
 }
 
-export function startUpdateJob(
+export async function startUpdateJob(
   queryClient: QueryClient,
   input: { machineId: string; machineName: string; targetVersion: string },
 ) {
+  if (isUpdateJobActive(jobs.get(input.machineId))) return
   const job: UpdateJob = {
     machineId: input.machineId,
     machineName: input.machineName,
@@ -90,24 +91,42 @@ export function startUpdateJob(
     startedAt: Date.now(),
   }
   jobs.set(job.machineId, job)
-  trackUpdate(queryClient, job)
+  emit()
+  try {
+    const result = await api<{ version?: string }>("/api/node/update", {
+      machine: job.machineId, method: "POST", signal: AbortSignal.timeout(30_000),
+    })
+    if (jobs.get(job.machineId) !== job) return
+    const accepted = { ...job, targetVersion: result?.version ?? job.targetVersion }
+    jobs.set(job.machineId, accepted)
+    trackUpdate(queryClient, accepted)
+  } catch (error) {
+    if (jobs.get(job.machineId) !== job) return
+    jobs.set(job.machineId, { ...job, phase: "failed", error: errorText(error), trace: traceOf(error) })
+    hud.error(`Couldn't update ${job.machineName}: ${errorText(error)}`, () => void startUpdateJob(queryClient, input), error)
+  }
   emit()
 }
 
 function trackUpdate(queryClient: QueryClient, job: UpdateJob) {
   stopTimers(job.machineId)
   let polling = false
+  let cause: unknown
+  const retry = () => void startUpdateJob(queryClient, job)
   const pollJob = async () => {
     if (polling) return
     polling = true
-    const status = await queryClient.fetchQuery({ ...machineUpdateQuery(job.machineId), retry: false }).catch(() => undefined)
+    const status = await queryClient.fetchQuery({ ...machineUpdateQuery(job.machineId), retry: false }).then(
+      (value) => { cause = undefined; return value },
+      (error: unknown) => { cause = error; return undefined },
+    )
     const info = !status || status.state === "idle"
       ? await queryClient.fetchQuery({ ...machineInfoQuery(job.machineId), staleTime: 0, retry: false }).catch(() => undefined)
       : undefined
     polling = false
     // A late reply from a dismissed or replaced job cannot update the new one.
     if (timers.get(job.machineId)?.poll !== poll) return
-    syncUpdateJob(job.machineId, { status, pollError: !status, version: info?.version })
+    syncUpdateJob(job.machineId, { status, pollError: !status, version: info?.version }, retry)
     if (getUpdateJob(job.machineId)?.phase === "verified") {
       for (const queryKey of [["identity"], ["topology"], ["nodes"]]) void queryClient.invalidateQueries({ queryKey })
     }
@@ -117,8 +136,8 @@ function trackUpdate(queryClient: QueryClient, job: UpdateJob) {
     const current = jobs.get(job.machineId)
     if (!current || !isUpdateJobActive(current)) return
     stopTimers(job.machineId)
-    jobs.set(job.machineId, { ...current, phase: "timed_out" })
-    hud.error(`${current.machineName} hasn't reported a new version`)
+    jobs.set(job.machineId, { ...current, phase: "timed_out", trace: traceOf(cause) })
+    hud.error(`${current.machineName} hasn't reported a new version`, retry, cause)
     emit()
   }, Math.max(0, UPDATE_DEADLINE_MS - (Date.now() - job.startedAt)))
   timers.set(job.machineId, { poll, deadline })
@@ -143,6 +162,7 @@ export function restoreUpdateJobs(queryClient: QueryClient) {
 export function syncUpdateJob(
   machineId: string,
   state: { status?: MachineUpdateStatus; pollError?: boolean; version?: string },
+  retry?: () => void,
 ) {
   const current = jobs.get(machineId)
   if (!current || !isUpdateJobActive(current)) return
@@ -162,7 +182,7 @@ export function syncUpdateJob(
     stopTimers(machineId)
     const error = status.error || "Update failed"
     jobs.set(machineId, { ...current, phase: "failed", error })
-    hud.error(`Couldn't update ${current.machineName}: ${error}`)
+    hud.error(`Couldn't update ${current.machineName}: ${error}`, retry, error)
     emit()
     return
   }
@@ -177,11 +197,6 @@ export function syncUpdateJob(
     jobs.set(machineId, { ...current, phase: nextPhase })
     emit()
   }
-}
-
-export function dismissUpdateJob(machineId: string) {
-  stopTimers(machineId)
-  if (jobs.delete(machineId)) emit()
 }
 
 export function resetUpdateJobsForTest() {

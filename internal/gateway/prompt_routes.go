@@ -40,7 +40,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	if !session.AuthorizeWrite(w, r, info) {
 		return
 	}
-	if info.ConversationState != "starting" || !info.EndedAt.IsZero() {
+	if info.EndedAt.IsZero() && info.ConversationState != "starting" {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
@@ -83,19 +83,33 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		promptQueueError(w, r, err)
 		return
 	}
-	if !seen {
-		item := network.QueuedPrompt{ID: prompt.QueueID, Input: prompt, Steer: steer}
-		err := state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
-			return appendStartingPrompt(ctx, tx, id, item)
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "session unavailable", http.StatusConflict)
+	if seen {
+		network.WritePromptAccepted(w, prompt.QueueID)
+		return
+	}
+	if !info.EndedAt.IsZero() {
+		_, err := g.resumeSession(ctx, id, "", "")
+		switch {
+		case errors.Is(err, errResumeConflict): // another message claimed it first
+		case errors.Is(err, errNotResumable), errors.Is(err, errUnknownFolder):
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		}
-		if err != nil {
+		case err != nil:
 			promptQueueError(w, r, err)
 			return
 		}
+	}
+	item := network.QueuedPrompt{ID: prompt.QueueID, Input: prompt, Steer: steer}
+	err = state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
+		return appendStartingPrompt(ctx, tx, id, item)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "session unavailable", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		promptQueueError(w, r, err)
+		return
 	}
 
 	network.WritePromptAccepted(w, prompt.QueueID)

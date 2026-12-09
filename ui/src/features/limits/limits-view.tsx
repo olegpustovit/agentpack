@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react"
-import { useQueryClient } from "@tanstack/react-query"
-import type { Machine } from "@/features/machines/queries"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEventsConnected } from "@/features/events/use-events"
+import { identityQuery, nodesQuery, type Machine } from "@/features/machines/queries"
 import { api, LOCAL } from "@/lib/api"
 import { relativeTime } from "@/lib/format"
 import { limitsQuery } from "./queries"
-import { agentLimits, isWindowStale, paceText, resetText, useLimitGroups, type AgentLimit } from "./model"
+import { agentLimits, isWindowStale, paceText, resetAt, useLimitGroups } from "./model"
+import type { LimitWindow } from "@/lib/api-types"
 
 // Per tab, when each peer was last asked: views showing limits share it, so moving between them asks nobody twice.
 const nudged = new Map<string, number>()
@@ -29,23 +31,30 @@ function useLimitsNudge(machines: Machine[], minuteTick: number) {
 }
 
 // What is left of each agent's tightest window, and the minute it was read against.
-export function useAgentLimits(): { rows: AgentLimit[]; now: number } {
-  const { machines, groups } = useLimitGroups()
+export function useAgentLimits() {
+  const { machines, groups, queries } = useLimitGroups()
   const now = useMinuteTick()
+  const live = useEventsConnected()
+  const limits = useQuery(limitsQuery(live))
+  const identity = useQuery(identityQuery)
+  const nodes = useQuery(nodesQuery(live))
   useLimitsNudge(machines, now)
-  return { rows: agentLimits(groups, now), now }
+  const rows = agentLimits(groups, now)
+  const failed = limits.error ? limits : rows.length === 0 && (identity.error ? identity : nodes.error ? nodes : undefined)
+  return {
+    rows, now,
+    loading: queries.firstLoadPending || (rows.length === 0 && (identity.isPending || nodes.isPending)),
+    error: failed ? failed.error : null,
+    retry: () => { if (failed) void failed.refetch() },
+  }
 }
 
-export const LOW = 20
-
-// When it comes back, or that the reading is old, or that this pace runs out first.
-export function limitNote({ window, observed }: AgentLimit, now: number): string {
-  if (!window) return ""
-  const { text } = resetText(window, now)
-  const reset = text.startsWith("refreshing") ? "" : text
-  if (isWindowStale(window, observed, now)) return observed > 0 && now - observed > 3_600_000 ? `as of ${relativeTime(new Date(observed), now)}` : reset
+// When it comes back, or that the reading is old; and, apart, that this pace runs out first.
+export function limitNote(window: LimitWindow, observed: number, now: number): { reset: string; pace: string } {
+  const reset = resetAt(window, now)
+  if (isWindowStale(window, observed, now)) return { reset: observed > 0 && now - observed > 3_600_000 ? `as of ${relativeTime(new Date(observed), now)}` : reset, pace: "" }
   const pace = paceText(window, now)
-  return pace.warn ? `${pace.text.replace("Runs", "runs")} · ${reset}` : reset
+  return { reset, pace: pace.warn ? pace.text : "" }
 }
 
 // One timer for the whole view: reset text is minute-granular, so per-row timers would only repeat work.

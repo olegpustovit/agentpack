@@ -117,6 +117,7 @@ func newCrewStream() http.Handler {
 	addCrewTool[crewHandoff](server, "handoff", "Transfer the next reply to another agent.", mutating)
 	addCrewTool[crewAskAgent](server, "ask_agent", "Request one bounded answer from another agent.", mutating)
 	addCrewTool[crewStartBuild](server, "start_build", "Request or start a build under the owner's grant.", mutating)
+	addCrewTool[crew.CharterPatch](server, "update_charter", "Update your own charter. Change a field only for a lasting request from the owner. Keep every part the owner didn't mention.", mutating)
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			result, err := next(ctx, method, req)
@@ -155,7 +156,11 @@ func addCrewTool[In any](server *mcp.Server, name, description string, hints mcp
 			output, err := grant.host.CallCrewTool(ctx, grant.binding, name, input)
 			if err != nil {
 				// Host errors can contain private text. Keep diagnostics content-free.
-				err = errors.New("crew tool refused or unavailable")
+				if errors.Is(err, crew.ErrCharterOwnerTrigger) {
+					err = crew.ErrCharterOwnerTrigger
+				} else {
+					err = errors.New("crew tool refused or unavailable")
+				}
 				event.Fail(err)
 				return toolError(err), nil, nil
 			}

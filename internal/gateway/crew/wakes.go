@@ -24,7 +24,7 @@ const (
 	wakeHeartbeat = 15 * time.Second
 )
 
-// WakeScheduler owns scheduling on Main. Its HTTP handler expects the gateway's verified account and Main routing.
+// WakeScheduler schedules wakes for threads owned by this gateway.
 type WakeScheduler struct {
 	Store       *state.Store
 	Clock       func() time.Time
@@ -80,13 +80,6 @@ func (s *WakeScheduler) tick(ctx context.Context) (time.Duration, error) {
 	if s.CaughtUp != nil && !s.CaughtUp() {
 		return wakeHeartbeat, nil
 	}
-	writer, err := s.Store.ActiveCrewAuthority(ctx)
-	if errors.Is(err, state.ErrCrewUnavailable) {
-		return wakeHeartbeat, nil
-	}
-	if err != nil {
-		return wakeHeartbeat, err
-	}
 	wakes, err := s.Store.ScheduledCrewWakes(ctx)
 	if err != nil {
 		return wakeHeartbeat, err
@@ -103,10 +96,7 @@ func (s *WakeScheduler) tick(ctx context.Context) (time.Duration, error) {
 		if wake.ExpiresAt > now.UnixMilli() {
 			delay = min(delay, time.UnixMilli(wake.ExpiresAt).Sub(now))
 		}
-		if err := s.schedule(ctx, writer.Epoch, wake, now); err != nil && !errors.Is(err, state.ErrCrewConflict) && !errors.Is(err, state.ErrCrewNotFound) && !errors.Is(err, state.ErrCrewBusy) {
-			if errors.Is(err, state.ErrCrewUnavailable) {
-				break
-			}
+		if err := s.schedule(ctx, wake, now); err != nil && !errors.Is(err, state.ErrCrewConflict) && !errors.Is(err, state.ErrCrewNotFound) && !errors.Is(err, state.ErrCrewBusy) && !errors.Is(err, state.ErrCrewThreadOffline) {
 			_, event := obs.Start(ctx, "crew.wake", "schedule wake")
 			event.Set("wake_id", wake.ID)
 			event.Set("kind", wake.Kind)
@@ -117,7 +107,7 @@ func (s *WakeScheduler) tick(ctx context.Context) (time.Duration, error) {
 	return delay, nil
 }
 
-func (s *WakeScheduler) schedule(ctx context.Context, epoch int64, wake state.CrewWake, now time.Time) error {
+func (s *WakeScheduler) schedule(ctx context.Context, wake state.CrewWake, now time.Time) error {
 	millis := now.UnixMilli()
 	expired := wake.ExpiresAt != 0 && wake.ExpiresAt <= millis
 	if !expired && wake.NextDue > millis {
@@ -128,7 +118,7 @@ func (s *WakeScheduler) schedule(ctx context.Context, epoch int64, wake state.Cr
 		return err
 	}
 	if expired {
-		return s.Store.ObserveCrewWake(ctx, account, wake, epoch, now, 0, "")
+		return s.Store.ObserveCrewWake(ctx, account, wake, now, 0, "")
 	}
 	slot := state.CrewWakeSlot{Status: "queued"}
 	var build string
@@ -146,7 +136,7 @@ func (s *WakeScheduler) schedule(ctx context.Context, epoch int64, wake state.Cr
 			slot.NextDue = next.UnixMilli()
 		}
 	case "ci":
-		return s.pollCI(ctx, account, epoch, wake, now)
+		return s.pollCI(ctx, account, wake, now)
 	case "build_finished", "build_needs_you":
 		var at int64
 		build, at, err = s.Store.CrewWakeBuildSignal(ctx, account, wake, now)
@@ -158,11 +148,11 @@ func (s *WakeScheduler) schedule(ctx context.Context, epoch int64, wake state.Cr
 	default:
 		return state.ErrCrewInvalid
 	}
-	_, err = s.claim(ctx, account, epoch, wake, slot, now, build)
+	_, err = s.claim(ctx, account, wake, slot, now, build)
 	return err
 }
 
-func (s *WakeScheduler) claim(ctx context.Context, account string, epoch int64, wake state.CrewWake, slot state.CrewWakeSlot, now time.Time, build string) (bool, error) {
+func (s *WakeScheduler) claim(ctx context.Context, account string, wake state.CrewWake, slot state.CrewWakeSlot, now time.Time, build string) (bool, error) {
 	key := slot.Key
 	if slot.DueAt != 0 {
 		key = "due:" + strconv.FormatInt(slot.DueAt, 10)
@@ -178,7 +168,7 @@ func (s *WakeScheduler) claim(ctx context.Context, account string, epoch int64, 
 		Manual  bool   `json:"manual,omitempty"`
 		Session string `json:"session_id,omitempty"`
 	}{wake.Name, wake.ID, wake.Name, wake.Kind, key, slot.Status, slot.CIState, slot.Manual, build})
-	return s.Store.ClaimCrewWakeSlot(ctx, account, wake.ID, wake.Rev, epoch, slot, now, &state.CrewItem{Body: body})
+	return s.Store.ClaimCrewWakeSlot(ctx, account, wake, slot, now, &state.CrewItem{Body: body})
 }
 
 // Resolve a wall time by trying each actual offset near its day and round-tripping it.
@@ -331,14 +321,14 @@ func WakeRoutes() []string {
 	return []string{"GET /api/crew/wakes", "POST /api/crew/wakes", "PATCH /api/crew/wakes/{id}", "DELETE /api/crew/wakes/{id}", "POST /api/crew/wakes/{id}/run", "GET /api/crew/wakes/{id}/runs"}
 }
 
-func (s *WakeScheduler) register(mux registrar, wrap func(http.Handler) http.Handler) {
-	handler := wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func (s *WakeScheduler) register(mux registrar, wrap func(string, http.Handler) http.Handler) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := s.serve(w, r, Account(r)); err != nil {
 			writeWakeError(w, r, err)
 		}
-	}))
+	})
 	for _, pattern := range WakeRoutes() {
-		mux.Handle(pattern, handler)
+		mux.Handle(pattern, wrap(pattern, handler))
 	}
 }
 
@@ -368,10 +358,7 @@ func (s *WakeScheduler) serve(w http.ResponseWriter, r *http.Request, account st
 		network.WriteJSON(w, map[string][]state.CrewWakeRun{"runs": runs})
 		return nil
 	}
-	writer, err := s.Store.ActiveCrewAuthority(ctx)
-	if err != nil {
-		return err
-	}
+	var err error
 	var wake state.CrewWake
 	if id != "" {
 		wake, err = s.Store.CrewWake(ctx, account, id)
@@ -381,15 +368,12 @@ func (s *WakeScheduler) serve(w http.ResponseWriter, r *http.Request, account st
 	}
 	now := s.now()
 	if r.Method == http.MethodPost && id != "" {
-		if s.CaughtUp != nil && !s.CaughtUp() {
-			return state.ErrCrewUnavailable
-		}
 		key := r.Header.Get("Idempotency-Key")
 		if len(key) > 128 {
 			return state.ErrCrewInvalid
 		}
 		slot := state.CrewWakeSlot{Key: "manual:" + cmp.Or(key, rand.Text()), Status: "queued", Manual: true}
-		_, err := s.claim(ctx, account, writer.Epoch, wake, slot, now, "")
+		_, err := s.claim(ctx, account, wake, slot, now, "")
 		if err != nil {
 			return err
 		}
@@ -454,8 +438,8 @@ func writeWakeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, state.ErrCrewNotFound):
 		status, code = http.StatusNotFound, "not_found"
-	case errors.Is(err, state.ErrCrewUnavailable):
-		status, code = http.StatusServiceUnavailable, "main_unavailable"
+	case errors.Is(err, state.ErrCrewThreadOffline):
+		status, code = http.StatusServiceUnavailable, "thread_offline"
 	case errors.Is(err, state.ErrCrewConflict):
 		status, code = http.StatusConflict, "stale_rev"
 	case errors.Is(err, state.ErrCrewBusy):

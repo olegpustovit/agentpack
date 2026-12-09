@@ -19,6 +19,16 @@ import (
 // gitRepo makes a repository with one commit and isolates git from the user's configuration.
 func gitRepo(t *testing.T) string {
 	t.Helper()
+	dir := emptyGitRepo(t)
+	write(t, filepath.Join(dir, "README.md"), "hello\n")
+	write(t, filepath.Join(dir, ".gitignore"), ".env\nsecrets/\nnode_modules/\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "initial")
+	return dir
+}
+
+func emptyGitRepo(t *testing.T) string {
+	t.Helper()
 	if !gitAvailable() {
 		t.Skip("git is not installed")
 	}
@@ -34,10 +44,6 @@ func gitRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	git(t, dir, "init", "-q", "-b", "main")
-	write(t, filepath.Join(dir, "README.md"), "hello\n")
-	write(t, filepath.Join(dir, ".gitignore"), ".env\nsecrets/\nnode_modules/\n")
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "initial")
 	return dir
 }
 
@@ -185,6 +191,10 @@ func startWorktreeChat(t *testing.T, g *Gateway, call func(method, path, body st
 		t.Fatal(err)
 	}
 	g.starting.Wait()
+	info, err := session.StoredSession(t.Context(), g.store.Reader, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=1, conversation_state='idle' WHERE id=?", info.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +241,7 @@ func TestNewWorktreeSessionSharesTheProjectAndCloseRemovesIt(t *testing.T) {
 	if w := call("PATCH", "/api/sessions/"+other.ID, `{"closed":true}`); w.Code != 200 {
 		t.Fatalf("close: %d %s", w.Code, w.Body)
 	}
+	g.operations.Wait()
 	if _, err := os.Stat(info.Directory); !os.IsNotExist(err) {
 		t.Fatalf("clean merged worktree kept: %v", err)
 	}
@@ -341,6 +352,7 @@ func TestCloseRemovesWorktreeOfMergedPullRequest(t *testing.T) {
 	if w := call("PATCH", "/api/sessions/"+info.ID, `{"closed":true}`); w.Code != 200 {
 		t.Fatalf("close: %d %s", w.Code, w.Body)
 	}
+	g.operations.Wait()
 	if _, err := os.Stat(info.Directory); !os.IsNotExist(err) {
 		t.Fatalf("worktree of a merged pull request kept: %v", err)
 	}
@@ -395,7 +407,7 @@ func TestClientChatClaimPreparesWorktreeOnce(t *testing.T) {
 	start := call(http.MethodPost, "/api/sessions", body)
 	var provisional session.SessionInfo
 	if err := json.Unmarshal(start.Body.Bytes(), &provisional); start.Code != http.StatusOK || err != nil ||
-		provisional.ID != input.ID || provisional.Directory != main || provisional.ConversationState != "starting" {
+		provisional.ID != input.ID || provisional.Directory != "" || provisional.ConversationState != "starting" {
 		t.Fatalf("new worktree claim = %d %s", start.Code, start.Body.String())
 	}
 	g.starting.Wait()
@@ -411,7 +423,7 @@ func TestClientChatClaimPreparesWorktreeOnce(t *testing.T) {
 	}
 }
 
-func TestClientLaunchRejectsUnusableWorktreeBeforeClaim(t *testing.T) {
+func TestClientLaunchRefusesUnusableWorktree(t *testing.T) {
 	g, main, call := worktreeGateway(t)
 	git(t, main, "switch", "-c", "other")
 	write(t, filepath.Join(main, "README.md"), "other branch\n")
@@ -428,9 +440,21 @@ func TestClientLaunchRejectsUnusableWorktreeBeforeClaim(t *testing.T) {
 	}
 	for _, transport := range []string{"acp", "terminal"} {
 		for _, choice := range []string{"new", filepath.Join(worktreesRoot(g.options.Home), projectHash(main), "removed")} {
-			input := chatStartRequest{ID: "session-a6c2f7e8ce789af9ef12009492c53f07", Directory: main,
+			input := chatStartRequest{ID: "session-" + network.RandomToken()[:32], Directory: main,
 				Harness: "claude", Mode: "default", Transport: transport, Worktree: choice, WorktreeName: "rejected", Carry: true}
 			w := call(http.MethodPost, "/api/sessions", string(network.MustRawJSON(input)))
+			if transport == "acp" && choice == "new" {
+				var starting session.SessionInfo
+				if err := json.Unmarshal(w.Body.Bytes(), &starting); w.Code != http.StatusOK || err != nil || starting.ConversationState != "starting" {
+					t.Fatalf("new worktree start: %d %s", w.Code, w.Body)
+				}
+				g.starting.Wait()
+				ended, err := session.StoredSession(t.Context(), g.store.Reader, input.ID)
+				if err != nil || ended.EndedAt.IsZero() || ended.Directory != "" {
+					t.Fatalf("failed worktree start: %+v %v", ended, err)
+				}
+				continue
+			}
 			var failure struct {
 				Error string `json:"error"`
 				Field string `json:"field"`

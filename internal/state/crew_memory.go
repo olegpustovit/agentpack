@@ -202,13 +202,16 @@ func (s *Store) ValidateCrewPromptMemories(ctx context.Context, account, threadI
 	})
 }
 
-func crewMemoryTurn(ctx context.Context, tx *sql.Tx, auth CrewAuthority, b crew.Binding) (CrewTurn, CrewThread, []CrewMemoryScope, error) {
+func crewMemoryTurn(ctx context.Context, tx *sql.Tx, b crew.Binding) (CrewTurn, CrewThread, []CrewMemoryScope, error) {
 	t, err := scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", b.AccountID, b.TurnID))
 	if err != nil {
 		return CrewTurn{}, CrewThread{}, nil, err
 	}
-	if !b.Valid() || t.ThreadID != b.ThreadID || t.AgentID != b.AgentID || t.Attempt != b.Attempt || t.Epoch != auth.Epoch || t.NodeID != auth.NodeID || t.Status != "running" {
+	if !b.Valid() || t.ThreadID != b.ThreadID || t.AgentID != b.AgentID || t.Attempt != b.Attempt || t.Status != "running" {
 		return CrewTurn{}, CrewThread{}, nil, ErrCrewConflict
+	}
+	if _, err := crewWritableThread(ctx, tx, b.AccountID, b.ThreadID, false); err != nil {
+		return CrewTurn{}, CrewThread{}, nil, err
 	}
 	thread, scopes, err := crewMemoryScopes(ctx, tx, b.AccountID, b.ThreadID, b.AgentID)
 	return t, thread, scopes, err
@@ -216,8 +219,8 @@ func crewMemoryTurn(ctx context.Context, tx *sql.Tx, auth CrewAuthority, b crew.
 
 func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, scope string) ([]CrewMemory, error) {
 	var found []CrewMemory
-	err := s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx, auth CrewAuthority) error {
-		t, _, scopes, err := crewMemoryTurn(ctx, tx, auth, b)
+	err := s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx) error {
+		t, _, scopes, err := crewMemoryTurn(ctx, tx, b)
 		if err != nil {
 			return err
 		}
@@ -249,8 +252,8 @@ func (s *Store) RecallCrewMemory(ctx context.Context, b crew.Binding, query, sco
 // RememberCrewMemory binds the source and item to a current turn. classify
 // interprets only the canonical trigger's text and returns a verbatim excerpt.
 func (s *Store) RememberCrewMemory(ctx context.Context, b crew.Binding, m CrewMemory, classify func(CrewItem) string, check CrewMemoryCheck) (CrewMemory, error) {
-	err := s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx, auth CrewAuthority) error {
-		t, thread, _, err := crewMemoryTurn(ctx, tx, auth, b)
+	err := s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx) error {
+		t, thread, _, err := crewMemoryTurn(ctx, tx, b)
 		if err != nil {
 			return err
 		}
@@ -328,8 +331,8 @@ func (s *Store) RequestCrewMemoryForget(ctx context.Context, b crew.Binding, id,
 	if strings.TrimSpace(reason) == "" || len(reason) > 500 || !utf8.ValidString(reason) {
 		return ErrCrewInvalid
 	}
-	return s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx, auth CrewAuthority) error {
-		t, _, scopes, err := crewMemoryTurn(ctx, tx, auth, b)
+	return s.crewWrite(ctx, b.AccountID, func(tx *sql.Tx) error {
+		t, _, scopes, err := crewMemoryTurn(ctx, tx, b)
 		if err != nil {
 			return err
 		}
@@ -434,6 +437,24 @@ func recordCrewMemoryUse(ctx context.Context, tx *sql.Tx, account string, t Crew
 	return err
 }
 
+// Forgetting is terminal for a memory ID, including across concurrent edits.
+func crewMemoryStateWins(ctx context.Context, tx *sql.Tx, c receivedChange, newer bool) (bool, error) {
+	var incoming CrewMemoryState
+	text, _ := c.value.(string)
+	if err := json.Unmarshal([]byte(text), &incoming); err != nil {
+		return false, nil
+	}
+	var forgotten bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crew_memories WHERE id=? AND json_extract(state,'$.status')='forgotten')`, c.keys[0]).Scan(&forgotten)
+	if err != nil {
+		return false, err
+	}
+	if forget := incoming.Status == "forgotten"; forget != forgotten {
+		return forget, nil
+	}
+	return newer, nil
+}
+
 func setCrewMemory(ctx context.Context, tx *sql.Tx, account string, m CrewMemory) error {
 	m.Rev++
 	return crewJSON(ctx, tx, m.CrewMemoryState, "UPDATE crew_memories SET state=? WHERE account=? AND id=?", account, m.ID)
@@ -460,7 +481,7 @@ func (s *Store) AddCrewMemory(ctx context.Context, account string, m CrewMemory)
 type CrewMemoryCheck func(context.Context, *sql.Tx, string, ...string) error
 
 func (s *Store) SaveCrewMemory(ctx context.Context, account string, m CrewMemory, check CrewMemoryCheck) (CrewMemory, error) {
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var err error
 		m, err = addCrewMemory(ctx, tx, account, m, check)
 		return err
@@ -535,7 +556,7 @@ func (s *Store) ChangeCrewMemory(ctx context.Context, account, id, operation str
 func (s *Store) UpdateCrewMemory(ctx context.Context, account, id, operation, text string, rev *int64, check CrewMemoryCheck) (CrewMemory, error) {
 	var m CrewMemory
 	now := time.Now().UnixMilli()
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var err error
 		m, err = scanCrewMemory(tx.QueryRowContext(ctx, crewMemories+" AND id=?", account, id))
 		if err != nil {

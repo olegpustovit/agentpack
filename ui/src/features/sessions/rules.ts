@@ -1,6 +1,6 @@
 import type { ProjectCheckout, ProjectRow, SessionInfo } from "@/lib/api-types"
 import { basename, plural } from "@/lib/format"
-import { ApiError, routeMissing } from "@/lib/api"
+import { ApiError } from "@/lib/api"
 import type { ListedSession } from "./group"
 import type { StartChoices } from "./choices"
 import { projectDirectory, projectOrigin } from "./git"
@@ -24,18 +24,16 @@ export function sessionRules(session: ListedSession) {
     // Closed sessions live in History; a cold one (archived_at) can still be reopened into the list, read-only.
     reopen: Boolean(session.closed_at) && !pending,
     restart: !offline && !nonInteractive,
-    // A stopped chat starts its agent again on the same conversation.
-    resume: !offline && session.transport === "acp" && !session.state.running && Boolean(session.ended_at),
     stop: !offline && !session.ended_at && session.state.running,
     // Closing this stops work in progress: a terminal agent may be mid-turn; an idle chat with nothing to wake for is not.
-    busy: !offline && !session.ended_at && session.state.running && (session.transport !== "acp" || session.conversation_state !== "idle" || Boolean(session.waiting?.length)),
+    busy: !offline && !session.ended_at && (session.conversation_state === "starting" ||
+      session.state.running && (session.transport !== "acp" || session.conversation_state !== "idle" || Boolean(session.waiting?.length))),
     reconnect: !offline && !nonInteractive,
     projectSettings: !session.offline && !pending,
     // A chat moves with its worktree (or a copy of its folder's changes); its helpers stop and stay behind.
     move: !offline && session.transport === "acp" && !session.parent_id && !session.closed_at && Boolean(session.directory),
     // Close writes the replicated row, so an offline machine's sessions can go too.
-    // A starting chat's agent is on its way up; Stop it once it runs.
-    close: !session.closed_at && !session.archived_at && !pending && !(session.conversation_state === "starting" && !session.ended_at),
+    close: !session.closed_at && !session.archived_at && !pending,
   }
 }
 
@@ -43,12 +41,6 @@ export function sessionRules(session: ListedSession) {
 // transport failure keeps it, so the retry is the same intent and the gateway can de-duplicate it.
 export function reusesOperationId(error: unknown): boolean {
   return !(error instanceof ApiError && error.status >= 400 && error.status < 500)
-}
-
-// An older gateway refuses the unknown first_images field, also through a peer proxy and whatever the size.
-// Never a 502: that is also an offline peer or a lost reply, where the chat may have started.
-export function needsImagesUpdate(error: unknown, images: boolean): boolean {
-  return images && (routeMissing(error) || (error instanceof ApiError && error.status === 400 && error.message === "invalid request"))
 }
 
 export type SessionView = "chat" | "terminal"
@@ -65,8 +57,7 @@ export function startSessionBody(input: {
   prompt?: string
   sendOnResume?: boolean
   images?: FirstImage[]
-  model?: string
-  effort?: string
+  config?: Record<string, string | boolean>
   // "new" or the path of an existing worktree of directory; absent runs in the folder itself.
   worktree?: string
   worktreeName?: string
@@ -77,8 +68,6 @@ export function startSessionBody(input: {
   // Whether this start carries a first message: its text and its images travel together.
   const sending = input.view === "chat" && (!input.agentSessionId || input.sendOnResume)
   const message = sending ? input.prompt?.trim() : undefined
-  const model = input.view === "chat" ? input.model?.trim() : undefined
-  const effort = input.view === "chat" ? input.effort?.trim() : undefined
   return {
     directory: input.directory,
     harness: input.harness,
@@ -87,8 +76,7 @@ export function startSessionBody(input: {
     ...(input.agentSessionId ? { agent_session_id: input.agentSessionId } : {}),
     ...(message ? { first_message: message } : {}),
     ...(sending && input.images?.length ? { first_images: input.images } : {}),
-    ...(model ? { model } : {}),
-    ...(effort ? { effort } : {}),
+    ...(input.view === "chat" && input.config && Object.keys(input.config).length ? { config: input.config } : {}),
     ...(input.gitIdentity !== undefined ? { git_identity: input.gitIdentity } : {}),
     ...(input.github ? { github: input.github } : {}),
     ...(input.worktree ? { worktree: input.worktree, ...(input.worktreeName ? { worktree_name: input.worktreeName } : {}), ...(input.carry ? { carry: true } : {}) } : {}),

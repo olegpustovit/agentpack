@@ -36,7 +36,7 @@ test("inline rename saves on Enter, cancels on Esc, and starts from F2", async (
   await page.route((url) => url.pathname === "/api/sessions/local-one", (route) => {
     if (route.request().method() !== "PATCH") return route.fallback()
     name = route.request().postDataJSON().name
-    return route.fulfill({ json: { ...session, name } })
+    // Never answered: the mocked list would not carry the new name, so its refetch would undo the row.
   })
   await page.goto("/sessions")
   const row = page.locator('[data-row-key="local:local-one"]')
@@ -58,7 +58,7 @@ test("inline rename saves on Enter, cancels on Esc, and starts from F2", async (
   await field.press("Enter")
   await expect(field).toBeHidden()
   await expect(row).toContainText("Ship sidebar")
-  expect(name).toBe("Ship sidebar")
+  await expect.poll(() => name).toBe("Ship sidebar")
 })
 
 const chat = { ...session, transport: "acp", conversation_state: "idle", state: { ...session.state, interactive: false } }

@@ -102,15 +102,17 @@ export function resetText(window: LimitWindow, now: number): { text: string; ref
   return { text: `resets in ${untilText(remaining)}`, refreshing: false }
 }
 
-// Absolute local time for a future reset, paired beside the relative countdown.
-export function absoluteResetTime(window: LimitWindow, now: number): string {
+// The shortest way to say when it comes back: minutes under an hour, then the clock, the weekday, the date.
+export function resetAt(window: LimitWindow, now: number): string {
   const at = Date.parse(window.reset_at ?? "")
-  if (Number.isNaN(at) || at <= now) return ""
+  if (Number.isNaN(at) || at <= now) return resetText(window, now).text
+  const ms = at - now
+  if (ms < 3_600_000) return resetText(window, now).text
   const target = new Date(at)
-  const sameDay = target.toDateString() === new Date(now).toDateString()
-  return sameDay
-    ? target.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : target.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+  const clock = target.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  if (ms < 86_400_000) return `resets ${clock}`
+  if (ms < 6 * 86_400_000) return `resets ${target.toLocaleDateString(undefined, { weekday: "short" })} ${clock}`
+  return `resets ${target.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
 }
 
 // Providers report a missing login as an error message; there is no separate auth state.
@@ -138,7 +140,8 @@ export function tightestWindow(groups: ProviderGroup[], now = Date.now()): { gro
 export function runsOutAt(window: LimitWindow, now: number): number | undefined {
   const reset = Date.parse(window.reset_at ?? "")
   const left = remainingPercent(window)
-  if (!window.duration_seconds || Number.isNaN(reset) || left === undefined || reset <= now) return undefined
+  // A used-up window is not "running out".
+  if (!window.duration_seconds || Number.isNaN(reset) || !left || reset <= now) return undefined
   const elapsed = window.duration_seconds * 1000 - (reset - now)
   const used = 100 - left
   if (elapsed <= 0 || used <= 0) return undefined
@@ -148,25 +151,32 @@ export function runsOutAt(window: LimitWindow, now: number): number | undefined 
 
 export function paceText(window: LimitWindow, now: number): { text: string; warn: boolean } {
   const end = runsOutAt(window, now)
-  if (end !== undefined) return { text: `Runs out in about ${untilText(end - now)} at this pace`, warn: true }
+  if (end !== undefined) return { text: `runs out in ~${untilText(end - now)}`, warn: true }
   return { text: window.duration_seconds && window.reset_at ? "On pace" : "", warn: false }
 }
 
-export type AgentLimit = { provider: string; left?: number; window?: LimitWindow; observed: number }
+// `windows` leads with the tightest, which is `window`, then at most two more, tightest first and none full.
+export type AgentLimit = { provider: string; left?: number; window?: LimitWindow; windows: LimitWindow[]; observed: number }
 
 // Rows in a fixed order, so an agent keeps its place as readings change.
-const order = ["claude", "codex", "cursor", "agy", "grok", "opencode"]
+const order = ["claude", "codex", "cursor", "grok", "opencode", "omp", "agy"]
+// Both lists on Usage follow it; an agent it does not name goes last.
+export const cliRank = (id: string) => order.indexOf(id) >>> 0
 
-// One number per agent: its tightest window from the newest reading, or a sign-in row when that is all any machine says.
+// One leading number per agent: its tightest window from the newest reading, or a sign-in row when that is all any machine says.
 // OMP has no row: its windows are the Codex and Cursor accounts it borrows, which have their own.
 export function agentLimits(groups: ProviderGroup[], now = Date.now()): AgentLimit[] {
   return groups.filter((group) => group.provider !== "omp").flatMap((group): AgentLimit[] => {
     const observed = observedAt([group.selected.snapshot], 0)
     // A window whose reset passed is still the newest number until the next reading arrives.
     const tight = tightestWindow([group], now) ?? tightestWindow([group], 0)
-    if (tight) return [{ provider: group.provider, left: tight.left, window: tight.window, observed }]
-    return [group.selected, ...group.others].some((report) => needsLogin(report.snapshot)) ? [{ provider: group.provider, observed }] : []
-  }).sort((a, b) => (order.indexOf(a.provider) >>> 0) - (order.indexOf(b.provider) >>> 0))
+    if (tight) {
+      const rest = windowsOf(group.selected.snapshot).filter((window) => window !== tight.window && Math.round(remainingPercent(window) ?? 100) < 100)
+        .sort((a, b) => remainingPercent(a)! - remainingPercent(b)!).slice(0, 2)
+      return [{ provider: group.provider, left: tight.left, window: tight.window, windows: [tight.window, ...rest], observed }]
+    }
+    return [group.selected, ...group.others].some((report) => needsLogin(report.snapshot)) ? [{ provider: group.provider, windows: [], observed }] : []
+  }).sort((a, b) => cliRank(a.provider) - cliRank(b.provider))
 }
 
 // Every machine's replicated report, grouped per provider. `only` keeps one machine's reports.

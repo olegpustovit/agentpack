@@ -17,14 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-func (s *WakeScheduler) pollCI(ctx context.Context, account string, epoch int64, wake state.CrewWake, now time.Time) error {
-	authority, err := s.Store.ActiveCrewAuthority(ctx)
-	if err != nil {
-		return err
-	}
-	if authority.Epoch != epoch {
-		return state.ErrCrewUnavailable
-	}
+func (s *WakeScheduler) pollCI(ctx context.Context, account string, wake state.CrewWake, now time.Time) error {
 	next := now.Add(wakePoll).UnixMilli()
 	current, err := s.checkGitHub(ctx, account, wake.Spec)
 	if ctx.Err() != nil {
@@ -32,7 +25,7 @@ func (s *WakeScheduler) pollCI(ctx context.Context, account string, epoch int64,
 	}
 	now = s.now()
 	if err == nil && (wake.CIState == "" || current == wake.CIState) {
-		return s.Store.ObserveCrewWake(ctx, account, wake, epoch, now, next, current)
+		return s.Store.ObserveCrewWake(ctx, account, wake, now, next, current)
 	}
 	slot := state.CrewWakeSlot{DueAt: wake.NextDue, NextDue: next, Status: "queued", CIState: current}
 	if err != nil {
@@ -42,10 +35,10 @@ func (s *WakeScheduler) pollCI(ctx context.Context, account string, epoch int64,
 		event.End()
 		slot.Status = "failed"
 	}
-	_, err = s.claim(ctx, account, epoch, wake, slot, now, "")
+	_, err = s.claim(ctx, account, wake, slot, now, "")
 	if errors.Is(err, state.ErrCrewBusy) {
 		// Keep the last dispatched state so a persistent change can wake at the next eligible poll.
-		return s.Store.ObserveCrewWake(ctx, account, wake, epoch, now, next, wake.CIState)
+		return s.Store.ObserveCrewWake(ctx, account, wake, now, next, wake.CIState)
 	}
 	return err
 }

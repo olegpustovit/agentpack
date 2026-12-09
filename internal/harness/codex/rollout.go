@@ -1,49 +1,21 @@
 package codex
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
-// repairOnLoad lets a session/load, session/resume or session/fork through after pointing Codex's
-// thread index at the native rollout file, so a chat whose staged home was removed still resumes.
-func repairOnLoad(home string) func([]byte) []byte {
-	return func(line []byte) []byte {
-		if !bytes.Contains(line, []byte(`"session/load"`)) && !bytes.Contains(line, []byte(`"session/resume"`)) && !bytes.Contains(line, []byte(`"session/fork"`)) {
-			return line
-		}
-		var request struct {
-			Method string `json:"method"`
-			Params struct {
-				SessionID string `json:"sessionId"`
-			} `json:"params"`
-		}
-		if json.Unmarshal(line, &request) != nil || request.Params.SessionID == "" ||
-			request.Method != "session/load" && request.Method != "session/resume" && request.Method != "session/fork" {
-			return line
-		}
-		native, ok := nativeHome()
-		if !ok {
-			return line
-		}
-		if err := repairRollout(sqliteHome(home, native), native, request.Params.SessionID); err != nil {
-			_, event := obs.Start(context.Background(), "worker", "codex_rollout_repair")
-			event.Fail(err)
-			event.End()
-		}
-		return line
-	}
-}
+var codexThreadID = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 // sqliteHome is where the staged Codex keeps its thread index: the staged config's sqlite_home.
 func sqliteHome(home, native string) string {
@@ -56,51 +28,110 @@ func sqliteHome(home, native string) string {
 	return native
 }
 
-// repairRollout rewrites a thread's recorded rollout path when it is gone but the same file exists
-// under native sessions. Codex records the path through the staged CODEX_HOME, whose generation is
-// later removed, and its thread/resume does not search sessions/ for a missing path.
-func repairRollout(sqliteHome, native, threadID string) error {
-	indexes, err := filepath.Glob(filepath.Join(sqliteHome, "state_*.sqlite"))
+func repairThreadRollout(ctx context.Context, home, threadID string) (string, error) {
+	native, ok := nativeHome()
+	if !ok || !codexThreadID.MatchString(threadID) {
+		return "", nil
+	}
+	indexHome := sqliteHome(home, native)
+	file, err := findThreadRollout(ctx, indexHome, native, threadID)
 	if err != nil {
-		return err
+		// An unreadable or outdated index should not prevent Codex from locating an otherwise healthy thread.
+		_, event := obs.Start(ctx, "worker", "codex_rollout_index")
+		event.Fail(err)
+		event.End()
 	}
-	var errs []error
-	for _, index := range indexes {
-		errs = append(errs, repairRolloutIn(index, native, threadID))
+	if file == "" {
+		return "", nil
 	}
-	return errors.Join(errs...)
+	return repairRollout(ctx, file, home, native, indexHome, threadID)
 }
 
-func repairRolloutIn(index, native, threadID string) error {
-	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(index))+"?mode=rw&_pragma=busy_timeout(5000)")
+func findThreadRollout(ctx context.Context, indexHome, native, threadID string) (string, error) {
+	indexes, err := filepath.Glob(filepath.Join(indexHome, "state_*.sqlite"))
 	if err != nil {
-		return err
+		return "", err
+	}
+	// Use the latest index first. An older installation can leave its index behind.
+	var indexErr error
+	for i := len(indexes) - 1; i >= 0; i-- {
+		file, err := indexedRollout(ctx, indexes[i], native, threadID)
+		if file != "" {
+			return file, err
+		}
+		indexErr = errors.Join(indexErr, err)
+	}
+	// Codex can load a thread by its filename before it has indexed it locally.
+	for _, dir := range []string{filepath.Join(native, "sessions", "*", "*", "*"), filepath.Join(native, "archived_sessions")} {
+		files, err := filepath.Glob(filepath.Join(dir, "rollout-*-"+threadID+".jsonl"))
+		if err != nil {
+			return "", err
+		}
+		for _, file := range files {
+			if resolved := nativeRollout(native, file); resolved != "" {
+				return resolved, indexErr
+			}
+		}
+	}
+	return "", indexErr
+}
+
+func openCodexIndex(path string) (*sql.DB, error) {
+	return sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path))+"?mode=rw&_pragma=busy_timeout(5000)")
+}
+
+// Codex records the path through the staged CODEX_HOME, whose generation can later be removed.
+func indexedRollout(ctx context.Context, index, native, threadID string) (string, error) {
+	db, err := openCodexIndex(index)
+	if err != nil {
+		return "", err
 	}
 	defer db.Close()
 	var recorded string
-	err = db.QueryRow("SELECT rollout_path FROM threads WHERE id=?", threadID).Scan(&recorded)
+	err = db.QueryRowContext(ctx, "SELECT rollout_path FROM threads WHERE id=?", threadID).Scan(&recorded)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && recorded == "" {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", fmt.Errorf("read Codex rollout index: %w", err)
 	}
-	if _, err := os.Stat(recorded); err == nil {
-		return nil
+	if file := nativeRollout(native, recorded); file != "" {
+		return file, nil
 	}
-	separator := string(filepath.Separator)
 	for _, name := range durableDirectories {
-		marker := separator + name + separator
-		at := strings.LastIndex(recorded, marker)
-		if at < 0 {
+		marker := string(filepath.Separator) + name + string(filepath.Separator)
+		_, suffix, found := strings.Cut(recorded, marker)
+		if !found || !filepath.IsLocal(suffix) {
 			continue
 		}
-		candidate := filepath.Join(native, name, recorded[at+len(marker):])
-		if info, err := os.Stat(candidate); err != nil || !info.Mode().IsRegular() {
-			return nil
+		file := nativeRollout(native, filepath.Join(native, name, suffix))
+		if file != "" {
+			_, err := db.ExecContext(ctx, "UPDATE threads SET rollout_path=? WHERE id=? AND rollout_path=?", file, threadID, recorded)
+			return file, err
 		}
-		_, err := db.Exec("UPDATE threads SET rollout_path=? WHERE id=? AND rollout_path=?", candidate, threadID, recorded)
-		return err
 	}
-	return nil
+	return "", nil
+}
+
+func nativeRollout(native, path string) string {
+	if filepath.Ext(path) != ".jsonl" || !strings.HasPrefix(filepath.Base(path), "rollout-") {
+		return ""
+	}
+	file, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	for _, name := range durableDirectories {
+		root, err := filepath.EvalSymlinks(filepath.Join(native, name))
+		if err == nil {
+			if relative, err := filepath.Rel(root, file); err == nil && filepath.IsLocal(relative) && relative != "." {
+				return file
+			}
+		}
+	}
+	return ""
 }

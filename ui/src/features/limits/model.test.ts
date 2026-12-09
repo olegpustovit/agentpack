@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { LimitSnapshot, LimitWindow } from "@/lib/api-types"
-import { absoluteResetTime, agentLimits, isWindowStale, needsLogin, observedAt, paceText, providerGroups, remainingPercent, resetPassed, resetText, runsOutAt, selectReport, tightestWindow, untilText, type LimitReport } from "./model"
+import { agentLimits, isWindowStale, needsLogin, observedAt, paceText, providerGroups, remainingPercent, resetAt, resetPassed, resetText, runsOutAt, selectReport, tightestWindow, untilText, type LimitReport } from "./model"
 
 const snapshot = (over: Partial<LimitSnapshot>): LimitSnapshot => ({
   harness: "codex",
@@ -153,7 +153,7 @@ describe("runsOutAt", () => {
   it("projects the pace since the window opened to its end", () => {
     // 1 h in with half used: the other half lasts 1 h, well before the reset in 4 h.
     expect(runsOutAt(fiveHour(50, 240), now)).toBe(now + 3_600_000)
-    expect(paceText(fiveHour(50, 240), now)).toEqual({ text: "Runs out in about 1 h 0 m at this pace", warn: true })
+    expect(paceText(fiveHour(50, 240), now)).toEqual({ text: "runs out in ~1 h 0 m", warn: true })
     // 1 h in with 10% used lasts past the reset.
     expect(runsOutAt(fiveHour(90, 240), now)).toBeUndefined()
     expect(paceText(fiveHour(90, 240), now)).toEqual({ text: "On pace", warn: false })
@@ -208,7 +208,13 @@ describe("staleness, one number per agent, and absolute reset time", () => {
   })
 
   it("formats an absolute reset time only for future resets", () => {
-    expect(absoluteResetTime(window({ reset_at: "2026-10-30T14:30:00Z" }), now)).toMatch(/\d+:\d+/)
-    expect(absoluteResetTime(window({ reset_at: "2026-10-30T11:00:00Z" }), now)).toBe("")
+    const at = (ms: number) => resetAt(window({ reset_at: new Date(now + ms).toISOString() }), now)
+    expect(at(12 * 60_000)).toBe("resets in 12 m")
+    expect(at(2 * 3_600_000)).toMatch(/^resets \d+:\d+/)
+    expect(at(2 * 86_400_000)).toMatch(/^resets [A-Z][a-z]{2} \d+:\d+/)
+    expect(at(12 * 86_400_000)).toMatch(/^resets [A-Z][a-z]{2} \d+$/)
+    expect(at(-1)).toBe("refreshing…")
+    // A used-up window is not "running out".
+    expect(runsOutAt(window({ remaining_percent: 0, duration_seconds: 18_000, reset_at: new Date(now + 3_600_000).toISOString() }), now)).toBeUndefined()
   })
 })

@@ -1,0 +1,13 @@
+# UI state registry
+
+[AGENTS.md](../AGENTS.md) defines when to show these states.
+
+| State | Surface and visible labels |
+|---|---|
+| **Ready** | Content and controls. Background refresh is silent. Context actions show the item’s existing commands, plus Copy row, Copy path, Copy code, Copy link and Copy line. |
+| **Pending** | Kit Pending marks the result in place. Keep the action label. Messages and attachments appear in the transcript or queue. Rows, tabs, switches and selections already reflect the gesture. |
+| **Working** | Kit Working shows one fixed line with spinner, current step and elapsed time. Steps include Thinking, tool use, scheduled retry, Starting thread, Running trigger, Waiting for accounts, Checking sign-in, Checking HTTPS, Downloading, Restarting and Reconnecting. Other controls keep their normal labels. |
+| **Loading** | Kit RowSkeleton fades in after 300 ms where first data will appear. Earlier history pages can use a skeleton in their own rows. |
+| **Needs you** | A card with one action, such as answer, approve, sign in, type trust, review a draft, choose a Git checkout to create a worktree, or confirm removal. |
+| **Failed** | At the affected item, show what failed, Retry and the trace. Offscreen, use Hud with Retry and Copy trace. Chat storage failures show “Not saving chat history”. Terminal and socket failures carry a trace when available. |
+| **Unavailable** | Read-only, Offline, Needs update or Exited. A missing route on an older peer reads Needs update. A crew thread write to a machine that is down reads “This thread's machine is offline”. Gateway boot shows “Couldn’t reach the gateway” and Retry after 10 s. A live-events disconnect shows “live updates paused” after 10 s, with Retry and controls still available. |

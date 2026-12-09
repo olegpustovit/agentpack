@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -395,8 +396,12 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 		t.Fatalf("start clone session: %d %s", w.Code, w.Body.String())
 	}
 	g.starting.Wait()
-	var created session.SessionInfo
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+	var provisional session.SessionInfo
+	if err := json.Unmarshal(w.Body.Bytes(), &provisional); err != nil || provisional.ID != chatID || provisional.ConversationState != "starting" {
+		t.Fatalf("start response: %s (%v)", w.Body, err)
+	}
+	created, err := session.StoredSession(ctx, g.store.Reader, chatID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	realSuffixed, _ := filepath.EvalSymlinks(wantSuffixed)
@@ -559,7 +564,11 @@ func TestGitHubSessionStartRefusals(t *testing.T) {
 func TestGitHubClonePassesHeaderAndRedactsTokenOnFailure(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	home := t.TempDir()
-	g, origin := identityGateway(t, home, nil)
+	launched := make(chan session.SessionInfo, 1)
+	g, origin := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		launched <- info
+		return info.ID, nil
+	})
 	logs, err := obs.Open(home, obs.StoreOptions{Metadata: obs.BuildMetadata("test", "node-1", "gateway")})
 	if err != nil {
 		t.Fatal(err)
@@ -571,11 +580,19 @@ func TestGitHubClonePassesHeaderAndRedactsTokenOnFailure(t *testing.T) {
 	encodedToken := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + secretToken))
 	wantAuth := "Basic " + encodedToken
 	var sawAuth atomic.Bool
+	cloneGate := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(cloneGate)
+		}
+	}()
 
 	fakeGitHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == wantAuth {
 			sawAuth.Store(true)
 		}
+		<-cloneGate
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = fmt.Fprintf(w, "denied for %s", secretToken)
 	}))
@@ -592,23 +609,71 @@ func TestGitHubClonePassesHeaderAndRedactsTokenOnFailure(t *testing.T) {
 	}
 	testBrowserSession(t, g.auth, testBrowserEmail, "owner-cookie")
 
-	w := browserRequest(t, g.Handler(), origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
-		"harness":   "claude",
-		"transport": "acp",
-		"github": map[string]string{
-			"account": ghIdent.ID,
-			"owner":   "octo-dev",
-			"name":    "private-repo",
-		},
-	})
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 on failed clone, got %d %s", w.Code, w.Body.String())
+	id := "session-" + network.RandomToken()[:32]
+	image := []byte("first attachment")
+	start := chatStartRequest{ID: id, Harness: "claude", Transport: "acp", FirstMessage: "keep this",
+		FirstImages: []firstImage{{Name: "attachment.png", Data: image}},
+		GitHub:      &gitHubSessionStart{Account: ghIdent.ID, Owner: "octo-dev", Name: "private-repo"}}
+	handler := g.Handler()
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response <- browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", start)
+	}()
+	var w *httptest.ResponseRecorder
+	select {
+	case w = <-response:
+	case <-time.After(time.Second):
+		t.Fatal("start waited for the clone")
 	}
+	var provisional session.SessionInfo
+	if err := json.Unmarshal(w.Body.Bytes(), &provisional); w.Code != http.StatusOK || err != nil || provisional.ID != id || provisional.ConversationState != "starting" {
+		t.Fatalf("start response: %d %s (%v)", w.Code, w.Body, err)
+	}
+	if seen, err := network.StoredPromptID(ctx, g.store, id, clientSessionToken(id)); err != nil || !seen {
+		t.Fatalf("first prompt was not queued: %t %v", seen, err)
+	}
+	blobDir, err := sessionBlobDir(home, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := network.ReadSessionBlob(blobDir, fmt.Sprintf("%x", sha256.Sum256(image))); err != nil || !bytes.Equal(got, image) {
+		t.Fatalf("first image was not stored: %q %v", got, err)
+	}
+	close(cloneGate)
+	released = true
+	g.starting.Wait()
 	if !sawAuth.Load() {
 		t.Fatal("git clone did not send one-shot Authorization header with token")
 	}
-	if strings.Contains(w.Body.String(), secretToken) || strings.Contains(w.Body.String(), encodedToken) {
-		t.Fatalf("error response leaked token: %s", w.Body.String())
+	failed, err := session.StoredSession(ctx, g.store.Reader, id)
+	if err != nil || failed.EndedAt.IsZero() || failed.Directory != "" {
+		t.Fatalf("failed clone row: %+v %v", failed, err)
+	}
+	var trace, notice string
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT body, json_extract(body, '$.payload.trace_id') FROM conversation_events WHERE session_id=? AND kind='notice' AND json_extract(body, '$.payload.code')=?", id, startPreparationFailed).Scan(&notice, &trace); err != nil || len(trace) != 32 {
+		t.Fatalf("failed clone notice: %s (%q) %v", notice, trace, err)
+	}
+	if strings.Contains(notice, secretToken) || strings.Contains(notice, encodedToken) {
+		t.Fatalf("error notice leaked token: %s", notice)
+	}
+	bare := gitHubBareOrigin(t)
+	g.gitHubCloneURL = func(_, _ string) string { return bare }
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions?retry_start="+trace, map[string]string{"id": id})
+	if err := json.Unmarshal(w.Body.Bytes(), &provisional); w.Code != http.StatusOK || err != nil || provisional.ID != id || provisional.ConversationState != "starting" {
+		t.Fatalf("retry start response: %d %s (%v)", w.Code, w.Body, err)
+	}
+	g.starting.Wait()
+	select {
+	case info := <-launched:
+		if info.ID != id || info.Directory == "" {
+			t.Fatalf("retried into %+v", info)
+		}
+	default:
+		t.Fatal("retry did not launch the agent")
+	}
+	var queued int
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT count(*) FROM conversation_events WHERE session_id=? AND kind='queued_prompt'", id).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("retry changed the first prompt: %d %v", queued, err)
 	}
 	if err := g.logs.Flush(ctx); err != nil {
 		t.Fatal(err)

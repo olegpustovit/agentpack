@@ -244,12 +244,20 @@ func validGitIdentityPath(path string) bool {
 }
 
 func (g *Gateway) serveGitIdentity(w http.ResponseWriter, r *http.Request, account string) {
-	path := r.URL.Query().Get("path")
-	if !validGitIdentityPath(path) {
+	query := r.URL.Query()
+	info := session.SessionInfo{Directory: query.Get("path")}
+	if remote := query.Get("remote"); info.Directory == "" && remote != "" {
+		if scope, target := ParseGitIdentityRemoteBinding(remote); scope == "repo" {
+			info.ProjectOrigin = target
+		} else {
+			badRequest(w, "a repository remote is required")
+			return
+		}
+	} else if !validGitIdentityPath(info.Directory) {
 		badRequest(w, "an absolute path is required")
 		return
 	}
-	resolved, err := g.ResolveGitIdentity(r.Context(), account, session.SessionInfo{Directory: path})
+	resolved, err := g.ResolveGitIdentity(r.Context(), account, info)
 	if err != nil {
 		gitIdentityFailure(w, r, err)
 		return

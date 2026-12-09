@@ -180,24 +180,26 @@ func TestCrewBuildClaimsOrdinaryChatAndScopesItsBacklink(t *testing.T) {
 	}
 }
 
-func TestCrewBuildTargetReportsStaleAuthority(t *testing.T) {
+func TestCrewBuildTargetRefusesNonOwner(t *testing.T) {
 	g, origin := identityGateway(t, t.TempDir(), nil)
 	ctx := t.Context()
-	node, err := g.nodeID(ctx)
+	if _, err := g.store.DB.Exec("UPDATE users SET incarnation='private-account' WHERE email=?", testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := g.store.SaveCrewAgent(ctx, "private-account", state.CrewAgent{Name: "Pip"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node); err != nil {
+	thread, err := g.store.SaveCrewThread(ctx, "private-account", state.CrewThread{}, []string{agent.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.store.ClaimCrewAuthority(ctx, 1); err != nil {
+	actor := session.Actor{Account: true, Incarnation: "private-account", StableNodeID: "another-node"}
+	body, err := json.Marshal(state.CrewBuild{ThreadID: thread.ID, CrewBuildBrief: state.CrewBuildBrief{Objective: "private-objective"}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.store.DB.Exec("UPDATE mesh_settings SET value='2' WHERE key='main_epoch'"); err != nil {
-		t.Fatal(err)
-	}
-	actor := session.Actor{Account: true, Incarnation: "private-account", StableNodeID: node}
-	r := httptest.NewRequest(http.MethodPost, origin.String()+crewBuildStartPath, strings.NewReader("private-objective"))
+	r := httptest.NewRequest(http.MethodPost, origin.String()+crewBuildStartPath, strings.NewReader(string(body)))
 	r = r.WithContext(session.WithActor(r.Context(), actor))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+crewBuildStartPath, g.serveCrewBuildStart)
@@ -212,7 +214,7 @@ func TestCrewBuildTargetReportsStaleAuthority(t *testing.T) {
 	}
 	data, err := json.Marshal(event.Attrs)
 	if err != nil || w.Code != http.StatusServiceUnavailable || event.Status != w.Code || event.Level != "error" ||
-		!strings.Contains(string(data), "crew_build_authority_epoch_mismatch") || strings.Contains(string(data), "private-") {
+		!strings.Contains(string(data), "crew thread owner unavailable") || strings.Contains(string(data), "private-") {
 		t.Fatalf("target response %d diagnostics %s (%v)", w.Code, data, err)
 	}
 }

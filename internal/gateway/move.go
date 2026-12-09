@@ -18,12 +18,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -61,7 +61,6 @@ type moveOut struct {
 	commits, files          int
 	seq                     int64 // last_seq once the moving notice is written: the handover needs it unchanged
 	timer                   *time.Timer
-	fullMu                  sync.Mutex
 }
 
 type moveOffer struct {
@@ -181,11 +180,11 @@ func (g *Gateway) stopForMove(ctx context.Context, id, to, account string) (*mov
 	if _, err := g.moveEndpoint(ctx, to); err != nil {
 		return nil, errMoveOffline
 	}
-	top, rel, head, err := worktreeSource(ctx, info.Directory)
+	top, rel, err := worktreeLocation(ctx, info.Directory)
 	if err != nil {
 		return nil, fmt.Errorf("%w (%v)", errMoveNotMovable, err)
 	}
-	st := &moveOut{id: id, to: to, toName: g.nodeLabel(ctx, to), account: account, top: top, directory: info.Directory, folder: filepath.ToSlash(rel), head: head}
+	st := &moveOut{id: id, to: to, toName: g.nodeLabel(ctx, to), account: account, top: top, directory: info.Directory, folder: filepath.ToSlash(rel)}
 	if _, busy := g.moveOut.LoadOrStore(id, st); busy {
 		return nil, errMoveBusy
 	}
@@ -235,17 +234,34 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 	defer event.End()
 	event.Set("session_id", st.id)
 	err := func() error {
-		st.branch, _ = gitLine(ctx, st.top, "symbolic-ref", "--short", "-q", "HEAD")
+		status, err := readStatus(ctx, st.top)
+		if err != nil {
+			return err
+		}
+		st.branch, st.head = status.Branch, status.Head
+		if st.head == "" {
+			// Git bundles and linked worktrees need a commit. Keep the empty base off the source branch.
+			tree, err := gitLine(ctx, st.top, "mktree")
+			if err != nil {
+				return err
+			}
+			st.head, err = gitLine(ctx, st.top, "commit-tree", tree, "-m", "Empty base for agentpack move")
+			if err != nil {
+				return err
+			}
+		}
 		// A worktree is named for its slug; the project is named for the repository's own folder.
 		st.name = filepath.Base(st.top)
 		if common, err := gitLine(ctx, st.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && filepath.Base(common) == ".git" {
 			st.name = filepath.Base(filepath.Dir(common))
 		}
-		snap, err := snapshot(ctx, st.top)
+		snap, err := snapshotChanges(ctx, st.top, status, st.head)
 		if err != nil {
 			return err
 		}
-		if snap == "" {
+		if snap == "" && status.Head == "" {
+			snap = st.head
+		} else if snap == "" {
 			// A clean checkout gets a snapshot too: the ref the move is known by, and its age for the sweep.
 			if snap, err = gitLine(ctx, st.top, "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "agentpack "+st.branch); err != nil {
 				return err
@@ -259,21 +275,17 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 		st.origin = cloneURL(remote)
 		st.originKey = network.ResolveProjectOrigin(ctx, st.origin)
 		base := ""
-		if st.origin != "" {
-			base = originBase(ctx, st.top, st.head)
+		if st.origin != "" && status.Head != "" {
+			base = originBase(ctx, st.top, status.Head)
 		}
-		st.commits, st.files = moveCounts(ctx, st.top, base, st.head, snap)
+		st.commits, st.files = moveCounts(ctx, st.top, base, status.Head, snap)
 		dir := filepath.Join(g.options.Home, "moves")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 		st.bundle = filepath.Join(dir, st.id+".bundle")
 		_ = os.Remove(st.bundle)
-		args := []string{"bundle", "create", st.bundle}
-		if st.branch != "" {
-			args = append(args, "refs/heads/"+st.branch)
-		}
-		args = append(args, ref)
+		args := []string{"bundle", "create", st.bundle, ref}
 		if base != "" { // thin: B has what origin has
 			args = append(args, "^"+base)
 		}
@@ -303,8 +315,10 @@ func moveCounts(ctx context.Context, top, base, head, snap string) (commits, fil
 		rev = base + ".." + head
 		list = []string{"diff", "--name-only", base, snap}
 	}
-	if n, err := gitLine(ctx, top, "rev-list", "--count", rev); err == nil {
-		commits, _ = strconv.Atoi(n)
+	if head != "" {
+		if n, err := gitLine(ctx, top, "rev-list", "--count", rev); err == nil {
+			commits, _ = strconv.Atoi(n)
+		}
 	}
 	if out, err := gitLine(ctx, top, list...); err == nil && out != "" {
 		files = strings.Count(out, "\n") + 1
@@ -359,7 +373,6 @@ func (g *Gateway) failMove(ctx context.Context, st *moveOut, cause error) {
 func (g *Gateway) dropMoveFiles(ctx context.Context, st *moveOut) {
 	_, _ = runGit(context.WithoutCancel(ctx), gitTimeout, st.top, "update-ref", "-d", moveRefPrefix+st.id)
 	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".bundle"))
-	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".full.bundle"))
 }
 
 // handoverMove is the one transaction that gives the chat to B, only if nothing was added to it since
@@ -466,16 +479,16 @@ func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	path := st.bundle
 	if query.Get("full") == "1" {
-		var err error
-		if path, err = g.fullBundle(r.Context(), st); err != nil {
+		// Pack and send concurrently. The snapshot ref pins the exact history offered to the peer.
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if err := runGitIO(r.Context(), moveReceiveTimeout, st.top, nil, nil, w, "bundle", "create", "-", moveRefPrefix+st.id); err != nil {
 			obs.From(r.Context()).Fail(err)
-			http.Error(w, "couldn't bundle the chat's history", http.StatusInternalServerError)
-			return
+			panic(http.ErrAbortHandler)
 		}
+		return
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(st.bundle)
 	if err != nil {
 		obs.From(r.Context()).Fail(err)
 		http.Error(w, "bundle unavailable", http.StatusNotFound)
@@ -484,22 +497,6 @@ func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", time.Time{}, file)
-}
-
-// fullBundle is the whole history, for a target that has neither the thin bundle's base nor a way to fetch it.
-func (g *Gateway) fullBundle(ctx context.Context, st *moveOut) (string, error) {
-	st.fullMu.Lock()
-	defer st.fullMu.Unlock()
-	path := filepath.Join(g.options.Home, "moves", st.id+".full.bundle")
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
-	}
-	args := []string{"bundle", "create", path}
-	if st.branch != "" {
-		args = append(args, "refs/heads/"+st.branch)
-	}
-	_, err := runGit(ctx, gitSlowTimeout, st.top, append(args, moveRefPrefix+st.id)...)
-	return path, err
 }
 
 func (g *Gateway) serveMoveReady(w http.ResponseWriter, r *http.Request) {
@@ -653,7 +650,11 @@ func (g *Gateway) receiveMove(ctx context.Context, from, account string, offer m
 
 // fetchMove brings the chat's work onto this machine: the project, the commits, a worktree, the files.
 func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer moveOffer) (moveReady, error) {
-	top, err := g.moveProject(ctx, offer)
+	token, err := g.moveGitHubToken(ctx, from, account, offer)
+	if err != nil {
+		return moveReady{}, err
+	}
+	top, fromBundle, err := g.moveProject(ctx, offer, token)
 	if err != nil {
 		return moveReady{}, err
 	}
@@ -689,9 +690,11 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		return moveReady{}, err
 	}
 	if verify() != nil {
-		// Commits the thin bundle leaves out: ask origin with this machine's credentials, then A.
-		if offer.Origin != "" {
-			_, _ = runGit(ctx, gitSlowTimeout, top, "fetch", "--quiet", "origin")
+		// Try to fill in the thin bundle's prerequisites before asking the source for the full history.
+		if !fromBundle && offer.Origin != "" {
+			remote, _ := gitLine(ctx, top, "remote", "get-url", "origin")
+			env := gitHubGitEnv(remote, offer.Origin, token)
+			_, _ = runGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin")
 		}
 		if verify() != nil {
 			if err := download("?full=1"); err != nil {
@@ -715,18 +718,25 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	if _, err := runGit(ctx, gitTimeout, top, "update-ref", snapshotRef, snap); err != nil {
 		return moveReady{}, err
 	}
-	if offer.Origin == "" {
+	if fromBundle {
 		// A project made from a bundle starts at the chat's commit, so it has a branch to make worktrees from.
 		if _, err := runGit(ctx, gitSlowTimeout, top, "reset", "--quiet", "--hard", offer.Head); err != nil {
 			return moveReady{}, err
+		}
+		if offer.Origin != "" {
+			if _, err := runGit(ctx, gitTimeout, top, "remote", "add", "--", "origin", offer.Origin); err != nil {
+				return moveReady{}, err
+			}
 		}
 	}
 	root, branch, err := addMoveWorktree(ctx, g.workspaceFolder(ctx), top, worktreeSlug(strings.TrimPrefix(offer.Branch, "ap/")), offer.Head)
 	if err != nil {
 		return moveReady{}, err
 	}
-	if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
-		return moveReady{}, err
+	if snap != offer.Head {
+		if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
+			return moveReady{}, err
+		}
 	}
 	// shortcut: submodules are not initialised here, as createWorktree does; upgrade when a moved chat needs them.
 	if err := copyWorktreeIncludes(ctx, top, root); err != nil {
@@ -738,7 +748,14 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		}
 	}
 	main := filepath.Join(top, filepath.FromSlash(offer.Folder))
+	if info, err := os.Stat(main); err != nil || !info.IsDir() {
+		main = top
+	}
 	directory := filepath.Join(root, filepath.FromSlash(offer.Folder))
+	// Git does not track empty directories, but a chat can have been opened in one.
+	if err := ensureWorktreeFolder(root, directory); err != nil {
+		return moveReady{}, err
+	}
 	folderID, err := network.FolderIdentity(directory)
 	if err != nil {
 		return moveReady{}, errors.New("the chat's folder is not in the checkout")
@@ -773,8 +790,12 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		originKey = network.ResolveProjectOrigin(ctx, origin)
 	}
 	dir, reuse := g.resolveProjectPath(ctx, originKey, name)
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if reuse {
-		return dir, true, nil
+		top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+		return top, true, err
 	}
 	root := projectsRoot(g.workspaceFolder(ctx))
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -792,32 +813,62 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 	return top, false, err
 }
 
-// moveProject is the repository the chat continues in: one here with the same origin (recent folders,
-// found folders, the workspace's projects), else a clone with this machine's own credentials; a
-// repository with no origin is rebuilt from the full bundle.
+// moveGitHubToken resolves the moving account's identity for an HTTPS GitHub origin.
+func (g *Gateway) moveGitHubToken(ctx context.Context, from, account string, offer moveOffer) (string, error) {
+	origin, err := url.Parse(offer.Origin)
+	if err != nil || origin.Scheme != "https" || !strings.EqualFold(origin.Host, "github.com") {
+		return "", nil
+	}
+	info, err := session.StoredSession(ctx, g.store.Reader, offer.ID)
+	if err != nil && !errors.Is(err, session.ErrSessionNotFound) {
+		return "", err
+	}
+	actor, _ := session.ActorFrom(ctx)
+	if info.NodeID != from || !actor.CanWriteSession(info) {
+		info = session.SessionInfo{}
+	}
+	info.ProjectOrigin = network.ResolveProjectOrigin(ctx, offer.Origin)
+	_, identity, err := g.resolveGitIdentity(ctx, account, info, false)
+	return identity.Secret.GHToken, err
+}
+
+// moveProject reuses a checkout, clones with the account's credentials, or initializes a repository
+// for the source's bundle when the remote is unavailable.
 // shortcut: a repository with no origin makes a new copy for every chat moved, as nothing identifies it.
-func (g *Gateway) moveProject(ctx context.Context, offer moveOffer) (string, error) {
-	top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.OriginKey, offer.Name, nil, nil)
-	return top, err
+func (g *Gateway) moveProject(ctx context.Context, offer moveOffer, token string) (top string, fromBundle bool, err error) {
+	if offer.Origin != "" {
+		env := gitHubGitEnv(offer.Origin, "https://github.com/", token)
+		if top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.OriginKey, offer.Name, env, nil); err == nil {
+			return top, false, nil
+		}
+	}
+	top, reused, err := g.ensureProjectCheckout(ctx, "", offer.OriginKey, offer.Name, nil, nil)
+	return top, !reused, err
 }
 
 func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) (string, bool) {
 	if want == "" {
 		return "", false
 	}
+	want = network.CanonicalOrigin(want)
+	workspaces := g.trustedWorkspaces(ctx)
 	seen := map[string]bool{}
 	match := func(dir string) (string, bool) {
-		dir = filepath.Clean(dir)
-		if seen[dir] || g.insideTrustedWorktrees(ctx, dir) || backgroundGitDeferred(dir) {
+		if ctx.Err() != nil || backgroundGitDeferred(dir) {
 			return "", false
 		}
-		seen[dir] = true
-		remote, err := gitLine(ctx, dir, "remote", "get-url", "origin")
-		if err != nil || network.ResolveProjectOrigin(ctx, remote) != want {
+		top, _ := paths.CheckoutDefinition(filepath.Clean(dir))
+		if top == "" || seen[top] {
 			return "", false
 		}
-		top, err := gitLine(ctx, dir, "rev-parse", "--show-toplevel")
-		return top, err == nil
+		seen[top] = true
+		for _, workspace := range workspaces {
+			if insideWorktrees(workspace, top) {
+				return "", false
+			}
+		}
+		remote := network.ProjectRemoteFromConfig(top)
+		return top, network.CanonicalOrigin(network.ResolveProjectOrigin(ctx, remote)) == want
 	}
 	if recent, err := network.RecentIn(ctx, g.store.Reader); err == nil {
 		for _, entry := range recent {
@@ -826,8 +877,24 @@ func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) 
 			}
 		}
 	}
-	if found, err := g.foundFolders(ctx); err == nil {
-		for _, row := range found {
+	var discovered []ProjectRow
+	cached := false
+	if g.found.mu.TryLock() {
+		cached = time.Since(g.found.at) < 10*time.Minute
+		discovered = g.found.rows
+		g.found.mu.Unlock()
+	}
+	if cached {
+		for _, row := range discovered {
+			for _, checkout := range row.Checkouts {
+				if top, ok := match(checkout.Directory); ok {
+					return top, true
+				}
+			}
+		}
+	} else if home, err := os.UserHomeDir(); err == nil {
+		// A checkout lookup only needs the folder names, so a cold lookup skips project enrichment.
+		for _, row := range discoverFolders(ctx, home, g.options.Home) {
 			if top, ok := match(row.Directory); ok {
 				return top, true
 			}
@@ -868,7 +935,8 @@ func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root,
 			continue
 		}
 		args := []string{"worktree", "add", "-b", branch, root, head}
-		if _, err := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		_, refErr := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+		if refErr == nil {
 			if _, behind := runGit(ctx, gitTimeout, top, "merge-base", "--is-ancestor", branch, head); inUse[branch] || behind != nil {
 				continue
 			}
@@ -877,8 +945,10 @@ func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root,
 		if _, err := runGit(ctx, gitSlowTimeout, top, args...); err != nil {
 			return "", "", err
 		}
-		if _, err := runGit(ctx, gitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
-			return "", "", err
+		if refErr == nil { // An existing branch can be behind; a new one starts at head.
+			if _, err := runGit(ctx, gitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
+				return "", "", err
+			}
 		}
 		return root, branch, nil
 	}

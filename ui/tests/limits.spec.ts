@@ -3,7 +3,7 @@ import { mockAPI } from "./helpers"
 
 const NOW = new Date("2026-11-18T15:00:00Z")
 
-test("a phone fits one row per agent with its tightest limit and reset", async ({ page }) => {
+test("a phone fits every agent window, tightest first, with its reset", async ({ page }) => {
   await page.clock.setFixedTime(NOW)
   await page.setViewportSize({ width: 390, height: 844 })
   await mockAPI(page)
@@ -28,13 +28,18 @@ test("a phone fits one row per agent with its tightest limit and reset", async (
 
   await page.goto("/system#usage")
 
-  const rows = page.getByRole("list", { name: "CLIs" }).getByRole("listitem")
+  const rows = page.getByRole("list", { name: "Limits" }).getByRole("listitem")
   await expect(rows).toHaveCount(3)
   const codex = rows.filter({ has: page.getByText("Codex", { exact: true }) })
   await expect(codex).toContainText("36% left")
-  await expect(codex).toContainText("Weekly · resets in 2 d 0 h")
+  await expect(codex).toContainText("Weekly · resets Fri")
+  await expect(codex.locator("[data-window]").first()).toHaveAttribute("data-window", "weekly")
+  await expect(codex).toContainText("75%")
   await expect(rows.filter({ hasText: "Grok" })).toContainText("signed out")
-  await expect(page.getByText("Tightest limit: Claude, 4% left · runs out in about 8 m at this pace · resets in 2 h 0 m")).toBeVisible()
+  await expect(rows.filter({ hasText: "Claude" })).toContainText("runs out in ~8 m")
+  // Colour is the CLI; nearly empty turns red.
+  await expect(codex.locator("meter").first()).toHaveAttribute("data-tone", "ok")
+  await expect(rows.filter({ hasText: "Claude" }).locator("meter")).toHaveAttribute("data-tone", "danger")
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
@@ -48,7 +53,7 @@ test("a stale reading shows its age", async ({ page }) => {
   ] } }))
 
   await page.goto("/system#usage")
-  await expect(page.getByRole("list", { name: "CLIs" }).getByText("Session · as of 9 hours ago")).toBeVisible()
+  await expect(page.getByRole("list", { name: "Limits" }).getByText("Session · as of 9 hours ago")).toBeVisible()
 })
 
 test("the old Limits link opens Usage, which nudges each online peer at most every five minutes", async ({ page }) => {

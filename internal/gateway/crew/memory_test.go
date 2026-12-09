@@ -36,14 +36,8 @@ func memoryFixture(t *testing.T) (Memory, state.CrewAgent, state.CrewThread) {
 			t.Error(err)
 		}
 	})
-	node, err := store.NodeID(ctx)
-	requireMemoryResult(t, node, err)
 	result, err := store.DB.ExecContext(ctx, "INSERT INTO users(email,incarnation) VALUES ('owner@example.com',?),('other@example.com',?)", memoryOwner, memoryOther)
 	requireMemoryResult(t, result, err)
-	result, err = store.DB.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
-	requireMemoryResult(t, result, err)
-	authority, err := store.ClaimCrewAuthority(ctx, 1)
-	requireMemoryResult(t, authority, err)
 	a, err := store.SaveCrewAgent(ctx, memoryOwner, state.CrewAgent{Name: "Agent", BudgetReplies: 100})
 	requireMemoryResult(t, a, err)
 	thread, err := store.SaveCrewThread(ctx, memoryOwner, state.CrewThread{Title: "Direct", ProjectKey: "orchard"}, []string{a.ID})
@@ -81,7 +75,7 @@ func startMemoryTurn(t *testing.T, m Memory, thread, agent, author, kind, body s
 	ctx := t.Context()
 	_, turn, err := m.Store.AppendItemAndEnqueue(ctx, memoryOwner, state.CrewItem{ThreadID: thread, AuthorKind: author, AuthorID: agent, Kind: kind, Body: json.RawMessage(body), OpID: t.Name() + ":" + body}, state.CrewTurn{AgentID: agent})
 	requireMemoryResult(t, turn, err)
-	turn, err = m.Store.ClaimCrewTurn(ctx, memoryOwner, turn.ID, 1, time.Now())
+	turn, err = m.Store.ClaimCrewTurn(ctx, memoryOwner, turn.ID, time.Now())
 	requireMemoryResult(t, turn, err)
 	return crew.Binding{AccountID: memoryOwner, ThreadID: thread, AgentID: agent, TurnID: turn.ID, Attempt: turn.Attempt}
 }
@@ -185,7 +179,7 @@ func TestMemoryProvenance(t *testing.T) {
 			if item.Kind != "memory" || !strings.Contains(string(item.Body), `"action":"`+action+`"`) || strings.Contains(string(item.Body), tt.text) {
 				t.Fatalf("memory item: %+v", item)
 			}
-			turn, err := m.Store.FinishCrewTurn(t.Context(), memoryOwner, b.TurnID, 1, b.Attempt, state.CrewTurnExecution{Status: "completed"}, time.Now())
+			turn, err := m.Store.FinishCrewTurn(t.Context(), memoryOwner, b.TurnID, b.Attempt, state.CrewTurnExecution{Status: "completed"}, time.Now())
 			requireMemoryResult(t, turn, err)
 		})
 	}
@@ -319,7 +313,7 @@ func TestMemoryRoomPrivacyAndReceipt(t *testing.T) {
 	requireMemoryResult(t, receipt, err)
 	item := state.CrewItem{Kind: "message", Body: json.RawMessage(`{"text":"Reply"}`), OpID: "final"}
 	finish := func() error {
-		_, e := m.Store.FinishCrewTurnAndAppend(t.Context(), memoryOwner, binding.TurnID, 1, binding.Attempt, state.CrewTurnExecution{Status: "completed", Receipt: receipt}, time.Now(), item)
+		_, e := m.Store.FinishCrewTurnAndAppend(t.Context(), memoryOwner, binding.TurnID, binding.Attempt, state.CrewTurnExecution{Status: "completed", Receipt: receipt}, time.Now(), item)
 		return e
 	}
 	if err := finish(); err != nil {

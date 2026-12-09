@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { dismissActivity, useActivity } from "@/lib/hud"
+import { dismissActivity, useActivity, useCopied } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 
 const FRESH_MS = 4000
@@ -10,6 +10,8 @@ const FRESH_MS = 4000
 export function ActivityViewer() {
   const latest = useActivity()[0]
   const [now, setNow] = useState(() => Date.now())
+  const [copied, copy] = useCopied()
+  const trace = latest?.trace
   useEffect(() => {
     if (!latest || latest.tone === "failed") return
     setNow(Date.now())
@@ -24,6 +26,7 @@ export function ActivityViewer() {
       <span aria-live="polite" className={cn("min-w-0 py-(--s2)", failed && "font-semibold text-(--danger)")}>{latest.message}</span>
       {!failed && latest.undo && <Button variant="ghost" size="sm" onClick={() => { dismissActivity(latest.id); latest.undo?.() }}>Undo</Button>}
       {failed && latest.retry && <Button variant="ghost" size="sm" onClick={() => { dismissActivity(latest.id); latest.retry?.() }}>Retry</Button>}
+      {failed && trace && <Button variant="ghost" size="sm" title={"ap logs trace " + trace} onClick={() => copy(trace)}>{copied ? "Copied" : "Copy trace"}</Button>}
       {failed && <Button variant="ghost" size="sm" className="text-(--text2)" onClick={() => dismissActivity(latest.id)}>Dismiss</Button>}
     </div>
   )

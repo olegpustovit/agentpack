@@ -1,20 +1,22 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { contextActions, pasteText } from "@/components/kit/context-actions"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
-import { ArrowUp } from "lucide-react"
+import { Pending } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
-import { Button } from "@/components/ui/button"
 import { agentsQuery } from "@/features/agents/queries"
-import { pendingChatClaim } from "@/features/sessions/start"
+import { pendingSessionMove } from "@/features/sessions/actions"
+import { pendingChatClaim, type SendingIntent } from "@/features/sessions/start"
+import { loadSending, saveSending, sendingKey } from "@/lib/sending"
 import { sessionsQuery } from "@/features/sessions/queries"
 import { agentIds } from "@/features/sessions/rules"
 import type { SessionInfo } from "@/lib/api-types"
 import { harnessName } from "@/lib/format"
-import { useIntent } from "@/lib/intent"
+import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
-import { api, ApiError, LOCAL } from "@/lib/api"
+import { api } from "@/lib/api"
 import { use as trackUse } from "@/lib/telemetry"
-import { conversationEventsQuery, conversationErrorMessage, conversationNeedsUpdate } from "./queries"
+import { conversationErrorMessage, conversationNeedsUpdate, promptNotQueued } from "./queries"
 import type { LogEntry, ThreadItem, ThreadState, UserMessagePayload } from "./model"
 import { reduceThread } from "./reducer"
 import { userImageSrc } from "./thread-view"
@@ -25,12 +27,12 @@ import { cn } from "@/lib/utils"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
 import { ContextMeter } from "./context-meter"
-import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
-import { ComposerHintsMenu } from "./composer-hints-menu"
+import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
 import { mentionHints } from "@/features/threads/context"
-import { loadAttachments, revokePreview, saveAttachments, uploadConversationBlob, type PendingAttachment } from "./upload-blob"
-import { filesFromClipboard, promptRequest } from "./composer-attach"
+import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadConversationBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
+import { filesFromClipboard, isPreviewImage, promptRequest } from "./composer-attach"
 
 type UploadedAttachment = PendingAttachment & { name: string }
 export type SendInput = {
@@ -38,10 +40,10 @@ export type SendInput = {
   /** Send into the current turn when supported, or send this next. */
   steer?: boolean
   attachments: (Pick<PendingAttachment, "sha" | "mime" | "width" | "height"> & { name?: string })[]
+  uploads?: DraftUpload[]
   resourceLink?: { sha: string; name: string }
   clearComposer: boolean
 }
-type PromptIntent = SendInput & { id: string; startedAt?: number }
 type GoalCommand = NonNullable<ReturnType<typeof parseGoalCommand>>
 
 const draftKey = (machine: string, sessionId: string) => `agentpack:draft:${machine}/${sessionId}`
@@ -85,16 +87,25 @@ function loadDraft(key: string) {
   }
 }
 
+function loadUploads(key: string): DraftUpload[] {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]")
+    return Array.isArray(saved) ? saved.filter((file) => typeof file?.id === "string" && typeof file.name === "string") : []
+  } catch {
+    return []
+  }
+}
+
 // The draft, its attachments and the sends in flight. The pane holds it because quoting, retrying,
 // sign-in and the inspector also write to the composer or send through it.
-export function useComposer({ machine, sessionId, info, entries, reportTimings }: {
+export function useComposer({ machine, sessionId, info, entries, reportTimings, readOnly }: {
   machine: string
   sessionId: string
   info?: SessionInfo
   entries: LogEntry[]
   reportTimings: boolean
+  readOnly?: boolean
 }) {
-  const queryClient = useQueryClient()
   const [draft, setDraft] = useState(() => loadDraft(draftKey(machine, sessionId)))
   const recalledPromptRef = useRef<{ index: number; text: string } | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -110,6 +121,64 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
       return next
     })
   }
+  const uploadKey = draftKey(machine, sessionId) + ":uploads"
+  const [uploads, setUploads] = useState<(DraftUpload & { error?: Error })[]>(() => loadUploads(uploadKey))
+  const draftUploads = useRef(uploads)
+  const uploading = useRef(new Map<string, Promise<UploadedAttachment>>())
+  function updateUploads(next: typeof uploads) {
+    draftUploads.current = next
+    setUploads(next)
+    try {
+      if (next.length) sessionStorage.setItem(uploadKey, JSON.stringify(next.map(({ id, name }) => ({ id, name }))))
+      else sessionStorage.removeItem(uploadKey)
+    } catch {
+      // Storage can be blocked; the files then stay in this draft until it closes.
+    }
+  }
+  function uploadFile(item: DraftUpload, target: string) {
+    const previous = uploading.current.get(item.id)
+    if (previous) return previous
+    const promise = readStagedFile(item).then(async (file) => ({ ...await uploadConversationBlob(machine, target, file), name: item.name }))
+    uploading.current.set(item.id, promise)
+    void promise.catch(() => { uploading.current.delete(item.id) })
+    return promise
+  }
+  function forgetUpload(id: string) {
+    uploading.current.delete(id)
+    forgetStagedFile(id)
+  }
+  function removeUpload(id: string) {
+    updateUploads(draftUploads.current.filter((item) => item.id !== id))
+    void uploading.current.get(id)?.then(({ previewUrl }) => revokePreview(previewUrl), () => undefined)
+    forgetUpload(id)
+  }
+  function retryUpload(item: DraftUpload) {
+    updateUploads(draftUploads.current.map((current) => current.id === item.id ? { id: item.id, name: item.name } : current))
+    void Promise.resolve(pendingChatClaim(sessionId) ?? pendingSessionMove(sessionId)).then((claimed) => uploadFile(item, claimed?.id ?? sessionId)).then((attachment) => {
+      if (!draftUploads.current.some(({ id }) => id === item.id)) return
+      setAttachments((current) => [...current, attachment])
+      updateUploads(draftUploads.current.filter(({ id }) => id !== item.id))
+      forgetUpload(item.id)
+    }, (error: Error) => {
+      updateUploads(draftUploads.current.map((current) => current.id === item.id ? { ...item, error } : current))
+    })
+  }
+  function attachFiles(files: File[]) {
+    if (!files.length) return
+    const picked = files.map((file) => {
+      const id = newIntentID()
+      void stageFile(id, file).catch((error: unknown) => hud.error("Couldn't save the attachment locally.", undefined, error))
+      return { id, name: file.name }
+    })
+    updateUploads([...draftUploads.current, ...picked])
+    picked.forEach(retryUpload)
+  }
+  const restoredUploads = useRef(false)
+  useEffect(() => {
+    if (readOnly || restoredUploads.current) return
+    restoredUploads.current = true
+    draftUploads.current.forEach(retryUpload)
+  })
   useEffect(() => {
     const save = draft && recalledPromptRef.current?.text !== draft
     try {
@@ -127,10 +196,21 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`
   }, [draft])
 
-  const [pendingSends, setPendingSends] = useState<PromptIntent[]>([])
+  // Messages on their way are saved with the draft: after a reload they show again and go out once more
+  // under the same ID, which the gateway and worker take only once.
+  const key = sendingKey(machine, sessionId)
+  const received = useMemo(() => confirmedPrompts(entries), [entries])
+  const [pendingSends, setPendingSendsState] = useState<SendingIntent[]>(() => loadSending<SendingIntent>(key))
+  const [failedSends, setFailedSends] = useState<string[]>([])
+  function setPendingSends(update: SendingIntent[] | ((current: SendingIntent[]) => SendingIntent[])) {
+    setPendingSendsState((current) => {
+      const next = typeof update === "function" ? update(current) : update
+      saveSending(key, next.map((item) => ({ ...item, startedAt: undefined })))
+      return next
+    })
+  }
   useEffect(() => {
     if (!pendingSends.length) return
-    const received = confirmedPrompts(entries)
     const pending = pendingSends.filter((item) => {
       if (!received.has(item.id)) return true
       if (item.startedAt !== undefined) {
@@ -139,87 +219,81 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings }
       return false
     })
     if (pending.length !== pendingSends.length) setPendingSends(pending)
-  }, [entries, pendingSends, reportTimings])
+  }, [received, pendingSends, reportTimings])
   const discardSend = (id: string) => setPendingSends((pending) => pending.filter((item) => item.id !== id))
   const send = useIntent({
     scope: { id: sessionId },
     request: async (input: SendInput, id) => {
-      const claimed = await pendingChatClaim(sessionId)
+      const claimed = await (pendingChatClaim(sessionId) ?? pendingSessionMove(sessionId))
       const target = claimed?.id ?? sessionId
+      const uploaded = await Promise.all((input.uploads ?? []).map((item) => uploadFile(item, target)))
+      const attachments = [...input.attachments, ...uploaded]
       const request = promptRequest(
         input.text,
-        input.attachments,
-        info?.conversation_state === "starting" ? undefined : info?.agent_capabilities?.promptCapabilities?.image === true,
+        attachments,
+        info?.conversation_state === "starting" ? undefined : info?.agent_capabilities?.promptCapabilities?.image,
         input.resourceLink,
       )
-      return api<{ queued?: string }>(`/api/sessions/${encodeURIComponent(target)}/conversation/${request.path}`, {
+      const path = `/api/sessions/${encodeURIComponent(target)}` as const
+      const result = await api<{ queued?: string }>(`${path}/conversation/${request.path}`, {
         machine,
         method: "POST",
         idempotencyKey: id,
         body: input.steer ? { ...request.body, steer: true } : request.body,
       })
+      return { result, attachments }
     },
-    // The composer clears as the message is sent; a failure puts it back.
+    // Keep failed sends and their attachments under the same ID for Retry and reload.
     apply: (input, id) => {
       const startedAt = performance.now()
+      setFailedSends((current) => current.filter((failed) => failed !== id))
       setPendingSends((pending) => [...pending.filter((item) => item.id !== id), { ...input, id, startedAt }])
       if (input.clearComposer) {
-        setDraft("")
-        setAttachments(() => [])
+        setDraft((current) => current.trim() === input.text ? "" : current)
+        setAttachments((current) => current.filter((item) => !input.attachments.includes(item)))
+        updateUploads(draftUploads.current.filter((item) => !input.uploads?.some((sent) => sent.id === item.id)))
       }
       return () => {
-        discardSend(id)
-        if (input.clearComposer) setDraft((current) => current || input.text)
+        setFailedSends((current) => [...current, id])
+        if (input.clearComposer && !input.attachments.length && !input.uploads?.length) setDraft((current) => current || input.text)
       }
     },
-    accepted: (result, _input, id) => {
+    accepted: ({ result, attachments }, input, id) => {
+      for (const item of input.uploads ?? []) {
+        void uploading.current.get(item.id)?.then(({ previewUrl }) => revokePreview(previewUrl), () => undefined)
+        forgetUpload(item.id)
+      }
+      if (input.uploads?.length && result?.queued === id) {
+        setPendingSends((pending) => pending.map((item) => item.id === id ? { ...item, attachments, uploads: undefined } : item))
+      }
       if (result?.queued !== id) discardSend(id)
     },
     failed: (error, input, retry) => {
       hud.error(
         conversationErrorMessage(machine, input.steer ? "steer the agent" : input.attachments.length > 1 ? "send attachments" : "send a message", error),
-        conversationNeedsUpdate(error) ? undefined : retry,
+        conversationNeedsUpdate(error) ? undefined : retry, error,
       )
     },
   })
-  const resume = useIntent({
-    request: (text: string, idempotencyKey) => api<SessionInfo & { queued?: string }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/resume`,
-      { machine, method: "POST", idempotencyKey, body: { text } },
-    ),
-    apply: (text, id) => {
-      if (!text) return
-      const startedAt = performance.now()
-      setPendingSends((pending) => [...pending.filter((item) => item.id !== id), { id, text, attachments: [], clearComposer: true, startedAt }])
-      return () => discardSend(id)
-    },
-    accepted: (result, text, id) => {
-      if (text) setDraft((current) => current.trim() === text ? "" : current)
-      if (result?.queued !== id) discardSend(id)
-      void queryClient.invalidateQueries({ queryKey: conversationEventsQuery(machine, sessionId).queryKey })
-      return queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })
-    },
-    failed: (error, _text, retry) => {
-      // An older peer can't start a chat whose agent never started.
-      const old = error instanceof ApiError && error.status === 400 && error.message === "This chat cannot be resumed."
-      hud.error(
-        old ? `${machine === LOCAL ? "Gateway" : "Peer"} needs an update to restart this chat.` : conversationErrorMessage(machine, "resume the chat", error),
-        old || conversationNeedsUpdate(error) ? undefined : retry,
-      )
-    },
-  })
-  return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, pendingSends, send, resume }
+  const resent = useRef(false)
+  useEffect(() => {
+    if (resent.current || readOnly) return
+    resent.current = true
+    if (pendingChatClaim(sessionId)) return
+    // A start's attachments are not in storage; one with nothing else to send waits for its start to record it.
+    for (const item of loadSending<SendingIntent>(key)) if (item.text || item.attachments.length || item.uploads?.length) send.mutate({ ...item, clearComposer: false }, item.id)
+  }, [send, key, sessionId, readOnly])
+  return { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, pendingSends: pendingSends.filter(({ id }) => !received.has(id) && !failedSends.includes(id)), send }
 }
 
 // The dock floating over the thread: queued messages, the pane's strips (children), and the message field.
 export function Composer({
-  composer, machine, machineName, sessionId, info, parent, history, chatConfig, commands, compact, contextReport,
-  starting, resumable, awaitingSignIn, needsUpdate, onFork, onSwitchTerminal, onGoalCommand,
+  composer, machine, sessionId, info, parent, history, chatConfig, commands, compact, contextReport,
+  starting, needsUpdate, stopping, onFork, onSwitchTerminal, onGoalCommand,
   threadScrollRef, stickToBottomRef, children, to, mentions,
 }: {
   composer: ReturnType<typeof useComposer>
   machine: string
-  machineName: string
   sessionId: string
   info?: SessionInfo
   parent: ThreadState
@@ -234,9 +308,8 @@ export function Composer({
   compact?: () => void
   contextReport?: () => void
   starting: boolean
-  resumable: boolean
-  awaitingSignIn: boolean
   needsUpdate: boolean
+  stopping?: boolean
   /** Absent when the chat can't be forked now. */
   onFork?: () => void
   onSwitchTerminal?: () => void
@@ -246,7 +319,7 @@ export function Composer({
   children?: ReactNode
 }) {
   const queryClient = useQueryClient()
-  const { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, send, resume } = composer
+  const { draft, setDraft, recalledPromptRef, inputRef, attachments, setAttachments, uploads, attachFiles, retryUpload, removeUpload, send } = composer
   const { transcript, hasOlder, loadOlder, historyKey } = history
   const [hintIndex, setHintIndex] = useState(0)
   const [asked, setAsked] = useState(false)
@@ -296,58 +369,46 @@ export function Composer({
       api(`/api/sessions/${encodeURIComponent(sessionId)}/harness`, { machine, method: "POST", idempotencyKey, body: { harness } }),
     accepted: () => queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey }),
     failed: (error, harness, retry) =>
-      hud.error(conversationErrorMessage(machine, `switch to ${harnessName(harness)}`, error), conversationNeedsUpdate(error) ? undefined : retry),
+      hud.error(conversationErrorMessage(machine, `switch to ${harnessName(harness)}`, error), conversationNeedsUpdate(error) ? undefined : retry, error),
   })
   const steerQueued = useIntent({
     request: (queueId: string, idempotencyKey) =>
       api(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/queue/${encodeURIComponent(queueId)}/steer`, { machine, method: "POST", idempotencyKey }),
-    failed: (error, _queueId, retry) => hud.error(
-      conversationErrorMessage(machine, "steer with the queued message", error), conversationNeedsUpdate(error) ? undefined : retry,
+    failed: (error, _queueId, retry) => promptNotQueued(error) ? undefined : hud.error(
+      conversationErrorMessage(machine, "steer with the queued message", error), conversationNeedsUpdate(error) ? undefined : retry, error,
     ),
   })
-  const [uploadingFiles, setUploadingFiles] = useState<File[]>([])
-  const upload = useMutation({
-    mutationFn: async (file: File) => {
-      const claimed = await pendingChatClaim(sessionId)
-      return uploadConversationBlob(machine, claimed?.id ?? sessionId, file)
-    },
-    onSuccess: (value, file) => setAttachments((current) => [...current, { ...value, name: file.name }]),
-    onError: (error, file) =>
-      hud.error(
-        conversationErrorMessage(machine, "attach files", error),
-        conversationNeedsUpdate(error) ? undefined : () => void attachFiles([file]),
-      ),
-  })
-
-  const canSend = (draft.trim().length > 0 || attachments.length > 0) && uploadingFiles.length === 0 && !needsUpdate && !awaitingSignIn && !(resumable && (attachments.length > 0 || resume.isPending))
-  const working = !starting && parent.working
+  const canSend = (draft.trim().length > 0 || attachments.length > 0 || uploads.length > 0) && !needsUpdate
+  // Stop takes effect at once: the turn reads as over while the cancel is on its way.
+  const working = !starting && parent.working && !stopping
   // A permission or question is open: Enter queues, and sending now dismisses it first. Not tied to
   // `working`, which is false while the worker reports needs_you.
-  const held = !starting && !resumable && parent.needs_you
+  const held = !starting && parent.needs_you
   const nextQueued = parent.queue?.find((item) => !item.steer && !item.delivered)
 
   function submit(steer = false) {
     // OWNER REQUIREMENT: removed once by an audit (fdc2f019); do not remove.
-    if (!draft.trim() && attachments.length === 0) {
-      if (nextQueued && uploadingFiles.length === 0 && !needsUpdate && !awaitingSignIn && !starting && !resumable && !parent.needs_you && !steerQueued.isPending) steerQueued.mutate(nextQueued.queueId)
+    if (!draft.trim() && attachments.length === 0 && uploads.length === 0) {
+      if (nextQueued && !needsUpdate && !starting && !parent.needs_you && !steerQueued.isPending) steerQueued.mutate(nextQueued.queueId)
       else setAsked(true)
       return
     }
     if (!canSend) return
+    // Sending always goes to the end, wherever the reader was, even when the message only queues.
+    stickToBottomRef.current = true
+    const thread = threadScrollRef.current
+    if (thread) thread.scrollTop = thread.scrollHeight
     recalledPromptRef.current = null
     const text = draft.trim()
     if (text) rememberPrompt(promptKey, text)
-    const goalCommand = attachments.length === 0 ? parseGoalCommand(text) : undefined
+    const goalCommand = attachments.length === 0 && uploads.length === 0 ? parseGoalCommand(text) : undefined
     if (goalCommand) {
       setDraft("")
       onGoalCommand(goalCommand)
       return
     }
-    if (resumable) {
-      resume.mutate(text)
-      return
-    }
-    send.mutate({ text, attachments, clearComposer: true, steer: !starting && steer })
+    // An agent that takes messages mid-turn gets them at once; one that would have to be interrupted queues them.
+    send.mutate({ text, attachments, uploads, clearComposer: true, steer: !starting && (steer || (!held && working && steering)) })
   }
 
   const diffPaths = listDiffChanges(parent.items).map((change) => change.path)
@@ -393,27 +454,11 @@ export function Composer({
       setDraft("")
       return
     }
-    const head = applyHint(beforeCaret, hint)
-    const tail = draft.slice(caretAt)
-    const next = head + (tail.startsWith(" ") ? tail.slice(1) : tail)
-    setDraft(next)
-    setCaret({ draft: next, at: head.length })
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(head.length, head.length))
+    insertComposerHint(inputRef.current, draft, caretAt, hint, (value, at) => {
+      setDraft(value)
+      setCaret({ draft: value, at })
+    })
   }
-  async function attachFiles(files: File[]) {
-    if (files.length === 0 || needsUpdate) return
-    if (uploadingFiles.length > 0) return
-    setUploadingFiles(files)
-    for (const file of files) {
-      try {
-        await upload.mutateAsync(file)
-      } catch {
-        // The upload offers a retry for this file. Keep uploading the rest.
-      }
-      setUploadingFiles((current) => current.filter((item) => item !== file))
-    }
-  }
-
   return (
     <div
       className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
@@ -422,12 +467,12 @@ export function Composer({
       }}
       onDrop={(event) => {
         event.preventDefault()
-        void attachFiles(Array.from(event.dataTransfer.files))
+        if (!needsUpdate) attachFiles(Array.from(event.dataTransfer.files))
       }}
     >
       <div ref={dockRef} className="pointer-events-auto flex w-full flex-col bg-(--bg)">
         <div className="px-(--origin)"><div className="max-w-(--measure)"><QueueChips
-          queue={parent.queue ?? []}
+          queue={starting ? [] : parent.queue ?? []}
           machine={machine}
           sessionId={sessionId}
           readOnly={needsUpdate || starting}
@@ -437,24 +482,17 @@ export function Composer({
           onSteer={steerQueued.mutate}
         /></div></div>
         {children}
-        <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+        <div {...contextActions(() => needsUpdate ? [] : [
+          { label: "Attach files", run: () => fileInputRef.current?.click() },
+          { label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, setDraft) },
+        ])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
         <div className="flex w-full max-w-(--measure) flex-col">
-          {(starting || resumable || resume.isPending) && (
-            <div className="flex flex-wrap items-center justify-between gap-(--s2) text-(length:--fs-sm) text-(--fg2)">
-              <span role="status">
-                {stoppedStatus(starting || resume.isPending, info?.resume_pending, awaitingSignIn)} · {agentName} on {machineName}
-              </span>
-              {resumable && !awaitingSignIn && !resume.isPending && (
-                <Button type="button" size="sm" variant="ghost" disabled={needsUpdate} onClick={() => resume.mutate("")}>Resume</Button>
-              )}
-            </div>
-          )}
           <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
             {attachments.map((item, index) => (
-              <AttachmentRow key={`${item.sha}-${index}`} name={item.name} previewUrl={item.previewUrl} disabled={send.isPending} onRemove={() => setAttachments((current) => current.filter((_, attachmentIndex) => attachmentIndex !== index))} />
+              <AttachmentRow key={`${item.sha}-${index}`} name={item.name} previewUrl={item.previewUrl} disabled={needsUpdate} onRemove={() => setAttachments((current) => current.filter((_, attachmentIndex) => attachmentIndex !== index))} />
             ))}
-            {uploadingFiles.map((file, index) => (
-              <p key={index} role="status" className="truncate px-(--s2) text-(length:--fs-xs) text-(--fg2)">Attaching {file.name}…</p>
+            {uploads.map((file) => (
+              <AttachmentRow key={file.id} name={file.name} previewUrl="" pending={!file.error} disabled={needsUpdate} error={file.error} retry={file.error && !needsUpdate ? () => retryUpload(file) : undefined} onRemove={() => removeUpload(file.id)} />
             ))}
             <ComposerHintsMenu id="composer-hints-list" activeIndex={activeHint} title={hintTitle} hints={composerHints} onPick={pickHint} query={slashQuery(beforeCaret)?.query ?? ""} agentName={agentName} />
             <div className="flex items-end gap-(--s4) border-b-2 border-(--edge) py-(--s1)">
@@ -471,7 +509,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate ? "Update this peer to open the conversation…" : starting || resume.isPending ? "Queue a message while the agent connects…" : awaitingSignIn ? "Draft a message while you sign in…" : resumable ? "Draft a message to send when you resume…" : held || nextQueued || working ? "Message · sends after this turn" : "Message"}
+                placeholder={needsUpdate ? "Update this peer to open the conversation…" : held || nextQueued || (working && !steering) ? "Message · sends after this turn" : "Message"}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -490,7 +528,7 @@ export function Composer({
                   const files = filesFromClipboard(event.clipboardData)
                   if (files.length > 0) {
                     event.preventDefault()
-                    void attachFiles(files)
+                    if (!needsUpdate) attachFiles(files)
                   }
                 }}
                 onKeyDown={(event) => {
@@ -545,16 +583,17 @@ export function Composer({
               type="button"
               data-ui="composer.send"
               aria-disabled={!canSend}
-              title={starting ? "Send when the agent connects (↵)" : held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working ? `Queue for after this turn (↵) · ${steering ? "⌘↵ steers" : "⌘↵ interrupts and sends now"}` : resumable ? `Start ${agentName} again and send (↵)` : "Send (↵)"}
+              title={held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working && !steering ? "Queue for after this turn (↵) · ⌘↵ interrupts and sends now" : "Send (↵)"}
               // A rule, not a box: Galley marks things with rules. Text starts on the transcript's edge; Send is a word, so Send is text that darkens when there is something to send.
-              className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
+              // The word centres on the last text line (14 px up): a touch-height control would otherwise ride above it.
+              className="-mb-[calc(var(--ctl)/2_-_14px)] inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
               onClick={() => submit()}
             >
               Send
             </button>
             </div>
           </div>
-          {asked && !draft && !attachments.length && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
+          {asked && !canSend && <p role="status" className="pt-(--s2) text-(length:--t-meta) text-(--text2)">Write a message first.</p>}
           <div data-slot="composer-controls" className="mt-(--s2) flex min-h-(--ctl) min-w-0 items-center gap-5 text-(length:--t-small) [&_button]:text-(length:--t-small) [&_button:disabled]:opacity-100 [&_[data-slot=model-effort]]:text-(--text) [&_[data-slot=model-effort]]:underline [&_[data-slot=model-effort]]:decoration-2 [&_[data-slot=model-effort]]:underline-offset-4 [&_[data-slot=permission-control]:not([data-danger=true])]:text-(--text) [&_[data-slot=permission-control]]:underline [&_[data-slot=permission-control]]:decoration-2 [&_[data-slot=permission-control]]:underline-offset-4 [&_[data-slot=context-meter]]:text-(--text2)">
             <input
               ref={fileInputRef}
@@ -564,10 +603,10 @@ export function Composer({
               onChange={(event) => {
                 const files = Array.from(event.currentTarget.files ?? [])
                 event.currentTarget.value = ""
-                void attachFiles(files)
+                if (!needsUpdate) attachFiles(files)
               }}
             />
-            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={uploadingFiles.length > 0 || needsUpdate} onClick={() => fileInputRef.current?.click()} className={cn(quiet, "shrink-0 disabled:inline-flex")}>Attach</button>
+            <button type="button" aria-label="Attach files" data-ui="composer.attach" data-context-label="Attach files" disabled={needsUpdate} onClick={() => fileInputRef.current?.click()} className={cn(quiet, "shrink-0 disabled:inline-flex")}>Attach</button>
             {to}
             {chatConfig && <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />}
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
@@ -584,14 +623,11 @@ export function Composer({
                 />
               )}
             </ConfirmAlert>
-            {switchAgent.isPending && switchAgent.input ? (
-              <span role="status" className="truncate px-(--s2) text-(length:--fs-sm) text-(--fg2)">Switching to {harnessName(switchAgent.input)}…</span>
-            ) : chatConfig && (
+            {switchAgent.isPending && switchAgent.input && <Pending pending className="truncate text-(--text2)">{harnessName(switchAgent.input)}</Pending>}
+            {chatConfig && (
               <ModelEffortControl
                 config={chatConfig}
                 harness={info?.harness}
-                starting={starting}
-                needsYou={parent.needs_you}
                 needsUpdate={needsUpdate}
                 continueWith={info?.transport === "acp" && !starting && !needsUpdate ? {
                   current: info.harness,
@@ -648,15 +684,26 @@ function confirmedPrompts(entries: LogEntry[]): Set<string> {
   return received
 }
 
-export function stoppedStatus(starting: boolean, resumePending: boolean | undefined, awaitingSignIn: boolean): string {
-  return starting ? "Starting" : resumePending ? "Waiting for sign-ins to sync" : awaitingSignIn ? "Awaiting sign-in" : "Stopped"
+// A starting chat's queued messages, shown in the thread as on their way.
+// Their payload is the message itself, so text and images both show.
+export function startingQueue(queue: ThreadState["queue"], pending: boolean): ThreadItem[] {
+  return (queue ?? []).filter((item) => !item.delivered).map((item): ThreadItem => ({ kind: "user_message_chunk", data: item, pending }))
 }
 
 // Messages on their way show at the end of the thread until the log records them.
-export function withSending(items: ThreadItem[], entries: LogEntry[], sending: PromptIntent[]): ThreadItem[] {
+export function withSending(items: ThreadItem[], sending: SendingIntent[], start?: SessionInfo): ThreadItem[] {
   if (!sending.length) return items
-  const received = confirmedPrompts(entries)
-  return [...items, ...sending.filter((item) => item.text && !received.has(item.id)).map((item): ThreadItem =>
-    ({ kind: "user_message_chunk", data: { text: { text: item.text } } }),
-  )]
+  const pending = sending.filter(({ text, files, uploads, attachments, resourceLink }) =>
+    text || files?.length || uploads?.length || attachments.length || resourceLink,
+  ).map(({ id, text, files, uploads, attachments, resourceLink }): ThreadItem => {
+    const first = start?.id === "session-" + id ? start : undefined
+    const images: NonNullable<UserMessagePayload["images"]> = files?.map((name, index) => ({ name, pendingFile: first?.startFiles?.[index] })) ?? []
+    for (const { name } of uploads ?? []) images.push({ name, kind: "file" })
+    for (const { sha, mime, ...file } of attachments) {
+      images.push({ ...file, blob: sha, mime, kind: isPreviewImage(mime) ? "image" : "file" })
+    }
+    if (resourceLink) images.push({ name: resourceLink.name, blob: resourceLink.sha, kind: "file" })
+    return { kind: "user_message_chunk", data: { text: { text }, images }, pending: !first?.startFailure, sendId: id }
+  })
+  return [...items, ...pending]
 }

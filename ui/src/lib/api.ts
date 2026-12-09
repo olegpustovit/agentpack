@@ -37,6 +37,13 @@ export function readableError(text: string, status: number): string {
   return status >= 502 && status <= 504 ? "The machine didn't answer. It may be offline or restarting." : "Something went wrong on the machine. Try again."
 }
 
+// The trace of a failed request: the gateway's for an answer, this browser's for a request that never got one.
+const traces = new WeakMap<object, string>()
+export function traceOf(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined
+  return (error instanceof ApiError ? error.headers?.get("X-Agentpack-Trace") : undefined) || traces.get(error)
+}
+
 // The error a failed response carries: the gateway's JSON error, or its plain text.
 export function responseError(res: Response, text: string, method = "GET"): ApiError {
   let error = ""
@@ -64,7 +71,7 @@ type ApiOptions = {
 
 // The one fetch behind every gateway call: node routing, trace, telemetry, the sign-in redirect and error text.
 // A non-2xx response throws; callers read the body of a successful one.
-async function send(path: `/api/${string}`, opts: ApiOptions) {
+export async function request(path: `/api/${string}`, opts: ApiOptions = {}): Promise<{ res: Response; text: string }> {
   const url = new URL(path, location.origin)
   if (opts.machine && opts.machine !== LOCAL) url.searchParams.set("node", opts.machine)
   for (const [key, value] of Object.entries(opts.query ?? {})) url.searchParams.set(key, value)
@@ -75,28 +82,24 @@ async function send(path: `/api/${string}`, opts: ApiOptions) {
   if (hasBody) headers.set("Content-Type", "application/json")
   if (opts.upload) headers.set("Content-Type", opts.upload.type || "application/octet-stream")
   if (opts.idempotencyKey) headers.set("Idempotency-Key", opts.idempotencyKey)
-  let res: Response
+  let res: Response | undefined
+  let text: string
   try {
     res = await fetch(url, { method, headers, body: opts.upload ?? (hasBody ? JSON.stringify(opts.body) : undefined), signal: opts.signal })
+    recordAPI(method, path, traceparent, res.status)
+    if (res.status === 401 && path !== "/api/login" && path !== "/api/claim") onUnauthorized()
+    text = res.ok ? await res.text() : await res.text().catch(() => "")
   } catch (error) {
     recordAPI(method, path, traceparent, 0, error)
+    if (typeof error === "object" && error !== null) traces.set(error, res?.headers.get("X-Agentpack-Trace") || traceparent.slice(3, 35))
     throw error
   }
-  recordAPI(method, path, traceparent, res.status)
-  if (res.status === 401 && path !== "/api/login" && path !== "/api/claim") onUnauthorized()
-  if (!res.ok) throw responseError(res, await res.text().catch(() => ""), method)
-  const text = () =>
-    res.text().catch((error: unknown) => {
-      recordAPI(method, path, traceparent, 0, error)
-      throw error
-    })
+  if (!res.ok) {
+    const error = responseError(res, text, method)
+    traces.set(error, traceparent.slice(3, 35))
+    throw error
+  }
   return { res, text }
-}
-
-// A successful response and its body text.
-export async function request(path: `/api/${string}`, opts: ApiOptions = {}): Promise<{ res: Response; text: string }> {
-  const { res, text } = await send(path, opts)
-  return { res, text: await text() }
 }
 
 // Mutations must pass `machine` explicitly; there is no default target.
@@ -106,22 +109,6 @@ export async function api<T>(path: `/api/${string}`, opts: ApiOptions = {}): Pro
     return (text ? JSON.parse(text) : undefined) as T
   } catch {
     return undefined as T
-  }
-}
-
-// POSTs body and hands each NDJSON line to onLine as it arrives, so a slow check reports progress.
-export async function apiLines(path: `/api/${string}`, body: unknown, onLine: (line: unknown) => void): Promise<void> {
-  const { res } = await send(path, { body })
-  if (!res.body) throw new ApiError(res.statusText, res.status)
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buffer = ""
-  for (;;) {
-    const { done, value } = await reader.read()
-    buffer += value ?? ""
-    const lines = buffer.split("\n")
-    buffer = done ? "" : (lines.pop() ?? "")
-    for (const line of lines) if (line.trim()) onLine(JSON.parse(line))
-    if (done) return
   }
 }
 

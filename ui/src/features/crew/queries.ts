@@ -1,7 +1,8 @@
-import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
-import { api, ApiError, errorText, routeMissing } from "@/lib/api"
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
+import { api, ApiError, errorText } from "@/lib/api"
 import { hud } from "@/lib/hud"
-import { array, boolean, number, object, optional, string } from "@/lib/validate"
+import { useIntent } from "@/lib/intent"
+import { array, boolean, number, object, optional, string, stringList } from "@/lib/validate"
 import type { Traits } from "./generator"
 
 export type BuildsPolicy = "never" | "ask" | "auto"
@@ -26,6 +27,7 @@ export type CrewAgent = {
   budget_replies: number
   used_today: number
   rev: number
+  pending?: boolean
   retired_at?: string
   created_at?: string
 }
@@ -109,11 +111,6 @@ function oneOf<T extends string>(value: unknown, path: string, allowed: Set<T>, 
   return text as T
 }
 
-function stringList(value: unknown, path: string): string[] {
-  if (value === undefined || value === null) return []
-  return array(value, path).map((entry, index) => string(entry, `${path}[${index}]`))
-}
-
 function readTraits(value: unknown, path: string): Traits {
   if (value === undefined || value === null) return {}
   return object(value, path) as Traits
@@ -134,7 +131,7 @@ export function readAgent(value: unknown, path = "agent"): CrewAgent {
     name: string(raw.name, `${path}.name`),
     seed: optional(raw.seed, `${path}.seed`, number) ?? 0,
     traits: readTraits(raw.traits, `${path}.traits`),
-    harness: string(raw.harness, `${path}.harness`),
+    harness: optional(raw.harness, `${path}.harness`, string) ?? "",
     model: optional(raw.model, `${path}.model`, string) ?? "",
     instructions: optional(raw.instructions, `${path}.instructions`, string) ?? "",
     job: optional(raw.job, `${path}.job`, string) ?? "",
@@ -218,8 +215,8 @@ export function readWakes(value: unknown): CrewWake[] {
   return array(object(value, "crew.wakes").wakes, "crew.wakes.wakes").map((item, index) => readWake(item, `wakes[${index}]`))
 }
 
-export function isMainUnavailable(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 503 || error.message === "main_unavailable")
+export function isThreadOffline(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503
 }
 
 export function isStaleRev(error: unknown): boolean {
@@ -227,7 +224,7 @@ export function isStaleRev(error: unknown): boolean {
 }
 
 export function crewErrorText(error: unknown, fallback = "the request did not complete"): string {
-  if (isMainUnavailable(error)) return "Main is unavailable — reads work, writes are paused until Main reconnects."
+  if (isThreadOffline(error)) return "This thread's machine is offline"
   if (isStaleRev(error)) return "Updated elsewhere — refreshed. Try again."
   return errorText(error, fallback)
 }
@@ -272,13 +269,25 @@ export function overlap(draft: Pick<CrewAgent, "id" | "job" | "handles">, agents
   }
 }
 
+const CHARTER = ["name", "job", "instructions", "handles", "hands_off", "done_when"] as const
+
+/** The PATCH that restores what an update_charter notice replaced, while the agent still differs from it. */
+export function charterUndo(item: { author_id: string; body: Record<string, unknown> }, agents: CrewAgent[]) {
+  const previous = item.body.previous
+  const agent = agents.find((row) => row.id === (item.body.agent_id ?? item.author_id))
+  if (!agent || agent.retired_at || agent.pending || !previous || typeof previous !== "object") return
+  const old = previous as Record<string, unknown>
+  const changed = CHARTER.filter((key) => key in old && JSON.stringify(old[key]) !== JSON.stringify(agent[key]))
+  if (changed.length) return { id: agent.id, patch: { ...Object.fromEntries(changed.map((key) => [key, old[key]])), rev: agent.rev } }
+}
+
 export const crewAgentsQuery = queryOptions({
   queryKey: ["crew", "agents"] as const,
   queryFn: async (): Promise<CrewAgentsResult> => {
     try {
-      return { available: true, agents: readAgents(await api<unknown>("/api/crew/agents")) }
+      return { available: true, agents: readAgents(await api<unknown>("/api/crew/agents", { signal: AbortSignal.timeout(15_000) })) }
     } catch (error) {
-      if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) {
+      if (error instanceof ApiError && error.status === 404) {
         return { available: false, agents: [] }
       }
       throw error
@@ -323,9 +332,9 @@ export const crewMemoriesQuery = (filter: MemoryFilter = {}) =>
       if (filter.scope_id) query.scope_id = filter.scope_id
       if (filter.status) query.status = filter.status
       try {
-        return readMemories(await api<unknown>("/api/crew/memories", { query: Object.keys(query).length ? query : undefined }))
+        return readMemories(await api<unknown>("/api/crew/memories", { query: Object.keys(query).length ? query : undefined, signal: AbortSignal.timeout(15_000) }))
       } catch (error) {
-        if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) return []
+        if (error instanceof ApiError && error.status === 404) return []
         throw error
       }
     },
@@ -342,9 +351,9 @@ export const crewWakesQuery = queryOptions({
   queryKey: ["crew", "wakes"] as const,
   queryFn: async (): Promise<CrewWake[]> => {
     try {
-      return readWakes(await api<unknown>("/api/crew/wakes"))
+      return readWakes(await api<unknown>("/api/crew/wakes", { signal: AbortSignal.timeout(15_000) }))
     } catch (error) {
-      if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) return []
+      if (error instanceof ApiError && error.status === 404) return []
       throw error
     }
   },
@@ -389,169 +398,148 @@ export function applyMemoryOp(list: CrewMemory[], id: string, op: MemoryOp, text
   }
 }
 
-export function useCreateAgent() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (input: CrewAgentInput) =>
-      readAgent(await api<unknown>("/api/crew/agents", { method: "POST", body: input })),
-    onSuccess: (created) => {
-      queryClient.setQueryData<CrewAgentsResult>(crewAgentsQuery.queryKey, (current) => ({
-        available: true,
-        agents: [...(current?.agents ?? []).filter((a) => a.id !== created.id), created],
-      }))
-      void queryClient.invalidateQueries({ queryKey: crewAgentsQuery.queryKey })
+export function useCreateAgent(onSaved: (id: string, created: CrewAgent) => void) {
+  const client = useQueryClient()
+  const key = crewAgentsQuery.queryKey
+  const patch = (update: (agents: CrewAgent[]) => CrewAgent[]) =>
+    client.setQueryData<CrewAgentsResult>(key, (current) => ({ available: true, agents: update(current?.agents ?? []) }))
+  return useIntent({
+    // An empty name is chosen by the gateway, which also picks the coding agent.
+    request: async (input: { name?: string; job: string; seed: number; traits: Traits }) =>
+      readAgent(await api<unknown>("/api/crew/agents", { method: "POST", body: input, signal: AbortSignal.timeout(15_000) })),
+    apply: (input, id) => {
+      void client.cancelQueries({ queryKey: key }, { revert: false })
+      patch((agents) => [...agents, {
+        ...input, id, name: input.name || "New agent", harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
+        builds: "ask", builds_max: 1, projects: [], connectors: [], budget_replies: 40, rev: 0, used_today: 0, pending: true,
+      }])
+      return () => patch((agents) => agents.filter((agent) => agent.id !== id))
     },
+    accepted: (created, _input, id) => {
+      patch((agents) => [...agents.filter((agent) => agent.id !== id && agent.id !== created.id), created])
+      onSaved(id, created)
+      void client.invalidateQueries({ queryKey: key })
+    },
+    failed: (error, _input, retry) => hud.error("Couldn't save agent: " + crewErrorText(error), retry, error),
   })
 }
 
 export function useUpdateAgent() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async ({ id, patch }: { id: string; patch: Partial<CrewAgentInput> & { rev: number } }) =>
-      readAgent(await api<unknown>(`/api/crew/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: patch })),
-    onMutate: async ({ id, patch }) => {
-      await queryClient.cancelQueries({ queryKey: crewAgentsQuery.queryKey })
-      const previous = queryClient.getQueryData<CrewAgentsResult>(crewAgentsQuery.queryKey)
-      if (previous) {
-        queryClient.setQueryData<CrewAgentsResult>(crewAgentsQuery.queryKey, {
-          ...previous,
-          agents: previous.agents.map((a) => (a.id === id ? { ...a, ...patch } : a)),
-        })
-      }
-      return { previous }
-    },
-    onError: (error, _vars, context) => {
-      if (context?.previous) queryClient.setQueryData(crewAgentsQuery.queryKey, context.previous)
-      if (isStaleRev(error)) void queryClient.invalidateQueries({ queryKey: crewAgentsQuery.queryKey })
-    },
-    onSuccess: (updated) => {
-      queryClient.setQueryData<CrewAgentsResult>(crewAgentsQuery.queryKey, (current) => ({
-        available: true,
-        agents: (current?.agents ?? []).map((a) => (a.id === updated.id ? updated : a)),
+  const client = useQueryClient()
+  const key = crewAgentsQuery.queryKey
+  const put = (agent: CrewAgent) => client.setQueryData<CrewAgentsResult>(key, (current) => current && ({
+    ...current, agents: current.agents.map((row) => row.id === agent.id ? agent : row),
+  }))
+  return useIntent({
+    request: async ({ id, patch }: { id: string; patch: Partial<CrewAgentInput> & { rev: number } }) => {
+      const current = client.getQueryData<CrewAgentsResult>(key)?.agents.find((row) => row.id === id)
+      return readAgent(await api<unknown>(`/api/crew/agents/${encodeURIComponent(id)}`, {
+        method: "PATCH", body: { ...patch, rev: current?.rev ?? patch.rev }, signal: AbortSignal.timeout(15_000),
       }))
-      void queryClient.invalidateQueries({ queryKey: crewAgentsQuery.queryKey })
+    },
+    apply: ({ id, patch }) => {
+      void client.cancelQueries({ queryKey: key }, { revert: false })
+      const previous = client.getQueryData<CrewAgentsResult>(key)?.agents.find((row) => row.id === id)
+      if (!previous) return
+      put({ ...previous, ...patch, pending: true })
+      return () => { put(previous) }
+    },
+    failed: (error, _input, retry) => {
+      if (isStaleRev(error)) void client.invalidateQueries({ queryKey: key })
+      hud.error("Couldn't save agent: " + crewErrorText(error), retry, error)
+    },
+    accepted: (updated) => {
+      put(updated)
+      void client.invalidateQueries({ queryKey: key })
     },
   })
 }
 
 export function useDeleteAgent() {
-  const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: async (id: string) => {
-      await api(`/api/crew/agents/${encodeURIComponent(id)}`, { method: "DELETE" })
-      return id
-    },
-    onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey: crewAgentsQuery.queryKey })
-      const previous = queryClient.getQueryData<CrewAgentsResult>(crewAgentsQuery.queryKey)
-      if (previous) {
-        queryClient.setQueryData<CrewAgentsResult>(crewAgentsQuery.queryKey, {
-          ...previous,
-          agents: previous.agents.filter((a) => a.id !== id),
-        })
+  const client = useQueryClient()
+  const key = crewAgentsQuery.queryKey
+  return useIntent({
+    request: (id: string) => api(`/api/crew/agents/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) }),
+    apply: (id) => {
+      void client.cancelQueries({ queryKey: key }, { revert: false })
+      const previous = client.getQueryData<CrewAgentsResult>(key)?.agents.find((row) => row.id === id)
+      client.setQueryData<CrewAgentsResult>(key, (current) => current && { ...current, agents: current.agents.filter((row) => row.id !== id) })
+      return () => {
+        if (previous) client.setQueryData<CrewAgentsResult>(key, (current) => current && { ...current, agents: [...current.agents.filter((row) => row.id !== id), previous] })
       }
-      return { previous }
     },
-    onError: (error, id, context) => {
-      if (context?.previous) queryClient.setQueryData(crewAgentsQuery.queryKey, context.previous)
-      hud.error(`Couldn't delete agent: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => mutation.mutate(id))
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: crewAgentsQuery.queryKey })
-      void queryClient.invalidateQueries({ queryKey: ["crew", "threads"] })
+    failed: (error, _id, retry) => hud.error("Couldn't delete agent: " + crewErrorText(error), retry, error),
+    accepted: () => {
+      void client.invalidateQueries({ queryKey: key })
+      void client.invalidateQueries({ queryKey: ["crew", "threads"] })
     },
   })
-  return mutation
 }
 
 export function useMemoryAction() {
-  const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: async ({ id, op, text }: { id: string; op: MemoryOp; text?: string }) => {
-      const body = text !== undefined ? { op, text } : { op }
-      const raw = await api<unknown>(`/api/crew/memories/${encodeURIComponent(id)}`, { method: "PATCH", body })
-      return raw && typeof raw === "object" && "id" in raw ? readMemory(raw) : undefined
-    },
-    onMutate: async ({ id, op, text }) => {
-      await queryClient.cancelQueries({ queryKey: ["crew", "memories"] })
-      const snapshots = queryClient.getQueriesData<CrewMemory[]>({ queryKey: ["crew", "memories"] })
+  const client = useQueryClient()
+  const filter = { queryKey: ["crew", "memories"] }
+  return useIntent({
+    request: ({ id, op, text }: { id: string; op: MemoryOp; text?: string }) =>
+      api(`/api/crew/memories/${encodeURIComponent(id)}`, { method: "PATCH", body: { op, text }, signal: AbortSignal.timeout(15_000) }),
+    apply: ({ id, op, text }) => {
+      void client.cancelQueries(filter, { revert: false })
+      const snapshots = client.getQueriesData<CrewMemory[]>(filter)
       for (const [key, list] of snapshots) {
-        if (list) queryClient.setQueryData<CrewMemory[]>(key, applyMemoryOp(list, id, op, text))
+        if (list) client.setQueryData(key, applyMemoryOp(list, id, op, text))
       }
-      return { snapshots }
+      return () => {
+        // Refresh related lineage after rolling back only the edited fact and its local replacement.
+        for (const [key, list] of snapshots) {
+          const related = list?.filter((row) => row.id === id || row.supersedes === id || list.find((fact) => fact.id === id)?.supersedes === row.id) ?? []
+          const ids = new Set([id + "+pending", ...related.map((row) => row.id)])
+          client.setQueryData<CrewMemory[]>(key, (rows) => rows && [...rows.filter((row) => !ids.has(row.id)), ...related])
+        }
+        void client.invalidateQueries(filter)
+      }
     },
-    onError: (error, vars, context) => {
-      for (const [key, list] of context?.snapshots ?? []) queryClient.setQueryData(key, list)
-      hud.error(`Couldn't update memory: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => mutation.mutate(vars))
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["crew", "memories"] })
-    },
+    failed: (error, _input, retry) => hud.error("Couldn't update memory: " + crewErrorText(error), retry, error),
+    accepted: () => { void client.invalidateQueries(filter) },
   })
-  return mutation
 }
 
 export function useUpdateWake() {
-  const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: async ({ id, patch }: { id: string; patch: { enabled?: boolean; rev: number } }) => {
-      const raw = await api<unknown>(`/api/crew/wakes/${encodeURIComponent(id)}`, { method: "PATCH", body: patch })
-      return raw && typeof raw === "object" && "id" in raw ? readWake(raw) : undefined
+  const client = useQueryClient()
+  const key = crewWakesQuery.queryKey
+  const put = (wake: CrewWake) => client.setQueryData<CrewWake[]>(key, (rows) => rows?.map((row) => row.id === wake.id ? wake : row))
+  return useIntent({
+    request: async ({ id, patch }: { id: string; patch: { enabled: boolean; rev: number } }) => {
+      const current = client.getQueryData<CrewWake[]>(key)?.find((row) => row.id === id)
+      return readWake(await api<unknown>(`/api/crew/wakes/${encodeURIComponent(id)}`, {
+        method: "PATCH", body: { ...patch, rev: current?.rev ?? patch.rev }, signal: AbortSignal.timeout(15_000),
+      }))
     },
-    onMutate: async ({ id, patch }) => {
-      await queryClient.cancelQueries({ queryKey: crewWakesQuery.queryKey })
-      const previous = queryClient.getQueryData<CrewWake[]>(crewWakesQuery.queryKey)
-      if (previous) {
-        queryClient.setQueryData<CrewWake[]>(
-          crewWakesQuery.queryKey,
-          previous.map((w) => (w.id === id ? { ...w, ...patch, failures: patch.enabled ? 0 : w.failures } : w)),
-        )
-      }
-      return { previous }
+    apply: ({ id, patch }) => {
+      void client.cancelQueries({ queryKey: key }, { revert: false })
+      const previous = client.getQueryData<CrewWake[]>(key)?.find((row) => row.id === id)
+      if (!previous) return
+      put({ ...previous, ...patch, failures: patch.enabled ? 0 : previous.failures })
+      return () => { put(previous) }
     },
-    onError: (error, vars, context) => {
-      if (context?.previous) queryClient.setQueryData(crewWakesQuery.queryKey, context.previous)
-      if (isStaleRev(error)) void queryClient.invalidateQueries({ queryKey: crewWakesQuery.queryKey })
-      hud.error(`Couldn't update trigger: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => mutation.mutate(vars))
+    failed: (error, _input, retry) => {
+      if (isStaleRev(error)) void client.invalidateQueries({ queryKey: key })
+      hud.error("Couldn't update trigger: " + crewErrorText(error), retry, error)
     },
-    onSuccess: (updated) => {
-      if (updated) {
-        queryClient.setQueryData<CrewWake[]>(crewWakesQuery.queryKey, (current) =>
-          (current ?? []).map((w) => (w.id === updated.id ? updated : w)),
-        )
-      }
-      void queryClient.invalidateQueries({ queryKey: crewWakesQuery.queryKey })
+    accepted: (updated) => {
+      put(updated)
+      void client.invalidateQueries({ queryKey: key })
     },
   })
-  return mutation
 }
 
 export function useRunWake() {
-  const queryClient = useQueryClient()
-  const run = useMutation({
-    mutationFn: async (id: string) => {
-      await api(`/api/crew/wakes/${encodeURIComponent(id)}/run`, { method: "POST" })
-      return id
-    },
-    onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey: crewWakesQuery.queryKey })
-      const previous = queryClient.getQueryData<CrewWake[]>(crewWakesQuery.queryKey)
-      if (previous) {
-        queryClient.setQueryData<CrewWake[]>(
-          crewWakesQuery.queryKey,
-          previous.map((w) => (w.id === id ? { ...w, last_slot: new Date().toISOString(), last_status: "running" } : w)),
-        )
-      }
-      return { previous }
-    },
-    onError: (error, id, context) => {
-      if (context?.previous) queryClient.setQueryData(crewWakesQuery.queryKey, context.previous)
-      hud.error(`Couldn't run trigger: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => run.mutate(id))
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: crewWakesQuery.queryKey })
-      void queryClient.invalidateQueries({ queryKey: ["crew", "threads"] })
+  const client = useQueryClient()
+  return useIntent({
+    request: (id: string, intent) => api(`/api/crew/wakes/${encodeURIComponent(id)}/run`, { method: "POST", idempotencyKey: intent, signal: AbortSignal.timeout(15_000) }),
+    failed: (error, _id, retry) => hud.error("Couldn't run trigger: " + crewErrorText(error), retry, error),
+    accepted: () => {
+      void client.invalidateQueries({ queryKey: crewWakesQuery.queryKey })
+      void client.invalidateQueries({ queryKey: ["crew", "threads"] })
     },
   })
-  return run
 }

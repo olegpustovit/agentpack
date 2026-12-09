@@ -139,12 +139,6 @@ export const nodesQuery = (live: boolean, discover = false) =>
     refetchInterval: live ? false : 30 * 1000,
   })
 
-// True until the first machine list answers.
-export function useDiscovering(): boolean {
-  const live = useEventsConnected()
-  return useQuery(nodesQuery(live)).isPending
-}
-
 function parseTopology(raw: unknown): Topology {
   const body = object(raw, "topology")
   const self = object(body.self, "self")

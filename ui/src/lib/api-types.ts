@@ -46,6 +46,10 @@ export type AgentCapabilities = {
 
 export type SessionInfo = {
   provisionalStart?: "claim" | "replica"
+  startFiles?: File[]
+  startConfig?: Record<string, string | boolean>
+  startStep?: string
+  startFailure?: { message: string; error: Error; retry: () => void }
   node_id?: string
   reachable?: boolean
   last_sync?: string

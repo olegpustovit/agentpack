@@ -1,34 +1,30 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
-import { FieldError } from "@/components/kit/forms"
-import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { RowSkeleton } from "@/components/kit/feedback"
+import { moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import { crewErrorText, useCrewAgents } from "@/features/crew/queries"
 import { hero, pane, pick, primary } from "@/features/sessions/galley"
 import { Picker } from "@/features/sessions/picker"
-import { useIsPhone } from "@/features/shell/use-is-phone"
+import { traceOf } from "@/lib/api"
+import { newIntentID } from "@/lib/intent"
 import { cn } from "@/lib/utils"
 import { mentioned, mentionHints } from "./context"
 import { Face } from "./faces"
-import { useCreateThread } from "./queries"
+import { readThreadDraft, saveProvisionalThread, writeThreadDraft } from "./queries"
 
 export function NewThread({ first: wanted }: { first?: string }) {
-  const { agents, isPending } = useCrewAgents()
-  if (isPending && agents.length === 0) return null
-  return <NewThreadForm key={wanted ?? agents[0]?.id ?? "none"} wanted={wanted} />
-}
-
-function NewThreadForm({ wanted }: { wanted?: string }) {
-  const { agents } = useCrewAgents()
-  const createThread = useCreateThread()
+  const agentsQuery = useCrewAgents()
+  const { agents } = agentsQuery
   const navigate = useNavigate()
-  const phone = useIsPhone()
-  const [picked, setPicked] = useState<string[]>(() =>
-    wanted && agents.some((agent) => agent.id === wanted) ? [wanted] : agents.slice(0, 1).map((agent) => agent.id),
-  )
-  const [text, setText] = useState("")
+  const [selection, setPicked] = useState<string[]>()
+  const [text, setText] = useState(() => readThreadDraft("new"))
   const [tried, setTried] = useState(false)
-  const [submitError, setSubmitError] = useState<string>()
+  const picked = selection ?? (wanted && agents.some((agent) => agent.id === wanted) ? [wanted] : agents.slice(0, 1).map((agent) => agent.id))
+  const changeText = (value: string) => {
+    setText(value)
+    writeThreadDraft("new", value)
+  }
   const [to, setTo] = useState("")
   const [caret, setCaret] = useState(0)
   const [hint, setHint] = useState(0)
@@ -40,42 +36,33 @@ function NewThreadForm({ wanted }: { wanted?: string }) {
   const hints = closed ? [] : mentionHints(text.slice(0, caret), members.map((agent) => agent.name))
   const active = Math.min(hint, Math.max(hints.length - 1, 0))
   const pickHint = (chosen: ComposerHint) => {
-    const head = applyHint(text.slice(0, caret), chosen)
-    setText(head + text.slice(caret).replace(/^ /, ""))
-    setCaret(head.length)
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(head.length, head.length))
+    insertComposerHint(inputRef.current, text, caret, chosen, (value, at) => {
+      changeText(value)
+      setCaret(at)
+    })
   }
-  const missing = !picked.length ? "Choose an agent first." : !text.trim() ? "Write a message first." : ""
+  const missing = !text.trim() ? "Write a message first." : !picked.length && !agentsQuery.isPending ? "Choose an agent first." : ""
   const choice = (id: string) => {
     const agent = agents.find((row) => row.id === id)
     return { value: id, label: agent?.name ?? id, detail: agent?.job, icon: agent ? <Face agent={agent} size={20} /> : undefined }
   }
   const rest = agents.filter((agent) => !picked.includes(agent.id)).map((agent) => agent.id)
 
-  async function onSubmit(event: React.FormEvent) {
+  function onSubmit(event: React.FormEvent) {
     event.preventDefault()
     const first = text.trim()
+    const lead = picked[0] ?? ""
     if (missing) return setTried(true)
-    if (createThread.isPending) return
-    setSubmitError(undefined)
+    const id = "pending-" + newIntentID()
     const targetIds = named.length ? named : recipient ? [recipient] : undefined
-    try {
-      const { thread } = await createThread.mutateAsync({
-        title: first.split("\n")[0]!.slice(0, 48),
-        agents: picked,
-        lead: picked[0],
-        text: first,
-        to: targetIds,
-      })
-      void navigate({ to: "/agents/t/$threadId", params: { threadId: thread.id } })
-    } catch (error) {
-      setSubmitError(crewErrorText(error, "Couldn't start thread."))
-    }
+    saveProvisionalThread(id, { title: first.split("\n")[0]!.slice(0, 48), agents: picked, lead, wanted }, { id: newIntentID(), text: first, to: targetIds })
+    writeThreadDraft("new", "")
+    void navigate({ to: "/agents/t/$threadId", params: { threadId: id } })
   }
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <form aria-label="New thread" className={cn(pane, "gap-(--s6)")} onSubmit={(event) => void onSubmit(event)}>
+      <form aria-label="New thread" className={cn(pane, "gap-(--s6)")} onSubmit={onSubmit}>
         <h1 className={hero}>New thread</h1>
         <p className="flex flex-wrap items-baseline gap-x-(--s4) text-[20px] leading-[1.7] tracking-[-0.015em] text-(--text2)">
           With
@@ -87,6 +74,10 @@ function NewThreadForm({ wanted }: { wanted?: string }) {
           ))}
           {rest.length > 0 && <Picker label="Add agent" className={pick} value="add" items={rest.map(choice)} onPick={(next) => setPicked([...picked, next])} />}
         </p>
+        {agentsQuery.isPending && <RowSkeleton />}
+        {!agentsQuery.data && agentsQuery.error && (
+          <p role="alert">Couldn't load agents: {crewErrorText(agentsQuery.error)}{traceOf(agentsQuery.error) && <> · <code>{traceOf(agentsQuery.error)}</code></>} <button type="button" className={pick} onClick={() => void agentsQuery.refetch()}>Retry</button></p>
+        )}
         <div className="flex flex-col">
           <div className="relative border-b-2 border-(--edge) bg-(--surface) focus-within:shadow-[0_1px_0_var(--ring)]">
             <ComposerHintsMenu id="new-thread-hints" placement="below" title="Agents" hints={hints} activeIndex={active} onPick={pickHint} />
@@ -94,11 +85,11 @@ function NewThreadForm({ wanted }: { wanted?: string }) {
               aria-controls={hints.length ? "new-thread-hints" : undefined}
               aria-activedescendant={hints.length ? `new-thread-hints-${active}` : undefined}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-              onChange={(event) => { setText(event.currentTarget.value); setCaret(event.currentTarget.selectionStart); setHint(0); setClosed(false) }}
+              onChange={(event) => { changeText(event.currentTarget.value); setCaret(event.currentTarget.selectionStart); setHint(0); setClosed(false) }}
               onKeyDown={(event) => {
                 if (hints.length && !event.nativeEvent.isComposing) {
                   const move = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
-                  if (move || event.key === "Tab" || event.key === "Enter" || event.key === "Escape") {
+                  if (move || event.key === "Tab" || (event.key === "Enter" && !event.shiftKey) || event.key === "Escape") {
                     event.preventDefault()
                     if (move) setHint(moveHint(active, move, hints.length))
                     else if (event.key === "Escape") setClosed(true)
@@ -106,7 +97,7 @@ function NewThreadForm({ wanted }: { wanted?: string }) {
                     return
                   }
                 }
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && (!phone || event.metaKey)) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
                   event.currentTarget.form?.requestSubmit()
                 }
@@ -121,10 +112,9 @@ function NewThreadForm({ wanted }: { wanted?: string }) {
                   : <span>{(named.length ? named : [recipient]).map((id) => choice(id).label).join(", ")}</span>}
               </span>
             )}
-            <button type="submit" disabled={createThread.isPending} aria-disabled={Boolean(missing) || createThread.isPending} className={primary}>Start</button>
+            <button type="submit" aria-disabled={Boolean(missing)} className={primary}>Start</button>
           </div>
           {tried && missing && <p role="status" className="pt-(--s2) text-end text-(length:--t-meta) text-(--text2)">{missing}</p>}
-          {submitError && <FieldError className="pt-(--s2)">{submitError}</FieldError>}
         </div>
       </form>
     </div>

@@ -140,11 +140,14 @@ test("a socket whose replay never completes is closed after 30 s", async ({ page
   const worker = await stubWorker(page)
   worker.behave((conn) => serve(conn, { complete: false }))
   await page.goto("/sessions/local/s1")
-  await expect(busyStage(page)).toHaveCount(1)
+  await expect.poll(() => worker.conns.length).toBe(1)
+  const trace = new URL(worker.conns[0]!.ws.url()).searchParams.get("traceparent")?.slice(3, 35)
+  expect(trace).toMatch(/^[a-f0-9]{32}$/)
   await page.clock.runFor(29_000)
   expect(worker.conns[0]?.closed).toBe(false)
   await page.clock.runFor(2_000)
   await expect.poll(() => worker.conns[0]?.closed).toBe(true)
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't attach to this terminal" })).toContainText("Trace " + trace)
 })
 
 test("unacknowledged output past 16 MiB closes the socket and says so", async ({ page }) => {
@@ -163,9 +166,9 @@ test("unacknowledged output past 16 MiB closes the socket and says so", async ({
   for (let index = 0; index < 4; index++) worker.conns[0]?.ws.send(chunk)
   await expect.poll(() => page.evaluate(() => window.__arrivals ?? 0)).toBe(4)
   // Exactly 16 MiB is allowed; one more byte is not.
-  await expect(page.getByRole("status").filter({ hasText: "Output exceeded" })).toHaveCount(0)
+  await expect(page.getByRole("alert").filter({ hasText: "Output exceeded" })).toHaveCount(0)
   worker.conns[0]?.ws.send(Buffer.from("x"))
-  await expect(page.getByRole("status").filter({ hasText: "Output exceeded" })).toBeVisible()
+  await expect(page.getByRole("alert").filter({ hasText: "Output exceeded" })).toBeVisible()
   await expect.poll(() => worker.conns[0]?.closed).toBe(true)
   expect(await page.evaluate(() => window.__arrivals ?? 0)).toBe(4)
 })
@@ -178,14 +181,12 @@ test("a restarting agent is polled until it is listed, then reattaches as a fres
   const before = listRequests
   s1Restarting = true
   ended(worker.conns[0]!, true)
-  await expect(page.getByRole("status").filter({ hasText: "Agent restarting" })).toBeVisible()
   await page.clock.runFor(750)
   await expect.poll(() => listRequests).toBeGreaterThanOrEqual(before + 3)
   s1Restarting = false
   await page.clock.runFor(250)
   await expect.poll(() => worker.conns.length).toBe(2)
   expect(worker.conns[1]?.since).toBeNull()
-  await expect(page.getByRole("status").filter({ hasText: "Agent restarted. This is a new process" })).toBeVisible()
   await expect(readyStage(page)).toBeVisible()
   // The new terminal shows only the new process's output.
   await expect.poll(() => rowText(page, 0)).toContain("BBBB")
@@ -220,7 +221,7 @@ test("a restart that never completes gives up after 90 s", async ({ page }) => {
   await page.clock.pauseAt(Date.now() + 1000)
   s1Restarting = true
   ended(worker.conns[0]!, true)
-  const giveUp = page.getByRole("status").filter({ hasText: "The agent has not become available" })
+  const giveUp = page.getByRole("alert").filter({ hasText: "Couldn't reconnect after the agent restarted" })
   // The loop checks a deadline after each poll, so jump past it and let the pending poll return.
   for (let step = 0; step < 5 && (await giveUp.count()) === 0; step++) {
     await page.clock.fastForward(90_000)

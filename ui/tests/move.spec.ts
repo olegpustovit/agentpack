@@ -41,5 +41,5 @@ test("Move to… opens the sheet and posts the chosen machine", async ({ page, i
   await sheet.getByRole("radio", { name: new RegExp(peer.name) }).check()
   await sheet.getByRole("button", { name: "Move" }).click()
   await expect(sheet).toBeHidden()
-  expect(movedTo).toBe(peer.id)
+  await expect.poll(() => movedTo).toBe(peer.id)
 })

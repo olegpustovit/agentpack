@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { api, ApiError, errorText, request, responseError, routeMissing } from "./api"
+import { api, ApiError, errorText, request, responseError, routeMissing, traceOf } from "./api"
 
 const page = '<!DOCTYPE html> <!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->'
 
@@ -65,7 +65,7 @@ describe("one fetch core", () => {
     const sent: { url: string; init: RequestInit }[] = []
     vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
       sent.push({ url: String(url), init })
-      return new Response("archive unavailable", { status: 503, headers: { "X-Agentpack-Archive-Main": "main-1" } })
+      return new Response("archive unavailable", { status: 503, headers: { "X-Agentpack-Archive-Main": "main-1", "X-Agentpack-Trace": "gateway-trace" } })
     })
     const file = new Blob(["png"], { type: "image/png" })
     const error = await request("/api/sessions/s1/conversation/blobs", { machine: "peer-1", upload: file }).catch((caught: unknown) => caught)
@@ -75,6 +75,7 @@ describe("one fetch core", () => {
     expect(new Headers(sent[0]!.init.headers).get("Content-Type")).toBe("image/png")
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).headers?.get("X-Agentpack-Archive-Main")).toBe("main-1")
+    expect(traceOf(error)).toBe("gateway-trace")
   })
 
   it("says Needs update for a peer without the route, and the message otherwise", () => {

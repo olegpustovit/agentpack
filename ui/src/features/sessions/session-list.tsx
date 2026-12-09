@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, useLayoutEffect } from "react"
+import { flipList } from "@/motion"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { ColumnHead, headWord } from "@/features/shell/column-head"
 import { rememberSession } from "@/features/shell/views"
 import { terminalPool } from "@/features/terminal/pool"
-import { LOCAL } from "@/lib/api"
+import { useQueryClient } from "@tanstack/react-query"
+import { contextActions, copyAction } from "@/components/kit/context-actions"
+import { useMachineQueries } from "@/features/machines/queries"
+import { newSessionActions, type LaunchKind, type RowActions } from "./context-actions"
+import { RowSkeleton } from "@/components/kit/feedback"
+import { LOCAL, traceOf } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { label } from "./galley"
-import { projectPage, useSessionCommands } from "./actions"
+import { projectPage, usePendingSessionMoves, useSessionCommands } from "./actions"
 import { projectDirectory } from "./git"
 import { buildList, rowKey, type Family, type ListedSession } from "./group"
 import { matchesFind, OlderChats } from "./history"
 import { PendingInstalls } from "./pending-installs"
-import { useListedSessions } from "./queries"
-import { sessionRules } from "./rules"
+import { projectsQuery, sessionsQuery, useListedSessions } from "./queries"
+import { mergeProjects, sessionRules } from "./rules"
 import { SessionActionAlert } from "./session-action-alert"
-import { SessionRow, type RowActions } from "./session-row"
+import { SessionRow } from "./session-row"
 import { RowSheet, type SheetState } from "./session-sheets"
 import { sessionGlyphState } from "./session-status"
 
@@ -42,10 +48,18 @@ function readFolded(): string[] {
 }
 
 export function SessionList() {
-  const { machines, queries, sessions } = useListedSessions()
+  const { machines, queries, sessions: stored } = useListedSessions()
+  const { byMachine: projectRows } = useMachineQueries(projectsQuery)
+  const moves = usePendingSessionMoves()
+  const moveByID = new Map(moves.map((item) => [item.row.id, item]))
+  const sessions = stored.map((row): ListedSession => {
+    const move = moveByID.get(row.id)
+    return move ? { ...row, machine: move.to, machineName: move.machineName, pendingIntents: { ...row.pendingIntents, state: move.id } } : row
+  })
   const params = useParams({ strict: false })
   const navigate = useNavigate()
   const router = useRouter()
+  const queryClient = useQueryClient()
   const search = useSearch({ strict: false }) as { q?: string; on?: string; new?: string }
   const [find, setFindState] = useState<string | null>(search.q ?? kept.find)
   const [open, setOpenState] = useState(kept.open)
@@ -82,32 +96,23 @@ export function SessionList() {
   const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
-  const [closing, setClosing] = useState<ReadonlySet<string>>(new Set())
   // Shift-click or Shift+arrow picks a range of rows for one Close.
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [anchor, setAnchor] = useState<string | undefined>(undefined)
-  const commands = useSessionCommands((session, pending) => {
-    const key = rowKey(session)
-    setClosing((current) => {
-      const next = new Set(current)
-      if (pending) next.add(key)
-      else next.delete(key)
-      return next
-    })
-  })
+  const commands = useSessionCommands()
   // New chat covers the route's chat, so no row is selected then.
   const routeKey = search.new !== "1" && params.machine && params.sessionId ? `${params.machine}:${params.sessionId}` : undefined
 
   const list = buildList(sessions)
   const query = find?.trim() ?? ""
   const busy = (session: ListedSession) => ["needsYou", "running", "starting"].includes(sessionGlyphState(session))
-  const listed = (session: ListedSession) => !closing.has(rowKey(session)) && (!search.on || session.machine === search.on)
+  const listed = (session: ListedSession) => (!search.on || session.machine === search.on)
   // What a family shows now: while finding, only matches (closed ones too, as History); otherwise open
   // roots, and a closed root while one of its chats still works. A hit inside a family opens it.
   type Shown = { family: Family; chats: Family["chats"]; open: boolean }
   function show(family: Family): Shown | undefined {
     if (!listed(family.root)) return undefined
-    const chats = family.chats.filter((chat) => listed(chat.session))
+    const chats = family.chats.filter((chat) => listed(chat.session) && (query || !chat.session.closed_at))
     if (query) {
       const hits = chats.filter((chat) => matchesFind(chat.session, query, family.root))
       return hits.length || matchesFind(family.root, query) ? { family, chats: hits.length ? hits : chats, open: hits.length > 0 } : undefined
@@ -126,14 +131,18 @@ export function SessionList() {
   const routeRoot = routeRow && list.rootOf.get(routeRow.id)
   const tabStop = routeRoot && !query && open !== rowKey(routeRoot) ? rowKey(routeRoot) : routeRow ? routeKey : visible[0] && rowKey(visible[0].family.root)
 
+  function openNew(launch: LaunchKind, place?: { machine: string; folder: string }) {
+    void navigate({ to: '/sessions', search: (prev) => ({ ...prev, new: '1', launch, with: undefined, machine: place?.machine, folder: place?.folder }) })
+  }
+
   function openRow(row: ListedSession, replace = false) {
-    void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: true, replace })
+    void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: row.machine, sessionId: row.id }, search: (prev: Record<string, unknown>) => ({ ...prev, sub: undefined }), replace })
   }
 
   function closeRows(targets: ListedSession[]) {
     const keys = new Set(targets.map(rowKey))
     if (routeKey && keys.has(routeKey)) {
-      const next = visible.map((entry) => entry.family.root).find((other) => !keys.has(rowKey(other)))
+      const next = visible.map((entry) => entry.family.root).find((other) => !other.closed_at && !keys.has(rowKey(other)))
       if (next) openRow(next, true)
       else void navigate({ to: "/sessions", search: true, replace: true })
     }
@@ -148,6 +157,24 @@ export function SessionList() {
     if (targets.some((target) => sessionRules(target).busy)) setConfirm({ kind: "close", rows: targets })
     else closeRows(targets)
   }
+
+  const onCloseShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if ((event.key !== "Backspace" && event.key !== "Delete") || !(isMac ? event.metaKey : event.ctrlKey) ||
+        event.altKey || event.shiftKey || event.isComposing || event.repeat || event.defaultPrevented) return
+    if (confirm || (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]'))) return
+    const focused = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-row-key]") : undefined
+    const row = focused && nav.current?.contains(focused) ? byKey.get(focused.dataset.rowKey ?? "") : routeRow
+    if (!row || !sessionRules(row).close) return
+    event.preventDefault()
+    event.stopPropagation()
+    requestClose(row)
+  })
+  useEffect(() => {
+    window.addEventListener("keydown", onCloseShortcut, true)
+    return () => window.removeEventListener("keydown", onCloseShortcut, true)
+  }, [])
+
+  useLayoutEffect(() => flipList(nav.current), [])
 
   // Ranges follow the rows as shown, families included.
   function pickTo(key: string, origin = anchor ?? routeKey) {
@@ -187,9 +214,6 @@ export function SessionList() {
     } else if (event.key === "F2" && sessionRules(row).rename) {
       event.preventDefault()
       setRenamingKey(rowKey(row))
-    } else if ((event.key === "Backspace" || event.key === "Delete") && (isMac ? event.metaKey : event.ctrlKey) && sessionRules(row).close) {
-      event.preventDefault()
-      requestClose(row)
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
       const next = Math.min(Math.max(current + (event.key === "ArrowDown" ? 1 : -1), 0), elements.length - 1)
@@ -217,10 +241,6 @@ export function SessionList() {
     return {
       rename: () => setRenamingKey(rowKey(row)),
       restart: () => setConfirm({ kind: "restart", rows: [row] }),
-      resume: () => {
-        void commands.resume(row)
-        if (!selected) openRow(row)
-      },
       stop: () => setConfirm({ kind: "stop", rows: [row] }),
       move: () => setSheet({ kind: "move", row }),
       close: () => requestClose(row),
@@ -269,7 +289,7 @@ export function SessionList() {
       <div key={key}>
         {row(family.root, family.title, {
           needsBelow: family.needsYou,
-          family: family.chats.length ? { count: family.chats.length, open: isOpen, toggle: () => setOpen(isOpen ? undefined : key) } : undefined,
+          family: chats.length ? { count: chats.length, open: isOpen, toggle: () => setOpen(isOpen ? undefined : key) } : undefined,
         })}
         {isOpen && (
           <div role="group" aria-label={`Chats started from ${family.title}`}>
@@ -286,10 +306,10 @@ export function SessionList() {
     )
   }
 
-  function fold(text: string, expanded: boolean, toggle: () => void, count?: number): ReactNode {
+  function fold(text: string, expanded: boolean, toggle: () => void, count?: number, actions?: ReturnType<typeof contextActions>): ReactNode {
     return (
       <h2 className={heading}>
-        <button type="button" aria-expanded={expanded} data-ui="heading.fold" onClick={toggle} className="flex min-h-(--row-h) w-full items-center text-left hover:text-(--text)">
+        <button type="button" aria-expanded={expanded} data-ui="heading.fold" onClick={toggle} {...actions} className="flex min-h-(--row-h) w-full items-center text-left hover:text-(--text)">
           <span className="min-w-0 flex-1 truncate">{text}</span>
           {count !== undefined && <span className="min-w-11 text-center tabular-nums">{count}</span>}
         </button>
@@ -300,7 +320,7 @@ export function SessionList() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-(--bg)">
       <ColumnHead view="sessions" find={find} onFind={setFind} findLabel="Find a chat" findHint="Name, project, machine"
-        create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", machine: undefined, folder: undefined })} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
+        create={<Link to="/sessions" search={(prev: Record<string, unknown>) => ({ ...prev, new: "1", launch: undefined, with: undefined, machine: undefined, folder: undefined })} {...contextActions(() => newSessionActions(mergeProjects(machines, Object.fromEntries(machines.map(({ id }) => [id, projectRows[id]?.data]))), openNew))} data-ui="sidebar.new-session" className={headWord}>New</Link>} />
 
       <nav ref={nav} aria-label="Chats" className="min-h-0 flex-1 overflow-y-auto pb-(--s6)" onKeyDown={onKeyDown} onClickCapture={onClickCapture}
         // Shift-click picks rows; without this it would also select their text.
@@ -320,9 +340,14 @@ export function SessionList() {
         )}
         {projects.map((project) => {
           const isFolded = !query && folded.includes(project.key)
+          const root = project.families.find(({ root }) => !root.offline)?.root
+          const folder = root && projectDirectory(root)
+          const inProject = () => root && folder ? [{ label: 'New chat in ' + project.label, run: () => openNew('chat', { machine: root.machine, folder }) }, copyAction('Copy path', folder), { label: 'Project settings…', run: () => void navigate(projectPage(root.machine, folder)) }] : []
           return (
-            <section key={project.key} aria-label={project.label}>
-              {fold(project.label, !isFolded, () => toggleFold(project.key), isFolded ? project.shown.length : undefined)}
+            <section key={project.key} aria-label={project.label} {...contextActions(inProject)}>
+              {fold(project.label, !isFolded, () => toggleFold(project.key), isFolded ? project.shown.length : undefined, contextActions(() => [
+                ...inProject(), { label: isFolded ? 'Expand' : 'Collapse', run: () => toggleFold(project.key) },
+              ]))}
               {!isFolded && project.shown.map(familyRows)}
             </section>
           )
@@ -333,9 +358,12 @@ export function SessionList() {
             {(query || strays) && stray.map(familyRows)}
           </section>
         )}
+        {queries.firstLoadPending && visible.length === 0 && <RowSkeleton lines={2} className="mx-(--margin)" />}
         {Object.entries(queries.errors).map(([id, error]) => (
           <p key={id} role="alert" className="px-(--s5) py-3 text-(length:--t-body) text-(--danger) max-[760px]:px-(--margin)">
             {`Couldn't load sessions from ${machines.find((machine) => machine.id === id)?.name ?? id}: ${error.message}`}
+            {traceOf(error) && <> · Trace {traceOf(error)}</>}{" "}
+            <button type="button" className={headWord} onClick={() => void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })}>Retry</button>
           </p>
         ))}
         {!queries.firstLoadPending && visible.length === 0 && Object.keys(queries.errors).length === 0 && (

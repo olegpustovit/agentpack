@@ -1,14 +1,16 @@
+import { contextActions, pasteText } from "@/components/kit/context-actions"
 import { useQuery } from "@tanstack/react-query"
-import { Link, useNavigate, useSearch } from "@tanstack/react-router"
+import { Link, Navigate, useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
-import { Banner } from "@/components/kit/feedback"
+import { useStickToBottom } from "@/features/conversation/stick-to-bottom"
+import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import type { ThreadItem } from "@/features/conversation/model"
-import { ThreadView } from "@/features/conversation/thread-view"
-import { projectLabel, useCrewAgents, type CrewAgent } from "@/features/crew/queries"
+import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
+import { charterUndo, crewErrorText, projectLabel, useCrewAgents, useUpdateAgent, type CrewAgent } from "@/features/crew/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
 import { projectDirectory } from "@/features/sessions/git"
@@ -18,7 +20,8 @@ import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { StickyHead } from "@/features/shell/column-head"
 import { useIsPhone } from "@/features/shell/use-is-phone"
-import { LOCAL } from "@/lib/api"
+import { ApiError, LOCAL, traceOf } from "@/lib/api"
+import { newIntentID } from "@/lib/intent"
 import { basename, harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { mentioned, mentionHints } from "./context"
@@ -30,8 +33,15 @@ import {
   crewThreadItemsQuery,
   crewThreadQuery,
   isAnswered,
+  loadThreadSends,
+  provisionalThread,
+  readThreadDraft,
+  threadPlaceholder,
+  useClaimThread,
+  writeThreadDraft,
   itemText,
   openAsks,
+  optimisticMessage,
   threadTurns,
   useAnswerThreadItem,
   useContinueThread,
@@ -41,7 +51,6 @@ import {
   usePostThreadItem,
   useStopThread,
   type CrewItem,
-  type CrewThreadSummary,
 } from "./queries"
 import { HandoffRow, NoticeRow, SaveRow, SummaryRow, UsedRow, WakeRow, type Handoff } from "./rows"
 
@@ -95,7 +104,8 @@ function toViewItems(items: CrewItem[], contextStartSeq?: number): ThreadItem[] 
     if (item.kind === "answer") continue
     if (item.kind === "message" && item.author_kind === "owner") {
       speaker = undefined
-      out.push({ kind: "user_message_chunk", seq: item.seq, data: { text: { text: itemText(item) } } })
+      out.push({ kind: "user_message_chunk", seq: item.seq, pending: item.pending && !item.failure, data: { text: { text: itemText(item) } } })
+      if (item.failure) out.push({ kind: "crew-post-failed", seq: item.seq + 0.1, data: item.failure })
       continue
     }
     if (item.kind === "message" && item.author_kind === "agent") {
@@ -108,7 +118,7 @@ function toViewItems(items: CrewItem[], contextStartSeq?: number): ThreadItem[] 
     }
     if (item.kind === "question" || item.kind === "build_request") {
       if (!isAnswered(item, items)) continue
-      out.push({ kind: "crew-settled", seq: item.seq, data: { item, answer: answerValue(item, items) } })
+      out.push({ kind: "crew-settled", seq: item.seq, data: { item, answer: answerValue(item, items), pending: items.some((row) => row.pending && row.kind === "answer" && row.reply_to === item.seq) } })
       continue
     }
     out.push({ kind: `crew-${item.kind}`, seq: item.seq, data: item })
@@ -132,16 +142,18 @@ function ThreadAskDock({
   asks,
   agents,
   disabled,
+  draftKey,
   machineName,
   onAnswer,
 }: {
   asks: CrewItem[]
   agents: CrewAgent[]
   disabled: boolean
+  draftKey: string
   machineName: (id: string) => string
   onAnswer: (seq: number, value: string) => void
 }) {
-  const [replyText, setReplyText] = useState("")
+  const [replyText, setReplyText] = useState(() => readThreadDraft(draftKey))
   const ask = asks[0]
   if (!ask) return null
   const asker = agents.find((agent) => agent.id === ask.author_id)
@@ -201,10 +213,9 @@ function ThreadAskDock({
               event.preventDefault()
               const trimmed = replyText.trim()
               if (!trimmed || disabled) return
-              setReplyText("")
               onAnswer(ask.seq, trimmed)
             }}>
-              <input aria-label="Answer" value={replyText} disabled={disabled} onChange={(event) => setReplyText(event.target.value)}
+              <input aria-label="Answer" value={replyText} disabled={disabled} onChange={(event) => { setReplyText(event.target.value); writeThreadDraft(draftKey, event.target.value) }}
                 placeholder="Your answer" className="h-(--ctl) min-w-0 flex-1 border-b-2 border-(--text) bg-(--bg) px-(--s3) text-(length:--t-body) outline-none" />
               <Button type="submit" variant="primary" disabled={disabled || !replyText.trim()}>Answer</Button>
             </form>
@@ -216,53 +227,70 @@ function ThreadAskDock({
 }
 
 export function ThreadPane({ threadId }: { threadId: string }) {
-  const { threads } = useCrewThreads()
-  const detailQuery = useQuery(crewThreadQuery(threadId))
-  const thread = detailQuery.data ?? threads.find((row) => row.id === threadId)
-  if (!thread) {
-    if (detailQuery.isPending) return null
-    return (
-      <div className="px-(--origin) py-(--s7) text-(length:--t-body) text-(--text2)">
-        No such thread.
-      </div>
-    )
-  }
-  return <Conversation key={thread.id} thread={thread} />
+  const resolved = readThreadDraft(threadId + "/resolved")
+  return resolved ? <Navigate to="/agents/t/$threadId" params={{ threadId: resolved }} replace /> : <Conversation key={threadId} threadId={threadId} />
 }
 
-function Conversation({ thread }: { thread: CrewThreadSummary }) {
+function Conversation({ threadId }: { threadId: string }) {
+  const [provisional] = useState(() => provisionalThread(threadId))
+  const { threads } = useCrewThreads()
+  const detail = useQuery({ ...crewThreadQuery(threadId), enabled: !provisional })
+  const known = threads.find((row) => row.id === threadId) ?? detail.data
+  const thread = known ?? threadPlaceholder(threadId, provisional)
   const { allAgents } = useCrewAgents()
-  const itemsQuery = useQuery(crewThreadItemsQuery(thread.id))
-  const items = itemsQuery.data?.items ?? []
+  const updateAgent = useUpdateAgent()
+  const itemsQuery = useQuery({ ...crewThreadItemsQuery(threadId), enabled: !provisional })
+  const [queued] = useState(() => loadThreadSends(threadId).map((send, index) => optimisticMessage(send, index + 1)))
+  const items = itemsQuery.data?.items ?? queued
   const machines = useMachines()
   const identity = useQuery(identityQuery).data
   const navigate = useNavigate()
+  const router = useRouter()
   const phone = useIsPhone()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const stickRef = useStickToBottom(scrollRef, contentRef, Boolean(provisional) || !itemsQuery.isPending)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
-  const [draft, setDraft] = useState("")
-  const [to, setTo] = useState("")
+  const [draft, setDraft] = useState(() => readThreadDraft(threadId))
+  const changeDraft = (value: string) => {
+    setDraft(value)
+    writeThreadDraft(threadId, value)
+  }
+  const [to, setTo] = useState(() => readThreadDraft(threadId + "/to"))
   const [caret, setCaret] = useState(0)
   const [hintIndex, setHintIndex] = useState(0)
   const [hintsClosed, setHintsClosed] = useState(false)
   const [asked, setAsked] = useState(false)
-  const [mainUnavailable, setMainUnavailable] = useState(false)
-
-  const onMainUnavailable = () => setMainUnavailable(true)
-  const postItem = usePostThreadItem(thread.id, onMainUnavailable)
-  const answerItem = useAnswerThreadItem(thread.id, onMainUnavailable)
+  const unavailable = Boolean(thread.archived_at) || (!known && !provisional && detail.error instanceof ApiError && detail.error.status === 404)
+  const postItem = usePostThreadItem(threadId, Boolean(provisional))
+  const claim = useClaimThread(threadId, (created) => {
+    if (router.state.location.pathname === "/agents/t/" + threadId) {
+      void navigate({ to: "/agents/t/$threadId", params: { threadId: created.id }, replace: true })
+    }
+  })
+  const replayed = useRef(false)
+  useEffect(() => {
+    if (replayed.current) return
+    replayed.current = true
+    for (const send of loadThreadSends(threadId)) postItem.mutate(send, send.id)
+    if (provisional) claim.mutate(provisional)
+  }, [claim, postItem, provisional, threadId])
+  const answerItem = useAnswerThreadItem(thread.id)
   const stopThread = useStopThread(thread.id)
   const continueThread = useContinueThread(thread.id)
   const loadOlder = useOlderThreadItems(thread.id)
-  const firstSeq = items[0]?.seq ?? 1
+  const firstSeq = items.find((item) => !item.pending)?.seq ?? 1
   const deleteThread = useDeleteThread()
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   useEffect(() => {
     const el = dockRef.current
     if (!el) return
-    const update = () => scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
+    const update = () => {
+      scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
+      if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
@@ -312,35 +340,40 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
   const addressee = named.length ? named.map(name).join(", ") : to ? name(to) : firstLabel
   const hints = hintsClosed ? [] : mentionHints(draft.slice(0, caret), agents.map((agent) => agent.name))
   const activeHint = Math.min(hintIndex, Math.max(hints.length - 1, 0))
-  const canSend = Boolean(draft.trim()) && !mainUnavailable
+  const canSend = Boolean(draft.trim()) && !unavailable
 
   const pickHint = (chosen: ComposerHint) => {
-    const head = applyHint(draft.slice(0, caret), chosen)
-    const next = head + draft.slice(caret).replace(/^ /, "")
-    setDraft(next)
-    setCaret(head.length)
     setHintIndex(0)
-    requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.setSelectionRange(head.length, head.length)
+    insertComposerHint(inputRef.current, draft, caret, chosen, (value, at) => {
+      changeDraft(value)
+      setCaret(at)
     })
   }
 
   const submit = () => {
     const text = draft.trim()
     if (!text) return setAsked(true)
-    if (mainUnavailable) return
+    if (unavailable) return
     const targetIds = named.length ? named : to ? [to] : undefined
-    setDraft("")
+    changeDraft("")
     setAsked(false)
     setHintsClosed(true)
-    postItem.mutate({ text, to: targetIds })
+    const id = newIntentID()
+    stickRef.current = true
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    postItem.mutate({ id, text, to: targetIds }, id)
   }
 
   const contextStartSeq = shown && selectedTurn
     ? (activeReceipt?.context_start_seq ?? items.find((item) => item.kind === "message")?.seq)
     : undefined
   const viewItems = toViewItems(items, contextStartSeq)
+  const workingAgent = thread.working_agent && name(thread.working_agent)
+  const activeTurn = itemsQuery.data?.turns?.findLast((turn) => turn.agent_id === thread.working_agent && !turn.ended_at)
+  const workSince = Date.parse(activeTurn?.started_at || thread.last_item?.at || thread.updated_at)
+  const error = !known && !provisional ? detail.error : itemsQuery.isError && !itemsQuery.data ? itemsQuery.error : undefined
+  const trace = traceOf(error)
+  const finish = (text: string, pending?: boolean) => <p role="status" className={settled}><Pending pending={Boolean(pending)}>{text}</Pending></p>
 
   return (
     <div className="relative flex h-full min-h-0">
@@ -350,19 +383,19 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
             <button type="button" aria-pressed={Boolean(shown)} className={cn(quiet, "shrink-0 max-[760px]:hidden")} onClick={toggleContext}>Context</button>
           )}
           {thread.working && (
-            <button type="button" className={cn(bold, "shrink-0 self-center max-[760px]:hidden")} onClick={() => stopThread.mutate()}>Stop</button>
+            <button type="button" className={cn(bold, "shrink-0 self-center max-[760px]:hidden")} onClick={() => stopThread.mutate(undefined)}>Stop</button>
           )}
-          <Menu>
+          {(known || phone && membersWithTurns.length > 0) && <Menu>
             <MenuTrigger render={<button type="button" className={cn(quiet, "shrink-0")} />}>More</MenuTrigger>
             <MenuContent align="end">
               {phone && membersWithTurns.length > 0 && <MenuItem onClick={toggleContext}>Context</MenuItem>}
-              {phone && thread.working && <MenuItem onClick={() => stopThread.mutate()}>Stop</MenuItem>}
-              <MenuItem onClick={() => setConfirmDelete(true)}>Delete thread</MenuItem>
+              {phone && thread.working && <MenuItem onClick={() => stopThread.mutate(undefined)}>Stop</MenuItem>}
+              {known && <MenuItem onClick={() => setConfirmDelete(true)}>Delete thread</MenuItem>}
             </MenuContent>
-          </Menu>
+          </Menu>}
         </>}>
           <span className="contents max-[760px]:hidden"><Faces agents={agents} size={24} /></span>
-          <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{thread.title || "Untitled thread"}</h1>
+          <h1 tabIndex={-1} className="min-w-0 truncate text-(length:--t-body) font-[650]">{thread.title || (detail.isPending ? "Thread" : "Untitled thread")}</h1>
         </StickyHead>
         <ConfirmAlert open={confirmDelete} onOpenChange={setConfirmDelete}>
           {confirmDelete && <ConfirmAlertContent title={`Delete ${thread.title || "this thread"}?`}
@@ -371,21 +404,39 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
             onConfirm={() => { setConfirmDelete(false); deleteThread.mutate(thread.id); void navigate({ to: "/agents" }) }} />}
         </ConfirmAlert>
 
-        <div ref={scrollRef} tabIndex={0} aria-label="Conversation"
+        <div ref={scrollRef} data-motion="transcript" tabIndex={0} aria-label="Conversation"
           className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
-          <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
+          <div ref={contentRef} className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
+            {!provisional && (detail.isPending && !known || itemsQuery.isPending && !itemsQuery.data) && !error && <RowSkeleton lines={2} className="px-0" />}
+            {error && !unavailable && <p role="alert" className={settled}>
+              Couldn't load thread: {crewErrorText(error)}{trace && <> · <code>{trace}</code></>}
+              <button type="button" className={cn(quiet, "ms-(--s3)")} onClick={() => void (known ? itemsQuery.refetch() : detail.refetch())}>Retry</button>
+            </p>}
             {firstSeq > 1 && (
               <div data-slot="earlier-history" className="mb-(--s5) flex min-h-(--row-h) items-center justify-center">
-                <button type="button" className={quiet} disabled={loadOlder.isPending} onClick={() => {
+                <button type="button" className={quiet} onClick={() => {
+                  if (loadOlder.isPending) return
                   // Keep the reader's place: Safari has no scroll anchoring for prepended rows.
                   const el = scrollRef.current
                   const from = el ? el.scrollHeight - el.scrollTop : 0
-                  loadOlder.mutate(firstSeq, { onSuccess: () => requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from }) })
+                  loadOlder.mutate(firstSeq, undefined, { onSuccess: () => requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from }) })
                 }}>Load earlier messages</button>
+                {loadOlder.isPending && <RowSkeleton className="flex-1" />}
               </div>
             )}
             <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
+              onQuote={unavailable ? undefined : (text) => {
+                changeDraft(draft + (draft ? "\n\n" : "") + quoteMessage(text) + "\n")
+                inputRef.current?.focus()
+              }}
               custom={(viewItem) => {
+                if (viewItem.kind === "crew-post-failed") {
+                  const { error, retry } = viewItem.data as NonNullable<CrewItem["failure"]>
+                  const trace = traceOf(error)
+                  return <p role="alert" className={settled}>Couldn't send message: {crewErrorText(error)}{trace && <> · <code>{trace}</code></>}
+                    <button type="button" className={cn(quiet, "ms-(--s3)")} onClick={retry}>Retry</button>
+                  </p>
+                }
                 if (viewItem.kind === "context-start") {
                   return <p className="border-t-2 border-(--text) text-(length:--t-meta) font-semibold">{shown?.name}'s context starts here</p>
                 }
@@ -409,13 +460,13 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
                   )
                 }
                 if (viewItem.kind === "crew-settled") {
-                  const { item, answer } = viewItem.data as { item: CrewItem; answer?: string }
+                  const { item, answer, pending } = viewItem.data as { item: CrewItem; answer?: string; pending?: boolean }
                   if (item.kind === "build_request") {
                     const objective = typeof item.body.objective === "string" ? item.body.objective : ""
                     const verdict = answer === "allow" ? "Allowed" : answer === "deny" ? "Denied" : answer ? `Answered ${answer}` : "Answered"
-                    return <p role="status" className={settled}>{verdict}{objective ? `: ${objective}` : ""}</p>
+                    return finish(verdict + (objective ? ": " + objective : ""), pending)
                   }
-                  return <p role="status" className={settled}>Answered: {answer ?? "—"}</p>
+                  return finish("Answered: " + (answer ?? "—"), pending)
                 }
                 if (!viewItem.kind.startsWith("crew-")) return
                 const item = viewItem.data as CrewItem
@@ -454,28 +505,34 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
                 if (item.kind === "notice") {
                   const text = itemText(item)
                   const canContinue = item.body.can_continue === true || /stopped after/i.test(text)
-                  return <NoticeRow text={text} canContinue={canContinue && !mainUnavailable} onContinue={() => continueThread.mutate()} />
+                  const continued = items.some((row) => row.kind === "handoff" && row.reply_to === item.seq && row.op_id?.startsWith("continue:"))
+                  const pending = continueThread.isPending && continueThread.input === item.seq
+                  const undo = charterUndo(item, allAgents)
+                  return <NoticeRow onUndo={undo && (() => updateAgent.mutate(undo))} text={text} pending={pending} canContinue={canContinue && !continued && !pending && !unavailable} onContinue={() => continueThread.mutate(item.seq)} />
                 }
                 return null
               }}
             />
+            {claim.error && provisional ? (
+              <Banner tone="danger" action={<Button variant="ghost" onClick={() => claim.mutate(provisional)}>Retry</Button>}>
+                Couldn't start thread: {crewErrorText(claim.error)} {traceOf(claim.error) && <code>{traceOf(claim.error)}</code>}
+              </Banner>
+            ) : claim.isPending ? <Working label="Starting thread" since={claim.submittedAt} /> : thread.working && asks.length === 0 && (
+              <Working label={workingAgent ? workingAgent + " is working" : "Working"} since={Number.isNaN(workSince) ? undefined : workSince} />
+            )}
           </div>
         </div>
 
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col">
           <div ref={dockRef} className="pointer-events-auto flex w-full flex-col bg-(--bg)">
-            <ThreadAskDock asks={asks} agents={allAgents} disabled={mainUnavailable} machineName={machineName}
+            <ThreadAskDock key={asks[0]?.seq} draftKey={threadId + "/answer/" + asks[0]?.seq} asks={asks} agents={allAgents} disabled={unavailable} machineName={machineName}
               onAnswer={(seq, value) => answerItem.mutate({ seq, value })} />
-            {mainUnavailable && (
+            {unavailable && (
               <div className="px-(--origin) pt-(--s3)">
-                <div className="w-full max-w-(--measure)">
-                  <Banner tone="warn" action={<button type="button" className={bold} onClick={() => setMainUnavailable(false)}>Retry</button>}>
-                    Main is unavailable. Reading still works, but sending is paused until Main reconnects.
-                  </Banner>
-                </div>
+                <Banner className="max-w-(--measure)">{thread.archived_at ? "Read-only" : "No such thread."}</Banner>
               </div>
             )}
-            <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+            <div {...contextActions(() => unavailable ? [] : [{ label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, changeDraft) }])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
               <div className="flex w-full max-w-(--measure) flex-col">
                 <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
                   <ComposerHintsMenu id="thread-hints-list" activeIndex={activeHint} title="Agents" hints={hints} onPick={pickHint} />
@@ -487,15 +544,15 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
                         data-ui="composer.message"
                         aria-label="Message"
                         rows={1}
-                        placeholder={mainUnavailable ? "Main is unavailable — sending is paused…" : "Message"}
+                        placeholder="Message"
                         value={draft}
-                        disabled={mainUnavailable}
+                        disabled={unavailable}
                         aria-controls={hints.length > 0 ? "thread-hints-list" : undefined}
                         aria-activedescendant={hints.length > 0 ? `thread-hints-list-${activeHint}` : undefined}
                         onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
                         onChange={(event) => {
                           setAsked(false)
-                          setDraft(event.currentTarget.value)
+                          changeDraft(event.currentTarget.value)
                           setCaret(event.currentTarget.selectionStart)
                           setHintIndex(0)
                           setHintsClosed(false)
@@ -520,7 +577,7 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
                               return
                             }
                           }
-                          if (event.key === "Enter" && !event.shiftKey && (!phone || event.metaKey || event.ctrlKey)) {
+                          if (event.key === "Enter" && !event.shiftKey ) {
                             event.preventDefault()
                             if (!event.repeat) submit()
                           }
@@ -532,7 +589,7 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
                       type="button"
                       data-ui="composer.send"
                       aria-disabled={!canSend}
-                      disabled={mainUnavailable}
+                      disabled={unavailable}
                       className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
                       onClick={submit}
                     >
@@ -546,7 +603,7 @@ function Conversation({ thread }: { thread: CrewThreadSummary }) {
                     {agents.length > 1 && !named.length ? (
                       <Picker label="To" className={underlined} value={addressee} current={to}
                         items={[{ value: "", label: firstLabel }, ...others.map((agent) => ({ value: agent.id, label: agent.name, icon: <Face agent={agent} size={20} /> }))]}
-                        onPick={setTo} />
+                        onPick={(value) => { setTo(value); writeThreadDraft(threadId + "/to", value) }} />
                     ) : <span>{addressee}</span>}
                   </span>
                 </div>

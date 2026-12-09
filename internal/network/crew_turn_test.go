@@ -38,7 +38,11 @@ func TestCrewTurn(t *testing.T) {
 	binding := crew.Binding{AccountID: "incarnation", ThreadID: "thread", AgentID: "agent", TurnID: "turn", Attempt: 1}
 	access := crew.Access{Binding: binding, URL: "http://127.0.0.1:7480" + crew.MCPPath, Token: crew.TokenPrefix + "test"}
 	var workspace string
-	admit := func(context.Context) ([]sdkacp.ContentBlock, error) {
+	wantModel := "claude-fake-model"
+	admit := func(_ context.Context, model string) ([]sdkacp.ContentBlock, error) {
+		if model != wantModel {
+			return nil, fmt.Errorf("admitted model %q, want %q", model, wantModel)
+		}
 		if _, err := os.Stat(filepath.Join(workspace, "handshake-complete")); err != nil {
 			return nil, fmt.Errorf("prompt admitted before session handshake: %w", err)
 		}
@@ -70,8 +74,9 @@ func TestCrewTurn(t *testing.T) {
 		return func() error { released <- struct{}{}; return nil }, nil
 	}
 	var previous string
-	for range 2 {
-		got, err := RunCrewTurn(t.Context(), home, "claude", "claude-fake-model", admit, binding, access, runtime)
+	for _, override := range []string{"claude-fake-model", ""} {
+		wantModel = CmpOr(override, "claude-default-model")
+		got, err := RunCrewTurn(t.Context(), home, "claude", override, admit, binding, access, runtime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +130,7 @@ func (*crewTestAgent) NewSession(_ context.Context, req sdkacp.NewSessionRequest
 	}
 	config, _ := req.Meta["claudeCode"].(map[string]any)
 	opts, _ := config["options"].(map[string]any)
-	if opts["model"] != "claude-fake-model" || opts["strictMcpConfig"] != true || opts["persistSession"] != false ||
+	if opts["strictMcpConfig"] != true || opts["persistSession"] != false ||
 		opts["allowDangerouslySkipPermissions"] != false {
 		return sdkacp.NewSessionResponse{}, errors.New("missing restricted Claude options")
 	}
@@ -142,7 +147,17 @@ func (*crewTestAgent) NewSession(_ context.Context, req sdkacp.NewSessionRequest
 	if err := os.WriteFile(filepath.Join(req.Cwd, "handshake-complete"), nil, 0600); err != nil {
 		return sdkacp.NewSessionResponse{}, err
 	}
-	return sdkacp.NewSessionResponse{SessionId: "private-fake"}, nil
+	model := "claude-default-model"
+	if override, ok := opts["model"]; ok {
+		if override != "claude-fake-model" {
+			return sdkacp.NewSessionResponse{}, errors.New("unexpected model override")
+		}
+		model = "claude-fake-model"
+	}
+	return sdkacp.NewSessionResponse{SessionId: "private-fake", ConfigOptions: []sdkacp.SessionConfigOption{{
+		Select: &sdkacp.SessionConfigOptionSelect{Id: "model", Type: "select", Name: "Model", CurrentValue: sdkacp.SessionConfigValueId(model),
+			Options: sdkacp.SessionConfigSelectOptions{Ungrouped: &sdkacp.SessionConfigSelectOptionsUngrouped{{Value: sdkacp.SessionConfigValueId(model), Name: "Claude"}}}},
+	}}}, nil
 }
 
 func (a *crewTestAgent) Prompt(ctx context.Context, req sdkacp.PromptRequest) (sdkacp.PromptResponse, error) {

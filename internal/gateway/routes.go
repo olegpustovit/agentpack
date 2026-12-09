@@ -111,7 +111,6 @@ var routeTable = append([]route{
 	{pattern: "GET /api/sync/log", peer: peerRead},
 	{pattern: "GET /api/sync/events", peer: peerRead, noETag: true},
 	{pattern: "POST /api/sync/main/release", policy: machine, peer: peerRead},
-	{pattern: "POST " + crewHandoffPath, peer: peerRead, meshOnly: true},
 	{pattern: "GET /api/limits", peer: peerRead, timeout: timeoutSlow},
 	{pattern: "POST /api/limits/refresh", peer: peerWrite},
 	{pattern: "GET /api/usage"},

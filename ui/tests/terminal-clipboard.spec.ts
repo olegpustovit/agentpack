@@ -16,6 +16,7 @@ async function stubClipboard(page: Page, readText: string) {
 test("Ctrl+C with a selection copies the selected text and sends no interrupt", async ({ page }) => {
   const worker = await stubWorker(page)
   await openRoute(page, "/sessions/local/s1")
+  await stubClipboard(page, "")
   await page.evaluate(() => {
     document.addEventListener("copy", (event) => {
       window.__copied = event.clipboardData?.getData("text/plain") ?? null
@@ -24,7 +25,9 @@ test("Ctrl+C with a selection copies the selected text and sends no interrupt", 
   await dragCells(page, { x: 20, y: 20 }, { x: 60, y: 20 })
   await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea"))).toBe(true)
   await page.keyboard.press("Control+C")
-  await expect.poll(() => page.evaluate(() => window.__copied?.length ?? 0)).toBe(40)
+  await expect.poll(() => page.evaluate(() => window.__clip ?? window.__copied)).toBe("A".repeat(40))
+  await page.keyboard.press("x")
+  await expect.poll(() => worker.conns[0]?.sent).toContain("x")
   expect(worker.conns[0]?.sent.some((message) => message.includes("\x03"))).toBe(false)
 })
 

@@ -35,3 +35,22 @@ func TestWithoutNativeToolsRemovesShellPatchAndCodeMode(t *testing.T) {
 		t.Fatal("empty catalog accepted")
 	}
 }
+
+func TestOversizedHistoryFailure(t *testing.T) {
+	for _, message := range []string{
+		"Error running remote compact task:\n400 [input[383].arguments] [string_above_max_length] maximum length 1048576",
+		"Invalid 'input[1].input': string too long. Expected a string with maximum length 1048576",
+	} {
+		if !oversizedHistoryFailure(message) {
+			t.Errorf("missed replay failure: %s", message)
+		}
+	}
+	for _, message := range []string{
+		"string_above_max_length for input[1].content (1048576)",
+		"input[1].arguments: string too long (10000)",
+	} {
+		if oversizedHistoryFailure(message) {
+			t.Errorf("unrelated request failure: %s", message)
+		}
+	}
+}

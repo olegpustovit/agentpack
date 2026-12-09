@@ -226,6 +226,7 @@ func StartWorker(ctx context.Context, home, executable string, launch WorkerLaun
 	ready := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(output)
+		scanner.Buffer(make([]byte, 4096), obs.MaxEventBytes*4)
 		if scanner.Scan() {
 			ready <- scanner.Text()
 		} else {
@@ -237,6 +238,9 @@ func StartWorker(ctx context.Context, home, executable string, launch WorkerLaun
 	defer timer.Stop()
 	select {
 	case id := <-ready:
+		if err := workerStartupError(id); err != nil {
+			return "", err
+		}
 		if _, err = ReadWorkerRecord(home, id); err != nil {
 			if id == "" {
 				// It exited without announcing itself; wait (briefly) for its last words.
@@ -262,6 +266,24 @@ func StartWorker(ctx context.Context, home, executable string, launch WorkerLaun
 	case <-timer.C:
 		return "", errors.New("worker startup timed out")
 	}
+}
+
+const workerStartupErrorPrefix = "error "
+
+// WriteWorkerStartupError sends the full error to the gateway on the private readiness pipe.
+func WriteWorkerStartupError(w io.Writer, err error) {
+	_, _ = fmt.Fprint(w, workerStartupErrorPrefix)
+	_ = json.NewEncoder(w).Encode(obs.Redact(err.Error()))
+}
+
+func workerStartupError(line string) error {
+	if text, found := strings.CutPrefix(line, workerStartupErrorPrefix); found {
+		var message string
+		if json.Unmarshal([]byte(text), &message) == nil && message != "" {
+			return errors.New(message)
+		}
+	}
+	return nil
 }
 
 func AttachWorker(ctx context.Context, record WorkerRecord, local bool, since uint64) (*websocket.Conn, error) {

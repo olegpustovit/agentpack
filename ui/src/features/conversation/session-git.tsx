@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Section } from "@/components/kit/data"
+import { Pending } from "@/components/kit/feedback"
 import { FieldError } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, RowMoreButton, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { api, ApiError, errorText, routeMissing } from "@/lib/api"
+import { api, ApiError, errorText, routeMissing, traceOf } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
 import { plural } from "@/lib/format"
 import { hud, useCopied } from "@/lib/hud"
+import { useIntent } from "@/lib/intent"
 import { pullRequestStoragePrefix } from "@/lib/persist"
 import { sessionGitQuery, type SessionGit } from "@/features/sessions/git"
 
@@ -62,9 +64,10 @@ export function usePullRequest(machine: string, sessionId: string, branch?: stri
     },
   })
   const refresh = useGitRefresh(machine, sessionId)
-  const pr = useMutation({
-    mutationFn: () => api<{ url?: string; created: boolean }>(gitPath(sessionId, "pr"), { machine, method: "POST", body: {} }),
-    onSuccess: (result) => {
+  const pr = useIntent<void, { url?: string; created: boolean }>({
+    scope: { id: `git:${machine}:${sessionId}` },
+    request: () => api(gitPath(sessionId, "pr"), { machine, method: "POST", body: {} }),
+    accepted: (result) => {
       const next = pullRequestLink(result)
       if (next) {
         queryClient.setQueryData(queryKey, next)
@@ -77,7 +80,7 @@ export function usePullRequest(machine: string, sessionId: string, branch?: stri
       refresh()
       hud.success(result.created ? "Pull request created" : "Branch pushed")
     },
-    onError: (error) => hud.error(errorText(error, "Couldn't create the pull request."), routeMissing(error) ? undefined : () => pr.mutate()),
+    failed: (error, _, retry) => hud.error(`Couldn't create the pull request. ${errorText(error)}`, routeMissing(error) ? undefined : retry, error),
   })
   return { ...pr, link }
 }
@@ -96,19 +99,23 @@ export function PullRequestConfirmation({ branch, onConfirm }: { branch: string;
 
 function useGitActions(machine: string, sessionId: string) {
   const refresh = useGitRefresh(machine, sessionId)
-  const commit = useMutation({
-    mutationFn: (message: string) => api<{ commit: string }>(gitPath(sessionId, "commit"), { machine, method: "POST", body: { message } }),
-    onSuccess: () => {
+  const commit = useIntent({
+    scope: { id: `git:${machine}:${sessionId}` },
+    request: (message: string) => api<{ commit: string }>(gitPath(sessionId, "commit"), { machine, method: "POST", body: { message } }),
+    accepted: () => {
       hud.success("Committed")
       refresh()
     },
+    failed: (error, _, retry) => hud.error(`Couldn't commit. ${errorText(error)}`, routeMissing(error) ? undefined : retry, error),
   })
-  const merge = useMutation({
-    mutationFn: () => api<{ merged: boolean }>(gitPath(sessionId, "merge"), { machine, method: "POST", body: {} }),
-    onSuccess: () => {
+  const merge = useIntent<void, { merged: boolean }>({
+    scope: { id: `git:${machine}:${sessionId}` },
+    request: () => api(gitPath(sessionId, "merge"), { machine, method: "POST", body: {} }),
+    accepted: () => {
       hud.success("Merged into the main folder")
       refresh()
     },
+    failed: (error, _, retry) => hud.error(`Couldn't merge. ${errorText(error)}`, routeMissing(error) ? undefined : retry, error),
   })
   return { commit, merge }
 }
@@ -133,15 +140,15 @@ export function ChatActionsMenu({ machine, sessionId, info, git, readOnly, child
           {worktree && (
             <>
               <MenuItem data-ui="toolbar.commit" disabled={readOnly || changed === 0} onClick={() => setCommitting(true)}>
-                {changed === 0 ? "Nothing to commit" : "Commit…"}
+                <Pending pending={actions.commit.isPending}>{changed === 0 ? "Nothing to commit" : "Commit…"}</Pending>
               </MenuItem>
               {link ? (
                 <MenuItem data-ui="toolbar.pull-request" render={<a href={link} target="_blank" rel="noreferrer" />}>
                   {openPR ? `Pull request #${openPR.number}` : pr.link?.created ? "Open pull request" : "Open GitHub compare"}
                 </MenuItem>
               ) : (
-                <MenuItem data-ui="toolbar.pull-request" disabled={readOnly || pr.isPending || !worktree.branch || worktree.ahead === 0} onClick={() => setConfirmPR(true)}>
-                  {pr.isPending ? "Pushing…" : "Create pull request…"}
+                <MenuItem data-ui="toolbar.pull-request" disabled={readOnly || !worktree.branch || worktree.ahead === 0} onClick={() => setConfirmPR(true)}>
+                  <Pending pending={pr.isPending}>Create pull request…</Pending>
                 </MenuItem>
               )}
             </>
@@ -151,10 +158,10 @@ export function ChatActionsMenu({ machine, sessionId, info, git, readOnly, child
       {worktree && (
         <>
           <ConfirmAlert open={confirmPR} onOpenChange={setConfirmPR}>
-            {confirmPR && <PullRequestConfirmation branch={worktree.branch} onConfirm={() => { setConfirmPR(false); pr.mutate() }} />}
+            {confirmPR && <PullRequestConfirmation branch={worktree.branch} onConfirm={() => { setConfirmPR(false); if (!pr.isPending) pr.mutate() }} />}
           </ConfirmAlert>
           <Sheet open={committing} onOpenChange={setCommitting}>
-            {committing && <CommitSheet initial={info?.name || info?.title || ""} changed={changed} branch={worktree.branch} commit={actions.commit} onDone={() => setCommitting(false)} />}
+            {committing && <CommitSheet initial={actions.commit.isError ? actions.commit.input ?? "" : info?.name || info?.title || ""} changed={changed} branch={worktree.branch} commit={actions.commit} onDone={() => setCommitting(false)} />}
           </Sheet>
         </>
       )}
@@ -170,7 +177,9 @@ function CommitSheet({ initial, changed, branch, commit, onDone }: { initial: st
         className="contents"
         onSubmit={(event) => {
           event.preventDefault()
-          commit.mutate(message, { onSuccess: onDone })
+          if (!message.trim()) return
+          if (!commit.isPending || message !== commit.input) commit.mutate(message)
+          onDone()
         }}
       >
         <SheetTitle>Commit {plural(changed, "file")}</SheetTitle>
@@ -183,10 +192,9 @@ function CommitSheet({ initial, changed, branch, commit, onDone }: { initial: st
           autoFocus
           className="w-full resize-y  border-[0.5px] border-(--sep) bg-(--field) px-(--s3) py-(--s2) text-(length:--fs) outline-none focus:ring-2 focus:ring-(--accent-soft)"
         />
-        {commit.error && <FieldError>{errorText(commit.error, "Couldn't commit.")}</FieldError>}
         <SheetActions>
-          <Button type="submit" variant="primary" disabled={!message.trim() || commit.isPending}>
-            {commit.isPending ? "Committing…" : "Commit"}
+          <Button type="submit" variant="primary" disabled={!message.trim()}>
+            Commit
           </Button>
         </SheetActions>
       </form>
@@ -246,7 +254,7 @@ export function GitInspectorSections({
         <MenuTrigger render={<RowMoreButton aria-label="Branch actions" className="opacity-100" />} />
         <MenuContent align="end">
           <MenuItem data-ui="panel.copy-path" closeOnClick={false} onClick={() => copyPath(git.path ?? "")}>{pathCopied ? "Copied" : "Copy path"}</MenuItem>
-          <MenuItem data-ui="panel.merge" disabled={readOnly || git.ahead === 0 || actions.merge.isPending} onClick={() => setMerging(true)}>Merge into {git.base || "main"}…</MenuItem>
+          <MenuItem data-ui="panel.merge" disabled={readOnly || git.ahead === 0} onClick={() => setMerging(true)}><Pending pending={actions.merge.isPending}>Merge into {git.base || "main"}…</Pending></MenuItem>
         </MenuContent>
       </Menu>
     ) : undefined}>
@@ -269,7 +277,7 @@ export function GitInspectorSections({
           </dl>
           {actions.merge.error && (
             <div className="mt-(--s2) flex flex-col gap-(--s2)">
-              <FieldError>{errorText(actions.merge.error, "Couldn't merge.")}</FieldError>
+              <FieldError>{errorText(actions.merge.error, "Couldn't merge.")}{traceOf(actions.merge.error) && <> · Trace <code>{traceOf(actions.merge.error)}</code></>}</FieldError>
               {conflict && !readOnly && (
                 <Button type="button" size="sm" className="self-start" data-ui="panel.rebase" onClick={() => onAskRebase(`Rebase this branch (${git.branch}) onto ${git.base || "the main folder's branch"} and resolve the conflicts, then commit.`)}>
                   Ask the agent to rebase
@@ -286,7 +294,7 @@ export function GitInspectorSections({
                 destructive={false}
                 onConfirm={() => {
                   setMerging(false)
-                  actions.merge.mutate()
+                  if (!actions.merge.isPending) actions.merge.mutate()
                 }}
               />
             )}

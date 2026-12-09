@@ -72,6 +72,21 @@ func TestHTTPObservationRecordsRouteAndTrustedActorWithoutBodies(t *testing.T) {
 	}
 }
 
+func TestTerminalUpgradeFailureKeepsTheBrowserTrace(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sessions/{id}/terminal", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "session unavailable", http.StatusBadGateway)
+	})
+	queue := obs.NewQueue()
+	request := httptest.NewRequest("GET", "/api/sessions/session-one/terminal?traceparent="+testTraceParent, nil)
+	response := httptest.NewRecorder()
+	observeHTTP(mux, mux, queue, obs.Metadata{}).ServeHTTP(response, request)
+	event := observedEvent(t, queue)
+	if event.Status != http.StatusBadGateway || event.TraceID != obs.ParseTraceParent(testTraceParent).ID {
+		t.Fatalf("terminal upgrade event %+v", event)
+	}
+}
+
 func TestHTTPObservationRecoversPanicAndKeepsServing(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /panic", func(http.ResponseWriter, *http.Request) { panic("handler failed") })

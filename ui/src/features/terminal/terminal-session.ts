@@ -1,8 +1,9 @@
 import { Terminal, type ITheme } from "@xterm/xterm"
 import { Unicode11Addon } from "@xterm/addon-unicode11"
 import { WebLinksAddon } from "@xterm/addon-web-links"
-import { api, LOCAL } from "@/lib/api"
+import { api, LOCAL, traceOf } from "@/lib/api"
 import type { SessionInfo, TerminalState } from "@/lib/api-types"
+import { recordAPI, traceRequest } from "@/lib/telemetry"
 import { BASE_FONT, fitFont, MIN_FONT, nudgeFont } from "./fit"
 import { screenReaderEnabled } from "./screen-reader"
 
@@ -15,6 +16,8 @@ declare global {
 
 export type TerminalSnapshot = {
   busy: boolean
+  loading: boolean
+  error?: string
   banner: string
   fontSize: number
   fit: boolean
@@ -123,7 +126,7 @@ function registerReplyHandlers(term: Terminal, canRespond: () => boolean) {
 // element, so output keeps arriving while the session is hidden.
 export class TerminalSession {
   readonly #machine: string
-  readonly #sessionId: string
+  #sessionId: string | undefined
   readonly #element = document.createElement("div")
   readonly #listeners = new Set<() => void>()
   readonly #appearance = matchMedia("(prefers-color-scheme: dark)")
@@ -147,11 +150,16 @@ export class TerminalSession {
   // Bumped on teardown so pending reconnect and restart timers see the session is gone.
   #restartToken = 0
   #fit = true
-  #busy = false
+  #busy = true
+  #hasScreen = false
+  #error: string | undefined
+  #dialStarted = 0
+  #flushingInput = false
+  readonly #input = new TerminalInputQueue()
   #banner = ""
   #snapshot: TerminalSnapshot
 
-  constructor(machine: string, sessionId: string) {
+  constructor(machine: string, sessionId?: string) {
     this.#machine = machine
     this.#sessionId = sessionId
     this.#snapshot = this.#build()
@@ -172,7 +180,20 @@ export class TerminalSession {
 
   // Opens a new socket that resumes at the current position; the terminal and its element stay.
   reconnect() {
+    this.#dialStarted = 0
     if (this.#term) this.#connect(true)
+  }
+
+  takeInput(source: TerminalSession) {
+    if (!source.#input.pending) return
+    this.#input.append(source.#input)
+    this.#flushInput()
+  }
+
+  setSessionId(sessionId: string) {
+    if (this.#sessionId === sessionId) return
+    this.#sessionId = sessionId
+    if (this.#term) this.#connect(false)
   }
 
   // First attach opens the terminal and the socket. Later attaches only move the element back in.
@@ -209,6 +230,7 @@ export class TerminalSession {
   dispose() {
     this.detach()
     this.#teardown()
+    this.#input.clear()
     this.#publish()
   }
 
@@ -259,6 +281,8 @@ export class TerminalSession {
     const term = this.#term
     return {
       busy: this.#busy,
+      loading: this.#busy && !this.#hasScreen && !this.#error,
+      error: this.#error,
       banner: this.#banner,
       fontSize: term?.options.fontSize ?? BASE_FONT,
       fit: this.#fit,
@@ -266,7 +290,7 @@ export class TerminalSession {
       shellCommand: this.#state?.shell_command,
       ended: this.#state?.running === false && !this.#state.restarting,
       connected: this.#socket?.readyState === WebSocket.OPEN && this.#replayComplete && this.#state?.running === true,
-      canType: this.#controls(),
+      canType: this.#acceptsInput(),
       rows: this.#state?.rows,
       columns: this.#state?.columns,
     }
@@ -348,6 +372,7 @@ export class TerminalSession {
     this.#state = null
     this.#replayComplete = true
     this.#busy = false
+    this.#dialStarted = 0
   }
 
   #openFresh() {
@@ -366,7 +391,7 @@ export class TerminalSession {
       // Off unless asked for: in this mode xterm leaves typed text in its input element until Enter, and any
       // IME, autocorrect or dictation event then resends that whole line to the agent.
       screenReaderMode: screenReaderEnabled(),
-      disableStdin: true,
+      disableStdin: false,
       macOptionClickForcesSelection: true,
       theme: terminalTheme(this.#appearance.matches),
     })
@@ -420,8 +445,14 @@ export class TerminalSession {
     }
     // Ctrl+Shift+K opens the command palette (the shell handles it); Ctrl+K stays the shell's kill-line.
     if (event.ctrlKey && event.shiftKey && key === "k") return false
-    // With a selection, Ctrl/⌘+C is a copy: letting the browser copy event reach xterm.
-    if ((event.ctrlKey || event.metaKey) && key === "c" && term.hasSelection()) return false
+    if ((event.ctrlKey || event.metaKey) && key === "c" && term.hasSelection()) {
+      // macOS only dispatches the native copy event for ⌘C.
+      if (event.ctrlKey && !event.metaKey && /Mac/.test(navigator.platform)) {
+        event.preventDefault()
+        this.copy()
+      }
+      return false
+    }
     return true
   }
 
@@ -433,15 +464,31 @@ export class TerminalSession {
     return this.#socket?.readyState === WebSocket.OPEN && !!this.#attachment && this.#state?.shared_input === true && !!this.#state?.running && this.#replayComplete
   }
 
+  #acceptsInput(): boolean {
+    return !this.#state || this.#state.restarting || (this.#state.running && this.#state.shared_input === true)
+  }
+
   #sendInput(data: string | Uint8Array<ArrayBuffer>) {
-    const socket = this.#socket
-    if (!socket || !this.#controls()) return
-    if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
-      this.#notice("Connection is busy. Wait before sending more input.")
+    if (!this.#acceptsInput()) return
+    if (!this.#input.push(data)) {
+      this.#error = "Couldn't buffer more terminal input"
+      this.#publish()
       return
     }
-    const bytes = typeof data === "string" ? encoder.encode(data) : data
-    for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) socket.send(bytes.subarray(offset, offset + CHUNK_BYTES))
+    this.#flushInput()
+  }
+
+  #flushInput() {
+    const socket = this.#socket
+    if (!socket || this.#flushingInput || !this.#controls()) return
+    this.#input.flush((bytes) => socket.send(bytes), () => socket.bufferedAmount <= MAX_BUFFERED_BYTES)
+    if (this.#input.pending) {
+      this.#flushingInput = true
+      window.setTimeout(() => {
+        this.#flushingInput = false
+        this.#flushInput()
+      }, 100)
+    }
   }
 
   #updateState(value?: TerminalState) {
@@ -453,7 +500,8 @@ export class TerminalSession {
       term.resize(current.columns, current.rows)
       this.#refit()
     }
-    if (term) term.options.disableStdin = !this.#controls()
+    if (term) term.options.disableStdin = !this.#acceptsInput()
+    this.#flushInput()
     if (this.#panel && responderChanged) {
       this.#panelGrid = ""
       this.#queueFit()
@@ -466,7 +514,9 @@ export class TerminalSession {
   // actually resumed from; only a different offset means the screen must be reset before the replay.
   #connect(reconnecting: boolean) {
     const term = this.#term
-    if (!term) return
+    const sessionId = this.#sessionId
+    if (!term || !sessionId) return
+    this.#dialStarted ||= Date.now()
     const previous = this.#socket
     this.#socket = null
     previous?.close()
@@ -478,18 +528,29 @@ export class TerminalSession {
     this.#firstFrameMarked = false
     this.#busy = true
     this.#banner = ""
+    this.#error = undefined
 
-    const url = new URL(`/api/sessions/${encodeURIComponent(this.#sessionId)}/terminal`, location.href)
+    const url = new URL(`/api/sessions/${encodeURIComponent(sessionId)}/terminal`, location.href)
     if (this.#machine !== LOCAL) url.searchParams.set("node", this.#machine)
     if (reconnecting) url.searchParams.set("since", String(since))
+    const traceparent = traceRequest()
+    const trace = traceparent.slice(3, 35)
+    url.searchParams.set("traceparent", traceparent)
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:"
     const socket = new WebSocket(url)
     this.#socket = socket
     socket.binaryType = "arraybuffer"
-    // A socket can open without the worker ever completing its attachment.
+    const failAttach = () => {
+      recordAPI("GET", url.pathname, traceparent, 0)
+      this.#busy = false
+      this.#error = `Couldn't attach to this terminal · Trace ${trace}`
+      this.#publish()
+    }
     const replayDeadline = setTimeout(() => {
-      if (this.#socket === socket && !this.#replayComplete) socket.close()
-    }, REPLAY_DEADLINE_MS)
+      if (this.#socket !== socket || this.#replayComplete) return
+      failAttach()
+      socket.close()
+    }, Math.max(0, REPLAY_DEADLINE_MS - (Date.now() - this.#dialStarted)))
     let pendingOutput = 0
     let receivedFrame = false
     let replayReceived = false
@@ -499,6 +560,8 @@ export class TerminalSession {
       this.#replayComplete = true
       clearTimeout(replayDeadline)
       this.#busy = false
+      this.#hasScreen = true
+      this.#dialStarted = 0
       this.#updateState()
       if (this.#panel) this.#queueFit()
       terminalMark("replay_complete")
@@ -518,8 +581,10 @@ export class TerminalSession {
         const length = event.data.byteLength
         pendingOutput += length
         if (pendingOutput > MAX_PENDING_BYTES) {
+          this.#error = "Output exceeded this browser’s buffer"
+          this.#busy = false
+          this.#publish()
           socket.close()
-          this.#notice("Output exceeded this browser’s buffer. Reconnect to catch up.")
           return
         }
         this.#position += length
@@ -554,13 +619,14 @@ export class TerminalSession {
         }
         const previouslyWritable = this.#controls()
         if (message.type === "attached" && message.offset && !(reconnecting && message.offset === since)) this.#banner = "Earlier output was truncated. Showing the available terminal history."
-        if (message.error) this.#banner = message.error
+        if (message.error) this.#error = `${message.error} · Trace ${trace}`
         if (message.type === "ended" && message.state?.restarting) void this.#reconnectAfterRestart()
         if (message.state) this.#updateState(message.state)
         if (!previouslyWritable && this.#controls()) this.#refit()
         this.#publish()
       } catch {
-        this.#notice("The terminal sent an invalid control message.")
+        this.#error = `The terminal sent an invalid control message · Trace ${trace}`
+        this.#publish()
         socket.close()
       }
     }
@@ -568,12 +634,19 @@ export class TerminalSession {
       clearTimeout(replayDeadline)
       if (this.#socket !== socket) return
       this.#attachment = 0
+      this.#socket = null
       this.#updateState()
       const state = this.#state
       if (state?.running === false) this.#busy = false
+      if (this.#error && !this.#busy) return
       // A restarting agent is handled by the restart poll, not by a socket reconnect.
       if (!state?.restarting && state?.running !== false && this.#listed) {
         // Networks drop (gateway restarts, tailnet hiccups); the worker replays output, so retry quietly.
+        this.#dialStarted ||= Date.now()
+        if (Date.now() - this.#dialStarted >= REPLAY_DEADLINE_MS) {
+          failAttach()
+          return
+        }
         this.#retries++
         const delay = reconnectDelay(this.#retries)
         const token = this.#restartToken
@@ -581,15 +654,12 @@ export class TerminalSession {
         this.#replayComplete = false
         this.#publish()
         setTimeout(() => {
-          if (this.#restartToken === token) this.#connect(true)
+          if (this.#restartToken === token && this.#generation === generation) this.#connect(true)
         }, delay)
       } else if (state?.running !== false) {
         this.#busy = false
       }
       this.#publish()
-    }
-    socket.onerror = () => {
-      if (this.#socket === socket && this.#retries >= 2) this.#notice("Still can’t reach this terminal. Retrying automatically…")
     }
     this.#publish()
   }
@@ -598,7 +668,7 @@ export class TerminalSession {
   async #reconnectAfterRestart() {
     const token = this.#restartToken
     const deadline = Date.now() + RESTART_DEADLINE_MS
-    this.#notice("Agent restarting. Waiting to reconnect…")
+    let lastError: unknown
     while (Date.now() < deadline) {
       await new Promise<void>((resolve) => setTimeout(resolve, RESTART_POLL_MS))
       if (this.#restartToken !== token) return
@@ -607,15 +677,61 @@ export class TerminalSession {
         if (this.#restartToken !== token) return
         const replacement = sessions.find((session) => session.id === this.#sessionId)
         if (replacement?.state && !replacement.state.restarting) {
+          const focused = this.#element.contains(document.activeElement)
           this.#teardown()
           this.#openFresh()
-          this.#notice("Agent restarted. This is a new process; conversation resume depends on the agent’s launch options.")
+          if (focused) this.focus()
           return
         }
-      } catch {
-        // A restarting worker may briefly be unavailable before its endpoint returns.
+      } catch (error) {
+        lastError = error
       }
     }
-    if (this.#restartToken === token) this.#notice("The agent has not become available. Reconnect when its restart completes.")
+    if (this.#restartToken === token) {
+      const trace = traceOf(lastError)
+      this.#error = `Couldn't reconnect after the agent restarted${trace ? ` · Trace ${trace}` : ""}`
+      this.#publish()
+    }
+  }
+}
+
+// The socket can only take keystrokes after replay. Keep the same ordered bytes across reconnects.
+export class TerminalInputQueue {
+  #chunks: Uint8Array<ArrayBuffer>[] = []
+  #bytes = 0
+
+  get pending() { return this.#bytes > 0 }
+
+  push(data: string | Uint8Array<ArrayBuffer>) {
+    const bytes = typeof data === "string" ? encoder.encode(data) : data
+    if (this.#bytes + bytes.length > MAX_BUFFERED_BYTES) return false
+    for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) this.#chunks.push(bytes.subarray(offset, offset + CHUNK_BYTES))
+    this.#bytes += bytes.length
+    return true
+  }
+
+  flush(send: (bytes: Uint8Array<ArrayBuffer>) => void, writable: () => boolean) {
+    let sent = 0
+    try {
+      for (const chunk of this.#chunks) {
+        if (!writable()) break
+        send(chunk)
+        this.#bytes -= chunk.length
+        sent++
+      }
+    } finally {
+      this.#chunks.splice(0, sent)
+    }
+  }
+
+  append(source: TerminalInputQueue) {
+    for (const chunk of source.#chunks) this.#chunks.push(chunk)
+    this.#bytes += source.#bytes
+    source.clear()
+  }
+
+  clear() {
+    this.#chunks = []
+    this.#bytes = 0
   }
 }

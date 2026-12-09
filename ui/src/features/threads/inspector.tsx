@@ -1,3 +1,5 @@
+import { RowSkeleton } from "@/components/kit/feedback"
+import { traceOf } from "@/lib/api"
 import type { ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { head, label, meta, quiet, value as underlined } from "@/features/sessions/galley"
@@ -76,13 +78,16 @@ export function Inspector({
       )}
       {turn.text && <p className={cn(meta, "truncate")}>Sent for “{turn.text}”</p>}
       {receiptQuery.isPending ? (
-        <p className={cn(meta, "pt-(--s4)")}>Loading receipt…</p>
-      ) : receiptQuery.error ? (
-        <p className={cn(meta, "pt-(--s4)")}>Couldn't load receipt: {crewErrorText(receiptQuery.error)}</p>
+        <RowSkeleton lines={2} className="px-0" />
+      ) : receiptQuery.error && !receipt ? (
+        <p role="alert" className={cn(meta, "pt-(--s4)")}>Couldn't load receipt: {crewErrorText(receiptQuery.error)}
+          {traceOf(receiptQuery.error) && <> · <code>{traceOf(receiptQuery.error)}</code></>}
+          {" "}<button type="button" className={quiet} onClick={() => void receiptQuery.refetch()}>Retry</button>
+        </p>
       ) : receipt && (
         <>
           <p className="text-(length:--t-body) tabular-nums">
-            {size ? <>{size}<span className={meta}> · measured</span></> : `${harnessName(receipt.harness ?? agent.harness)} doesn't report context size`}
+            {size ? <>{size}<span className={meta}> · measured</span></> : `${harnessName(receipt.harness || agent.harness || "claude")} doesn't report context size`}
           </p>
           {instructions && (
             <Section title="Instructions" size={instructionsTokens}>

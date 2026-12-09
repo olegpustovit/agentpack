@@ -1,9 +1,11 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { api, ApiError, routeMissing } from "@/lib/api"
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useRouter } from "@tanstack/react-router"
+import { api, ApiError, LOCAL } from "@/lib/api"
 import { hud } from "@/lib/hud"
-import { newIntentID, useIntent } from "@/lib/intent"
-import { array, boolean, number, object, optional, string } from "@/lib/validate"
-import { crewErrorText, isMainUnavailable, isStaleRev, useCrewAgents, useCrewAvailable, type CrewAgent } from "@/features/crew/queries"
+import { useIntent } from "@/lib/intent"
+import { loadSending, saveSending, sendingKey } from "@/lib/sending"
+import { array, boolean, number, object, optional, string, stringList } from "@/lib/validate"
+import { crewAgentsQuery, crewErrorText, isStaleRev, useCrewAgents, useCrewAvailable, type CrewAgent } from "@/features/crew/queries"
 
 export type AuthorKind = "owner" | "agent" | "system"
 
@@ -63,6 +65,7 @@ export type CrewItem = {
   op_id?: string
   turn_id?: string
   pending?: boolean
+  failure?: { error: Error; retry: () => void }
 }
 
 export type CrewTurnSummary = {
@@ -132,11 +135,6 @@ function readAuthorKind(value: unknown, path: string): AuthorKind {
   const kind = string(value, path)
   if (!AUTHOR_KINDS.has(kind as AuthorKind)) throw new Error(`unexpected ${path} in gateway response`)
   return kind as AuthorKind
-}
-
-function stringList(value: unknown, path: string): string[] {
-  if (value === undefined || value === null) return []
-  return array(value, path).map((item, index) => string(item, `${path}[${index}]`))
 }
 
 function readMembers(value: unknown, path: string): { members: string[]; rows?: ThreadMember[] } {
@@ -435,10 +433,11 @@ export function reconcileServerItem(page: ThreadItemsPage | undefined, serverIte
   const existing = page?.items ?? []
   const filtered = existing.filter((item) => {
     if (serverItem.op_id && item.op_id === serverItem.op_id) return false
-    if (item.seq === serverItem.seq) return false
+    if (!item.pending && item.seq === serverItem.seq) return false
     return true
   })
-  const items = [...filtered, serverItem].toSorted((a, b) => a.seq - b.seq)
+  const confirmed = [...filtered.filter((item) => !item.pending), serverItem].toSorted((a, b) => a.seq - b.seq)
+  const items = [...confirmed, ...filtered.filter((item) => item.pending).map((item, index) => ({ ...item, seq: (confirmed.at(-1)?.seq ?? 0) + index + 1 }))]
   return {
     items,
     high_water: Math.max(page?.high_water ?? 0, serverItem.seq),
@@ -450,9 +449,9 @@ export const crewThreadsQuery = queryOptions({
   queryKey: ["crew", "threads"] as const,
   queryFn: async (): Promise<CrewThreadSummary[]> => {
     try {
-      return readThreads(await api<unknown>("/api/crew/threads"))
+      return readThreads(await api<unknown>("/api/crew/threads", { signal: AbortSignal.timeout(15_000) }))
     } catch (error) {
-      if (routeMissing(error) || (error instanceof ApiError && error.status === 404)) return []
+      if (error instanceof ApiError && error.status === 404) return []
       throw error
     }
   },
@@ -463,7 +462,7 @@ export const crewThreadQuery = (id: string) =>
   queryOptions({
     queryKey: ["crew", "thread", id] as const,
     queryFn: async (): Promise<CrewThreadSummary> =>
-      readThreadDetail(await api<unknown>(`/api/crew/threads/${encodeURIComponent(id)}`)),
+      readThreadDetail(await api<unknown>(`/api/crew/threads/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(15_000) })),
     staleTime: 15_000,
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
   })
@@ -474,7 +473,7 @@ const ITEMS_PAGE = 200
 async function fetchItems(id: string, after?: number, limit = ITEMS_PAGE): Promise<ThreadItemsPage> {
   const query: Record<string, string> = { limit: String(limit) }
   if (after !== undefined) query.after = String(after)
-  return readItemsPage(await api<unknown>(`/api/crew/threads/${encodeURIComponent(id)}/items`, { query }))
+  return readItemsPage(await api<unknown>(`/api/crew/threads/${encodeURIComponent(id)}/items`, { query, signal: AbortSignal.timeout(15_000) }))
 }
 
 // Re-reads the latest page, so items updated in place show, and fetches whatever arrived between it and the last loaded seq.
@@ -489,7 +488,10 @@ export async function refreshThreadItems(id: string, loaded: () => CrewItem[]): 
     seen = next.at(-1)!.seq
   }
   const bySeq = new Map([...loaded().filter((item) => !item.pending), ...missed, ...page.items].map((item) => [item.seq, item]))
-  return { ...page, items: [...bySeq.values()].toSorted((a, b) => a.seq - b.seq) }
+  const confirmed = [...bySeq.values()].toSorted((a, b) => a.seq - b.seq)
+  const known = new Set(confirmed.map((item) => item.op_id))
+  const pending = loaded().filter((item) => item.pending && !known.has(item.op_id))
+  return { ...page, items: [...confirmed, ...pending.map((item, index) => ({ ...item, seq: (confirmed.at(-1)?.seq ?? 0) + index + 1 }))] }
 }
 
 export async function olderThreadItems(id: string, first: number): Promise<CrewItem[]> {
@@ -511,7 +513,7 @@ export const crewReceiptQuery = (threadId: string, turnId: string) =>
   queryOptions({
     queryKey: ["crew", "receipt", threadId, turnId] as const,
     queryFn: async (): Promise<CrewReceipt> =>
-      readReceipt(await api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}/turns/${encodeURIComponent(turnId)}/receipt`)),
+      readReceipt(await api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}/turns/${encodeURIComponent(turnId)}/receipt`, { signal: AbortSignal.timeout(15_000) })),
     staleTime: Infinity,
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 1,
   })
@@ -547,154 +549,198 @@ export function useOwner(sessionId: string): CrewAgent | undefined {
   return useBuildOrigin(sessionId).agent
 }
 
-export function useCreateThread() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (input: { title?: string; agents: string[]; lead?: string; text: string; to?: string[]; op_id?: string }) => {
-      const created = readThreadDetail(await api<unknown>("/api/crew/threads", {
-        method: "POST",
-        body: { title: input.title, agents: input.agents, lead: input.lead ?? input.agents[0] },
-      }))
-      const op_id = input.op_id ?? newIntentID()
-      const posted = readPostItemResult(await api<unknown>(`/api/crew/threads/${encodeURIComponent(created.id)}/items`, {
-        method: "POST",
-        body: { op_id, text: input.text, ...(input.to?.length ? { to: input.to } : {}) },
-      }))
-      return { thread: created, item: posted.item, turn: posted.turn }
-    },
-    onSuccess: ({ thread, item, turn }) => {
-      const summary: CrewThreadSummary = {
-        ...thread,
-        working: Boolean(turn) || thread.working,
-        working_agent: turn?.agent_id ?? thread.working_agent,
-        last_item: { seq: item.seq, at: item.at, author_kind: item.author_kind, author_id: item.author_id, kind: item.kind, text: itemText(item) },
-        updated_at: item.at || thread.updated_at,
+type NewThread = { title: string; agents: string[]; lead: string; wanted?: string }
+type ThreadSend = { id: string; text: string; to?: string[]; reply_to?: number }
+const threadDraft = (id: string) => "agentpack:draft:crew/" + id
+const pendingKey = (id: string) => sendingKey(LOCAL, "crew-" + id)
+
+export function readThreadDraft(key: string) {
+  try { return sessionStorage.getItem(threadDraft(key)) ?? "" } catch { return "" }
+}
+
+export function writeThreadDraft(key: string, value: string) {
+  try {
+    if (value) sessionStorage.setItem(threadDraft(key), value)
+    else sessionStorage.removeItem(threadDraft(key))
+  } catch { /* Storage may be unavailable. */ }
+}
+
+export function provisionalThread(id: string) {
+  const stored = readThreadDraft(id + "/claim")
+  if (!stored) return undefined
+  try { return JSON.parse(stored) as NewThread } catch { return undefined }
+}
+
+export function saveProvisionalThread(id: string, input: NewThread, first: ThreadSend) {
+  writeThreadDraft(id + "/claim", JSON.stringify(input))
+  saveSending(pendingKey(id), [first])
+}
+
+export function loadThreadSends(id: string): ThreadSend[] {
+  return loadSending<ThreadSend>(pendingKey(id))
+}
+
+export function threadPlaceholder(id: string, input?: NewThread): CrewThreadSummary {
+  return {
+    id, title: input?.title ?? "", lead: input?.lead ?? "", members: input?.agents ?? [],
+    project_key: "", asks: 0, working: false, working_builds: 0, builds: [], rev: 0, created_at: "", updated_at: "",
+  }
+}
+
+function postThreadMessage(threadId: string, { id: op_id, text, to, reply_to }: ThreadSend) {
+  return api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}/items`, {
+    method: "POST", body: { op_id, text, to, reply_to }, signal: AbortSignal.timeout(15_000),
+  }).then(readPostItemResult)
+}
+
+export function useClaimThread(id: string, onClaim: (thread: CrewThreadSummary) => void) {
+  const client = useQueryClient()
+  const router = useRouter()
+  return useIntent({
+    scope: { id },
+    request: (input: NewThread) => client.fetchQuery({
+      queryKey: ["crew", "claim", id], staleTime: Infinity, retry: false,
+      queryFn: async () => {
+        // shortcut: the create API assigns an ID, so a response lost before this checkpoint can leave an empty thread.
+        const checkpoint = readThreadDraft(id + "/created")
+        let { agents, lead } = input
+        if (!checkpoint && !lead) {
+          const crew = await client.fetchQuery(crewAgentsQuery)
+          const active = crew.agents.filter((agent) => !agent.retired_at)
+          lead = (active.find((agent) => agent.id === input.wanted) ?? active[0])?.id ?? ""
+          if (!lead) throw new Error("Choose an agent first.")
+          agents = [lead]
+        }
+        const thread = checkpoint ? readThreadDetail(JSON.parse(checkpoint)) : readThreadDetail(await api<unknown>("/api/crew/threads", {
+          method: "POST", body: { title: input.title, agents, lead }, signal: AbortSignal.timeout(15_000),
+        }))
+        writeThreadDraft(id + "/created", JSON.stringify(thread))
+        const queued = loadThreadSends(id)
+        const items: CrewItem[] = []
+        const turns: CrewTurnSummary[] = []
+        for (const send of queued) {
+          const { item, turn } = await postThreadMessage(thread.id, send)
+          items.push({ ...item, op_id: item.op_id ?? send.id })
+          if (turn) turns.push(turn)
+        }
+        return { thread, items, turns }
+      },
+    }),
+    accepted: ({ thread, items, turns }) => {
+      const draft = readThreadDraft(id)
+      if (draft) writeThreadDraft(thread.id, draft)
+      writeThreadDraft(thread.id + "/to", readThreadDraft(id + "/to"))
+      writeThreadDraft(id + "/to", "")
+      const remaining = loadThreadSends(id).filter((item) => !items.some((sent) => sent.op_id === item.id))
+      if (remaining.length) saveSending(pendingKey(thread.id), [...loadThreadSends(thread.id), ...remaining])
+      saveSending(pendingKey(id), [])
+      writeThreadDraft(id, "")
+      writeThreadDraft(id + "/claim", "")
+      writeThreadDraft(id + "/created", "")
+      writeThreadDraft(id + "/resolved", thread.id)
+      const last = items.at(-1)
+      const visible: CrewThreadSummary = {
+        ...thread, working: turns.length > 0 || thread.working, working_agent: turns.at(-1)?.agent_id ?? thread.working_agent,
+        last_item: last && { ...last, text: itemText(last) }, updated_at: last?.at || thread.updated_at,
       }
-      queryClient.setQueryData<CrewThreadSummary>(crewThreadQuery(thread.id).queryKey, summary)
-      queryClient.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (current) => [
-        summary,
-        ...(current ?? []).filter((row) => row.id !== thread.id),
-      ])
-      queryClient.setQueryData<ThreadItemsPage>(crewThreadItemsQuery(thread.id).queryKey, {
-        items: [item],
-        high_water: item.seq,
-        turns: turn ? [turn] : undefined,
-      })
-      void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+      client.setQueryData(crewThreadQuery(thread.id).queryKey, visible)
+      client.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (current) => [visible, ...(current ?? []).filter((row) => row.id !== thread.id)])
+      client.setQueryData<ThreadItemsPage>(crewThreadItemsQuery(thread.id).queryKey, { items, turns, high_water: last?.seq ?? 0 })
+      void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+      onClaim(visible)
+    },
+    failed: (error, _input, retry) => {
+      if (router.state.location.pathname !== "/agents/t/" + id) hud.error("Couldn't start thread: " + crewErrorText(error), retry, error)
     },
   })
 }
 
 export function useDeleteThread() {
-  const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: async (id: string) => {
-      await api(`/api/crew/threads/${encodeURIComponent(id)}`, { method: "DELETE" })
-      return id
-    },
-    onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey: crewThreadsQuery.queryKey })
-      const previous = queryClient.getQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey)
-      if (previous) {
-        queryClient.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, previous.filter((row) => row.id !== id))
+  const client = useQueryClient()
+  return useIntent({
+    request: (id: string) => api(`/api/crew/threads/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) }),
+    apply: (id) => {
+      void client.cancelQueries({ queryKey: crewThreadsQuery.queryKey }, { revert: false })
+      const previous = client.getQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey)?.find((row) => row.id === id)
+      client.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (rows) => rows?.filter((row) => row.id !== id))
+      return () => {
+        if (previous) client.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (rows) => [previous, ...(rows ?? []).filter((row) => row.id !== id)])
       }
-      return { previous }
     },
-    onError: (error, id, context) => {
-      if (context?.previous) queryClient.setQueryData(crewThreadsQuery.queryKey, context.previous)
-      hud.error(`Couldn't delete thread: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => mutation.mutate(id))
-    },
-    onSuccess: (id) => {
-      queryClient.removeQueries({ queryKey: crewThreadQuery(id).queryKey })
-      queryClient.removeQueries({ queryKey: crewThreadItemsQuery(id).queryKey })
-      void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+    failed: (error, _id, retry) => hud.error("Couldn't delete thread: " + crewErrorText(error), retry, error),
+    accepted: (_result, id) => {
+      client.removeQueries({ queryKey: crewThreadQuery(id).queryKey })
+      client.removeQueries({ queryKey: crewThreadItemsQuery(id).queryKey })
+      void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
     },
   })
-  return mutation
 }
 
 export function useOlderThreadItems(threadId: string) {
   const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: (first: number) => olderThreadItems(threadId, first),
-    onSuccess: (older, first) => {
+  return useIntent({
+    request: (first: number) => olderThreadItems(threadId, first),
+    accepted: (older, first) => {
       queryClient.setQueryData<ThreadItemsPage>(crewThreadItemsQuery(threadId).queryKey, (current) =>
         current && { ...current, items: [...older, ...current.items.filter((item) => item.seq >= first)] },
       )
     },
-    onError: (error, first) => hud.error(`Couldn't load earlier messages: ${crewErrorText(error)}`, () => mutation.mutate(first)),
+    failed: (error, _first, retry) => hud.error(`Couldn't load earlier messages: ${crewErrorText(error)}`, retry, error),
   })
-  return mutation
 }
 
-export function usePostThreadItem(threadId: string, onMainUnavailable?: () => void) {
-  const queryClient = useQueryClient()
+export function usePostThreadItem(threadId: string, provisional: boolean) {
+  const client = useQueryClient()
   const itemsKey = crewThreadItemsQuery(threadId).queryKey
   return useIntent({
-    scope: { id: `crew-post:${threadId}` },
-    request: async (input: { text: string; to?: string[]; reply_to?: number }, op_id) =>
-      readPostItemResult(await api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}/items`, {
-        method: "POST",
-        body: {
-          op_id,
-          text: input.text,
-          ...(input.to?.length ? { to: input.to } : {}),
-          ...(input.reply_to !== undefined ? { reply_to: input.reply_to } : {}),
-        },
-      })),
-    apply: (input, op_id) => {
-      const previous = queryClient.getQueryData<ThreadItemsPage>(itemsKey)
-      const seq = (previous?.items.at(-1)?.seq ?? 0) + 1
-      const optimistic: CrewItem = {
-        id: `pending-${op_id}`,
-        seq,
-        at: new Date().toISOString(),
-        author_kind: "owner",
-        author_id: "owner",
-        kind: "message",
-        body: { text: input.text },
-        to: input.to ?? [],
-        reply_to: input.reply_to,
-        op_id,
-        pending: true,
-      }
-      queryClient.setQueryData<ThreadItemsPage>(itemsKey, (current) => mergeOptimisticItem(current, optimistic))
-      return () => {
-        queryClient.setQueryData<ThreadItemsPage>(itemsKey, (current) =>
-          current ? { ...current, items: current.items.filter((item) => item.op_id !== op_id) } : previous,
-        )
-      }
+    scope: { id: "crew-post:" + threadId },
+    request: async (input: ThreadSend) => {
+      if (!provisional) return postThreadMessage(threadId, input)
     },
-    accepted: ({ item, turn }) => {
-      queryClient.setQueryData<ThreadItemsPage>(itemsKey, (current) => reconcileServerItem(current, item))
-      queryClient.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (current) =>
-        current?.map((row) =>
-          row.id !== threadId
-            ? row
-            : {
-                ...row,
-                working: Boolean(turn) || row.working,
-                working_agent: turn?.agent_id ?? row.working_agent,
-                last_item: { seq: item.seq, at: item.at, author_kind: item.author_kind, author_id: item.author_id, kind: item.kind, text: itemText(item) },
-                updated_at: item.at || row.updated_at,
-              },
-        ),
-      )
-      void queryClient.invalidateQueries({ queryKey: itemsKey })
-      void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+    apply: (send) => {
+      const op_id = send.id
+      const saved = loadThreadSends(threadId)
+      if (!saved.some((item) => item.id === op_id)) saveSending(pendingKey(threadId), [...saved, send])
+      client.setQueryData<ThreadItemsPage>(itemsKey, (page) => page?.items.some((item) => !item.pending && item.op_id === op_id)
+        ? page : mergeOptimisticItem(page, optimisticMessage(send, (page?.items.at(-1)?.seq ?? 0) + 1)))
     },
-    failed: (error, _input, retry) => {
-      if (isMainUnavailable(error)) {
-        if (onMainUnavailable) onMainUnavailable()
-        else hud.error(crewErrorText(error))
-        return
+    accepted: (result, { id: op_id }) => {
+      if (!result) return
+      const { item, turn } = result
+      saveSending(pendingKey(threadId), loadThreadSends(threadId).filter((item) => item.id !== op_id))
+      client.setQueryData<ThreadItemsPage>(itemsKey, (page) => {
+        const next = reconcileServerItem(page, { ...item, op_id: item.op_id ?? op_id })
+        return turn ? { ...next, turns: [...(next.turns ?? []).filter((row) => row.id !== turn.id), turn] } : next
+      })
+      const update = (row: CrewThreadSummary): CrewThreadSummary => ({
+        ...row, working: Boolean(turn) || row.working, working_agent: turn?.agent_id ?? row.working_agent,
+        last_item: { seq: item.seq, at: item.at, author_kind: item.author_kind, author_id: item.author_id, kind: item.kind, text: itemText(item) },
+        updated_at: item.at || row.updated_at,
+      })
+      client.setQueryData<CrewThreadSummary>(crewThreadQuery(threadId).queryKey, (row) => row && update(row))
+      client.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (rows) => rows?.map((row) => row.id === threadId ? update(row) : row))
+      void client.invalidateQueries({ queryKey: itemsKey })
+      void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+    },
+    failed: (error, input, retry) => {
+      const pending = client.getQueryData<ThreadItemsPage>(itemsKey)?.items.find((item) => item.pending && item.op_id === input.id)
+      if (pending) {
+        client.setQueryData<ThreadItemsPage>(itemsKey, (page) => page && { ...page, items: page.items.map((row) => row.id === pending.id ? { ...row, failure: { error, retry } } : row) })
+      } else {
+        hud.error("Couldn't send message: " + crewErrorText(error), retry, error)
       }
-      hud.error(`Couldn't send message: ${crewErrorText(error)}`, retry)
     },
   })
 }
 
-export function useAnswerThreadItem(threadId: string, onMainUnavailable?: () => void) {
+export function optimisticMessage(send: ThreadSend, seq: number): CrewItem {
+  return {
+    id: "pending-" + send.id, seq, at: new Date().toISOString(), author_kind: "owner", author_id: "owner",
+    kind: "message", body: { text: send.text }, to: send.to ?? [], reply_to: send.reply_to, op_id: send.id, pending: true,
+  }
+}
+
+export function useAnswerThreadItem(threadId: string) {
   const queryClient = useQueryClient()
   const itemsKey = crewThreadItemsQuery(threadId).queryKey
   return useIntent({
@@ -726,67 +772,59 @@ export function useAnswerThreadItem(threadId: string, onMainUnavailable?: () => 
         current?.map((row) => (row.id === threadId ? { ...row, asks: Math.max(0, row.asks - 1) } : row)),
       )
       return () => {
-        if (previousItems) queryClient.setQueryData(itemsKey, previousItems)
-        if (previousThreads) queryClient.setQueryData(crewThreadsQuery.queryKey, previousThreads)
+        queryClient.setQueryData<ThreadItemsPage>(itemsKey, (page) => page && { ...page, items: page.items.filter((item) => item.op_id !== op_id) })
+        const previous = previousThreads?.find((row) => row.id === threadId)
+        if (previous) queryClient.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (rows) => rows?.map((row) => row.id === threadId ? { ...row, asks: row.asks + 1 } : row))
       }
     },
-    accepted: () => {
+    accepted: (_result, { seq }) => {
+      writeThreadDraft(threadId + "/answer/" + seq, "")
       void queryClient.invalidateQueries({ queryKey: itemsKey })
       void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
     },
     failed: (error, _input, retry) => {
-      if (isMainUnavailable(error)) {
-        if (onMainUnavailable) onMainUnavailable()
-        else hud.error(crewErrorText(error))
-        return
-      }
       if (isStaleRev(error)) void queryClient.invalidateQueries({ queryKey: itemsKey })
-      hud.error(`Couldn't send answer: ${crewErrorText(error)}`, retry)
+      hud.error("Couldn't send answer: " + crewErrorText(error), retry, error)
     },
   })
 }
 
 export function useStopThread(threadId: string) {
-  const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: async () => {
-      await api(`/api/crew/threads/${encodeURIComponent(threadId)}/stop`, { method: "POST" })
-    },
-    onMutate: async () => {
-      const previous = queryClient.getQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey)
-      if (previous) {
-        queryClient.setQueryData<CrewThreadSummary[]>(
-          crewThreadsQuery.queryKey,
-          previous.map((row) => (row.id === threadId ? { ...row, working: false } : row)),
-        )
+  const client = useQueryClient()
+  const detail = crewThreadQuery(threadId).queryKey
+  const list = crewThreadsQuery.queryKey
+  return useIntent({
+    request: (_input: undefined) => api(`/api/crew/threads/${encodeURIComponent(threadId)}/stop`, { method: "POST", signal: AbortSignal.timeout(15_000) }),
+    apply: () => {
+      const previous = client.getQueryData<CrewThreadSummary>(detail) ?? client.getQueryData<CrewThreadSummary[]>(list)?.find((row) => row.id === threadId)
+      if (!previous) return
+      const setWorking = (working: boolean) => {
+        client.setQueryData<CrewThreadSummary>(detail, (row) => row && { ...row, working })
+        client.setQueryData<CrewThreadSummary[]>(list, (rows) => rows?.map((row) => row.id === threadId ? { ...row, working } : row))
       }
-      return { previous }
+      setWorking(false)
+      return () => setWorking(previous.working)
     },
-    onError: (error, _vars, context) => {
-      if (context?.previous) queryClient.setQueryData(crewThreadsQuery.queryKey, context.previous)
-      hud.error(`Couldn't stop thread: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => mutation.mutate())
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
-      void queryClient.invalidateQueries({ queryKey: crewThreadItemsQuery(threadId).queryKey })
+    failed: (error, _input, retry) => hud.error("Couldn't stop thread: " + crewErrorText(error), retry, error),
+    accepted: () => {
+      void client.invalidateQueries({ queryKey: detail })
+      void client.invalidateQueries({ queryKey: list })
+      void client.invalidateQueries({ queryKey: crewThreadItemsQuery(threadId).queryKey })
     },
   })
-  return mutation
 }
 
 export function useContinueThread(threadId: string) {
-  const queryClient = useQueryClient()
-  const mutation = useMutation({
-    mutationFn: async () => {
-      await api(`/api/crew/threads/${encodeURIComponent(threadId)}/continue`, { method: "POST" })
+  const client = useQueryClient()
+  const items = crewThreadItemsQuery(threadId).queryKey
+  return useIntent({
+    request: async (_seq: number) => readPostItemResult(await api(`/api/crew/threads/${encodeURIComponent(threadId)}/continue`, { method: "POST", signal: AbortSignal.timeout(15_000) })),
+    accepted: ({ item }) => {
+      client.setQueryData<ThreadItemsPage>(items, (page) => reconcileServerItem(page, item))
+      void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+      void client.invalidateQueries({ queryKey: crewThreadQuery(threadId).queryKey })
+      void client.invalidateQueries({ queryKey: items })
     },
-    onError: (error) => {
-      hud.error(`Couldn't continue thread: ${crewErrorText(error)}`, isMainUnavailable(error) ? undefined : () => mutation.mutate())
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
-      void queryClient.invalidateQueries({ queryKey: crewThreadItemsQuery(threadId).queryKey })
-    },
+    failed: (error, _seq, retry) => hud.error("Couldn't continue thread: " + crewErrorText(error), retry, error),
   })
-  return mutation
 }

@@ -1,35 +1,79 @@
-/* Galley motion. Three durations (--dur-1/2/3), one curve (--ease), at most 8px (--enter-shift),
-   opacity and transform only, nothing on hover. Loops: the progress line and visible characters.
-   Unlayered on purpose: it replaces the older utility and layer animations. index.css stops all
-   of it under prefers-reduced-motion. */
-:root{--shift-s:4px;--dur-loop:1.2s}
+/* Linecast, Galley's motion (DESIGN.md "Motion"). Tokens live in index.css.
+   Only translate, transform, opacity and clip-path move; nothing on hover; loops only for progress.
+   Fill is `backwards` so a finished element keeps no transform or clip. Unlayered on purpose: it
+   replaces the older utility and layer animations. Reduced motion (index.css) crossfades instead. */
 
-@keyframes m-rise{from{opacity:0;translate:0 var(--enter-shift)}}
-@keyframes m-from-list{from{opacity:0;translate:calc(-1 * var(--enter-shift)) 0}}
-@keyframes m-bar{from{translate:-100% 0}}
-@keyframes m-drop{from{opacity:0;translate:0 calc(-1 * var(--shift-s))}}
+/* set: a headline is typeset along the reading direction. */
+@keyframes m-set{from{opacity:0;clip-path:inset(-20% 100% -20% -4px);translate:calc(-1 * var(--shift-l)) 0}to{clip-path:inset(-20% -4px -20% -4px)}}
+/* feed: what is under it advances like paper. */
+@keyframes m-feed{from{opacity:0;translate:0 var(--enter-shift)}}
 @keyframes m-lift{from{opacity:0;translate:0 var(--shift-s)}}
+@keyframes m-drop{from{opacity:0;translate:0 calc(-1 * var(--shift-s))}}
+@keyframes m-fade{from{opacity:0}}
+@keyframes m-push{from{opacity:0;translate:var(--shift-xl) 0}35%{opacity:1}}
+@keyframes m-unfold{from{opacity:0;clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+@keyframes m-fill{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+/* transform, not translate: dialogs centre themselves with translate. */
+@keyframes m-sheet{from{opacity:0;transform:translateY(var(--shift-l))}}
+@keyframes m-sheet-out{to{opacity:0;transform:translateY(var(--enter-shift))}}
 
-/* pane: a page that replaced the work column. */
-[data-motion=pane]{animation:m-rise var(--dur-2) var(--ease) both}
-/* continuum: the chat's title arrives from the list's side. Replays when a warm chat is shown again. */
-[data-motion=continuum]{animation:m-from-list var(--dur-2) var(--ease) both}
-/* send: only a message newer than the first paint (.thread-enter); history never moves. */
-.thread-enter[data-motion=send]{animation:m-rise var(--dur-2) var(--ease) both}
-.thread-enter,.tool-enter{animation:m-lift var(--dur-2) var(--ease) both}
-/* request: the slab is the one slow arrival. */
-[data-slot=permission-card],[data-slot=elicitation-card]{animation:m-rise var(--dur-3) var(--ease) both}
-/* needs-you bar. shortcut: also plays on the list's first paint; gate on a state change if that grates. */
-[data-motion=needs]{animation:m-bar var(--dur-3) var(--ease) both}
-/* picker: every list opened from a word, out of that word. Closing keeps the stock fade. */
-:is([data-slot=popover-content],[data-slot=dropdown-menu-content],[data-slot=context-menu-content])[data-open]{animation:m-drop var(--dur-1) var(--ease) both}
-:is([data-slot=popover-content],[data-slot=dropdown-menu-content],[data-slot=context-menu-content])[data-open][data-side=top],.menu-enter{animation:m-lift var(--dur-1) var(--ease) both}
+/* Pages: whatever mounts in the work column, in reading order. --i is the place in the cascade. */
+/* :where so an element's own animation still wins; the skeleton's is layered, so it is named. */
+:where(.page>*,.page>section>*):not(.row-skeleton,.page-title,:has(>.page-title)){animation:m-feed var(--dur-3) var(--spring) calc(var(--i,0) * var(--stagger)) backwards}
+:is(.page,.page>section)>:nth-child(2){--i:1}
+:is(.page,.page>section)>:nth-child(3){--i:2}
+:is(.page,.page>section)>:nth-child(4){--i:3}
+:is(.page,.page>section)>:nth-child(5){--i:4}
+:is(.page,.page>section)>:nth-child(n+6){--i:5}
+.page>section{animation:none}
+.page-title,[data-motion=set]{animation:m-set var(--dur-3) var(--ease) backwards}
+/* The column heading and a phone's section tabs are frame: they hold still. */
+[data-frame],[data-frame] .page-title,.page>div:has(>nav[aria-label=System]){animation:none}
+/* the word you chose is set again. */
+:is(nav[aria-label=System],nav[aria-label=Views],nav[aria-label="Agents or Build"]) [aria-current]{animation:m-fill var(--dur-3) var(--ease) backwards}
 
-/* progress: one line for every wait. */
-.progress-line::after{animation-duration:var(--dur-loop)}
-.signal-progress{overflow:hidden}
-.signal-progress::after{width:40%;animation:progress-line var(--dur-loop) var(--ease) infinite}
-/* Stillness must not hide the wait: without this the late fade-in never runs. */
-@media (prefers-reduced-motion:reduce){.progress-line{opacity:1}}
+/* Chat: the header holds its line (motion.ts carries the title there); the transcript feeds. */
+[data-motion=continuum]{animation:m-fade var(--dur-2) var(--ease) backwards}
+[data-motion=pane]{animation:m-feed var(--dur-3) var(--spring) backwards}
+/* A chat shown waits invisible until its layout is still and pinned to its end (stick-to-bottom.ts), then arrives once. */
+[data-motion=transcript][data-settling]>:first-child{opacity:0}
+[data-motion=transcript][data-arrive]>:first-child{animation:m-feed var(--dur-3) var(--ease) backwards}
+/* a turn starting has its own beat. */
+[data-motion=transcript] [data-slot=thread-working]{animation:m-set var(--dur-3) var(--ease) backwards}
+/* Phone: a page is pushed in from the right (motion.ts sends the old one off). */
+@media (max-width:760px){
+  [data-slot=page]{position:relative;z-index:1;background:var(--bg);animation:m-push var(--dur-3) var(--spring) backwards}
+  /* the push carries the whole page: nothing inside fades or casts on top of it. */
+  [data-slot=page] :is([data-motion=continuum],[data-motion=pane],[data-motion=transcript][data-arrive]>:first-child){animation:none}
+}
+/* Only items newer than the first paint move; history never does. */
+.thread-enter,.tool-enter{animation:m-lift var(--dur-3) var(--spring) backwards}
+/* a sent message only fades here: motion.ts lifts it from the composer, and two travels would stack. */
+.thread-enter[data-motion=send]{animation:m-fade var(--dur-2) var(--ease) backwards}
+/* streaming: a new markdown block fades; no travel, so the reader's line never shifts. */
+.thread-enter .md>div{animation:m-fade var(--dur-3) var(--ease) backwards}
+/* a row opened by hand (motion.ts marks it), so virtualized rows scrolling back stay still. */
+details[data-unfold][open]>:not(summary){animation:m-unfold var(--dur-3) var(--ease) backwards}
+[data-slot=permission-card],[data-slot=elicitation-card]{animation:m-feed var(--dur-4) var(--spring) backwards}
+/* In flight, a row or title is a slip of paper over its neighbours. */
+[data-flight]{position:relative;z-index:1;background:var(--bg)}
+
+/* Lines that appear: banners and the activity line. */
+[data-slot=banner],.activity-in{animation:m-set var(--dur-3) var(--ease) backwards}
+meter{animation:m-fill var(--dur-4) var(--ease) var(--dur-1) backwards}
+
+/* Lists opened from a word come out of that word; they leave with the stock 120 ms fade. */
+:is([data-slot=popover-content],[data-slot=dropdown-menu-content],[data-slot=context-menu-content],[data-slot=select-content])[data-open]{animation:m-drop var(--dur-2) var(--spring) backwards}
+:is([data-slot=popover-content],[data-slot=dropdown-menu-content],[data-slot=context-menu-content],[data-slot=select-content])[data-open][data-side=top],.menu-enter{animation:m-lift var(--dur-2) var(--spring) backwards}
+/* Sheets, dialogs, palette: arrive soft, leave fast. */
+:is([data-slot=dialog-content],[data-slot=alert-dialog-content])[data-open]{animation:m-sheet var(--dur-3) var(--spring) backwards}
+:is([data-slot=dialog-content],[data-slot=alert-dialog-content])[data-closed]{animation:m-sheet-out var(--dur-1) var(--ease-out) forwards}
+
+/* What arrived once never arrives again (a warm chat shown again), and an outgoing copy holds its pose. */
+[data-landed],[data-ghost],[data-ghost] *{animation:none!important}
 
 /* Characters move by the lab's own rig: features/crew/crew.css. */
+
+/* Data draws itself once: limit bars fill (meter, above); chart columns rise with their figure's place in the cascade. */
+.draw-y{animation:draw-y var(--dur-3) var(--ease) calc(var(--i,0) * var(--stagger)) backwards}
+@keyframes draw-y{from{clip-path:inset(100% 0 0 0)}}

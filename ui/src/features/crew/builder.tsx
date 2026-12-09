@@ -1,19 +1,20 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate, useRouter } from "@tanstack/react-router"
 import { FieldError } from "@/components/kit/forms"
+import { RowSkeleton } from "@/components/kit/feedback"
 import { identityQuery, useMachineQueries, useMachines } from "@/features/machines/queries"
 import { hero, meta, pane, pick, primary, quiet, word } from "@/features/sessions/galley"
 import { Picker } from "@/features/sessions/picker"
 import { projectsQuery } from "@/features/sessions/queries"
 import { mergeProjects } from "@/features/sessions/rules"
+import { saveProvisionalThread } from "@/features/threads/queries"
 import { LOCAL } from "@/lib/api"
-import { harnessName } from "@/lib/format"
+import { newIntentID } from "@/lib/intent"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
-import { BODY, EYES, MASCOTS, MOUTHS, generate, type Traits } from "./generator"
+import { BODY, EYES, MOUTHS, generate, type Traits } from "./generator"
 import {
-  crewErrorText,
   overlap,
   projectLabel,
   useCreateAgent,
@@ -24,10 +25,6 @@ import {
   type CrewAgent,
 } from "./queries"
 
-const MODELS: Record<string, string[]> = {
-  claude: ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
-  codex: ["GPT-6.2 Sol", "GPT-6.2 Astra"],
-}
 const randomSeed = () => (Math.random() * 1e6) | 0
 const title = (value: string) => value[0]!.toUpperCase() + value.slice(1)
 // New chat's field: surface fill, ink rule under the focused one.
@@ -57,48 +54,90 @@ const BUILDS: { value: BuildsPolicy; label: string }[] = [
 ]
 const words = (values: readonly string[]) => values.map((value) => ({ value, label: title(value) }))
 
-function emptyDraft(): CrewAgent {
-  return {
-    id: "",
-    name: "",
-    seed: randomSeed(),
-    traits: {},
-    harness: "claude",
-    model: "Opus 5.5",
-    instructions: "",
-    job: "",
-    handles: [],
-    hands_off: "",
-    done_when: "",
-    projects: [],
-    builds: "ask",
-    builds_max: 1,
-    connectors: [],
-    budget_replies: 40,
-    used_today: 0,
-    rev: 0,
-  }
-}
+const EXAMPLES = ["Tell me when main breaks on CI", "Every morning, summarise what my builds did", "Review my open PRs and flag risky ones"]
 
-export function AgentBuilder({ id }: { id?: string }) {
-  const { agents, allAgents, isPending } = useCrewAgents()
-  const saved = id ? allAgents.find((agent) => agent.id === id) : undefined
-  if (id && !saved && isPending) return null
-  return <AgentBuilderForm key={saved ? `${saved.id}:${saved.rev}` : "new"} saved={saved} agents={agents} />
-}
-
-function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAgent[] }) {
-  const [draft, setDraft] = useState<CrewAgent>(() => saved ?? emptyDraft())
+export function NewAgent() {
+  const [job, setJob] = useState("")
+  const [name, setName] = useState("")
+  const [seed, setSeed] = useState(randomSeed)
   const [tried, setTried] = useState(false)
-  const [submitError, setSubmitError] = useState<string>()
+  const input = useRef<HTMLTextAreaElement>(null)
+  const navigate = useNavigate()
+  const router = useRouter()
+  // Opens a thread with the job as its first message, unless the person has moved on while it saved.
+  const createAgent = useCreateAgent((intent, created) => {
+    const location = router.state.location
+    if (location.pathname !== "/agents/crew" || !("saved" in location.search) || location.search.saved !== intent) return
+    const id = "pending-" + newIntentID()
+    saveProvisionalThread(id, { title: created.job.split("\n")[0]!.slice(0, 48), agents: [created.id], lead: created.id, wanted: created.id },
+      { id: newIntentID(), text: created.job, to: [created.id] })
+    void navigate({ to: "/agents/t/$threadId", params: { threadId: id }, replace: true })
+  })
+
+  function onSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    if (!job.trim()) return setTried(true)
+    const id = "pending-" + newIntentID()
+    createAgent.mutate({ name: name.trim() || undefined, job: job.trim(), seed, traits: {} }, id)
+    void navigate({ to: "/agents/crew", search: { saved: id } })
+  }
+
+  return (
+    <div className="h-full min-h-0 overflow-y-auto">
+      <form noValidate aria-label="New agent" className={cn(pane, "gap-(--s5)")} onSubmit={onSubmit}>
+        <div className="flex flex-col items-start gap-(--s2)">
+          <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>
+          <h1 tabIndex={-1} className={hero}>New agent</h1>
+        </div>
+        <div className="flex items-center gap-(--s5)">
+          <Crew seed={seed} traits={{}} size={96} label={name.trim() || "New agent"} />
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-(--s2)">
+            <input aria-label="Name" placeholder="Name" maxLength={18} value={name} onChange={(event) => setName(event.target.value)} className={cn(field, "h-(--ctl)")} />
+            <div className="flex items-center gap-(--s4)">
+              <button type="button" onClick={() => setSeed(randomSeed())} className={word}>Shuffle</button>
+              <input type="number" min={0} aria-label="Seed" value={seed} onChange={(event) => setSeed(Math.max(0, event.target.valueAsNumber || 0))} className={cn(field, "h-(--ctl) w-28!")} />
+            </div>
+          </div>
+        </div>
+        <div>
+          <textarea ref={input} autoFocus rows={3} aria-label="What should it do?" placeholder="What should it do?" aria-invalid={(tried && !job.trim()) || undefined}
+            value={job} onChange={(event) => setJob(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }}
+            className={cn(field, "block field-sizing-content max-h-[40dvh] min-h-24 resize-none py-(--s3)")} />
+          {tried && !job.trim() && <FieldError className="pt-(--s1)">Say what it should do.</FieldError>}
+          <div className="flex flex-col items-start pt-(--s2)">
+            {EXAMPLES.map((example) => (
+              <button key={example} type="button" className={cn(quiet, "text-start")} onClick={() => { setJob(example); input.current?.focus() }}>{example}</button>
+            ))}
+          </div>
+        </div>
+        <button type="submit" className={cn(primary, "self-start")}>Create</button>
+      </form>
+    </div>
+  )
+}
+
+export function AgentBuilder({ id }: { id: string }) {
+  const { agents, allAgents, isPending } = useCrewAgents()
+  const saved = allAgents.find((agent) => agent.id === id)
+  if (!saved && isPending) return <RowSkeleton lines={2} className={pane} />
+  if (!saved) return <p className={pane}>No such agent</p>
+  return <AgentBuilderForm key={saved.id} saved={saved} agents={agents} />
+}
+
+function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAgent[] }) {
+  const [draft, setDraft] = useState<CrewAgent>(saved)
+  const [tried, setTried] = useState(false)
   const machines = useMachines()
   const identity = useQuery(identityQuery).data
-  const createAgent = useCreateAgent()
+  const navigate = useNavigate()
   const updateAgent = useUpdateAgent()
   const deleteAgent = useDeleteAgent()
-  const saving = createAgent.isPending || updateAgent.isPending
   const clash = overlap(draft, agents)
-  const navigate = useNavigate()
   const projectQueries = useMachineQueries(projectsQuery)
   const projectRows = Object.fromEntries(machines.map((machine) => [machine.id, projectQueries.byMachine[machine.id]?.data]))
   const mergedProjects = mergeProjects(machines, projectRows)
@@ -123,21 +162,17 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
   }
   const set = (patch: Partial<CrewAgent>) => setDraft((current) => ({ ...current, ...patch }))
   const trait = (patch: Traits) => setDraft((current) => ({ ...current, traits: { ...current.traits, ...patch } }))
-  const models = MODELS[draft.harness]
 
-  async function onSubmit(event: React.FormEvent) {
+  function onSubmit(event: React.FormEvent) {
     event.preventDefault()
     const name = draft.name.trim()
     const job = draft.job.trim()
     if (!name || !job) return setTried(true)
-    setSubmitError(undefined)
     const handles = draft.handles.map((line) => line.trim()).filter(Boolean).slice(0, 5)
     const payload = {
       name,
       seed: draft.seed,
       traits: draft.traits,
-      harness: draft.harness,
-      model: draft.model,
       instructions: draft.instructions,
       job,
       handles,
@@ -149,56 +184,37 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
       connectors: [],
       budget_replies: draft.budget_replies,
     }
-    try {
-      if (saved) {
-        const updated = await updateAgent.mutateAsync({ id: saved.id, patch: { ...payload, rev: saved.rev } })
-        void navigate({ to: "/agents/crew/$id", params: { id: updated.id } })
-      } else {
-        const created = await createAgent.mutateAsync(payload)
-        void navigate({ to: "/agents/crew", search: { saved: created.id } })
-      }
-    } catch (error) {
-      setSubmitError(crewErrorText(error, "Couldn't save agent."))
-    }
+    updateAgent.mutate({ id: saved.id, patch: { ...payload, rev: saved.rev } })
+    void navigate({ to: "/agents/crew/$id", params: { id: saved.id } })
   }
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
-      <form noValidate aria-label={saved ? saved.name : "New agent"} className={cn(pane, "gap-(--s5)")} onSubmit={(event) => void onSubmit(event)}>
+      <form noValidate aria-label={saved.name} className={cn(pane, "gap-(--s5)")} onSubmit={onSubmit}>
         <div className="flex flex-col items-start gap-(--s2)">
-          {saved ? <Link to="/agents/crew/$id" params={{ id: saved.id }} data-ui="toolbar.back" className={word}>‹ {saved.name}</Link>
-            : <Link to="/agents/crew" data-ui="toolbar.back" className={word}>‹ Crew</Link>}
-          <h1 tabIndex={-1} className={hero}>{saved ? saved.name : "New agent"}</h1>
+          <Link to="/agents/crew/$id" params={{ id: saved.id }} data-ui="toolbar.back" className={word}>‹ {saved.name}</Link>
+          <h1 tabIndex={-1} className={hero}>{saved.name}</h1>
         </div>
         <div className="flex flex-col gap-(--s2)">
           <Row label="Name">
-            <input autoFocus={!saved} aria-label="Name" aria-invalid={(tried && !draft.name.trim()) || undefined} maxLength={18} value={draft.name}
+            <input aria-label="Name" aria-invalid={(tried && !draft.name.trim()) || undefined} maxLength={18} value={draft.name}
               onChange={(event) => set({ name: event.target.value })} className={cn(field, "h-(--ctl)")} />
             {tried && !draft.name.trim() && <FieldError className="pt-(--s1)">Give the agent a name.</FieldError>}
           </Row>
           <Row label="Job">
-            <input aria-label="Job" aria-invalid={(tried && !draft.job.trim()) || undefined} maxLength={80} value={draft.job} placeholder="One sentence"
-              onChange={(event) => set({ job: event.target.value })} className={cn(field, "h-(--ctl)")} />
+            <textarea aria-label="Job" aria-invalid={(tried && !draft.job.trim()) || undefined} rows={1} value={draft.job}
+              onChange={(event) => set({ job: event.target.value })} className={cn(field, "block field-sizing-content resize-none py-(--s2)")} />
             {tried && !draft.job.trim() && <FieldError className="pt-(--s1)">Give the agent a job.</FieldError>}
             {clash && <p role="status" className="pt-(--s1) text-(length:--t-meta)">Overlaps {clash.name}: “{clash.line}”</p>}
           </Row>
-          <Row label="Handles">
-            <textarea aria-label="Handles" rows={3} value={draft.handles.join("\n")} placeholder="One per line, 2 to 5"
-              onChange={(event) => set({ handles: event.target.value.split("\n").slice(0, 5) })} className={cn(field, "block field-sizing-content resize-none py-(--s2)")} />
+          <Row label="Instructions">
+            <textarea aria-label="Instructions" value={draft.instructions} placeholder="Sent ahead of the first message"
+              onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "block h-24 resize-none py-(--s3)")} />
           </Row>
-          <Choose label="Coding agent" value={draft.harness} options={Object.keys(MASCOTS).map((value) => ({ value, label: harnessName(value) }))}
-            onPick={(harness) => set({ harness, model: MODELS[harness]?.[0] ?? "" })} />
-          {models && <Choose label="Model" value={draft.model} options={models.map((value) => ({ value, label: value }))} onPick={(model) => set({ model })} />}
         </div>
         <details>
           <summary className={cn(word, "list-none [&::-webkit-details-marker]:hidden")}>More</summary>
           <div className="flex flex-col gap-(--s2) pt-(--s2)">
-            <Row label="Hands off">
-              <input aria-label="Hands off" value={draft.hands_off} onChange={(event) => set({ hands_off: event.target.value })} className={cn(field, "h-(--ctl)")} />
-            </Row>
-            <Row label="Done when">
-              <input aria-label="Done when" value={draft.done_when} onChange={(event) => set({ done_when: event.target.value })} className={cn(field, "h-(--ctl)")} />
-            </Row>
             <Choose label="Builds" value={draft.builds} options={BUILDS}
               onPick={(builds) => set({ builds: builds as BuildsPolicy })} />
             {draft.builds !== "never" && (
@@ -224,9 +240,6 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
                 items={mergedProjects.filter((project) => !draft.projects.some((p) => p.project_key === project.key)).map((project) => ({ value: project.key, label: project.name }))}
                 onPick={(key) => set({ projects: [...draft.projects, { project_key: key, machines: machineOptions.slice(0, 1).map((m) => m.id) }] })} />
             </Row>
-            <Row label="Connectors">
-              <span className={meta}>None in this release</span>
-            </Row>
             <Row label="Daily budget">
               <span className="flex items-center gap-(--s3) text-(length:--t-body)">
                 <input type="number" min={1} aria-label="Daily budget in replies" value={draft.budget_replies}
@@ -234,12 +247,18 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
                 replies {draft.used_today > 0 && <span className={meta}>{draft.used_today} used today</span>}
               </span>
             </Row>
-            <Row label="Instructions">
-              <textarea aria-label="Instructions" value={draft.instructions} placeholder="Sent ahead of the first message"
-                onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "block h-24 resize-none py-(--s3)")} />
+            <Row label="Handles">
+              <textarea aria-label="Handles" rows={3} value={draft.handles.join("\n")} placeholder="One per line, 2 to 5"
+                onChange={(event) => set({ handles: event.target.value.split("\n").slice(0, 5) })} className={cn(field, "block field-sizing-content resize-none py-(--s2)")} />
+            </Row>
+            <Row label="Hands off">
+              <input aria-label="Hands off" value={draft.hands_off} onChange={(event) => set({ hands_off: event.target.value })} className={cn(field, "h-(--ctl)")} />
+            </Row>
+            <Row label="Done when">
+              <input aria-label="Done when" value={draft.done_when} onChange={(event) => set({ done_when: event.target.value })} className={cn(field, "h-(--ctl)")} />
             </Row>
             <div className="flex items-center gap-(--s6) pt-(--s4)">
-              <Crew seed={draft.seed} traits={draft.traits} harness={draft.harness} size={120} label={draft.name || "New agent"} />
+              <Crew seed={draft.seed} traits={draft.traits} size={120} label={draft.name || saved.name} />
               <div className="flex min-w-0 flex-1 flex-col items-start">
                 <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={word}>Shuffle</button>
                 <Choose label="Body" value={nearest(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
@@ -249,9 +268,8 @@ function AgentBuilderForm({ saved, agents }: { saved?: CrewAgent; agents: CrewAg
             </div>
           </div>
         </details>
-        {submitError && <FieldError>{submitError}</FieldError>}
         <div className="flex items-center gap-(--s5)">
-          <button type="submit" disabled={saving} className={primary}>Save</button>
+          <button type="submit" className={primary}>Save</button>
           <Link to="/agents/crew" className={quiet}>Cancel</Link>
         </div>
         {saved && (

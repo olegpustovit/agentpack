@@ -46,6 +46,8 @@ type authReplayAgent struct {
 	modes             *sdkacp.SessionModeState
 	calls             []string
 	configValues      []sdkacp.SetSessionConfigOptionRequest
+	configError       error
+	modeSelected      sdkacp.SessionModeId
 	forkRequest       *sdkacp.UnstableForkSessionRequest
 	forkResponse      sdkacp.UnstableForkSessionResponse
 	loadRequest       *sdkacp.LoadSessionRequest
@@ -90,7 +92,7 @@ func (agent *authReplayAgent) UnstableForkSession(_ context.Context, request sdk
 }
 func (agent *authReplayAgent) SetSessionConfigOption(_ context.Context, request sdkacp.SetSessionConfigOptionRequest) (sdkacp.SetSessionConfigOptionResponse, error) {
 	agent.configValues = append(agent.configValues, request)
-	return sdkacp.SetSessionConfigOptionResponse{}, nil
+	return sdkacp.SetSessionConfigOptionResponse{}, agent.configError
 }
 
 func authReplayConnection(agent *authReplayAgent) (*sdkacp.ClientSideConnection, func()) {
@@ -557,6 +559,27 @@ func TestBrokerSetConfigOptionForwardsBooleanAndStringVariants(t *testing.T) {
 	if len(agent.configValues) != 2 || agent.configValues[0].Boolean == nil || !agent.configValues[0].Boolean.Value ||
 		agent.configValues[1].ValueId == nil || string(agent.configValues[1].ValueId.Value) != "true" {
 		t.Fatalf("ACP config requests = %+v", agent.configValues)
+	}
+}
+
+func (agent *authReplayAgent) SetSessionMode(_ context.Context, request sdkacp.SetSessionModeRequest) (sdkacp.SetSessionModeResponse, error) {
+	agent.modeSelected = request.ModeId
+	return sdkacp.SetSessionModeResponse{}, nil
+}
+
+func TestBrokerSetsModeForAnAgentThatOnlyAdvertisesModes(t *testing.T) {
+	agent := &authReplayAgent{ReplayAgent: acptest.NewReplayAgent(nil), configError: sdkacp.NewMethodNotFound("session/set_config_option")}
+	conn, closeConnection := authReplayConnection(agent)
+	defer closeConnection()
+	var mu sync.Mutex
+	sessionID := sdkacp.SessionId("session")
+	log := acp.NewEventLog(0)
+	setConfig := brokerSetConfigOption(&mu, &conn, &sessionID, log)
+	if err := setConfig(t.Context(), "mode", `"plan"`); err != nil {
+		t.Fatal(err)
+	}
+	if agent.modeSelected != "plan" || !slices.Contains(logKinds(log), "current_mode_update") {
+		t.Fatalf("mode %q, log %v", agent.modeSelected, logKinds(log))
 	}
 }
 
@@ -1651,7 +1674,7 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 		w.WriteHeader(status)
-		WriteJSON(w, AgentSecrets{Env: map[string]string{"VAULT_TOKEN": "s3cret-value"}, Credentials: []string{"mcpc-1"}})
+		WriteJSON(w, AgentSecrets{Env: map[string]string{"VAULT_TOKEN": "s3cret-value", "GH_TOKEN": "gh-tok"}, Git: map[string]string{"GH_TOKEN": "gh-tok"}, Credentials: []string{"mcpc-1"}})
 	}))
 	t.Cleanup(gateway.Close)
 	record, _ := json.Marshal(NodeRecord{Address: gateway.Listener.Addr().String(), Secret: strings.Repeat("x", 64)})
@@ -1679,6 +1702,9 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 		}
 		if slices.Contains(process.shellEnv, "VAULT_TOKEN=s3cret-value") || !slices.Contains(process.shellEnv, "VAULT_TOKEN=from-the-machine") {
 			t.Fatal("the shell must only receive the ordinary launch environment")
+		}
+		if gotGit := slices.Contains(process.shellEnv, "GH_TOKEN=gh-tok"); gotGit != (secretsHome != "" && status == http.StatusOK) {
+			t.Fatalf("the shell must get the git identity and nothing else of the secrets: %v", gotGit)
 		}
 		return process.cmd.Env
 	}

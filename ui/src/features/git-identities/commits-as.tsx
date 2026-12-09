@@ -1,12 +1,14 @@
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Hash, Section } from "@/components/kit/data"
-import { FieldError, FormGroup, FormRow, PopupSelect } from "@/components/kit/forms"
+import { Pending, RowSkeleton } from "@/components/kit/feedback"
+import { FormRow, PopupSelect } from "@/components/kit/forms"
+import { Group } from "@/features/system/row"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { StatusGlyph } from "@/components/kit/status-dot"
 import { Button } from "@/components/ui/button"
-import { api, errorText } from "@/lib/api"
+import { api, errorText, traceOf } from "@/lib/api"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { identitiesQuery, identityState, MACHINE, needsGitUpdate, pickerItems, reasonText, resolvedQuery, scopeLabel, sessionIdentityQuery, type GitIdentities, type Resolved, type Scope } from "./model"
@@ -15,7 +17,7 @@ const INHERIT = "inherit"
 
 function inheritedLabel(resolved: Resolved, data: GitIdentities): string {
   const identity = data.identities.find((item) => item.id === resolved.identity)
-  if (resolved.via === "owner" && identity) return identity.label
+  if ((resolved.via === "owner" || resolved.via === "github") && identity) return identity.label
   if (resolved.via === "default" && identity) return `Default (${identity.label})`
   return "Inherit"
 }
@@ -25,28 +27,35 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
   const queryClient = useQueryClient()
   const identities = useQuery(identitiesQuery)
   const resolved = useQuery(resolvedQuery(machine, directory))
-  const bind = useMutation({
-    mutationFn: (binding: { scope: Scope; identity: string; replace?: boolean } | null) => api("/api/git-identity-bindings", {
+  const bind = useIntent({
+    scope: { id: `git-binding:${machine}:${directory}` },
+    request: (binding: { scope: Scope; identity: string; replace?: boolean } | null) => api("/api/git-identity-bindings", {
       machine,
       method: binding === null ? "DELETE" : "PUT",
       body: { path: directory, ...binding },
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["git-identities"] }),
+    accepted: () => queryClient.invalidateQueries({ queryKey: ["git-identities"] }),
+    failed: (error, _, retry) => hud.error(`Couldn’t change who commits in this project. ${errorText(error)}`, retry, error),
   })
   if (needsGitUpdate(identities.error) || needsGitUpdate(resolved.error)) {
-    return <FormGroup title="Git"><FormRow label={<span className="flex items-center gap-(--s2)"><StatusGlyph state="needsUpdate" />Needs update</span>} description={`Update Agentpack on ${machineName} to choose who agents commit as.`} /></FormGroup>
+    return <Group title="Git"><FormRow label={<span className="flex items-center gap-(--s2)"><StatusGlyph state="needsUpdate" />Needs update</span>} description={`Update Agentpack on ${machineName} to choose who agents commit as.`} /></Group>
   }
-  if (!identities.data || !resolved.data) return null
+  const failed = identities.error ?? resolved.error
+  if (failed) return <Group title="Git"><FormRow label="Couldn’t load the Git identity" description={<>{errorText(failed)} {traceOf(failed) && <code>{traceOf(failed)}</code>}</>}>
+    <Button size="sm" onClick={() => { void identities.refetch(); void resolved.refetch() }}>Retry</Button>
+  </FormRow></Group>
+  if (!identities.data || !resolved.data) return <Group title="Git"><RowSkeleton /></Group>
   const data = identities.data
   const current = resolved.data
+  const binding = bind.isPending ? bind.input : undefined
   const { via } = current
   const bound = via === "repo" || via === "folder"
-  const value = bound ? current.identity ?? MACHINE : INHERIT
-  const identity = data.identities.find((item) => item.id === current.identity)
+  const value = binding === null ? INHERIT : binding ? binding.identity || MACHINE : bound ? current.identity ?? MACHINE : INHERIT
+  const identity = data.identities.find((item) => item.id === (binding === null ? data.defaultId : binding?.identity ?? current.identity))
   const remote = current.remote
   const items = [{ value: INHERIT, label: inheritedLabel(current, data), detail: current.via === "owner" ? reasonText(current) : undefined },
     ...pickerItems(data)]
-  const scope: Scope = bound ? via : remote ? "repo" : "folder"
+  const scope: Scope = binding?.scope ?? (bound ? via : remote ? "repo" : "folder")
   const scopes = (remote ? ["repo", "owner", "folder"] as const : ["folder"] as const)
     .map((item) => ({ value: item, label: scopeLabel(item, remote ?? directory, machineName) }))
   const warnings = [
@@ -58,19 +67,21 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
     "Running chats keep the identity they started with.",
   ].filter(Boolean).join(" ")
   return (
-    <FormGroup title="Git" footer={footer}>
+    <Group title="Git">
       <FormRow label="Commits as"
         description={<span className="wrap-anywhere">{identity ? `${identity.name} <${identity.email}> · ${reasonText(current, machineName)}` : reasonText(current, machineName)}</span>}
-        detail={bind.error && <FieldError>{needsGitUpdate(bind.error) ? "Needs update" : `Couldn't change the identity. ${errorText(bind.error)}`}</FieldError>}>
-        <PopupSelect label="Commits as" value={value} disabled={bind.isPending} items={items}
-          onValueChange={(next) => bind.mutate(next === INHERIT ? null : { scope, identity: next === MACHINE ? "" : next })} />
+        >
+        <Pending pending={bind.isPending}>
+          <PopupSelect label="Commits as" value={value} items={items}
+            onValueChange={(next) => bind.mutate(next === INHERIT ? null : { scope, identity: next === MACHINE ? "" : next })} />
+        </Pending>
       </FormRow>
-      {bound && remote && (
+      {value !== INHERIT && remote && (
         <FormRow label="Applies to">
-          <PopupSelect label="Applies to" value={scope} disabled={bind.isPending} items={scopes}
+          <PopupSelect label="Applies to" value={scope} items={scopes}
             onValueChange={(next) => {
               const selected = scopes.find((item) => item.value === next)
-              if (selected) bind.mutate({ scope: selected.value, identity: current.identity ?? "", replace: true })
+              if (selected) bind.mutate({ scope: selected.value, identity: value === MACHINE ? "" : value, replace: true })
             }} />
         </FormRow>
       )}
@@ -82,14 +93,15 @@ export function ProjectGitGroup({ machine, machineName, directory }: { machine: 
           <Link to="/settings/$pane" params={{ pane: "connections" }} className="text-(length:--fs-sm) text-(--accent) hover:underline">Add in Vault…</Link>
         </FormRow>
       )}
-    </FormGroup>
+      <p className="py-(--s3) text-(length:--t-meta) text-(--text2)">{footer}</p>
+    </Group>
   )
 }
 
 // New session: a compact pop-up beside Agent and Model. A change applies to this session only.
-export function SessionGitSelect({ machine, directory, value, onChange, onProject }: { machine: string; directory: string; value?: string; onChange: (value?: string) => void; onProject: () => void }) {
+export function SessionGitSelect({ machine, directory, remote, value, onChange, onProject }: { machine: string; directory: string; remote?: string; value?: string; onChange: (value?: string) => void; onProject?: () => void }) {
   const identities = useQuery(identitiesQuery)
-  const resolved = useQuery(resolvedQuery(machine, directory))
+  const resolved = useQuery(resolvedQuery(machine, directory, remote))
   if (needsGitUpdate(identities.error) || needsGitUpdate(resolved.error)) return <GitNeedsUpdate />
   if (!identities.data || !resolved.data || identities.data.identities.length === 0) return null
   const data = identities.data
@@ -97,12 +109,12 @@ export function SessionGitSelect({ machine, directory, value, onChange, onProjec
   const items = [
     { value: INHERIT, label: inherited ? `Git: ${inherited.label}` : "Git: machine", detail: reasonText(resolved.data) },
     ...pickerItems(data).map((item) => ({ ...item, label: `Git: ${item.label}`, group: item.group ?? "This session only" })),
-    { value: "project", label: "Set for this project…", group: " " },
+    ...(onProject ? [{ value: "project", label: "Set for this project…", group: " " }] : []),
   ]
   return (
     <span data-ui="sidebar.pick-git" className="contents">
       <PopupSelect label="Git identity" value={value ?? INHERIT} items={items}
-        onValueChange={(next) => next === "project" ? onProject() : onChange(next === INHERIT ? undefined : next)} />
+        onValueChange={(next) => next === "project" ? onProject?.() : onChange(next === INHERIT ? undefined : next)} />
     </span>
   )
 }
@@ -123,12 +135,13 @@ export function SessionGitSection({ machine, sessionId, readOnly }: { machine: s
       machine, method: "POST", body: { operation_id: operationId, git_identity: identity },
     }),
     accepted: () => queryClient.invalidateQueries({ queryKey: options.queryKey }),
-    failed: (error, _, retry) => hud.error(`Couldn't restart the chat. ${errorText(error)}`, retry),
+    failed: (error, _, retry) => hud.error(`Couldn't restart the chat. ${errorText(error)}`, retry, error),
   })
   if (needsGitUpdate(identities.error) || needsGitUpdate(resolved.error)) return <Section title="Commits as"><GitNeedsUpdate /></Section>
   if (!identities.data || !resolved.data) return null
   const identity = identities.data.identities.find((item) => item.id === resolved.data.identity)
   const target = identities.data.identities.find((item) => item.id === next)
+  const selection = restart.isPending ? restart.input ?? MACHINE : resolved.data.identity ?? MACHINE
   const missing = resolved.data.identity && !identity
   return (
     <Section title="Commits as">
@@ -138,13 +151,13 @@ export function SessionGitSection({ machine, sessionId, readOnly }: { machine: s
         <span className="text-(--fg3)">{reasonText(resolved.data)}</span>
         {identity?.key && <Hash value={identity.key.fingerprint} className="self-start text-(--fg3)" />}
         {missing && <p className="flex items-center gap-(--s2) text-(--fg2)"><StatusGlyph state="needsYou" />Restart and choose another identity.</p>}
-        {!readOnly && (restart.isPending ? (
-          <Button size="sm" disabled>Restarting</Button>
-        ) : (
-          <PopupSelect label="Change identity" value={resolved.data.identity ?? MACHINE}
-            items={pickerItems(identities.data).map((item) => ({ ...item, label: item.value === (resolved.data.identity ?? MACHINE) ? item.label : `Restart with ${item.label}` }))}
-            onValueChange={(value) => value !== (resolved.data.identity ?? MACHINE) && setNext(value)} />
-        ))}
+        {!readOnly && (
+          <Pending pending={restart.isPending}>
+            <PopupSelect label="Change identity" value={selection}
+              items={pickerItems(identities.data).map((item) => ({ ...item, label: item.value === selection ? item.label : `Restart with ${item.label}` }))}
+              onValueChange={(value) => value !== selection && setNext(value)} />
+          </Pending>
+        )}
       </div>
       <ConfirmAlert open={next !== undefined} onOpenChange={(open) => !open && setNext(undefined)}>
         {next !== undefined && <ConfirmAlertContent

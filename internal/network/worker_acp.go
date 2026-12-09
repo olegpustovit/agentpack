@@ -3,6 +3,7 @@ package network
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -235,7 +236,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			}
 		}()
 	}
-	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness}
+	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness, historyFailure: acpLaunch.HistoryFailure}
 	// A fresh agent on a chat with history took it over from another agent: it gets that history once.
 	reader := ""
 	if launch.Session.Tools && launch.tools.token != "" {
@@ -247,6 +248,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 	broker := prompter.broker()
 	conv.mu.Lock()
 	conv.broker = broker
+	conv.historyFailure = acpLaunch.HistoryFailure
 	conv.workspace = workspace
 	conv.agentExited = false
 	replaying := launch.Session.AgentSessionID != "" && conv.lastSeq > 0
@@ -363,6 +365,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		close(agentDone)
 	})
 
+	var repairNotice string
 	beforeSession := func(initCtx context.Context, initialize sdkacp.InitializeResponse) error {
 		if stageDone != nil {
 			select {
@@ -382,6 +385,15 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			rewriter.mu.Lock()
 			acpLaunch.Rewrite = rewrite
 			rewriter.mu.Unlock()
+		}
+		if id := cmp.Or(launch.Session.AgentSessionID, launch.ForkSessionID); acpLaunch.RepairSession != nil && id != "" {
+			done := startStep(initCtx, "acp_repair_history")
+			var err error
+			repairNotice, err = acpLaunch.RepairSession(initCtx, id)
+			done(err)
+			if err != nil {
+				return fmt.Errorf("repair native session history: %w", err)
+			}
 		}
 		if launch.Session.CodeMode && launchCtx.AgentpackTools {
 			if err := snapshotCodeServers(launchCtx, sessionDir, target); err != nil {
@@ -409,6 +421,10 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 		done(err)
 	}
 	log.SetReplaying(false)
+	if repairNotice != "" {
+		conv.logNotice("Recovered Codex conversation history", repairNotice)
+		conv.historyRepaired = true
+	}
 	if err != nil {
 		cleanup()
 		return nil, nil, explainACPAuthRequired(err, target)
@@ -426,6 +442,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			return nil, nil, errors.New("crew adapter returned an empty ACP session ID")
 		}
 		client.BindRestrictedSession(sdkacp.SessionId(setup.AgentSessionID))
+		conv.crewModel = setup.CrewModel
 		conv.crewPrompt = func(ctx context.Context, blocks []sdkacp.ContentBlock) (sdkacp.PromptResponse, error) {
 			return clientConn.Prompt(ctx, sdkacp.PromptRequest{SessionId: sdkacp.SessionId(setup.AgentSessionID), Prompt: blocks})
 		}
@@ -492,7 +509,9 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 		shellEnv = append(shellEnv, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
 		cmd.Env = shellEnv
 		if launch.secretsHome != "" {
-			cmd.Env = append(cmd.Env, agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)...)
+			env, git := agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)
+			cmd.Env = append(cmd.Env, env...)
+			shellEnv = append(shellEnv[:len(shellEnv):len(shellEnv)], git...) // the chat shell runs git for the agent
 		}
 	}
 	stdin, err := cmd.StdinPipe()
@@ -547,6 +566,7 @@ type acpSessionSetup struct {
 	Replaced          bool
 	ConfigOptions     json.RawMessage
 	Modes             json.RawMessage
+	CrewModel         string
 	AgentCapabilities *session.AgentCapabilities
 	InitInfo          base.ACPInitializeInfo
 }
@@ -694,6 +714,14 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 	setup.AgentSessionID = string(resp.SessionId)
 	setup.ConfigOptions = marshalConfigOptions(resp.ConfigOptions)
 	setup.Modes = marshalSessionModes(resp.Modes)
+	if tools.name == crew.MCPName {
+		for _, option := range resp.ConfigOptions {
+			if choice := option.Select; choice != nil && (choice.Id == "model" || choice.Category != nil && *choice.Category == sdkacp.SessionConfigOptionCategoryModel) {
+				setup.CrewModel = string(choice.CurrentValue)
+				break
+			}
+		}
+	}
 	return setup, nil
 }
 
@@ -1150,9 +1178,10 @@ func listACPAgentSessions(ctx context.Context, launch WorkerLaunch, launchCtx ba
 // acpPrompter sends prompts over one ACP connection. An agent with QueuesPrompts answers each
 // prompt sent during another's turn separately, so the chat's turn ends with the last answer.
 type acpPrompter struct {
-	log        *acp.EventLog
-	sessionDir string
-	harness    string
+	historyFailure func(string) bool
+	log            *acp.EventLog
+	sessionDir     string
+	harness        string
 
 	mu           sync.Mutex
 	conn         *sdkacp.ClientSideConnection
@@ -1263,6 +1292,13 @@ func (p *acpPrompter) prompt(ctx context.Context, input acp.PromptInput) (result
 	_ = log.Flush()
 	acp.Accepted(ctx)
 	response, err := c.Prompt(ctx, sdkacp.PromptRequest{SessionId: sid, Prompt: blocks})
+	if p.historyFailure != nil && err == nil {
+		jetbrains, _ := response.Meta["jetbrains"].(map[string]any)
+		air, _ := jetbrains["air"].(map[string]any)
+		if failure := air["sessionFailure"]; failure != nil && p.historyFailure(string(MustRawJSON(failure))) {
+			err = errOversizedAgentHistory
+		}
+	}
 	p.answered(own, err, response)
 	return err
 }
@@ -1490,6 +1526,17 @@ func brokerSetConfigOption(connMu *sync.Mutex, conn **sdkacp.ClientSideConnectio
 			return errors.New("config value must be a string or boolean")
 		}
 		response, err := c.SetSessionConfigOption(ctx, request)
+		var rpc *sdkacp.RequestError
+		if key == "mode" && request.ValueId != nil && errors.As(err, &rpc) && rpc.Code == -32601 {
+			mode := sdkacp.SessionModeId(request.ValueId.Value)
+			_, err = c.SetSessionMode(ctx, sdkacp.SetSessionModeRequest{SessionId: sid, ModeId: mode})
+			if err == nil && log != nil {
+				log.Append("current_mode_update", time.Now().UnixMilli(), MustRawJSON(map[string]any{
+					"sessionUpdate": "current_mode_update", "currentModeId": mode,
+				}))
+			}
+			return err
+		}
 		if err == nil && log != nil && response.ConfigOptions != nil {
 			log.Append("config_option_update", time.Now().UnixMilli(), MustRawJSON(map[string]any{
 				"sessionUpdate": "config_option_update", "configOptions": response.ConfigOptions,

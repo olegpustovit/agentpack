@@ -1,11 +1,13 @@
 import { useState } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
+import { Pending } from "@/components/kit/feedback"
 import { api, LOCAL } from "@/lib/api"
 import type { GoalLimits, GoalState } from "@/lib/api-types"
 import { goalElapsedMs, goalStateWords } from "@/lib/goal"
 import { hud } from "@/lib/hud"
+import { newIntentID } from "@/lib/intent"
 import { useNow } from "@/lib/use-now"
 import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
 
@@ -14,25 +16,49 @@ export type GoalAction = "pause" | "resume" | "clear"
 const goalPath = (sessionId: string): `/api/${string}` => `/api/sessions/${encodeURIComponent(sessionId)}/conversation/goal`
 
 // Set, edit, pause, resume and clear. The conversation stream records each change.
-export function useGoalActions(machine: string, sessionId: string) {
+export function useGoalActions(machine: string, sessionId: string, goal?: GoalState) {
   const queryClient = useQueryClient()
+  const queryKey = ["goal-intent", machine, sessionId]
+  const { data: optimistic } = useQuery<{ id: string; goal?: GoalState | null }>({ queryKey, enabled: false })
+  const scope = { id: `goal:${machine}:${sessionId}` }
   // Session rows carry the goal; the chat itself follows its stream.
   const refresh = () => {
     for (const key of [["m", LOCAL, "sessions"], ["m", LOCAL, "session-row"], ["m", machine, "sessions"]]) void queryClient.invalidateQueries({ queryKey: key })
   }
+  function finish(id: string) {
+    queryClient.setQueryData<typeof optimistic>(queryKey, (current) => current?.id === id ? { id } : current)
+  }
+  function apply(next: GoalState | null) {
+    const id = newIntentID()
+    queryClient.setQueryData(queryKey, { id, goal: next })
+    return () => finish(id)
+  }
   const set = useMutation({
+    scope,
     mutationFn: ({ goal, edit }: { goal: { objective: string; checks?: string; limits?: GoalLimits }; edit: boolean }) =>
       api(goalPath(sessionId), { machine, method: edit ? "PATCH" : "POST", body: goal }),
-    onSuccess: refresh,
+    onMutate: (input) => apply({ ...goal, state: input.edit ? goal?.state ?? "active" : "active", ...input.goal }),
+    onSuccess: (_, _input, finish) => { finish?.(); refresh() },
+    onError: (error, input, rollback) => {
+      rollback?.()
+      hud.error(conversationErrorMessage(machine, "set the goal", error), conversationNeedsUpdate(error) ? undefined : () => set.mutate(input), error)
+    },
   })
   const act = useMutation({
+    scope,
     mutationFn: (action: GoalAction) =>
       action === "clear" ? api(goalPath(sessionId), { machine, method: "DELETE" }) : api(goalPath(sessionId), { machine, method: "PATCH", body: { action } }),
-    onSuccess: refresh,
-    onError: (error, action) =>
-      hud.error(conversationErrorMessage(machine, `${action} the goal`, error), conversationNeedsUpdate(error) ? undefined : () => act.mutate(action)),
+    onMutate: (action) => {
+      const current = queryClient.getQueryData<typeof optimistic>(queryKey)?.goal ?? goal
+      return action === "clear" ? apply(null) : current ? apply({ ...current, state: action === "pause" ? "paused" : "active", last_reason: undefined }) : undefined
+    },
+    onSuccess: (_, _action, finish) => { finish?.(); refresh() },
+    onError: (error, action, rollback) => {
+      rollback?.()
+      hud.error(conversationErrorMessage(machine, `${action} the goal`, error), conversationNeedsUpdate(error) ? undefined : () => act.mutate(action), error)
+    },
   })
-  return { set, act }
+  return { set, act, goal: optimistic?.goal === undefined ? goal : optimistic.goal ?? undefined, pending: optimistic?.goal !== undefined }
 }
 
 // "/goal", "/goal pause", "/goal fix the flaky test": what the composer should do with it.
@@ -70,6 +96,7 @@ export function GoalPill({
   plan,
   readOnly,
   signInOpen,
+  pending = false,
   onEdit,
   onAction,
 }: {
@@ -78,6 +105,7 @@ export function GoalPill({
   readOnly?: boolean
   /** The agent waits for a sign-in, so a blocked goal cannot resume yet. */
   signInOpen?: boolean
+  pending?: boolean
   onEdit: () => void
   onAction: (action: GoalAction) => void
 }) {
@@ -99,7 +127,7 @@ export function GoalPill({
             <>
               {/* Parked: what stopped it comes first, because that is what you act on. */}
               {parked && <span className={`shrink-0 font-medium ${tone}`}>{goalTitle(goal)}{goal.state === "met" ? ` in ${minutes(goalElapsedMs(goal, now))}` : goal.last_reason && goal.state !== "blocked" ? ` · ${goal.last_reason}` : ""}</span>}
-              <span className={`min-w-0 flex-1 truncate ${parked ? "text-(--fg2)" : ""}`}>{goal.objective}</span>
+              <Pending pending={pending} className={`min-w-0 flex-1 truncate ${parked ? "text-(--fg2)" : ""}`}>{goal.objective}</Pending>
               {plan.length > 0 && <span className="shrink-0 tabular-nums text-(--fg3)">{done} of {plan.length}</span>}
             </>
           ) : (

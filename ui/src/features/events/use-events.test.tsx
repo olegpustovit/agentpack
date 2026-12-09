@@ -178,12 +178,20 @@ describe("event stream", () => {
     expect(calls.sort()).toEqual(["diagnostics/issues", "m/local/projects", "m/local/sessions", "m/local/shells/s1", "m/peer-1/sessions", "nodes", "topology"])
   })
 
-  it("reports a paused stream and manually reconnects and reconciles once", async () => {
+  it("shows a disconnected stream only after the grace period and reconciles once after Retry", async () => {
     const first = FakeEventSource.instances[0]!
     await act(async () => first.onopen?.())
-    expect(paused).toBeNull()
-    await act(async () => first.onerror?.())
-    expect(paused?.lastReceivedAt).toBeGreaterThan(0)
+    vi.useFakeTimers()
+    try {
+      act(() => first.onerror?.())
+      act(() => vi.advanceTimersByTime(9_999))
+      expect(paused).toBeNull()
+      act(() => first.onerror?.())
+      act(() => vi.advanceTimersByTime(1))
+      expect(paused?.lastReceivedAt).toBeGreaterThan(0)
+    } finally {
+      vi.useRealTimers()
+    }
     calls = []
     await act(async () => paused?.reconnect())
     expect(first.closed).toBe(true)
@@ -198,6 +206,22 @@ describe("event stream", () => {
     })
     expect(calls.filter((call) => call === "m/local/projects")).toHaveLength(1)
     expect(calls.filter((call) => call === "m/peer-1/sessions")).toHaveLength(1)
+  })
+
+  it("keeps a short disconnect invisible", async () => {
+    const source = FakeEventSource.instances[0]!
+    await act(async () => source.onopen?.())
+    vi.useFakeTimers()
+    try {
+      act(() => source.onerror?.())
+      act(() => vi.advanceTimersByTime(9_999))
+      await act(async () => source.onopen?.())
+      act(() => vi.advanceTimersByTime(10_000))
+      expect(paused).toBeNull()
+      expect(connected).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("refreshes restored cache data on the first open", async () => {
@@ -288,7 +312,7 @@ describe("stateFamilies", () => {
     expect(stateFamilies(["crew_items", "crew_turns"])).toEqual([["crew", "threads"], ["crew", "thread-items"], ["crew", "receipt"]])
     expect(stateFamilies(["crew_memories"])).toEqual([["crew", "memories"]])
     expect(stateFamilies(["crew_wakes"])).toEqual([["crew", "wakes"]])
-    expect(stateFamilies(["crew_authority"])).toEqual([["crew"]])
+    expect(stateFamilies(["crew_threads"])).toEqual([["crew", "threads"], ["crew", "thread"]])
     expect(stateFamilies(["crew_future_table"])).toEqual([["crew"]])
     expect(stateFamilies(undefined)).toHaveLength(21)
     expect(stateFamilies(["a_future_table"])).toHaveLength(21)

@@ -11,11 +11,14 @@ test("an agent signs out from the machine page after a confirmation", async ({ p
   await mockAPI(page)
   let signedIn = true
   let loggedOut = 0
+  let releaseLogout!: () => void
+  const logoutReady = new Promise<void>((resolve) => (releaseLogout = resolve))
   await page.route("**/api/agents", (route) =>
     route.fulfill({ json: { agents: [{ harness: "codex", installed: true, signed_in: signedIn, label: signedIn ? "dev@example.com" : undefined, sign_out: signedIn, methods: [{ id: "chatgpt", label: "ChatGPT account" }] }] } }),
   )
-  await page.route("**/api/agents/codex/logout", (route) => {
+  await page.route("**/api/agents/codex/logout", async (route) => {
     loggedOut++
+    await logoutReady
     signedIn = false
     return route.fulfill({ json: { signed_out: true } })
   })
@@ -24,8 +27,11 @@ test("an agent signs out from the machine page after a confirmation", async ({ p
   const confirm = page.getByRole("alertdialog")
   await expect(confirm).toContainText("Sign Codex out on Gateway machine?")
   await confirm.getByRole("button", { name: "Sign out" }).click()
-  await expect(page.getByText("signed out")).toBeVisible()
-  expect(loggedOut).toBe(1)
+  const account = page.getByRole("list", { name: "CLIs" }).getByText(/signed out/)
+  await expect(account.locator("..")).toHaveAttribute("data-pending", "true")
+  releaseLogout()
+  await expect(account.locator("..")).not.toHaveAttribute("data-pending", "true")
+  await expect.poll(() => loggedOut).toBe(1)
 })
 
 test("Limits shows replicated readings after machine discovery", async ({ page }) => {
@@ -55,13 +61,13 @@ test("Limits shows replicated readings after machine discovery", async ({ page }
   await page.goto("/")
   await page.getByRole("link", { name: "System", exact: true }).click()
   await expect(page).toHaveURL(/\/system#usage$/)
-  await expect(page.getByText("63% left")).toHaveCount(0)
+  await expect(page.getByRole("region", { name: "Usage" }).locator('.row-skeleton').first()).toBeVisible()
   releaseNodes()
-  await expect(page.getByRole("list", { name: "CLIs" })).toContainText("63% left")
+  await expect(page.getByRole("list", { name: "Limits" })).toContainText("63% left")
 })
 
-test("startup and machine discovery announce pending work", async ({ page }) => {
-  await page.clock.install()
+test("startup and machine discovery show skeletons until their first data", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
   await mockAPI(page)
   let releaseStatus!: () => void
   let releaseNodes!: () => void
@@ -77,16 +83,19 @@ test("startup and machine discovery announce pending work", async ({ page }) => 
   })
 
   const requestingStatus = page.waitForRequest(/\/api\/status(\?.*)?$/)
-  await page.goto("/")
+  await page.goto("/machines/topology")
   await requestingStatus
-  await page.clock.fastForward("00:02")
-  await expect(page.getByText("Connecting to gateway…")).toBeVisible()
+  const boot = page.locator('[data-slot="app-boot"]')
+  const skeleton = boot.locator('.row-skeleton').first()
+  await expect(skeleton).toHaveCSS('animation-delay', '0.3s')
+  await expect(skeleton).toHaveCSS('opacity', '1')
   releaseStatus()
-  await page.clock.fastForward("00:01")
-  await expect(page.getByText("Discovering machines…")).toBeVisible()
+  await expect(boot).toHaveCount(0)
+  const discovery = page.getByRole("region", { name: "Machines" }).locator('.row-skeleton')
+  await expect(discovery.first()).toHaveCSS('opacity', '1')
 
   releaseNodes()
-  await expect(page.getByText("Discovering machines…")).toBeHidden()
+  await expect(discovery).toHaveCount(0)
 })
 
 test("settings errors finish loading and offer a working retry", async ({ page }) => {

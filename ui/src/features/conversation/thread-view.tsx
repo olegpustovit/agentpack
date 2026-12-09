@@ -1,12 +1,12 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { isPreviewImage } from "./composer-attach"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 // virtual-core is pinned exactly: React Compiler refuses @tanstack/react-virtual, so this drives its private _didMount/_willUpdate (virtualizer.test.ts).
 import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, type VirtualItem } from "@tanstack/virtual-core"
-import { Copy, Quote, Search } from "lucide-react"
-import { RowContextMenu, RowContextMenuContent, RowContextMenuItem, RowContextMenuTrigger } from "@/components/kit/overlays"
+import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { Button } from "@/components/ui/button"
-import { Spinner } from "@/components/kit/feedback"
+import { Pending, Working } from "@/components/kit/feedback"
 import { LOCAL } from "@/lib/api"
-import { copyText, useCopied } from "@/lib/hud"
+import { useCopied } from "@/lib/hud"
 import { SignInCard } from "@/features/agents/sign-in"
 import { cn } from "@/lib/utils"
 import type { GoalState } from "@/lib/api-types"
@@ -102,6 +102,16 @@ function safeLink(uri?: string): string | undefined {
   }
 }
 
+function PendingImage({ file }: { file: File }) {
+  const [preview, setPreview] = useState("")
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <img src={preview || undefined} alt={file.name} className="max-h-80 max-w-full object-contain" />
+}
+
 /** Images (from the session's blob store, previewed in QuickLook) and links that a person or agent attached. */
 function Attachments({ slot, items, machine, sessionId }: { slot: string; items: UserAttachmentPayload[]; machine: string; sessionId: string }) {
   const [quickLook, setQuickLook] = useState<number | null>(null)
@@ -110,11 +120,14 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
   return (
     <div data-slot={slot} className="flex max-w-full flex-wrap items-start gap-(--s3)">
       {items.map((item, index) => {
+        if (item.pendingFile instanceof File && isPreviewImage(item.pendingFile.type)) {
+          return <PendingImage key={index} file={item.pendingFile} />
+        }
         const src = userImageSrc(machine, sessionId, item.blob)
         const label = item.name || `image ${index + 1}`
         if (src && item.kind !== "file") {
           return (
-            <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} className="p-0" onClick={() => setQuickLook(index)}>
+            <button key={`${item.blob}-${index}`} type="button" aria-label={`Preview ${label}`} data-context-label="Preview" className="p-0" onClick={() => setQuickLook(index)}>
               <img src={src} alt={item.name ?? ""} width={item.width} height={item.height} className="max-h-80 max-w-full  object-contain" />
             </button>
           )
@@ -340,6 +353,8 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
   const scriptResult = showScriptOutput && lastResult && (lastResult.error
     ? (lastResult.line ? `Line ${lastResult.line}: ${lastResult.error}` : lastResult.error)
     : JSON.stringify(lastResult.result, null, 2))
+  const toolDetails = useRef<HTMLDetailsElement>(null)
+  const toggleTool = () => toolDetails.current?.querySelector("summary")?.click()
   const scriptLabel = script ? scriptSummary(calls, running, lastResult?.error) : undefined
   const row = (
     <details
@@ -347,6 +362,11 @@ function ToolRow({ item, fresh, machine, sessionId }: { item: ThreadItem; fresh?
       onToggle={onToggle}
       data-slot={script ? "script-card" : hasDiff ? "tool-diff-block" : terminalBody ? "tool-terminal-block" : "tool-row"}
       data-tool-row=""
+      {...contextActions(() => [
+        { label: open ? "Collapse" : "Expand", run: toggleTool },
+        copyAction("Copy", title),
+      ])}
+      ref={toolDetails}
       className="text-(length:--fs-sm)"
     >
       <summary title={scriptLabel} className={cn(toolSummaryClass, script && (lastResult?.error ? "text-(--danger-word)" : "text-(--text-2)"))}>
@@ -420,7 +440,10 @@ function ThoughtBlock({ text }: { text: string }) {
   const [more, setMore] = useState(false)
   const steps = thoughtSteps(text)
   return (
-    <div data-slot="thought-block" className="py-(--s1) text-(length:--fs-sm) leading-snug text-(--fg3)">
+    <div data-slot="thought-block" tabIndex={-1} {...contextActions(() => [
+      ...(!steps.length ? [{ label: more ? "Collapse" : "Expand", run: () => setMore((open) => !open) }] : []),
+      copyAction("Copy", text),
+    ])} className="py-(--s1) text-(length:--fs-sm) leading-snug text-(--fg3)">
       {steps.length ? <p>{steps.join(" · ")}</p> : (
         <button
           type="button"
@@ -516,6 +539,14 @@ function base(path: string) {
   return path.split("/").filter(Boolean).at(-1) ?? path
 }
 
+// A folded row's menu: Expand or Collapse through its summary (so the unfold motion plays), and Copy its line.
+const foldActions = (open: boolean, line: string) => ({
+  onContextMenu: (event: React.MouseEvent<HTMLDetailsElement>) => {
+    const summary = event.currentTarget.querySelector(":scope>summary")
+    contextActions(() => [{ label: open ? "Collapse" : "Expand", run: () => (summary as HTMLElement | null)?.click() }, copyAction("Copy", line)]).onContextMenu(event)
+  },
+})
+
 // Two or more reads, searches and listings in a row fold into one line naming what was looked at.
 function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: ThreadItem) => boolean }) {
   const { open, onToggle } = useOpen(false)
@@ -529,7 +560,7 @@ function ExploreRow({ tools, fresh }: { tools: ThreadItem[]; fresh: (item: Threa
     return toolTitle(tool).replace(/^(Read file|Search for|List files in) /i, "").replace(/^'|'$/g, "")
   }))]
   return (
-    <details data-slot="explore-row" open={open} onToggle={onToggle} className="text-(length:--fs-sm)">
+    <details data-slot="explore-row" open={open} onToggle={onToggle} {...foldActions(open, `Explored ${names.join(", ")}`)} className="text-(length:--fs-sm)">
       <summary className={toolSummaryClass}>
         <span className="shrink-0 text-(--fg)">Explored</span>
         <span className="min-w-0 flex-1 truncate text-(--fg2)"><span className="sr-only"> </span>{names.join(", ")}</span>
@@ -566,7 +597,7 @@ function ActivityGroup({ items, end, fresh, machine, sessionId }: { items: Threa
   }
   return (
     <>
-      <details data-slot="tool-group" open={open} onToggle={onToggle} className="text-(length:--t-small) text-(--text2)">
+      <details data-slot="tool-group" open={open} onToggle={onToggle} {...foldActions(open, detail || title)} className="text-(length:--t-small) text-(--text2)">
         <summary aria-expanded={open} className={toolSummaryClass}>
           <span className="min-w-0 truncate tabular-nums">{detail || title}</span>
           {failed > 0 && <span className="shrink-0 font-semibold text-(--danger)">{failed} failed</span>}
@@ -600,30 +631,17 @@ function MessageContextMenu({
 }) {
   if (!text.trim()) return children
   return (
-    <RowContextMenu>
-      <RowContextMenuTrigger className="min-w-0 select-text">{children}</RowContextMenuTrigger>
-      <RowContextMenuContent>
-        <RowContextMenuItem onClick={() => void copyText(text)}>
-          Copy
-        </RowContextMenuItem>
-        {onQuote && (
-          <RowContextMenuItem onClick={() => onQuote(text)}>
-            Quote in reply
-          </RowContextMenuItem>
-        )}
-        {onFork && (
-          <RowContextMenuItem onClick={onFork}>
-            Fork conversation
-          </RowContextMenuItem>
-        )}
-        {onRetry && (
-          <RowContextMenuItem onClick={onRetry}>
-            Retry last message
-          </RowContextMenuItem>
-        )}
-      </RowContextMenuContent>
-    </RowContextMenu>
+    <div tabIndex={-1} className="min-w-0 select-text" {...contextActions(() => messageActions(text, onQuote, onFork, onRetry))}>{children}</div>
   )
+}
+
+function messageActions(text: string, onQuote?: (text: string) => void, onFork?: () => void, onRetry?: () => void) {
+  return text.trim() ? [
+    copyAction("Copy", text),
+    ...(onQuote ? [{ label: "Quote in reply", run: () => onQuote(text) }] : []),
+    ...(onFork ? [{ label: "Fork conversation", run: onFork }] : []),
+    ...(onRetry ? [{ label: "Retry last message", run: onRetry }] : []),
+  ] : []
 }
 
 const wordAction = "h-full font-bold text-(--text) hover:bg-(--press)"
@@ -654,13 +672,13 @@ function AgentBlock({
   const actions = text && !streaming
   const [copied, copy] = useCopied()
   return (
-    <div data-slot="agent-message" className="group relative">
+    <div data-slot="agent-message" {...contextActions(() => messageActions(text, onQuote, onFork, onRetry))} className="group relative">
       <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork} onRetry={onRetry}>
         <AgentMessageBody text={text} streaming={streaming} filePrefix={filePrefix} />
       </MessageContextMenu>
       {actions && (
         <div data-slot="answer-actions" className="flex h-5 items-center gap-5 text-(length:--t-meta) text-(--text2) opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden">
-          <button type="button" className={wordAction} onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>
+          <button type="button" className={wordAction} data-context-label="Copy" onClick={() => copy(text)}>{copied ? "Copied" : "Copy"}</button>
           {onQuote && <button type="button" className={wordAction} aria-label="Quote in reply" onClick={() => onQuote(text)}>Quote</button>}
           {onRetry && <button type="button" className={wordAction} aria-label="Retry last message" onClick={onRetry}>Retry</button>}
           {onFork && <button type="button" className={wordAction} aria-label="Fork conversation" onClick={onFork}>Fork</button>}
@@ -674,7 +692,7 @@ function AgentBlock({
 function CompactionBlock({ item }: { item: ThreadItem }) {
   const compaction = item.data as CompactionPayload
   if (compaction.error) return <p role="alert" className="text-(length:--t-meta) text-(--danger)">Context compaction failed: {compaction.error}</p>
-  return compaction.status === "in_progress" ? <p className="text-(length:--t-meta) text-(--text2)">Compacting context</p> : null
+  return null
 }
 
 function ThreadItemView({
@@ -687,6 +705,7 @@ function ThreadItemView({
   onFork,
   onRetry,
   onSignedIn,
+  onRetryStart,
   onOpenChat,
   last,
   streaming,
@@ -702,6 +721,7 @@ function ThreadItemView({
   onFork?: () => void
   onRetry?: () => void
   onSignedIn?: () => void
+  onRetryStart?: (trace: string | null) => void
   onOpenChat?: (from: PromptFrom) => void
   last?: boolean
   streaming?: boolean
@@ -709,8 +729,10 @@ function ThreadItemView({
   meta?: string
 }) {
   switch (item.kind) {
-    case "user_message_chunk":
-      return <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
+    case "user_message_chunk": {
+      const message = <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
+      return item.pending ? <Pending pending className="block">{message}</Pending> : message
+    }
     case "agent_message_chunk": {
       const attachments = chunkAttachments(item.data as TextChunkPayload)
       const text = chunkText(item.data)
@@ -743,6 +765,10 @@ function ThreadItemView({
         <div data-slot="conversation-divider" className="flex flex-col gap-(--s1) text-center text-(length:--fs-xs) text-(--fg3)">
           {notice.title && <p className="font-medium text-(--fg2)">{notice.title}</p>}
           {notice.description && <p>{noticeText(notice.description)}</p>}
+          {notice.trace_id && <p className="select-all font-mono">Trace {notice.trace_id}</p>}
+          {onRetryStart && (notice.code !== "start_preparation_failed" || notice.trace_id) && (
+            <p><Button type="button" size="sm" onClick={() => onRetryStart(notice.code === "start_preparation_failed" ? notice.trace_id! : null)}>Retry</Button></p>
+          )}
         </div>
       )
     }
@@ -839,6 +865,7 @@ export function livePhase(items: ThreadItem[], subagents: Record<string, Subagen
   const running = Object.values(subagents).filter(subagentRunning).length
   if (running > 0) return { label: `${running} ${running === 1 ? "helper" : "helpers"} working` }
   const last = items.findLast((item) => item.kind !== "plan" && item.kind !== "goal")
+  if (last?.kind === "compaction" && (last.data as CompactionPayload).status === "in_progress") return { label: "Compacting context", since: last.ts }
   if (last?.kind === "agent_thought_chunk") return { label: "Thinking", since: last.ts }
   const tool = items.findLast((item) => item.kind === "tool" && !item.script && (item.data as ToolPayload).status === "in_progress")
   if (tool) {
@@ -862,19 +889,14 @@ export function retryPhase(retry: RetryStatus, model: string | undefined, now: n
 
 export type LiveRetry = { status: RetryStatus; model?: string; actions?: ReactNode }
 
-function LiveLine({ items, subagents, turnStarted, retry }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number; retry?: LiveRetry }) {
-  const now = useNow(true)
-  const phase = retry ? retryPhase(retry.status, retry.model, now) : livePhase(items, subagents)
-  const since = retry ? phase.since : phase.since ?? turnStarted
-  const line = (
-    <p data-slot="thread-working" className="signal-progress flex min-h-(--ctl) min-w-0 items-center gap-3 text-(length:--t-meta) text-(--text2)">
-      <span className="min-w-0 truncate">{phase.label}</span>
-      {since !== undefined && <span className="shrink-0 tabular-nums">{clock(Math.max(0, now - since))}</span>}
-    </p>
-  )
+function LiveLine({ items, subagents, turnStarted, retry, step }: { items: ThreadItem[]; subagents: Record<string, Subagent>; turnStarted?: number; retry?: LiveRetry; step?: string }) {
+  const now = useNow(retry?.status.retryAt !== undefined)
+  const phase = retry ? retryPhase(retry.status, retry.model, now) : step ? { label: step } : livePhase(items, subagents)
+  const since = phase.since ?? (retry ? retry.status.ts : turnStarted)
+  const line = <Working label={phase.label} since={since} className="min-h-(--ctl) gap-3 text-(length:--t-meta) text-(--text2)" />
   if (!retry) return line
   return (
-    <div data-slot="thread-retry" role="status" className="flex min-w-0 flex-col gap-(--s2)">
+    <div data-slot="thread-retry" className="flex min-w-0 flex-col gap-(--s2)">
       {line}
       {retry.status.details && <p className="min-w-0 truncate text-(length:--fs-sm) text-(--fg3)" title={retry.status.details}>{retry.status.details}</p>}
       {retry.actions && <div className="flex flex-wrap gap-(--s2)">{retry.actions}</div>}
@@ -923,6 +945,8 @@ export function ThreadView({
   onOpenSubagent,
   onStopSubagent,
   onSignedIn,
+  onRetryStart,
+  phase,
   onOpenChat,
   authHarness,
   scrollRef,
@@ -948,6 +972,10 @@ export function ThreadView({
   onStopSubagent?: (id: string) => void
   /** Starts the chat once its agent is signed in; only the latest sign-in notice offers it. */
   onSignedIn?: () => void
+  /** Retries a start whose clone or worktree failed; only the latest such notice offers it. */
+  onRetryStart?: (trace: string | null) => void
+  /** The chat's agent is starting or resuming: the working line shows this step before the turn. */
+  phase?: string
   /** Opens the chat that sent a message with ask or reply. */
   onOpenChat?: (from: PromptFrom) => void
   authHarness?: string
@@ -962,7 +990,9 @@ export function ThreadView({
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
   const signIn = signInNotice(items)
-  const fresh = (item: ThreadItem) => animateAfter !== undefined && item.seq !== undefined && item.seq > animateAfter
+  const startFailure = items.findLast((item) => item.kind === "divider")
+  // A send still on its way is as new as it gets (motion.ts lifts it once by its id).
+  const fresh = (item: ThreadItem) => animateAfter !== undefined && (item.seq === undefined ? Boolean(item.pending) : item.seq > animateAfter)
   const permission = (item: ThreadItem) => (
     <fieldset disabled={readOnly} className="min-w-0">
       <PermissionCard item={item} machine={machine} sessionId={sessionId} readOnly={readOnly} agent={agent} />
@@ -972,7 +1002,7 @@ export function ThreadView({
   const entries = groupItems(items, subagents).filter((entry) => {
     if (Array.isArray(entry) || "cards" in entry) return true
     if (entry.kind === "divider") return (entry.data as NoticePayload).title !== "Context compacted"
-    if (entry.kind === "compaction") { const data = entry.data as CompactionPayload; return Boolean(data.error) || data.status === "in_progress" }
+    if (entry.kind === "compaction") return Boolean((entry.data as CompactionPayload).error)
     return !(pinRequests && isOpenRequest(entry))
   })
   const virtual = scrollRef !== undefined && entries.length > 80
@@ -1059,7 +1089,7 @@ export function ThreadView({
     else instance?.scrollToOffset(previousOffset.current)
   }, [canAnchor])
   if (items.length === 0) {
-    return working ? <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} /> : <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No messages yet.</p>
+    return working || phase ? <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} step={phase} /> : <p className="py-(--s7) text-center text-(length:--fs-sm) text-(--fg3)">No messages yet.</p>
   }
 
   // When an agent reply follows a run of work, the run lasted until that reply began.
@@ -1102,7 +1132,7 @@ export function ThreadView({
     // The compaction block is the one divider for a compaction; the notice would repeat it.
     const isLastAgent = entry === lastAgent
     return (
-      <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
+      <div key={entry.seq ?? index} data-motion={entry.kind === "user_message_chunk" ? "send" : undefined} data-send={entry.pending ? entry.sendId ?? "queued" : undefined} className={cn("thread-item", fresh(entry) && (entry.kind === "tool" ? "tool-enter" : "thread-enter"))}>
         {custom?.(entry) ?? <ThreadItemView
           item={entry === signIn && authHarness && !(entry.data as NoticePayload).harness
             ? { ...entry, data: { ...(entry.data as NoticePayload), harness: authHarness, description: "Sign in again to continue this chat." } }
@@ -1115,6 +1145,7 @@ export function ThreadView({
           onFork={onFork}
           onRetry={isLastAgent ? retry : undefined}
           onSignedIn={entry === signIn ? onSignedIn : undefined}
+          onRetryStart={entry === startFailure ? onRetryStart : undefined}
           onOpenChat={onOpenChat}
           last={isLastAgent && !working}
           streaming={isLastAgent && working}
@@ -1141,7 +1172,7 @@ export function ThreadView({
           ))}
         </div>
       ) : entries.map((entry, index) => <div key={index} className={spaceAfter(entry, entries[index + 1])}>{renderEntry(entry, index)}</div>)}
-      {working && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} />}
+      {(working || phase) && <LiveLine items={items} subagents={subagents} turnStarted={turnStarted} retry={liveRetry} step={phase} />}
     </div>
   )
 }

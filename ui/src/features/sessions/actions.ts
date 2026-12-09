@@ -1,22 +1,27 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query"
+import { type InfiniteData, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { ApiError, api, errorText } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
+import { onSignOut } from "@/lib/persist"
 import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
-import { rowKey, sessionLabel, type ListedSession } from "./group"
-import { sessionsQuery } from "./queries"
+import { rowKey, sessionLabel, type ListedSession, type PendingSession } from "./group"
+import { projectHistoryKey, sessionHistoryKey, sessionRowQuery, sessionsQuery } from "./queries"
 import { reusesOperationId } from "./rules"
 
-export function useSessionCommands(onClosePending?: (session: ListedSession, pending: boolean) => void) {
+export function useSessionCommands() {
   const queryClient = useQueryClient()
   const operations = useState(() => new Map<string, string>())[0]
   const refresh = () => queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })
 
   const stop = useIntent({
     request: (session: ListedSession, id) => api(`/api/sessions/${encodeURIComponent(session.id)}/stop`, { machine: session.machine, method: "POST", idempotencyKey: id }),
-    accepted: refresh,
-    failed: (error, session, retry) => hud.error(`Couldn't stop ${sessionLabel(session)} on ${session.machineName}: ${errorText(error)}`, retry),
+    apply: (session, id) => optimisticSessions(queryClient, [session], "ended_at", new Date().toISOString(), id),
+    accepted: (_, session, id) => {
+      finishSessionIntent(queryClient, [session], "ended_at", id)
+      return refresh()
+    },
+    failed: (error, session, retry) => hud.error(`Couldn't stop ${sessionLabel(session)} on ${session.machineName}: ${errorText(error)}`, retry, error),
   })
   const restart = useIntent({
     request: async (session: ListedSession, id) => {
@@ -35,22 +40,42 @@ export function useSessionCommands(onClosePending?: (session: ListedSession, pen
         throw error
       }
     },
-    accepted: refresh,
+    apply: (session, id) => optimisticSessions(queryClient, [session], "state", { ...session.state, restarting: true }, id),
+    accepted: (_, session, id) => {
+      finishSessionIntent(queryClient, [session], "state", id)
+      return refresh()
+    },
     retryID: (error, id) => reusesOperationId(error) ? id : newIntentID(),
-    failed: (error, session, retry) => hud.error(`Couldn't restart ${sessionLabel(session)} on ${session.machineName}: ${errorText(error)}`, retry),
+    failed: (error, session, retry) => hud.error(`Couldn't restart ${sessionLabel(session)} on ${session.machineName}: ${errorText(error)}`, retry, error),
   })
-  const resume = useIntent({
-    request: (session: ListedSession, id) => api(`/api/sessions/${encodeURIComponent(session.id)}/resume`, { machine: session.machine, method: "POST", idempotencyKey: id, body: { text: "" } }),
-    accepted: refresh,
-    failed: (error, session, retry) => hud.error(`Couldn't resume ${sessionLabel(session)} on ${session.machineName}: ${errorText(error)}`, retry),
+  const visibility = useIntent({
+    scope: { id: "session-visibility" },
+    apply: ({ rows, closed }: Visibility, id) => optimisticSessions(queryClient, rows, "closed_at", closed ? new Date().toISOString() : undefined, id),
+    request: ({ rows, closed }: Visibility) => Promise.allSettled(rows.map((row) => closed ? closeSession(row) : setClosed(row, false))),
+    accepted: (results, { rows, closed, name }, id) => {
+      const completed = rows.filter((_, index) => results[index]?.status === "fulfilled")
+      const failed = rows.filter((_, index) => results[index]?.status === "rejected")
+      finishSessionIntent(queryClient, completed, "closed_at", id)
+      finishSessionIntent(queryClient, failed, "closed_at", id, (item, row) => ({ ...item, closed_at: row.closed_at }))
+      const reason = results.find((result) => result.status === "rejected")?.reason
+      if (completed.length && closed) {
+        const what = name ?? (rows.length === 1 ? `“${sessionLabel(rows[0]!)}”` : `${rows.length} sessions`)
+        hud.success(`Closed ${failed.length ? `${completed.length} of ${rows.length} sessions` : what}`, () => visibility.mutate({ rows: completed, closed: false }))
+      }
+      if (failed.length) reportVisibilityFailure(reason, failed, closed, () => visibility.mutate({ rows: failed, closed }))
+      return refresh()
+    },
+    failed: (error, { rows, closed }, retry) => reportVisibilityFailure(error, rows, closed, retry),
   })
-  const reopen = (rows: ListedSession[]) => reopenRows(rows, refresh)
-  const close = (rows: ListedSession[], name?: string) => closeRows(rows, name, queryClient, onClosePending)
 
   const tools = useIntent({
     request: ({ session, enabled }: { session: ListedSession; enabled: boolean }) => api(`/api/sessions/${encodeURIComponent(session.id)}/tools`, { machine: session.machine, method: "POST", body: { enabled } }),
-    accepted: refresh,
-    failed: (error, { enabled }, retry) => hud.error(`Couldn't turn agentpack tools ${enabled ? "on" : "off"}: ${errorText(error)}`, retry),
+    apply: ({ session, enabled }, id) => optimisticSessions(queryClient, [session], "tools", enabled, id),
+    accepted: (_, { session }, id) => {
+      finishSessionIntent(queryClient, [session], "tools", id)
+      return refresh()
+    },
+    failed: (error, { enabled }, retry) => hud.error(`Couldn't turn agentpack tools ${enabled ? "on" : "off"}: ${errorText(error)}`, retry, error),
   })
 
   return {
@@ -62,9 +87,8 @@ export function useSessionCommands(onClosePending?: (session: ListedSession, pen
       operations.set(key, id)
       restart.mutate(session, id)
     },
-    resume: resume.mutate,
-    close,
-    reopen,
+    close: (rows: ListedSession[], name?: string) => visibility.mutate({ rows, name, closed: true }),
+    reopen: (rows: ListedSession[]) => visibility.mutate({ rows, closed: false }),
     setTools: async (session: ListedSession, enabled: boolean) => {
       await tools.mutateAsync({ session, enabled }).catch(() => undefined)
     },
@@ -114,48 +138,76 @@ function closeNeedsUpdate(error: unknown, session: ListedSession) {
   }
 }
 
-async function reopenRows(rows: ListedSession[], refresh: () => Promise<unknown>) {
-  const results = await Promise.allSettled(rows.map((row) => setClosed(row, false)))
-  await refresh()
-  const failed = rows.filter((_, index) => results[index]!.status === "rejected")
-  if (failed.length) hud.error(`Couldn't reopen ${failed.length === 1 ? sessionLabel(failed[0]!) : `${failed.length} sessions`}`, () => void reopenRows(failed, refresh))
+type Visibility = { rows: ListedSession[]; closed: boolean; name?: string }
+
+function reportVisibilityFailure(error: unknown, rows: ListedSession[], closed: boolean, retry: () => void) {
+  const what = rows.length === 1 ? sessionLabel(rows[0]!) : `${rows.length} sessions`
+  hud.error((closed && closeNeedsUpdate(error, rows[0]!)) || `Couldn't ${closed ? "close" : "reopen"} ${what}: ${errorText(error)}`, retry, error)
 }
 
-// Close hides the rows optimistically while the server records closed_at and stops any live agent in the background.
-// One outcome per gesture, so closing a project reads as one line with one Undo.
-export async function closeRows(
-  rows: ListedSession[],
-  name: string | undefined,
-  queryClient: QueryClient,
-  onPending?: (session: ListedSession, pending: boolean) => void,
-  wait?: (ms: number) => Promise<void>,
+// The sidebar, toolbar, and both histories can hold the same row.
+function updateSessionRows(
+  client: QueryClient,
+  rows: Pick<ListedSession, "id" | "machine">[],
+  update: (item: PendingSession) => PendingSession,
+  cancel = false,
 ) {
-  const what = name ?? (rows.length === 1 ? `“${sessionLabel(rows[0]!)}”` : `${rows.length} sessions`)
+  if (!rows.length) return
+  const ids = new Set(rows.map((row) => row.id))
+  const patch = (item: PendingSession) => ids.has(item.id) ? update(item) : item
+  const list = (items: PendingSession[] | undefined) => items?.map(patch)
   const key = sessionsQuery(false).queryKey
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key })
-  const stamp = new Date().toISOString()
-  const closingIds = new Set(rows.map((row) => row.id))
-  for (const row of rows) onPending?.(row, true)
-  queryClient.setQueryData<SessionInfo[]>(key, (current) =>
-    current?.map((item) => closingIds.has(item.id) && !item.closed_at ? { ...item, closed_at: stamp } : item),
-  )
-  const results = await Promise.allSettled(rows.map((row) => closeSession(row, wait)))
-  const done = rows.filter((_, index) => results[index]!.status === "fulfilled")
-  const failed = rows.filter((_, index) => results[index]!.status === "rejected")
-  if (failed.length) {
-    const failedIds = new Set(failed.map((row) => row.id))
-    queryClient.setQueryData<SessionInfo[]>(key, (current) =>
-      current?.map((item) => failedIds.has(item.id) && item.closed_at === stamp ? { ...item, closed_at: undefined } : item),
-    )
+  const details = rows.map((row) => sessionRowQuery(row.machine, row.id).queryKey)
+  if (cancel) {
+    void client.cancelQueries({ queryKey: key })
+    for (const queryKey of details) void client.cancelQueries({ queryKey, exact: true })
   }
-  await refresh()
-  for (const row of rows) onPending?.(row, false)
-  if (done.length) hud.success(`Closed ${failed.length ? `${done.length} of ${rows.length} sessions` : what}`, () => void reopenRows(done, refresh))
-  if (failed.length) {
-    const reason = (results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason
-    hud.error(
-      closeNeedsUpdate(reason, failed[0]!) ?? `Couldn't close ${failed.length === 1 ? sessionLabel(failed[0]!) : `${failed.length} sessions`}: ${errorText(reason)}`,
-      () => void closeRows(failed, undefined, queryClient, onPending, wait),
-    )
-  }
+  client.setQueryData<PendingSession[]>(key, list)
+  client.setQueriesData<PendingSession[]>({ queryKey: projectHistoryKey }, list)
+  client.setQueryData<InfiniteData<{ sessions: PendingSession[]; next: string }>>(sessionHistoryKey, (history) => history && ({
+    ...history, pages: history.pages.map((page) => ({ ...page, sessions: page.sessions.map(patch) })),
+  }))
+  for (const queryKey of details) client.setQueryData<PendingSession | null>(queryKey, (item) => item && patch(item))
+}
+
+export function optimisticSessions<Field extends keyof SessionInfo>(
+  client: QueryClient, rows: Pick<ListedSession, "id" | "machine">[], field: Field, value: SessionInfo[Field], id: string,
+) {
+  const previous = new Map<string, SessionInfo[Field]>()
+  updateSessionRows(client, rows, (item) => {
+    if (!previous.has(item.id)) previous.set(item.id, item[field])
+    return { ...item, [field]: value, pendingIntents: { ...item.pendingIntents, [field]: id } }
+  }, true)
+  return () => finishSessionIntent(client, rows, field, id, (item) => ({ ...item, [field]: previous.get(item.id) }))
+}
+
+export function finishSessionIntent<Row extends Pick<ListedSession, "id" | "machine">>(
+  client: QueryClient, rows: Row[], field: keyof SessionInfo, id: string, resolve?: (item: PendingSession, row: Row) => PendingSession,
+) {
+  const byID = new Map(rows.map((row) => [row.id, row]))
+  updateSessionRows(client, rows, (item) => {
+    if (item.pendingIntents?.[field] !== id) return item
+    const result = resolve ? resolve(item, byID.get(item.id)!) : item
+    const { [field]: _, ...pendingIntents } = item.pendingIntents
+    return { ...result, pendingIntents: Object.keys(pendingIntents).length ? pendingIntents : undefined }
+  })
+}
+
+export type PendingMove = { row: ListedSession; to: string; machineName: string; id: string }
+export const pendingMovesKey = ["session-moves"] as const
+const pendingHandoffs = new Map<string, Promise<SessionInfo>>()
+onSignOut(() => pendingHandoffs.clear())
+
+export function pendingSessionMove(sessionId: string): Promise<SessionInfo> | undefined {
+  return pendingHandoffs.get(sessionId)
+}
+
+export function trackSessionMove(sessionId: string, handoff: Promise<SessionInfo>) {
+  pendingHandoffs.set(sessionId, handoff)
+  const clear = () => { if (pendingHandoffs.get(sessionId) === handoff) pendingHandoffs.delete(sessionId) }
+  void handoff.then(clear, clear)
+}
+
+export function usePendingSessionMoves() {
+  return useQuery({ queryKey: pendingMovesKey, queryFn: (): PendingMove[] => [], enabled: false }).data ?? []
 }

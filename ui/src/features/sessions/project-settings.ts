@@ -18,7 +18,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 export async function putSettings(machine: string, directory: string, patch: Patch, afterSignIn = false): Promise<unknown> {
   const body = { directory, remove_mcp: [], servers: [], logins: {}, ...patch }
   for (let attempt = 0; ; attempt++) {
-    const result = await api("/api/projects/settings", { machine, method: "PUT", body }).then((value) => ({ value }), (error: unknown) => ({ error }))
+    const result = await api("/api/projects/settings", { machine, method: "PUT", body, signal: AbortSignal.timeout(30_000) }).then((value) => ({ value }), (error: unknown) => ({ error }))
     if (!("error" in result)) return result.value
     const retry = afterSignIn && machine !== LOCAL && attempt < 3 && result.error instanceof ApiError && result.error.status === 404 && !routeMissing(result.error)
     if (!retry) throw result.error

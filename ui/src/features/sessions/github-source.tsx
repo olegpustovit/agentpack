@@ -1,7 +1,8 @@
 import { useDeferredValue, useState } from "react"
 import { useQueries, useQuery } from "@tanstack/react-query"
+import { resolvedQuery } from "@/features/git-identities/model"
 import type { Machine } from "@/features/machines/queries"
-import { api, routeMissing } from "@/lib/api"
+import { api, routeMissing, traceOf } from "@/lib/api"
 import { array, boolean, object, optional, string } from "@/lib/validate"
 
 import { cn } from "@/lib/utils"
@@ -165,6 +166,7 @@ export function useGithubRepoSearch(opts: {
     next: Boolean(deferredQuery && merged.next),
     pending: pages.some((page) => page.isPending),
     error: pages.find((page) => page.error)?.error,
+    retry: () => { for (const page of pages) if (page.isError) void page.refetch() },
     needsUpdate: pages.some((page) => routeMissing(page.error)),
   }
 }
@@ -179,9 +181,13 @@ export function useGithubSelection(opts: {
   const [accountOverride, setAccountOverride] = useState<string | null>(null)
 
   const machine = opts.machine
-  const accountId = (accountOverride && opts.repo?.accounts.includes(accountOverride) ? accountOverride : null)
-    ?? opts.repo?.accounts[0]
-    ?? null
+  const remote = opts.repo ? "github.com/" + repoKey(opts.repo) : undefined
+  const machineId = machine ? machine.id : ""
+  const enabled = machine ? machine.online && remote !== undefined : false
+  const { data: identity } = useQuery({ ...resolvedQuery(machineId, "", remote), enabled })
+  const inherited = identity ? identity.identity : undefined
+  const accounts = opts.repo?.accounts ?? []
+  const accountId = accounts.find((id) => id === accountOverride) ?? accounts.find((id) => id === inherited) ?? accounts[0]
 
   const branchesQuery = useQuery({
     queryKey: ["github", "branches", accountId ?? "", opts.repo?.owner ?? "", opts.repo?.name ?? ""],
@@ -208,8 +214,8 @@ export function useGithubSelection(opts: {
   })
 
   const checkout = checkoutQuery.data
-  const start = accountId && opts.repo && chosenBranch
-    ? { account: accountId, owner: opts.repo.owner, name: opts.repo.name, branch: chosenBranch }
+  const start = accountId && opts.repo
+    ? { account: accountId, owner: opts.repo.owner, name: opts.repo.name, branch: chosenBranch ?? "" }
     : undefined
 
   return {
@@ -222,39 +228,34 @@ export function useGithubSelection(opts: {
     branchChoices,
     defaultBranch,
     checkout,
-    checkoutPending: checkoutQuery.isFetching,
     error: branchesQuery.error ?? checkoutQuery.error,
     start,
-    ready: Boolean(start && checkout && machine?.online && branchesQuery.isSuccess),
+    retry: () => { if (branchesQuery.isError) void branchesQuery.refetch(); if (checkoutQuery.isError) void checkoutQuery.refetch() },
     needsUpdate: routeMissing(branchesQuery.error) || routeMissing(checkoutQuery.error),
   }
 }
 
-export function GithubSourceDetail({ repo, accounts, selection, disabled }: {
+export function GithubSourceDetail({ repo, accounts, selection }: {
   repo: GithubTarget
   accounts: GithubAccount[]
   selection: ReturnType<typeof useGithubSelection>
-  disabled?: boolean
 }) {
   const accountChoices = accounts.filter((account) => repo.accounts.includes(account.id))
   const account = accountChoices.find((item) => item.id === selection.accountId) ?? accountChoices[0]
   return (
     <div className={cn(meta, "flex min-w-0 flex-wrap items-center gap-x-(--s4)")}>
       <span className="min-w-0 truncate">{`github.com/${repoKey(repo)}`}</span>
-      {selection.branch && !disabled && (
+      {selection.branch && (
         <Picker label="Branch" className={quiet} value={selection.branch} current={selection.branch} onPick={selection.setBranch}
           items={selection.branchChoices.map((name) => ({ value: name, label: name, detail: name === selection.defaultBranch ? "default" : undefined }))} />
       )}
-      {accountChoices.length > 1 && account && !disabled && (
+      {accountChoices.length > 1 && account && (
         <Picker label="Account" className={quiet} value={`@${account.login}`} current={account.id} onPick={selection.setAccountId}
           items={accountChoices.map((item) => ({ value: item.id, label: `@${item.login}` }))} />
       )}
-      <span role="status" className="basis-full wrap-anywhere">
-        {selection.needsUpdate ? "Update agentpack to load this repository."
-          : selection.error ? selection.error.message
-          : account && selection.checkout && selection.machine ? githubNote(selection.checkout.reuse, selection.machine.name, account.login)
-          : "Resolving folder…"}
-      </span>
+      {selection.needsUpdate ? <p className="basis-full">Update agentpack to load this repository.</p>
+        : selection.error ? <p role="alert" className="basis-full wrap-anywhere">{selection.error.message}{traceOf(selection.error) && <> · Trace {traceOf(selection.error)}</>} <button type="button" className={quiet} onClick={selection.retry}>Retry</button></p>
+        : account && selection.checkout && selection.machine && <p className="basis-full wrap-anywhere">{githubNote(selection.checkout.reuse, selection.machine.name, account.login)}</p>}
     </div>
   )
 }

@@ -104,7 +104,7 @@ Only the recorded user and stable peer node identity (or the same local user/hos
 - `POST /api/sessions/{id}/stop`: `{}`. Stop is explicit; detach is separate.
 - `POST /api/sessions/{id}/restart`: `{operation_id}`. Each user intent gets a UUID;
   transport failures and 5xx retry the same UUID, while success or 4xx ends that intent.
-- `GET /api/limits`: `{limits: [...]}` with one snapshot per harness (`codex`, `claude`, `agy`, `grok`, `omp`, `opencode`, `cursor`) of `{harness,state,source,observed_at,plan?,error?,windows: [{id,label,used_percent?,remaining_percent?,reset_at?,reset_text?}]}`. Reads query local replicated snapshots across nodes, with `node_id`, `reachable` and `last_sync`. `?node=<stable-id>` filters replicated reads; refreshes still route to that machine. Usage (`/system#usage`) uses one local query, shows each agent's tightest window from its newest usable reading, and links to Vault for agents that only report a sign-in issue. Results are cached for 60 seconds; a failing harness reports its own `error` and does not hide the others.
+- `GET /api/limits`: `{limits: [...]}` with one snapshot per harness (`codex`, `claude`, `agy`, `grok`, `omp`, `opencode`, `cursor`) of `{harness,state,source,observed_at,plan?,error?,windows: [{id,label,used_percent?,remaining_percent?,reset_at?,reset_text?}]}`. Reads query local replicated snapshots across nodes, with `node_id`, `reachable` and `last_sync`. `?node=<stable-id>` filters replicated reads; refreshes still route to that machine. Usage (`/system#usage`) uses one local query and shows each agent's newest usable reading: its tightest window and up to two more ([DESIGN.md](DESIGN.md#usage-featuresusage)); an agent whose sign-in expired reads signed out. Results are cached for 60 seconds; a failing harness reports its own `error` and does not hide the others.
 - `POST /api/limits/refresh`: `{}`, returns the same shape. Refresh is throttled to one collection per 10 seconds. While limits are on screen the UI sends this once to each online peer (at most every five minutes per tab); gateways also re-read an agent's limits after its turns, at most every five minutes per agent.
 - `GET /api/usage?from&to`: Unix seconds, at most 100 days apart. `{hourly, sessions, samples}`: `usage_hourly` rows that start in the range, sessions (with lifetime counters; `cost_micros` -1 when the agent reports none) active in it, and `limit_samples` for the burn line. Local replicated reads only. The Usage view buckets the hours into the viewer's local days.
 - `GET /api/packages?directory=...`: array (or `{packages: [...]}`) of `{module,commit?}`.
@@ -163,7 +163,7 @@ hides Agents and Crew. Contract: `docs/personal-agents.md`.
 Gateway settings use `GET /api/settings` (`running`, `platform`, `sharing_enabled`,
 `allowed_peers`) and `POST /api/settings/sharing` (`{enabled}`). Settings applies to the
 gateway machine even when another machine is selected for sessions. Stop-all and
-stop-gateway in General call `/api/node/stop-agents` and `/api/node/stop`.
+stop-gateway on the local machine's page call `/api/node/stop-agents` and `/api/node/stop`.
 A terminal `ended` notice with `state.restarting=true` triggers bounded reconnect,
 waits up to 90 seconds, resets the emulator, and enables shared browser input after replay. A replacement that immediately exits still replays its output.
 Antigravity desktop launcher presence cannot be launched or controlled remotely;

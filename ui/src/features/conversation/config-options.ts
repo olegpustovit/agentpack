@@ -18,6 +18,8 @@ export type ConfigOption =
       value: boolean
     }
 
+export type ConfigValues = Record<string, string | boolean>
+
 export type ConfigRole = "permissions" | "model" | "effort" | "other"
 
 export function configRole(option: ConfigOption): ConfigRole {
@@ -103,3 +105,13 @@ export function parseConfigOptions(raw: unknown): ConfigOption[] {
     : []
 }
 
+
+export function resolveConfigOptions(current: unknown, snapshot: unknown, mode?: string): ConfigOption[] {
+  const live = parseConfigOptions(current)
+  const options = live.length ? live : parseConfigOptions(snapshot)
+  return mode ? options.map((option) =>
+    option.type === "select" && configRole(option) === "permissions" && option.items.some((item) => item.value === mode)
+      ? { ...option, value: mode }
+      : option,
+  ) : options
+}

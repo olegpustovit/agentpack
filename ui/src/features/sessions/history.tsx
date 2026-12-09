@@ -1,7 +1,8 @@
+import { RowSkeleton } from "@/components/kit/feedback"
 import { Link } from "@tanstack/react-router"
 import { useMachines, identityQuery } from "@/features/machines/queries"
 import { useQuery } from "@tanstack/react-query"
-import { ApiError, LOCAL } from "@/lib/api"
+import { ApiError, LOCAL, traceOf } from "@/lib/api"
 import { basename, harnessName, shortAge } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { projectDirectory } from "./git"
@@ -22,7 +23,7 @@ export function matchesFind(session: ListedSession, find: string, root?: ListedS
 export function OlderChats({ find, shown }: { find: string; shown: ReadonlySet<string> }) {
   const machines = useMachines()
   const localID = useQuery(identityQuery).data?.node.id
-  const { data, error, isPending, isFetching, hasNextPage, fetchNextPage, refetch } = useSessionHistory()
+  const { data, error, isPending, isFetchingNextPage, isFetchNextPageError, hasNextPage, fetchNextPage, refetch } = useSessionHistory()
   const rows = new Map<string, ListedSession>()
   for (const page of data?.pages ?? []) {
     for (const session of page.sessions) {
@@ -47,9 +48,9 @@ export function OlderChats({ find, shown }: { find: string; shown: ReadonlySet<s
       </ul>
       <div className="px-(--margin)">
         {error instanceof ApiError && error.status === 404 ? <p className={meta}>Update agentpack to find older chats.</p>
-          : error ? <button type="button" className={word} onClick={() => void refetch()}>Couldn't load older chats. Retry</button>
-          : isPending ? <p role="status" className={meta}>Looking further back…</p>
-          : hasNextPage && <button type="button" className={word} disabled={isFetching} onClick={() => void fetchNextPage({ cancelRefetch: false })}>Find older</button>}
+          : error ? <p role="alert">Couldn't load older chats.{" "}<button type="button" className={word} onClick={() => void (isFetchNextPageError ? fetchNextPage({ cancelRefetch: false }) : refetch())}>Retry</button>{traceOf(error) && <> · Trace {traceOf(error)}</>}</p>
+          : isPending || isFetchingNextPage ? <RowSkeleton />
+          : hasNextPage && <button type="button" className={word} onClick={() => void fetchNextPage({ cancelRefetch: false })}>Find older</button>}
       </div>
     </section>
   )

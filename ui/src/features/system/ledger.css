@@ -1,0 +1,61 @@
+/* The ledger (DESIGN.md): Settings, a machine, a project, a crew agent and Memory are typeset the same way.
+   Wide: section heads in the margin, each state before its name, each action after its subject.
+   Narrow keeps the touch rows, control trailing. Classes come from features/system/row.tsx. */
+.ledger{container:ledger/inline-size}
+.ledger .set-hover{display:none}
+/* A state in a row that also has actions (a server's On, a trigger's On) trails on narrow screens. */
+.set-state{order:1}
+/* A part head only earns its line when two or more parts hold something. */
+.vault-part>h3{display:none}
+.vault-part:has(>h3+*)~.vault-part:has(>h3+*)>h3,.vault-part:has(>h3+*):has(~.vault-part>h3+*)>h3{display:block}
+.set-slot{display:contents}
+@container ledger (max-width:599.98px){.vault-part>h3{font-weight:400}}
+
+@container ledger (min-width:600px){
+  .set-group{display:grid;grid-template-columns:136px minmax(0,1fr);column-gap:var(--s6);align-items:baseline}
+  .set-head{position:sticky;top:var(--s5);align-items:baseline}
+  .set-head>h2{flex:none;font-size:var(--t-head);line-height:var(--ctl);font-weight:650;letter-spacing:-.01em;color:var(--text)}
+  .set-line,.set-item{align-items:baseline;min-height:0;padding-block:var(--s3)}
+  .set-line>.set-label{padding-block:0}
+  .set-line>.set-ctl{column-gap:var(--s4)}
+  .set-item{flex-wrap:nowrap}
+  .set-item>[aria-haspopup]{align-self:flex-start}
+  .set-slot{display:flex;flex:none;width:7.5rem;align-items:baseline;font-size:var(--t-small)}
+  /* An empty slot still has a first line, so the row keeps its baseline. */
+  .set-slot::before{content:"\200b"}
+  .set-plain{padding-inline-start:calc(96px + var(--s4))}
+  .set-plain>.set-line>.set-label{flex:0 1 auto;min-width:0}
+
+  .set-line>.set-label,.set-item>.set-label,[data-slot=form-row]>div:first-child>div:first-child{flex:0 1 300px}
+  [data-slot=form-row]>div:first-child>div:nth-child(2){justify-content:flex-start}
+  .set-item>.set-state{order:-1;flex:none;width:96px}
+  .set-item>.set-label{min-width:0}
+  .set-line>.set-ctl{justify-content:flex-start}
+  .set-head button,[data-lead]>.set-line>.set-ctl button{justify-content:flex-start}
+
+  [data-lead]{padding-inline-start:0}
+  [data-lead]>.set-line>.set-ctl{order:-1;width:96px}
+  [data-lead]>.set-line>.set-label{flex:1 1 0}
+  [data-lead][data-indent]>.set-line>.set-label{padding-inline-start:var(--s6)}
+  [data-lead]>.set-detail{padding-inline-start:calc(96px + var(--s4))}
+  [data-lead] .set-ctl [role=switch]{flex-direction:row-reverse;justify-content:flex-end}
+  [data-lead] .set-ctl [role=switch]>span:first-child{text-align:start}
+  .set-more{margin-inline-start:calc(96px + var(--s4))}
+
+  .ledger .set-hover{display:inline-flex;opacity:0;transition:opacity var(--dur-1) var(--ease)}
+  :is(.set-row,.set-item):is(:hover,:focus-within) .set-hover{opacity:1}
+}
+@media (hover:none){.ledger .set-hover{opacity:1}}
+
+/* Its sections take turns in the Linecast cascade (motion.css) instead of feeding as one block. */
+.page .ledger{animation:none}
+.ledger>*{--i:0;animation:m-feed var(--dur-3) var(--spring) calc(var(--i) * var(--stagger)) backwards}
+.ledger>:nth-child(2){--i:1}
+.ledger>:nth-child(3){--i:2}
+.ledger>:nth-child(4){--i:3}
+.ledger>:nth-child(5){--i:4}
+.ledger>:nth-child(n+6){--i:5}
+.ledger>:has(>.page-title){animation:none}
+/* A detail drops out of its row; motion.ts holds it still unless it was opened by hand. */
+.ledger .set-detail{animation:m-drop var(--dur-2) var(--spring) backwards}
+.ledger [role=switch] span span{transition:background-color var(--dur-1) var(--ease)}

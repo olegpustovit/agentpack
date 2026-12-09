@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { RowSkeleton } from "@/components/kit/feedback"
+import { useIntent } from "@/lib/intent"
 import type { Machine } from "@/features/machines/queries"
-import { api, ApiError, routeMissing } from "@/lib/api"
+import { api, ApiError, routeMissing, traceOf } from "@/lib/api"
 import type { ProjectRow } from "@/lib/api-types"
 import { basename } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { object, string } from "@/lib/validate"
-import { isFolderPath, matchingFolders, parentFolderInput, splitFolderPath } from "./folder-path"
+import { isFolderPath, matchingFolders, parentFolderInput, splitFolderPath, withFolderSeparator } from "./folder-path"
 import { foldersQuery } from "./queries"
 import { placeKey, stubRow } from "./rules"
 import { meta, quiet } from "./galley"
@@ -23,16 +25,14 @@ export function useFolderBrowser(machine: Machine | undefined, needsUpdate: bool
   const listing = useQuery({ ...foldersQuery(machineId, dir), enabled: browsing && absolute && machine?.online === true && !needsUpdate })
   const data = listing.data
   const queryClient = useQueryClient()
-  const creation = useMutation({
-    mutationFn: async ({ machine, parent, name }: { machine: string; dir: string; parent: string; name: string }) => {
-      const created = object(await api<unknown>("/api/folders", { machine, body: { parent, name } }), "created folder")
+  const refresh = ({ machine, dir }: { machine: string; dir: string }) => void queryClient.invalidateQueries({ queryKey: foldersQuery(machine, dir).queryKey, exact: true })
+  const creation = useIntent({
+    request: async ({ machine, parent, name }: { machine: string; dir: string; parent: string; name: string }) => {
+      const created = object(await api<unknown>("/api/folders", { machine, body: { parent, name }, signal: AbortSignal.timeout(15_000) }), "created folder")
       return string(created.path, "created folder path")
     },
-    onSettled: (_, error, { machine, dir }) => {
-      if (!error || (error instanceof ApiError && error.status === 409)) {
-        void queryClient.invalidateQueries({ queryKey: foldersQuery(machine, dir).queryKey, exact: true })
-      }
-    },
+    accepted: (_, input) => refresh(input),
+    failed: (error, input) => { if (error instanceof ApiError && error.status === 409) refresh(input) },
   })
   const key = `${machineId}\0${query}`
   const choices: FolderChoice[] = []
@@ -51,15 +51,15 @@ export function useFolderBrowser(machine: Machine | undefined, needsUpdate: bool
       choices.push({ name: basename(data.path) || data.path, row: data.row, git: data.row.git?.branch, recent: recent.has(placeKey(machineId, data.path)) })
     }
     for (const entry of matchingFolders(data.entries, segment, showHidden)) {
-      const path = data.path ? withSlash(data.path) + entry.name : entry.name
-      choices.push({ ...entry, go: withSlash(dir + entry.name), recent: recent.has(placeKey(machineId, path)) })
+      const path = data.path ? withFolderSeparator(data.path) + entry.name : entry.name
+      choices.push({ ...entry, go: withFolderSeparator(dir + entry.name), recent: recent.has(placeKey(machineId, path)) })
     }
   }
   const active = selection.key === key && choices.length ? Math.min(selection.index, choices.length - 1) : 0
   return {
     active, browsing, choices, creation, listing: data, dir, segment, error, machineId, machineName,
-    showHidden, setShowHidden, loading: listing.isFetching,
-    retry: listing.isError && !(listing.error instanceof ApiError && listing.error.status === 404) ? listing.refetch : undefined,
+    showHidden, setShowHidden, listingError: listing.error,
+    retry: listing.isError && !routeMissing(listing.error) ? listing.refetch : undefined,
     moved: selection.key === key,
     select: (index: number) => setSelection({ key, index }),
     reset: () => setSelection({ key: "", index: 0 }),
@@ -71,7 +71,7 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, mac
   query: string
   setQuery: (query: string) => void
   setBrowsing: (browse: boolean) => void
-  pick: (machine: string, row: ProjectRow) => void
+  pick: (machine: string, row: ProjectRow, folderReady?: () => Promise<string>) => void
   machines: Machine[]
   onMachine: (id: string) => void
 }) {
@@ -79,10 +79,7 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, mac
   const aside = useRef<HTMLElement>(null)
   const { active, browsing, choices, creation, listing: data, dir, segment, error, machineId, machineName, moved, select, reset } = browser
   const canCreate = Boolean(!error && data?.path && segment.trim() && segment !== "." && segment !== ".." && !data.entries.some((entry) => entry.name === segment))
-  const parent = segment ? dir : parentFolderInput(dir) ?? (data?.parent ? withSlash(data.parent) : undefined)
-  const createError = creation.variables?.machine === machineId && creation.variables.dir === dir && creation.variables.name === segment
-    ? creation.error : null
-
+  const parent = segment ? dir : parentFolderInput(dir) ?? (data?.parent ? withFolderSeparator(data.parent) : undefined)
   useEffect(() => {
     if (browsing) aside.current?.querySelector("input")?.focus()
   }, [browsing])
@@ -101,15 +98,20 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, mac
   }
 
   function createFolder() {
-    if (!canCreate || !data || creation.isPending) return
-    creation.mutate({ machine: machineId, dir, parent: data.path, name: segment }, {
-      onSuccess: (path) => {
-        reset()
-        setQuery(withSlash(path))
-        pick(machineId, stubRow(path))
-      },
-      onSettled: () => requestAnimationFrame(() => aside.current?.querySelector("input")?.focus()),
-    })
+    if (!canCreate || !data) return
+    const input = { machine: machineId, dir, parent: data.path, name: segment }
+    let pending: Promise<string> | undefined
+    function folderReady() {
+      if (pending) return pending
+      pending = creation.mutateAsync(input).catch((error: unknown) => {
+        pending = undefined
+        throw error
+      })
+      return pending
+    }
+    reset()
+    pick(machineId, stubRow(withFolderSeparator(input.parent) + input.name), folderReady)
+    void folderReady().catch(() => undefined)
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -141,31 +143,30 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, mac
   return (
     <aside ref={aside} aria-label="Browse folders" className="flex shrink-0 flex-col">
       <div className="flex flex-wrap items-center gap-x-(--s4) px-(--s4)">
-        <button type="button" disabled={creation.isPending} onClick={() => setBrowsing(false)} className={quiet}>‹ Projects</button>
-        {parent && <button type="button" disabled={creation.isPending} onClick={() => setQuery(parent)} className={quiet}>Go up</button>}
+        <button type="button" onClick={() => setBrowsing(false)} className={quiet}>‹ Projects</button>
+        {parent && <button type="button" onClick={() => setQuery(parent)} className={quiet}>Go up</button>}
         {machines.filter((machine) => machines.length > 1 && machine.id !== machineId).map((machine) => (
           <button key={machine.id} type="button" onClick={() => onMachine(machine.id)} className={quiet}>on {machine.name}</button>
         ))}
       </div>
-      <input type="text" aria-label="Folder path" autoComplete="off" spellCheck={false} aria-controls={id} disabled={creation.isPending} value={query}
+      <input type="text" aria-label="Folder path" autoComplete="off" spellCheck={false} aria-controls={id} value={query}
         onChange={(event) => { reset(); setQuery(event.target.value) }} onKeyDown={onKeyDown}
         className="mx-(--s4) min-h-(--ctl) shrink-0 border-b-2 border-(--edge) bg-transparent outline-none focus:border-(--ring)" />
       <div id={id} className="py-(--s2)">
         <p aria-label="Current folder" className={cn(meta, "px-(--s4) wrap-anywhere")}>{machineName} · {data?.path ?? dir}</p>
         {error ? <>
-          <p role="alert" className="px-(--s4) py-(--s2) wrap-anywhere">{error}</p>
-          {browser.retry && <button type="button" disabled={browser.loading} onClick={() => void browser.retry?.()} className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">Retry</button>}
+          <p role="alert" className="px-(--s4) py-(--s2) wrap-anywhere">{error}{traceOf(browser.listingError) && <> · Trace {traceOf(browser.listingError)}</>}</p>
+          {browser.retry && <button type="button" onClick={() => void browser.retry?.()} className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">Retry</button>}
         </> : <>
-          {!data && <p role="status" className={cn(meta, "px-(--s4)")}>Loading folders…</p>}
+          {!data && <RowSkeleton className="mx-(--s4)" />}
           {choices.map((choice, index) => (
-            <button key={choice.name + index} id={`${id}-${index}`} type="button" aria-current={active === index || undefined} disabled={creation.isPending} onClick={() => commit(choice)}
+            <button key={choice.name + index} id={`${id}-${index}`} type="button" aria-current={active === index || undefined} onClick={() => commit(choice)}
               className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press) aria-[current]:bg-(--press)">
               <span className="min-w-0 flex-1 truncate">{!choice.go && <strong>Use this folder </strong>}{choice.name}</span>
               <span className={cn(meta, "shrink-0 truncate")}>{[choice.git, choice.recent && "project"].filter(Boolean).join(" · ")}</span>
             </button>
           ))}
-          {canCreate && <button type="button" disabled={creation.isPending} onClick={createFolder} className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">{creation.isPending ? "Creating folder…" : `Create folder “${segment}”`}</button>}
-          {createError && <p role="alert" className="px-(--s4)">{routeMissing(createError) ? `Update agentpack on ${machineName} to create folders.` : createError.message}</p>}
+          {canCreate && <button type="button" onClick={createFolder} className="flex min-h-(--ctl) w-full shrink-0 cursor-pointer items-baseline gap-(--s3) px-(--s4) py-(--s2) text-left hover:bg-(--press)">{`Create folder “${segment}”`}</button>}
           {data && !choices.length && <p className={cn(meta, "px-(--s4) wrap-anywhere")}>{segment ? `No folder starting with “${segment}”.` : "No folders here."}</p>}
           {data?.entries.some((entry) => entry.hidden) && (
             <label className={cn(meta, "flex min-h-(--ctl) items-center gap-(--s2) px-(--s4)")}>
@@ -178,8 +179,4 @@ export function FolderBrowser({ browser, query, setQuery, setBrowsing, pick, mac
       </div>
     </aside>
   )
-}
-
-function withSlash(path: string): string {
-  return /[\\/]$/.test(path) ? path : path + (/^[A-Za-z]:\\/.test(path) || path.startsWith("\\\\") ? "\\" : "/")
 }

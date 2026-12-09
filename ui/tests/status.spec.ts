@@ -13,7 +13,10 @@ test.beforeEach(async ({ page }) => {
       constructor() {
         super()
         window.addEventListener("drop-live-updates", this.drop)
-        queueMicrotask(() => this.onopen?.())
+        queueMicrotask(() => {
+          this.onopen?.()
+          document.documentElement.dataset.testEvents = "open"
+        })
       }
       close() {
         window.removeEventListener("drop-live-updates", this.drop)
@@ -24,10 +27,14 @@ test.beforeEach(async ({ page }) => {
 })
 
 test("the gateway stays reachable while live updates pause and reconnect", async ({ page }) => {
+  await page.clock.install()
   await page.goto("/sessions")
   await expect(page.getByRole("heading", { name: "Build", level: 1 })).toBeVisible()
+  await expect(page.locator("html")).toHaveAttribute("data-test-events", "open")
   await page.evaluate(() => window.dispatchEvent(new Event("drop-live-updates")))
   const status = page.getByRole("status").filter({ hasText: "live updates paused" })
+  await expect(status).toHaveCount(0)
+  await page.clock.fastForward(10_500)
   await expect(status).toBeVisible()
   await status.getByRole("button", { name: "retry" }).click()
   await expect(status).toHaveCount(0)

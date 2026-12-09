@@ -571,8 +571,10 @@ func (g *Gateway) serveGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "valid owner and repository name are required")
 		return
 	}
-	path, reuse := g.resolveProjectPath(r.Context(), network.NormalizeProjectOrigin(g.cloneURLForGitHub(owner, name)), name)
-	network.WriteJSON(w, gitHubCheckoutResponse{Path: path, Reuse: reuse})
+	readFolders(w, r, 4*time.Second, folderReadSlots, func(ctx context.Context) (gitHubCheckoutResponse, error) {
+		path, reuse := g.resolveProjectPath(ctx, network.NormalizeProjectOrigin(g.cloneURLForGitHub(owner, name)), name)
+		return gitHubCheckoutResponse{Path: path, Reuse: reuse}, ctx.Err()
+	})
 }
 
 // gitHubGitEnv injects the token only for this one git invocation against expectedCloneURL's host,
@@ -600,27 +602,32 @@ func gitHubGitEnv(remoteURL, expectedCloneURL, token string) []string {
 	}
 }
 
-func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, input *chatStartRequest) error {
+func (g *Gateway) gitHubStartIdentity(ctx context.Context, actor session.Actor, input chatStartRequest) (state.GitIdentity, error) {
 	gh := input.GitHub
-	if gh == nil {
-		return nil
-	}
 	if input.Resume != "" || input.AgentSessionID != "" {
-		return errResumeOwnFolder
+		return state.GitIdentity{}, errResumeOwnFolder
 	}
 	if actor.Chat != "" || !actor.CanStartNewFolder() || !actor.HasAccount() || actor.User == "" {
-		return errGitHubForbidden
+		return state.GitIdentity{}, errGitHubForbidden
 	}
 	if !validGitHubOwner(gh.Owner) || !validGitHubRepoName(gh.Name) {
-		return gitHubInputError("valid GitHub owner and repository name are required")
+		return state.GitIdentity{}, gitHubInputError("valid GitHub owner and repository name are required")
 	}
 	if gh.Branch != "" && !validGitBranch(gh.Branch) {
-		return gitHubInputError("invalid branch name")
+		return state.GitIdentity{}, gitHubInputError("invalid branch name")
 	}
-	identity, err := g.gitHubIdentityFor(ctx, actor.User, gh.Account)
+	return g.gitHubIdentityFor(ctx, actor.User, gh.Account)
+}
+
+func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, input *chatStartRequest) error {
+	if input.GitHub == nil {
+		return nil
+	}
+	identity, err := g.gitHubStartIdentity(ctx, actor, *input)
 	if err != nil {
 		return err
 	}
+	gh := input.GitHub
 	if !gitAvailable() {
 		return &gitHubCheckoutError{errors.New("git is not installed on this machine")}
 	}
@@ -632,11 +639,7 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 	}
 	top, reuse, err := g.ensureProjectCheckout(ctx, origin, "", gh.Name, gitHubGitEnv(origin, origin, token), cloneArgs)
 	if err != nil {
-		safeErr := errors.New(redactToken(err.Error(), token))
-		if event := obs.From(ctx); event != nil {
-			event.Fail(safeErr)
-		}
-		return &gitHubCheckoutError{safeErr}
+		return &gitHubCheckoutError{errors.New(redactToken(err.Error(), token))}
 	}
 	if reuse && gh.Branch != "" {
 		// An existing checkout on another branch is never switched: the chat gets its own worktree.
@@ -647,11 +650,7 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 		}
 		if input.Worktree == "new" {
 			if err := fetchGitHubBranch(ctx, top, origin, token, gh.Branch); err != nil {
-				safeErr := errors.New(redactToken(err.Error(), token))
-				if event := obs.From(ctx); event != nil {
-					event.Fail(safeErr)
-				}
-				return &gitHubCheckoutError{safeErr}
+				return &gitHubCheckoutError{errors.New(redactToken(err.Error(), token))}
 			}
 			input.worktreeBase = "refs/remotes/origin/" + gh.Branch
 			// The main folder's uncommitted changes belong to its own branch, not this one.

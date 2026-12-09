@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
@@ -66,7 +67,7 @@ func (worker *WorkerHTTP) reloadLater() {
 
 // reloadLostAgent replaces an agent that lost its session right away: nothing runs that a reload
 // could cut off. Pending survives a failed reload, so the next prompt retries it.
-func (worker *WorkerHTTP) reloadLostAgent() {
+func (worker *WorkerHTTP) reloadLostAgent(recoverTurn bool) {
 	obs.Go("worker.replace_lost_agent", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
@@ -75,7 +76,16 @@ func (worker *WorkerHTTP) reloadLostAgent() {
 			event.Fail(err)
 			event.End()
 		}
-		_ = worker.Restart(ctx, rand.Text())
+		if err := worker.Restart(ctx, rand.Text()); err == nil && recoverTurn {
+			next := worker.conversationSession()
+			if next != nil && next.historyRepaired {
+				if _, _, err := next.Submit(ctx, acp.PromptInput{Text: historyRecoveryPrompt}, false); err != nil {
+					event := worker.observe(ctx, "resume_repaired_turn")
+					event.Fail(err)
+					event.End()
+				}
+			}
+		}
 	})
 }
 

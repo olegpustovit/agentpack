@@ -236,11 +236,19 @@ func gitRemoteOwner(remote string) string {
 
 func gitIdentityBinding(bindings []state.GitIdentityBinding, directory, node, remote string) state.GitIdentityBinding {
 	var folder, repo, owner state.GitIdentityBinding
+	github := strings.HasPrefix(remote, "github.com/")
+	if github {
+		remote = strings.ToLower(remote)
+	}
 	remoteOwner := gitRemoteOwner(remote)
 	for _, b := range bindings {
+		target := b.Target
+		if github {
+			target = strings.ToLower(target)
+		}
 		switch b.Scope {
 		case "folder":
-			if b.NodeID != node || len(b.Target) <= len(folder.Target) {
+			if directory == "" || b.NodeID != node || len(b.Target) <= len(folder.Target) {
 				continue
 			}
 			rel, err := filepath.Rel(b.Target, directory)
@@ -248,11 +256,11 @@ func gitIdentityBinding(bindings []state.GitIdentityBinding, directory, node, re
 				folder = b
 			}
 		case "repo":
-			if b.Target == remote && remote != "" && b.NodeID == "" {
+			if target == remote && remote != "" && b.NodeID == "" {
 				repo = b
 			}
 		case "owner":
-			if b.Target == remoteOwner && remoteOwner != "" && b.NodeID == "" {
+			if target == remoteOwner && remoteOwner != "" && b.NodeID == "" {
 				owner = b
 			}
 		}
@@ -276,13 +284,15 @@ func (g *Gateway) ResolveGitIdentity(ctx context.Context, account string, info s
 }
 
 func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info session.SessionInfo, details bool) (ResolvedGitIdentity, state.GitIdentity, error) {
-	resolved := ResolvedGitIdentity{Via: "machine"}
+	resolved := ResolvedGitIdentity{Via: "machine", Remote: info.ProjectOrigin}
 	var empty state.GitIdentity
 	if info.Transport == "shell" {
 		return resolved, empty, nil
 	}
 	if details && filepath.IsAbs(info.Directory) {
-		resolved.Remote = gitIdentityRemote(ctx, info.Directory)
+		if resolved.Remote == "" {
+			resolved.Remote = gitIdentityRemote(ctx, info.Directory)
+		}
 		resolved.RepoEmail, _ = gitLine(ctx, info.Directory, "config", "--local", "--get", "user.email")
 		if !validGitIdentityEmail(resolved.RepoEmail) {
 			resolved.RepoEmail = ""
@@ -299,19 +309,34 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 		if err != nil {
 			return resolved, empty, err
 		}
-		if len(bindings) != 0 && filepath.IsAbs(info.Directory) {
-			if !details {
+		directory, node := "", info.NodeID
+		if filepath.IsAbs(info.Directory) {
+			if !details && resolved.Remote == "" {
 				resolved.Remote = gitIdentityRemote(ctx, info.Directory)
 			}
-			node := info.NodeID
-			if node == "" {
-				node, err = g.nodeID(ctx)
-				if err != nil {
-					return resolved, empty, err
+			if len(bindings) != 0 {
+				directory = g.gitIdentityProject(ctx, info)
+				if node == "" {
+					node, err = g.nodeID(ctx)
+					if err != nil {
+						return resolved, empty, err
+					}
 				}
 			}
-			if b := gitIdentityBinding(bindings, g.gitIdentityProject(ctx, info), node, resolved.Remote); b.Scope != "" {
-				resolved.Identity, resolved.Via, resolved.Target = b.IdentityID, b.Scope, b.Target
+		}
+		if b := gitIdentityBinding(bindings, directory, node, resolved.Remote); b.Scope != "" {
+			resolved.Identity, resolved.Via, resolved.Target = b.IdentityID, b.Scope, b.Target
+		} else if path, github := strings.CutPrefix(resolved.Remote, "github.com/"); github {
+			login, _, _ := strings.Cut(path, "/")
+			identities, err := creds.GitIdentities(ctx, account)
+			if err != nil {
+				return resolved, empty, err
+			}
+			for _, identity := range identities {
+				if strings.EqualFold(login, identity.Secret.GHLogin) {
+					resolved.Identity, resolved.Via, resolved.Target = identity.ID, "github", identity.Secret.GHLogin
+					return resolved, identity, nil
+				}
 			}
 		}
 		if resolved.Via == "machine" {

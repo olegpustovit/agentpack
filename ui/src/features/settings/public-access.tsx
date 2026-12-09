@@ -1,17 +1,18 @@
 import { useState } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Check, Copy, X } from "lucide-react"
-import { Banner, Spinner } from "@/components/kit/feedback"
+import { useQueryClient } from "@tanstack/react-query"
+import { Check, X } from "lucide-react"
+import { Working } from "@/components/kit/feedback"
 import { FieldError, FormRow } from "@/components/kit/forms"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
-import { apiLines, errorText } from "@/lib/api"
-import type { PublicAccess, Settings } from "@/lib/api-types"
+import { OnOff, Row, Word } from "@/features/system/row"
+import { errorText, request, traceOf } from "@/lib/api"
+import type { PublicAccess } from "@/lib/api-types"
+import { useIntent } from "@/lib/intent"
 import { useCopied } from "@/lib/hud"
 import { settingsQuery } from "./queries"
 
-type CheckResult = { check: string; ok: boolean; detail: string }
+import { publicProbeResult } from "./model"
 
 const checks = [
   ["reachable", "Reachable"],
@@ -20,159 +21,131 @@ const checks = [
   ["mcp", "MCP sign-in works"],
 ] as const
 
-export function publicHost(origin: string): string {
+function publicHost(origin: string): string {
   return origin.replace(/^https:\/\//, "")
 }
 
-// Shown above the Sharing fields while off, once a proxy or Funnel forwards to this gateway.
-export function PublicAccessBanner({ access }: { access: PublicAccess | undefined }) {
-  if (!access || access.enabled || !access.candidate) return null
-  return (
-    <Banner className="mb-(--s5) border-b-0 bg-(--accent-soft)">
-      Detected <b>{publicHost(access.candidate)}</b> forwarding to this gateway. Check the address if you own the domain.
-    </Banner>
-  )
-}
-
-export function PublicAccessRows({ access, canManage }: { access: PublicAccess; canManage: boolean }) {
+export function PublicAccessRow({ access, canManage }: { access: PublicAccess; canManage: boolean }) {
   const queryClient = useQueryClient()
-  const [results, setResults] = useState<CheckResult[] | null>(null)
   const [verified, setVerified] = useState<{ requested: string; origin: string }>()
-  // A catch-all proxy can't tell us the address, so the owner types it; the checks still verify it.
   const [typed, setTyped] = useState("")
+  const [open, setOpen] = useState(false)
   const typedHost = typed.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "")
   const origin = access.candidate ?? (access.catch_all && typedHost ? `https://${typedHost}` : undefined)
-  const change = useMutation({
-    mutationFn: async ({ action, address }: { action: "check" | "enable" | "disable"; address?: string }) => {
-      setVerified(undefined)
-      setResults(action === "disable" ? null : [])
-      let status: PublicAccess | undefined
-      let verifiedOrigin: string | undefined
-      let failure = ""
-      let failedCheck = false
-      await apiLines("/api/settings/public", {
-        enabled: action !== "disable",
-        origin: address,
-        ...(action === "check" ? { check_only: true } : {}),
-      }, (line) => {
-        if (!line || typeof line !== "object") return
-        if ("check" in line) {
-          const check = line as CheckResult
-          if (!check.ok) failedCheck = true
-          setResults((old) => [...(old ?? []), check])
-        }
-        if ("public" in line) status = line.public as PublicAccess
-        if ("verified_origin" in line && typeof line.verified_origin === "string") verifiedOrigin = line.verified_origin
-        if ("error" in line && typeof line.error === "string") failure = line.error
+  const change = useIntent({
+    scope: { id: "public-access" },
+    request: async ({ action, address }: { action: "check" | "enable" | "disable"; address?: string }) => {
+      const { res, text } = await request("/api/settings/public", {
+        signal: AbortSignal.timeout(30_000),
+        body: { enabled: action !== "disable", origin: address, ...(action === "check" ? { check_only: true } : {}) },
       })
-      if (failure) throw new Error(failure)
-      if ((action !== "check" || !verifiedOrigin) && !status && !failedCheck) {
-        throw new Error("The gateway did not finish. Check the address and try again.")
+      return { ...publicProbeResult(text, action), trace: res.headers.get("X-Agentpack-Trace") }
+    },
+    apply: ({ action }) => {
+      if (action !== "disable") return
+      const key = settingsQuery.queryKey
+      void queryClient.cancelQueries({ queryKey: key })
+      queryClient.setQueryData(key, (old) => old && { ...old, public: { ...access, enabled: false } })
+      return () => queryClient.setQueryData(key, (old) => old && { ...old, public: access })
+    },
+    accepted: ({ status, verifiedOrigin, failure }, { action, address }) => {
+      setVerified(action === "check" && address && verifiedOrigin && !failure ? { requested: address, origin: verifiedOrigin } : undefined)
+      if (status) queryClient.setQueryData(settingsQuery.queryKey, (old) => old && { ...old, public: status })
+      else if (action === "disable") {
+        queryClient.setQueryData(settingsQuery.queryKey, (old) => old && { ...old, public: access })
+        void queryClient.invalidateQueries({ queryKey: settingsQuery.queryKey })
       }
-      return { status, verified: action === "check" && address && verifiedOrigin ? { requested: address, origin: verifiedOrigin } : undefined }
     },
-    onSuccess: ({ status, verified: checked }) => {
-      setVerified(checked)
-      if (status) queryClient.setQueryData<Settings>(settingsQuery.queryKey, (old) => old && { ...old, public: status })
-    },
+    failed: () => {},
   })
-  const checking = change.isPending && change.variables?.action !== "disable"
+  const checking = change.isPending && change.input?.action !== "disable"
+  const shown = !change.isPending && (change.input?.address === origin || change.input?.action === "disable")
+  const results = shown ? change.data?.checks : undefined
+  const failure = shown ? change.data?.failure ?? (change.error && errorText(change.error)) : undefined
+  const trace = shown ? change.data?.trace ?? traceOf(change.error) : undefined
   const checked = verified?.requested === origin ? verified : undefined
-  const unavailable = change.isPending || access.pinned || !canManage
-  const label = checking
-    ? `Checking ${origin ? publicHost(origin) : "the address"}… Access is off`
-    : access.enabled
-      ? `On · ${access.origin}`
-      : checked
-        ? `Off · ${publicHost(checked.origin)} passed its checks`
-        : "Off. Only this machine and your tailnet can reach it"
+  const unavailable = access.pinned || !canManage
+  const note = access.pinned
+    ? <><code>AGENTPACK_PUBLIC_URL</code> manages this setting.</>
+    : !canManage
+      ? "Only the gateway owner can change public access."
+      : access.enabled
+        ? access.origin
+        : checked
+          ? `${publicHost(checked.origin)} passed its checks`
+          : access.candidate
+            ? "A proxy forwards here: check the address"
+            : "Only this machine and your tailnet can reach it"
+  function start(input: NonNullable<typeof change.input>) {
+    if (change.isPending && change.input?.action === input.action && change.input.address === input.address) return
+    change.mutate(input)
+  }
+  const setup = !access.enabled && !unavailable && (open || change.isPending || !!results || !!failure)
+  const detail = (setup || failure) ? <div className="flex min-w-0 flex-col items-start gap-(--s3) py-(--s3)">
+    {setup && access.catch_all && (
+      <Input
+        aria-label="Public address"
+        placeholder="agentpack.example.com"
+        value={typed}
+        onChange={(event) => setTyped(event.currentTarget.value)}
+        className="w-64 max-w-full"
+      />
+    )}
+    {setup && origin && !checked && <Button onClick={() => start({ action: "check", address: origin })}>Check address</Button>}
+    {setup && checked && (
+      <>
+        <p className="text-(length:--fs-sm) text-(--fg2)">Enable access to make the sign-in page and MCP endpoint at {publicHost(checked.origin)} reachable from the internet. Gateway data and MCP operations still require sign-in.</p>
+        <Button variant="primary" onClick={() => start({ action: "enable", address: checked.origin })}>Enable access</Button>
+      </>
+    )}
+    {checking && <Working label="Checking HTTPS" since={change.submittedAt} />}
+    {!!results?.length && (
+      <ul className="grid gap-(--s2) text-(length:--fs-sm)" aria-label="Public access checks">
+        {checks.map(([id, title]) => {
+          const result = results.find((item) => item.check === id)
+          if (!result) return null
+          return (
+            <li key={id} className="flex items-center gap-(--s3)">
+              {result.ok ? (
+                <Check aria-label="Passed" className="size-(--fs) text-(--ok-word)" />
+              ) : (
+                <X aria-label="Failed" className="size-(--fs) text-(--danger-word)" />
+              )}
+              <span>{title}</span>
+              <span className="text-(--fg3)">{result.detail}</span>
+            </li>
+          )
+        })}
+      </ul>
+    )}
+    {setup && !checking && !results && !checked && (
+      <p className="m-0 max-w-[60ch] text-(length:--fs-xs) text-(--fg2)">
+        {access.candidate
+          ? "Check the detected address before opening the sign-in page and MCP endpoint to the internet."
+          : access.catch_all
+            ? "Your proxy forwards any host name, so the address isn't suggested. Type your own; it is checked before anything opens."
+            : "Put an HTTPS proxy or Tailscale Funnel in front of this gateway and open its address once; it appears here."}
+      </p>
+    )}
+    {failure && <div className="flex flex-wrap items-center gap-(--s3)">
+      <FieldError>{failure} {trace && <code>{trace}</code>}</FieldError>
+      <Button size="sm" onClick={() => change.input && start(change.input)}>Retry</Button>
+    </div>}
+  </div> : access.enabled && access.origin ? <McpAddress address={`${access.origin}/mcp`} /> : undefined
   return (
-    <>
-      <FormRow label="Public access" htmlFor="public-access" description={<span role="status" className="break-all">{label}</span>} detail={<>
-        {access.catch_all && !access.enabled && (
-          <Input
-            aria-label="Public address"
-            placeholder="agentpack.example.com"
-            value={typed}
-            disabled={unavailable}
-            onChange={(event) => {
-              setTyped(event.currentTarget.value)
-              setVerified(undefined)
-              setResults(null)
-              change.reset()
-            }}
-            className="w-64 max-w-full"
-          />
-        )}
-        {!access.enabled && origin && canManage && !access.pinned && !checked && (
-          <Button disabled={unavailable} onClick={() => change.mutate({ action: "check", address: origin })}>
-            {checking ? "Checking…" : "Check address"}
-          </Button>
-        )}
-        {access.pinned && <p className="basis-full text-(length:--fs-sm) text-(--fg2)"><code>AGENTPACK_PUBLIC_URL</code> manages this setting.</p>}
-        {!canManage && !access.pinned && <p className="basis-full text-(length:--fs-sm) text-(--fg2)">Only the gateway owner can change public access.</p>}
-        {checked && !access.enabled && (
-          <>
-            <p className="basis-full text-(length:--fs-sm) text-(--fg2)">Enable access to make the sign-in page and MCP endpoint at {publicHost(checked.origin)} reachable from the internet. Gateway data and MCP operations still require sign-in.</p>
-            <Button variant="primary" disabled={unavailable} onClick={() => change.mutate({ action: "enable", address: checked.origin })}>Enable access</Button>
-          </>
-        )}
-        {results && (
-          <ul className="grid basis-full gap-(--s2) text-(length:--fs-sm)" aria-label="Public access checks">
-            {checks.map(([id, title]) => {
-              const result = results.find((item) => item.check === id)
-              const failedEarlier = !result && results.some((item) => !item.ok)
-              if (failedEarlier || !checking && !result) return null
-              return (
-                <li key={id} className="flex items-center gap-(--s3)">
-                  {!result ? (
-                    <Spinner className="text-(--fg3)" />
-                  ) : result.ok ? (
-                    <Check aria-label="Passed" className="size-(--fs) text-(--ok-word)" />
-                  ) : (
-                    <X aria-label="Failed" className="size-(--fs) text-(--danger-word)" />
-                  )}
-                  <span>{title}</span>
-                  {result && <span className="text-(--fg3)">{result.detail}</span>}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        {!results && !access.enabled && !checked && (
-            <p className="m-0 max-w-[60ch] text-(length:--fs-xs) text-(--fg2)">
-              {access.candidate
-                ? "Check the detected address before opening the sign-in page and MCP endpoint to the internet."
-                : access.catch_all
-                  ? "Your proxy forwards any host name, so the address isn't suggested. Type your own; it is checked before anything opens."
-                  : "Put an HTTPS proxy or Tailscale Funnel in front of this gateway and open its address once; it appears here."}
-            </p>
-        )}
-        {change.error && <FieldError>{errorText(change.error)}</FieldError>}
-      </>}>
-        <Switch
-          id="public-access"
-          checked={access.enabled}
-          disabled={unavailable || !access.enabled}
-          onCheckedChange={(next) => { if (!next) change.mutate({ action: "disable" }) }}
-        />
-      </FormRow>
-      {access.enabled && access.origin && <McpAddress address={`${access.origin}/mcp`} />}
-    </>
+    <Row lead label="Public access" note={<span role="status" className="break-all">{note}</span>} detail={detail}>
+      {/* Turning on needs a checked address first, so Off → On opens the setup instead of switching. */}
+      <OnOff label="Public access" on={access.enabled} busy={change.isPending && change.input?.action === "disable"}
+        onChange={unavailable ? undefined : () => access.enabled ? start({ action: "disable" }) : setOpen(!open)} />
+    </Row>
   )
 }
 
 function McpAddress({ address }: { address: string }) {
   const [copied, copy] = useCopied()
   return (
-    <FormRow label="MCP address" description={<>
-      <code className="font-(family-name:--mono) text-(--fg)">{address}</code>
-      <span className="block">Paste it into Claude.ai, ChatGPT, Claude Code or codemode. They sign in through this gateway.</span>
-    </>}>
-      <Button onClick={() => copy(address, "Couldn't copy. Select the address and copy it manually.")}>
-        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-        {copied ? "Copied" : "Copy"}
-      </Button>
+    <FormRow label="MCP address" description={<code className="font-(family-name:--mono) break-all text-(--fg)">{address}</code>}>
+      <Word onClick={() => copy(address, "Couldn't copy. Select the address and copy it manually.")}>{copied ? "Copied" : "Copy"}</Word>
     </FormRow>
   )
 }

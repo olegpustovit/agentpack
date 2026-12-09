@@ -92,15 +92,18 @@ test("New session claims a Cursor CLI chat together with its first message", asy
     error: "",
   }
   await page.route("**/api/projects", (route) => route.fulfill({ json: [project] }))
-  const starting = { ...sessions[0], id: "s9", harness: "agent", transport: "acp", conversation_state: "starting", state: terminal(false) }
+  let id = ""
+  const starting = { ...sessions[0], harness: "agent", transport: "acp", conversation_state: "starting", state: terminal(false) }
   // Only the POST is answered here; GET falls through to the shared sessions mock.
   await page.route(/\/api\/sessions(\?.*)?$/, (route) => {
     if (route.request().method() !== "POST") return route.fallback()
-    reply = [...sessions, starting]
-    return route.fulfill({ json: starting })
+    id = route.request().postDataJSON().id
+    const claimed = { ...starting, id }
+    reply = [...sessions, claimed]
+    return route.fulfill({ json: claimed })
   })
-  await page.route("**/api/sessions/s9/conversation", (route) => route.fulfill({
-    body: '{"seq":1,"ts":1,"kind":"queued_prompt","payload":{"queueId":"new-chat","text":{"text":"tidy the overlay"}}}\n',
+  await page.route((url) => url.pathname === "/api/sessions/" + id + "/conversation", (route) => route.fulfill({
+    body: JSON.stringify({ seq: 1, ts: 1, kind: "queued_prompt", payload: { queueId: id.slice("session-".length), text: { text: "tidy the overlay" } } }) + "\n",
     contentType: "application/x-ndjson",
   }))
 
@@ -112,7 +115,8 @@ test("New session claims a Cursor CLI chat together with its first message", asy
   await page.getByRole("button", { name: "Start" }).click()
   const body = (await posted).postDataJSON()
   expect(body).toMatchObject({ directory: "/home/oleg/agentpack", harness: "agent", first_message: "tidy the overlay" })
-  await expect(page.getByRole("list", { name: "Queued messages" })).toContainText("tidy the overlay")
+  await expect(page.locator('[data-slot="user-bubble"]').getByText("tidy the overlay")).toBeVisible()
+  await expect(page.getByLabel("Conversation", { exact: true }).locator('[data-slot="thread-working"]')).toContainText("Starting Cursor CLI")
 })
 
 test("New session browses and starts in an unlisted folder using the keyboard", async ({ page }) => {
@@ -128,7 +132,7 @@ test("New session browses and starts in an unlisted folder using the keyboard", 
   const browse = page.getByRole("button", { name: "Browse folders…" })
   await browse.click()
   const field = page.getByRole("textbox", { name: "Folder path" })
-  await expect(page.getByRole("alert")).toHaveText("Update Agentpack on Old gateway to browse its folders")
+  await expect(page.getByRole("alert")).toHaveText(/Update Agentpack on Old gateway to browse its folders · Trace [a-f0-9]+/)
   await field.press("Escape")
   await expect(page.getByRole("textbox", { name: "Filter project" })).toBeVisible()
   await browse.click()
@@ -385,6 +389,8 @@ test("the palette names what Close stops before sending the request", async ({ p
   await cancel.click()
   await expect(alert).toBeHidden()
   expect(requests).toEqual([])
+  await openPalette(page)
+  await page.getByRole("combobox", { name: "Search sessions and commands" }).fill("Close session")
   await close.click()
   await alert.getByRole("button", { name: "Stop and Close" }).click()
   await expect.poll(() => requests).toEqual([{ action: "close", body: { closed: true } }])
@@ -397,8 +403,8 @@ test("the palette names what Close stops before sending the request", async ({ p
 })
 
 test("a chat's row menu switches agentpack tools, and its count word opens the chats its agent started", async ({ page }) => {
-  const chat = { ...sessions[0], id: "c1", name: "lead", transport: "acp", conversation_state: "idle", tools: true }
-  const helper = { ...chat, id: "c2", name: "helper", harness: "codex", parent_id: "c1", conversation_state: "working", started_by: { kind: "browser", user: "oleg@", agent: "claude" } }
+  const chat = { ...sessions[0], id: "c1", name: "lead", transport: "acp", conversation_state: "working", tools: true }
+  const helper = { ...chat, id: "c2", name: "helper", harness: "codex", parent_id: "c1", started_by: { kind: "browser", user: "oleg@", agent: "claude" } }
   reply = [helper, sessions[1], chat]
   const bodies: unknown[] = []
   await page.route("**/api/sessions/c1/tools", (route) => {
@@ -409,7 +415,13 @@ test("a chat's row menu switches agentpack tools, and its count word opens the c
   const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
   await expect(rows).toHaveCount(2)
   await page.getByRole("button", { name: "1 chat" }).click()
-  await expect(rows.filter({ hasText: "helper" })).toContainText("Codex · working")
+  await expect(rows.filter({ hasText: "helper" })).toContainText("Codex · ")
+  for (const name of ["lead", "helper"]) {
+    const status = rows.filter({ hasText: name }).getByRole("status")
+    await expect(status.locator(".progress-line")).toBeVisible()
+    await expect(status.getByText("Working", { exact: true })).toHaveCSS("position", "absolute")
+    await expect(status.getByText("Working", { exact: true })).toHaveCSS("clip-path", "inset(50%)")
+  }
   await expect(rows).toHaveCount(3)
   await rows.filter({ hasText: "lead" }).click({ button: "right" })
   const toggle = page.getByRole("menuitemcheckbox", { name: "agentpack Tools" })
@@ -520,7 +532,7 @@ test("Resume omits the draft and Resume and send queues the previewed text", asy
   expect(bodies[1]).toMatchObject({ agent_session_id: "native-1", first_message: message })
 })
 
-test("reviewed launch keeps the form until accepted and focuses a rejected worktree", async ({ page }) => {
+test("reviewed launch keeps the message in the chat when worktree preparation fails", async ({ page }) => {
   const directory = sessions[0]!.directory
   const existing = "/home/oleg/.local/share/agentpack/worktrees/0123456789abcdef/fix-login"
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(directory, [], { git: { head: "abc", branch: "main", dirty: 0 } })] }))
@@ -529,29 +541,55 @@ test("reviewed launch keeps the form until accepted and focuses a rejected workt
   ] } }))
   let release!: () => void
   const wait = new Promise<void>((resolve) => { release = resolve })
+  let id = ""
+  let retried = ""
+  const trace = "0123456789abcdef0123456789abcdef"
+  const stopped = () => ({ ...sessions[0], id, transport: "acp", state: { ...terminal(false), interactive: false, exit_code: 1 } })
   await page.route(/\/api\/sessions(\?.*)?$/, async (route) => {
     if (route.request().method() !== "POST") return route.fallback()
+    const retry = new URL(route.request().url()).searchParams.get("retry_start")
+    if (retry) {
+      retried = retry
+      expect(route.request().postDataJSON()).toEqual({ id })
+      const starting = { ...stopped(), conversation_state: "starting" }
+      reply = [starting]
+      return route.fulfill({ json: starting })
+    }
     expect(route.request().postDataJSON()).toMatchObject({ directory, worktree: existing, first_message: "Keep this draft" })
+    id = route.request().postDataJSON().id
     await wait
-    await route.fulfill({ status: 422, json: { field: "worktree", error: "This worktree was removed. Choose another." } })
+    const failed = { ...stopped(), ended_at: twoHoursAgo }
+    reply = [failed]
+    return route.fulfill({ json: failed })
   })
+  await page.route((url) => url.pathname === "/api/sessions/" + id + "/conversation", (route) => route.fulfill({
+    body: [
+      { seq: 1, ts: 1, kind: "queued_prompt", payload: { queueId: id.slice("session-".length), text: { text: "Keep this draft" } } },
+      { seq: 2, ts: 2, kind: "notice", payload: { severity: "error", code: "start_preparation_failed", title: "Could not start Claude", description: "This worktree was removed.", trace_id: trace } },
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+    contentType: "application/x-ndjson",
+  }))
   await page.goto("/sessions?new=1")
   const sheet = page.getByRole("form", { name: "New chat" })
   const draft = sheet.getByRole("textbox", { name: "First message" })
   await draft.fill("Keep this draft")
-  await newChatPicker(page, "Branch").click()
-  const worktree = page.getByRole("dialog", { name: "Branch" }).getByRole("button", { name: /fix\/login-loop/ })
-  await worktree.click()
+  const workspace = newChatPicker(page, "Branch")
+  await workspace.click()
+  await page.getByRole("dialog", { name: "Branch" }).getByRole("button", { name: /^fix\/login-loop/ }).click()
   await expect(sheet.getByText(/Shares fix\/login-loop/)).toBeVisible()
-  const beforeLaunch = page.url()
-  await sheet.getByRole("button", { name: "Start" }).click()
-  await expect(sheet.getByText("Starting on host-a…")).toBeVisible()
-  await expect(page).toHaveURL(beforeLaunch)
-  release()
-  await expect(sheet.getByRole("alert")).toHaveText("This worktree was removed. Choose another.")
-  await expect(sheet.getByRole("alert").locator("..")).toBeFocused()
-  await expect(draft).toHaveValue("Keep this draft")
-  await expect(sheet.getByText(/Shares fix\/login-loop/)).toBeVisible()
+  try {
+    await sheet.getByRole("button", { name: "Start" }).click()
+    await expect(sheet).toBeHidden()
+    await expect(page.locator("[data-slot=user-bubble]").filter({ hasText: "Keep this draft" })).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.getByText("This worktree was removed.")).toBeVisible()
+  await expect(page.getByText("Trace " + trace)).toBeVisible()
+  await expect(page.locator("[data-slot=user-bubble]").filter({ hasText: "Keep this draft" })).toBeVisible()
+  await page.getByRole("main").getByRole("button", { name: "Retry", exact: true }).click()
+  await expect.poll(() => retried).toBe(trace)
+  await expect(page).toHaveURL("/sessions/local/" + id)
 })
 
 test("an interrupted chat launch checks the claimed ID without posting again", async ({ page }) => {
@@ -571,24 +609,26 @@ test("an interrupted chat launch checks the claimed ID without posting again", a
   const sheet = page.getByRole("form", { name: "New chat" })
   await sheet.getByRole("textbox", { name: "First message" }).fill("Check the project")
   await sheet.getByRole("button", { name: "Start", exact: true }).click()
-  await expect(sheet.getByRole("alert")).toContainText("Launch outcome unknown")
-  await expect(sheet.getByRole("button", { name: "Start", exact: true })).toHaveCount(0)
-  await sheet.getByRole("button", { name: "Check host-a" }).click()
+  await expect(sheet).toBeHidden()
+  await expect(page.getByRole("textbox", { name: /message/i })).toBeEditable()
   expect(launchIDs).toHaveLength(1)
   expect(launchIDs[0]).toMatch(/^session-[a-f0-9]{32}$/)
   await expect(page).toHaveURL(`/sessions/local/${launchIDs[0]}`)
   await expect(sheet).toBeHidden()
 })
 
-test("launch checks installation and signs in on the chosen machine without losing the draft", async ({ page }) => {
+test("launch checks installation and signs in on the chosen machine without losing the message", async ({ page }) => {
   const machine = "birch"
   const directory = "/srv/teams/web"
+  const message = "Keep the draft across login"
+  const methods = [{ id: "chatgpt", label: "ChatGPT account" }]
   let signedIn = false
+  let id = ""
   await page.route("**/api/nodes", (route) => route.fulfill({ json: [{ id: machine, name: machine, online: true }] }))
   await page.route((url) => url.pathname === "/api/projects" && url.searchParams.get("node") === machine,
     (route) => route.fulfill({ json: [projectRow(directory)] }))
   await page.route("**/api/agents?node=birch", (route) => route.fulfill({ json: { agents: [
-    { harness: "codex", installed: true, signed_in: signedIn, methods: [{ id: "chatgpt", label: "ChatGPT account" }] },
+    { harness: "codex", installed: true, signed_in: signedIn, methods },
     { harness: "agent", installed: false, signed_in: false },
   ] } }))
   await page.route("**/api/agents/codex/login?node=birch", (route) => {
@@ -597,22 +637,41 @@ test("launch checks installation and signs in on the chosen machine without losi
   })
   await page.route("**/api/agents/codex/login/agent-sign-in?node=birch", (route) => {
     signedIn = true
+    reply = [{ ...sessions[1], node_id: machine, id, directory, transport: "acp", conversation_state: "working", state: terminal(true) }]
     return route.fulfill({ json: { id: "agent-sign-in", state: "done" } })
   })
+  await page.route(/\/api\/sessions(\?.*)?$/, (route) => {
+    if (route.request().method() !== "POST") return route.fallback()
+    const body = route.request().postDataJSON()
+    expect(new URL(route.request().url()).searchParams.get("node")).toBe(machine)
+    expect(body).toMatchObject({ directory, first_message: message, harness: "codex" })
+    id = body.id
+    const stopped = { ...sessions[1], node_id: machine, id, directory, transport: "acp", ended_at: twoHoursAgo, state: { ...terminal(false), interactive: false } }
+    reply = [stopped]
+    return route.fulfill({ json: stopped })
+  })
+  await page.route((url) => url.pathname === "/api/sessions/" + id + "/conversation", (route) => route.fulfill({
+    body: [
+      { seq: 1, ts: 1, kind: "queued_prompt", payload: { queueId: id.slice("session-".length), text: { text: message } } },
+      { seq: 2, ts: 2, kind: "notice", payload: { severity: "error", code: "auth_required", harness: "codex", methods } },
+      ...(signedIn ? [{ seq: 3, ts: 3, kind: "agent_message_chunk", payload: { text: { text: "I can review this now." } } }] : []),
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+    contentType: "application/x-ndjson",
+  }))
   await page.goto(`/sessions?new=1&machine=${machine}&folder=${encodeURIComponent(directory)}`)
   const sheet = page.getByRole("form", { name: "New chat" })
   const draft = sheet.getByRole("textbox", { name: "First message" })
-  await sheet.getByRole("button", { name: /^Agent:/ }).click()
+  await newChatPicker(page, "Agent").click()
   await expect(page.getByRole("dialog", { name: "Agent" }).getByRole("button", { name: /^Cursor CLI/ })).toHaveCount(0)
   await page.keyboard.press("Escape")
-  await draft.fill("Keep the draft across login")
-  await sheet.getByRole("button", { name: "Sign in…", exact: true }).click()
-  const signIn = page.getByRole("dialog", { name: "Sign in to Codex" })
+  await draft.fill(message)
+  await sheet.getByRole("button", { name: "Start" }).click()
+  await expect(sheet).toBeHidden()
+  const signIn = page.getByRole("group", { name: "Sign in to Codex" })
+  await expect(page.getByRole("list", { name: "Queued messages" })).toContainText(message)
   await signIn.getByRole("button", { name: "Sign in with ChatGPT account" }).click()
-  await expect(signIn.getByRole("status")).toHaveText("Signed in to Codex on birch")
-  await signIn.getByRole("button", { name: "Back" }).click()
-  await expect(draft).toHaveValue("Keep the draft across login")
-  await expect(sheet.getByRole("button", { name: "Start" })).toBeEnabled()
+  await expect(page.getByText("I can review this now.")).toBeVisible()
+  await expect(page.getByRole("textbox", { name: /message/i })).toBeEditable()
 })
 
 test("folder recovery stays on the selected machine and can reveal hidden folders", async ({ page }) => {
@@ -632,7 +691,7 @@ test("folder recovery stays on the selected machine and can reveal hidden folder
   await browse.click()
   const path = page.getByRole("textbox", { name: "Folder path" })
   await path.fill("/srv/missing/")
-  await expect(page.getByRole("alert")).toHaveText("No folder /srv/missing/ on birch.")
+  await expect(page.getByRole("alert")).toHaveText(/No folder \/srv\/missing\/ on birch\. · Trace [a-f0-9]+/)
   await page.getByRole("button", { name: "Go up" }).click()
   await expect(path).toHaveValue("/srv/")
   const folders = page.getByRole("complementary", { name: "Browse folders" })
@@ -665,7 +724,7 @@ test("offline session details keep the title and saved history without a termina
   expect(terminal.sockets).toHaveLength(0)
 })
 
-test("a terminal claim opens only after lookup shows an interactive session", async ({ page }) => {
+test("a terminal opens before the worker connects and retries the lookup", async ({ page }) => {
   const directory = sessions[0]!.directory
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(directory)] }))
   let claim = ""
@@ -690,34 +749,34 @@ test("a terminal claim opens only after lookup shows an interactive session", as
   const sheet = page.getByRole("form", { name: "New chat" })
   await setNewChatTransport(page, "terminal")
   await sheet.getByRole("button", { name: "Open terminal" }).click()
-  const check = sheet.getByRole("button", { name: "Check host-a" })
-  await check.click()
-  await expect(sheet.getByText("No matching chat yet.", { exact: false })).toBeVisible()
+  await expect(sheet).toBeHidden()
+  const retry = page.locator('[data-slot="activity"]').getByRole("button", { name: "Retry" })
+  await expect(retry).toBeVisible()
   expect(claim).toMatch(/^session-[a-f0-9]{32}$/)
   expect(worker.sockets).toHaveLength(0)
-  await check.click()
+  await retry.click()
   await expect(sheet).toBeHidden()
   await expect(page).toHaveURL(`/sessions/local/${claim}`)
   await expect(page.locator(".xterm-screen")).toBeVisible()
   expect(posts).toBe(1)
 })
 
-test("an older peer rejects a terminal launch ID with an update hint and keeps setup", async ({ page }) => {
+test("a terminal on an older peer opens with an update hint", async ({ page }) => {
   await page.route("**/api/projects", (route) => route.fulfill({ json: [projectRow(sessions[0]!.directory)] }))
   let posts = 0
   await page.route(/\/api\/sessions(\?.*)?$/, (route) => {
     if (route.request().method() !== "POST") return route.fallback()
     posts++
-    return route.fulfill({ status: 400, body: "invalid chat ID" })
+    return route.fulfill({ status: 404, body: "not found" })
   })
   await page.goto("/sessions?new=1")
   const sheet = page.getByRole("form", { name: "New chat" })
   await sheet.getByRole("textbox", { name: "First message" }).fill("Stay in this setup")
   await setNewChatTransport(page, "terminal")
   await sheet.getByRole("button", { name: "Open terminal" }).click()
-  await expect(sheet.getByRole("alert")).toContainText("Needs update")
-  await setNewChatTransport(page, "chat")
-  await expect(sheet.getByRole("textbox", { name: "First message" })).toHaveValue("Stay in this setup")
+  await expect(page.locator('[data-slot="activity"]')).toContainText("Needs update")
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/sessions\/local\/session-/)
   expect(posts).toBe(1)
 })
 

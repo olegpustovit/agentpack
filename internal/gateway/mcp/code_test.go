@@ -689,6 +689,26 @@ func TestFileToolsReachTheWorkerAsFileOps(t *testing.T) {
 	}
 }
 
+func TestOversizedExecuteAndPatchAreRejectedBeforeDispatch(t *testing.T) {
+	ctx := session.WithActor(t.Context(), session.Actor{Chat: "chat-large-input"})
+	// These calls must return before creating a cell or invoking its host.
+	engine := &codeEngine{}
+	input := strings.Repeat("x", codeSourceLimit+1)
+	_, _, err := engine.handleExecute(ctx, nil, codeExecuteIn{Code: input})
+	if err == nil || !strings.Contains(err.Error(), "smaller chunks") {
+		t.Fatalf("execute rejection: %v", err)
+	}
+	cell := &codeCell{e: engine}
+	data, err := json.Marshal(codeFileInput{Input: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cell.callFile("patch")(ctx, data)
+	if err == nil || !strings.Contains(err.Error(), "apply_patch input exceeds 128 KiB") || !strings.Contains(err.Error(), "smaller chunks") {
+		t.Fatalf("patch rejection: %v", err)
+	}
+}
+
 func TestToolsShInvalidInputLogsFailureBeforeDispatch(t *testing.T) {
 	m, h := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-sh-invalid")

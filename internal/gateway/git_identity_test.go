@@ -109,6 +109,29 @@ func TestGitIdentityResolution(t *testing.T) {
 			}
 		})
 	}
+	if err := creds.InsertGitIdentity(ctx, state.GitIdentity{
+		ID: "acme", Account: account, Name: "Acme", Email: "author@example.com", Secret: state.GitIdentitySecret{GHLogin: "Acme-Dev"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for remote, want := range map[string]string{
+		"github.com/Acme/api":     "repo",
+		"github.com/Acme/other":   "owner",
+		"github.com/acme-inc/api": "default",
+	} {
+		got, err := g.ResolveGitIdentity(ctx, account, session.SessionInfo{ProjectOrigin: remote})
+		if err != nil || got.Identity != want {
+			t.Fatalf("%s: wanted %s, got %+v (%v)", remote, want, got, err)
+		}
+	}
+	git(t, worktree, "init")
+	git(t, worktree, "remote", "add", "origin", "https://github.com/acme-dev/unbound.git")
+	for _, info := range []session.SessionInfo{{ProjectOrigin: "github.com/acme-dev/unbound"}, {Directory: worktree}} {
+		got, err := g.ResolveGitIdentity(ctx, account, info)
+		if err != nil || got.Identity != "acme" || got.Via != "github" {
+			t.Fatalf("expected matching GitHub login: %+v (%v)", got, err)
+		}
+	}
 	bind("folder", deep, node, "")
 	got, identity, err := g.resolveGitIdentity(ctx, account, session.SessionInfo{Directory: deep}, false)
 	if err != nil || got.Identity != "" || got.Via != "folder" || identity.ID != "" {

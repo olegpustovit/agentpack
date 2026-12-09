@@ -71,6 +71,11 @@ export function conversationEventsQuery(machine: string, sessionId: string) {
 export function conversationNeedsUpdate(...errors: unknown[]): boolean {
   return errors.some(routeMissing)
 }
+// The worker already took the prompt off its queue (it is on its way to the agent, and the log
+// will show it), so a remove or send-now has nothing left to do and is not a failure.
+export function promptNotQueued(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === "prompt is not queued"
+}
 export function conversationErrorMessage(machine: string, action: string, error: unknown): string {
   if (conversationNeedsUpdate(error)) {
     return `${machine === LOCAL ? "Gateway" : "Peer"} needs an update to ${action}.`
@@ -84,18 +89,14 @@ export type AgentSnapshot = { config: unknown; commands?: { availableCommands?: 
 export function agentSnapshotQuery(
   machine: string,
   info?: Pick<SessionInfo, "directory" | "definition_root" | "harness" | "mode">,
-  options?: { modelFallback?: boolean },
 ) {
   const definition = info?.definition_root || info?.directory || ""
   const harness = info?.harness ?? ""
   const mode = info?.mode || "default"
-  const modelFallback = options?.modelFallback === true
   return queryOptions({
-    queryKey: modelFallback
-      ? (["agent-snapshot", machine, harness, definition, mode, "model-fallback"] as const)
-      : (["agent-snapshot", machine, harness, definition, mode] as const),
+    queryKey: ["agent-snapshot", machine, harness, definition, mode] as const,
     queryFn: () => api<AgentSnapshot | null>("/api/agent-snapshot", {
-      query: { owner: machine, harness, definition_root: definition, mode, ...(modelFallback && { model_fallback: "1" }) },
+      query: { owner: machine, harness, definition_root: definition, mode, model_fallback: "1" },
     }),
     enabled: Boolean(harness && definition),
     staleTime: 60_000,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { configRole, dangerousMode, parseConfigOptions } from "./config-options"
+import { configRole, dangerousMode, parseConfigOptions, resolveConfigOptions } from "./config-options"
 
 describe("parseConfigOptions", () => {
   it("reads select and boolean values from ACP configOptions JSON", () => {
@@ -90,4 +90,14 @@ describe("dangerousMode", () => {
     expect(mode).toMatchObject({ items: [{ kind: "auto_review" }, { kind: "full_access" }] })
     expect(mode?.type === "select" && mode.items.map(dangerousMode)).toEqual([false, true])
   })
+})
+
+it("uses Antigravity's saved choices when the transcript has no options", () => {
+  const config = { configOptions: [
+    { type: "select", category: "model", id: "model", currentValue: "gemini", options: [{ value: "gemini" }, { value: "claude" }] },
+    { type: "select", category: "thought_level", id: "thought_level", currentValue: "high", options: [{ value: "high" }] },
+    { type: "select", category: "mode", id: "mode", currentValue: "default", options: [{ value: "default" }, { value: "plan" }] },
+  ] }
+  expect(resolveConfigOptions({ configOptions: [] }, config).map(configRole)).toEqual(["model", "effort", "permissions"])
+  expect(resolveConfigOptions(config, undefined, "plan").at(-1)?.value).toBe("plan")
 })

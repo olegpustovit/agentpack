@@ -501,6 +501,10 @@ func TestAgentSnapshotSharesModelOptionsWithoutBorrowingCommands(t *testing.T) {
 		VALUES (?,'codex','/example/known','default','1',?)`, node, snapshot); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.gateway.store.DB.Exec(`INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot)
+		VALUES (?,'codex','/example/empty','default','1','{"config":{"configOptions":[]},"commands":{"availableCommands":[{"name":"exact-only"}]}}')`, node); err != nil {
+		t.Fatal(err)
+	}
 	for _, check := range []struct {
 		path     string
 		model    bool
@@ -508,12 +512,14 @@ func TestAgentSnapshotSharesModelOptionsWithoutBorrowingCommands(t *testing.T) {
 	}{
 		{"/example/known&model_fallback=1", true, true},
 		{"/example/other&model_fallback=1", true, false},
+		{"/example/empty&model_fallback=1", true, false},
 		{"/example/other", false, false},
 		{"/example/other&model_fallback=1&owner=another-node", false, false},
 	} {
 		res, data := h.request(t, "GET", "/api/agent-snapshot?harness=codex&definition_root="+check.path, "", "", h.cookie, false)
 		body := string(data)
-		if res.StatusCode != 200 || strings.Contains(body, "codex-selected") != check.model || strings.Contains(body, "project-review") != check.commands {
+		if res.StatusCode != 200 || strings.Contains(body, "codex-selected") != check.model || strings.Contains(body, "project-review") != check.commands ||
+			strings.Contains(body, "exact-only") != strings.Contains(check.path, "/empty") {
 			t.Fatalf("%s: %d %s", check.path, res.StatusCode, body)
 		}
 	}

@@ -41,12 +41,33 @@ async function chat(page: Page, body: string, row: Record<string, unknown> = {})
     return route.fulfill({ json: [{ ...session, transport: "acp", ...row }] })
   })
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body, contentType: "application/x-ndjson" }))
-  await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
   await page.route("**/api/sessions/*/blobs/**", (route) => route.fulfill({ body: conversationImage, contentType: "image/png" }))
 }
 
 test.describe("kit styling", () => {
   for (const colorScheme of ["light", "dark"] as const) {
+    test(`question forms keep their ink and light field in ${colorScheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme })
+      await desktop(page)
+      await chat(page, JSON.stringify({ seq: 1, ts: 1, kind: "elicitation", payload: {
+        elicitationId: "question", prompt: "Choose a workspace", fields: [
+          { key: "workspace", title: "Workspace", description: "Where to work", options: [{ value: "local", label: "Local", description: "Use this machine" }] },
+          { key: "other", title: "Other" },
+        ],
+      } }) + "\n")
+      await page.goto("/sessions/local/local-one")
+      const card = page.locator('[data-slot="elicitation-card"]')
+      await expect(card).toBeVisible()
+      const ink = await token(card, "--on-signal")
+      await expect(card.getByText("Workspace", { exact: true })).toHaveCSS("color", ink)
+      await expect(card.getByText("Where to work")).toHaveCSS("color", ink)
+      await expect(card.getByText("Use this machine")).toHaveCSS("color", ink)
+      const input = card.getByRole("textbox", { name: "Other" })
+      await expect(input).toHaveCSS("color", ink)
+      await expect(input).toHaveCSS("background-color", "rgb(242, 242, 240)")
+      expect(await input.evaluate((element) => getComputedStyle(element, "::placeholder").color)).toBe(ink)
+    })
+
     test(`paper, ink, Source Sans 3 and square corners in ${colorScheme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme })
       await desktop(page)
@@ -163,7 +184,6 @@ test.describe("conversation pane", () => {
       return route.fulfill({ json: [{ ...session, transport: "acp" }] })
     })
     await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body, contentType: "application/x-ndjson" }))
-    await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [] }))
     await page.goto("/sessions/local/local-one")
     const card = page.getByRole("region", { name: "Requests from the agent" }).locator('[data-slot="elicitation-card"]')
     const option = card.getByRole("button", { name: /Keep one scratchpad/ })
@@ -177,10 +197,9 @@ test.describe("conversation pane", () => {
 
   test("bypass mode is a short red word and the composer starts focused", async ({ page }) => {
     await desktop(page)
-    await chat(page, composerFixture)
-    await page.route("**/api/sessions/*/conversation/config-options", (route) => route.fulfill({ json: [
-      { type: "select", id: "mode", name: "Mode", currentValue: "bypassPermissions", options: [{ value: "default", name: "Manual" }, { value: "bypassPermissions", name: "Bypass permissions" }] },
-    ] }))
+    const options = [{ type: "select", id: "mode", name: "Mode", currentValue: "bypassPermissions", options: [{ value: "default", name: "Manual" }, { value: "bypassPermissions", name: "Bypass permissions" }] }]
+    const config = JSON.stringify({ seq: 3, ts: Date.now(), kind: "config_option_update", payload: { configOptions: options } })
+    await chat(page, composerFixture + "\n" + config)
     await page.goto("/sessions/local/local-one")
     const message = page.getByRole("textbox", { name: "Message" })
     await expect(message).toBeFocused()
@@ -346,6 +365,7 @@ test.describe("a peer on an older version", () => {
     // Peer has no /api/projects.
     await page.route("**/api/projects**", unlessPeer([], "404 page not found", 404))
     await page.route("**/api/machine?**", unlessPeer({}, "404 page not found", 404))
+    await page.route("**/api/worktrees?**", unlessPeer({ git: true, worktrees: [] }, "404 page not found", 404))
   }
 
   test("Machines asks for an update, with no raw 404", async ({ page }) => {
@@ -371,8 +391,10 @@ test("a stop in progress shows on its row until it finishes", async ({ page, isM
   await wrapper.getByRole("button", { name: /^More actions/ }).click()
   await page.getByRole("menuitem", { name: "Stop agent…" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Stop agent" }).click()
-  await expect(wrapper).toContainText("stopping")
+  const pending = wrapper.locator('[data-pending="true"]')
+  await expect(pending).toBeVisible()
+  await expect(wrapper.getByRole("link")).toBeEnabled()
   finish()
-  await expect(wrapper).not.toContainText("stopping")
+  await expect(pending).toHaveCount(0)
 })
 

@@ -12,6 +12,9 @@ export type LogEntry = {
 export type ThreadItem = {
   kind: string
   data?: unknown
+  pending?: boolean
+  /** The idempotency id of a send still on its way. */
+  sendId?: string
   /** seq and ts (ms) of the log entry that created the item; stable while the log grows. */
   seq?: number
   ts?: number
@@ -68,6 +71,7 @@ export type Subagent = {
 }
 
 export type UserAttachmentPayload = {
+  pendingFile?: File
   blob?: string
   mime?: string
   width?: number
@@ -162,8 +166,10 @@ export type NoticePayload = {
   severity?: string
   title?: string
   description?: string | null
-  /** "auth_required" when the agent must sign in before the chat can start. */
+  /** "auth_required" when the agent must sign in before the chat can start; "start_preparation_failed" when its clone or worktree failed. */
   code?: string
+  /** The failed request's trace, for `ap logs trace`. */
+  trace_id?: string
   harness?: string
   /** The agent's ways to sign in, so the card needs no round trip. */
   methods?: { id: string; label: string }[]

@@ -1,14 +1,15 @@
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { PopupSelect } from "@/components/kit/forms"
+import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { LoadError, Pending, RowSkeleton } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { worktreeSettingsQuery, worktreeState, worktreesQuery, type WorktreeRow, type WorktreeSettings } from "@/features/sessions/git"
-import { Word } from "@/features/system/row"
+import { Group, Row, Word, Words } from "@/features/system/row"
 import { api, routeMissing } from "@/lib/api"
 import { basename, plural, shortAge } from "@/lib/format"
 import { hud } from "@/lib/hud"
+import { useIntent } from "@/lib/intent"
 
 function size(bytes: number): string {
   if (bytes === 0) return "0 MB"
@@ -22,13 +23,7 @@ function removeDisabledReason(row: WorktreeRow, online: boolean): string | undef
   return undefined
 }
 
-const cleanAfter = [
-  { value: "1d", label: "After 1 day" },
-  { value: "3d", label: "After 3 days" },
-  { value: "7d", label: "After 1 week" },
-  { value: "30d", label: "After 1 month" },
-  { value: "never", label: "Never" },
-]
+const cleanAfter: [string, string][] = [["1d", "After 1 day"], ["3d", "After 3 days"], ["7d", "After 1 week"], ["30d", "After 1 month"], ["never", "Never"]]
 
 function used(row: WorktreeRow): string {
   if (row.running > 0) return "Running"
@@ -40,99 +35,116 @@ function WorktreeSettingsRows({ machine, online }: { machine: string; online: bo
   const queryClient = useQueryClient()
   const settings = useQuery({ ...worktreeSettingsQuery(machine), enabled: online })
   const [editing, setEditing] = useState<string | null>(null)
-  const save = useMutation({
-    mutationFn: (next: Partial<WorktreeSettings>) => api<WorktreeSettings>("/api/worktrees/settings", { machine, method: "PUT", body: next }),
-    onSuccess: (next) => {
-      queryClient.setQueryData(worktreeSettingsQuery(machine).queryKey, next)
-      setEditing(null)
+  const scope = { id: `worktree-settings:${machine}` }
+  const changes = useMutationState({
+    filters: { status: "pending", predicate: (mutation) => mutation.options.scope?.id === scope.id },
+    select: (mutation) => (mutation.state.variables as { input: Partial<WorktreeSettings> }).input,
+  })
+  const pending = Object.assign({}, ...changes) as Partial<WorktreeSettings>
+  const save = useIntent({
+    scope,
+    request: (next: Partial<WorktreeSettings>) => api<WorktreeSettings>("/api/worktrees/settings", { machine, method: "PUT", body: next }),
+    apply: (next) => { if (next.folder !== undefined) setEditing(null) },
+    accepted: (next) => { queryClient.setQueryData(worktreeSettingsQuery(machine).queryKey, next) },
+    failed: (error, input, retry) => {
+      const folder = input.folder
+      if (folder !== undefined) setEditing((current) => current ?? folder)
+      hud.error(`Couldn't save worktree settings: ${error.message}`, retry, error)
     },
-    onError: (error) => hud.error(`Couldn't save: ${error.message}`),
   })
   if (routeMissing(settings.error)) {
     return <p className="mb-(--s4) text-(--fg2)">Needs update</p>
   }
-  if (!settings.data) return null
+  if (settings.error) return <LoadError what="worktree settings" error={settings.error} retry={() => void settings.refetch()} />
+  if (!settings.data) return online ? <RowSkeleton lines={2} /> : null
+  const shown = { ...settings.data, ...pending }
   return (
-    <dl className="mb-(--s4) flex flex-col gap-(--s2)">
-      <div className="flex min-h-(--ctl-h) items-center gap-(--s3)">
-        <dt className="w-20 shrink-0 text-(--fg2)">Folder</dt>
-        {editing === null ? (
-          <dd className="flex min-w-0 flex-1 items-center gap-(--s3)">
-            <span className="min-w-0 truncate" title={settings.data.folder}>{settings.data.folder}</span>
-            <Button type="button" size="sm" variant="ghost" data-ui="machine.worktrees.folder" disabled={!online} onClick={() => setEditing(settings.data.folder)}>Change…</Button>
-          </dd>
-        ) : (
-          <dd className="min-w-0 flex-1">
-            <form className="flex items-center gap-(--s2)" onSubmit={(event) => { event.preventDefault(); save.mutate({ folder: editing.trim() }) }}>
-              <Input aria-label="Folder" className="min-w-0 flex-1" value={editing} disabled={!online} autoFocus onChange={(event) => setEditing(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(null) }} />
-              <Button type="submit" size="sm" variant="primary" disabled={!online || !editing.trim() || save.isPending}>Save</Button>
-            </form>
-          </dd>
-        )}
-      </div>
-      <div className="flex min-h-(--ctl-h) items-center gap-(--s3)">
-        <dt className="w-20 shrink-0 text-(--fg2)">Clean up</dt>
-        <dd><PopupSelect label="Clean up idle worktrees" value={settings.data.clean_after} items={cleanAfter} disabled={!online} onValueChange={(value) => save.mutate({ clean_after: value })} /></dd>
-      </div>
-    </dl>
+    <>
+      <Row label="Folder" note={editing === null && <Pending pending={pending.folder !== undefined} className="min-w-0 break-all">{shown.folder}</Pending>}
+        detail={editing !== null && (
+          <form className="flex items-center gap-(--s2) pb-(--s3)" onSubmit={(event) => { event.preventDefault(); if (editing.trim()) save.mutate({ folder: editing.trim() }) }}>
+            <Input aria-label="Folder" className="min-w-0 flex-1" value={editing} disabled={!online} autoFocus onChange={(event) => setEditing(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(null) }} />
+            <Button type="submit" size="sm" variant="primary" disabled={!online || !editing.trim()}>Save</Button>
+          </form>
+        )}>
+        {editing === null && <Word data-ui="machine.worktrees.folder" disabled={!online} onClick={() => setEditing(shown.folder)}>Change…</Word>}
+      </Row>
+      <Row label="Clean up idle worktrees">
+        <Pending pending={pending.clean_after !== undefined}><Words label="Clean up idle worktrees" value={shown.clean_after} items={cleanAfter} onChange={(value) => save.mutate({ clean_after: value })} /></Pending>
+      </Row>
+    </>
   )
 }
 
 // Worktrees agentpack made on this machine that are still there, with what is left in each.
 export function WorktreesSection({ machine, online, settings }: { machine: string; online: boolean; settings: boolean }) {
   const queryClient = useQueryClient()
-  const worktrees = useQuery({ ...worktreesQuery(machine), enabled: online })
+  const options = worktreesQuery(machine)
+  const worktrees = useQuery({ ...options, enabled: online })
   const [removing, setRemoving] = useState<WorktreeRow | null>(null)
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: worktreesQuery(machine).queryKey })
-  const remove = useMutation({
-    mutationFn: ({ row, discard }: { row: WorktreeRow; discard: boolean }) => api("/api/worktrees/remove", { machine, method: "POST", body: { path: row.path, discard } }),
-    onSuccess: refresh,
-    onError: (error) => hud.error(`Couldn't remove the worktree: ${error.message}`),
+  const refresh = () => queryClient.invalidateQueries({ queryKey: options.queryKey })
+  const worktreeScope = { id: `worktree-changes:${machine}` }
+  const refreshList = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: options.queryKey, exact: true, refetchType: "all" }),
+    queryClient.invalidateQueries({ queryKey: options.queryKey, predicate: (query) => query.queryKey.length > options.queryKey.length }),
+  ])
+  const remove = useIntent({
+    scope: worktreeScope,
+    request: (input: { path: string; discard: boolean }) => api("/api/worktrees/remove", { machine, method: "POST", body: input }),
+    accepted: refreshList,
+    failed: (error, _input, retry) => hud.error(`Couldn't remove the worktree: ${error.message}`, retry, error),
   })
-  const push = useMutation({
-    mutationFn: (row: WorktreeRow) => api("/api/worktrees/push", { machine, method: "POST", body: { path: row.path } }),
-    onSuccess: (_, row) => {
+  const push = useIntent({
+    request: (row: WorktreeRow) => api("/api/worktrees/push", { machine, method: "POST", body: { path: row.path } }),
+    accepted: (_, row) => {
       hud.success(`Pushed ${row.branch}`)
-      refresh()
+      return refresh()
     },
-    onError: (error, row) => hud.error(`Couldn't push ${row.branch}: ${error.message}`, () => push.mutate(row)),
+    failed: (error, row, retry) => hud.error(`Couldn't push ${row.branch}: ${error.message}`, retry, error),
   })
-  const clean = useMutation({
-    mutationFn: () => api<{ parked: number; removed: number; freed: number }>("/api/worktrees/clean", { machine, method: "POST" }),
-    onSuccess: (result) => {
-      hud.success(result.freed > 0 ? `Freed ${size(result.freed)}` : "Nothing to clean up")
-      refresh()
+  const clean = useIntent({
+    scope: worktreeScope,
+    request: (_paths: string[]) => api<{ freed: number }>("/api/worktrees/clean", { machine, method: "POST" }),
+    accepted: async (result) => {
+      await refreshList()
+      if (result.freed > 0) hud.success(`Freed ${size(result.freed)}`)
     },
-    onError: (error) => hud.error(`Couldn't clean up: ${error.message}`, () => clean.mutate()),
+    failed: (error, _paths, retry) => hud.error(`Couldn't clean up worktrees: ${error.message}`, retry, error),
   })
+  // Project pending paths over the live list so a refetch or a view switch cannot undo the gesture.
+  const pending = useMutationState({
+    filters: { status: "pending", predicate: (mutation) => mutation.options.scope?.id === worktreeScope.id },
+    select: (mutation) => (mutation.state.variables as { input: string[] | { path: string } }).input,
+  })
+  const cleaning = pending.some(Array.isArray)
+  const pendingPaths = new Set(pending.flatMap((input) => Array.isArray(input) ? input : input.path))
   const needsUpdate = routeMissing(worktrees.error)
   // Running first, then the most recently used; parked ones last.
-  const rows = (worktrees.data?.worktrees ?? []).toSorted((a, b) =>
+  const rows = (worktrees.data?.worktrees ?? []).filter((row) => !pendingPaths.has(row.path)).toSorted((a, b) =>
     Number(a.parked) - Number(b.parked) || b.running - a.running || (b.last_used ?? "").localeCompare(a.last_used ?? ""))
   const total = rows.reduce((sum, row) => sum + row.size, 0)
   const cleanable = rows.filter((row) => !row.parked && row.running === 0)
   const changed = removing ? removing.dirty + removing.untracked : 0
   // Nothing to look after: only the settings, and only under About.
-  if (rows.length === 0 && !settings) return null
+  if (rows.length === 0 && !settings && !cleaning && !worktrees.error && !(online && worktrees.isPending)) return null
   return (
-    <section aria-label="Worktrees" className="mt-(--s5) min-w-0">
-      {rows.length > 0 && (
-        <div className="flex items-center gap-(--s4)">
-          <h2 className="min-w-0 flex-1 text-(length:--t-meta) text-(--text2)">{`${plural(rows.length, "worktree")} · ${size(total)}`}</h2>
-          {cleanable.length > 0 && online && <Word data-ui="machine.worktrees.clean-now" disabled={clean.isPending} onClick={() => clean.mutate()}>Clean up</Word>}
-        </div>
+    <Group title="Worktrees">
+      {(rows.length > 0 || cleaning) && (
+        <Row label={`${plural(rows.length, "worktree")} · ${size(total)}`}>
+          {(cleanable.length > 0 || cleaning) && online && <Pending pending={cleaning}><Word data-ui="machine.worktrees.clean-now" onClick={() => { if (!cleaning) clean.mutate(cleanable.map((row) => row.path)) }}>Clean up</Word></Pending>}
+        </Row>
       )}
+      {needsUpdate ? <p>Needs update</p> : worktrees.error ? <LoadError what="worktrees" error={worktrees.error} retry={() => void worktrees.refetch()} /> : online && worktrees.isPending ? <RowSkeleton lines={2} /> : null}
       <ul aria-label="Worktrees">
         {rows.map((row) => {
           const disabledReason = removeDisabledReason(row, online)
           return (
-            <li key={row.path} className="flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-(length:--t-body)" title={row.path}>{row.branch || basename(row.path)}</span>
-                <span className="block text-(length:--t-meta) text-(--text2)">{[row.main ? basename(row.main) : undefined, worktreeState(row), used(row), size(row.size)].filter(Boolean).join(" · ")}</span>
-              </span>
-              {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && online && <Word disabled={push.isPending} onClick={() => push.mutate(row)}>Push</Word>}
-              {!row.parked && !disabledReason && <Word disabled={remove.isPending} onClick={() => setRemoving(row)}>Remove…</Word>}
+            <li key={row.path}>
+              <Row label={<span className="block truncate" title={row.path}>{row.branch || basename(row.path)}</span>}
+                note={[row.main ? basename(row.main) : undefined, worktreeState(row), used(row), size(row.size)].filter(Boolean).join(" · ")}>
+              {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && online && <Pending pending={push.isPending && push.input?.path === row.path}><Word onClick={() => { if (!push.isPending || push.input?.path !== row.path) push.mutate(row) }}>Push</Word></Pending>}
+              {!row.parked && !disabledReason && <Word onClick={() => setRemoving(row)}>Remove…</Word>}
+              </Row>
             </li>
           )
         })}
@@ -153,11 +165,11 @@ export function WorktreesSection({ machine, online, settings }: { machine: strin
             onConfirm={() => {
               const row = removing
               setRemoving(null)
-              remove.mutate({ row, discard: changed > 0 })
+              remove.mutate({ path: row.path, discard: changed > 0 })
             }}
           />
         )}
       </ConfirmAlert>
-    </section>
+    </Group>
   )
 }

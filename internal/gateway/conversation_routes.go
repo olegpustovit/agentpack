@@ -116,6 +116,9 @@ func (g *Gateway) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 	worker, err := network.AttachWorker(r.Context(), record, false, since)
 	if err != nil {
+		if event := obs.From(r.Context()); event != nil {
+			event.Fail(err)
+		}
 		http.Error(w, "session unavailable", 502)
 		return
 	}

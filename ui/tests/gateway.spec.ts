@@ -14,6 +14,7 @@ const gwTerminalSocket = "**/api/sessions/*/terminal*"
 
 // Triggers query invalidation through the live-updates retry control (mockAPI aborts /api/events).
 async function gwRefresh(page: Page) {
+  await page.clock.runFor(10_000)
   await page.getByRole("status").getByRole("button", { name: "retry" }).click()
 }
 
@@ -141,27 +142,40 @@ test("context rename saves on the correct host and survives reload", async ({ pa
 
 test("row actions rename without attaching, preserve errors, cancel, and stop the chosen session", async ({ page }) => {
   const requests = await mockAPI(page)
-  let attempts = 0
-  await page.route("**/api/sessions/local-two", (route) => {
+  const attempts: unknown[] = []
+  let rejectRename = () => {}
+  const held = new Promise<void>((resolve) => { rejectRename = resolve })
+  await page.route("**/api/sessions/local-two", async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback()
-    attempts++
+    attempts.push(route.request().postDataJSON())
+    if (attempts.length === 1) await held
     return route.fulfill({ status: 500, body: "Could not save the name" })
   })
   await page.goto("/")
+  const row = gwRow(page, "local:local-two")
   await gwMore(page, "local:local-two").click()
   await page.getByRole("menuitem", { name: "Rename…" }).click()
   const rename = page.getByRole("textbox", { name: "Session name" })
   await rename.fill("Keep this draft")
   await rename.press("Enter")
-  await expect(page.locator('[data-slot="activity"]')).toContainText("Could not save the name")
-  await expect(rename).toHaveValue("Keep this draft")
+  await expect(row).toContainText("Keep this draft")
+  await expect(row.locator('[data-pending="true"]')).toBeVisible()
+  rejectRename()
+  const failure = page.locator('[data-slot="activity"]').filter({ hasText: "Could not save the name" })
+  await expect(row).toContainText("Terminal · Codex")
+  await expect(failure.getByRole("button", { name: "Copy trace" })).toBeEnabled()
+  await failure.getByRole("button", { name: "Retry", exact: true }).click()
+  await expect.poll(() => attempts).toEqual([{ name: "Keep this draft" }, { name: "Keep this draft" }])
+  await expect(failure).toBeVisible()
+  await row.press("F2")
+  await rename.fill("Discard this draft")
   await rename.press("Escape")
   await expect(rename).toBeHidden()
-  expect(attempts).toBe(1)
+  await expect(row).toContainText("Terminal · Codex")
+  expect(attempts).toHaveLength(2)
   // Renaming never opens the terminal.
   await expect(page).toHaveURL(/\/sessions$/)
 
-  const row = gwRow(page, "local:local-two")
   await row.click({ button: "right" })
   await page.getByRole("menuitem", { name: "Stop agent…" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Stop agent" }).click()
@@ -335,7 +349,10 @@ test("backend strings are text and API failures stay visible", async ({ page }) 
   await page.getByRole("menuitem", { name: "Project settings…" }).click()
   await page.getByLabel("Add a package or MCP server").fill("github.com/acme/skill")
   await page.getByRole("button", { name: /Install .*skill/ }).click()
-  await expect(page.getByRole("alert").filter({ hasText: "Project is not available" })).toBeVisible()
+  const failure = page.locator('[data-slot="activity"]').filter({ hasText: "Project is not available" })
+  await expect(failure).toBeVisible()
+  await expect(failure.getByRole("button", { name: "Retry", exact: true })).toBeEnabled()
+  await expect(failure.getByRole("button", { name: "Copy trace" })).toBeEnabled()
 })
 
 test("replicated peer sessions use one list and terminal links retain the node", async ({ page }) => {
@@ -417,6 +434,7 @@ test("gateway settings stay separate from selected remote sessions", async ({ pa
 })
 
 test("a restarted process that exits immediately still replays its final output", async ({ page }) => {
+  await page.clock.install()
   await page.setViewportSize(gwDesktopViewport)
   await mockAPI(page)
   let phase: "running" | "restarting" | "stopped" = "running"
@@ -446,7 +464,7 @@ test("a restarted process that exits immediately still replays its final output"
   await expect.poll(() => sockets.length).toBe(2)
   await expect.poll(() => gwBuffer(page)).toContain("REPLACEMENT FAILED: invalid configuration")
   await gwRefresh(page)
-  await expect(gwRow(page, "local:local-one")).toContainText("stopped")
+  await expect(gwRow(page, "local:local-one")).toContainText(/exited|stopped/i)
   await expect(page.getByRole("button", { name: /Take control|Release control/ })).toHaveCount(0)
 })
 
@@ -472,6 +490,7 @@ test("sessions layout renders at desktop, tablet and phone sizes in both themes"
 })
 
 test("reconnect preserves and dims the last frame until replay is rendered", async ({ page }) => {
+  await page.clock.install()
   await page.setViewportSize(gwDesktopViewport)
   await mockAPI(page)
   const sockets: WebSocketRoute[] = []
@@ -576,22 +595,37 @@ test("New Session blocks Chat when the peer lacks ACP endpoints and keeps Termin
   await page.route("**/api/agent-sessions**", (route) => route.fulfill({ status: 404, body: "404 page not found" }))
   await page.goto("/sessions?new=1")
   await expect(page.getByText("Update Agentpack on Gateway machine before starting Chat. Terminal remains available.")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0)
+  await page.getByLabel("First message").fill("hello")
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: /^Agent:/ }).click()
   await page.getByRole("button", { name: "Open in a terminal instead", exact: true }).click()
   await expect(page.getByRole("button", { name: "Open terminal", exact: true })).toBeEnabled()
 })
 
-test("New Session says when the agent isn't signed in, without blocking the start", async ({ page }) => {
+test("New Session opens a chat that needs sign-in without blocking the start", async ({ page }) => {
   await mockAPI(page)
-  await page.route("**/api/agents", (route) => route.fulfill({ json: { agents: [{ harness: "codex", installed: true, signed_in: false, methods: [{ id: "chatgpt", label: "ChatGPT account" }] }] } }))
+  const methods = [{ id: "chatgpt", label: "ChatGPT account" }]
+  await page.route("**/api/agents", (route) => route.fulfill({ json: { agents: [{ harness: "codex", installed: true, signed_in: false, methods }] } }))
   await page.route("**/api/agent-sessions**", (route) => route.fulfill({ status: 500, body: "acp session/list: Authentication required" }))
+  let id = ""
+  const stopped = () => ({ ...session, id, harness: "codex", transport: "acp", ended_at: session.started_at, state: { ...session.state, running: false, exit_code: 1 } })
+  await page.route("**/api/sessions", (route) => {
+    if (route.request().method() === "POST") {
+      id = route.request().postDataJSON().id
+      return route.fulfill({ json: stopped() })
+    }
+    return id ? route.fulfill({ json: [stopped()] }) : route.fallback()
+  })
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({
+    body: JSON.stringify({ seq: 1, ts: 1, kind: "notice", payload: { severity: "error", code: "auth_required", harness: "codex", methods } }) + "\n",
+    contentType: "application/x-ndjson",
+  }))
   await page.goto("/sessions?new=1")
-  await expect(page.getByText(/^Codex isn't signed in on Gateway machine\./)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Sign in…", exact: true })).toBeEnabled()
-  await expect(page.getByText(/Couldn't load conversations/)).toHaveCount(0)
   await page.getByLabel("First message").fill("hello")
-  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled()
+  await page.getByRole("button", { name: "Start", exact: true }).click()
+  const card = page.getByRole("group", { name: "Sign in to Codex" })
+  await expect(card).toContainText("Codex isn't signed in on Gateway machine.")
+  await expect(card.getByRole("button", { name: "Sign in with ChatGPT account" })).toBeEnabled()
 })
 
 test("New Session explains the Node requirement for ACP chat", async ({ page }) => {
@@ -601,7 +635,8 @@ test("New Session explains the Node requirement for ACP chat", async ({ page }) 
   )
   await page.goto("/sessions?new=1")
   await expect(page.getByText("Install Node.js on Gateway machine to use Chat, or choose Terminal.")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0)
+  await page.getByLabel("First message").fill("hello")
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeDisabled()
 })
 
 test("⌘⌫ reviews stopping the focused session before closing it", async ({ page }) => {

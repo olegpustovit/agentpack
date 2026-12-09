@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -65,7 +67,19 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	}
 	keepLease = true
 	// codex-acp serializes session/prompt behind the turn, but its _session/steering joins it.
-	return base.ACPLaunch{Cmd: command, Rewrite: repairOnLoad(home), AdaptAgent: adaptAgentLine(home), Steers: true, Release: func() error { return finishLaunch(ctx, home, "", release) }}, nil
+	return base.ACPLaunch{
+		Cmd: command, AdaptAgent: adaptAgentLine(home), Steers: true,
+		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id) },
+		HistoryFailure: oversizedHistoryFailure,
+		Release:        func() error { return finishLaunch(ctx, home, "", release) },
+	}, nil
+}
+
+var oversizedHistoryField = regexp.MustCompile(`input\[\d+\]\.(arguments|input)\b`)
+
+func oversizedHistoryFailure(message string) bool {
+	return strings.Contains(message, "1048576") && oversizedHistoryField.MatchString(message) &&
+		(strings.Contains(message, "string_above_max_length") || strings.Contains(message, "string too long"))
 }
 
 // sessionConfig adds overrides to codex-acp's session config (CODEX_CONFIG, JSON of dotted keys).

@@ -1,3 +1,5 @@
+import { Pending, RowSkeleton } from "@/components/kit/feedback"
+import { traceOf } from "@/lib/api"
 import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
 import { meta, quiet, word } from "@/features/sessions/galley"
@@ -6,7 +8,8 @@ import { scopeName, source } from "@/features/threads/memory"
 import { useCrewThreads } from "@/features/threads/queries"
 import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
-import { PINNED_TOKEN_CAP, projectLabel, useCrewAgents, useCrewMemories, useMemoryAction, type CrewAgent, type CrewMemory } from "./queries"
+import { Group } from "@/features/system/row"
+import { crewErrorText, PINNED_TOKEN_CAP, projectLabel, useCrewAgents, useCrewMemories, useMemoryAction, type CrewAgent, type CrewMemory } from "./queries"
 
 // The needs-you bar: lime in the margin, the text stays on the column edge.
 export const yours = "-ml-4 border-l-[6px] border-(--signal) pl-[10px]"
@@ -26,10 +29,11 @@ function overCapIds(memories: CrewMemory[]): Set<string> {
   return over
 }
 
-/** Facts an agent works from, or with no agent all of them. */
-export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }) {
+/** Facts an agent works from (a group on its page), or with no agent all of them (System's Memory page, titled). */
+export function Ledger({ agent, title }: { agent?: CrewAgent; title?: ReactNode }) {
   const { allAgents } = useCrewAgents()
-  const { memories } = useCrewMemories()
+  const memoryQuery = useCrewMemories()
+  const { memories } = memoryQuery
   const { threads } = useCrewThreads()
   const memoryAction = useMemoryAction()
   const now = useNow(true, 60_000)
@@ -55,8 +59,8 @@ export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }
     const from = m.source_thread ? threads.find((t) => t.id === m.source_thread) : undefined
     const waiting = m.status === "proposed" || m.status === "unsure"
     return (
-      <li key={m.id} className={cn("flex min-h-(--row-h-2) items-center gap-x-(--s5) py-(--s2) max-[760px]:flex-wrap", waiting && yours)}>
-        <div className="min-w-0 flex-1 max-[760px]:basis-full">
+      <li key={m.id} data-context-copy className={cn("set-item flex min-h-(--row-h-2) items-center gap-x-(--s5) py-(--s2) max-[760px]:flex-wrap", waiting && yours)}>
+        <div className="set-label min-w-0 flex-1 max-[760px]:basis-full">
           {waiting && <p className="text-(length:--t-meta) leading-5 font-semibold">{allAgents.find((a) => a.id === m.author)?.name ?? m.author} proposes · for {m.scope === "owner" ? "all agents" : scope}</p>}
           {editing === m.id ? (
             <input autoFocus aria-label="Memory" defaultValue={m.text} maxLength={500}
@@ -69,7 +73,7 @@ export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }
                 if (text && text !== m.text) memoryAction.mutate({ id: m.id, op: "edit", text })
                 setEditing("")
               }} />
-          ) : <p className={cn("text-(length:--t-body) leading-5 wrap-anywhere", history && "text-(--text2)")}>{m.text}</p>}
+          ) : <p className={cn("text-(length:--t-body) leading-5 wrap-anywhere", history && "text-(--text2)")}><Pending pending={memoryAction.isPending && (memoryAction.input?.id === m.id || m.id === memoryAction.input?.id + "+pending")}>{m.text}</Pending></p>}
           <p className={cn(meta, "leading-5")}>
             {!waiting && <>{scope} · </>}
             {history && <>{m.status === "forgotten" ? "forgotten" : "replaced"} · </>}
@@ -83,25 +87,34 @@ export function Ledger({ agent, title }: { agent?: CrewAgent; title: ReactNode }
             <button type="button" className={act} onClick={() => memoryAction.mutate({ id: m.id, op: "approve" })}>Approve</button>
             <button type="button" className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: "dismiss" })}>Dismiss</button>
           </> : history ? <button type="button" className={act} onClick={() => memoryAction.mutate({ id: m.id, op: "restore" })}>Restore</button> : <>
-            <button type="button" className={soft} onClick={() => setEditing(m.id)}>Edit</button>
-            <button type="button" className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: m.pinned ? "unpin" : "pin" })}>{m.pinned ? "Unpin" : "Pin"}</button>
-            <button type="button" className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: "forget" })}>Forget</button>
+            <button type="button" data-context-label="Edit" className={soft} onClick={() => setEditing(m.id)}>Edit</button>
+            <button type="button" data-context-label={m.pinned ? "Unpin" : "Pin"} className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: m.pinned ? "unpin" : "pin" })}>{m.pinned ? "Unpin" : "Pin"}</button>
+            <button type="button" data-context-label="Forget" data-context-last className={soft} onClick={() => memoryAction.mutate({ id: m.id, op: "forget" })}>Forget</button>
           </>}
         </div>
       </li>
     )
   }
 
-  return (
-    <section aria-label="Memory">
-      <div className="flex items-center justify-between gap-(--s4)">
-        {title}
-        {history ? <button type="button" className={act} onClick={() => setHistory(false)}>Back</button>
-          : old.length > 0 && <button type="button" className={soft} onClick={() => setHistory(true)}>Forgotten and replaced</button>}
-      </div>
+  const toggle = history ? <button type="button" className={act} onClick={() => setHistory(false)}>Back</button>
+    : old.length > 0 && <button type="button" className={soft} onClick={() => setHistory(true)}>Forgotten and replaced</button>
+  const body = <>
+      {memoryQuery.isPending && <RowSkeleton className="px-0" />}
+      {!memoryQuery.data && memoryQuery.error && (
+        <p role="alert">Couldn't load memory: {crewErrorText(memoryQuery.error)}{traceOf(memoryQuery.error) && <> · <code>{traceOf(memoryQuery.error)}</code></>}
+          {" "}<button type="button" className={word} onClick={() => void memoryQuery.refetch()}>Retry</button>
+        </p>
+      )}
       {history && <h3 className="pt-(--s3) text-(length:--t-body) font-[650]">Forgotten and replaced</h3>}
       {!history && proposed.length > 0 && <ul className="pb-(--s4)">{proposed.map(row)}</ul>}
       <ul>{rows.map(row)}</ul>
+  </>
+  // The margin holds only the head, so the history word ends the list on an agent's page.
+  if (agent) return <Group title="Memory">{body}{toggle && <div className="pt-(--s3)">{toggle}</div>}</Group>
+  return (
+    <section aria-label="Memory" className="ledger">
+      <div className="flex items-center justify-between gap-(--s4)">{title}{toggle}</div>
+      {body}
     </section>
   )
 }

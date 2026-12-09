@@ -1,10 +1,19 @@
-import { useEffect, useState, useSyncExternalStore } from "react"
-import type { WaitItem } from "@/lib/api-types"
+import { useSyncExternalStore } from "react"
+import type { SessionInfo, WaitItem } from "@/lib/api-types"
 import { lastActivity, rowKey, type ListedSession } from "./group"
 
 // A chat "+" just started: the gateway answered and the agent is still coming up.
 export function isStarting(session: Pick<ListedSession, "conversation_state" | "ended_at">): boolean {
   return session.conversation_state === "starting" && !session.ended_at
+}
+
+// The one chat lifecycle every surface reads (ui/STATES.md). "stopped" is never shown as such:
+// to the person a stopped chat is idle, and its next message resumes it.
+type ChatLifecycle = "readOnly" | "starting" | "live" | "stopped"
+export function chatLifecycle(info: Pick<SessionInfo, "conversation_state" | "ended_at" | "state"> | undefined, readOnly: boolean): ChatLifecycle {
+  if (readOnly) return "readOnly"
+  if (info && isStarting(info)) return "starting"
+  return info?.state.running ? "live" : "stopped"
 }
 
 // A wake-up may fire this late (internal/acp wakeGrace); `until` includes it.
@@ -40,10 +49,11 @@ export function waitingDetail(items: WaitItem[], chatName: (id: string) => strin
 }
 
 export function sessionGlyphState(session: ListedSession): "running" | "stopped" | "idle" | "waiting" | "restarting" | "offline" | "needsYou" | "starting" {
-  if (session.archived_at) return "stopped"
+  if (session.closed_at || session.archived_at) return "stopped"
   if (session.offline) return "offline"
   if (isStarting(session)) return "starting"
-  // A stopped chat can keep a stale needs_you; nothing can answer it any more.
+  // A stopped chat is idle: its next message resumes it. A stale needs_you on it can't be answered any more.
+  if (session.transport === "acp" && (session.ended_at || (!session.state.running && !session.state.restarting))) return "idle"
   if (session.ended_at || (!session.state.running && !session.state.restarting)) return "stopped"
   if (session.conversation_state === "needs_you") return "needsYou"
   if (session.conversation_state === "idle" && session.state.running) return openWaits(session).length ? "waiting" : "idle"
@@ -56,32 +66,19 @@ export function sessionGlyphState(session: ListedSession): "running" | "stopped"
 
 export type GlyphState = ReturnType<typeof sessionGlyphState>
 
-export const HOLD_MS = 1500
-
-// The server's state, shown as it is: a finished turn reads idle at once. The one exception is a
-// live chat reading "stopped" for a refetch while its worker is slow to answer, shown only once it lasts.
-export function useSteadyGlyph(state: GlyphState, chat: boolean): GlyphState {
-  const [shown, setShown] = useState(state)
-  const blip = chat && state === "stopped"
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(state), blip ? HOLD_MS : 0)
-    return () => clearTimeout(timer)
-  }, [state, blip])
-  return blip ? shown : state
-}
-
 export function sessionStatusWord(session: ListedSession, stopping: boolean): string | undefined {
   // History is one list: where its rows are stored is not the person's concern.
   if (session.archived_at) return "Read-only"
   if (session.closed_at) return "Closed"
   if (session.offline) return "Offline"
-  if (stopping) return "Stopping…"
+  if (stopping) return undefined
   if (isStarting(session)) return undefined
-  if (session.state.restarting) return "Restarting"
-  if (session.ended_at || !session.state.running) return session.conversation_state === "needs_you" ? "Stopped · request expired" : "Stopped"
+  if (session.state.restarting) return undefined
+  if (session.transport === "acp" && (session.ended_at || !session.state.running)) return undefined
+  if (session.ended_at || !session.state.running) return session.conversation_state === "needs_you" ? "Exited · request expired" : "Exited"
   if (session.conversation_state === "needs_you") return "Needs you"
   if (session.state.running) return undefined
-  return "Stopped"
+  return "Exited"
 }
 
 // ⌘⇧J: the session after the open one that waits on you, in list order, wrapping around.

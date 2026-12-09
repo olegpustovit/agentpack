@@ -1,46 +1,33 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { Input } from "@/components/ui/input"
-import { api, LOCAL } from "@/lib/api"
+import { api, errorText } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
+import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { cn } from "@/lib/utils"
 import { sessionLabel, type ListedSession } from "./group"
-import { projectHistoryKey, sessionHistoryKey, sessionsQuery } from "./queries"
+import { finishSessionIntent, optimisticSessions } from "./actions"
+import { sessionRowQuery, sessionsQuery } from "./queries"
 
 // Optimistic rename shared by the sidebar row, toolbar title, and history lists.
 export function useRenameSession(row: Pick<ListedSession, "id" | "machine">) {
   const queryClient = useQueryClient()
-  const listKey = sessionsQuery(false).queryKey
-  const withName = (items: SessionInfo[] | undefined, name: string | undefined) =>
-    items?.map((item) => item.id === row.id ? { ...item, name } : item)
-  const setListedName = (name: string | undefined) =>
-    queryClient.setQueryData<SessionInfo[]>(listKey, (items) => withName(items, name))
-
-  return useMutation({
-    mutationFn: (next: string) =>
+  return useIntent({
+    scope: { id: `rename:${row.id}` },
+    request: (next: string) =>
       api<SessionInfo>(`/api/sessions/${encodeURIComponent(row.id)}`, { machine: row.machine, method: "PATCH", body: { name: next } }),
-    onMutate: async (next) => {
-      await queryClient.cancelQueries({ queryKey: listKey, exact: true })
-      const previous = queryClient.getQueryData<SessionInfo[]>(listKey)?.find((item) => item.id === row.id)?.name
-      setListedName(next)
-      return { previous }
+    apply: (name, id) => optimisticSessions(queryClient, [row], "name", name, id),
+    accepted: (updated, _, id) => {
+      finishSessionIntent(queryClient, [row], "name", id, (item) => ({ ...item, name: updated?.name ?? item.name }))
+      void queryClient.invalidateQueries({ queryKey: sessionsQuery(false).queryKey })
+      void queryClient.invalidateQueries({ queryKey: sessionRowQuery(row.machine, row.id).queryKey })
     },
-    onError: (error, _, context) => {
-      setListedName(context?.previous)
-      hud.error(error instanceof Error ? error.message : "Couldn't rename the session")
-    },
-    onSuccess: (updated) => {
-      setListedName(updated.name)
-      queryClient.setQueriesData<SessionInfo[]>({ queryKey: projectHistoryKey }, (items) => withName(items, updated.name))
-      void queryClient.invalidateQueries({ queryKey: projectHistoryKey })
-      void queryClient.invalidateQueries({ queryKey: sessionHistoryKey })
-      void queryClient.invalidateQueries({ queryKey: ["m", LOCAL, "session-row", row.machine, row.id] })
-    },
+    failed: (error, _, retry) => hud.error(`Couldn't rename the session: ${errorText(error)}`, retry, error),
   })
 }
 
-// In-place name field: Enter/blur save, Esc cancels. Keeps the draft open when the save fails.
+// In-place name field: Enter/blur save, Esc cancels.
 export function InlineRename({
   row,
   className,
@@ -73,10 +60,8 @@ export function InlineRename({
     }
     // Lock before mutate so Enter+blur cannot double-submit.
     finished.current = true
-    rename.mutate(next, {
-      onSuccess: () => onDone(),
-      onError: () => { finished.current = false },
-    })
+    rename.mutate(next)
+    onDone()
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -102,7 +87,6 @@ export function InlineRename({
       aria-label="Session name"
       maxLength={80}
       value={value}
-      disabled={rename.isPending}
       onChange={(event) => setValue(event.target.value)}
       onKeyDown={onKeyDown}
       onBlur={() => finish(true)}

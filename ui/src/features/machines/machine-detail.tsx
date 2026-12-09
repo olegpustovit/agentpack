@@ -1,8 +1,8 @@
-import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useState } from "react"
+import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Button } from "@/components/ui/button"
-import { Empty, RowSkeleton } from "@/components/kit/feedback"
+import { Banner, Empty, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { useEventsConnected } from "@/features/events/use-events"
 import { agentsQuery, signOutConfirm } from "@/features/agents/queries"
@@ -11,16 +11,17 @@ import { sessionsQuery } from "@/features/sessions/queries"
 import { replicationQuery } from "@/features/sessions/package-queries"
 import { useGatewayActions } from "@/features/settings/actions"
 import { settingsQuery } from "@/features/settings/queries"
-import { Row, Word } from "@/features/system/row"
-import { label as groupLabel, value as linked } from "@/features/sessions/galley"
+import { Group, Row, Word } from "@/features/system/row"
+import { value as linked } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import type { TailnetNode } from "@/lib/api-types"
-import { api, LOCAL, routeMissing } from "@/lib/api"
+import { api, LOCAL, routeMissing, traceOf } from "@/lib/api"
 import { harnessName, plural, relativeTime } from "@/lib/format"
 import { hud } from "@/lib/hud"
+import { useIntent } from "@/lib/intent"
 import { WorktreesSection } from "./worktrees-section"
-import { compareAgentpackVersions, identityQuery, machineInfoQuery, machineUpdateQuery, topologyQuery, useAgentpackVersions, useDiscovering, useMachines, useReplicatedQueries, type Machine, type MachineAgent } from "./queries"
-import { dismissUpdateJob, isUpdateJobActive, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
+import { compareAgentpackVersions, identityQuery, machineInfoQuery, machineUpdateQuery, nodesQuery, topologyQuery, useAgentpackVersions, useMachines, useReplicatedQueries, type Machine, type MachineAgent } from "./queries"
+import { isUpdateJobActive, restoreUpdateJobs, startUpdateJob, updateJobLabel, useUpdateJob } from "./update-jobs"
 
 export function formatBytes(bytes: number): string {
   const gb = bytes / 1024 ** 3
@@ -29,16 +30,25 @@ export function formatBytes(bytes: number): string {
 
 export function MachineDetail({ id }: { id: string }) {
   const machines = useMachines()
-  const discovering = useDiscovering()
-  const identityPending = useQuery(identityQuery).isPending
+  const live = useEventsConnected()
+  const nodes = useQuery(nodesQuery(live))
+  const identity = useQuery(identityQuery)
   const machine = machines.find((item) => item.id === id)
   if (!machine) {
-    if (discovering || identityPending) {
+    if (nodes.isPending || identity.isPending) {
       return (
         <div className="p-(--s6)">
-          <p className="mb-(--s3) text-(length:--fs-sm) text-(--fg2)">{`Looking for ${id}…`}</p>
           <RowSkeleton lines={2} />
         </div>
+      )
+    }
+    const error = nodes.error ?? identity.error
+    if (error) {
+      const trace = traceOf(error)
+      return (
+        <Banner tone="danger" action={<Button size="sm" variant="ghost" onClick={() => void (nodes.error ? nodes.refetch() : identity.refetch())}>Retry</Button>}>
+          {`Couldn't find ${id}: ${error.message}`}{trace && <> · Trace <code>{trace}</code></>}
+        </Banner>
       )
     }
     return (
@@ -56,6 +66,7 @@ export function MachineDetail({ id }: { id: string }) {
 function MachineView({ machine }: { machine: Machine }) {
   const live = useEventsConnected()
   const queryClient = useQueryClient()
+  useEffect(() => restoreUpdateJobs(queryClient), [queryClient])
   const info = useQuery({ ...machineInfoQuery(machine.id), enabled: machine.online })
   const topology = useQuery({ ...topologyQuery(live), enabled: machine.id !== LOCAL })
   const versionOf = useAgentpackVersions()
@@ -63,16 +74,16 @@ function MachineView({ machine }: { machine: Machine }) {
   const updateStatus = useQuery({ ...machineUpdateQuery(machine.id), enabled: machine.online && !isUpdateJobActive(updateJob) })
   // Offline machines are disabled, so these return the last known rows from the cache.
   const sessions = useReplicatedQueries(sessionsQuery).byMachine[machine.id]?.data ?? []
-  const checkAgents = useMutation({
-    mutationFn: () => Promise.all([
+  const checkAgents = useIntent({
+    request: () => Promise.all([
       queryClient.fetchQuery({ ...agentsQuery(machine.id, true), staleTime: 0, retry: false }),
       queryClient.fetchQuery({ ...machineInfoQuery(machine.id, true), staleTime: 0, retry: false }),
     ]),
-    onSuccess: ([accounts, machineInfo]) => {
+    accepted: ([accounts, machineInfo]) => {
       queryClient.setQueryData(agentsQuery(machine.id).queryKey, accounts)
       queryClient.setQueryData(machineInfoQuery(machine.id).queryKey, machineInfo)
     },
-    onError: (error) => hud.error(`Couldn't check CLIs on ${machine.name}: ${error.message}`),
+    failed: (error, _, retry) => hud.error(`Couldn't check CLIs on ${machine.name}: ${error.message}`, retry, error),
   })
 
   const known = versionOf(machine.id)
@@ -80,21 +91,16 @@ function MachineView({ machine }: { machine: Machine }) {
   const version = info.data?.version ?? known.version
   const outdated = !!version && !!latest && compareAgentpackVersions(version, latest) < 0
   const needsUpdate = machine.needsUpdate || (machine.id !== LOCAL && routeMissing(info.error))
-  const updating = isUpdateJobActive(updateJob) || updateStatus.data?.state === "running"
+  const activeJob = updateJob && isUpdateJobActive(updateJob) ? updateJob : undefined
+  const externallyUpdating = updateStatus.data?.state === "running"
+  const updating = Boolean(activeJob) || externallyUpdating
+  const [observedAt, setObservedAt] = useState<number>()
+  if (externallyUpdating && observedAt === undefined) setObservedAt(updateStatus.dataUpdatedAt)
+  else if (!externallyUpdating && observedAt !== undefined) setObservedAt(undefined)
 
-  const update = useMutation({
-    mutationFn: () => api<{ started: boolean; version?: string }>("/api/node/update", { machine: machine.id, method: "POST" }),
-    onSuccess: (result) => {
-      const target = result.version ?? latest ?? "the latest version"
-      hud.success(`Updating ${machine.name} to ${target}`)
-      startUpdateJob(queryClient, {
-        machineId: machine.id,
-        machineName: machine.name,
-        targetVersion: target,
-      })
-    },
-    onError: (error) => hud.error(`Couldn't update ${machine.name}: ${error.message}`),
-  })
+  const targetVersion = latest ?? "the latest version"
+  const update = () => void startUpdateJob(queryClient, { machineId: machine.id, machineName: machine.name, targetVersion })
+  const detailsTrace = traceOf(info.error)
 
   const peer = topology.data?.peers.find((item) => item.id === machine.id)
   const running = sessions.filter((session) => session.state.running && !session.archived_at && !session.ended_at).length
@@ -118,24 +124,23 @@ function MachineView({ machine }: { machine: Machine }) {
   ].filter(Boolean).join(" · ")
   const lowDisk = info.data?.disk_total && (info.data.disk_free ?? 0) / info.data.disk_total < 0.1
   const failed = updateJob?.phase === "failed" || (!updateJob && updateStatus.data?.state === "failed")
-  const canUpdate = (outdated || needsUpdate || updating || failed || updateJob?.phase === "timed_out") && machine.online
+  const canUpdate = (outdated || needsUpdate) && !updating && !failed && updateJob?.phase !== "timed_out" && machine.online
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
       <div className="page">
         <h1 tabIndex={-1} className="page-title">{machine.name}</h1>
         <div aria-live="polite" className="text-(length:--t-body)">
-          {updateJob && isUpdateJobActive(updateJob) && <p>{`Updating to ${updateJob.targetVersion} · ${updateJobLabel(updateJob)}`}</p>}
-          {updateJob?.phase === "verified" && <p className="flex items-center gap-(--s4)">{`Now running ${updateJob.targetVersion}.`}<Word onClick={() => dismissUpdateJob(machine.id)}>Dismiss</Word></p>}
-          {updateJob?.phase === "timed_out" && <p>No new version reported yet. <Link to="/system" hash="problems" className="underline">Problems</Link></p>}
-          {failed && <p className="text-(--danger)">{`Couldn't update: ${updateJob?.error || updateStatus.data?.error || "Update failed"}`}</p>}
-          {info.error && !needsUpdate && <p className="text-(--danger)">{`Couldn't read details: ${info.error.message}`}</p>}
+          {updating && <Working label={!machine.online ? "Reconnecting" : activeJob ? updateJobLabel(activeJob) : updateStatus.data?.phase === "restarting" ? "Restarting" : "Downloading"} since={activeJob?.startedAt ?? observedAt} />}
+          {updateJob?.phase === "timed_out" && <Banner tone="warn" action={<Word disabled={!machine.online} onClick={update}>Retry</Word>}>No new version reported yet. <Link to="/system" hash="problems" className="underline">Problems</Link>{updateJob.trace && <> · Trace <code>{updateJob.trace}</code></>}</Banner>}
+          {failed && <Banner tone="danger" action={<Word disabled={!machine.online} onClick={update}>Retry</Word>}>{`Couldn't update: ${updateJob?.error || updateStatus.data?.error || "Update failed"}`}{updateJob?.trace && <> · Trace <code>{updateJob.trace}</code></>}</Banner>}
+          {info.error && !needsUpdate && !updating && <Banner tone="danger" action={<Word onClick={() => void info.refetch()}>Retry</Word>}>{`Couldn't read details: ${info.error.message}`}{detailsTrace && <> · Trace <code>{detailsTrace}</code></>}</Banner>}
           {lowDisk ? <p className="font-semibold">{`Disk almost full: ${formatBytes(info.data!.disk_free ?? 0)} free`}</p> : null}
         </div>
-        {canUpdate && <Button variant="primary" className="my-(--s3)" disabled={updating || update.isPending} onClick={() => update.mutate()}>{updating || update.isPending ? "Updating…" : latest ? `Update to ${latest}` : "Update"}</Button>}
+        {canUpdate && <Button variant="primary" className="my-(--s3)" onClick={update}>{latest ? `Update to ${latest}` : "Update"}</Button>}
 
-        <div className="mt-(--s5)">
-          <section aria-label="This machine" className="min-w-0">
+        <div className="ledger">
+          <Group title="This machine">
             <Row label="State"><Value>{state}</Value></Row>
             <Row label="Running">
               {running > 0
@@ -145,26 +150,25 @@ function MachineView({ machine }: { machine: Machine }) {
             {info.data && <Row label="System"><Value>{[`${info.data.os} ${info.data.arch}`, plural(info.data.cores, "core"), info.data.memory && formatBytes(info.data.memory)].filter(Boolean).join(" · ")}</Value></Row>}
             {info.data?.disk_total ? <Row label="Disk"><Value>{`${formatBytes(info.data.disk_free ?? 0)} free of ${formatBytes(info.data.disk_total)}`}</Value></Row> : null}
             {version && <Row label="agentpack"><Value>{[version, outdated && `${latest} available`, !local && peer?.connection].filter(Boolean).join(" · ")}</Value></Row>}
-            {info.data?.os === "darwin" && machine.online && <Row label="CLI accounts"><Word disabled={checkAgents.isPending} onClick={() => checkAgents.mutate()}>{checkAgents.isPending ? "Checking…" : "Check"}</Word></Row>}
-            {!local && enrolled && canManage && machine.online && <Row label="Sync"><Word disabled={sync.isPending} onClick={() => sync.mutate(node)}>Sync now</Word></Row>}
-            {!local && enrolled && canManage && <Row label="Mesh"><Word className="text-(--danger)" onClick={() => setConfirm("remove")}>Remove…</Word></Row>}
+            {info.data?.os === "darwin" && machine.online && <Row label="CLI accounts"><Pending pending={checkAgents.isPending}><Word onClick={() => { if (!checkAgents.isPending) checkAgents.mutate(undefined) }}>Check</Word></Pending></Row>}
+            {!local && enrolled && canManage && machine.online && <Row label="Sync"><Pending pending={sync.isPending}><Word onClick={() => { if (!sync.isPending) sync.mutate(node) }}>Sync now</Word></Pending></Row>}
+            {!local && enrolled && canManage && <Row label="Mesh"><Pending pending={remove.isPending}>{remove.isPending ? "Removed" : <Word className="text-(--danger)" onClick={() => setConfirm("remove")}>Remove…</Word>}</Pending></Row>}
             {local && canManage && settings?.running && <>
-              <Row label="Running chats"><Word className="text-(--danger)" onClick={() => setConfirm("agents")}>Stop all…</Word></Row>
-              <Row label="Gateway"><Word className="text-(--danger)" onClick={() => setConfirm("gateway")}>Stop…</Word></Row>
+              <Row label="Running chats"><Pending pending={stopAgents.isPending}><Word className="text-(--danger)" onClick={() => setConfirm("agents")}>Stop all…</Word></Pending></Row>
+              <Row label="Gateway"><Pending pending={stopGateway.isPending}><Word className="text-(--danger)" onClick={() => setConfirm("gateway")}>Stop…</Word></Pending></Row>
             </>}
-            <WorktreesSection machine={machine.id} online={machine.online} settings />
-          </section>
-          <section aria-label="CLIs on this machine" className="min-w-0">
-            <h2 className={cn(groupLabel, "pt-(--s8)")}>CLIs</h2>
-            {info.data && <Agents machine={machine} agents={info.data.agents} />}
-          </section>
+          </Group>
+          <WorktreesSection machine={machine.id} online={machine.online} settings />
+          <Group title="CLIs">
+            {machine.online && info.isPending && <RowSkeleton lines={2} />}{info.data && <Agents machine={machine} agents={info.data.agents} />}
+          </Group>
         </div>
         <ConfirmAlert open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
           {confirm && <ConfirmAlertContent {...confirms[confirm]} onConfirm={() => {
             setConfirm(null)
-            if (confirm === "agents") stopAgents.mutate()
-            else if (confirm === "gateway") stopGateway.mutate()
-            else remove.mutate(node)
+            if (confirm === "agents" && !stopAgents.isPending) stopAgents.mutate(undefined)
+            if (confirm === "gateway" && !stopGateway.isPending) stopGateway.mutate(undefined)
+            if (confirm === "remove" && !remove.isPending) remove.mutate(node)
           }} />}
         </ConfirmAlert>
       </div>
@@ -180,12 +184,16 @@ function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] 
   const accounts = useQuery({ ...agentsQuery(machine.id), enabled: machine.online }).data
   const [signingIn, setSigningIn] = useState<string>()
   const [signingOut, setSigningOut] = useState<string>()
-  const signOut = useMutation({
-    mutationFn: (harness: string) => api(`/api/agents/${encodeURIComponent(harness)}/logout`, { machine: machine.id, method: "POST" }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: agentsQuery(machine.id).queryKey })
-    },
-    onError: (error, harness) => hud.error(`Couldn't sign ${harnessName(harness)} out on ${machine.name}: ${routeMissing(error) ? "needs an update" : error.message}`, routeMissing(error) ? undefined : () => signOut.mutate(harness)),
+  const signOutScope = { id: `machine-agent-signout:${machine.id}` }
+  const signOut = useIntent({
+    scope: signOutScope,
+    request: (harness: string) => api(`/api/agents/${encodeURIComponent(harness)}/logout`, { machine: machine.id, method: "POST" }),
+    accepted: () => queryClient.invalidateQueries({ queryKey: agentsQuery(machine.id).queryKey, exact: true, refetchType: "all" }),
+    failed: (error, harness, retry) => hud.error(`Couldn't sign ${harnessName(harness)} out on ${machine.name}: ${routeMissing(error) ? "needs an update" : error.message}`, routeMissing(error) ? undefined : retry, error),
+  })
+  const signOutPending = useMutationState({
+    filters: { status: "pending", predicate: (mutation) => mutation.options.scope?.id === signOutScope.id },
+    select: (mutation) => (mutation.state.variables as { input: string }).input,
   })
   const signingInAccount = accounts?.find((account) => account.harness === signingIn)
   return (
@@ -193,14 +201,14 @@ function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] 
       <ul aria-label="CLIs">
         {agents.filter((agent) => agent.installed).map((agent) => {
           const account = accounts?.find((item) => item.harness === agent.harness)
-          const signedOut = account?.installed && !account.signedIn && !account.checkRequired
+          const pending = signOutPending.includes(agent.harness)
+          const signedOut = account?.installed && (!account.signedIn || pending) && !account.checkRequired
           const name = harnessName(agent.harness)
           return (
             <li key={agent.harness}>
-              <Row label={name}>
-                <Value>{[agent.version, account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : signedOut ? "signed out" : undefined].filter(Boolean).join(" · ")}</Value>
+              <Row label={name} note={<Pending pending={pending}><span>{[agent.version, signedOut ? "signed out" : account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : undefined].filter(Boolean).join(" · ")}</span></Pending>}>
                 {signedOut && account.methods.length > 0 && <Word aria-label={`Sign in to ${name}`} onClick={() => setSigningIn(agent.harness)}>Sign in</Word>}
-                {account?.signedIn && account.signOut && <Word aria-label={`Sign out of ${name}`} disabled={signOut.isPending && signOut.variables === agent.harness} onClick={() => setSigningOut(agent.harness)}>Sign out…</Word>}
+                {account?.signedIn && !pending && account.signOut && <Word aria-label={`Sign out of ${name}`} onClick={() => setSigningOut(agent.harness)}>Sign out…</Word>}
               </Row>
             </li>
           )

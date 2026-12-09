@@ -1,14 +1,19 @@
 import { useState, type FormEvent } from "react"
 import { Plus, X } from "lucide-react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
+import { Pending } from "@/components/kit/feedback"
 import { Field, FieldError, FieldGrid, FieldLabel, FormGroup, FormRow } from "@/components/kit/forms"
-import { Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
+import { SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { api, errorText } from "@/lib/api"
+import { api, errorText, traceOf } from "@/lib/api"
+import { useIntent } from "@/lib/intent"
 import type { Connection } from "./connections-model"
 import { AGENTS_MODULE, changesAgent, refusedForAgents } from "./vault-model"
+
+export const savingSecret = { id: "save-vault-secret" }
+export type SecretDraft = { label: string; agents: boolean; values: Record<string, string> }
 
 type Pair = { id: number; name: string; value: string }
 
@@ -29,24 +34,33 @@ export function SecretSheet({ secret, taken = [], onDone }: { secret?: Connectio
   const repeated = new Set(names).size !== names.length
   const refused = agents ? names.filter(refusedForAgents) : []
   const warned = agents ? names.filter(changesAgent) : []
-  const save = useMutation<void, Error, void>({
-    mutationFn: async () => {
-      const values = Object.fromEntries(pairs.map((pair) => [pair.name.trim(), pair.value]))
+  const [failedGrant, setFailedGrant] = useState(false)
+  const save = useIntent({
+    scope: savingSecret,
+    request: async ({ label, values, agents }: SecretDraft) => {
       const grant = (id: string, method: "POST" | "DELETE") => api(`/api/mcp/credentials/${encodeURIComponent(id)}/approvals`, { method, body: { module: AGENTS_MODULE } })
       // Access is taken away before the new values land, and given only after.
       if (secret && given && !agents) await grant(secret.id, "DELETE")
-      const { id } = await api<{ id: string }>("/api/mcp/credentials", { body: { kind: "env", label: label.trim(), values } })
-      setSaved(label.trim())
-      if (agents && !given) await grant(id, "POST").catch((error: unknown) => { throw new Error(`Saved, but not given to agents: ${errorText(error)}`) })
+      const { id } = await api<{ id: string }>("/api/mcp/credentials", { body: { kind: "env", label, values } })
+      setSaved(label)
+      if (agents && !given) await grant(id, "POST").catch((error: unknown) => {
+        setFailedGrant(true)
+        throw error
+      })
     },
-    onSuccess: onDone,
-    // A refused grant still leaves the secret saved.
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] }),
+    accepted: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] })
+      onDone()
+    },
+    failed: () => void queryClient.invalidateQueries({ queryKey: ["mcp-credentials"] }),
   })
   function submit(event: FormEvent) {
     event.preventDefault()
     setTried(true)
-    if (!duplicate && !repeated && !refused.length) save.mutate()
+    if (!duplicate && !repeated && !refused.length && !save.isPending) {
+      setFailedGrant(false)
+      save.mutate({ label: label.trim(), agents, values: Object.fromEntries(pairs.map((pair) => [pair.name.trim(), pair.value])) })
+    }
   }
   return (
     <SheetContent>
@@ -80,7 +94,7 @@ export function SecretSheet({ secret, taken = [], onDone }: { secret?: Connectio
           ))}
           {tried && repeated && <FieldError>Give each variable its own name.</FieldError>}
           {tried && refused.length > 0 && <FieldError>{`${refused.join(", ")} can’t be given to agents. Rename it or turn the switch off.`}</FieldError>}
-          {save.error && <FieldError>{errorText(save.error)}</FieldError>}
+          {save.error && <FieldError>{failedGrant ? "Saved, but not given to agents: " : "Couldn’t save the secret: "}{errorText(save.error)} {traceOf(save.error) && <code>{traceOf(save.error)}</code>}</FieldError>}
           <div><Button type="button" size="sm" onClick={() => setPairs((list) => [...list, { id: (list.at(-1)?.id ?? 0) + 1, name: "", value: "" }])}><Plus aria-hidden className="size-3.5" />Add variable</Button></div>
         </fieldset>
         <FormGroup>
@@ -94,7 +108,8 @@ export function SecretSheet({ secret, taken = [], onDone }: { secret?: Connectio
           </FormRow>
         </FormGroup>
         <SheetActions>
-          <Button type="submit" variant="primary" disabled={save.isPending}>{save.isPending ? "Saving…" : "Save"}</Button>
+          <Pending pending={save.isPending}><Button type="submit" variant="primary">Save</Button></Pending>
+          {save.error && <Button type="submit" variant="ghost">Retry</Button>}
         </SheetActions>
       </form>
     </SheetContent>

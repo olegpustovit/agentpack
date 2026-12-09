@@ -68,32 +68,38 @@ func runGitEnv(ctx context.Context, timeout time.Duration, dir string, env []str
 }
 
 func runGitInput(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, args ...string) (string, error) {
+	var output bytes.Buffer
+	err := runGitIO(ctx, timeout, dir, env, input, &output, args...)
+	return output.String(), err
+}
+
+func runGitIO(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, output io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
 	case worktreeGitSlots <- struct{}{}:
 		defer func() { <-worktreeGitSlots }()
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	}
 	exe, err := paths.LookPathForBackground("git")
 	if err != nil {
-		return "", err
+		return err
 	}
 	command := exec.CommandContext(ctx, exe, append([]string{"-C", dir}, args...)...)
 	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	command.Stdin = input
-	out, err := command.Output()
-	if err != nil {
+	command.Stdout = output
+	if err := command.Run(); err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if len(message) > 600 {
 			message = message[:600]
 		}
-		return string(out), &gitError{args: strings.Join(args, " "), stderr: message, err: err}
+		return &gitError{args: strings.Join(args, " "), stderr: message, err: err}
 	}
-	return string(out), nil
+	return nil
 }
 
 func gitLine(ctx context.Context, dir string, args ...string) (string, error) {
@@ -212,24 +218,45 @@ type createdWorktree struct {
 	Carried   bool
 }
 
-func worktreeSource(ctx context.Context, main string) (top, relative, head string, err error) {
+func worktreeLocation(ctx context.Context, main string) (top, relative string, err error) {
 	top, err = gitLine(ctx, main, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	real, err := filepath.EvalSymlinks(main)
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	relative, err = filepath.Rel(filepath.Clean(top), real)
-	if err != nil || strings.HasPrefix(relative, "..") {
-		return "", "", "", errors.New("folder is outside its repository")
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", "", errors.New("folder is outside its repository")
+	}
+	return top, relative, nil
+}
+
+func worktreeSource(ctx context.Context, main string) (top, relative, head string, err error) {
+	top, relative, err = worktreeLocation(ctx, main)
+	if err != nil {
+		return "", "", "", err
 	}
 	head, err = gitLine(ctx, top, "rev-parse", "HEAD")
 	if err != nil {
 		return "", "", "", errors.New("the repository has no commits yet")
 	}
 	return top, relative, head, nil
+}
+
+func ensureWorktreeFolder(root, directory string) error {
+	rel, err := filepath.Rel(root, directory)
+	if err != nil {
+		return err
+	}
+	checkout, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer checkout.Close()
+	return checkout.MkdirAll(rel, 0o755)
 }
 
 // createWorktree cuts a new branch from baseRef (or main's current HEAD when empty) into a fresh

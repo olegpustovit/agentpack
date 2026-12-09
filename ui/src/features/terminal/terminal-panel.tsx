@@ -1,13 +1,16 @@
 import "@xterm/xterm/css/xterm.css"
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react"
-import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { Banner, Spinner } from "@/components/kit/feedback"
+import { Banner, LoadError, Pending } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, SheetTitle } from "@/components/kit/overlays"
 import { DropdownMenuGroup, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { api, LOCAL, routeMissing } from "@/lib/api"
+import { Button } from "@/components/ui/button"
+import { api, errorText, LOCAL, routeMissing, traceOf } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
 import { basename } from "@/lib/format"
+import { hud } from "@/lib/hud"
+import { newIntentID, useIntent } from "@/lib/intent"
 import { cn } from "@/lib/utils"
 import { chatShellsQuery } from "./chat-shells"
 import { terminalPool } from "./pool"
@@ -18,6 +21,7 @@ const defaultHeight = 260
 const heightKey = "agentpack.terminal-panel-height"
 const control = "min-h-(--ctl) shrink-0 font-bold text-(--text) hover:bg-(--press)"
 type Place = "chat" | "main" | "home"
+type DraftShell = { shell: SessionInfo; terminal: TerminalSession; failure?: { error: Error; retry: () => void } }
 
 function shellName(shell: SessionInfo) {
   return shell.title === "Home" ? "~" : basename(shell.directory)
@@ -47,6 +51,11 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
   const client = useQueryClient()
   const navigate = useNavigate()
   const { queryKey } = chatShellsQuery(machine, chat.id)
+  const panelOpen = useRef(false)
+  useEffect(() => {
+    panelOpen.current = open
+    return () => { panelOpen.current = false }
+  }, [open])
   const [selected, setSelected] = useState<string>()
   const tabsId = useId()
   const [confirm, setConfirm] = useState<SessionInfo>()
@@ -54,10 +63,13 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
   const [maximized, setMaximized] = useState(false)
   const drag = useRef<{ y: number; height: number; max: number } | null>(null)
   const handled = useRef({ open: false, request: 0 })
-  const rows = shells.data ?? []
+  const [waitingTerminal] = useState(() => new TerminalSession(machine))
+  const [drafts, setDrafts] = useState<DraftShell[]>([])
+  const rows = [...(shells.data ?? []), ...drafts.map(({ shell }) => shell)]
   const active = rows.find((shell) => shell.id === selected) ?? rows.at(-1)
   const [view, setView] = useState<{ id: string; terminal: TerminalSession }>()
-  const terminal = view && view.id === active?.id ? view.terminal : undefined
+  const activeDraft = drafts.find(({ shell }) => shell.id === active?.id)
+  const terminal = activeDraft?.terminal ?? (view && view.id === active?.id ? view.terminal : undefined)
   const worktree = Boolean(chat.worktree_of)
   const tabId = (id: string) => `${tabsId}-tab-${id}`
   const panelId = (id: string) => `${tabsId}-panel-${id}`
@@ -79,39 +91,112 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
     document.getElementById(tabId(target.id))?.focus()
   }
 
-  const start = useMutation({
-    mutationFn: (place: Place) => api<SessionInfo>("/api/sessions", { machine, body: { transport: "shell", parent_id: chat.id, place } }),
-    onSuccess: (shell) => {
-      client.setQueryData<SessionInfo[]>(queryKey, (current) => [...(current ?? []).filter((row) => row.id !== shell.id), shell])
-      setSelected(shell.id)
+  const opening = useRef(new Map<string, { terminal: TerminalSession; request?: Promise<SessionInfo>; closed?: boolean }>())
+  function attachShell(shell: SessionInfo, draft: TerminalSession) {
+    const terminal = terminalPool.get(machine, shell.id, () => draft)
+    if (terminal !== draft) {
+      terminal.takeInput(draft)
+      draft.dispose()
+    }
+    terminal.setSessionId(shell.id)
+    client.setQueryData<SessionInfo[]>(queryKey, (current) => [...(current ?? []).filter((row) => row.id !== shell.id), shell])
+  }
+  const start = useIntent({
+    apply: ({ place, id }: { place: Place; id: string }) => {
+      const draft = opening.current.get(id) ?? { terminal: new TerminalSession(machine) }
+      opening.current.set(id, draft)
+      draft.terminal.takeInput(waitingTerminal)
+      const shell: SessionInfo = {
+        id, directory: place === "main" ? chat.worktree_of || chat.directory : place === "home" ? "~" : chat.directory,
+        title: place === "home" ? "Home" : undefined,
+        worktree_of: place === "chat" ? chat.worktree_of : undefined,
+        harness: "shell", mode: "", transport: "shell",
+        state: { interactive: true, running: false, restarting: false, rows: 0, columns: 0, exit_code: 0 },
+      }
+      setDrafts((current) => [...current.filter((item) => item.shell.id !== id), { shell, terminal: draft.terminal }])
+      setSelected(id)
+    },
+    request: ({ place, id }) => {
+      const request = api<SessionInfo>("/api/sessions", { machine, body: { transport: "shell", parent_id: chat.id, place }, signal: AbortSignal.timeout(90_000) })
+      const draft = opening.current.get(id)
+      if (draft) draft.request = request
+      return request
+    },
+    accepted: (shell, _, id) => {
+      const draft = opening.current.get(id)
+      if (draft?.closed) return
+      opening.current.delete(id)
+      if (draft) attachShell(shell, draft.terminal)
+      setSelected((current) => current === id ? shell.id : current)
+      setDrafts((current) => current.filter((item) => item.shell.id !== id))
+    },
+    failed: (error, { id }, retry) => {
+      const draft = opening.current.get(id)
+      if (draft?.closed) return
+      setDrafts((current) => current.map((draft) => draft.shell.id === id ? { ...draft, failure: { error, retry } } : draft))
+      if (!panelOpen.current) hud.error(`Couldn't open terminal: ${errorText(error)}`, retry, error)
     },
   })
-  const finish = useMutation({
-    mutationFn: ({ shell, promote }: { shell: SessionInfo; promote: boolean }) => api(
-      `/api/sessions/${encodeURIComponent(shell.id)}/${promote ? "detach-shell" : "stop"}`,
-      { machine, method: "POST" },
-    ),
-    onSuccess: (_, { shell, promote }) => {
-      client.setQueryData<SessionInfo[]>(queryKey, (current) => current?.filter((row) => row.id !== shell.id) ?? [])
+  const finish = useIntent({
+    apply: ({ shell, promote }: { shell: SessionInfo; promote: boolean }) => {
+      const draft = drafts.find((item) => item.shell.id === shell.id)
+      const openingDraft = opening.current.get(shell.id)
+      if (openingDraft) openingDraft.closed = true
+      if (draft) setDrafts((current) => current.filter((item) => item.shell.id !== shell.id))
+      else client.setQueryData<SessionInfo[]>(queryKey, (current) => current?.filter((row) => row.id !== shell.id) ?? [])
+      if (shell.id === active?.id) {
+        const index = rows.findIndex((row) => row.id === shell.id)
+        const neighbor = rows[index + 1] ?? rows[index - 1]
+        if (neighbor) {
+          setSelected(neighbor.id)
+          document.getElementById(tabId(neighbor.id))?.focus()
+        }
+      }
       if (promote) {
-        void client.invalidateQueries({ queryKey: ["m", LOCAL, "sessions"], exact: true })
+        client.setQueryData<SessionInfo[]>(["m", LOCAL, "sessions"], (current) => [{ ...shell, parent_id: undefined, node_id: shell.node_id ?? machine }, ...(current ?? []).filter((row) => row.id !== shell.id)])
         void navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: shell.id } })
-      } else {
-        terminalPool.dispose(machine, shell.id)
-        if (rows.length === 1 && open) onHide()
-        else if (shell.id === active?.id) {
-          const index = rows.findIndex((row) => row.id === shell.id)
-          const neighbor = rows[index + 1] ?? rows[index - 1]
-          if (neighbor) {
-            setSelected(neighbor.id)
-            document.getElementById(tabId(neighbor.id))?.focus()
-          }
+      }
+      return () => {
+        if (openingDraft) {
+          openingDraft.closed = false
+          void openingDraft.request?.then((row) => {
+            opening.current.delete(shell.id)
+            attachShell(row, openingDraft.terminal)
+            setSelected(row.id)
+          }, () => { if (draft) setDrafts((current) => [...current, draft]) })
+        } else client.setQueryData<SessionInfo[]>(queryKey, (current) => current?.some((row) => row.id === shell.id) ? current : [...(current ?? []), shell])
+        if (promote) {
+          client.setQueryData<SessionInfo[]>(["m", LOCAL, "sessions"], (current) => current?.filter((row) => row.id !== shell.id))
+          if (location.pathname.endsWith(`/${encodeURIComponent(shell.id)}`)) void navigate({ to: "/sessions/$machine/$sessionId", params: { machine, sessionId: chat.id }, replace: true })
         }
       }
     },
+    request: async ({ shell, promote }, id) => {
+      const draft = opening.current.get(shell.id)
+      const remote = draft ? await draft.request?.catch(() => undefined) : shell
+      if (!remote) return
+      await api(`/api/sessions/${encodeURIComponent(remote.id)}/${promote ? "detach-shell" : "stop"}`, { machine, method: "POST", idempotencyKey: id })
+      return remote
+    },
+    accepted: (shell, { shell: original, promote }) => {
+      if (promote) void client.invalidateQueries({ queryKey: ["m", LOCAL, "sessions"], exact: true })
+      else {
+        if (shell) {
+          client.setQueryData<SessionInfo[]>(queryKey, (current) => current?.filter((row) => row.id !== shell.id) ?? [])
+          terminalPool.dispose(machine, shell.id)
+        }
+        opening.current.get(original.id)?.terminal.dispose()
+        opening.current.delete(original.id)
+        if (!client.getQueryData<SessionInfo[]>(queryKey)?.length && !opening.current.size && open) onHide()
+      }
+    },
+    failed: (error, { promote }, retry) => hud.error(`Couldn't ${promote ? "open the terminal as a session" : "close the terminal"}: ${errorText(error)}`, retry, error),
   })
 
-  const { mutate: startShell, isPending: starting } = start
+  function startShell(place: Place) {
+    const id = newIntentID()
+    start.mutate({ place, id }, id)
+  }
   const ready = shells.isSuccess
   const hasShells = rows.length > 0
   useEffect(() => {
@@ -120,22 +205,28 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
       setMaximized(false)
       return
     }
-    if (offline || !ready || starting) return
+    if (offline) return
     const requested = newShellRequest !== handled.current.request
+    if (!requested && !ready) return
     const firstOpen = !handled.current.open
     handled.current = { open: true, request: newShellRequest }
     if (requested || (firstOpen && !hasShells)) startShell("chat")
-  }, [open, offline, ready, starting, hasShells, newShellRequest, startShell])
+  }, [open, offline, ready, hasShells, newShellRequest, startShell])
 
-  const activeId = active?.id
+  const activeId = activeDraft ? undefined : active?.id
   useEffect(() => {
     if (activeId && open) {
-      setView({ id: activeId, terminal: terminalPool.get(machine, activeId, () => new TerminalSession(machine, activeId)) })
+      const terminal = terminalPool.get(machine, activeId, () => new TerminalSession(machine, activeId))
+      terminal.takeInput(waitingTerminal)
+      setView({ id: activeId, terminal })
     }
-  }, [machine, activeId, open])
+  }, [machine, activeId, open, waitingTerminal])
 
   function close(shell: SessionInfo) {
-    // Prefer the worker's report. Older peers may have no command state for a detached terminal.
+    if (drafts.some((item) => item.shell.id === shell.id)) {
+      finish.mutate({ shell, promote: false })
+      return
+    }
     const snapshot = terminalPool.peek(machine, shell.id)?.getSnapshot()
     const command = snapshot?.shellCommand ?? shell.state.shell_command
     if (command !== "idle" || snapshot?.busy) setConfirm(shell)
@@ -151,19 +242,20 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
     }
   }
 
-  const error = start.error ?? finish.error ?? shells.error
+  const error = shells.error
   const body = (
     <>
       <header className="flex min-h-(--ctl) shrink-0 items-center gap-(--s5) bg-(--surface) px-(--s5) text-(length:--t-meta)">
         <div role="tablist" aria-label="Terminals" className="flex min-w-0 items-center gap-px overflow-x-auto rounded-(--r-ctl)">
           {rows.map((shell, index) => (
-            <ShellTab key={shell.id} shell={shell} machine={machine} machineName={machineName} id={tabId(shell.id)} panel={panelId(shell.id)}
-              terminal={shell.id === active?.id ? terminal : undefined} active={shell.id === active?.id} offline={offline || finish.isPending}
+            <ShellTab key={shell.id} shell={shell} machineName={machineName} id={tabId(shell.id)} panel={panelId(shell.id)}
+              active={shell.id === active?.id} offline={offline} pending={drafts.some((item) => item.shell.id === shell.id && !item.failure)}
+              failed={drafts.some((item) => item.shell.id === shell.id && item.failure)}
               select={() => setSelected(shell.id)} close={() => close(shell)} move={(event) => moveTab(event, index)} />
           ))}
         </div>
         <Menu>
-          <MenuTrigger disabled={offline || starting || !ready} aria-label="New terminal" title="New terminal (Ctrl+Shift+`)"
+          <MenuTrigger disabled={offline} aria-label="New terminal" title="New terminal (Ctrl+Shift+`)"
             className="flex h-(--ctl-h-sm) shrink-0 items-center gap-px rounded-(--r-ctl) ps-(--s2) pe-(--s1) text-(--fg2) hover:bg-(--hover) disabled:opacity-35">
             New
           </MenuTrigger>
@@ -179,7 +271,7 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
               <MenuItem onClick={() => startShell("home")}>~ <span className="text-(--fg2)">home folder</span></MenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <MenuItem disabled={!active || finish.isPending} onClick={() => active && finish.mutate({ shell: active, promote: true })}>Open as session</MenuItem>
+            <MenuItem disabled={!active || Boolean(activeDraft) || offline} onClick={() => active && finish.mutate({ shell: active, promote: true })}>Open as session</MenuItem>
           </MenuContent>
         </Menu>
         <span className="flex-1" />
@@ -188,8 +280,12 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
         <button type="button" className={control} aria-label="Hide terminal" title="Hide terminal (⌘J)" onClick={onHide}>Hide</button>
       </header>
       {offline ? <Banner>{machineName} is offline. Its shells come back when it reconnects.</Banner>
-        : error ? <Banner>{routeMissing(error) ? "Update this machine to use chat terminals." : error.message}</Banner>
-        : (starting || shells.isPending) && <Banner><Spinner /> Starting terminal…</Banner>}
+        : routeMissing(error) ? <Banner tone="warn">Needs update</Banner>
+          : error && <LoadError what="terminals" error={error} retry={() => void shells.refetch()} />}
+      {!offline && !active && (shells.isPending || start.isPending || Boolean(error)) && (
+        <PanelScreen terminal={waitingTerminal} visible={open} phone={phone} failed={Boolean(error)}
+          location={`${machineName} · ${chat.directory}`} />
+      )}
     </>
   )
 
@@ -198,8 +294,11 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
     return (
       <div key={shell.id} id={panelId(shell.id)} role="tabpanel" aria-labelledby={tabId(shell.id)} hidden={!selected}
         className="flex min-h-0 flex-1 flex-col [&[hidden]]:hidden">
+        {selected && activeDraft?.failure && <Banner tone="danger" action={<Button size="sm" onClick={activeDraft.failure.retry}>Retry</Button>}>
+          {`Couldn't open terminal: ${errorText(activeDraft.failure.error)}${traceOf(activeDraft.failure.error) ? ` · Trace ${traceOf(activeDraft.failure.error)}` : ""}`}
+        </Banner>}
         {selected && terminal && (
-          <PanelScreen terminal={terminal} visible={open} phone={phone} location={`${machineName} · ${shell.directory}`} shellCommand={shell.state.shell_command} onExit={() => {
+          <PanelScreen terminal={terminal} visible={open} phone={phone} failed={Boolean(activeDraft?.failure)} location={`${machineName} · ${shell.directory}`} onExit={() => {
             client.setQueryData<SessionInfo[]>(queryKey, (current) => current?.filter((row) => row.id !== shell.id) ?? [])
             terminalPool.dispose(machine, shell.id)
             if (rows.length === 1 && open) onHide()
@@ -260,22 +359,19 @@ export default function TerminalPanel({ chat, machine, machineName, phone, offli
   )
 }
 
-function ShellTab({ shell, machine, machineName, id, panel, terminal: selectedTerminal, active, offline, select, close, move }: {
-  shell: SessionInfo; machine: string; machineName: string; id: string; panel: string; terminal?: TerminalSession; active: boolean; offline: boolean; select: () => void; close: () => void; move: (event: KeyboardEvent<HTMLButtonElement>) => void
+function ShellTab({ shell, machineName, id, panel, active, offline, pending, failed, select, close, move }: {
+  shell: SessionInfo; machineName: string; id: string; panel: string; active: boolean; offline: boolean; pending: boolean; failed: boolean; select: () => void; close: () => void; move: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
-  const terminal = selectedTerminal ?? terminalPool.peek(machine, shell.id)
-  const snapshot = useSyncExternalStore(terminal?.subscribe ?? idleSubscribe, terminal?.getSnapshot ?? emptySnapshot)
   const name = shellName(shell)
-  const running = (snapshot?.shellCommand ?? shell.state.shell_command) === "running"
   return (
     <div role="presentation" className={cn("group flex h-(--ctl-h-sm) max-w-55 shrink-0 items-center rounded-(--r-row) pe-(--s2) text-(length:--fs-sm) text-(--fg2) hover:bg-(--hover)",
       active && "font-bold text-(--text)")}>
       <button type="button" role="tab" id={id} aria-selected={active} aria-controls={panel} tabIndex={active ? 0 : -1}
-        aria-description={`${machineName} · ${shell.directory}${running ? " · Running command" : ""}`}
+        aria-description={`${machineName} · ${shell.directory}`}
         title={`${machineName} · ${shell.directory}`} onClick={select} onKeyDown={move}
         className="flex min-w-0 items-center gap-(--s2) whitespace-nowrap ps-(--s3)">
-        <span className="truncate">{name}</span>
-        {running ? <span className="text-(--text2)">running</span>
+        <Pending pending={pending} className="truncate">{name}</Pending>
+        {failed ? <span className="text-(--danger)">Failed</span> : pending ? null
           : shell.worktree_of && <span className="text-(--fg3)">· worktree</span>}
       </button>
       <button type="button" aria-label={`Close ${name} terminal`} title={`Close ${machineName} · ${shell.directory}`} tabIndex={active ? 0 : -1} disabled={offline} onClick={close}
@@ -285,10 +381,7 @@ function ShellTab({ shell, machine, machineName, id, panel, terminal: selectedTe
   )
 }
 
-const idleSubscribe = () => () => {}
-const emptySnapshot = () => undefined
-
-function PanelScreen({ terminal, visible, phone, location, shellCommand, onExit }: { terminal: TerminalSession; visible: boolean; phone: boolean; location: string; shellCommand: SessionInfo["state"]["shell_command"]; onExit: () => void }) {
+function PanelScreen({ terminal, visible, phone, failed, location, onExit }: { terminal: TerminalSession; visible: boolean; phone: boolean; failed: boolean; location: string; onExit?: () => void }) {
   const stage = useRef<HTMLDivElement>(null)
   const snapshot = useSyncExternalStore(terminal.subscribe, terminal.getSnapshot)
   useEffect(() => {
@@ -298,17 +391,16 @@ function PanelScreen({ terminal, visible, phone, location, shellCommand, onExit 
     return () => terminal.detach(element)
   }, [terminal, visible, phone])
   useEffect(() => {
-    if (snapshot.ended) onExit()
+    if (snapshot.ended) onExit?.()
   }, [snapshot.ended, onExit])
   return (
     <>
       <div className="flex shrink-0 items-center gap-(--s3) bg-(--chrome) px-(--s4) py-(--s1) text-(length:--fs-xs) text-(--fg2)">
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{location}</span>
-        {(snapshot.shellCommand ?? shellCommand) === "running" && <span role="status" className="shrink-0">Running command</span>}
         {phone && <button type="button" className="h-(--ctl-h-sm) rounded-(--r-ctl) px-(--s2) hover:bg-(--hover) disabled:opacity-50" disabled={!snapshot.canType} onClick={() => terminal.focus()}>Keyboard</button>}
       </div>
       {snapshot.banner && <Banner>{snapshot.banner}</Banner>}
-      <TerminalScreen stageRef={stage} busy={snapshot.busy} terminal={terminal} />
+      <TerminalScreen stageRef={stage} snapshot={failed ? { ...snapshot, loading: false } : snapshot} terminal={terminal} />
     </>
   )
 }
