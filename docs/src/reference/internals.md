@@ -34,12 +34,16 @@ The SQLite driver is `ncruces/go-sqlite3`. State and archive writers use WAL wit
 
 **Default `AGENTPACK_HOME`:** if unset, **Windows** uses **`%LOCALAPPDATA%\agentpack`**; **Unix** uses **`$XDG_DATA_HOME/agentpack`** when **`XDG_DATA_HOME`** is set, otherwise **`$HOME/.local/share/agentpack`**.
 
+Saved package metadata, payloads, and Save operation receipts replicate through `registry_objects` and `registry_names`. Project artifact Move and Put back journals stay local under `$AGENTPACK_HOME/registry/transactions/artifacts/`. The enrolled gateways must advertise decoder support before Save can publish these objects.
+
 ### Module IDs
 
 Dependency keys and lockfile **`module`** fields use a **Go-style path** (lowercase):
 
 - **`github.com/<owner>/<repo>`** — repository root (`path` empty).
 - **`github.com/<owner>/<repo>/<p1>/<p2>/...`** — subdirectory package inside the repo.
+
+- **`library/<id>`** is a saved package with a 32-hex ID. Its pin is the 64-hex payload object digest in the Registry. The cache key uses the full `agentpack-library:<id>@<commit>` URL.
 
 Optional **`@ref`** may appear in human input; identity and `cache_key` always use the **resolved commit SHA**, not branch or tag names.
 

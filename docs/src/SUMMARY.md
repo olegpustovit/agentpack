@@ -12,6 +12,7 @@
 
 - [Manifest (agentpack.toml)](./concepts/manifest.md)
 - [Lockfile (pack.lock)](./concepts/lockfile.md)
+- [Library Packages](./concepts/library.md)
 - [Dependency Resolution](./concepts/resolution.md)
 - [Package Cache](./concepts/cache.md)
 - [Integrity and Verification](./concepts/integrity.md)

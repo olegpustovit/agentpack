@@ -300,3 +300,7 @@ in flags. See [Gateway deployment](../guides/gateway-deployment.md).
 Follow the [three-step handover](../concepts/state.md#main-gateway-and-archive)
 and back up `archive.db` separately. These commands also work while the gateway
 is stopped.
+
+### Library package specs
+
+Use `ap add library/<id>` to follow a saved package or `ap add library/<id>@<commit>` for an exact copy. `ap remove library/<id>` removes the project dependency. `ap update library/<id>` advances a following dependency when a newer revision has arrived. See [Library Packages](../concepts/library.md).
