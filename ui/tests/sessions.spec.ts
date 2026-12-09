@@ -415,7 +415,7 @@ test("a chat's row menu switches agentpack tools, and its count word opens the c
   const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
   await expect(rows).toHaveCount(2)
   await page.getByRole("button", { name: "1 chat" }).click()
-  await expect(rows.filter({ hasText: "helper" })).toContainText("Codex · ")
+  await expect(rows.filter({ hasText: "helper" })).toContainText("Codex")
   for (const name of ["lead", "helper"]) {
     const status = rows.filter({ hasText: name }).getByRole("status")
     await expect(status.locator(".progress-line")).toBeVisible()

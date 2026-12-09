@@ -90,6 +90,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
               params={{ machine: session.machine, sessionId: session.id }}
               search={(prev: Record<string, unknown>) => ({ ...prev, sub: undefined, new: undefined, with: undefined, machine: undefined, folder: undefined, launch: undefined })}
               aria-current={selected ? "true" : undefined}
+              aria-description={child && working ? "Working" : undefined}
               data-picked={picked || undefined}
               tabIndex={tabStop ? 0 : -1}
               title={sessionLabel(session)}
@@ -103,7 +104,10 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
               {child ? (
                 <>
                   <span className={cn("min-w-0 flex-1 truncate text-(length:--t-body)", needs ? "font-bold" : selected && "font-[650]")}><Pending pending={pending}>{title}</Pending></span>
-                  <span className={cn("max-w-[45%] shrink-0 truncate text-(length:--t-meta) tabular-nums", needs ? "font-semibold text-(--text)" : "text-(--text2)")}>{meta}</span>
+                  <span className={cn("flex max-w-[45%] shrink-0 items-center gap-(--s2) text-(length:--t-meta) tabular-nums", needs ? "font-semibold text-(--text)" : "text-(--text2)")}>
+                    {working && <Working label="Working" hideLabel hideElapsed className="shrink-0" />}
+                    <span className="truncate">{meta}</span>
+                  </span>
                 </>
               ) : (
                 <div className="min-w-0 flex-1">

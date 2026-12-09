@@ -45,14 +45,14 @@ export function RowSkeleton({ className }: { lines?: 1 | 2; className?: string }
   return <div aria-hidden className={cn("row-skeleton max-w-full", className)} />;
 }
 
-export function Working({ label, since, className, hideLabel }: { label: string; since?: number; className?: string; hideLabel?: boolean }) {
+export function Working({ label, since, className, hideLabel, hideElapsed }: { label: string; since?: number; className?: string; hideLabel?: boolean; hideElapsed?: boolean }) {
   const [mountedAt] = useState(Date.now);
-  const now = useNow(true);
+  const now = useNow(!hideElapsed);
   return (
     <span role="status" data-slot="thread-working" className={cn("flex min-w-0 items-center gap-(--s3) text-(length:--t-meta) text-(--text2)", className)}>
       <span aria-hidden className="progress-line w-6 shrink-0" />
       <span className={hideLabel ? "sr-only" : "min-w-0 truncate"}>{label}</span>
-      <span aria-hidden className="shrink-0 tabular-nums">{clock(Math.max(0, now - (since ?? mountedAt)))}</span>
+      {!hideElapsed && <span aria-hidden className="shrink-0 tabular-nums">{clock(Math.max(0, now - (since ?? mountedAt)))}</span>}
     </span>
   );
 }

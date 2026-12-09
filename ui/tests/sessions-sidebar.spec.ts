@@ -121,7 +121,12 @@ test("family rows fit long titles and prioritize attention over live timers", as
     await page.goto("/sessions")
     await page.getByRole("button", { name: "2 chats" }).click()
     await expect(running).toHaveAccessibleName("Galley Files, Notes and Approvals Antigravity")
+    await expect(running).toHaveAccessibleDescription("Working")
+    const activity = running.getByRole("status")
+    await expect(activity.locator(".progress-line")).toBeVisible()
+    await expect(activity).toHaveText("Working")
     await expect(attention).toContainText(/needs you · .* · via Galley Files/)
+    await expect(attention.getByRole("status")).toHaveCount(0)
     for (const row of [running, attention]) {
       await expect(row).toBeVisible()
       expect(await row.evaluate((link) => {
