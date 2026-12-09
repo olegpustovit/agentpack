@@ -17,7 +17,7 @@ import { hud, useCopied } from "@/lib/hud"
 import { plural } from "@/lib/format"
 import { useIntent } from "@/lib/intent"
 import { patchQuery } from "@/lib/query-client"
-import { groupScans, identitiesQuery, identityState, needsGitUpdate, readIdentity, readProfile, readScan, stateWord, type Candidate, type GitIdentities as IdentityList, type GitIdentity, type Profile } from "./model"
+import { BASE_SCOPES, chosenScopes, GITHUB_SCOPES, groupScans, identitiesQuery, identityState, needsGitUpdate, readIdentity, readProfile, readScan, scopeChoice, stateWord, type Candidate, type ScopeChoice, type GitIdentities as IdentityList, type GitIdentity, type Profile } from "./model"
 
 const LOGIN = "/api/git-identities/github/login"
 const creatingIdentity = { id: "create-git-identity" }
@@ -118,7 +118,7 @@ function IdentityRow({ identity, isDefault, onSignIn }: { identity: GitIdentity;
           <MenuItem onClick={() => makeDefault.mutate(isDefault ? "" : identity.id)}>
             {isDefault ? "Clear default" : "Use by default"}
           </MenuItem>
-          <MenuItem onClick={onSignIn}>{connected ? "Sign in to GitHub again…" : "Sign in to GitHub…"}</MenuItem>
+          <MenuItem onClick={onSignIn}>{connected ? "Update GitHub permissions…" : "Sign in to GitHub…"}</MenuItem>
           {identity.github && <MenuItem onClick={() => setAliases(identity.githubSSHAliases?.join(", ") ?? "")}>Edit GitHub SSH aliases…</MenuItem>}
           {connected && <MenuItem onClick={() => setDisconnecting(true)}>Disconnect GitHub…</MenuItem>}
           {identity.key && connected && !identity.key.onGitHub && <MenuItem onClick={() => upload.mutate(undefined)}>Add key to GitHub</MenuItem>}
@@ -190,6 +190,7 @@ function AddIdentitySheet({ onDone }: { onDone: () => void }) {
 function GitHubIdentityForm({ onDone }: { onDone: () => void }) {
   const machine = useMachines().find((item) => item.id === LOCAL)
   const [step, setStep] = useState<string>()
+  const [scopes, setScopes] = useState(() => scopeChoice())
   const profile = useQuery({
     queryKey: ["git-identity-login-profile", step],
     queryFn: async () => readProfile(await api<unknown>(`${LOGIN}/${encodeURIComponent(step!)}/profile`)),
@@ -199,7 +200,9 @@ function GitHubIdentityForm({ onDone }: { onDone: () => void }) {
   })
   if (!step) {
     return <SignIn machine={LOCAL} machineName={machine?.name ?? "this machine"} harness="github" title="GitHub" path={LOGIN}
-      methods={[{ id: "browser", label: "GitHub" }]} onSignedIn={(done) => setStep(done.id)} onCancel={onDone} />
+      methods={[{ id: "browser", label: "GitHub" }]} params={{ scopes: chosenScopes(scopes) }} onSignedIn={(done) => setStep(done.id)} onCancel={onDone}>
+      <ScopeFields id="git-new" choice={scopes} onChange={setScopes} />
+    </SignIn>
   }
   if (profile.error) return <>
     <FieldError>{needsGitUpdate(profile.error) ? "Needs update" : "Couldn't read the GitHub account."} {traceOf(profile.error) && <code>{traceOf(profile.error)}</code>}</FieldError>
@@ -322,6 +325,7 @@ function OtherIdentityForm({ onDone }: { onDone: () => void }) {
 function ReauthSheet({ identity, onDone }: { identity?: GitIdentity; onDone: () => void }) {
   const queryClient = useQueryClient()
   const machine = useMachines().find((item) => item.id === LOCAL)
+  const [scopes, setScopes] = useState(() => scopeChoice(identity?.github?.scopes))
   const attach = useIntent({
     request: (login: string) => api(`/api/git-identities/${encodeURIComponent(identity!.id)}/github`, { method: "PUT", body: { github_login: login } }),
     accepted: () => { void queryClient.invalidateQueries({ queryKey: ["git-identities"] }); onDone() },
@@ -330,15 +334,35 @@ function ReauthSheet({ identity, onDone }: { identity?: GitIdentity; onDone: () 
   if (!identity) return null
   return (
     <SheetContent>
-      <SheetTitle>Sign in to GitHub for {identity.label}</SheetTitle>
-      <SheetDescription>gh and HTTPS pushes use this login wherever {identity.label} applies.</SheetDescription>
+      <SheetTitle>{identity.github?.connected ? "Update GitHub permissions" : "Sign in to GitHub"} for {identity.label}</SheetTitle>
+      <SheetDescription>Sign in again with the permissions below. {identity.label} keeps its key and bindings, and every machine gets the new token.</SheetDescription>
       <SignIn machine={LOCAL} machineName={machine?.name ?? "this machine"} harness="github" title="GitHub" path={LOGIN}
-        methods={[{ id: "browser", label: "GitHub" }]} onSignedIn={(step) => attach.mutate(step.id)} onCancel={onDone} pending={attach.isPending} />
+        methods={[{ id: "browser", label: "GitHub" }]} params={{ scopes: chosenScopes(scopes) }} onSignedIn={(step) => attach.mutate(step.id)} onCancel={onDone} pending={attach.isPending}>
+        <ScopeFields id={"git-scopes-" + identity.id} choice={scopes} onChange={setScopes} />
+      </SignIn>
       {attach.isError && <>
         <FieldError>Couldn’t attach the GitHub account. {errorText(attach.error)} {traceOf(attach.error) && <code>{traceOf(attach.error)}</code>}</FieldError>
         <SheetActions><Button variant="primary" onClick={() => attach.input && attach.mutate(attach.input)}>Retry</Button></SheetActions>
       </>}
     </SheetContent>
+  )
+}
+
+// The GitHub permissions a sign-in asks for, shown until it starts.
+function ScopeFields({ id, choice, onChange }: { id: string; choice: ScopeChoice; onChange: (choice: ScopeChoice) => void }) {
+  return (
+    <FormGroup title="Permissions" footer={`Always included: ${BASE_SCOPES.join(", ")}.`}>
+      {GITHUB_SCOPES.map(({ scope, description }) => (
+        <FormRow key={scope} label={scope} description={description}>
+          <Switch checked={choice.picked.includes(scope)} aria-label={scope}
+            onCheckedChange={(on) => onChange({ ...choice, picked: on ? [...choice.picked, scope] : choice.picked.filter((item) => item !== scope) })} />
+        </FormRow>
+      ))}
+      <Field>
+        <FieldLabel htmlFor={id}>Other scopes</FieldLabel>
+        <Input id={id} value={choice.other} placeholder="admin:org, read:user" autoComplete="off" spellCheck={false} onChange={(event) => onChange({ ...choice, other: event.target.value })} />
+      </Field>
+    </FormGroup>
   )
 }
 

@@ -2,8 +2,20 @@ import { describe, expect, it } from "vitest"
 import { ApiError } from "@/lib/api"
 import {
   groupScans, identityState, MACHINE, needsGitUpdate, pickerItems, readIdentities,
-  readProfile, readResolved, readScan, reasonText, type GitIdentity, type Scan,
+  chosenScopes, readProfile, readResolved, readScan, reasonText, scopeChoice, type GitIdentity, type Scan,
 } from "./model"
+
+describe("GitHub scopes", () => {
+  it("asks a new sign-in for read:packages and a repeat sign-in for what the identity has beyond the base set", () => {
+    expect(scopeChoice()).toEqual({ picked: ["read:packages"], other: "" })
+    expect(scopeChoice(["repo", "read:org", "gist", "user:email", "workflow", "admin:org"])).toEqual({ picked: ["workflow"], other: "admin:org" })
+    expect(scopeChoice(["repo", "read:org"])).toEqual({ picked: [], other: "" })
+  })
+
+  it("sends the switches and every typed name", () => {
+    expect(chosenScopes({ picked: ["read:packages"], other: " admin:org,read:user  bad name" })).toEqual(["read:packages", "admin:org", "read:user", "bad", "name"])
+  })
+})
 
 const identity = (patch: Partial<GitIdentity>): GitIdentity => ({ id: "w", label: "Work", name: "Me", email: "me@work.example", uses: 0, ...patch })
 

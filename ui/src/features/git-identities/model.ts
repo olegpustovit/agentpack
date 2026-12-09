@@ -121,6 +121,27 @@ export function identityState(identity: GitIdentity): IdentityState {
   return "ready"
 }
 
+// Scopes a GitHub sign-in can add. gh always grants repo, read:org and gist; agentpack always asks
+// for admin:public_key, admin:ssh_signing_key and user:email to publish keys and read emails.
+export const BASE_SCOPES = ["repo", "read:org", "gist", "admin:public_key", "admin:ssh_signing_key", "user:email"]
+export const GITHUB_SCOPES = [
+  { scope: "read:packages", description: "Install private packages from GitHub Packages, such as npm and containers." },
+  { scope: "write:packages", description: "Publish packages to GitHub Packages." },
+  { scope: "workflow", description: "Push changes to GitHub Actions workflow files." },
+  { scope: "project", description: "Read and edit GitHub Projects." },
+]
+export type ScopeChoice = { picked: string[]; other: string }
+
+// What a sign-in asks for at first: the identity's current scopes beyond the base set, or read:packages for a new one.
+export function scopeChoice(granted?: string[]): ScopeChoice {
+  const extra = granted?.length ? granted.filter((scope) => !BASE_SCOPES.includes(scope)) : ["read:packages"]
+  const known = GITHUB_SCOPES.map((item) => item.scope)
+  return { picked: extra.filter((scope) => known.includes(scope)), other: extra.filter((scope) => !known.includes(scope)).join(", ") }
+}
+
+// The gateway validates each name, so a typo comes back as the sign-in error.
+export const chosenScopes = ({ picked, other }: ScopeChoice) => [...picked, ...other.split(/[\s,]+/).filter(Boolean)]
+
 export const stateWord: Record<IdentityState, string> = { ready: "Ready", notVerified: "Not verified", noKey: "No key" }
 
 // "acme" from github.com/acme/api.

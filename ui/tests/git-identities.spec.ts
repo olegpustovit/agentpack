@@ -36,9 +36,15 @@ test("Vault signs in to GitHub and a project can set who commits", async ({ page
   await add.press("Enter")
   await page.getByRole("menuitem", { name: "Git identity…" }).click()
   const sheet = page.getByRole("dialog", { name: "Add git identity" })
+  await expect(sheet.getByRole("switch", { name: "read:packages" })).toBeChecked()
+  await sheet.getByRole("switch", { name: "workflow" }).click()
+  await sheet.getByRole("textbox", { name: "Other scopes" }).fill("admin:org")
   const initialPoll = page.waitForResponse((response) => new URL(response.url()).pathname === `${login}/step`)
+  const started = page.waitForRequest((request) => new URL(request.url()).pathname === login && request.method() === "POST")
   await sheet.getByRole("button", { name: "Sign in with GitHub" }).press("Enter")
+  expect((await started).postDataJSON()).toEqual({ method: "browser", scopes: ["read:packages", "workflow", "admin:org"] })
   await initialPoll
+  await expect(sheet.getByRole("switch", { name: "workflow" })).toBeHidden()
   await Promise.all([
     expect(sheet.getByText(waiting.code)).toBeVisible(),
     expect(sheet.getByRole("button", { name: "Copy code" })).toBeVisible(),

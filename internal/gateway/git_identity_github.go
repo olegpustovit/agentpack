@@ -87,7 +87,8 @@ func (g *Gateway) ghOutput(ctx context.Context, token, dir, operation string, ar
 
 func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, account string) {
 	var input struct {
-		Method string `json:"method"`
+		Method string   `json:"method"`
+		Scopes []string `json:"scopes"`
 	}
 	if !network.ReadJSON(w, r, &input) {
 		return
@@ -95,6 +96,21 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 	if input.Method != "browser" {
 		badRequest(w, "method must be browser")
 		return
+	}
+	// Key upload and verified emails need these; gh itself always adds repo, read:org and gist.
+	scopes := []string{"admin:public_key", "admin:ssh_signing_key", "user:email"}
+	if len(input.Scopes) > 32 {
+		badRequest(w, "too many GitHub scopes")
+		return
+	}
+	for _, scope := range input.Scopes {
+		if !gitHubScope.MatchString(scope) {
+			badRequest(w, "invalid GitHub scope "+strconv.Quote(scope))
+			return
+		}
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
 	}
 	ctx := context.WithoutCancel(r.Context())
 	dir, err := os.MkdirTemp("", "agentpack-gh-")
@@ -111,7 +127,7 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 	}
 	// Keep the device flow and its token entirely out of the user's normal gh config and keychain.
 	cmd, err := g.ghCommand(context.Background(), "", dir, "auth", "login", "--hostname", "github.com", "--web",
-		"--git-protocol", "ssh", "--skip-ssh-key", "--scopes", "admin:public_key,admin:ssh_signing_key,user:email", "--insecure-storage")
+		"--git-protocol", "ssh", "--skip-ssh-key", "--scopes", strings.Join(scopes, ","), "--insecure-storage")
 	if err != nil {
 		cleanup()
 		fail(w, r, err)

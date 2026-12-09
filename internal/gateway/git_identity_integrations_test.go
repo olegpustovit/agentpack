@@ -97,7 +97,7 @@ func TestGitIdentityGitHubLoginAndKeys(t *testing.T) {
 	g.ghBinary = fakeIdentityGH(t, `
 [ "$GH_HOST" = github.com ] && [ -z "$GITHUB_TOKEN" ] && [ "$GH_PROMPT_DISABLED" = 1 ] || exit 91
 case "$*" in
-	"auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key,admin:ssh_signing_key,user:email --insecure-storage")
+	"auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key,admin:ssh_signing_key,user:email,read:packages --insecure-storage")
 		[ -z "$GH_TOKEN" ] || exit 92
 		printf '%s' "$GH_CONFIG_DIR" > "$AP_TEST_GH/config-dir"
 		printf '%s\n' "Docs https://gh.io/other" "First copy your one-time code: WXYZ-9876" "Open this URL to continue in your web browser: https://github.com/login/device"
@@ -109,7 +109,7 @@ case "$*" in
 	*)
 		[ "$GH_TOKEN" = fixture-github-token ] || exit 94
 		case "$*" in
-			"api user --include") printf 'HTTP/2.0 200 OK\r\nX-OAuth-Scopes: repo, read:org\r\n\r\n'; printf '%s\n' '{"id":42,"login":"fixture-user","name":"Fixture User"}';;
+			"api user --include") printf 'HTTP/2.0 200 OK\r\nX-OAuth-Scopes: repo, read:org, read:packages\r\n\r\n'; printf '%s\n' '{"id":42,"login":"fixture-user","name":"Fixture User"}';;
 			"api user/emails --paginate --slurp") printf '%s\n' '[[{"email":"verified@example.com","primary":true,"verified":true,"visibility":"private"}],[{"email":"unverified@example.com"}]]';;
 			"ssh-key add "*)
 				[ "$4" = --type ] && [ "$6" = --title ] && [ -s "$3" ] || exit 95
@@ -138,7 +138,9 @@ esac
 `)
 	loginURL := gitIdentitiesAPI + "/github/login"
 	requestGitIdentity(t, g, "member", "POST", loginURL, map[string]string{"method": "browser"}, 403)
-	step := decodeGitIdentity[loginStep](t, requestGitIdentity(t, g, "owner", "POST", loginURL, map[string]string{"method": "browser"}, 200))
+	requestGitIdentity(t, g, "owner", "POST", loginURL, map[string]any{"method": "browser", "scopes": []string{"read:packages --web"}}, 400)
+	step := decodeGitIdentity[loginStep](t, requestGitIdentity(t, g, "owner", "POST", loginURL,
+		map[string]any{"method": "browser", "scopes": []string{"read:packages", "user:email", "read:packages"}}, 200))
 	if step.URL != "https://github.com/login/device" || step.Code != "WXYZ-9876" {
 		t.Fatalf("unexpected device flow: %+v", step)
 	}
@@ -172,9 +174,16 @@ esac
 	if err != nil || row.Secret.GHToken != "fixture-github-token" {
 		t.Fatal("identity did not retain the GitHub token")
 	}
+	if !slices.Equal(identity.GitHub.Scopes, []string{"repo", "read:org", "read:packages"}) {
+		t.Fatalf("identity did not record the granted scopes: %v", identity.GitHub.Scopes)
+	}
 	input.GitHubLogin, input.Upload = "", false
 	second := decodeGitIdentity[GitIdentityInfo](t, requestGitIdentity(t, g, "owner", "POST", gitIdentitiesAPI, input, 200))
 	requestGitIdentity(t, g, "owner", "PUT", gitIdentitiesAPI+"/"+second.ID+"/github", map[string]string{"github_login": step.ID}, 200)
+	if row, err := g.store.Credentials().GitIdentity(t.Context(), testBrowserEmail, second.ID); err != nil ||
+		row.Secret.GHToken != "fixture-github-token" || !slices.Equal(row.Secret.GHScopes, []string{"repo", "read:org", "read:packages"}) {
+		t.Fatalf("signing in again did not update the identity in place: %v", err)
+	}
 	requestGitIdentity(t, g, "owner", "POST", gitIdentitiesAPI+"/"+second.ID+"/github/keys", nil, 200)
 	requestGitIdentity(t, g, "owner", "POST", gitIdentitiesAPI+"/"+second.ID+"/key", map[string]bool{"upload": true}, 200)
 

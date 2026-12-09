@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { type ReactNode, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, Copy, ExternalLink, Lock } from "lucide-react"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -33,6 +33,8 @@ export function SignIn({
   path,
   title,
   pending = false,
+  params,
+  children,
 }: {
   machine: string
   machineName: string
@@ -44,6 +46,10 @@ export function SignIn({
   path?: `/api/${string}`
   title?: string
   pending?: boolean
+  /** Extra fields for the start request, such as the GitHub scopes to ask for. */
+  params?: Record<string, unknown>
+  /** Shown above the sign-in button until the sign-in starts. */
+  children?: ReactNode
 }) {
   const queryClient = useQueryClient()
   const [step, setStep] = useState<LoginStep>()
@@ -67,7 +73,7 @@ export function SignIn({
     scope: { id: `agent-sign-in:${machine}:${base}` },
     request: async ({ method, attempt }: { method: string; attempt: symbol }) => {
       if (starting.current !== attempt) return
-      const next = readStep(await api<unknown>(base, { machine, body: { method }, signal: AbortSignal.timeout(15_000) }))
+      const next = readStep(await api<unknown>(base, { machine, body: { ...params, method }, signal: AbortSignal.timeout(15_000) }))
       if (starting.current === attempt) {
         setStep(next)
         complete(next)
@@ -135,6 +141,7 @@ export function SignIn({
   if (!current) {
     return (
       <div className="flex flex-col gap-(--s3)">
+        {children}
         <div className="flex flex-wrap justify-end gap-(--s2)" aria-busy={start.isPending}>
           {onCancel && <Button type="button" size="sm" onClick={() => { cancel(); onCancel() }}>Cancel</Button>}
           {methods.map((method, index) => (
