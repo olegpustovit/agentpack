@@ -371,6 +371,8 @@ function Conversation({ threadId }: { threadId: string }) {
   const workingAgent = thread.working_agent && name(thread.working_agent)
   const activeTurn = itemsQuery.data?.turns?.findLast((turn) => turn.agent_id === thread.working_agent && !turn.ended_at)
   const workSince = Date.parse(activeTurn?.started_at || thread.last_item?.at || thread.updated_at)
+  const lastTurn = itemsQuery.data?.turns?.at(-1)
+  const failedAgent = !thread.working && (lastTurn?.status === "failed" || lastTurn?.status === "interrupted") ? name(lastTurn.agent_id) ?? "The agent" : undefined
   const error = !known && !provisional ? detail.error : itemsQuery.isError && !itemsQuery.data ? itemsQuery.error : undefined
   const trace = traceOf(error)
   const finish = (text: string, pending?: boolean) => <p role="status" className={settled}><Pending pending={Boolean(pending)}>{text}</Pending></p>
@@ -520,6 +522,7 @@ function Conversation({ threadId }: { threadId: string }) {
             ) : claim.isPending ? <Working label="Starting thread" since={claim.submittedAt} /> : thread.working && asks.length === 0 && (
               <Working label={workingAgent ? workingAgent + " is working" : "Working"} since={Number.isNaN(workSince) ? undefined : workSince} />
             )}
+            {failedAgent && <p role="alert" className={settled}>{failedAgent} couldn't reply. Send again to retry.</p>}
           </div>
         </div>
 

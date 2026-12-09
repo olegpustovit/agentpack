@@ -61,7 +61,7 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(co
 	defer func() {
 		if result != nil {
 			event.Set("step", step)
-			event.Fail(fmt.Errorf("crew turn failed at %s", step))
+			event.Fail(fmt.Errorf("crew turn failed at %s: %w", step, result))
 		}
 		event.End()
 	}()
@@ -115,7 +115,7 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(co
 		if NeedsSignIn(err) {
 			return out, errors.New("crew provider authentication required")
 		}
-		return out, crewACPError(ctx, "crew ACP startup failed")
+		return out, crewACPError(ctx, "crew ACP startup failed", err)
 	}
 	cleanup = sync.OnceFunc(cleanup)
 	defer cleanup()
@@ -147,7 +147,7 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(co
 		if NeedsSignIn(err) {
 			return out, errors.New("crew provider authentication required")
 		}
-		return out, crewACPError(ctx, "crew ACP prompt failed")
+		return out, crewACPError(ctx, "crew ACP prompt failed", err)
 	}
 	step = "outcome"
 	out.Usage = crewUsage(entries, response)
@@ -162,11 +162,11 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(co
 	return out, nil
 }
 
-func crewACPError(ctx context.Context, message string) error {
+func crewACPError(ctx context.Context, message string, cause error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return errors.New(message)
+	return fmt.Errorf("%s: %w", message, cause)
 }
 
 func validCrewMCP(access crew.Access) bool {

@@ -27,7 +27,7 @@ func sandboxExecutable() (string, error) {
 
 func sandboxArgs(workspace, home, _ string, readDir string, executables []string) []string {
 	// Start with an empty root. In particular, /run, /tmp, /etc and the host home are not mounted.
-	args := []string{"--unshare-all", "--unshare-user", "--disable-userns", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
+	args := []string{"--unshare-all", "--unshare-user", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
 	for _, path := range []string{
 		"/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/share/zoneinfo", "/usr/share/ca-certificates", "/etc/ssl/certs", "/etc/ld.so.cache",
 		"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
@@ -50,6 +50,9 @@ func sandboxArgs(workspace, home, _ string, readDir string, executables []string
 func sandboxCommand(cmd *exec.Cmd, args []string) ([]string, func() error, error) {
 	// A shared network namespace also shares abstract Unix sockets. Allow only IP sockets and
 	// in-process socketpairs, and prevent alternate syscall ABIs or io_uring from bypassing this rule.
+	// Nested user namespaces are refused here rather than with --disable-userns, which needs
+	// Bubblewrap 0.8 (Ubuntu 22.04 ships 0.6). clone3 hides its flags, so it reports ENOSYS
+	// and libc falls back to clone.
 	var arch uint32
 	switch runtime.GOARCH {
 	case "amd64":
@@ -59,16 +62,22 @@ func sandboxCommand(cmd *exec.Cmd, args []string) ([]string, func() error, error
 	}
 	raw, err := bpf.Assemble([]bpf.Instruction{
 		bpf.LoadAbsolute{Off: 4, Size: 4}, // seccomp_data.arch
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: arch, SkipTrue: 8},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: arch, SkipTrue: 10},
 		bpf.LoadAbsolute{Off: 0, Size: 4},                                   // seccomp_data.nr
-		bpf.JumpIf{Cond: bpf.JumpGreaterOrEqual, Val: 1 << 30, SkipTrue: 6}, // x32 ABI
-		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_IO_URING_SETUP, SkipTrue: 5},
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 3},
+		bpf.JumpIf{Cond: bpf.JumpGreaterOrEqual, Val: 1 << 30, SkipTrue: 8}, // x32 ABI
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_IO_URING_SETUP, SkipTrue: 7},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_CLONE3, SkipTrue: 6},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_UNSHARE, SkipTrue: 6},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SYS_CLONE, SkipTrue: 5},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 6},
 		bpf.LoadAbsolute{Off: 16, Size: 4}, // seccomp_data.args[0], the socket family
-		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_INET, SkipTrue: 1},
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.AF_INET6, SkipTrue: 1},
-		bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_INET, SkipTrue: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_INET6, SkipTrue: 3},
 		bpf.RetConstant{Val: unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)},
+		bpf.LoadAbsolute{Off: 16, Size: 4}, // seccomp_data.args[0], the clone or unshare flags
+		bpf.JumpIf{Cond: bpf.JumpBitsSet, Val: unix.CLONE_NEWUSER, SkipTrue: 1},
+		bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW},
+		bpf.RetConstant{Val: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)},
 	})
 	if err != nil {
 		return nil, nil, err

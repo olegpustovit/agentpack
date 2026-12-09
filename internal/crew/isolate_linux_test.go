@@ -31,7 +31,7 @@ func TestCrewBubblewrapArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, group := range [][]string{
-		{"--unshare-all", "--unshare-user", "--disable-userns", "--share-net", "--die-with-parent"},
+		{"--unshare-all", "--unshare-user", "--share-net", "--die-with-parent"},
 		{"--ro-bind", "/cache/modules", "/cache/modules"}, {"--ro-bind", "/runtime/node", "/runtime/node"},
 		{"--ro-bind", "/approved/claude", "/approved/claude"},
 		{"--bind", "/crew/work", "/crew/work", "--bind", "/crew/home", "/crew/home"},
@@ -80,6 +80,9 @@ func TestCrewBubblewrapConfinement(t *testing.T) {
 		if err == nil {
 			_ = unix.Close(fd)
 			t.Fatal("opened a Unix socket in the shared network namespace")
+		}
+		if err := unix.Unshare(unix.CLONE_NEWUSER); !errors.Is(err, unix.EPERM) {
+			t.Fatalf("nested user namespace: %v", err)
 		}
 		fd, err = unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
 		if err != nil {
