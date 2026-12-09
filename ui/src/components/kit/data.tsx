@@ -151,12 +151,12 @@ export function DataGridCell({ className, ...props }: ComponentProps<"td">) {
 }
 
 // Renders nothing when the value is unknown.
-export function Meter({ value, max = 100, label }: { value?: number; max?: number; label: string }) {
+export function Meter({ value, max = 100, label, color = "var(--text)" }: { value?: number; max?: number; label: string; color?: string }) {
   if (value === undefined) return null;
   const left = value / max;
   const tone = left <= 0.05 ? "danger" : left <= 0.2 ? "warn" : "ok";
   // The browser's own meter fill is a gradient image, so only the `background` shorthand replaces it.
-  const fill = tone === "danger" ? "var(--danger)" : "var(--text)";
+  const fill = tone === "danger" ? "var(--danger)" : color;
   return (
     <meter
       aria-label={label}

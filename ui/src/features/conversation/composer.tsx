@@ -1,3 +1,4 @@
+import { contextActions, pasteText } from "@/components/kit/context-actions"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import { AttachmentRow } from "./attachment-row"
@@ -15,7 +16,7 @@ import { newIntentID, useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { api } from "@/lib/api"
 import { use as trackUse } from "@/lib/telemetry"
-import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
+import { conversationErrorMessage, conversationNeedsUpdate, promptNotQueued } from "./queries"
 import type { LogEntry, ThreadItem, ThreadState, UserMessagePayload } from "./model"
 import { reduceThread } from "./reducer"
 import { userImageSrc } from "./thread-view"
@@ -26,8 +27,8 @@ import { cn } from "@/lib/utils"
 import type { useHistoryPaging } from "./conversation-log"
 import { ModelEffortControl, PermissionControl, type useChatConfig } from "./chat-config"
 import { ContextMeter } from "./context-meter"
-import { applyHint, commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
-import { ComposerHintsMenu } from "./composer-hints-menu"
+import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
 import { mentionHints } from "@/features/threads/context"
 import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadConversationBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
@@ -372,7 +373,7 @@ export function Composer({
   const steerQueued = useIntent({
     request: (queueId: string, idempotencyKey) =>
       api(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/queue/${encodeURIComponent(queueId)}/steer`, { machine, method: "POST", idempotencyKey }),
-    failed: (error, _queueId, retry) => hud.error(
+    failed: (error, _queueId, retry) => promptNotQueued(error) ? undefined : hud.error(
       conversationErrorMessage(machine, "steer with the queued message", error), conversationNeedsUpdate(error) ? undefined : retry, error,
     ),
   })
@@ -392,6 +393,10 @@ export function Composer({
       return
     }
     if (!canSend) return
+    // Sending always goes to the end, wherever the reader was, even when the message only queues.
+    stickToBottomRef.current = true
+    const thread = threadScrollRef.current
+    if (thread) thread.scrollTop = thread.scrollHeight
     recalledPromptRef.current = null
     const text = draft.trim()
     if (text) rememberPrompt(promptKey, text)
@@ -448,12 +453,10 @@ export function Composer({
       setDraft("")
       return
     }
-    const head = applyHint(beforeCaret, hint)
-    const tail = draft.slice(caretAt)
-    const next = head + (tail.startsWith(" ") ? tail.slice(1) : tail)
-    setDraft(next)
-    setCaret({ draft: next, at: head.length })
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(head.length, head.length))
+    insertComposerHint(inputRef.current, draft, caretAt, hint, (value, at) => {
+      setDraft(value)
+      setCaret({ draft: value, at })
+    })
   }
   return (
     <div
@@ -478,7 +481,10 @@ export function Composer({
           onSteer={steerQueued.mutate}
         /></div></div>
         {children}
-        <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+        <div {...contextActions(() => needsUpdate ? [] : [
+          { label: "Attach files", run: () => fileInputRef.current?.click() },
+          { label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, setDraft) },
+        ])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
         <div className="flex w-full max-w-(--measure) flex-col">
           <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
             {attachments.map((item, index) => (
@@ -578,7 +584,8 @@ export function Composer({
               aria-disabled={!canSend}
               title={held ? `Queue for after your answer (↵) · ${sendNowDismisses}` : working && !steering ? "Queue for after this turn (↵) · ⌘↵ interrupts and sends now" : "Send (↵)"}
               // A rule, not a box: Galley marks things with rules. Text starts on the transcript's edge; Send is a word, so Send is text that darkens when there is something to send.
-              className="inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
+              // The word centres on the last text line (14 px up): a touch-height control would otherwise ride above it.
+              className="-mb-[calc(var(--ctl)/2_-_14px)] inline-flex h-(--ctl) shrink-0 cursor-pointer items-center px-(--s2) text-(length:--t-body) font-[650] text-(--text) hover:bg-(--press) aria-disabled:cursor-default aria-disabled:text-(--text2) aria-disabled:hover:bg-transparent"
               onClick={() => submit()}
             >
               Send
@@ -598,7 +605,7 @@ export function Composer({
                 if (!needsUpdate) attachFiles(files)
               }}
             />
-            <button type="button" aria-label="Attach files" data-ui="composer.attach" disabled={needsUpdate} onClick={() => fileInputRef.current?.click()} className={cn(quiet, "shrink-0 disabled:inline-flex")}>Attach</button>
+            <button type="button" aria-label="Attach files" data-ui="composer.attach" data-context-label="Attach files" disabled={needsUpdate} onClick={() => fileInputRef.current?.click()} className={cn(quiet, "shrink-0 disabled:inline-flex")}>Attach</button>
             {to}
             {chatConfig && <PermissionControl config={chatConfig} needsUpdate={needsUpdate} />}
             <ConfirmAlert open={!!confirmAgent} onOpenChange={(open) => !open && setConfirmAgent(undefined)}>
@@ -693,7 +700,7 @@ export function withSending(items: ThreadItem[], sending: SendingIntent[], start
       images.push({ ...file, blob: sha, mime, kind: isPreviewImage(mime) ? "image" : "file" })
     }
     if (resourceLink) images.push({ name: resourceLink.name, blob: resourceLink.sha, kind: "file" })
-    return { kind: "user_message_chunk", data: { text: { text }, images }, pending: !first?.startFailure }
+    return { kind: "user_message_chunk", data: { text: { text }, images }, pending: !first?.startFailure, sendId: id }
   })
   return [...items, ...pending]
 }

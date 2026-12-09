@@ -11,8 +11,8 @@ import { sessionsQuery } from "@/features/sessions/queries"
 import { replicationQuery } from "@/features/sessions/package-queries"
 import { useGatewayActions } from "@/features/settings/actions"
 import { settingsQuery } from "@/features/settings/queries"
-import { Row, Word } from "@/features/system/row"
-import { label as groupLabel, value as linked } from "@/features/sessions/galley"
+import { Group, Row, Word } from "@/features/system/row"
+import { value as linked } from "@/features/sessions/galley"
 import { cn } from "@/lib/utils"
 import type { TailnetNode } from "@/lib/api-types"
 import { api, LOCAL, routeMissing, traceOf } from "@/lib/api"
@@ -139,8 +139,8 @@ function MachineView({ machine }: { machine: Machine }) {
         </div>
         {canUpdate && <Button variant="primary" className="my-(--s3)" onClick={update}>{latest ? `Update to ${latest}` : "Update"}</Button>}
 
-        <div className="mt-(--s5)">
-          <section aria-label="This machine" className="min-w-0">
+        <div className="ledger">
+          <Group title="This machine">
             <Row label="State"><Value>{state}</Value></Row>
             <Row label="Running">
               {running > 0
@@ -157,12 +157,11 @@ function MachineView({ machine }: { machine: Machine }) {
               <Row label="Running chats"><Pending pending={stopAgents.isPending}><Word className="text-(--danger)" onClick={() => setConfirm("agents")}>Stop all…</Word></Pending></Row>
               <Row label="Gateway"><Pending pending={stopGateway.isPending}><Word className="text-(--danger)" onClick={() => setConfirm("gateway")}>Stop…</Word></Pending></Row>
             </>}
-            <WorktreesSection machine={machine.id} online={machine.online} settings />
-          </section>
-          <section aria-label="CLIs on this machine" className="min-w-0">
-            <h2 className={cn(groupLabel, "pt-(--s8)")}>CLIs</h2>
+          </Group>
+          <WorktreesSection machine={machine.id} online={machine.online} settings />
+          <Group title="CLIs">
             {machine.online && info.isPending && <RowSkeleton lines={2} />}{info.data && <Agents machine={machine} agents={info.data.agents} />}
-          </section>
+          </Group>
         </div>
         <ConfirmAlert open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
           {confirm && <ConfirmAlertContent {...confirms[confirm]} onConfirm={() => {
@@ -207,8 +206,7 @@ function Agents({ machine, agents }: { machine: Machine; agents: MachineAgent[] 
           const name = harnessName(agent.harness)
           return (
             <li key={agent.harness}>
-              <Row label={name}>
-                <Pending pending={pending}><Value>{[agent.version, signedOut ? "signed out" : account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : undefined].filter(Boolean).join(" · ")}</Value></Pending>
+              <Row label={name} note={<Pending pending={pending}><span>{[agent.version, signedOut ? "signed out" : account?.signedIn ? account.label : account?.checkRequired ? "unchecked" : undefined].filter(Boolean).join(" · ")}</span></Pending>}>
                 {signedOut && account.methods.length > 0 && <Word aria-label={`Sign in to ${name}`} onClick={() => setSigningIn(agent.harness)}>Sign in</Word>}
                 {account?.signedIn && !pending && account.signOut && <Word aria-label={`Sign out of ${name}`} onClick={() => setSigningOut(agent.harness)}>Sign out…</Word>}
               </Row>

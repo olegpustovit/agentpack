@@ -43,14 +43,24 @@ func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
 		"GET /api/crew/threads/{id}/turns/{turn}/receipt": s.turnReceipt,
 	}
 	for pattern, fn := range routes {
-		mux.Handle(pattern, s.accountRoute(s.serialize(handleEndpoint(fn))))
+		handler := s.serialize(handleEndpoint(fn))
+		if strings.Contains(pattern, "/threads/{id}") {
+			handler = s.threadRoute(handler, false)
+		}
+		mux.Handle(pattern, s.accountRoute(handler))
 	}
-	mux.Handle("POST /api/crew/threads/{id}/items/{seq}/answer", s.accountRoute(handleEndpoint(s.answerItem)))
+	mux.Handle("POST /api/crew/threads/{id}/items/{seq}/answer", s.accountRoute(s.threadRoute(handleEndpoint(s.answerItem), false)))
 	memory := s.accountRoute(s.serialize(s.memory.Handler(Account)))
 	for _, pattern := range []string{"GET /api/crew/memories", "POST /api/crew/memories", "PATCH /api/crew/memories/{id}"} {
 		mux.Handle(pattern, memory)
 	}
-	wakes.register(mux, func(handler http.Handler) http.Handler { return s.accountRoute(s.serialize(handler)) })
+	wakes.register(mux, func(pattern string, handler http.Handler) http.Handler {
+		handler = s.serialize(handler)
+		if pattern == "POST /api/crew/wakes/{id}/run" {
+			handler = s.threadRoute(handler, true)
+		}
+		return s.accountRoute(handler)
+	})
 }
 
 func handleEndpoint(fn endpoint) http.Handler {
@@ -84,23 +94,6 @@ func (s *Service) accountRoute(handler http.Handler) http.Handler {
 			handler.ServeHTTP(w, r)
 			return
 		}
-		local, main, err := s.writer(r.Context())
-		if err != nil {
-			writeError(w, r, err)
-			return
-		}
-		if main.MainNode != local {
-			if actor.Kind == "peer" {
-				writeError(w, r, state.ErrCrewUnavailable)
-				return
-			}
-			s.host.ForwardCrew(w, r, main.MainNode)
-			return
-		}
-		if _, err := s.store.ClaimCrewAuthority(r.Context(), main.Epoch); err != nil {
-			writeError(w, r, err)
-			return
-		}
 		// Read a bounded body before dispatch, including for slow clients.
 		controller := http.NewResponseController(w)
 		_ = controller.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -113,6 +106,45 @@ func (s *Service) accountRoute(handler http.Handler) http.Handler {
 		r.Body = io.NopCloser(strings.NewReader(string(raw)))
 		handler.ServeHTTP(w, r)
 		s.signal()
+	})
+}
+
+// threadRoute resolves the owner before locking local dispatch or forwarding.
+func (s *Service) threadRoute(handler http.Handler, wakeRun bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		ctx, account, threadID := r.Context(), Account(r), r.PathValue("id")
+		if wakeRun {
+			wake, err := s.store.CrewWake(ctx, account, threadID)
+			if err != nil {
+				writeWakeError(w, r, err)
+				return
+			}
+			threadID = wake.ThreadID
+		}
+		thread, err := s.store.CrewThread(ctx, account, threadID)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		local, err := s.store.NodeID(ctx)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if thread.NodeID == local || thread.NodeID == "" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		actor, _ := session.ActorFrom(ctx)
+		if actor.Kind == "peer" {
+			writeError(w, r, state.ErrCrewThreadOffline)
+			return
+		}
+		s.host.ForwardCrew(w, r, thread.NodeID)
 	})
 }
 
@@ -133,8 +165,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, state.ErrCrewNotFound):
 		status, code = http.StatusNotFound, "not_found"
-	case errors.Is(err, state.ErrCrewUnavailable):
-		status, code = http.StatusServiceUnavailable, "main_unavailable"
+	case errors.Is(err, state.ErrCrewThreadOffline):
+		status, code = http.StatusServiceUnavailable, "thread_offline"
 	case errors.Is(err, state.ErrCrewConflict), errors.Is(err, state.ErrCrewBusy):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, state.ErrCrewInvalid):
@@ -219,6 +251,9 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 	if id == "" && agent.ID != "" {
 		return nil, state.ErrCrewInvalid
 	}
+	if id == "" && strings.TrimSpace(agent.Job) == "" {
+		return nil, state.ErrCrewInvalid
+	}
 	agent.ID = id
 	if len(input.Seed) > 0 {
 		var seed int64
@@ -230,11 +265,13 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 			return nil, state.ErrCrewInvalid
 		}
 	}
-	if agent.Harness == "" {
-		agent.Harness = "claude"
+	if id == "" {
+		if err := s.nameNewAgent(r.Context(), account, &agent); err != nil {
+			return nil, err
+		}
 	}
-	if !supportedAgent(agent) || len(agent.Instructions)+len(agent.Job)+len(agent.HandsOff)+len(agent.DoneWhen)+len(strings.Join(agent.Handles, ", ")) > 7<<10 {
-		return nil, state.ErrCrewInvalid
+	if err := validateCharter(agent); err != nil {
+		return nil, err
 	}
 	saved, err := s.store.SaveCrewAgent(r.Context(), account, agent)
 	if err != nil {

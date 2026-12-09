@@ -1,12 +1,11 @@
 import { useState } from "react"
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { LoadError, Pending, RowSkeleton } from "@/components/kit/feedback"
-import { PopupSelect } from "@/components/kit/forms"
 import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { worktreeSettingsQuery, worktreeState, worktreesQuery, type WorktreeRow, type WorktreeSettings } from "@/features/sessions/git"
-import { Word } from "@/features/system/row"
+import { Group, Row, Word, Words } from "@/features/system/row"
 import { api, routeMissing } from "@/lib/api"
 import { basename, plural, shortAge } from "@/lib/format"
 import { hud } from "@/lib/hud"
@@ -24,13 +23,7 @@ function removeDisabledReason(row: WorktreeRow, online: boolean): string | undef
   return undefined
 }
 
-const cleanAfter = [
-  { value: "1d", label: "After 1 day" },
-  { value: "3d", label: "After 3 days" },
-  { value: "7d", label: "After 1 week" },
-  { value: "30d", label: "After 1 month" },
-  { value: "never", label: "Never" },
-]
+const cleanAfter: [string, string][] = [["1d", "After 1 day"], ["3d", "After 3 days"], ["7d", "After 1 week"], ["30d", "After 1 month"], ["never", "Never"]]
 
 function used(row: WorktreeRow): string {
   if (row.running > 0) return "Running"
@@ -66,28 +59,20 @@ function WorktreeSettingsRows({ machine, online }: { machine: string; online: bo
   if (!settings.data) return online ? <RowSkeleton lines={2} /> : null
   const shown = { ...settings.data, ...pending }
   return (
-    <dl className="mb-(--s4) flex flex-col gap-(--s2)">
-      <div className="flex min-h-(--ctl-h) items-center gap-(--s3)">
-        <dt className="w-20 shrink-0 text-(--fg2)">Folder</dt>
-        {editing === null ? (
-          <dd className="flex min-w-0 flex-1 items-center gap-(--s3)">
-            <Pending pending={pending.folder !== undefined} className="min-w-0 truncate">{shown.folder}</Pending>
-            <Button type="button" size="sm" variant="ghost" data-ui="machine.worktrees.folder" disabled={!online} onClick={() => setEditing(shown.folder)}>Change…</Button>
-          </dd>
-        ) : (
-          <dd className="min-w-0 flex-1">
-            <form className="flex items-center gap-(--s2)" onSubmit={(event) => { event.preventDefault(); if (editing.trim()) save.mutate({ folder: editing.trim() }) }}>
-              <Input aria-label="Folder" className="min-w-0 flex-1" value={editing} disabled={!online} autoFocus onChange={(event) => setEditing(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(null) }} />
-              <Button type="submit" size="sm" variant="primary" disabled={!online || !editing.trim()}>Save</Button>
-            </form>
-          </dd>
-        )}
-      </div>
-      <div className="flex min-h-(--ctl-h) items-center gap-(--s3)">
-        <dt className="w-20 shrink-0 text-(--fg2)">Clean up</dt>
-        <dd><Pending pending={pending.clean_after !== undefined}><PopupSelect label="Clean up idle worktrees" value={shown.clean_after} items={cleanAfter} disabled={!online} onValueChange={(value) => save.mutate({ clean_after: value })} /></Pending></dd>
-      </div>
-    </dl>
+    <>
+      <Row label="Folder" note={editing === null && <Pending pending={pending.folder !== undefined} className="min-w-0 break-all">{shown.folder}</Pending>}
+        detail={editing !== null && (
+          <form className="flex items-center gap-(--s2) pb-(--s3)" onSubmit={(event) => { event.preventDefault(); if (editing.trim()) save.mutate({ folder: editing.trim() }) }}>
+            <Input aria-label="Folder" className="min-w-0 flex-1" value={editing} disabled={!online} autoFocus onChange={(event) => setEditing(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(null) }} />
+            <Button type="submit" size="sm" variant="primary" disabled={!online || !editing.trim()}>Save</Button>
+          </form>
+        )}>
+        {editing === null && <Word data-ui="machine.worktrees.folder" disabled={!online} onClick={() => setEditing(shown.folder)}>Change…</Word>}
+      </Row>
+      <Row label="Clean up idle worktrees">
+        <Pending pending={pending.clean_after !== undefined}><Words label="Clean up idle worktrees" value={shown.clean_after} items={cleanAfter} onChange={(value) => save.mutate({ clean_after: value })} /></Pending>
+      </Row>
+    </>
   )
 }
 
@@ -143,25 +128,23 @@ export function WorktreesSection({ machine, online, settings }: { machine: strin
   // Nothing to look after: only the settings, and only under About.
   if (rows.length === 0 && !settings && !cleaning && !worktrees.error && !(online && worktrees.isPending)) return null
   return (
-    <section aria-label="Worktrees" className="mt-(--s5) min-w-0">
+    <Group title="Worktrees">
       {(rows.length > 0 || cleaning) && (
-        <div className="flex items-center gap-(--s4)">
-          <h2 className="min-w-0 flex-1 text-(length:--t-meta) text-(--text2)">{`${plural(rows.length, "worktree")} · ${size(total)}`}</h2>
+        <Row label={`${plural(rows.length, "worktree")} · ${size(total)}`}>
           {(cleanable.length > 0 || cleaning) && online && <Pending pending={cleaning}><Word data-ui="machine.worktrees.clean-now" onClick={() => { if (!cleaning) clean.mutate(cleanable.map((row) => row.path)) }}>Clean up</Word></Pending>}
-        </div>
+        </Row>
       )}
       {needsUpdate ? <p>Needs update</p> : worktrees.error ? <LoadError what="worktrees" error={worktrees.error} retry={() => void worktrees.refetch()} /> : online && worktrees.isPending ? <RowSkeleton lines={2} /> : null}
       <ul aria-label="Worktrees">
         {rows.map((row) => {
           const disabledReason = removeDisabledReason(row, online)
           return (
-            <li key={row.path} className="flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-(length:--t-body)" title={row.path}>{row.branch || basename(row.path)}</span>
-                <span className="block text-(length:--t-meta) text-(--text2)">{[row.main ? basename(row.main) : undefined, worktreeState(row), used(row), size(row.size)].filter(Boolean).join(" · ")}</span>
-              </span>
+            <li key={row.path}>
+              <Row label={<span className="block truncate" title={row.path}>{row.branch || basename(row.path)}</span>}
+                note={[row.main ? basename(row.main) : undefined, worktreeState(row), used(row), size(row.size)].filter(Boolean).join(" · ")}>
               {row.unpushed > 0 && !row.merged && !row.orphaned && !row.parked && online && <Pending pending={push.isPending && push.input?.path === row.path}><Word onClick={() => { if (!push.isPending || push.input?.path !== row.path) push.mutate(row) }}>Push</Word></Pending>}
               {!row.parked && !disabledReason && <Word onClick={() => setRemoving(row)}>Remove…</Word>}
+              </Row>
             </li>
           )
         })}
@@ -187,6 +170,6 @@ export function WorktreesSection({ machine, online, settings }: { machine: strin
           />
         )}
       </ConfirmAlert>
-    </section>
+    </Group>
   )
 }

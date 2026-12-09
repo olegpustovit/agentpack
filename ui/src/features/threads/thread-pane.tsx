@@ -1,14 +1,16 @@
+import { contextActions, pasteText } from "@/components/kit/context-actions"
 import { useQuery } from "@tanstack/react-query"
 import { Link, Navigate, useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
+import { useStickToBottom } from "@/features/conversation/stick-to-bottom"
 import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
-import { applyHint, moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { moveHint, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import type { ThreadItem } from "@/features/conversation/model"
-import { ThreadView } from "@/features/conversation/thread-view"
-import { crewErrorText, projectLabel, useCrewAgents, type CrewAgent } from "@/features/crew/queries"
+import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
+import { charterUndo, crewErrorText, projectLabel, useCrewAgents, useUpdateAgent, type CrewAgent } from "@/features/crew/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
 import { projectDirectory } from "@/features/sessions/git"
@@ -236,6 +238,7 @@ function Conversation({ threadId }: { threadId: string }) {
   const known = threads.find((row) => row.id === threadId) ?? detail.data
   const thread = known ?? threadPlaceholder(threadId, provisional)
   const { allAgents } = useCrewAgents()
+  const updateAgent = useUpdateAgent()
   const itemsQuery = useQuery({ ...crewThreadItemsQuery(threadId), enabled: !provisional })
   const [queued] = useState(() => loadThreadSends(threadId).map((send, index) => optimisticMessage(send, index + 1)))
   const items = itemsQuery.data?.items ?? queued
@@ -245,6 +248,8 @@ function Conversation({ threadId }: { threadId: string }) {
   const router = useRouter()
   const phone = useIsPhone()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const stickRef = useStickToBottom(scrollRef, contentRef, Boolean(provisional) || !itemsQuery.isPending)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
   const [draft, setDraft] = useState(() => readThreadDraft(threadId))
@@ -282,7 +287,10 @@ function Conversation({ threadId }: { threadId: string }) {
   useEffect(() => {
     const el = dockRef.current
     if (!el) return
-    const update = () => scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
+    const update = () => {
+      scrollRef.current?.style.setProperty("--composer-h", `${el.offsetHeight}px`)
+      if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
@@ -335,14 +343,10 @@ function Conversation({ threadId }: { threadId: string }) {
   const canSend = Boolean(draft.trim()) && !unavailable
 
   const pickHint = (chosen: ComposerHint) => {
-    const head = applyHint(draft.slice(0, caret), chosen)
-    const next = head + draft.slice(caret).replace(/^ /, "")
-    changeDraft(next)
-    setCaret(head.length)
     setHintIndex(0)
-    requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.setSelectionRange(head.length, head.length)
+    insertComposerHint(inputRef.current, draft, caret, chosen, (value, at) => {
+      changeDraft(value)
+      setCaret(at)
     })
   }
 
@@ -355,6 +359,8 @@ function Conversation({ threadId }: { threadId: string }) {
     setAsked(false)
     setHintsClosed(true)
     const id = newIntentID()
+    stickRef.current = true
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     postItem.mutate({ id, text, to: targetIds }, id)
   }
 
@@ -398,9 +404,9 @@ function Conversation({ threadId }: { threadId: string }) {
             onConfirm={() => { setConfirmDelete(false); deleteThread.mutate(thread.id); void navigate({ to: "/agents" }) }} />}
         </ConfirmAlert>
 
-        <div ref={scrollRef} tabIndex={0} aria-label="Conversation"
+        <div ref={scrollRef} data-motion="transcript" tabIndex={0} aria-label="Conversation"
           className="min-h-0 min-w-0 flex-1 overflow-auto px-(--origin) pt-(--s5) pb-[calc(var(--composer-h,0px)+16px)] text-(length:--t-chat) leading-[1.6] [&_.md]:text-(length:--t-chat) [&_.md]:leading-[1.6]">
-          <div className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
+          <div ref={contentRef} className="w-full max-w-(--measure) [&_[data-slot=answer-actions]]:hidden">
             {!provisional && (detail.isPending && !known || itemsQuery.isPending && !itemsQuery.data) && !error && <RowSkeleton lines={2} className="px-0" />}
             {error && !unavailable && <p role="alert" className={settled}>
               Couldn't load thread: {crewErrorText(error)}{trace && <> · <code>{trace}</code></>}
@@ -419,6 +425,10 @@ function Conversation({ threadId }: { threadId: string }) {
               </div>
             )}
             <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
+              onQuote={unavailable ? undefined : (text) => {
+                changeDraft(draft + (draft ? "\n\n" : "") + quoteMessage(text) + "\n")
+                inputRef.current?.focus()
+              }}
               custom={(viewItem) => {
                 if (viewItem.kind === "crew-post-failed") {
                   const { error, retry } = viewItem.data as NonNullable<CrewItem["failure"]>
@@ -497,7 +507,8 @@ function Conversation({ threadId }: { threadId: string }) {
                   const canContinue = item.body.can_continue === true || /stopped after/i.test(text)
                   const continued = items.some((row) => row.kind === "handoff" && row.reply_to === item.seq && row.op_id?.startsWith("continue:"))
                   const pending = continueThread.isPending && continueThread.input === item.seq
-                  return <NoticeRow text={text} pending={pending} canContinue={canContinue && !continued && !pending && !unavailable} onContinue={() => continueThread.mutate(item.seq)} />
+                  const undo = charterUndo(item, allAgents)
+                  return <NoticeRow onUndo={undo && (() => updateAgent.mutate(undo))} text={text} pending={pending} canContinue={canContinue && !continued && !pending && !unavailable} onContinue={() => continueThread.mutate(item.seq)} />
                 }
                 return null
               }}
@@ -521,7 +532,7 @@ function Conversation({ threadId }: { threadId: string }) {
                 <Banner className="max-w-(--measure)">{thread.archived_at ? "Read-only" : "No such thread."}</Banner>
               </div>
             )}
-            <div className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+            <div {...contextActions(() => unavailable ? [] : [{ label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, changeDraft) }])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
               <div className="flex w-full max-w-(--measure) flex-col">
                 <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
                   <ComposerHintsMenu id="thread-hints-list" activeIndex={activeHint} title="Agents" hints={hints} onPick={pickHint} />

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown } from "lucide-react"
 import { Banner, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
 import { FieldError, PopupSelect } from "@/components/kit/forms"
-import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle } from "@/components/kit/overlays"
+import { ConfirmAlert, ConfirmAlertContent, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetActions, SheetContent, SheetDescription, SheetTitle, useDismiss } from "@/components/kit/overlays"
 import { Button } from "@/components/ui/button"
 import { api, ApiError, errorText, traceOf } from "@/lib/api"
 import { hud } from "@/lib/hud"
@@ -115,6 +115,7 @@ function PackDetails({ machine, directory, id, head, view, history, definitionRo
   history: AgentpackWithRevisions["revisions"]; definitionRoot?: string; close: () => void; refresh: () => Promise<unknown>
 }) {
   const [choices, setChoices] = useState<Record<string, string>>({})
+  const dismiss = useDismiss(close)
   const path = ("/api/library/agentpacks/" + encodeURIComponent(id)) as `/api/${string}`
   const comparison = useQuery({
     queryKey: ["pack-comparison", machine, directory, id, head], enabled: view === "compare" && Boolean(head), retry: false,
@@ -140,7 +141,7 @@ function PackDetails({ machine, directory, id, head, view, history, definitionRo
   const fields = conflict.data?.fields ?? []
   const revision = history.find((item) => item.id === head)
   const title = { compare: "Compare pack files", files: "Pack files", history: "Pack history", resolve: "Resolve pack revisions" }[view]
-  return <Sheet open onOpenChange={(open) => { if (!open) close() }}>
+  return <Sheet {...dismiss}>
     <SheetContent className="max-h-[min(42rem,calc(100dvh-var(--bar-h)-var(--s4)))] overflow-y-auto">
       <SheetTitle>{title}</SheetTitle>
       <SheetDescription>{view === "compare" ? "Package changes from this checkout to the saved pack." : view === "files" ? definitionRoot || "Files from the saved pack revision." : view === "resolve" ? "Choose a revision for each conflicting field." : plural(history.length, "saved revision")}</SheetDescription>

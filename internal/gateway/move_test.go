@@ -294,6 +294,56 @@ func TestMoveMainFolderChatCopiesItsChangesAndKeepsThem(t *testing.T) {
 	}
 }
 
+func TestMoveRepositoryBeforeItsFirstCommit(t *testing.T) {
+	for _, name := range []string{"files", "empty folder"} {
+		t.Run(name, func(t *testing.T) {
+			p := newMovePair(t)
+			main := emptyGitRepo(t)
+			dir := filepath.Join(main, "draft")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if name == "files" {
+				write(t, filepath.Join(dir, "staged.txt"), "staged\n")
+				write(t, filepath.Join(main, ".gitignore"), "staged.txt\nignored.txt\n")
+				git(t, main, "add", "-f", "draft/staged.txt")
+				write(t, filepath.Join(dir, "ignored.txt"), "ignored\n")
+				write(t, filepath.Join(dir, "untracked.txt"), "untracked\n")
+			}
+			before := git(t, main, "status", "--porcelain")
+			p.chat(t, "session-unborn", dir, "")
+			p.move(t, "session-unborn")
+
+			row := p.row(t, "session-unborn")
+			codes, last := p.notices(t, "session-unborn")
+			description, _ := last["description"].(string)
+			if row.NodeID != p.bID || filepath.Base(row.Directory) != "draft" || !strings.Contains(description, "0 commits") {
+				t.Fatalf("move to %q on %q: %v %v", row.Directory, row.NodeID, codes, last)
+			}
+			if name == "files" {
+				fileIs(t, filepath.Join(row.Directory, "staged.txt"), "staged\n")
+				fileIs(t, filepath.Join(row.Directory, "untracked.txt"), "untracked\n")
+				if _, err := os.Stat(filepath.Join(row.Directory, "ignored.txt")); !os.IsNotExist(err) {
+					t.Fatalf("ignored file on destination: %v", err)
+				}
+			} else {
+				if err := p.b.park(t.Context(), row.Directory); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.b.restoreSessionWorktree(t.Context(), row); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := network.FolderIdentity(row.Directory); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if refExists(t, main, "HEAD") || git(t, main, "status", "--porcelain") != before || refExists(t, main, moveRefPrefix+"session-unborn") {
+				t.Fatal("move changed the source branch, index, or worktree, or left its temporary ref")
+			}
+		})
+	}
+}
+
 func TestMoveClonesTheProjectOnATargetWithoutIt(t *testing.T) {
 	p := newMovePair(t)
 	main, origin := moveRepo(t)

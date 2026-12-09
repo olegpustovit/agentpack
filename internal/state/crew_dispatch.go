@@ -16,7 +16,7 @@ func WithCrewBinding(ctx context.Context, b crew.Binding) context.Context {
 	return context.WithValue(ctx, crewBindingKey{}, b)
 }
 
-func checkCrewWriteBinding(ctx context.Context, tx *sql.Tx, account string, a CrewAuthority) error {
+func checkCrewWriteBinding(ctx context.Context, tx *sql.Tx, account string) error {
 	b, ok := ctx.Value(crewBindingKey{}).(crew.Binding)
 	if !ok {
 		return nil
@@ -24,18 +24,18 @@ func checkCrewWriteBinding(ctx context.Context, tx *sql.Tx, account string, a Cr
 	if account != b.AccountID {
 		return ErrCrewNotFound
 	}
-	return checkCrewBinding(ctx, tx, b, a)
+	return checkCrewBinding(ctx, tx, b)
 }
 
-func checkCrewBinding(ctx context.Context, tx *sql.Tx, b crew.Binding, a CrewAuthority) error {
+func checkCrewBinding(ctx context.Context, tx *sql.Tx, b crew.Binding) error {
 	t, err := scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", b.AccountID, b.TurnID))
 	if err != nil {
 		return err
 	}
-	if t.ThreadID != b.ThreadID || t.AgentID != b.AgentID || t.Status != "running" || t.Attempt != b.Attempt || t.Epoch != a.Epoch || t.NodeID != a.NodeID {
+	if t.ThreadID != b.ThreadID || t.AgentID != b.AgentID || t.Status != "running" || t.Attempt != b.Attempt {
 		return ErrCrewNotFound
 	}
-	thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", b.AccountID, b.ThreadID))
+	thread, err := crewWritableThread(ctx, tx, b.AccountID, b.ThreadID, false)
 	if err != nil {
 		return err
 	}
@@ -48,18 +48,7 @@ func checkCrewBinding(ctx context.Context, tx *sql.Tx, b crew.Binding, a CrewAut
 
 func (s *Store) ValidateCrewBinding(ctx context.Context, b crew.Binding) error {
 	return Transaction(ctx, s.Reader, func(tx *sql.Tx) error {
-		local, main, epoch, released, err := crewMain(ctx, tx)
-		if err != nil {
-			return err
-		}
-		a, err := readCrewAuthority(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if local == "" || main != local || a.NodeID != local || a.Epoch != epoch || released || a.ReleasedTo != "" {
-			return ErrCrewUnavailable
-		}
-		return checkCrewBinding(ctx, tx, b, a)
+		return checkCrewBinding(ctx, tx, b)
 	})
 }
 
@@ -73,7 +62,7 @@ func (s *Store) CrewPendingTurns(ctx context.Context) ([]CrewPendingTurn, error)
 		var p CrewPendingTurn
 		err := scanCrewJSON(row, &p.CrewTurnExecution, &p.Account, &p.ID, &p.ThreadID, &p.AgentID, &p.TriggerSeq, &p.ChainRoot, &p.ChainDepth)
 		return p, err
-	}, "SELECT account,id,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution FROM crew_turns WHERE json_extract(execution,'$.status') IN ('queued','running')"+crewAccount+" ORDER BY CASE json_extract(execution,'$.status') WHEN 'running' THEN 0 ELSE 1 END, chain_depth>1 DESC, trigger_seq,id")
+	}, "SELECT account,id,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution FROM crew_turns WHERE json_extract(execution,'$.status') IN ('queued','running')"+crewAccount+" AND thread_id IN (SELECT id FROM crew_threads WHERE node_id="+LocalNodeSQL+") ORDER BY CASE json_extract(execution,'$.status') WHEN 'running' THEN 0 ELSE 1 END, chain_depth>1 DESC, trigger_seq,id")
 }
 
 func (s *Store) CrewItem(ctx context.Context, account, thread string, seq int64) (CrewItem, error) {
@@ -100,7 +89,7 @@ func crewOpenQuestions(ctx context.Context, db crewQueryer, account, thread stri
 func (s *Store) AnswerCrewQuestion(ctx context.Context, account string, item CrewItem) (CrewItem, CrewTurn, error) {
 	var out CrewItem
 	var turn CrewTurn
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var replay bool
 		var err error
 		out, replay, err = appendCrewItem(ctx, tx, account, item)
@@ -133,7 +122,7 @@ func (s *Store) AnswerCrewQuestion(ctx context.Context, account string, item Cre
 }
 
 func (s *Store) SaveCrewReceipt(ctx context.Context, b crew.Binding, receipt json.RawMessage) error {
-	return s.crewWrite(WithCrewBinding(ctx, b), b.AccountID, func(tx *sql.Tx, _ CrewAuthority) error {
+	return s.crewWrite(WithCrewBinding(ctx, b), b.AccountID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.receipt',json(?),'$.rev',json_extract(execution,'$.rev')+1) WHERE id=? AND account=?", string(receipt), b.TurnID, b.AccountID)
 		return err
 	})
@@ -141,8 +130,8 @@ func (s *Store) SaveCrewReceipt(ctx context.Context, b crew.Binding, receipt jso
 
 // CancelCrewQueued drops work whose thread or membership was removed before admission.
 func (s *Store) CancelCrewQueued(ctx context.Context, account, id string) error {
-	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
-		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,'$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND id=? AND json_extract(execution,'$.status')='queued'", time.Now().UnixMilli(), account, id)
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,'$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND id=? AND json_extract(execution,'$.status')='queued' AND thread_id IN (SELECT id FROM crew_threads WHERE node_id="+LocalNodeSQL+")", time.Now().UnixMilli(), account, id)
 		return err
 	})
 }

@@ -12,7 +12,7 @@ import (
 )
 
 func (g *Gateway) crewWakeScheduler() *crew.WakeScheduler {
-	return &crew.WakeScheduler{Store: g.store, Clock: g.wallNow, HTTPClient: gitHubHTTPClient, GitHubURL: g.gitHubBaseURL(), GitHubToken: g.crewWakeGitHubToken, CaughtUp: g.caughtUp}
+	return &crew.WakeScheduler{Store: g.store, Clock: g.wallNow, HTTPClient: gitHubHTTPClient, GitHubURL: g.gitHubBaseURL(), GitHubToken: g.crewWakeGitHubToken, CaughtUp: g.CrewCaughtUp}
 }
 
 func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, spec state.CrewWakeSchedule) (string, error) {
@@ -21,7 +21,7 @@ func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, s
 		return "", err
 	}
 	var directory, node string
-	// A project may have no checkout on Main. Match folder bindings using account-owned
+	// A project may have no checkout on the thread owner. Match folder bindings using account-owned
 	// session metadata, preferring a local checkout, and repo bindings using its canonical key.
 	err := g.store.Reader.QueryRowContext(ctx, `SELECT CASE WHEN worktree_of<>'' THEN worktree_of ELSE directory END,node_id
  FROM sessions WHERE owner_email=? AND CASE WHEN json_valid(started_by) THEN json_extract(started_by,'$.incarnation') END=?

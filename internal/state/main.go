@@ -79,37 +79,10 @@ func (s *Store) SetMain(ctx context.Context, expected MainState, home string) er
 		if err := upsertLocalNode(ctx, tx, name, site, ""); err != nil {
 			return err
 		}
-		handoff, err := readCrewHandoff(ctx, tx)
-		if err != nil {
-			return err
-		}
-		authority, err := readCrewAuthority(ctx, tx)
-		if err != nil {
-			return err
-		}
-		advance := main != local || authority.NodeID != local && authority.Epoch >= epoch
-		if !advance && (epoch == 1 || handoff.matches(main, epoch)) {
-			return nil
-		}
-		if !handoff.matches(main, epoch) || handoff.Writer == "" {
-			handoff = crewHandoff{Writer: main, WriterEpoch: epoch}
-			if main == local && epoch > 1 {
-				handoff.WriterEpoch--
-				handoff.Writer, err = mainAtEpoch(ctx, tx, handoff.WriterEpoch)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		if advance {
-			epoch = max(epoch, authority.Epoch) + 1
-			if _, err := tx.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", local, fmt.Sprint(epoch)); err != nil {
+		if main != local {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", local, fmt.Sprint(epoch+1)); err != nil {
 				return err
 			}
-		}
-		handoff.Node, handoff.Epoch = local, epoch
-		if err := crewJSON(ctx, tx, handoff, "INSERT INTO mesh_settings(key,value) VALUES ('crew_handoff',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"); err != nil {
-			return err
 		}
 		if main == "" && archive == "" {
 			_, err := tx.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('archive_node',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", local)
@@ -117,16 +90,6 @@ func (s *Store) SetMain(ctx context.Context, expected MainState, home string) er
 		}
 		return nil
 	})
-}
-
-func mainAtEpoch(ctx context.Context, db crewQueryer, epoch int64) (string, error) {
-	var node string
-	err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT assignment.value FROM sync_log e
- JOIN sync_log assignment ON assignment.batch=e.batch AND assignment."table"='mesh_settings'
- AND assignment.pk=CAST(json_array('main_node') AS BLOB) AND assignment."column"='value'
- WHERE e."table"='mesh_settings' AND e.pk=CAST(json_array('main_epoch') AS BLOB)
- AND e."column"='value' AND e.value=? ORDER BY e.hlc DESC,e.node DESC LIMIT 1),'')`, fmt.Sprint(epoch)).Scan(&node)
-	return node, err
 }
 
 // ReleaseMain records that this machine hands Main epoch over to a successor. It reports false when

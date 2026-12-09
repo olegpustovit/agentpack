@@ -75,6 +75,10 @@ func appendCrewItem(ctx context.Context, tx *sql.Tx, account string, i CrewItem)
 		return CrewItem{}, false, crewInvalid("item body")
 	}
 	i.Body = body.Bytes()
+	thread, err := crewWritableThread(ctx, tx, account, i.ThreadID, true)
+	if err != nil {
+		return CrewItem{}, false, err
+	}
 	prev, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND op_id=?", account, i.ThreadID, i.OpID))
 	if err == nil {
 		if prev.Kind != i.Kind || prev.AuthorKind != i.AuthorKind || prev.AuthorID != i.AuthorID || prev.ReplyTo != i.ReplyTo || !slices.Equal(prev.To, i.To) || !bytes.Equal(prev.Body, i.Body) {
@@ -83,10 +87,6 @@ func appendCrewItem(ctx context.Context, tx *sql.Tx, account string, i CrewItem)
 		return prev, true, nil
 	}
 	if !errors.Is(err, ErrCrewNotFound) {
-		return CrewItem{}, false, err
-	}
-	thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, i.ThreadID))
-	if err != nil {
 		return CrewItem{}, false, err
 	}
 	if thread.ArchivedAt != 0 {
@@ -120,7 +120,7 @@ func appendCrewItem(ctx context.Context, tx *sql.Tx, account string, i CrewItem)
 
 func (s *Store) AppendItem(ctx context.Context, account string, item CrewItem) (CrewItem, error) {
 	var result CrewItem
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var err error
 		result, _, err = appendCrewItem(ctx, tx, account, item)
 		return err
@@ -135,7 +135,7 @@ func (s *Store) AppendItemAndEnqueue(ctx context.Context, account string, item C
 
 func (s *Store) appendItemAndRoute(ctx context.Context, account string, item CrewItem, turn CrewTurn, resolve func(*sql.Tx) (string, error)) (CrewItem, CrewTurn, error) {
 	var result CrewItem
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var duplicate bool
 		var err error
 		result, duplicate, err = appendCrewItem(ctx, tx, account, item)
@@ -173,8 +173,6 @@ type CrewTurnExecution struct {
 	Visible           bool            `json:"visible,omitempty"`
 	Status            string          `json:"status"`
 	Attempt           int             `json:"attempt"`
-	Epoch             int64           `json:"epoch"`
-	NodeID            string          `json:"node_id"`
 	SessionID         string          `json:"session_id"`
 	StartedAt         int64           `json:"started_at"`
 	EndedAt           int64           `json:"ended_at"`
@@ -209,7 +207,7 @@ func (s *Store) CrewTurns(ctx context.Context, account, thread, status string) (
 }
 
 func enqueueCrewTurn(ctx context.Context, tx *sql.Tx, account string, t CrewTurn) (CrewTurn, error) {
-	thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, t.ThreadID))
+	thread, err := crewWritableThread(ctx, tx, account, t.ThreadID, false)
 	if err != nil {
 		return CrewTurn{}, err
 	}
@@ -247,17 +245,17 @@ func enqueueCrewTurn(ctx context.Context, tx *sql.Tx, account string, t CrewTurn
 	return t, err
 }
 
-func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int64, now time.Time) (CrewTurn, error) {
+func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, now time.Time) (CrewTurn, error) {
 	var t CrewTurn
 	overBudget := false
 	wakeCanceled := false
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, a CrewAuthority) error {
-		if epoch != a.Epoch {
-			return ErrCrewUnavailable
-		}
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var err error
 		t, err = scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", account, id))
 		if err != nil {
+			return err
+		}
+		if _, err := crewWritableThread(ctx, tx, account, t.ThreadID, false); err != nil {
 			return err
 		}
 		if t.Status != "queued" {
@@ -310,7 +308,7 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 				return err
 			}
 		} else {
-			t.Status, t.NodeID, t.Epoch, t.StartedAt = "running", a.NodeID, a.Epoch, now.UnixMilli()
+			t.Status, t.StartedAt = "running", now.UnixMilli()
 			t.RecalledMemoryIDs = nil
 			t.Attempt++
 		}
@@ -325,38 +323,34 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, epoch int
 	return t, err
 }
 
-// FinishCrewTurn compares the claimed attempt and authority. A successor can
-// interrupt an older attempt but cannot record its output on that attempt's behalf.
-func (s *Store) FinishCrewTurn(ctx context.Context, account, id string, epoch int64, attempt int, result CrewTurnExecution, now time.Time) (CrewTurn, error) {
-	return s.finishCrewTurn(ctx, account, id, epoch, attempt, result, now, nil)
+// FinishCrewTurn commits the outcome on the thread owner for the claimed attempt.
+func (s *Store) FinishCrewTurn(ctx context.Context, account, id string, attempt int, result CrewTurnExecution, now time.Time) (CrewTurn, error) {
+	return s.finishCrewTurn(ctx, account, id, attempt, result, now, nil)
 }
 
 // FinishCrewTurnAndAppend commits a turn's public output with its final state.
-func (s *Store) FinishCrewTurnAndAppend(ctx context.Context, account, id string, epoch int64, attempt int, result CrewTurnExecution, now time.Time, item CrewItem) (CrewTurn, error) {
-	return s.finishCrewTurn(ctx, account, id, epoch, attempt, result, now, &item)
+func (s *Store) FinishCrewTurnAndAppend(ctx context.Context, account, id string, attempt int, result CrewTurnExecution, now time.Time, item CrewItem) (CrewTurn, error) {
+	return s.finishCrewTurn(ctx, account, id, attempt, result, now, &item)
 }
 
-func (s *Store) finishCrewTurn(ctx context.Context, account, id string, epoch int64, attempt int, result CrewTurnExecution, now time.Time, item *CrewItem) (CrewTurn, error) {
+func (s *Store) finishCrewTurn(ctx context.Context, account, id string, attempt int, result CrewTurnExecution, now time.Time, item *CrewItem) (CrewTurn, error) {
 	var t CrewTurn
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, a CrewAuthority) error {
-		if epoch != a.Epoch {
-			return ErrCrewUnavailable
-		}
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var err error
 		t, err = scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", account, id))
 		if err != nil {
 			return err
 		}
-		if t.Attempt != attempt || t.Epoch != epoch && result.Status != "interrupted" || t.Status != "running" && t.Status != "needs_you" {
+		if _, err := crewWritableThread(ctx, tx, account, t.ThreadID, false); err != nil {
+			return err
+		}
+		if t.Attempt != attempt || t.Status != "running" && t.Status != "needs_you" {
 			return ErrCrewConflict
 		}
 		if !slices.Contains([]string{"needs_you", "completed", "failed", "interrupted", "canceled"}, result.Status) {
 			return ErrCrewInvalid
 		}
 		if item != nil {
-			if t.Epoch != epoch {
-				return ErrCrewConflict
-			}
 			item.ThreadID, item.AuthorKind, item.AuthorID = t.ThreadID, "agent", t.AgentID
 			appended, _, err := appendCrewItem(ctx, tx, account, *item)
 			if err != nil {
@@ -394,8 +388,8 @@ func (s *Store) finishCrewTurn(ctx context.Context, account, id string, epoch in
 }
 
 func (s *Store) StopCrewThread(ctx context.Context, account, thread string, now time.Time) error {
-	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
-		row, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, thread))
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
+		row, err := crewWritableThread(ctx, tx, account, thread, true)
 		if err != nil {
 			return err
 		}
@@ -431,8 +425,8 @@ func stopCrewThread(ctx context.Context, tx *sql.Tx, account, thread string, now
 
 // ArchiveCrewThread cancels pending work and archives its thread in the same commit.
 func (s *Store) ArchiveCrewThread(ctx context.Context, account, thread string, now time.Time) error {
-	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
-		row, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, thread))
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
+		row, err := crewWritableThread(ctx, tx, account, thread, true)
 		if err != nil {
 			return err
 		}

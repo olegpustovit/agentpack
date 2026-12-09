@@ -53,7 +53,7 @@ func NewCrewRuntime(provision func() (harness.CrewProvision, error)) (CrewRuntim
 
 // RunCrewTurn launches one private ACP conversation. Its scratch directory and bounded ACP log
 // are outside the generic worker registry, session tables, history and usage aggregation.
-func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(context.Context) ([]sdkacp.ContentBlock, error), binding crew.Binding, access crew.Access, runtime CrewRuntime) (out crew.Result, result error) {
+func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(context.Context, string) ([]sdkacp.ContentBlock, error), binding crew.Binding, access crew.Access, runtime CrewRuntime) (out crew.Result, result error) {
 	ctx, event := obs.Start(ctx, "worker", "crew_turn")
 	event.Set("turn_id", binding.TurnID)
 	event.Set("attempt", binding.Attempt)
@@ -65,7 +65,7 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(co
 		}
 		event.End()
 	}()
-	if !crew.Supported(harness) || model == "" || !binding.Valid() || binding != access.Binding || !filepath.IsAbs(home) || !validCrewMCP(access) {
+	if !crew.Supported(harness) || !binding.Valid() || binding != access.Binding || !filepath.IsAbs(home) || !validCrewMCP(access) {
 		return out, errors.New("invalid crew turn configuration")
 	}
 	if runtime.Isolate == nil || admit == nil {
@@ -120,7 +120,7 @@ func RunCrewTurn(ctx context.Context, home, harness, model string, admit func(co
 	cleanup = sync.OnceFunc(cleanup)
 	defer cleanup()
 	step = "admit_prompt"
-	blocks, err := admit(ctx)
+	blocks, err := admit(ctx, CmpOr(conv.crewModel, model))
 	if err != nil {
 		return out, err
 	}

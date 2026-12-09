@@ -12,7 +12,7 @@ import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
 import { useNow } from "@/lib/use-now"
 import { word } from "@/features/sessions/galley"
-import { Row } from "@/features/system/row"
+import { Row, RowWord, Slot } from "@/features/system/row"
 import { sharedSignInsQuery, signInStatus, vaultAgents } from "./vault-model"
 
 // An expired sign-in is one plain line at the top of the page; the numbers below stay the loudest thing.
@@ -51,6 +51,7 @@ export function VaultAgents({ onSignIn }: { onSignIn: (harness: string) => void 
   if (!shared.data) return <RowSkeleton />
   return shared.data.filter((row) => row.state === "shared" && vaultAgents.includes(row.harness)).map((row) => (
     <Row key={row.harness} label={harnessName(row.harness)} note={signInStatus(row, now)}>
+      <Slot><RowWord onClick={() => onSignIn(row.harness)}>Sign in again</RowWord></Slot>
       <HealthyMenu harness={row.harness} machines={machines} publisher={row.publisher ? (row.publisher === localNode ? LOCAL : row.publisher) : undefined} onSignIn={() => onSignIn(row.harness)} />
     </Row>
   ))

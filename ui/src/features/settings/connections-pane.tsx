@@ -17,11 +17,11 @@ import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { projectsQuery } from "@/features/sessions/queries"
 import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
 import { SignInSheet, VaultAgents } from "./vault-agents"
-import { Word, Row } from "@/features/system/row"
+import { Group, Word, Row, RowWord, Slot } from "@/features/system/row"
 import { harnessName } from "@/lib/format"
 import { GitIdentities, type GitSheet } from "@/features/git-identities/vault"
+import { identitiesQuery } from "@/features/git-identities/model"
 import { AGENTS_MODULE, secretReach, sharedSignInsQuery, vaultAgents } from "./vault-model"
-import { cn } from "@/lib/utils"
 import { SecretSheet, savingSecret, type SecretDraft } from "./vault-secrets"
 import { label } from "@/features/sessions/galley"
 
@@ -60,6 +60,16 @@ const callbackMessages = {
   canceled: "Sign-in canceled.",
 }
 
+// ledger.css shows the head only when two or more parts hold something.
+function Part({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="vault-part not-first:pt-(--s5)">
+      <h3 className={label}>{title}</h3>
+      {children}
+    </div>
+  )
+}
+
 // Everything stored for agents, by name, with one Add.
 export function Vault() {
   const [adding, setAdding] = useState<string>()
@@ -67,6 +77,7 @@ export function Vault() {
   const [gitSheet, setGitSheet] = useState<GitSheet>()
   const [addingSecret, setAddingSecret] = useState(false)
   const shared = useQuery(sharedSignInsQuery).data ?? []
+  const noIdentities = useQuery(identitiesQuery).data?.identities.length === 0
   const signable = vaultAgents.filter((harness) => !shared.some((row) => row.harness === harness && (row.state === "shared" || row.state === "expired")))
   const [returning] = useState(returningConnection)
   const { callback, oauth_login: login, connection } = route.useSearch()
@@ -106,7 +117,7 @@ export function Vault() {
   const add = (
     <Menu>
       <MenuTrigger render={<Word>Add</Word>} />
-      <MenuContent align="end" className="w-max">
+      <MenuContent align="start" className="w-max">
         <MenuItem onClick={() => setAdding("")}>Connection…</MenuItem>
         <MenuItem onClick={() => setAddingSecret(true)}>Secret…</MenuItem>
         <MenuItem onClick={() => setGitSheet("add")}>Git identity…</MenuItem>
@@ -117,21 +128,17 @@ export function Vault() {
     </Menu>
   )
   const frame = (children: ReactNode, secrets: string[] = []) => (
-    <section aria-label="Vault" className="min-w-0 max-w-(--measure) pt-(--s8)">
-      <div className="flex items-center gap-(--s4)">
-        <h2 className={cn(label, "min-w-0 flex-1")}>Vault</h2>
-        {add}
-      </div>
-      <VaultAgents onSignIn={setSigningIn} />
-      <GitIdentities sheet={gitSheet} setSheet={setGitSheet} />
-      {children}
+    <Group title="Vault" action={add}>
+      <Part title="Agent sign-ins"><VaultAgents onSignIn={setSigningIn} /></Part>
+      <Part title="Git identities"><GitIdentities sheet={gitSheet} setSheet={setGitSheet} /></Part>
+      <Part title="Connections and secrets">{children}</Part>
       <Sheet open={signingIn !== undefined} onOpenChange={(open) => !open && setSigningIn(undefined)}>
         {signingIn && <SignInSheet key={signingIn} harness={signingIn} />}
       </Sheet>
       <Sheet open={addingSecret} onOpenChange={setAddingSecret}>
         {addingSecret && <SecretSheet taken={secrets} onDone={() => setAddingSecret(false)} />}
       </Sheet>
-    </section>
+    </Group>
   )
   if (connections.error) return frame(<LoadError what="MCP connections" error={connections.error} retry={() => void connections.refetch()} />)
   if (!connections.data) return frame(<RowSkeleton lines={2} />)
@@ -159,8 +166,8 @@ export function Vault() {
         <Word onClick={() => { dismissFeedback(); setAdding("") }}>Try again</Word>
         <Word onClick={dismissFeedback}>Done</Word>
       </p>}
-      {!unsigned.length && !connections.data.credentials.length && !pendingCredentials.length && <Row label="No secrets yet" />}
-      <ul>
+      {!unsigned.length && !connections.data.credentials.length && !pendingCredentials.length && noIdentities && !shared.some((row) => row.state === "shared") && <Row label="Nothing stored" />}
+      {unsigned.length + connections.data.credentials.length + pendingCredentials.length > 0 && <ul>
         {pendingCredentials.filter((draft) => !connections.data.credentials.some((item) => item.label === draft.label && item.match === draft.match)).map((draft) => (
           <li key={draft.id}><Row label={<Pending pending>{draft.label}</Pending>} note={draft.match ? serverName(draft.match) : draft.names.join(", ")} /></li>
         ))}
@@ -170,7 +177,7 @@ export function Vault() {
             feedback={target?.id === connection.id ? feedback : undefined} dismissFeedback={dismissFeedback} />
         )))}
         {local.map((connection) => <ConnectionRow key={connection.id} connection={connection} single pending={pendingCredentials.some((draft) => draft.label === connection.label && !draft.match)} />)}
-      </ul>
+      </ul>}
       {oauth && <RevokeAll />}
       <Sheet open={adding !== undefined} onOpenChange={(open) => !open && setAdding(undefined)}>
         {adding !== undefined && <AddConnection key={adding} initialURL={adding} remote={remote} installed={installed} callbackURL={connections.data.callbackURL} onDone={() => setAdding(undefined)} />}
@@ -225,8 +232,8 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
   const plugins = connection.plugins.filter((module) => module !== AGENTS_MODULE).map((module) => module.split("/").pop() ?? module)
   const moduleName = (module: string) => (module === AGENTS_MODULE ? "agent access" : module.split("/").pop())
   return (
-    <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="group/row flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
-      <div className="min-w-0 flex-1">
+    <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="set-item flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
+      <div className="set-label min-w-0 flex-1">
         <p className="text-(length:--t-body) wrap-anywhere"><Pending pending={pending || revoke.isPending || reconnect.isPending}>{connection.label}</Pending></p>
         <p className="text-(length:--t-meta) text-(--text2) wrap-anywhere" title={connection.plugins.join(", ")}>
           {[
@@ -243,9 +250,13 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
           <Word onClick={dismissFeedback}>Done</Word>
         </div>}
       </div>
-      {problem && connection.kind === "oauth" && !feedback && (
-        <Word onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Reconnect</Word>
-      )}
+      <Slot>
+        {problem && connection.kind === "oauth" && !feedback && (
+          <Word onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Reconnect</Word>
+        )}
+        {!problem && connection.kind === "oauth" && <RowWord onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Reconnect</RowWord>}
+        {secret && <RowWord onClick={() => setReplacing(true)}>Replace values</RowWord>}
+      </Slot>
       <Menu>
         <MenuTrigger render={<RowMoreButton aria-label={`${connection.label} actions`} className="opacity-100 data-popup-open:opacity-100" />} />
         <MenuContent align="end" className="w-max">
@@ -295,12 +306,12 @@ function InstalledRow({ server }: { server: InstalledServer }) {
     failed: (error, _, retry) => hud.error(`Couldn't sign in to ${server.name}: ${errorText(error)}`, retry, error),
   })
   return (
-    <li className="flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
-      <div className="min-w-0 flex-1">
+    <li className="set-item flex min-h-(--row-h-2) min-w-0 items-center gap-(--s4)">
+      <div className="set-label min-w-0 flex-1">
         <p className="truncate text-(length:--t-body)">{server.name}</p>
         <p className="truncate text-(length:--t-meta) text-(--text2)">{`not signed in · ${new URL(server.url).host}`}</p>
       </div>
-      <Pending pending={signIn.isPending}><Word aria-label={`Sign in to ${server.name}`} onClick={() => { if (!signIn.isPending) signIn.mutate(undefined) }}>Sign in</Word></Pending>
+      <Slot><Pending pending={signIn.isPending}><Word aria-label={`Sign in to ${server.name}`} onClick={() => { if (!signIn.isPending) signIn.mutate(undefined) }}>Sign in</Word></Pending></Slot>
     </li>
   )
 }

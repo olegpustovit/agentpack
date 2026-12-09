@@ -26,8 +26,9 @@
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --lh:1.45;
   --s1:2px;--s2:4px;--s3:6px;--s4:8px;--s5:12px;--s6:16px;--s7:20px;--s8:24px;--s9:32px;
-  --dur-1:120ms;--dur-2:200ms;--dur-3:320ms;--ease:cubic-bezier(.1,.9,.2,1);
-  --enter-scale:1;--enter-shift:8px;
+  --dur-1:120ms;--dur-2:200ms;--dur-3:320ms;--dur-4:460ms;--ease:cubic-bezier(.1,.9,.2,1);--ease-out:cubic-bezier(.4,0,1,1);
+  --spring:linear(0,0.082,0.256,0.448,0.621,0.76,0.861,0.931,0.974,0.999,1.011,1.015,1.015,1.012,1.01,1.007,1.004,1.003,1.001,1.001,1,1,1,1,1);
+  --enter-scale:1;--shift-s:4px;--enter-shift:8px;--shift-l:16px;--shift-xl:24px;--stagger:36ms;
   --bar-h:48px;
   --safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);--safe-r:env(safe-area-inset-right,0px);
   --dlg-pad:24px;--dlg-gap:16px;--gutter:0px;
@@ -87,6 +88,13 @@
 @custom-variant sel (&:is(.group\/list:focus-within [data-selected=true], .group\/list:focus-within [data-selected=true] *));
 
 @layer base {
+  [data-row-key], [aria-label="Chats"] button, [aria-label="Threads"] a,
+  [aria-label="Sidebar"] a, [data-ui="sidebar.new-thread"], [data-ui="sidebar.new-session"],
+  [data-context-label], a[href*="/agents/crew/"] {
+    -webkit-touch-callout: none;
+  }
+  [data-context-open] { background-color: var(--press); }
+
   /* Honour a request for less motion everywhere, including popups and sheets that animate in. */
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -97,6 +105,12 @@
       scroll-behavior: auto !important;
     }
     .row-skeleton { animation-name: pane-loading !important; animation-duration: 0s !important }
+    /* Less motion is not none: what appears still crossfades, without travel or cascade. */
+    :is(.page > :not(.row-skeleton), .page > section > :not(.row-skeleton), .page-title, [data-motion=pane], [data-motion=continuum], [data-motion=set], [data-motion=transcript][data-arrive] > :first-child, .thread-enter:not([data-landed]), .tool-enter, .activity-in, [data-slot=banner], [data-slot$=-content][data-open], [data-slot$=-overlay][data-open]) {
+      animation-name: m-fade !important;
+      animation-duration: var(--dur-1) !important;
+      animation-delay: 0s !important;
+    }
   }
 
 /* base */
@@ -156,10 +170,6 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
 @layer components {
   /* Off-screen thread items skip layout and paint; a long chat costs what is visible. The size is remembered once shown. */
   .thread-item{content-visibility:auto;contain-intrinsic-size:auto 48px}
-  /* Thread items newer than the first paint rise in; history replay never animates. */
-  .thread-enter{animation:thread-enter .28s ease-out both}
-  .tool-enter{animation:tool-enter .28s ease-out both}
-  .menu-enter{animation:menu-enter .16s ease-out both;transform-origin:bottom left}
   .shimmer{color:var(--text2)}
 
   /* Reply markdown: tables and code headers. */
@@ -168,19 +178,12 @@ a{color:inherit;text-decoration:none;text-underline-offset:2px}
   .md th{font-weight:700;user-select:text;-webkit-user-select:text;cursor:auto}
 }
 
-/* Motion: three durations, one curve, at most 8 px of travel. Motion says where something came from or that it changed; it never loops except for progress. */
-@keyframes activity-in { from { opacity: 0; transform: translateY(3px) } }
 @keyframes bar-grow { from { transform: scaleY(0) } }
 @keyframes cell-in { from { opacity: 0 } }
 @layer components {
-  .activity-in{animation:activity-in var(--dur-2) var(--ease) both}
   .bar-grow{transform-box:fill-box;transform-origin:bottom;animation:bar-grow var(--dur-3) var(--ease) both}
   .cell-in{animation:cell-in var(--dur-3) var(--ease) both}
 }
-@keyframes thread-enter { from { opacity: 0; transform: translateY(4px) } }
-@keyframes tool-enter { from { opacity: 0; transform: translateX(-3px) } }
-@keyframes menu-enter { from { opacity: 0; transform: scale(.97) translateY(4px) } }
-
 
 
 /* Square, everywhere. Unlayered and important on purpose: utilities and Base UI defaults must not round anything. */
@@ -216,9 +219,9 @@ input[type=radio]{border-radius:50%!important}
   --t-caption:12px;--t-footnote:12px;--t-title:16px;--t-large:20px;--lh:1.45;
   --ctl-h:28px;--ctl-h-sm:24px;--row-h:32px;--row-h-2:44px;--head-h:28px;
   /* Identity: characters and per-agent data only. Never on controls; lime stays "your move". */
-  --id-tomato:#ff4d2e;--id-cobalt:#2d5bff;--id-violet:#8a4dff;--id-tangerine:#ff9500;--id-aqua:#00b8a9;--id-pink:#ff3d9a;--id-sun:#ffc800;
+  --id-tomato:#ff4d2e;--id-cobalt:#2d5bff;--id-violet:#8a4dff;--id-tangerine:#ff9500;--id-aqua:#00b8a9;--id-pink:#ff3d9a;--id-sun:#ffc800;--id-leaf:light-dark(#1f9d55,#3ccf7a);
   --id-claude:var(--id-tangerine);--id-codex:var(--id-cobalt);--id-cursor:var(--id-violet);--id-grok:var(--id-sun);
-  --id-opencode:var(--id-aqua);--id-omp:var(--id-pink);--id-agy:var(--id-tomato);
+  --id-opencode:var(--id-aqua);--id-omp:var(--id-pink);--id-agy:var(--id-leaf);
 }
 @media (pointer:coarse) and (min-width:761px){:root,:root[data-theme]{--column:360px}}
 @media (max-width:760px),(pointer:coarse){:root,:root[data-theme]{

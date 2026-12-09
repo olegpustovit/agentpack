@@ -18,11 +18,11 @@ function useVisible() {
   return [ref, visible] as const
 }
 
-/** A Squish Lab character in its base agent's colour. Up to 48px only a working one moves. */
+/** A Squish Lab character: a built-in agent wears its brand colour, a crew agent its seed's hue. Up to 48px only a working one moves. */
 export function Crew({ seed, traits, harness, state = "idle", size = 96, label, className }: {
   seed: number
   traits?: Traits
-  harness: string
+  harness?: string
   state?: CrewState
   size?: number
   label?: string

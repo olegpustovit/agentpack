@@ -5,7 +5,7 @@ import { api } from "@/lib/api"
 import { hud } from "@/lib/hud"
 import { useIntent } from "@/lib/intent"
 import { promptText, type QueuedPrompt } from "./model"
-import { conversationErrorMessage, conversationNeedsUpdate } from "./queries"
+import { conversationErrorMessage, conversationNeedsUpdate, promptNotQueued } from "./queries"
 
 export const sendNowDismisses = "Send now dismisses the question and sends."
 
@@ -42,10 +42,10 @@ export function QueueChips({ queue, machine, sessionId, readOnly, steering, stee
       }
     },
     failed: (error, input, retry) =>
-      hud.error(
+      input.action === "edit" || !promptNotQueued(error) ? hud.error(
         conversationErrorMessage(machine, `${input.action} a queued message`, error),
         conversationNeedsUpdate(error) ? undefined : retry, error,
-      ),
+      ) : undefined,
   })
   useEffect(() => {
     setOptimistic((current) => {

@@ -102,7 +102,10 @@ func launchCrew(ctx base.LaunchContext) (base.ACPLaunch, error) {
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	}
 	rewrite := rewriteSessionOptions(func(options map[string]any) {
-		options["model"] = setup.Model
+		delete(options, "model")
+		if setup.Model != "" {
+			options["model"] = setup.Model
+		}
 		options["tools"] = []string{}
 		options["settingSources"] = []string{}
 		options["skills"] = []string{}

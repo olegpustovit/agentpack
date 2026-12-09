@@ -24,8 +24,8 @@ import { MACHINE } from "@/features/git-identities/model"
 import { isFolderPath } from "./folder-path"
 import { useMachineQueries, useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { agentsQuery } from "@/features/agents/queries"
-import { applyHint, atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
-import { ComposerHintsMenu } from "@/features/conversation/composer-hints-menu"
+import { atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
+import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
 import { ModelEffortControl, PermissionControl, useConfigControls } from "@/features/conversation/chat-config"
 import { configRole, parseConfigOptions, type ConfigValues } from "@/features/conversation/config-options"
 import { agentSnapshotQuery } from "@/features/conversation/queries"
@@ -64,6 +64,7 @@ const signInError = (error: unknown) => error instanceof Error && /authenticatio
 
 // The right pane as an empty chat: opened from ?new=1, and what shows when no chat is open.
 export function NewChat(props: {
+  initialLaunch?: import("./context-actions").LaunchKind
   initialMachine?: string
   initialDirectory?: string
   // A personal agent to start with (?with=).
@@ -74,7 +75,7 @@ export function NewChat(props: {
   onClose?: () => void
 }) {
   const start = useStartSession({ onAccepted: (input) => props.onPrompt?.(input.agentSessionId && !input.sendOnResume ? input.prompt ?? "" : "") })
-  const { initialMachine, initialDirectory, initialAgent, initialPrompt, onPrompt, onClose } = props
+  const { initialMachine, initialDirectory, initialAgent, initialLaunch, initialPrompt, onPrompt, onClose } = props
   const machines = useMachines()
   const queryClient = useQueryClient()
   const crew = useCrewAgents()
@@ -92,7 +93,7 @@ export function NewChat(props: {
   const [chosenPlace, setChosenPlace] = useState<string | null>(null)
   const [harness, setHarness] = useState<string | null>(null)
   const [mode, setMode] = useState<string | null>(null)
-  const [chosenView, setView] = useState<SessionView | null>(null)
+  const [chosenView, setView] = useState<SessionView | null>(initialLaunch ? initialLaunch === "terminal" ? "terminal" : "chat" : null)
   const [resume, setResume] = useState(false)
   const [resumeId, setResumeId] = useState("")
   // Who this session commits as, when it differs from the project's identity; dropped when the project changes.
@@ -113,7 +114,7 @@ export function NewChat(props: {
   const [browseOn, setBrowseOn] = useState<string | null>(null)
   const isPhone = useIsPhone()
   const [projectOpen, setProjectOpen] = useState(false)
-  const [newWorktree, setNewWorktree] = useState(false)
+  const [newWorktree, setNewWorktree] = useState(initialLaunch === "worktree")
   const [carry, setCarry] = useState(true)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
   const [optionPicks, setOptionPicks] = useState<Record<string, ConfigValues>>({})
@@ -345,7 +346,7 @@ export function NewChat(props: {
 
   function resetProject() {
     githubSelection.resetBranch()
-    setNewWorktree(false)
+    setNewWorktree(initialLaunch === "worktree")
     setLegacyPlace(undefined)
     setChosenPlace(null)
     setHarness(null)
@@ -369,7 +370,7 @@ export function NewChat(props: {
     setBrowseFolders(false)
     setChosenPlace(next)
     githubSelection.resetBranch()
-    setNewWorktree(false)
+    setNewWorktree(initialLaunch === "worktree")
     setLegacyPlace(undefined)
     setMode(null)
     setResumeId("")
@@ -377,14 +378,9 @@ export function NewChat(props: {
 
   function pickHint(hint: ComposerHint) {
     setHintIndex(0)
-    const head = applyHint(beforeCaret, hint)
-    const tail = prompt.slice(caretAt)
-    const next = head + (tail.startsWith(" ") ? tail.slice(1) : tail)
-    setPrompt(next)
-    setCaret({ draft: next, at: head.length })
-    requestAnimationFrame(() => {
-      promptRef.current?.focus()
-      promptRef.current?.setSelectionRange(head.length, head.length)
+    insertComposerHint(promptRef.current, prompt, caretAt, hint, (draft, at) => {
+      setPrompt(draft)
+      setCaret({ draft, at })
     })
   }
 
@@ -450,9 +446,10 @@ export function NewChat(props: {
   else if (!browsing && !projectQueries.firstLoadPending && listTotal === 0 && !row) hint = "Open a folder to start a session."
   else if (unavailable) hint = `${harnessName(harnessId)} is not installed on ${machineName}. Choose an installed agent.`
   else if (view === "chat" && chatUnavailableHint) hint = chatUnavailableHint
+  else if (startable && newWorktree && !createsWorktree) hint = "Choose a Git checkout to create a worktree."
   const hasMessage = prompt.trim() !== "" || images.length > 0
   const empty = view === "chat" && !resuming && !fromGithub && !hasMessage
-  const blocked = unavailable || !startable ||
+  const blocked = unavailable || !startable || (newWorktree && !createsWorktree && !resuming) ||
     (!fromGithub && browsing && !picked?.browsed) ||
     (resuming && !resumeConversation) || (view === "chat" && Boolean(chatUnavailableHint))
 
@@ -493,6 +490,7 @@ export function NewChat(props: {
     const legacy = legacyWorktrees.includes(entry)
     if (project) setSelectedProject(project.key)
     choosePlace(legacy ? availablePlaces.find((item) => item.row.directory === entry.checkout?.main && item.machine === entry.machine)?.key ?? entry.key : entry.key)
+    setNewWorktree(false)
     if (legacy) setLegacyPlace(entry)
   }
 
@@ -560,7 +558,7 @@ export function NewChat(props: {
           <span data-ui="sidebar.pick-agent">{" "}with{" "}
             <Picker label="Agent" className={pick} value={own?.name ?? (view === "terminal" ? `${harnessName(harnessId)} in a terminal` : harnessName(harnessId))} current={own ? `own:${own.id}` : harnessId}
               shown={20} items={[
-                ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: agent.job, icon: <Crew seed={agent.seed} traits={agent.traits} harness={agent.harness} size={20} /> })),
+                ...crew.agents.map((agent) => ({ value: `own:${agent.id}`, label: agent.name, detail: agent.job, icon: <Crew seed={agent.seed} traits={agent.traits} size={20} /> })),
                 ...agentIds.filter((id) => !accounts.data?.some((entry) => entry.harness === id && !entry.installed)).map((id) => ({ value: id, label: harnessName(id), icon: <Crew {...(MASCOTS[id] ?? MASCOTS.claude!)} harness={id} size={20} /> })),
               ]}
               onPick={(id) => {
@@ -691,7 +689,7 @@ export function NewChat(props: {
                 <button type="button" className={quiet} onClick={() => launch()}>Resume only</button>
               )}
               {Boolean(place?.online || (view === "chat" && online.length)) && (!resuming || resumeConversation) && (
-                <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty || undefined} disabled={unavailable || (view === "chat" && Boolean(chatUnavailableHint))} className={primary}>{startLabel}</button>
+                <button type="submit" data-ui="sidebar.start-chat" aria-disabled={empty || undefined} disabled={unavailable || (newWorktree && !createsWorktree && !resuming) || (view === "chat" && Boolean(chatUnavailableHint))} className={primary}>{startLabel}</button>
               )}
             </div>
           </fieldset>

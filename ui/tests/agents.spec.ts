@@ -139,11 +139,11 @@ async function mockCrew(page: Page, initial: {
       if (method === "POST") {
         const input = body as Partial<MockAgent>
         const created: MockAgent = {
-          id: `${(input.name ?? "agent").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-1`,
-          name: input.name ?? "",
+          id: "moss-1",
+          name: input.name || "Moss",
           seed: input.seed ?? 1,
           traits: input.traits ?? {},
-          harness: input.harness ?? "claude",
+          harness: input.harness ?? "",
           model: input.model ?? "",
           instructions: input.instructions ?? "",
           job: input.job ?? "",
@@ -212,7 +212,7 @@ async function mockCrew(page: Page, initial: {
       }
       if (method === "POST") {
         if (initial.postStatus === 503) {
-          return route.fulfill({ status: 503, headers: { "X-Agentpack-Trace": "crew-write-trace" }, json: { error: "main_unavailable" } })
+          return route.fulfill({ status: 503, headers: { "X-Agentpack-Trace": "crew-write-trace" }, json: { error: "thread_offline" } })
         }
         const input = body as { op_id?: string; text: string; to?: string[]; reply_to?: number }
         const existing = input.op_id ? list.find((item) => item.op_id === input.op_id) : undefined
@@ -322,19 +322,30 @@ test("no agents hides Agents tab but keeps Crew to create the first agent", asyn
   await page.getByRole("link", { name: "Crew" }).click()
   await expect(page.getByRole("heading", { name: "Crew" })).toBeVisible()
   await page.getByRole("link", { name: "New agent" }).click()
-  await page.getByRole("textbox", { name: "Name" }).fill("Pip")
-  await page.getByRole("textbox", { name: "Job" }).fill("Ships agentpack releases")
-  await page.getByRole("textbox", { name: "Handles" }).fill("Cutting a version\nInstaller breakage")
-  await page.getByRole("button", { name: "Save" }).click()
+  const job = page.getByRole("textbox", { name: "What should it do?" })
+  await expect(job).toBeFocused()
+  await page.getByRole("textbox", { name: "Name" }).fill("Moss")
+  await page.getByRole("spinbutton", { name: "Seed" }).fill("42")
+  await page.getByRole("button", { name: "Tell me when main breaks on CI" }).click()
+  await expect(job).toHaveValue("Tell me when main breaks on CI")
+  await job.press("Enter")
 
-  await expect(page.getByRole("link", { name: "New thread with Pip" })).toBeVisible()
+  await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
+  await expect(page.getByLabel("Conversation").getByText("Tell me when main breaks on CI")).toBeVisible()
   await expect(page.getByRole("link", { name: "Agents" })).toBeVisible()
-  expect(crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/agents")?.body).toMatchObject({
-    name: "Pip",
-    job: "Ships agentpack releases",
-    handles: ["Cutting a version", "Installer breakage"],
-    connectors: [],
+  expect(crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/agents")?.body).toEqual({
+    name: "Moss",
+    job: "Tell me when main breaks on CI",
+    seed: 42,
+    traits: {},
   })
+  expect(crew.calls.find((c) => c.path === "/api/crew/threads/thread-1/items" && c.method === "POST")?.body).toMatchObject({
+    text: "Tell me when main breaks on CI",
+    to: ["moss-1"],
+  })
+
+  await page.goto("/agents/crew/moss-1")
+  await expect(page.getByRole("definition").filter({ hasText: /^Auto$/ })).toBeVisible()
 })
 
 test("start thread and send a message with @mention", async ({ page }) => {
@@ -463,7 +474,7 @@ test("approve memory, answer build request, and open turn receipt", async ({ pag
 test("a failed thread start keeps the first message and retries in the transcript", async ({ page }) => {
   const crew = await mockCrew(page, { agents: [pip] })
   await page.route("**/api/crew/threads", (route) => route.request().method() === "POST"
-    ? route.fulfill({ status: 503, body: "main_unavailable", headers: { "X-Agentpack-Trace": "thread-start-trace" } })
+    ? route.fulfill({ status: 503, body: "thread_offline", headers: { "X-Agentpack-Trace": "thread-start-trace" } })
     : route.fallback())
   await page.goto("/agents/new-thread")
   await page.getByRole("textbox", { name: "First message" }).fill("Keep this message")
@@ -504,7 +515,7 @@ test("a failed send keeps the composer open and replays the same operation on re
   await page.getByRole("button", { name: "Send" }).click()
   await expect(composer).toBeEnabled()
   const failure = page.getByLabel("Conversation").getByRole("alert")
-  await expect(failure).toContainText("Main is unavailable")
+  await expect(failure).toContainText("This thread's machine is offline")
   await expect(failure).toContainText("crew-write-trace")
   await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible()
   await composer.fill("Next message draft")

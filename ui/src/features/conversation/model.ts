@@ -13,6 +13,8 @@ export type ThreadItem = {
   kind: string
   data?: unknown
   pending?: boolean
+  /** The idempotency id of a send still on its way. */
+  sendId?: string
   /** seq and ts (ms) of the log entry that created the item; stable while the log grows. */
   seq?: number
   ts?: number

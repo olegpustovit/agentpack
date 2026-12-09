@@ -100,7 +100,6 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 		}
 		network.WriteJSON(w, map[string]bool{"released": released})
 	}))
-	mux.HandleFunc("POST "+crewHandoffPath, g.peerOnly(g.serveCrewHandoff))
 	mux.HandleFunc("GET /api/sync/log", g.peerOnly(g.serveOriginLog))
 }
 
@@ -472,7 +471,9 @@ func (g *Gateway) noticeWake() {
 
 // caughtUp reports that state has been pulled since the start or last wake (from Main, when another
 // machine is Main), that there is nothing to pull from, or that catchUpLimit passed without it.
-func (g *Gateway) caughtUp() bool {
+func (g *Gateway) caughtUp() bool { return g.stateCaughtUp(true) }
+
+func (g *Gateway) stateCaughtUp(preferMain bool) bool {
 	g.noticeWake()
 	if g.options.Library.Store == nil {
 		return true
@@ -485,13 +486,19 @@ func (g *Gateway) caughtUp() bool {
 	if err != nil {
 		return false
 	}
-	self, err := g.nodeID(context.Background())
-	if err != nil {
-		return false
-	}
-	roles, err := g.store.Main(context.Background())
-	if err != nil {
-		return false
+	var main string
+	if preferMain {
+		self, err := g.nodeID(context.Background())
+		if err != nil {
+			return false
+		}
+		roles, err := g.store.Main(context.Background())
+		if err != nil {
+			return false
+		}
+		if roles.MainNode != self {
+			main = roles.MainNode
+		}
 	}
 	enrolled := false
 	for _, peer := range peers {
@@ -499,7 +506,7 @@ func (g *Gateway) caughtUp() bool {
 			continue
 		}
 		enrolled = true
-		if roles.MainNode != "" && roles.MainNode != self && roles.MainNode != peer.Node {
+		if main != "" && main != peer.Node {
 			continue
 		}
 		if value, ok := g.replicaStatus.Load(peer.Node); ok && value.(replicaContact).LastSuccess.After(since) {
@@ -669,7 +676,6 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 		var changed bool
 		previous, known := g.replicaStatus.Load(peer)
 		prior, _ := previous.(replicaContact)
-		var handoffChanged bool
 		if err == nil {
 			page, changed, err = pullState(pullCtx, g.store, client, target, func(update stateChangePage) {
 				contact := replicaContact{
@@ -686,9 +692,6 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 				prior, known = contact, true
 			})
 		}
-		if err == nil {
-			handoffChanged = g.advanceCrewHandoff(pullCtx, client, target, peer)
-		}
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -699,9 +702,6 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 			contact.LastSuccess = contact.At
 		}
 		wait := interval
-		if handoffChanged {
-			wait = 0 // Pull the committed release or claim immediately.
-		}
 		failure := peerPullFailure(err)
 		if err != nil {
 			contact.Error = err.Error()

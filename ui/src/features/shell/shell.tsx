@@ -3,6 +3,10 @@ import { lazy, Suspense, useEffect, useState } from "react"
 import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
 import { sessionsQuery, useListedSessions } from "@/features/sessions/queries"
 import { nextNeedsYou } from "@/features/sessions/session-status"
+import { useQueryClient } from "@tanstack/react-query"
+import { ContextSurface } from "@/components/kit/context-surface"
+import { basename } from "@/lib/format"
+import { projectDirectory } from "@/features/sessions/git"
 import { AppWindow } from "@/components/kit/window"
 import { api } from "@/lib/api"
 import type { SessionInfo } from "@/lib/api-types"
@@ -14,10 +18,12 @@ import { routePosition, useRoutePosition, views } from "./views"
 import { ToolbarProvider } from "./toolbar-slot"
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const navigate = useNavigate()
+  const params = useParams({ strict: false })
+  const query = useQueryClient()
   useShellShortcuts()
   useAttention()
   useDetailHeadingFocus()
-  useViewEnter()
   // The palette's starting query while open; null while closed.
   const [palette, setPalette] = useState<string | null>(null)
   return (
@@ -34,26 +40,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           Skip to content
         </a>
-        <main id="main" tabIndex={-1} className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] outline-none">{children}</main>
+        <ContextSurface background={(target) => {
+          const session = !target.closest('[aria-label="Sidebar"]') && query.getQueryData(sessionsQuery(false).queryKey)?.find((item) => item.id === params.sessionId)
+          const folder = params.folder || (session ? projectDirectory(session) : undefined)
+          if (!folder || !params.machine) return []
+          return [{ label: folder ? 'New chat in ' + basename(folder) : 'New chat', run: () => void navigate({
+            to: '/sessions', search: { new: '1', launch: 'chat', machine: folder ? params.machine : undefined, folder },
+          }) }]
+        }}>{children}</ContextSurface>
         <ShellCommands palette={palette} setPalette={setPalette} />
       </AppWindow>
     </ToolbarProvider>
   )
-}
-
-// Switching views (Sessions, System, …) fades the new pane in with a hint of lift; within a view nothing moves.
-function useViewEnter() {
-  const router = useRouter()
-  useEffect(() => router.subscribe("onRendered", ({ fromLocation, toLocation }) => {
-    if (!fromLocation || routePosition(fromLocation.pathname).view === routePosition(toLocation.pathname).view) return
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
-    const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-    const duration = token("--dur-2")
-    document.getElementById("main")?.animate(
-      [{ opacity: 0, translate: `0 ${token("--enter-shift")}` }, { opacity: 1, translate: "0 0" }],
-      { duration: parseFloat(duration) * (duration.endsWith("ms") ? 1 : 1000), easing: token("--ease") },
-    )
-  }), [router])
 }
 
 function useDetailHeadingFocus() {

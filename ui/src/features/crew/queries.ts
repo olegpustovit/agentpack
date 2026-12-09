@@ -131,7 +131,7 @@ export function readAgent(value: unknown, path = "agent"): CrewAgent {
     name: string(raw.name, `${path}.name`),
     seed: optional(raw.seed, `${path}.seed`, number) ?? 0,
     traits: readTraits(raw.traits, `${path}.traits`),
-    harness: string(raw.harness, `${path}.harness`),
+    harness: optional(raw.harness, `${path}.harness`, string) ?? "",
     model: optional(raw.model, `${path}.model`, string) ?? "",
     instructions: optional(raw.instructions, `${path}.instructions`, string) ?? "",
     job: optional(raw.job, `${path}.job`, string) ?? "",
@@ -215,8 +215,8 @@ export function readWakes(value: unknown): CrewWake[] {
   return array(object(value, "crew.wakes").wakes, "crew.wakes.wakes").map((item, index) => readWake(item, `wakes[${index}]`))
 }
 
-export function isMainUnavailable(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 503 || error.message === "main_unavailable")
+export function isThreadOffline(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503
 }
 
 export function isStaleRev(error: unknown): boolean {
@@ -224,7 +224,7 @@ export function isStaleRev(error: unknown): boolean {
 }
 
 export function crewErrorText(error: unknown, fallback = "the request did not complete"): string {
-  if (isMainUnavailable(error)) return "Main is unavailable — reads work, writes are paused until Main reconnects."
+  if (isThreadOffline(error)) return "This thread's machine is offline"
   if (isStaleRev(error)) return "Updated elsewhere — refreshed. Try again."
   return errorText(error, fallback)
 }
@@ -267,6 +267,18 @@ export function overlap(draft: Pick<CrewAgent, "id" | "job" | "handles">, agents
     })
     if (line) return { name: agent.name, line }
   }
+}
+
+const CHARTER = ["name", "job", "instructions", "handles", "hands_off", "done_when"] as const
+
+/** The PATCH that restores what an update_charter notice replaced, while the agent still differs from it. */
+export function charterUndo(item: { author_id: string; body: Record<string, unknown> }, agents: CrewAgent[]) {
+  const previous = item.body.previous
+  const agent = agents.find((row) => row.id === (item.body.agent_id ?? item.author_id))
+  if (!agent || agent.retired_at || agent.pending || !previous || typeof previous !== "object") return
+  const old = previous as Record<string, unknown>
+  const changed = CHARTER.filter((key) => key in old && JSON.stringify(old[key]) !== JSON.stringify(agent[key]))
+  if (changed.length) return { id: agent.id, patch: { ...Object.fromEntries(changed.map((key) => [key, old[key]])), rev: agent.rev } }
 }
 
 export const crewAgentsQuery = queryOptions({
@@ -392,11 +404,15 @@ export function useCreateAgent(onSaved: (id: string, created: CrewAgent) => void
   const patch = (update: (agents: CrewAgent[]) => CrewAgent[]) =>
     client.setQueryData<CrewAgentsResult>(key, (current) => ({ available: true, agents: update(current?.agents ?? []) }))
   return useIntent({
-    request: async (input: CrewAgentInput) =>
+    // An empty name is chosen by the gateway, which also picks the coding agent.
+    request: async (input: { name?: string; job: string; seed: number; traits: Traits }) =>
       readAgent(await api<unknown>("/api/crew/agents", { method: "POST", body: input, signal: AbortSignal.timeout(15_000) })),
     apply: (input, id) => {
       void client.cancelQueries({ queryKey: key }, { revert: false })
-      patch((agents) => [...agents, { ...input, id, rev: 0, used_today: 0, pending: true }])
+      patch((agents) => [...agents, {
+        ...input, id, name: input.name || "New agent", harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
+        builds: "ask", builds_max: 1, projects: [], connectors: [], budget_replies: 40, rev: 0, used_today: 0, pending: true,
+      }])
       return () => patch((agents) => agents.filter((agent) => agent.id !== id))
     },
     accepted: (created, _input, id) => {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -24,6 +25,10 @@ func boundedText(text string, limit int) string {
 
 // A JSON line keeps untrusted post text inside the context data block.
 func contextPost(i state.CrewItem) string {
+	if i.Kind == "notice" && strings.HasPrefix(i.OpID, runtimecrew.CharterNoticePrefix) {
+		// Previous charter values are for the owner's Undo action.
+		i.Body = jsonBody(map[string]string{"text": itemText(i)})
+	}
 	return string(jsonBody(struct {
 		Seq     int64           `json:"seq"`
 		Kind    string          `json:"kind"`
@@ -35,7 +40,7 @@ func contextPost(i state.CrewItem) string {
 }
 
 func (s *Service) prompt(ctx context.Context, p state.CrewPendingTurn, a state.CrewAgent) (string, receipt, error) {
-	r := receipt{TurnID: p.ID, AgentID: a.ID, Harness: a.Harness, Model: a.Model, CharterRev: a.Rev, Posts: []receiptEntry{}, Results: []receiptEntry{}}
+	r := receipt{TurnID: p.ID, AgentID: a.ID, CharterRev: a.Rev, Posts: []receiptEntry{}, Results: []receiptEntry{}}
 	thread, err := s.store.CrewThread(ctx, p.Account, p.ThreadID)
 	if err != nil {
 		return "", r, err

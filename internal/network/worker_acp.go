@@ -442,6 +442,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			return nil, nil, errors.New("crew adapter returned an empty ACP session ID")
 		}
 		client.BindRestrictedSession(sdkacp.SessionId(setup.AgentSessionID))
+		conv.crewModel = setup.CrewModel
 		conv.crewPrompt = func(ctx context.Context, blocks []sdkacp.ContentBlock) (sdkacp.PromptResponse, error) {
 			return clientConn.Prompt(ctx, sdkacp.PromptRequest{SessionId: sdkacp.SessionId(setup.AgentSessionID), Prompt: blocks})
 		}
@@ -563,6 +564,7 @@ type acpSessionSetup struct {
 	Replaced          bool
 	ConfigOptions     json.RawMessage
 	Modes             json.RawMessage
+	CrewModel         string
 	AgentCapabilities *session.AgentCapabilities
 	InitInfo          base.ACPInitializeInfo
 }
@@ -710,6 +712,14 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 	setup.AgentSessionID = string(resp.SessionId)
 	setup.ConfigOptions = marshalConfigOptions(resp.ConfigOptions)
 	setup.Modes = marshalSessionModes(resp.Modes)
+	if tools.name == crew.MCPName {
+		for _, option := range resp.ConfigOptions {
+			if choice := option.Select; choice != nil && (choice.Id == "model" || choice.Category != nil && *choice.Category == sdkacp.SessionConfigOptionCategoryModel) {
+				setup.CrewModel = string(choice.CurrentValue)
+				break
+			}
+		}
+	}
 	return setup, nil
 }
 

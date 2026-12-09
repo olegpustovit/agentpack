@@ -1,3 +1,4 @@
+import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { diffLines, diffWordsWithSpace } from "diff"
 import type { ReactNode } from "react"
 import type { ToolDiffBlock } from "./model"
@@ -83,6 +84,7 @@ function DiffLine({
   kind,
   lineNo,
   sign,
+  text,
   children,
   onComment,
   after,
@@ -90,6 +92,7 @@ function DiffLine({
   kind: "del" | "add"
   lineNo: number
   sign: string
+  text: string
   children: ReactNode
   onComment?: () => void
   after?: ReactNode
@@ -97,7 +100,10 @@ function DiffLine({
   const tone = kind === "del" ? "bg-(--del) text-(--danger-word)" : "bg-(--add) text-(--ok-word)"
   return (
     <>
-      <div className={`group relative grid grid-cols-[2.5rem_1rem_1fr] gap-(--s2) px-(--s2) py-px font-(family-name:--mono) text-(length:--fs-xs) tabular-nums ${tone}`}>
+      <div {...contextActions(() => [
+        ...(onComment ? [{ label: "Comment on line " + lineNo, run: onComment }] : []),
+        copyAction("Copy line", text),
+      ])} className={`group relative grid grid-cols-[2.5rem_1rem_1fr] gap-(--s2) px-(--s2) py-px font-(family-name:--mono) text-(length:--fs-xs) tabular-nums ${tone}`}>
         <span className="text-right text-(--fg3)">{lineNo}</span>
         <span>{sign}</span>
         <span className="min-w-0 whitespace-pre-wrap break-words">{children}</span>
@@ -128,7 +134,7 @@ function diffBlock(oldText: string, newText: string, language: string | undefine
   const rows: ReactNode[] = []
   let oldNum = 1
   let newNum = 1
-  const push = (kind: "del" | "add", lineNo: number, children: ReactNode) => {
+  const push = (kind: "del" | "add", lineNo: number, text: string, children: ReactNode) => {
     const key = `${kind === "del" ? "d" : "a"}-${lineNo}`
     const reviewKey = review ? `${review.index}:${key}` : ""
     rows.push(
@@ -136,6 +142,7 @@ function diffBlock(oldText: string, newText: string, language: string | undefine
         key={key}
         kind={kind}
         lineNo={lineNo}
+        text={text}
         sign={kind === "del" ? "−" : "+"}
         onComment={review && (() => review.hooks.onComment(reviewKey, { path: review.path, line: lineNo }))}
         after={review?.hooks.after(reviewKey)}
@@ -159,12 +166,12 @@ function diffBlock(oldText: string, newText: string, language: string | undefine
         const oldLine = oldLines[line]
         const newLine = newLines[line]
         if (oldLine !== undefined && newLine !== undefined) {
-          push("del", oldNum++, markedWords(oldLine, newLine, true, oldHighlight?.[line]))
-          if (rows.length < MAX_DIFF_ROWS) push("add", newNum++, markedWords(oldLine, newLine, false, newHighlight?.[line]))
+          push("del", oldNum++, oldLine, markedWords(oldLine, newLine, true, oldHighlight?.[line]))
+          if (rows.length < MAX_DIFF_ROWS) push("add", newNum++, newLine, markedWords(oldLine, newLine, false, newHighlight?.[line]))
         } else if (oldLine !== undefined) {
-          push("del", oldNum++, codeLine(oldLine, oldHighlight?.[line]))
+          push("del", oldNum++, oldLine, codeLine(oldLine, oldHighlight?.[line]))
         } else if (newLine !== undefined) {
-          push("add", newNum++, codeLine(newLine, newHighlight?.[line]))
+          push("add", newNum++, newLine, codeLine(newLine, newHighlight?.[line]))
         }
       }
       index++
@@ -173,13 +180,13 @@ function diffBlock(oldText: string, newText: string, language: string | undefine
     if (part.removed) {
       const lines = trimSplit(part.value).slice(0, MAX_DIFF_ROWS - rows.length)
       const content = highlighted(lines, language, highlight)
-      lines.forEach((line, index) => push("del", oldNum++, codeLine(line, content?.[index])))
+      lines.forEach((line, index) => push("del", oldNum++, line, codeLine(line, content?.[index])))
       continue
     }
     if (part.added) {
       const lines = trimSplit(part.value).slice(0, MAX_DIFF_ROWS - rows.length)
       const content = highlighted(lines, language, highlight)
-      lines.forEach((line, index) => push("add", newNum++, codeLine(line, content?.[index])))
+      lines.forEach((line, index) => push("add", newNum++, line, codeLine(line, content?.[index])))
     }
   }
   if (rows.length >= MAX_DIFF_ROWS) {

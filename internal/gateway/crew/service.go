@@ -13,21 +13,20 @@ import (
 )
 
 type Host interface {
-	CrewNode(context.Context) (string, error)
 	ForwardCrew(http.ResponseWriter, *http.Request, string)
-	RunCrewTurn(context.Context, state.CrewAgent, func(context.Context) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
+	RunCrewTurn(context.Context, state.CrewAgent, func(context.Context, string, string) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
 	CrewCaughtUp() bool
 }
 
 type Service struct {
-	store            *state.Store
-	host             Host
-	memory           Memory
-	builds           Builds
-	mu               sync.Mutex
-	active           map[string]activeTurn
-	buildRepairEpoch int64
-	wake             chan struct{}
+	store          *state.Store
+	host           Host
+	memory         Memory
+	builds         Builds
+	mu             sync.Mutex
+	active         map[string]activeTurn
+	buildsRepaired bool
+	wake           chan struct{}
 }
 
 func New(store *state.Store, host Host, startBuild func(context.Context, string, state.CrewBuild) error) *Service {
@@ -41,17 +40,6 @@ func (s *Service) signal() {
 	}
 }
 
-func (s *Service) writer(ctx context.Context) (local string, main state.MainState, err error) {
-	local, err = s.host.CrewNode(ctx)
-	if err == nil {
-		main, err = s.store.Main(ctx)
-	}
-	if err == nil && (main.MainNode == "" || main.MainNode == local && main.Released) {
-		err = state.ErrCrewUnavailable
-	}
-	return
-}
-
 func (s *Service) ValidateCrewTurn(ctx context.Context, b runtimecrew.Binding) bool {
 	return b.Valid() && s.store.ValidateCrewBinding(ctx, b) == nil
 }
@@ -62,7 +50,7 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 		if err != nil {
 			return nil, err
 		}
-		if launch.Epoch != 0 {
+		if launch.SessionID != "" {
 			item, err = s.builds.launch(ctx, b.AccountID, item, launch)
 			if err != nil {
 				return nil, err
@@ -86,6 +74,12 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 		out, err = s.memory.Call(ctx, b, name, input)
 	case "ask_owner", "handoff", "ask_agent":
 		out, err = s.routeTool(ctx, b, name, input)
+	case "update_charter":
+		out, changed, err := s.updateCharter(ctx, b, input)
+		if changed {
+			s.markVisible(b)
+		}
+		return out, err
 	default:
 		return nil, state.ErrCrewInvalid
 	}

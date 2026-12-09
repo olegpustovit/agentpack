@@ -105,7 +105,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	// These reads require a forwarded account because they touch a live stream or an on-machine file.
 	accountReads := []string{"GET /api/sessions/{id}/terminal", "GET /api/projects/mcp-command", "GET /api/sessions/{id}/conversation/file"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
-	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release", "POST " + crewHandoffPath}
+	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release"}
 	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle", "GET /api/sessions/{id}/conversation/file"}
 	for _, row := range routeTable {
 		want := account
@@ -187,7 +187,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"PUT /api/git-identity-bindings", "DELETE /api/git-identity-bindings", "GET /api/sessions/{id}/git-identity",
 		"PUT /api/git-identity-bindings/target", "DELETE /api/git-identity-bindings/target",
 		"GET /api/github/checkout",
-		"GET /api/cache/{cache_key}", "POST /api/logs/ingest", "GET /api/logs/trace/{trace}", "GET /api/sync/log", "GET /api/sync/events", "POST /api/sync/main/release", "POST " + crewHandoffPath,
+		"GET /api/cache/{cache_key}", "POST /api/logs/ingest", "GET /api/logs/trace/{trace}", "GET /api/sync/log", "GET /api/sync/events", "POST /api/sync/main/release",
 		"GET /api/library/packages", "GET /api/library/agentpacks", "POST /api/library/agentpacks", "POST /api/library/latest", "POST /api/library/draft-state",
 		"GET /api/library/agentpacks/{id}", "PATCH /api/library/agentpacks/{id}", "DELETE /api/library/agentpacks/{id}", "GET /api/library/agentpacks/{id}/conflict",
 		"POST /api/library/agentpacks/{id}/resolve", "GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview",

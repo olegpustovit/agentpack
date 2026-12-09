@@ -164,11 +164,14 @@ describe("conversation message actions", () => {
       machine: "local",
       sessionId: "session-1",
     })))
-    const triggers = [...container.querySelectorAll<HTMLElement>('[data-slot="context-menu-trigger"]')]
-    expect(triggers).toHaveLength(2)
+    const triggers = [
+      container.querySelector<HTMLElement>('[data-slot="user-bubble"]')?.parentElement,
+      container.querySelector<HTMLElement>('[data-slot="agent-message"]')?.firstElementChild,
+    ]
     for (const trigger of triggers) {
-      expect(trigger.classList.contains("select-none")).toBe(false)
-      expect(trigger.classList.contains("select-text")).toBe(true)
+      expect(trigger?.getAttribute("tabindex")).toBe("-1")
+      expect(trigger?.classList.contains("select-none")).toBe(false)
+      expect(trigger?.classList.contains("select-text")).toBe(true)
     }
   })
 

@@ -1,6 +1,7 @@
 import "@fontsource-variable/source-sans-3/wght.css"
 import "./index.css"
 import "./motion.css"
+import { installMotion } from "./motion"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClientProvider } from "@tanstack/react-query"
@@ -15,6 +16,7 @@ import { checkServedBuildAndRecover, recoverStaleChunk, staleChunk } from "./lib
 import { configQuery } from "./lib/config"
 import { cacheBuildID, forgetQueries, persistQueries, restoreQueries } from "./lib/persist"
 
+installMotion()
 installTelemetry(() => ({
   route: router.state.matches.at(-1)?.fullPath ?? "", search: router.state.location.search,
   ui_build_id: cacheBuildID || queryClient.getQueryData(configQuery.queryKey)?.ui_build_id || "dev",

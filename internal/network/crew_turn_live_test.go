@@ -63,7 +63,7 @@ func TestCrewTurnLive(t *testing.T) {
 	defer httpServer.Close()
 	binding := crew.Binding{AccountID: "live-test", ThreadID: "thread", AgentID: "agent", TurnID: "turn", Attempt: 1}
 	access := crew.Access{Binding: binding, URL: httpServer.URL + crew.MCPPath, Token: crew.TokenPrefix + "test"}
-	admit := func(context.Context) ([]sdkacp.ContentBlock, error) {
+	admit := func(context.Context, string) ([]sdkacp.ContentBlock, error) {
 		return []sdkacp.ContentBlock{sdkacp.TextBlock("Reply with only this word: ready")}, nil
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

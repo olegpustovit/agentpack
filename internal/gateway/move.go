@@ -180,11 +180,11 @@ func (g *Gateway) stopForMove(ctx context.Context, id, to, account string) (*mov
 	if _, err := g.moveEndpoint(ctx, to); err != nil {
 		return nil, errMoveOffline
 	}
-	top, rel, head, err := worktreeSource(ctx, info.Directory)
+	top, rel, err := worktreeLocation(ctx, info.Directory)
 	if err != nil {
 		return nil, fmt.Errorf("%w (%v)", errMoveNotMovable, err)
 	}
-	st := &moveOut{id: id, to: to, toName: g.nodeLabel(ctx, to), account: account, top: top, directory: info.Directory, folder: filepath.ToSlash(rel), head: head}
+	st := &moveOut{id: id, to: to, toName: g.nodeLabel(ctx, to), account: account, top: top, directory: info.Directory, folder: filepath.ToSlash(rel)}
 	if _, busy := g.moveOut.LoadOrStore(id, st); busy {
 		return nil, errMoveBusy
 	}
@@ -234,17 +234,34 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 	defer event.End()
 	event.Set("session_id", st.id)
 	err := func() error {
-		st.branch, _ = gitLine(ctx, st.top, "symbolic-ref", "--short", "-q", "HEAD")
+		status, err := readStatus(ctx, st.top)
+		if err != nil {
+			return err
+		}
+		st.branch, st.head = status.Branch, status.Head
+		if st.head == "" {
+			// Git bundles and linked worktrees need a commit. Keep the empty base off the source branch.
+			tree, err := gitLine(ctx, st.top, "mktree")
+			if err != nil {
+				return err
+			}
+			st.head, err = gitLine(ctx, st.top, "commit-tree", tree, "-m", "Empty base for agentpack move")
+			if err != nil {
+				return err
+			}
+		}
 		// A worktree is named for its slug; the project is named for the repository's own folder.
 		st.name = filepath.Base(st.top)
 		if common, err := gitLine(ctx, st.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && filepath.Base(common) == ".git" {
 			st.name = filepath.Base(filepath.Dir(common))
 		}
-		snap, err := snapshot(ctx, st.top)
+		snap, err := snapshotChanges(ctx, st.top, status, st.head)
 		if err != nil {
 			return err
 		}
-		if snap == "" {
+		if snap == "" && status.Head == "" {
+			snap = st.head
+		} else if snap == "" {
 			// A clean checkout gets a snapshot too: the ref the move is known by, and its age for the sweep.
 			if snap, err = gitLine(ctx, st.top, "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "agentpack "+st.branch); err != nil {
 				return err
@@ -258,10 +275,10 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 		st.origin = cloneURL(remote)
 		st.originKey = network.ResolveProjectOrigin(ctx, st.origin)
 		base := ""
-		if st.origin != "" {
-			base = originBase(ctx, st.top, st.head)
+		if st.origin != "" && status.Head != "" {
+			base = originBase(ctx, st.top, status.Head)
 		}
-		st.commits, st.files = moveCounts(ctx, st.top, base, st.head, snap)
+		st.commits, st.files = moveCounts(ctx, st.top, base, status.Head, snap)
 		dir := filepath.Join(g.options.Home, "moves")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
@@ -298,8 +315,10 @@ func moveCounts(ctx context.Context, top, base, head, snap string) (commits, fil
 		rev = base + ".." + head
 		list = []string{"diff", "--name-only", base, snap}
 	}
-	if n, err := gitLine(ctx, top, "rev-list", "--count", rev); err == nil {
-		commits, _ = strconv.Atoi(n)
+	if head != "" {
+		if n, err := gitLine(ctx, top, "rev-list", "--count", rev); err == nil {
+			commits, _ = strconv.Atoi(n)
+		}
 	}
 	if out, err := gitLine(ctx, top, list...); err == nil && out != "" {
 		files = strings.Count(out, "\n") + 1
@@ -714,8 +733,10 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	if err != nil {
 		return moveReady{}, err
 	}
-	if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
-		return moveReady{}, err
+	if snap != offer.Head {
+		if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
+			return moveReady{}, err
+		}
 	}
 	// shortcut: submodules are not initialised here, as createWorktree does; upgrade when a moved chat needs them.
 	if err := copyWorktreeIncludes(ctx, top, root); err != nil {
@@ -727,7 +748,14 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		}
 	}
 	main := filepath.Join(top, filepath.FromSlash(offer.Folder))
+	if info, err := os.Stat(main); err != nil || !info.IsDir() {
+		main = top
+	}
 	directory := filepath.Join(root, filepath.FromSlash(offer.Folder))
+	// Git does not track empty directories, but a chat can have been opened in one.
+	if err := ensureWorktreeFolder(root, directory); err != nil {
+		return moveReady{}, err
+	}
 	folderID, err := network.FolderIdentity(directory)
 	if err != nil {
 		return moveReady{}, errors.New("the chat's folder is not in the checkout")

@@ -37,6 +37,7 @@ type ConversationSession struct {
 	configMu          sync.Mutex   // orders config requests with wiring a starting agent
 	Log               *acp.EventLog
 	crewPrompt        func(context.Context, []sdkacp.ContentBlock) (sdkacp.PromptResponse, error)
+	crewModel         string
 	broker            *acp.Broker
 	fold              *conversationFold // the log's fold; read only while the log notifies or at start
 	state             string

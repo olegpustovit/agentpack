@@ -35,11 +35,9 @@ type CrewBuild struct {
 	Result    string `json:"result,omitempty"`
 }
 
-// CrewBuildLaunch is a reservation to submit under the authority that admitted it.
-// A zero epoch means there is no launch to submit.
+// CrewBuildLaunch carries a reserved session to submit; an empty ID means no launch.
 type CrewBuildLaunch struct {
 	CrewBuild
-	Epoch  int64
 	Replay bool
 }
 
@@ -98,7 +96,7 @@ func (s *Store) RequestCrewBuild(ctx context.Context, binding crew.Binding, brie
 		return item, launch, ErrCrewInvalid
 	}
 	op := fmt.Sprintf("build:%x", sha256.Sum256(append([]byte(binding.TurnID+"\x00"), raw...)))
-	err := s.crewWrite(WithCrewBinding(ctx, binding), binding.AccountID, func(tx *sql.Tx, authority CrewAuthority) error {
+	err := s.crewWrite(WithCrewBinding(ctx, binding), binding.AccountID, func(tx *sql.Tx) error {
 		agent, err := crewActiveMember(ctx, tx, binding.AccountID, binding.ThreadID, binding.AgentID)
 		if err != nil {
 			return err
@@ -123,7 +121,7 @@ func (s *Store) RequestCrewBuild(ctx context.Context, binding crew.Binding, brie
 				return err
 			}
 			item.Kind = "build"
-			launch = CrewBuildLaunch{CrewBuild: build, Epoch: authority.Epoch}
+			launch = CrewBuildLaunch{CrewBuild: build}
 		}
 		item.Body, _ = json.Marshal(build)
 		item, _, err = appendCrewItem(ctx, tx, binding.AccountID, item)
@@ -142,7 +140,7 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 	var item CrewItem
 	var build CrewBuild
 	var launch CrewBuildLaunch
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, authority CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		request, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND seq=?", account, thread, seq))
 		if err != nil {
 			return err
@@ -192,7 +190,7 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 			}
 			if request.Kind == "build" {
 				item = request
-				launch = CrewBuildLaunch{CrewBuild: build, Epoch: authority.Epoch, Replay: true}
+				launch = CrewBuildLaunch{CrewBuild: build, Replay: true}
 				return nil
 			}
 			build, err = reserveCrewBuild(ctx, tx, account, agent, build)
@@ -206,7 +204,7 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 			}
 			body, _ := json.Marshal(build)
 			item, _, err = appendCrewItem(ctx, tx, account, CrewItem{ThreadID: thread, AuthorKind: "agent", AuthorID: request.AuthorID, Kind: "build", Body: body, ReplyTo: seq, OpID: "launch:" + request.ID})
-			launch = CrewBuildLaunch{CrewBuild: build, Epoch: authority.Epoch}
+			launch = CrewBuildLaunch{CrewBuild: build}
 			return err
 		default:
 			return ErrCrewConflict
@@ -220,6 +218,7 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 func (s *Store) CrewBuildsToReconcile(ctx context.Context, repair bool) ([]CrewBuildRef, error) {
 	rows, err := s.Reader.QueryContext(ctx, `SELECT account,thread_id,seq FROM crew_items i
   WHERE kind='build' AND author_kind='agent' AND json_extract(body,'$.state') IN ('unknown','starting','working','needs_you')`+crewAccount+`
+  AND thread_id IN (SELECT id FROM crew_threads WHERE node_id=`+LocalNodeSQL+`)
   AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=json_extract(i.body,'$.session_id') AND
    (json_extract(i.body,'$.state')<>s.conversation_state OR s.ended_at<>0))
   UNION ALL
@@ -227,6 +226,7 @@ func (s *Store) CrewBuildsToReconcile(ctx context.Context, repair bool) ([]CrewB
   JOIN crew_items b ON b.thread_id=r.thread_id AND b.seq=r.reply_to AND b.account=r.account
   WHERE ? AND r.kind='build' AND r.author_kind='system' AND json_extract(r.body,'$.state')='needs_you'
     AND b.kind='build' AND b.author_kind='agent' AND json_extract(b.body,'$.state') IN ('finished','failed')
+    AND b.thread_id IN (SELECT id FROM crew_threads WHERE node_id=`+LocalNodeSQL+`)
     AND r.op_id='result:'||b.id AND b.account IN (SELECT incarnation FROM users WHERE disabled=0)`, repair)
 	if err != nil {
 		return nil, err
@@ -248,11 +248,11 @@ type CrewBuildRef struct {
 	Seq             int64
 }
 
-func (s *Store) UpdateCrewBuildStart(ctx context.Context, ref CrewBuildRef, epoch int64, status string) (CrewItem, error) {
+func (s *Store) UpdateCrewBuildStart(ctx context.Context, ref CrewBuildRef, status string) (CrewItem, error) {
 	var item CrewItem
-	err := s.crewWrite(ctx, ref.Account, func(tx *sql.Tx, authority CrewAuthority) error {
-		if authority.Epoch != epoch {
-			return ErrCrewUnavailable
+	err := s.crewWrite(ctx, ref.Account, func(tx *sql.Tx) error {
+		if _, err := crewWritableThread(ctx, tx, ref.Account, ref.Thread, false); err != nil {
+			return err
 		}
 		var err error
 		item, err = scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND seq=?", ref.Account, ref.Thread, ref.Seq))
@@ -274,7 +274,10 @@ func (s *Store) UpdateCrewBuildStart(ctx context.Context, ref CrewBuildRef, epoc
 
 // ReconcileCrewBuild commits the session state, its first result, and the wake together.
 func (s *Store) ReconcileCrewBuild(ctx context.Context, ref CrewBuildRef) error {
-	return s.crewWrite(ctx, ref.Account, func(tx *sql.Tx, _ CrewAuthority) error {
+	return s.crewWrite(ctx, ref.Account, func(tx *sql.Tx) error {
+		if _, err := crewWritableThread(ctx, tx, ref.Account, ref.Thread, false); err != nil {
+			return err
+		}
 		item, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND seq=?", ref.Account, ref.Thread, ref.Seq))
 		if err != nil {
 			return err

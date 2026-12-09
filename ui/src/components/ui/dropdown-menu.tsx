@@ -18,6 +18,7 @@ function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
 function DropdownMenuContent({
   align = "start",
   alignOffset = 0,
+  anchor,
   side = "bottom",
   sideOffset = 4,
   className,
@@ -25,13 +26,14 @@ function DropdownMenuContent({
 }: MenuPrimitive.Popup.Props &
   Pick<
     MenuPrimitive.Positioner.Props,
-    "align" | "alignOffset" | "side" | "sideOffset"
+    "align" | "alignOffset" | "anchor" | "side" | "sideOffset"
   >) {
   return (
     <MenuPrimitive.Portal>
       <MenuPrimitive.Positioner
         className="isolate z-50 outline-none"
         align={align}
+        anchor={anchor}
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
@@ -217,6 +219,7 @@ function DropdownMenuRadioItem({
   )
 }
 
+// Galley groups by space, not rules (DESIGN.md); the separator stays for assistive tech.
 function DropdownMenuSeparator({
   className,
   ...props
@@ -224,7 +227,7 @@ function DropdownMenuSeparator({
   return (
     <MenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn("mx-[11px] my-[5px] h-px bg-(--menu-sep)", className)}
+      className={cn("h-(--s2)", className)}
       {...props}
     />
   )

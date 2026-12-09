@@ -36,17 +36,13 @@ func buildFixture(t *testing.T, grant string) (string, *state.Store, runtimecrew
 	buildOK(t, err)
 	_, err = s.DB.Exec("INSERT INTO users(email,incarnation,role) VALUES ('owner@example.com','owner-a','owner')")
 	buildOK(t, err)
-	_, err = s.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
-	buildOK(t, err)
-	_, err = s.ClaimCrewAuthority(ctx, 1)
-	buildOK(t, err)
 	a, err := s.SaveCrewAgent(ctx, "owner-a", state.CrewAgent{Name: "Pip", Harness: "claude", Builds: grant, BuildsMax: 1, BudgetReplies: 4, Projects: []state.CrewProject{{ProjectKey: "example.com/repo", Machines: []string{node}}}})
 	buildOK(t, err)
 	thread, err := s.SaveCrewThread(ctx, "owner-a", state.CrewThread{Title: "Weekly release"}, []string{a.ID})
 	buildOK(t, err)
 	_, turn, err := s.AppendItemAndEnqueue(ctx, "owner-a", state.CrewItem{ThreadID: thread.ID, AuthorKind: "owner", Kind: "message", Body: json.RawMessage(`{"text":"hello"}`), OpID: "first"}, state.CrewTurn{AgentID: a.ID})
 	buildOK(t, err)
-	turn, err = s.ClaimCrewTurn(ctx, "owner-a", turn.ID, 1, time.Now())
+	turn, err = s.ClaimCrewTurn(ctx, "owner-a", turn.ID, time.Now())
 	buildOK(t, err)
 	return home, s, runtimecrew.Binding{AccountID: "owner-a", ThreadID: thread.ID, AgentID: a.ID, TurnID: turn.ID, Attempt: turn.Attempt}, node
 }
@@ -67,12 +63,12 @@ func toolBuild(t *testing.T, s *Service, binding runtimecrew.Binding, input stri
 func TestBuildLaunchDoesNotBlockStop(t *testing.T) {
 	for _, policy := range []string{"auto", "ask"} {
 		t.Run(policy, func(t *testing.T) {
-			_, store, binding, node := buildFixture(t, policy)
+			_, store, binding, _ := buildFixture(t, policy)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			entered := make(chan time.Time, 1)
 			release := make(chan struct{})
-			service := New(store, &fakeHost{node: node}, func(rpc context.Context, _ string, _ state.CrewBuild) error {
+			service := New(store, &fakeHost{}, func(rpc context.Context, _ string, _ state.CrewBuild) error {
 				deadline, _ := rpc.Deadline()
 				entered <- deadline
 				select {
@@ -139,21 +135,16 @@ func TestBuildLaunchDoesNotBlockStop(t *testing.T) {
 	}
 }
 
-func TestBuildOutcomeCannotCrossAuthorityEpoch(t *testing.T) {
+func TestBuildOutcomeRequiresThreadOwner(t *testing.T) {
 	_, store, binding, _ := buildFixture(t, "auto")
 	service := New(store, nil, func(ctx context.Context, _ string, _ state.CrewBuild) error {
-		_, err := store.DB.ExecContext(ctx, "UPDATE mesh_settings SET value='2' WHERE key='main_epoch'; UPDATE crew_authority SET state=json_set(state,'$.epoch',2)")
+		_, err := store.DB.ExecContext(ctx, "UPDATE crew_threads SET node_id='remote' WHERE id=?", binding.ThreadID)
 		buildOK(t, err)
-		authority, err := store.ActiveCrewAuthority(ctx)
-		buildOK(t, err)
-		if authority.Epoch != 2 {
-			t.Fatalf("expected active epoch 2, got %d", authority.Epoch)
-		}
 		return nil
 	})
 	_, err := service.CallCrewTool(t.Context(), binding, "start_build", json.RawMessage(buildInput))
-	if !errors.Is(err, state.ErrCrewUnavailable) {
-		t.Fatalf("launch outcome crossed epochs: %v", err)
+	if !errors.Is(err, state.ErrCrewThreadOffline) {
+		t.Fatalf("non-owner committed the build outcome: %v", err)
 	}
 	items, err := store.CrewBuildItems(t.Context(), binding.AccountID, binding.ThreadID, 0, 100, 1)
 	buildOK(t, err)

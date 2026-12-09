@@ -1,4 +1,5 @@
-import type { ReactNode } from "react"
+import { useLayoutEffect, useRef, type ReactNode } from "react"
+import { leave } from "@/motion"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { useCrewAvailable, useHasCrew } from "@/features/crew/queries"
 import { cn } from "@/lib/utils"
@@ -21,7 +22,7 @@ export function ListDetail({ list, children }: { list: ReactNode; children: Reac
       <div className="grid h-full min-h-0 grid-cols-[var(--column,var(--list-w))_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
         <div role="region" aria-label="Sidebar" className="flex min-h-0 min-w-0 flex-col">
           <ConnectionWords />
-          <div className="flex min-h-0 flex-1 flex-col">{list}</div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{list}</div>
           <ActivityViewer />
           <ColumnFoot />
         </div>
@@ -48,8 +49,14 @@ export function ListDetail({ list, children }: { list: ReactNode; children: Reac
 }
 
 function Work({ children }: { children: ReactNode }) {
+  const page = useRef<HTMLDivElement>(null)
+  // Back on a phone: the page leaves to the right while the list returns.
+  useLayoutEffect(() => {
+    const node = page.current
+    return () => { if (matchMedia("(max-width: 760px)").matches) leave(node, "var(--shift-xl) 0", "--dur-2") }
+  }, [])
   return (
-    <div data-slot="page" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={page} data-slot="page" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <PageHead />
       <div className="min-h-0 flex-1">{children}</div>
     </div>
@@ -80,9 +87,9 @@ function ColumnFoot() {
   const here = (on: boolean) => ({ "aria-current": on ? "page" as const : undefined, className: cn(word, "border-b-2 border-transparent", on && "border-(--text)"), activeProps: {} })
   const offline = useMachines().filter((machine) => !machine.online).length
   return (
-    <nav aria-label="Views" className="flex shrink-0 items-center gap-(--s6) border-t border-(--edge) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
-      {crewAvailable && <Link to="/agents/crew" data-ui="toolbar.crew" {...here(crewPage)}>Crew</Link>}
-      <Link to="/usage" data-ui="toolbar.view-system" {...here(view === "system")}>System</Link>
+    <nav data-context-row aria-label="Views" className="flex shrink-0 items-center gap-(--s6) border-t border-(--edge) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
+      {crewAvailable && <Link to="/agents/crew" data-ui="toolbar.crew" data-context-label="Crew" {...here(crewPage)}>Crew</Link>}
+      <Link to="/usage" data-ui="toolbar.view-system" data-context-label="System" data-context-shortcut="G 3" {...here(view === "system")}>System</Link>
       {offline > 0 && (
         <Link to="/machines/topology" className="ms-auto inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:bg-(--press)">
           {plural(offline, "machine")} offline

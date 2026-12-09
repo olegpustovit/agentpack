@@ -71,6 +71,11 @@ export function conversationEventsQuery(machine: string, sessionId: string) {
 export function conversationNeedsUpdate(...errors: unknown[]): boolean {
   return errors.some(routeMissing)
 }
+// The worker already took the prompt off its queue (it is on its way to the agent, and the log
+// will show it), so a remove or send-now has nothing left to do and is not a failure.
+export function promptNotQueued(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === "prompt is not queued"
+}
 export function conversationErrorMessage(machine: string, action: string, error: unknown): string {
   if (conversationNeedsUpdate(error)) {
     return `${machine === LOCAL ? "Gateway" : "Peer"} needs an update to ${action}.`

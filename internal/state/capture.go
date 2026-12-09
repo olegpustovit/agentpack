@@ -95,8 +95,11 @@ func captureRows(table string, f tableFields, action string) string {
 		ownerClock = "coalesce((SELECT hlc FROM field_clock WHERE \"table\"='sessions' AND pk=CAST(json_array(" + ref + "session_id) AS BLOB) AND \"column\"='node_id'),0)"
 	case "node_id":
 		owner = ref + "node_id"
-		if action == "update" {
+		if action == "update" && table != "crew_threads" {
 			owner = "OLD.node_id"
+		}
+		if table == "crew_threads" && action == "update" {
+			ownerClock = "coalesce((SELECT hlc FROM field_clock WHERE \"table\"='crew_threads' AND pk=" + pk + " AND \"column\"='node_id'),0)"
 		}
 		if table == "sessions" && action != "insert" {
 			ownerClock = "coalesce((SELECT hlc FROM field_clock WHERE \"table\"='sessions' AND pk=" + pk + " AND \"column\"='node_id'),0)"
@@ -137,7 +140,7 @@ func captureRows(table string, f tableFields, action string) string {
 			value := "NEW." + col
 			if action == "update" {
 				changed = value + " IS NOT OLD." + col
-			} else if !strings.HasPrefix(table, "registry_") && name != f.owner {
+			} else if !strings.HasPrefix(table, "registry_") && (name != f.owner || table == "crew_threads") {
 				changed = value + " IS NOT (" + f.defaults[name] + ")"
 			}
 			if key := f.renew[name]; key != "" {
@@ -152,7 +155,7 @@ func captureRows(table string, f tableFields, action string) string {
 	}
 
 	author := LocalNodeSQL
-	if action == "insert" && f.owner == "node_id" && table != "sessions" {
+	if (action == "insert" && f.owner == "node_id" && table != "sessions") || table == "crew_threads" && action == "update" {
 		author = "CASE WHEN binding=" + owner + " AND binding<>'' THEN binding ELSE " + author + " END"
 	}
 	query := fmt.Sprintf(`INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)

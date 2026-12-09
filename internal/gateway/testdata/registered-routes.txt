@@ -199,7 +199,6 @@ POST /api/sessions/{id}/stop
 POST /api/sessions/{id}/tools
 POST /api/settings/public
 POST /api/settings/sharing
-POST /api/sync/crew/handoff
 POST /api/sync/main/release
 POST /api/telemetry
 POST /api/worktrees/clean

@@ -89,13 +89,14 @@ export function SaveRow({ id, who, action, fallbackText }: { id: string; who: st
   )
 }
 
-export function NoticeRow({ text, pending, canContinue, onContinue }: { text: string; pending?: boolean; canContinue?: boolean; onContinue?: () => void }) {
+export function NoticeRow({ text, pending, canContinue, onContinue, onUndo }: { text: string; pending?: boolean; canContinue?: boolean; onContinue?: () => void; onUndo?: () => void }) {
   return (
     <p className={cn(line, "text-(--text2)")}>
       <Pending pending={Boolean(pending)} className="min-w-0">{text}</Pending>
       {canContinue && onContinue && (
         <button type="button" className={cn(act, "font-bold text-(--text)")} onClick={onContinue}>Continue</button>
       )}
+      {onUndo && <button type="button" className={cn(act, "font-bold text-(--text)")} onClick={onUndo}>Undo</button>}
     </p>
   )
 }

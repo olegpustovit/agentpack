@@ -1,3 +1,4 @@
+import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { useEffect, useRef, useState } from "react"
 import { Pending } from "@/components/kit/feedback"
 import { word } from "@/features/sessions/galley"
@@ -164,7 +165,7 @@ export function ReviewPane({
   }
 
   return (
-    <section data-slot="review-pane" aria-label="Review changes" className="absolute inset-0 z-40 grid grid-rows-[auto_minmax(0,1fr)] bg-(--page)">
+    <section {...contextActions(() => [])} data-slot="review-pane" aria-label="Review changes" className="absolute inset-0 z-40 grid grid-rows-[auto_minmax(0,1fr)] bg-(--page)">
       <header className="px-(--origin)">
         <div className="flex min-h-10 w-full max-w-(--measure) flex-wrap items-center gap-4">
         <h2 className="flex min-w-0 flex-1 items-baseline gap-3 text-(length:--t-head) font-[650] tracking-[-.015em]">
@@ -208,6 +209,10 @@ export function ReviewPane({
                 open={open}
                 data-slot="review-file"
                 data-file={file.path}
+                {...contextActions(() => [
+                  { label: open ? "Collapse" : "Expand", run: () => setCollapsed((current) => ({ ...current, [file.path]: open })) },
+                  copyAction("Copy path", file.path),
+                ])}
                 className="mb-6 scroll-mt-2"
               >
                 <summary

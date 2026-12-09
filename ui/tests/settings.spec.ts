@@ -99,6 +99,37 @@ test("Settings shows browser, problems and account on one page", async ({ page }
   await expect(account.getByText("agentpack 0.9.0 · linux", { exact: true })).toBeVisible()
 })
 
+test("wide Settings keeps each state beside its name and heads in the margin", async ({ page }) => {
+  await mockGateway(page)
+  await page.goto("/system#settings")
+  const group = page.getByRole("region", { name: "This browser" })
+  const [head, toggle, name] = await Promise.all([
+    group.getByRole("heading").boundingBox(),
+    group.getByRole("switch").boundingBox(),
+    group.getByText("Screen reader terminal", { exact: true }).boundingBox(),
+  ])
+  expect(head!.x + head!.width).toBeLessThanOrEqual(toggle!.x)
+  expect(name!.x - toggle!.x - toggle!.width).toBeLessThan(64)
+  expect(name!.x).toBeGreaterThan(toggle!.x)
+})
+
+test("wide Settings lines up every Vault ⋯, with its word before it", async ({ page }) => {
+  await mockGateway(page)
+  await page.route("**/api/agents/shared", (route) => answer(route, { agents: [{ harness: "claude", state: "shared" }] }))
+  await page.route("**/api/mcp/credentials", (route) => answer(route, { callback_url: "", credentials: [
+    { id: "c1", match: "https://mcp.linear.app/mcp", kind: "oauth", label: "Work", status: "needs_login" },
+    secret("e1", "cloudflare", "CLOUDFLARE_API_TOKEN"),
+  ] }))
+  await page.goto("/system#vault")
+  const vault = page.getByRole("region", { name: "Vault" })
+  const more = vault.getByRole("button", { name: / actions$/ })
+  await expect(more).toHaveCount(3)
+  const xs = await more.evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().x)))
+  expect(new Set(xs).size).toBe(1)
+  const word = await vault.getByRole("button", { name: "Reconnect", exact: true }).boundingBox()
+  expect(word!.x + word!.width).toBeLessThanOrEqual(xs[0]!)
+})
+
 test("blocked browser notifications show one clear message without dead switches", async ({ page }) => {
   await mockGateway(page)
   await page.addInitScript(() => {
@@ -136,10 +167,9 @@ test("a catch-all proxy suggests nothing; the owner types the address and it is 
     return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ check: "reachable", ok: false, detail: "couldn't reach mine.example" }) + "\n" + JSON.stringify({ public: { enabled: false, catch_all: true } }) + "\n" })
   })
   await page.goto("/settings/sharing")
-  await page.getByRole("button", { name: "Public access: Off" }).click()
   const toggle = page.getByRole("switch", { name: "Public access" })
-  await expect(page.getByText("Detected")).toBeHidden()
-  await expect(toggle).toBeDisabled()
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
   await page.getByRole("textbox", { name: "Public address" }).fill("https://mine.example/")
   await page.getByRole("button", { name: "Check address" }).click()
   await expect(page.getByText("Checking HTTPS", { exact: true })).toBeVisible()
@@ -169,7 +199,7 @@ test("public access turns on the detected address after its checks stream in", a
   })
   await page.goto("/settings/sharing")
   await expect(page.getByText("A proxy forwards here: check the address")).toBeVisible()
-  await page.getByRole("button", { name: "Public access: Off" }).click()
+  await page.getByRole("switch", { name: "Public access" }).click()
 
   await page.getByRole("button", { name: "Check address" }).click()
 
@@ -184,7 +214,7 @@ test("public access turns on the detected address after its checks stream in", a
     { request: "POST /api/settings/public", body: { enabled: true, check_only: true, origin } },
     { request: "POST /api/settings/public", body: { enabled: true, origin } },
   ])
-  await expect(page.getByText(`On · ${origin}`)).toBeVisible()
+  await expect(page.getByText(origin, { exact: true })).toBeVisible()
   await expect(page.getByRole("switch", { name: "Public access" })).toBeChecked()
   await expect(page.getByText(`${origin}/mcp`)).toBeVisible()
 })
