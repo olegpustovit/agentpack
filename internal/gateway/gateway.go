@@ -204,7 +204,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 	gateway.syncSince.Store(gateway.wallNow().UnixNano())
 	defer func() { result = errors.Join(result, gateway.cleanStateTransfers(time.Time{})) }()
 	// Every startup step and background loop below records its failures.
-	ctx = obs.WithSink(ctx, logs, obs.BuildMetadata(options.Version, nodeID, "gateway"))
+	ctx = obs.WithSink(obs.Untraced(ctx), logs, obs.BuildMetadata(options.Version, nodeID, "gateway"))
 	if err := gateway.loadPublic(ctx); err != nil {
 		return err
 	}

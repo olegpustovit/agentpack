@@ -33,6 +33,10 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 		if !info.Tools || !info.CodeMode || info.CrewLink == nil || !info.CrewLink.TurnChat {
 			t.Error("crew chat lost launch settings")
 		}
+		// The worker refuses to persist an ACP owner without a user and a machine.
+		if owner := info.StartedBy; owner == nil || owner.User == "" || owner.Node == "" && owner.StableNodeID == "" {
+			t.Errorf("crew chat owner %+v cannot be recorded", owner)
+		}
 		log, err := network.NewConversationLog(ctx, g.store, info.ID, func(err error) { t.Error(err) }, nil)
 		if err != nil {
 			return "", err

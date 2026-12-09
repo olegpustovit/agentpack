@@ -45,6 +45,12 @@ func WithTrace(ctx context.Context, header string) context.Context {
 	return context.WithValue(ctx, traceKey{}, ParseTraceParent(header))
 }
 
+// Untraced keeps cancellation and recording but lets each later event start its own trace, so a
+// long-lived server does not file every loop under the trace of the command that started it.
+func Untraced(ctx context.Context) context.Context {
+	return context.WithValue(context.WithValue(ctx, eventKey{}, (*Event)(nil)), traceKey{}, nil)
+}
+
 func TraceParent(ctx context.Context) string {
 	if event := From(ctx); event != nil {
 		return event.TraceParent()

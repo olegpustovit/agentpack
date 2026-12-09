@@ -98,7 +98,8 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 }
 
 func (g *Gateway) crewChat(ctx context.Context, b runtimecrew.Binding, name, harness string) (session.SessionInfo, error) {
-	actor := session.Actor{Kind: "browser", Account: true, Incarnation: b.AccountID}
+	actor := session.BrowserActor("")
+	actor.Account, actor.Incarnation = true, b.AccountID
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0 AND role='owner'", b.AccountID).Scan(&actor.User); err != nil {
 		return session.SessionInfo{}, fmt.Errorf("resolve crew owner: %w", err)
 	}
