@@ -210,6 +210,40 @@ func TestListSessionsPutsTheCallersHelpersFirst(t *testing.T) {
 	}
 }
 
+func TestRunHelperInheritsExplicitGitIdentity(t *testing.T) {
+	h := newOAuthHarness(t)
+	token := chatFixture(t, h, "session-git-parent", "")
+	dir := t.TempDir()
+	if err := remember(h.gateway.options.Home, session.SessionInfo{Directory: dir, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := h.gateway.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, state.GitIdentitySecret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started atomic.Pointer[session.SessionInfo]
+	h.gateway.options.Start = func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		started.Store(&info)
+		return info.ID, nil
+	}
+	client := mcpClient(t, h, token)
+	for _, override := range []any{identity.ID, "", nil} {
+		if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET directory=?,git_identity=? WHERE id='session-git-parent'", dir, override); err != nil {
+			t.Fatal(err)
+		}
+		started.Store(nil)
+		_, _ = callTool(t, client, "run_helper", map[string]any{"agent": "codex", "prompt": "Check the checkout."})
+		h.gateway.starting.Wait()
+		info := started.Load()
+		if info == nil || info.Harness != "codex" || info.Directory != dir || info.ParentID != "session-git-parent" {
+			t.Fatal("run_helper did not launch the Codex helper in its parent's checkout")
+		}
+		if override == nil && info.GitIdentity != nil || override != nil && (info.GitIdentity == nil || *info.GitIdentity != override) {
+			t.Fatal("run_helper lost its parent's identity override")
+		}
+	}
+}
+
 func TestChatAgentToolsGuardrails(t *testing.T) {
 	h := newOAuthHarness(t)
 	token := chatFixture(t, h, "session-chat", "")

@@ -19,7 +19,7 @@ func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
 	}
 	identity := GitIdentity{
 		ID: "giti-test", Account: "owner@example.com", Label: "Work", Name: "Example", Email: "work@example.com", CreatedNode: "a", CreatedAt: 12,
-		Secret: GitIdentitySecret{Generation: 1, SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: "fixture-token", GHVerifiedEmails: []string{"work@example.com"}},
+		Secret: GitIdentitySecret{Generation: 1, SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: "fixture-token", GHLogin: "work-user", GHSSHAliases: []string{"github-cx2"}, GHScopes: []string{"repo"}, GHVerifiedEmails: []string{"work@example.com"}},
 	}
 	binding := GitIdentityBinding{Scope: "folder", Target: "/work", NodeID: "a", IdentityID: ""}
 	check := func(err error) {
@@ -75,4 +75,15 @@ func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
 			t.Fatal("the latest secret generation did not win")
 		}
 	}
+	check(bc.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *GitIdentitySecret) error {
+		secret.GHToken, secret.GHScopes = "", nil
+		return nil
+	}))
+	pullLog(t, b, a, bs)
+	got, err = ac.GitIdentity(ctx, identity.Account, identity.ID)
+	check(err)
+	if got.Secret.GHToken != "" || len(got.Secret.GHScopes) != 0 || !reflect.DeepEqual(got.Secret.GHSSHAliases, identity.Secret.GHSSHAliases) {
+		t.Fatal("disconnect did not replicate separately from alias settings")
+	}
+
 }

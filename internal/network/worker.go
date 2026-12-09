@@ -324,8 +324,7 @@ func (worker *workerRuntime) startTerminal(ctx context.Context, validate func() 
 	command.Dir, command.Env = launch.Directory, append(append([]string(nil), environment...), "AGENTPACK_SESSION=1", "AGENTPACK_SESSION_ID="+filepath.Base(directory))
 	command.Env = append(command.Env, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
 	if launch.Transport != "shell" {
-		env, _ := agentSecretEnvironment(ctx, worker.home, filepath.Base(directory))
-		command.Env = append(command.Env, env...)
+		command.Env = append(command.Env, agentSecretEnvironment(ctx, worker.home, filepath.Base(directory))...)
 	}
 	session, err := StartSession(command, rows, columns)
 	if session != nil {
@@ -337,14 +336,18 @@ func (worker *workerRuntime) startTerminal(ctx context.Context, validate func() 
 // AgentSecrets is the local gateway's answer for what one session's agent gets as environment variables.
 type AgentSecrets struct {
 	Env         map[string]string `json:"env,omitempty"`
-	Git         map[string]string `json:"git,omitempty"` // the git identity's share of Env, which the chat shell gets too
 	Credentials []string          `json:"credentials,omitempty"`
 }
 
 // agentSecretEnvironment asks the local gateway for the shared secrets of the account that started
 // session id. The values belong in the agent process's environment and nowhere else: not the launch,
 // the session row, a file or a log. When they cannot be read the agent starts without them.
-func agentSecretEnvironment(ctx context.Context, home, id string) (environment, git []string) {
+func agentSecretEnvironment(ctx context.Context, home, id string) []string {
+	env, _ := requestAgentEnvironment(ctx, home, id, "")
+	return env
+}
+
+func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]string, error) {
 	node, err := LoadNode(home)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil // no gateway has run on this machine, so there is nothing to give
@@ -352,13 +355,16 @@ func agentSecretEnvironment(ctx context.Context, home, id string) (environment, 
 	var secrets AgentSecrets
 	if err == nil {
 		err = func() error {
-			response, err := LocalRequest(ctx, WorkerRecord{Address: node.Address, Secret: node.Secret}, http.MethodGet, "/api/sessions/"+url.PathEscape(id)+"/agent-env", "", 5*time.Second)
+			response, err := LocalRequest(ctx, WorkerRecord{Address: node.Address, Secret: node.Secret}, http.MethodGet, "/api/sessions/"+url.PathEscape(id)+"/agent-env"+query, "", 5*time.Second)
 			if err != nil {
 				return err
 			}
 			defer response.Body.Close()
 			if response.StatusCode != http.StatusOK {
 				return fmt.Errorf("gateway refused the agent environment: %s", response.Status)
+			}
+			if query != "" && response.Header.Get("X-Agentpack-Agent-Env") != "git" {
+				return nil // older gateways ignored the query and returned every agent secret
 			}
 			if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&secrets) != nil {
 				secrets = AgentSecrets{}
@@ -375,7 +381,7 @@ func agentSecretEnvironment(ctx context.Context, home, id string) (environment, 
 	event.Set("connections", secrets.Credentials) // IDs only; obs would redact a key named credentials
 	event.Fail(err)
 	event.End()
-	environment = make([]string, 0, len(secrets.Env)+1)
+	environment := make([]string, 0, len(secrets.Env)+1)
 	names := make([]string, 0, len(secrets.Env))
 	for name, value := range secrets.Env {
 		environment = append(environment, name+"="+value)
@@ -385,10 +391,7 @@ func agentSecretEnvironment(ctx context.Context, home, id string) (environment, 
 		slices.Sort(names)
 		environment = append(environment, sharedEnvMarker+"="+strings.Join(names, ","))
 	}
-	for name, value := range secrets.Git {
-		git = append(git, name+"="+value)
-	}
-	return environment, git
+	return environment, err
 }
 
 // sharedEnvMarker names the variables an agent got from shared secrets. The AGENTPACK_ prefix is

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -97,6 +99,20 @@ func RunCommand(ctx context.Context, dir string, env []string, req ExecRequest) 
 	}
 	command := shellCommand(req.Cmd)
 	command.Dir, command.Env = dir, env
+	// Only mask a token supplied by the session's Git identity. Other commands
+	// may intentionally use their own environment and output.
+	var token string
+	for _, entry := range env {
+		if key, value, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, "GH_TOKEN") {
+			token = value
+		}
+	}
+	if !slices.ContainsFunc(env, func(entry string) bool {
+		names, ok := strings.CutPrefix(entry, sharedEnvMarker+"=")
+		return ok && slices.Contains(strings.Split(names, ","), "GH_TOKEN")
+	}) {
+		token = ""
+	}
 	// A process outside the group may still hold a pipe open after the shell exits.
 	command.WaitDelay = 250 * time.Millisecond
 	var mu sync.Mutex
@@ -128,11 +144,17 @@ func RunCommand(ctx context.Context, dir string, env []string, req ExecRequest) 
 	if err != nil && !cut && !errors.As(err, &exit) {
 		return ExecResult{}, fmt.Errorf("wait for shell: %w", err)
 	}
-	return ExecResult{
+	result := ExecResult{
 		ExitCode: command.ProcessState.ExitCode(),
 		Output:   combined.tail(), Stdout: stdout.tail(), Stderr: stderr.tail(),
 		Truncated: cut || len(combined.data) > ShellOutputLimit,
-	}, nil
+	}
+	if token != "" {
+		result.Output = strings.ReplaceAll(result.Output, token, "[redacted]")
+		result.Stdout = strings.ReplaceAll(result.Stdout, token, "[redacted]")
+		result.Stderr = strings.ReplaceAll(result.Stderr, token, "[redacted]")
+	}
+	return result, nil
 }
 
 // shellWriter records the order in which the two pipes are read for legacy consumers.

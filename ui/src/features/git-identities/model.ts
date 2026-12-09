@@ -10,7 +10,8 @@ export type GitIdentity = {
   label: string
   name: string
   email: string
-  github?: { login: string; verified: string[]; noreply: string }
+  github?: { login: string; verified: string[]; noreply: string; connected: boolean; scopes: string[] }
+  githubSSHAliases?: string[]
   key?: { fingerprint: string; publicKey: string; onGitHub: boolean }
   uses: number
 }
@@ -27,6 +28,7 @@ export type Resolved = {
   remote?: string
   repoEmail?: string
   canPush?: boolean
+  githubSetup?: string
 }
 
 export type IdentityState = "ready" | "notVerified" | "noKey"
@@ -61,7 +63,10 @@ export function readIdentity(raw: unknown, path = "identity"): GitIdentity {
     name: string(row.name, `${path}.name`),
     email: string(row.email, `${path}.email`),
     uses: optional(row.uses, `${path}.uses`, number) ?? 0,
+    githubSSHAliases: optional(row.github_ssh_aliases, "github_ssh_aliases", array)?.map((alias, i) => string(alias, "github_ssh_aliases[" + i + "]")),
     github: github && {
+      connected: optional(github.connected, `${path}.github.connected`, boolean) ?? true,
+      scopes: array(github.scopes ?? [], `${path}.github.scopes`).map((scope, i) => string(scope, `${path}.github.scopes[${i}]`)),
       login: string(github.login, `${path}.github.login`),
       verified: array(github.verified_emails ?? [], `${path}.github.verified_emails`).map((email, i) => string(email, `${path}.github.verified_emails[${i}]`)),
       noreply: optional(github.noreply, `${path}.github.noreply`, string) ?? "",
@@ -84,6 +89,7 @@ export function readResolved(value: unknown): Resolved {
     remote: optional(row.remote, "remote", string) || undefined,
     repoEmail: optional(row.repo_email, "repo_email", string) || undefined,
     canPush: optional(row.can_push, "can_push", boolean),
+    githubSetup: optional(row.github_setup, "github_setup", string),
   }
 }
 

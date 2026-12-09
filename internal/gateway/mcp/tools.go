@@ -559,7 +559,7 @@ func (m *Server) tools(server *mcp.Server, cat *catalog) {
 		out.Packages, err = callAPI[[]network.ProjectPackage](ctx, m, in.Node, "GET", "/api/packages?directory="+url.QueryEscape(in.Directory), nil)
 		return nil, out, err
 	})
-	addTool(m, server, cat, "list_secrets", "List the agent sign-ins and stored connections of your account by name. Values are never returned: a connection given_to_agents is already in your environment under its variable names if your chat started after it was given.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpSecrets, error) {
+	addTool(m, server, cat, "list_secrets", "List agent sign-ins, GitHub identities and stored connections of your account by name. Values are never returned: a connection given_to_agents is already in your environment under its variable names if your chat started after it was given.", readOnly, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpSecrets, error) {
 		out, err := m.listSecrets(ctx)
 		return nil, out, err
 	})
@@ -577,8 +577,9 @@ func (m *Server) tools(server *mcp.Server, cat *catalog) {
 }
 
 type mcpSecrets struct {
-	Agents      []map[string]any `json:"agents" jsonschema:"Shared agent sign-ins; only the gateway owner sees them."`
-	Connections []mcpConnection  `json:"connections"`
+	Agents      []map[string]any           `json:"agents" jsonschema:"Shared agent sign-ins; only the gateway owner sees them."`
+	Connections []mcpConnection            `json:"connections"`
+	GitHub      []state.GitHubIdentityInfo `json:"github"`
 }
 
 // mcpConnection is a stored connection by name. It has no field that could carry a value.
@@ -592,7 +593,7 @@ type mcpConnection struct {
 }
 
 func (m *Server) listSecrets(ctx context.Context) (mcpSecrets, error) {
-	out := mcpSecrets{Agents: []map[string]any{}, Connections: []mcpConnection{}}
+	out := mcpSecrets{Agents: []map[string]any{}, Connections: []mcpConnection{}, GitHub: []state.GitHubIdentityInfo{}}
 	signIns, err := callAPI[struct {
 		Agents []map[string]any `json:"agents"`
 	}](ctx, m, "", "GET", "/api/agents/shared", nil)
@@ -622,6 +623,13 @@ func (m *Server) listSecrets(ctx context.Context) (mcpSecrets, error) {
 			connection.Variables = credential.Names
 		}
 		out.Connections = append(out.Connections, connection)
+	}
+	if actor, _ := session.ActorFrom(ctx); actor.HasAccount() && actor.User != "" {
+		out.GitHub, err = m.store.Credentials().ConnectedGitHubIdentities(ctx, actor.User)
+		if err != nil {
+			obs.From(ctx).Fail(err)
+			return out, errors.New("GitHub identities unavailable")
+		}
 	}
 	return out, nil
 }

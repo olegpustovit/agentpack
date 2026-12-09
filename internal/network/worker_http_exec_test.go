@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +153,60 @@ func TestExecLogsOneRowAsksOnceAndRunsWithTheAgentEnvironment(t *testing.T) {
 	if update := updates[len(updates)-1]; update["status"] != "failed" || update["_cell"] != "cell-9" || !strings.HasPrefix(update["rawOutput"].(string), "agent-env") {
 		t.Fatalf("updates = %v", updates)
 	}
+}
+
+func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
+	var rotated atomic.Bool
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "git=1" {
+			t.Error("command requested the full agent environment")
+		}
+		var token string
+		switch r.URL.Path {
+		case "/api/sessions/work/agent-env":
+			token = "fixture-work"
+			if rotated.Load() {
+				token = "fixture-rotated"
+			}
+		case "/api/sessions/personal/agent-env":
+			token = "fixture-personal"
+		default:
+			t.Error("unexpected session")
+		}
+		w.Header().Set("X-Agentpack-Agent-Env", "git")
+		WriteJSON(w, AgentSecrets{Env: map[string]string{"GH_TOKEN": token}, Credentials: []string{"giti-fixture"}})
+	}))
+	t.Cleanup(gateway.Close)
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "network"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(NodeRecord{Address: gateway.Listener.Addr().String(), Secret: strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "network", "node.json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	work, personal := newShellFixture(t), newShellFixture(t)
+	// Use one adapter/base environment for both shells, with the wrong inherited login.
+	base := append(append([]string(nil), work.shell.env...), "GH_TOKEN=fixture-ambient")
+	for id, fixture := range map[string]*shellFixture{"work": work, "personal": personal} {
+		fixture.shell.env = base
+		fixture.shell.secretsHome, fixture.shell.sessionID = home, id
+		fixture.client.AutoApprove = func() bool { return true }
+	}
+	check := func(f *shellFixture, identity string) {
+		t.Helper()
+		status, result, body := f.exec(t, ExecRequest{Cmd: "test \"$GH_TOKEN\" = fixture-" + identity + " && printf '%s' \"$GH_TOKEN\""})
+		if status != http.StatusOK || result.ExitCode != 0 || result.Output != "[redacted]" || strings.Contains(body, "fixture-"+identity) {
+			t.Fatal("command did not receive its chat's Git identity with redacted output")
+		}
+	}
+	check(work, "work")
+	check(personal, "personal")
+	rotated.Store(true)
+	check(work, "rotated")
 }
 
 func TestExecAbsoluteCwdAndTimeout(t *testing.T) {

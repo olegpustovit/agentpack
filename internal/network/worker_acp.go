@@ -509,9 +509,7 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 		shellEnv = append(shellEnv, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
 		cmd.Env = shellEnv
 		if launch.secretsHome != "" {
-			env, git := agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)
-			cmd.Env = append(cmd.Env, env...)
-			shellEnv = append(shellEnv[:len(shellEnv):len(shellEnv)], git...) // the chat shell runs git for the agent
+			cmd.Env = append(cmd.Env, agentSecretEnvironment(ctx, launch.secretsHome, launch.Session.ID)...)
 		}
 	}
 	stdin, err := cmd.StdinPipe()
