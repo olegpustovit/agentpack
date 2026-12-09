@@ -103,6 +103,12 @@ func (err *LockEntryError) Summary() string {
 // it is refused rather than pinned again behind the user's back.
 func CheckLockEntries(lock lockfile.PackLock) error {
 	for _, pkg := range lock.Packages {
+		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
+			if err := checkLibraryEntry(pkg); err != nil {
+				return err
+			}
+			continue
+		}
 		if pkg.Kind == lockfile.PackagePlugin && strings.HasPrefix(pkg.URL, "https://github.com/") && (pkg.CacheKey == "" || pkg.Commit == "" || pkg.Owner == "" || pkg.Repo == "") {
 			return fmt.Errorf("pack.lock entry for %s has no cache_key, commit, owner or repo; nothing was fetched or staged; run `agentpack lock` to pin it", describe(pkg))
 		}

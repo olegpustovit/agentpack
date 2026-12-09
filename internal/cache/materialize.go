@@ -106,6 +106,9 @@ func MaterializeGitHubTree(ctx context.Context, client *http.Client, source gith
 
 func GitHubRestore(ctx context.Context, client *http.Client) RemoteRestoreFunc {
 	return func(pkg lockfile.Package, destination string) error {
+		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
+			return restoreLibrary(ctx, pkg, destination)
+		}
 		if peer, ok := ctx.Value(peerRestoreKey{}).(func(context.Context, lockfile.Package, string) error); ok && pkg.ContentHash != "" {
 			if err := peer(ctx, pkg, destination); err == nil {
 				if actual, err := TreeDigest(destination); err == nil && actual == pkg.ContentHash {

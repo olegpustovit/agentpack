@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 )
 
@@ -20,6 +21,12 @@ func ParseModuleID(module string) (ModuleID, error) {
 	}
 	if value == "" {
 		return "", fmt.Errorf("empty module id")
+	}
+	if strings.HasPrefix(value, cache.LibraryModulePrefix) {
+		if _, ok := cache.LibraryID(value); !ok {
+			return "", fmt.Errorf("invalid Library module ID")
+		}
+		return ModuleID(value), nil
 	}
 	parts := nonemptyPathParts(value)
 	if len(parts) < 3 || parts[0] != githubsource.Host {

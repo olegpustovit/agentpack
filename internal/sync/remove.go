@@ -52,6 +52,9 @@ func ResolveRemoveSpec(cwd, rawSpec string, project *manifest.Manifest) (string,
 		}
 	}
 	base, _, _ := resolve.SplitModuleAtRef(spec)
+	if _, ok := cache.LibraryID(base); ok {
+		return firstExistingModule(project, []string{base}, spec)
+	}
 	if len(parts) >= 2 && parts[0] != githubsource.Host {
 		return firstExistingModule(project, moduleCandidates(parts[0], parts[1], strings.Join(parts[2:], "/")), spec)
 	}

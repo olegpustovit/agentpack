@@ -142,6 +142,9 @@ func AppendDependencyPin(projectRoot, moduleKey, gitRef string) error {
 		value := "{}"
 		if gitRef != "" && gitRef != DefaultGitRef {
 			value = quoteString(gitRef)
+			if strings.HasPrefix(moduleKey, "library/") {
+				value = "{ commit = " + value + " }"
+			}
 		}
 		return insertAssignment(data, []string{"dependencies"}, moduleKey, value, true)
 	})
@@ -425,6 +428,10 @@ func decodeDependencies(raw map[string]any) (map[string]Dependency, error) {
 					table.Branch = &field
 				case "version":
 					table.Version = &field
+				default:
+					if strings.HasPrefix(module, "library/") {
+						return nil, fmt.Errorf("unknown Library dependency field %q", key)
+					}
 				}
 			}
 			dependencies[module] = Dependency{Table: &table}

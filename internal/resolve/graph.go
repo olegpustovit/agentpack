@@ -78,7 +78,7 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 	for _, key := range sortedDependencyKeys(project.Dependencies) {
 		dependency := project.Dependencies[key]
 		relative, isPath := dependency.PathValue()
-		if !isPath {
+		if strings.HasPrefix(key, cache.LibraryModulePrefix) || !isPath {
 			githubDependencies[key] = dependency
 			continue
 		}
@@ -117,7 +117,7 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 			return lockfile.PackLock{}, err
 		}
 		for nestedKey, nestedDependency := range nested {
-			if _, isNestedPath := nestedDependency.PathValue(); isNestedPath {
+			if _, isNestedPath := nestedDependency.PathValue(); isNestedPath && !strings.HasPrefix(nestedKey, cache.LibraryModulePrefix) {
 				return lockfile.PackLock{}, fmt.Errorf("transitive path dependencies are not supported (found in path dep %q)", key)
 			}
 			transitiveFromPath = append(transitiveFromPath, dependencyEntry{key: nestedKey, dependency: nestedDependency})
@@ -157,6 +157,12 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 				options.Progress("Resolving " + string(module))
 			}
 			group.Go(func() error {
+				if id, ok := cache.LibraryID(string(module)); ok {
+					pkg, err := resolver.resolveLibrary(groupCtx, id, module, constraints.Exact, options)
+					pkg.Direct = direct[module]
+					fetched[index] = pkg
+					return err
+				}
 				owner, repo, _ := module.OwnerRepoPath()
 				refresh := (options.RefreshFloating || options.RefreshModules[string(module)]) && constraints.Exact == ""
 				gitRef, err := effectiveGitRef(constraints, resolver.Tags, owner, repo, module, refresh, options.Previous)
@@ -179,6 +185,9 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 		for index, module := range wave {
 			pkg := fetched[index]
 			resolved[module] = pkg
+			if _, ok := cache.LibraryID(string(module)); ok {
+				continue
+			}
 			destination, err := cache.EntryDir(pkg.CacheKey)
 			if err != nil {
 				return lockfile.PackLock{}, err
@@ -331,6 +340,19 @@ func dependencyConstraint(key string, dependency manifest.Dependency) (ModuleID,
 	if err != nil {
 		return "", ModuleConstraints{}, err
 	}
+	if _, ok := cache.LibraryID(string(module)); ok {
+		t := dependency.Table
+		if key != base || hasRef || t == nil || t.Path != nil || t.Tag != nil || t.Branch != nil || t.Version != nil {
+			return "", ModuleConstraints{}, fmt.Errorf("Library dependencies require an empty table or an exact commit")
+		}
+		if t.Commit == nil {
+			return module, ModuleConstraints{}, nil
+		}
+		if !cache.IsLibraryCommit(*t.Commit) {
+			return "", ModuleConstraints{}, fmt.Errorf("Library dependencies require a 64-digit lowercase commit")
+		}
+		return module, ModuleConstraints{Exact: *t.Commit}, nil
+	}
 	constraints, err := ConstraintsFromDependency(dependency, keyRef, hasRef)
 	return module, constraints, err
 }
@@ -415,4 +437,45 @@ func shortCommit(commit string) string {
 		return commit[:12]
 	}
 	return commit
+}
+
+func (resolver Resolver) resolveLibrary(ctx context.Context, id string, module ModuleID, commit string, options ResolveOptions) (lockfile.Package, error) {
+	var pkg lockfile.Package
+	refresh := options.RefreshFloating || options.RefreshModules[string(module)]
+	if options.Previous != nil {
+		for _, previous := range options.Previous.Packages {
+			if previous.Module == string(module) && (commit != "" && previous.Commit == commit || commit == "" && !refresh) {
+				pkg = previous
+				break
+			}
+		}
+	}
+	if pkg.Module == "" {
+		var err error
+		pkg, err = cache.LookupLibrary(ctx, id, commit, commit == "")
+		if err != nil {
+			return pkg, err
+		}
+	}
+	if err := cache.CheckLockEntries(lockfile.PackLock{Packages: []lockfile.Package{pkg}}); err != nil {
+		return pkg, err
+	}
+	restore := cache.GitHubRestore(ctx, resolver.Client)
+	verify := options.Verify
+	if verify == nil {
+		verify = cache.VerifyPackage
+	}
+	ready, err := cache.EnsureLockCachedVerifying(pkg, restore, verify)
+	var mismatch *cache.IntegrityError
+	if options.RepairCache && errors.As(err, &mismatch) && !mismatch.Fetched {
+		_, _, err = cache.RefetchPackage(pkg, restore)
+		ready = err == nil
+		if ready && options.Notify != nil {
+			options.Notify(mismatch.Repaired())
+		}
+	}
+	if err == nil && !ready {
+		err = fmt.Errorf("Library package unavailable; retry after replication")
+	}
+	return pkg, err
 }

@@ -219,6 +219,15 @@ func canonicalTombstone(data []byte, tombstone Tombstone) bool {
 }
 
 func (s *Store) DeleteAgentpack(id string) (Tombstone, error) {
+	return s.deleteAgentpack(id, false)
+}
+
+func (s *Store) DeleteSavedPackage(id string) error {
+	_, err := s.deleteAgentpack(id, true)
+	return err
+}
+
+func (s *Store) deleteAgentpack(id string, saved bool) (Tombstone, error) {
 	var result Tombstone
 	err := s.withLock(func() error {
 		idx, err := s.readIndex()
@@ -226,13 +235,21 @@ func (s *Store) DeleteAgentpack(id string) (Tombstone, error) {
 			return err
 		}
 		pack, ok := idx.Agentpacks[id]
-		if !ok {
+		if !ok || pack.saved != saved {
+			if saved {
+				tombstone, exists, err := s.tombstoneFor(id)
+				if err != nil {
+					return err
+				}
+				if exists && len(tombstone.Revisions) > 0 {
+					revision, err := s.readRevision(tombstone.Revisions[0])
+					if err == nil && revision.SavedPackage != nil {
+						result = tombstone
+						return nil
+					}
+				}
+			}
 			return ErrNotFound
-		}
-		if _, exists, err := s.tombstoneFor(id); err != nil {
-			return err
-		} else if exists {
-			return fmt.Errorf("agentpack is already deleted")
 		}
 		result = Tombstone{Schema: objectSchema, Agentpack: id, Revisions: sorted(pack.Revisions), CreatedAt: time.Now().UTC()}
 		data, err := json.Marshal(result)

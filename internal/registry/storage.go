@@ -74,18 +74,22 @@ func (s *Store) storeObject(table, id string, data []byte) error {
 		return fmt.Errorf("invalid registry object table")
 	}
 	return state.Transaction(context.Background(), s.sql.DB, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO "+table+"(digest,body) VALUES (?,?)", id, string(data)); err != nil {
-			return err
-		}
-		var existing []byte
-		if err := tx.QueryRow("SELECT body FROM "+table+" WHERE digest=?", id).Scan(&existing); err != nil {
-			return err
-		}
-		if !bytes.Equal(existing, data) {
-			return fmt.Errorf("registry object collision")
-		}
-		return nil
+		return storeRegistryObject(tx, table, id, data)
 	})
+}
+
+func storeRegistryObject(tx *sql.Tx, table, id string, data []byte) error {
+	if _, err := tx.Exec("INSERT OR IGNORE INTO "+table+"(digest,body) VALUES (?,?)", id, string(data)); err != nil {
+		return err
+	}
+	var existing []byte
+	if err := tx.QueryRow("SELECT body FROM "+table+" WHERE digest=?", id).Scan(&existing); err != nil {
+		return err
+	}
+	if !bytes.Equal(existing, data) {
+		return fmt.Errorf("registry object collision")
+	}
+	return nil
 }
 
 func (s *Store) removeObject(tx *sql.Tx, id string) error {

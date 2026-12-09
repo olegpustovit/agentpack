@@ -306,7 +306,7 @@ func (service Service) add(ctx context.Context, projectRoot, spec string) (lockf
 		return lockfile.Package{}, err
 	}
 	pathBase := paths.FoldedPathBase(projectRoot, service.WorkspaceRoot)
-	if source, ok := existingPath(pathBase, spec); ok {
+	if source, ok := existingPath(pathBase, spec); ok && !strings.HasPrefix(spec, cache.LibraryModulePrefix) {
 		name := filepath.Base(source)
 		relative, err := filepath.Rel(pathBase, source)
 		if err != nil {
@@ -471,7 +471,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 			return result, file, err
 		}
 		if !ready {
-			if options.Frozen {
+			if options.Frozen || strings.HasPrefix(pkg.Module, cache.LibraryModulePrefix) {
 				return result, file, fmt.Errorf("cache missing and source unavailable for %s", pkg.Module)
 			}
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s %s: cache missing and source unavailable", pkg.Kind, pkg.CacheKey))

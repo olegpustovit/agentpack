@@ -31,6 +31,9 @@ const (
 // Plugins carry an add Spec; MCP servers carry the Server that POST /api/mcp/servers
 // installs and the equivalent `agentpack mcp add` Command.
 type CatalogItem struct {
+	LibraryID   string          `json:"library_id,omitempty"`
+	Revision    string          `json:"revision,omitempty"`
+	Commit      string          `json:"commit,omitempty"`
 	Kind        string          `json:"kind"`
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
@@ -81,9 +84,23 @@ var LibraryCatalog = &catalog{
 }
 
 func (c *catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.ServeWithLibrary(w, r, nil)
+}
+
+func (c *catalog) ServeWithLibrary(w http.ResponseWriter, r *http.Request, local []SavedPackage) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	var result Catalog
+	result := Catalog{Items: []CatalogItem{}}
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	for _, pkg := range local {
+		if query != "" && !strings.Contains(pkg.Name, query) && !strings.Contains(pkg.Module, query) {
+			continue
+		}
+		result.Items = append(result.Items, CatalogItem{Kind: "plugin", Name: pkg.Name, Source: "Library", Spec: pkg.Module, LibraryID: pkg.ID, Revision: pkg.Revision, Commit: pkg.Commit})
+	}
+	if local != nil {
+		result.Sources = append(result.Sources, catalogSource("Library", len(result.Items), nil))
+	}
 	plugins, err := c.plugins(ctx)
 	result.Sources = append(result.Sources, catalogSource("claude-plugins-official", len(plugins), err))
 	servers, serverErr := c.servers(ctx, strings.TrimSpace(r.URL.Query().Get("q")))
@@ -91,7 +108,7 @@ func (c *catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One source failing still shows the other; each failure is recorded and named in its source.
 	obs.From(r.Context()).Fail(err)
 	obs.From(r.Context()).Fail(serverErr)
-	result.Items = append(append(make([]CatalogItem, 0, len(plugins)+len(servers)), plugins...), servers...)
+	result.Items = append(append(result.Items, plugins...), servers...)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
 }
