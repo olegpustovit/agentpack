@@ -120,6 +120,11 @@ func decodeImported(data []byte) (importedObject, error) {
 	if err := json.Unmarshal(data, &shape); err != nil {
 		return obj, fmt.Errorf("invalid registry object JSON")
 	}
+	var kind string
+	_ = json.Unmarshal(shape["object_type"], &kind)
+	if handled, err := decodeSavedObject(kind, data); handled {
+		return obj, err
+	}
 	if _, isName := shape["object_type"]; isName {
 		var name nameRevision
 		if err := json.Unmarshal(data, &name); err != nil || name.ObjectType != nameObjectType || name.Schema != objectSchema || !validID(name.Agentpack) || strings.TrimSpace(name.Name) == "" || obs.CredentialShaped(name.Name) || name.Node == "" || obs.CredentialShaped(name.Node) || name.CreatedAt.IsZero() || !canonicalObject(data, name) {
@@ -135,7 +140,7 @@ func decodeImported(data []byte) (importedObject, error) {
 			return obj, fmt.Errorf("invalid registry revision JSON")
 		}
 		// Phase 3 objects had no schema field; zero denotes that known legacy form.
-		if (revision.Schema != 0 && revision.Schema != objectSchema) || !validID(revision.AgentpackID) {
+		if (revision.Schema != 0 && revision.Schema != objectSchema) || !validID(revision.AgentpackID) || !validSavedSource(revision) {
 			return obj, fmt.Errorf("invalid registry revision schema or owner")
 		}
 		cleanManifest, manifestSecrets, err := normalizeTOML([]byte(revision.Manifest))
@@ -214,6 +219,15 @@ func canonicalTombstone(data []byte, tombstone Tombstone) bool {
 }
 
 func (s *Store) DeleteAgentpack(id string) (Tombstone, error) {
+	return s.deleteAgentpack(id, false)
+}
+
+func (s *Store) DeleteSavedPackage(id string) error {
+	_, err := s.deleteAgentpack(id, true)
+	return err
+}
+
+func (s *Store) deleteAgentpack(id string, saved bool) (Tombstone, error) {
 	var result Tombstone
 	err := s.withLock(func() error {
 		idx, err := s.readIndex()
@@ -221,13 +235,21 @@ func (s *Store) DeleteAgentpack(id string) (Tombstone, error) {
 			return err
 		}
 		pack, ok := idx.Agentpacks[id]
-		if !ok {
+		if !ok || pack.saved != saved {
+			if saved {
+				tombstone, exists, err := s.tombstoneFor(id)
+				if err != nil {
+					return err
+				}
+				if exists && len(tombstone.Revisions) > 0 {
+					revision, err := s.readRevision(tombstone.Revisions[0])
+					if err == nil && revision.SavedPackage != nil {
+						result = tombstone
+						return nil
+					}
+				}
+			}
 			return ErrNotFound
-		}
-		if _, exists, err := s.tombstoneFor(id); err != nil {
-			return err
-		} else if exists {
-			return fmt.Errorf("agentpack is already deleted")
 		}
 		result = Tombstone{Schema: objectSchema, Agentpack: id, Revisions: sorted(pack.Revisions), CreatedAt: time.Now().UTC()}
 		data, err := json.Marshal(result)
@@ -310,6 +332,10 @@ func (s *Store) CollectGarbage() ([]string, error) {
 }
 
 func (s *Store) collectTombstone(tx *sql.Tx, tombstone Tombstone) ([]string, error) {
+	var retained bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM registry_objects WHERE json_extract(body,'$.agentpack_id')=? AND json_type(body,'$.saved_package')='object')`, tombstone.Agentpack).Scan(&retained); err != nil || retained {
+		return nil, err
+	}
 	var needed bool
 	if err := tx.QueryRow(`SELECT
  EXISTS(SELECT 1 FROM registry_objects WHERE json_extract(body,'$.agentpack_id')=?)

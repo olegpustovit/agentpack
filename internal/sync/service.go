@@ -43,10 +43,13 @@ type SyncOptions struct {
 	// Frozen restores exact locked cache inputs and rebuilds staging without
 	// re-resolving pins or rewriting pack.lock. Missing locked inputs fail.
 	Frozen bool
-	Mode   string
-	Target *base.Target
+	// AllowMissingLock rebuilds an empty staging generation when a transaction rolls back its first lock.
+	AllowMissingLock bool
+	Mode             string
+	Target           *base.Target
 	// WorkspaceRoot selects checkout inputs (.agents); empty means projectRoot.
 	WorkspaceRoot string
+	reviewed      *reviewedSync
 	// StrictExternal refuses Cursor/Agy workspace overlay writes.
 	StrictExternal bool
 	// Progress, when set, names the step about to run.
@@ -306,7 +309,7 @@ func (service Service) add(ctx context.Context, projectRoot, spec string) (lockf
 		return lockfile.Package{}, err
 	}
 	pathBase := paths.FoldedPathBase(projectRoot, service.WorkspaceRoot)
-	if source, ok := existingPath(pathBase, spec); ok {
+	if source, ok := existingPath(pathBase, spec); ok && !strings.HasPrefix(spec, cache.LibraryModulePrefix) {
 		name := filepath.Base(source)
 		relative, err := filepath.Rel(pathBase, source)
 		if err != nil {
@@ -331,6 +334,15 @@ func (service Service) add(ctx context.Context, projectRoot, spec string) (lockf
 	resolved, err := NewAddResolver(service.client()).Resolve(ctx, pathBase, spec)
 	if err != nil {
 		return lockfile.Package{}, err
+	}
+	if strings.HasPrefix(resolved.Package.Module, cache.LibraryModulePrefix) {
+		workspace := service.WorkspaceRoot
+		if workspace == "" {
+			workspace = projectRoot
+		}
+		if err := checkLibraryInstall(projectRoot, workspace, resolved.Package); err != nil {
+			return lockfile.Package{}, err
+		}
 	}
 	key := cache.DependencyKey(resolved.Package.Module, resolved.Package.Owner, resolved.Package.Repo, resolved.Package.Path)
 	if err := manifest.AppendDependencyPin(projectRoot, key, resolved.GitRef); err != nil {
@@ -393,7 +405,13 @@ func (service Service) Sync(ctx context.Context, projectRoot string, options Syn
 // sync is Sync on file, the pack.lock its caller read under the lock (readErr
 // is that read's error). It returns the lock it staged.
 func (service Service) sync(ctx context.Context, projectRoot string, options SyncOptions, file lockFile, readErr error) (SyncResult, lockFile, error) {
-	project, err := manifest.Load(projectRoot)
+	var project *manifest.Manifest
+	var err error
+	if options.reviewed != nil {
+		project = options.reviewed.manifest
+	} else {
+		project, err = manifest.Load(projectRoot)
+	}
 	if err != nil {
 		return SyncResult{}, file, err
 	}
@@ -425,7 +443,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		// Resolving just checked every package; a second pass reads it all again.
 		verify = func(lockfile.Package) error { return nil }
 	}
-	if os.IsNotExist(rootCause(readErr)) && options.Target != nil && !options.Frozen {
+	if os.IsNotExist(rootCause(readErr)) && (options.Target != nil && !options.Frozen || options.AllowMissingLock) {
 		file, readErr = lockFile{lock: lockfile.EmptyForProject(projectRoot), digest: missingDigest}, nil
 	}
 	if readErr != nil {
@@ -471,7 +489,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 			return result, file, err
 		}
 		if !ready {
-			if options.Frozen {
+			if options.Frozen || strings.HasPrefix(pkg.Module, cache.LibraryModulePrefix) {
 				return result, file, fmt.Errorf("cache missing and source unavailable for %s", pkg.Module)
 			}
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s %s: cache missing and source unavailable", pkg.Kind, pkg.CacheKey))
@@ -513,7 +531,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		default:
 			err = pipeline.Verify()
 		}
-	} else if fresh, freshErr := service.stagingIsCurrent(pipeline, options, recorded && len(drift) == 0, file.digest); freshErr != nil {
+	} else if fresh, freshErr := service.stagingIsCurrent(pipeline, options, recorded && len(drift) == 0 && options.reviewed == nil, file.digest); freshErr != nil {
 		return result, file, freshErr
 	} else if fresh {
 		tidyTempDirectories(projectRoot, false, "")
@@ -536,34 +554,55 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		if lockErr != nil {
 			return result, file, lockErr
 		}
-		defer publisher.Unlock()
 		generation, generationErr := paths.BeginStagingGeneration(projectRoot, effective.Name())
 		if generationErr != nil {
+			publisher.Unlock()
 			return result, file, generationErr
 		}
-		defer generation.Abort()
+		cleanup := func() { generation.Abort(); publisher.Unlock() }
+		prepared := false
+		defer func() {
+			if !prepared {
+				cleanup()
+			}
+		}()
 		options.step("staging skills, commands and MCP config")
 		// Rebuild verifies what it staged before returning.
-		_, err = pipeline.Rebuild()
-		if err == nil {
-			var in Inputs
-			var digest string
-			if in, err = readInputs(projectRoot, workspace, effective, options.Target, file.digest); err == nil {
-				digest, err = in.materialized(workspace, options.Target)
-			}
-			if err == nil {
-				err = writeMaterializationDigest(projectRoot, effective.Name(), options.Target, digest)
-			}
-			if err == nil && options.Target == nil {
-				err = writeSyncedDigest(projectRoot, effective.Name(), in.synced(digest))
-			}
+		if _, err := pipeline.Rebuild(); err != nil {
+			return result, file, err
 		}
-		if err == nil {
-			err = generation.Commit()
-		}
-		if err == nil {
+		publish := func() error {
+			in, err := readInputs(projectRoot, workspace, effective, options.Target, file.digest)
+			if err != nil {
+				return err
+			}
+			digest, err := in.materialized(workspace, options.Target)
+			if err != nil {
+				return err
+			}
+			if err := writeMaterializationDigest(projectRoot, effective.Name(), options.Target, digest); err != nil {
+				return err
+			}
+			if options.Target == nil {
+				if err := writeSyncedDigest(projectRoot, effective.Name(), in.synced(digest)); err != nil {
+					return err
+				}
+			}
+			if err := generation.Commit(); err != nil {
+				return err
+			}
 			tidyTempDirectories(projectRoot, options.Target != nil, effective.Name())
+			return nil
 		}
+		if options.reviewed != nil {
+			if err := options.reviewed.verify(pipeline); err != nil {
+				return result, file, err
+			}
+			options.reviewed.stages = append(options.reviewed.stages, reviewedStage{publish: publish, cleanup: cleanup})
+			prepared = true
+			return result, file, nil
+		}
+		err = publish()
 	}
 	if err != nil {
 		return result, file, err

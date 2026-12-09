@@ -103,3 +103,15 @@ Always — for application projects and shared agent configurations alike. It is
 ## Drift
 
 If `pack.lock` falls out of sync with `agentpack.toml` (typically after a hand edit), reconcile with `agentpack lock`. With an **empty** `[dependencies]` table, `sync` treats the existing lock as authoritative and leaves it alone — useful for hand-authored or test lockfiles.
+
+## Library pins
+
+A Library entry uses module `library/<id>` and URL `agentpack-library:<id>@<commit>`.
+The commit is the 64-hex digest of the immutable Library payload. The SHA-256
+of the full URL is its `cache_key`. The entry also requires a `sha256-tree-v2`
+`content_hash` to verify the normalized plugin files.
+
+In `agentpack.toml`, `"library/<id>" = {}` follows the Library head and
+`"library/<id>" = { commit = "<commit>" }` pins it. Normal sync retains the
+lock's exact commit. An enrolled replica can refill or repair the same cache
+slot from the Library. See [Library Packages](library.md).

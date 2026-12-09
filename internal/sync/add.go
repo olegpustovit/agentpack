@@ -40,6 +40,22 @@ func (resolver AddResolver) Resolve(ctx context.Context, cwd, rawSpec string) (R
 	if spec == "" {
 		return ResolvedAdd{}, fmt.Errorf("empty add spec")
 	}
+	if strings.HasPrefix(spec, cache.LibraryModulePrefix) {
+		module, commit, _ := resolve.SplitModuleAtRef(spec)
+		id, ok := cache.LibraryID(module)
+		if !ok || (commit != "" && !cache.IsLibraryCommit(commit)) {
+			return ResolvedAdd{}, fmt.Errorf("invalid Library package spec")
+		}
+		pkg, err := cache.LookupLibrary(ctx, id, commit, true)
+		if err != nil {
+			return ResolvedAdd{}, err
+		}
+		ready, err := cache.EnsureLockCached(pkg, cache.GitHubRestore(ctx, resolver.Client))
+		if err == nil && !ready {
+			err = fmt.Errorf("Library package unavailable; retry after replication")
+		}
+		return ResolvedAdd{Package: pkg, GitRef: commit}, err
+	}
 	if resolver.Materialize == nil {
 		resolver.Materialize = cache.MaterializeGitHubTree
 	}

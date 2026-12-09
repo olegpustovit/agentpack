@@ -115,22 +115,24 @@ type Package struct {
 }
 
 type Revision struct {
-	ID                      string    `json:"id"`
-	Schema                  int       `json:"schema,omitempty"`
-	AgentpackID             string    `json:"agentpack_id"`
-	ParentIDs               []string  `json:"parent_ids,omitempty"`
-	Manifest                string    `json:"manifest"`
-	Lock                    string    `json:"lock"`
-	PackageIDs              []string  `json:"package_ids,omitempty"`
-	SourceNode              string    `json:"source_node,omitempty"`
-	Project                 string    `json:"project,omitempty"`
-	CreatedAt               time.Time `json:"created_at"`
-	Label                   string    `json:"label,omitempty"`
-	Mode                    string    `json:"mode,omitempty"`
-	NeedsLocalConfiguration bool      `json:"needs_local_configuration,omitempty"`
+	SavedPackage            *SavedPackageSource `json:"saved_package,omitempty"`
+	ID                      string              `json:"id"`
+	Schema                  int                 `json:"schema,omitempty"`
+	AgentpackID             string              `json:"agentpack_id"`
+	ParentIDs               []string            `json:"parent_ids,omitempty"`
+	Manifest                string              `json:"manifest"`
+	Lock                    string              `json:"lock"`
+	PackageIDs              []string            `json:"package_ids,omitempty"`
+	SourceNode              string              `json:"source_node,omitempty"`
+	Project                 string              `json:"project,omitempty"`
+	CreatedAt               time.Time           `json:"created_at"`
+	Label                   string              `json:"label,omitempty"`
+	Mode                    string              `json:"mode,omitempty"`
+	NeedsLocalConfiguration bool                `json:"needs_local_configuration,omitempty"`
 }
 
 type Agentpack struct {
+	saved     bool
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	Revisions []string `json:"revisions"`
@@ -217,6 +219,9 @@ func (s *Store) captureUnlocked(input CaptureInput) (Agentpack, Revision, error)
 		return pack, revision, fmt.Errorf("agentpack was deleted and cannot be captured")
 	}
 	pack, exists := idx.Agentpacks[input.ID]
+	if pack.saved {
+		return pack, revision, ErrNotFound
+	}
 	if !exists {
 		pack = Agentpack{ID: input.ID, Name: strings.TrimSpace(input.Name)}
 		if pack.Name == "" {
@@ -325,7 +330,9 @@ func (s *Store) ListAgentpacks() ([]Agentpack, error) {
 	}
 	out := make([]Agentpack, 0, len(idx.Agentpacks))
 	for _, p := range idx.Agentpacks {
-		out = append(out, p)
+		if !p.saved {
+			out = append(out, p)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -423,7 +430,7 @@ func (s *Store) Get(id string) (Agentpack, []Revision, error) {
 		return Agentpack{}, nil, err
 	}
 	p, ok := idx.Agentpacks[id]
-	if !ok {
+	if !ok || p.saved {
 		return Agentpack{}, nil, ErrNotFound
 	}
 	revisions := make([]Revision, 0, len(p.Revisions))
@@ -449,7 +456,7 @@ func (s *Store) Rename(id, name string) (Agentpack, error) {
 			return err
 		}
 		p, ok := idx.Agentpacks[id]
-		if !ok {
+		if !ok || p.saved {
 			return ErrNotFound
 		}
 		if p.Name == name {

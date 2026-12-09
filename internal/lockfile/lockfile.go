@@ -353,6 +353,19 @@ func (lock PackLock) Save(projectRoot string) error {
 
 // SaveBytes is Save that also returns the bytes it wrote.
 func (lock PackLock) SaveBytes(projectRoot string) ([]byte, error) {
+	data, err := lock.Encode()
+	if err != nil {
+		return nil, err
+	}
+	path := paths.LockPath(projectRoot)
+	if err := writeLockFile(path, data); err != nil {
+		return nil, fmt.Errorf("write lockfile %s: %w", path, err)
+	}
+	return data, nil
+}
+
+// Encode returns the canonical TOML lockfile without writing it.
+func (lock PackLock) Encode() ([]byte, error) {
 	snapshot := lock
 	snapshot.Packages = append([]Package(nil), lock.Packages...)
 	sort.Slice(snapshot.Packages, func(i, j int) bool {
@@ -379,10 +392,6 @@ func (lock PackLock) SaveBytes(projectRoot string) ([]byte, error) {
 	var output bytes.Buffer
 	if err := toml.NewEncoder(&output).Encode(disk); err != nil {
 		return nil, fmt.Errorf("encode lockfile: %w", err)
-	}
-	path := paths.LockPath(projectRoot)
-	if err := writeLockFile(path, output.Bytes()); err != nil {
-		return nil, fmt.Errorf("write lockfile %s: %w", path, err)
 	}
 	return output.Bytes(), nil
 }

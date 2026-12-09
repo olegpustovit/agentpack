@@ -829,3 +829,24 @@ Medians of five alternating runs of 10 iterations on the Linux ARM64 reference h
 | Apple M1 | Codex setup, warm with packages | 23.289 | 23.052 |
 
 Build the benchmark binary with `go test -c ./internal/sync` on each revision, then alternate the two binaries five times with `GOMAXPROCS=2 ./sync.test -test.run '^$' -test.bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.cpu=2 -test.benchtime=10x` on the same host and a canonical temporary directory.
+
+### Saved Library packages
+
+Alternating baseline and candidate binaries on the same Linux x86_64 host,
+medians of five runs of 15 iterations. The baseline was the parent of the
+project artifact discovery commit. The benchmark exercises ordinary launches;
+Library state is opened lazily for a Library lookup or cold cache restoration.
+
+| Benchmark | Before (ms) | After (ms) |
+|---|---:|---:|
+| MaterializationHome | 0.436 | 0.441 |
+| CodexSetup/cold | 9.002 | 9.342 |
+| CodexSetup/warm | 0.149 | 0.146 |
+| CodexSetup/warm-packages | 5.982 | 6.031 |
+
+Build the benchmark binary with `go test -c ./internal/sync` for each revision.
+Alternate the binaries with `GOMAXPROCS=2` and the following arguments.
+
+```bash
+-test.run '^$' -test.bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.cpu 2 -test.benchtime 15x
+```

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -102,6 +103,12 @@ func (err *LockEntryError) Summary() string {
 // it is refused rather than pinned again behind the user's back.
 func CheckLockEntries(lock lockfile.PackLock) error {
 	for _, pkg := range lock.Packages {
+		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
+			if err := checkLibraryEntry(pkg); err != nil {
+				return err
+			}
+			continue
+		}
 		if pkg.Kind == lockfile.PackagePlugin && strings.HasPrefix(pkg.URL, "https://github.com/") && (pkg.CacheKey == "" || pkg.Commit == "" || pkg.Owner == "" || pkg.Repo == "") {
 			return fmt.Errorf("pack.lock entry for %s has no cache_key, commit, owner or repo; nothing was fetched or staged; run `agentpack lock` to pin it", describe(pkg))
 		}
@@ -214,14 +221,6 @@ func TreeDigest(root string) (string, error) {
 	}()
 	hasher := sha256.New()
 	buffer := make([]byte, 32*1024)
-	header := func(kind, relative string, length int64) {
-		hasher.Write([]byte(kind))
-		hasher.Write([]byte{0})
-		hasher.Write([]byte(relative))
-		hasher.Write([]byte{0})
-		hasher.Write([]byte(strconv.FormatInt(length, 10)))
-		hasher.Write([]byte{0})
-	}
 	for index, item := range records {
 		path := filepath.Join(root, filepath.FromSlash(item.relative))
 		if item.mode&fs.ModeSymlink != 0 {
@@ -229,7 +228,7 @@ func TreeDigest(root string) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("read link %s: %w", path, err)
 			}
-			header("l", item.relative, int64(len(target)))
+			treeDigestHeader(hasher, "l", item.relative, int64(len(target)))
 			hasher.Write([]byte(target))
 			continue
 		}
@@ -246,7 +245,7 @@ func TreeDigest(root string) (string, error) {
 			if int64(len(result.data)) != item.size {
 				return "", fmt.Errorf("read %s: file changed while hashing", path)
 			}
-			header(kind, item.relative, item.size)
+			treeDigestHeader(hasher, kind, item.relative, item.size)
 			hasher.Write(result.data)
 			continue
 		}
@@ -254,7 +253,7 @@ func TreeDigest(root string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("open %s: %w", path, err)
 		}
-		header(kind, item.relative, item.size)
+		treeDigestHeader(hasher, kind, item.relative, item.size)
 		// The wrapper hides os.File's WriterTo so the shared buffer is used.
 		written, copyErr := io.CopyBuffer(hasher, struct{ io.Reader }{file}, buffer)
 		closeErr := file.Close()
@@ -266,6 +265,36 @@ func TreeDigest(root string) (string, error) {
 		}
 	}
 	return lockfile.ContentHashPrefix + hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// TreeFile is a regular file rebased to its path in a portable package.
+type TreeFile struct {
+	Path       string `json:"path"`
+	Executable bool   `json:"executable,omitempty"`
+	Data       []byte `json:"data"`
+}
+
+// TreeFilesDigest uses the same framing as TreeDigest. Files must be sorted by path.
+func TreeFilesDigest(files []TreeFile) string {
+	hasher := sha256.New()
+	for _, file := range files {
+		kind := "f"
+		if file.Executable {
+			kind = "x"
+		}
+		treeDigestHeader(hasher, kind, file.Path, int64(len(file.Data)))
+		hasher.Write(file.Data)
+	}
+	return lockfile.ContentHashPrefix + hex.EncodeToString(hasher.Sum(nil))
+}
+
+func treeDigestHeader(hasher hash.Hash, kind, relative string, length int64) {
+	hasher.Write([]byte(kind))
+	hasher.Write([]byte{0})
+	hasher.Write([]byte(relative))
+	hasher.Write([]byte{0})
+	hasher.Write([]byte(strconv.FormatInt(length, 10)))
+	hasher.Write([]byte{0})
 }
 
 // verifiedStamp remembers that an entry's bytes matched a content hash while

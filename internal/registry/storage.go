@@ -51,12 +51,22 @@ func (s *Store) storedIDs(table string) ([]string, error) {
 }
 
 func (s *Store) objectIDs() ([]string, error) {
-	objects, err := s.storedIDs("registry_objects")
+	// Saved payloads and receipts have a canonical type prefix. Project only
+	// row IDs here, without JSON-decoding a payload just to exclude it.
+	rows, err := s.sql.Reader.Query(`SELECT digest FROM registry_objects WHERE substr(body,1,64) NOT GLOB ? AND substr(body,1,64) NOT GLOB ? UNION ALL SELECT digest FROM registry_names ORDER BY digest`, `{"object_type":"`+savedTreeType+`"*`, `{"object_type":"`+savedOperationType+`"*`)
 	if err != nil {
 		return nil, err
 	}
-	names, err := s.storedIDs("registry_names")
-	return append(objects, names...), err
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *Store) storeObject(table, id string, data []byte) error {
@@ -66,18 +76,22 @@ func (s *Store) storeObject(table, id string, data []byte) error {
 		return fmt.Errorf("invalid registry object table")
 	}
 	return state.Transaction(context.Background(), s.sql.DB, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO "+table+"(digest,body) VALUES (?,?)", id, string(data)); err != nil {
-			return err
-		}
-		var existing []byte
-		if err := tx.QueryRow("SELECT body FROM "+table+" WHERE digest=?", id).Scan(&existing); err != nil {
-			return err
-		}
-		if !bytes.Equal(existing, data) {
-			return fmt.Errorf("registry object collision")
-		}
-		return nil
+		return storeRegistryObject(tx, table, id, data)
 	})
+}
+
+func storeRegistryObject(tx *sql.Tx, table, id string, data []byte) error {
+	if _, err := tx.Exec("INSERT OR IGNORE INTO "+table+"(digest,body) VALUES (?,?)", id, string(data)); err != nil {
+		return err
+	}
+	var existing []byte
+	if err := tx.QueryRow("SELECT body FROM "+table+" WHERE digest=?", id).Scan(&existing); err != nil {
+		return err
+	}
+	if !bytes.Equal(existing, data) {
+		return fmt.Errorf("registry object collision")
+	}
+	return nil
 }
 
 func (s *Store) removeObject(tx *sql.Tx, id string) error {

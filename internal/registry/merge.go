@@ -438,7 +438,7 @@ func (s *Store) MergeHeads() error {
 		}
 		var failures error
 		for id, pack := range idx.Agentpacks {
-			if len(pack.Heads) > 1 {
+			if !pack.saved && len(pack.Heads) > 1 {
 				failures = errors.Join(failures, s.mergeHeadsUnlocked(id))
 			}
 		}
@@ -453,7 +453,7 @@ func (s *Store) Conflict(id string) (Conflict, error) {
 		return Conflict{}, err
 	}
 	pack, ok := idx.Agentpacks[id]
-	if !ok {
+	if !ok || pack.saved {
 		return Conflict{}, ErrNotFound
 	}
 	heads := sorted(pack.Heads)
