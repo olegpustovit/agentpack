@@ -34,15 +34,19 @@ type AppLogTail struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// shortcut: tail.json trails the live buffer by up to appLogSaveEvery, so a killed worker loses at most that much
+// of its last output; the gateway reads the file only after the worker is gone.
+const appLogSaveEvery = 5 * time.Second
+
 type appLog struct {
 	mu       sync.Mutex
+	saving   sync.Mutex // orders snapshots, so an older one never replaces a newer file
 	text     bytes.Buffer
 	offset   int64
 	changed  chan struct{}
 	ended    bool
 	lastSave time.Time
 	file     string
-	writeErr error
 }
 
 func (l *appLog) append(text string) {
@@ -50,7 +54,6 @@ func (l *appLog) append(text string) {
 		return
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.text.WriteString(text)
 	if l.text.Len() > appLogLimit {
 		cut := l.text.Len() - appLogLimit
@@ -62,24 +65,37 @@ func (l *appLog) append(text string) {
 	}
 	close(l.changed)
 	l.changed = make(chan struct{})
-	if time.Since(l.lastSave) >= 250*time.Millisecond {
-		l.save()
+	due := time.Since(l.lastSave) >= appLogSaveEvery
+	if due {
+		l.lastSave = time.Now()
+	}
+	l.mu.Unlock()
+	if due {
+		_ = l.save() // finish reports a failing write
 	}
 }
 
-func (l *appLog) save() {
-	data, _ := json.Marshal(logTail(l.text.String(), l.offset != 0, appLogLimit))
-	l.writeErr = paths.WriteAtomic(l.file, data, 0600)
-	l.lastSave = time.Now()
+// save writes the tail outside the buffer lock, so output and live readers never wait on the disk.
+func (l *appLog) save() error {
+	l.saving.Lock()
+	defer l.saving.Unlock()
+	l.mu.Lock()
+	text, truncated := l.text.String(), l.offset != 0
+	l.mu.Unlock()
+	data, err := json.Marshal(logTail(text, truncated, appLogLimit))
+	if err != nil {
+		return err
+	}
+	return paths.WriteAtomic(l.file, data, 0600)
 }
 
 func (l *appLog) finish() error {
+	err := l.save()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.save()
 	l.ended = true
 	close(l.changed)
-	return l.writeErr
+	return err
 }
 
 func (l *appLog) serve(w http.ResponseWriter, r *http.Request) {

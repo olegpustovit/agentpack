@@ -1,6 +1,7 @@
 package network
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,5 +29,16 @@ func TestAppLogTailStaysBoundedAndUTF8(t *testing.T) {
 	tail := logTail(logs.text.String(), logs.offset != 0, AppLogReadLimit)
 	if logs.text.Len() > appLogLimit || !tail.Truncated || !utf8.ValidString(tail.Text) || !strings.HasSuffix(tail.Text, strings.Repeat(".", 5000)) {
 		t.Fatal("unexpected bounded log tail")
+	}
+	// 5,001 appends inside one save interval write the file once; finish writes the rest.
+	data, err := os.ReadFile(logs.file)
+	if err != nil || strings.Contains(string(data), ".") {
+		t.Fatalf("tail rewritten on every append: %v", err)
+	}
+	if err := logs.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(logs.file); err != nil || !strings.Contains(string(data), strings.Repeat(".", 5000)) {
+		t.Fatalf("finish did not save the tail: %v", err)
 	}
 }
