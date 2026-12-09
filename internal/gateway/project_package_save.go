@@ -214,25 +214,30 @@ func (g *Gateway) checkSavedPackagePeers(ctx context.Context, library *registry.
 		group.Go(func() error {
 			target, err := g.tailnetTarget(ctx, peer.Node)
 			if err != nil {
-				return errArtifactPeers
+				return nil
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.JoinPath("/api/identity").String(), nil)
 			if err != nil {
 				return errArtifactPeers
 			}
 			response, err := client.Do(req)
-			if err != nil {
-				return errArtifactPeers
-			}
-			defer response.Body.Close()
-			var identity identityResponse
-			if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&identity) != nil || !identity.SavedPackages {
+			if refusesSavedPackages(response, err) {
 				return errArtifactPeers
 			}
 			return nil
 		})
 	}
 	return group.Wait()
+}
+
+// Only a peer that answers can be proven old; an unreachable one (a sleeping laptop) must not block saves.
+func refusesSavedPackages(response *http.Response, err error) bool {
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	var identity identityResponse
+	return response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&identity) != nil || !identity.SavedPackages
 }
 
 func (g *Gateway) serveDeleteSavedPackage(w http.ResponseWriter, r *http.Request) {
