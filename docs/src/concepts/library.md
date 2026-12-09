@@ -9,3 +9,21 @@ Following installs keep the pin recorded in `pack.lock` until you run `ap update
 **Move out** adds an exact Library dependency in a standalone checkout and stages Git deletions for the reviewed paths. The checkout needs clean, tracked source files and no competing artifact provider. A folded pack must belong to a single checkout. Review the manifest and lock changes together with the staged deletions when you commit. **Put back** restores those paths and removes the exact dependency. Before you commit the deletion, Put back restores the original Git index entries. After you commit it, the restored files are untracked for you to review. The Library keeps the copy in either case.
 
 See [Lockfile](lockfile.md#library-pins) for the recorded pin and cache identity.
+
+## Local skills on the project page
+
+Each project page lists skills, commands and agents the checkout keeps under
+`.claude/` and `.agents/` in **In this repo**. Identical copies across
+`.claude` and `.agents` collapse into one row, items that link outside their
+folder are marked **Blocked**, and items that match an installed package are
+marked **Duplicate**.
+
+Select rows, choose a lowercase package name, and click **Save to Library** (or
+**Save to _name_** to save a new revision when a row reads **Changed**) to copy
+them into the Library without editing the repository. Saved packages replicate
+across your mesh and appear under **Add a package or MCP server** on any other
+project page.
+
+When a checkout supports extraction, **Move out of repo** removes the confirmed
+files from the checkout and pins the Library package instead; **Put back** on
+the moved package row restores the original files.
