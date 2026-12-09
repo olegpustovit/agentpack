@@ -143,19 +143,11 @@ func SourceFiles(root string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("walk source tree %s: %w", root, err)
 	}
-	ignored, available, err := gitIgnoredFiles(root, files)
+	ignored, err := IgnoredFiles(root, files)
 	if err != nil {
 		return nil, err
 	}
-	if available {
-		files = filterIgnored(files, ignored)
-	} else {
-		ignored, err := nativeIgnoredFiles(root, files)
-		if err != nil {
-			return nil, err
-		}
-		files = filterIgnored(files, ignored)
-	}
+	files = filterIgnored(files, ignored)
 	sort.Strings(files)
 	return files, nil
 }
@@ -218,6 +210,18 @@ func hashAndCopySourceTree(source, destination string) (string, error) {
 		}
 	}
 	return hex.EncodeToString(hasher.Sum(nil))[:40], nil
+}
+
+// IgnoredFiles applies the checkout's Git ignore rules to relative paths.
+func IgnoredFiles(root string, files []string) (map[string]struct{}, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	ignored, available, err := gitIgnoredFiles(root, files)
+	if err != nil || available {
+		return ignored, err
+	}
+	return nativeIgnoredFiles(root, files)
 }
 
 func gitIgnoredFiles(root string, files []string) (map[string]struct{}, bool, error) {

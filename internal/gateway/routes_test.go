@@ -103,7 +103,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	}
 	cliRoutes := []string{"GET /api/debug/pprof/{name...}", "POST /api/local/sessions/{id}/presence", "DELETE /api/local/sessions/{id}/presence", "GET /api/sessions/{id}/agent-env"}
 	// These reads require a forwarded account because they touch a live stream or an on-machine file.
-	accountReads := []string{"GET /api/sessions/{id}/terminal", "GET /api/projects/mcp-command", "GET /api/sessions/{id}/conversation/file"}
+	accountReads := []string{"GET /api/projects/artifacts", "GET /api/sessions/{id}/terminal", "GET /api/projects/mcp-command", "GET /api/sessions/{id}/conversation/file"}
 	// A peer may call these with its verified identity alone; every other peer route needs a forwarded account.
 	identityOnly := []string{"POST /api/library/latest", "POST /api/library/draft-state", "POST /api/logs/ingest", "POST /api/mcp/credentials/{id}/refresh", "POST /api/sync/main/release"}
 	noETag := []string{"GET /api/projects/mcp-command", "GET /api/git-identities/github/login/{step}", "GET /api/git-identities/github/login/{step}/profile", "GET /api/git-identities/scan/key", "GET /api/events", "GET /api/sync/events", "GET /api/status", "GET /api/config", "GET /api/sessions/{id}/terminal", "GET /api/sessions/{id}/output", "GET /api/sessions/{id}/agent-env", "GET /api/mesh/moves/{id}/bundle", "GET /api/sessions/{id}/conversation/file"}
@@ -193,7 +193,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		"POST /api/library/agentpacks/{id}/resolve", "GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview",
 		"POST /api/library/agentpacks/{id}/revisions/{revision}/restore",
 		"GET /api/identity", "GET /api/machine", "GET /api/events", "GET /api/agent-sessions", "GET /api/recent", "DELETE /api/recent", "GET /api/packages",
-		"POST /api/packages", "DELETE /api/packages", "POST /api/projects/pack", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
+		"POST /api/packages", "DELETE /api/packages", "POST /api/projects/pack", "POST /api/mcp/servers", "GET /api/projects", "GET /api/projects/artifacts", "GET /api/projects/files", "GET /api/folders", "POST /api/folders", "GET /api/folders/found", "GET /api/worktrees",
 		"GET /api/worktrees/settings", "PUT /api/worktrees/settings", "POST /api/worktrees/clean",
 		"DELETE /api/projects/checkouts", "POST /api/worktrees/remove", "POST /api/worktrees/push", "GET /api/limits", "POST /api/limits/refresh", "GET /api/ui-usage", "GET /api/agents",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",

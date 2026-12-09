@@ -79,6 +79,7 @@ GET /api/omp/models
 GET /api/omp/settings
 GET /api/packages
 GET /api/projects
+GET /api/projects/artifacts
 GET /api/projects/files
 GET /api/projects/mcp-command
 GET /api/push/key

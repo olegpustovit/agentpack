@@ -229,6 +229,7 @@ var routeTable = append([]route{
 	{pattern: "POST /api/projects/pack", policy: owner, peer: peerWrite, timeout: timeoutLong},
 	{pattern: "DELETE /api/projects/checkouts", policy: owner, peer: peerWrite, timeout: timeoutLong},
 	{pattern: "GET /api/projects/files", peer: peerRead},
+	{pattern: "GET /api/projects/artifacts", peer: peerWrite, timeout: timeoutSlow},
 	{pattern: "GET /api/projects/mcp-command", policy: owner, peer: peerWrite, noETag: true},
 	{pattern: "PUT /api/projects/settings", policy: owner, peer: peerWrite, timeout: timeoutLong},
 	{pattern: "GET /api/folders", peer: peerRead},
