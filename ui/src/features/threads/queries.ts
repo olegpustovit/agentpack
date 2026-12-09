@@ -47,6 +47,9 @@ export type CrewThreadSummary = {
   archived_at?: string
   summary?: string
   summary_through?: number
+  /** The forced harness and model of this thread; empty means Auto. Older gateways omit both. */
+  harness?: string
+  model?: string
   rev: number
   created_at: string
   updated_at: string
@@ -112,6 +115,8 @@ export type CrewReceipt = {
   turn_id: string
   agent_id: string
   harness?: string
+  /** Why agentpack picked this harness, such as "62% left". */
+  harness_reason?: string
   model?: string
   instructions?: string
   instructions_tokens?: number
@@ -231,6 +236,8 @@ export function readThreadSummary(value: unknown, path = "thread"): CrewThreadSu
     archived_at: optional(raw.archived_at, `${path}.archived_at`, string) || undefined,
     summary: optional(raw.summary, `${path}.summary`, string) || undefined,
     summary_through: optional(raw.summary_through, `${path}.summary_through`, number),
+    harness: optional(raw.harness, `${path}.harness`, string) || undefined,
+    model: optional(raw.model, `${path}.model`, string) || undefined,
     rev: optional(raw.rev, `${path}.rev`, number) ?? 0,
     created_at,
     updated_at,
@@ -344,6 +351,7 @@ export function readReceipt(value: unknown): CrewReceipt {
     turn_id: optional(raw.turn_id, "crew.receipt.turn_id", string) ?? "",
     agent_id: optional(raw.agent_id, "crew.receipt.agent_id", string) ?? "",
     harness: optional(raw.harness, "crew.receipt.harness", string),
+    harness_reason: optional(raw.harness_reason ?? raw.reason, "crew.receipt.harness_reason", string) || undefined,
     model: optional(raw.model, "crew.receipt.model", string),
     instructions: optional(raw.instructions, "crew.receipt.instructions", string),
     instructions_tokens: optional(raw.instructions_tokens, "crew.receipt.instructions_tokens", number),
@@ -671,6 +679,37 @@ export function useDeleteThread() {
     accepted: (_result, id) => {
       client.removeQueries({ queryKey: crewThreadQuery(id).queryKey })
       client.removeQueries({ queryKey: crewThreadItemsQuery(id).queryKey })
+      void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+    },
+  })
+}
+
+/** Force a harness for one thread, or "" for Auto. */
+export function useSetThreadHarness(threadId: string) {
+  const client = useQueryClient()
+  const put = (patch: Partial<CrewThreadSummary>) => {
+    client.setQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey, (rows) => rows?.map((row) => row.id === threadId ? { ...row, ...patch } : row))
+    client.setQueryData<CrewThreadSummary>(crewThreadQuery(threadId).queryKey, (row) => row && { ...row, ...patch })
+  }
+  const current = () => client.getQueryData<CrewThreadSummary[]>(crewThreadsQuery.queryKey)?.find((row) => row.id === threadId)
+    ?? client.getQueryData<CrewThreadSummary>(crewThreadQuery(threadId).queryKey)
+  return useIntent({
+    request: async (harness: string) => readThreadDetail(await api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}`, {
+      method: "PATCH", body: { harness, model: "", rev: current()?.rev ?? 0 }, signal: AbortSignal.timeout(15_000),
+    })),
+    apply: (harness) => {
+      const previous = current()
+      if (!previous) return
+      put({ harness: harness || undefined, model: undefined })
+      return () => put({ harness: previous.harness, model: previous.model })
+    },
+    failed: (error, _harness, retry) => {
+      if (isStaleRev(error)) void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+      const old = error instanceof ApiError && (error.status === 404 || error.status === 400)
+      hud.error((old ? "Couldn't change coding agent (Needs update): " : "Couldn't change coding agent: ") + crewErrorText(error), retry, error)
+    },
+    accepted: (thread) => {
+      put({ harness: thread.harness, model: thread.model, rev: thread.rev })
       void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
     },
   })

@@ -89,6 +89,7 @@ export function Inspector({
           <p className="text-(length:--t-body) tabular-nums">
             {size ? <>{size}<span className={meta}> · measured</span></> : `${harnessName(receipt.harness || agent.harness || "claude")} doesn't report context size`}
           </p>
+          {receipt.harness_reason && <p className={meta}>{harnessName(receipt.harness || agent.harness || "claude")} · {receipt.harness_reason}</p>}
           {instructions && (
             <Section title="Instructions" size={instructionsTokens}>
               <p className="pt-(--s2) text-(length:--t-small) leading-5">{instructions}</p>

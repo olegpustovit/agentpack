@@ -110,6 +110,7 @@ export function AgentPage({ id }: { id: string }) {
                 <h1 tabIndex={-1} className={hero}><Pending pending={Boolean(agent.pending)}>{agent.name}</Pending></h1>
                 <p className="text-(length:--t-body) wrap-anywhere">{agent.job}</p>
               </div>
+              {agent.workspace && <Link to="/sessions/project/$machine/$folder" params={{ machine: agent.workspace.node, folder: agent.workspace.path }} className={word}>Packages</Link>}
               {!agent.pending && <Link to="/agents/crew/$id" params={{ id }} search={{ edit: "1" }} className={word}>Edit</Link>}
             </div>
           ) : isPending ? <RowSkeleton lines={2} className="w-full px-0" /> : agents.error ? (

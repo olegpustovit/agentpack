@@ -17,6 +17,7 @@ import {
   threadTurns,
   type CrewItem,
 } from "./queries"
+import { readAgent } from "@/features/crew/queries"
 
 describe("thread readers", () => {
   test("reads thread summaries with string or row members, asks and working shapes", () => {
@@ -152,6 +153,16 @@ describe("thread readers", () => {
 
     expect(() => readReceipt({ usage: "bad" })).toThrow("unexpected crew.receipt.usage")
     expect(() => readReceipt({ results: [{ tokens: 10 }] })).toThrow("unexpected results[0].name")
+  })
+})
+
+describe("crew v2 fields", () => {
+  test("thread harness, receipt reason and agent workspace are optional", () => {
+    expect(readThreadDetail({ id: "t", members: [] }).harness).toBeUndefined()
+    expect(readThreadDetail({ id: "t", members: [], harness: "codex", model: "" })).toMatchObject({ harness: "codex", model: undefined })
+    expect(readReceipt({ turn_id: "x", reason: "62% left" }).harness_reason).toBe("62% left")
+    expect(readAgent({ id: "a", name: "A", workspace: { node: "n", path: "/h/crew/agents/a" } }).workspace).toEqual({ node: "n", path: "/h/crew/agents/a" })
+    expect(readAgent({ id: "a", name: "A" }).workspace).toBeUndefined()
   })
 })
 
