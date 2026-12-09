@@ -11,6 +11,7 @@ import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/c
 import type { ThreadItem } from "@/features/conversation/model"
 import { quoteMessage, ThreadView } from "@/features/conversation/thread-view"
 import { charterUndo, crewErrorText, projectLabel, useCrewAgents, useUpdateAgent, type CrewAgent } from "@/features/crew/queries"
+import { agentsQuery } from "@/features/agents/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
 import { projectDirectory } from "@/features/sessions/git"
@@ -49,6 +50,7 @@ import {
   useDeleteThread,
   useOlderThreadItems,
   usePostThreadItem,
+  useSetThreadHarness,
   useStopThread,
   type CrewItem,
 } from "./queries"
@@ -231,6 +233,27 @@ export function ThreadPane({ threadId }: { threadId: string }) {
   return resolved ? <Navigate to="/agents/t/$threadId" params={{ threadId: resolved }} replace /> : <Conversation key={threadId} threadId={threadId} />
 }
 
+// "Auto · Codex" or the forced harness; Auto lets agentpack choose by sign-in and what is left of each limit.
+function HarnessPicker({ thread, turnId = "" }: { thread: { id: string; harness?: string }; turnId?: string }) {
+  const picked = useQuery({ ...crewReceiptQuery(thread.id, turnId), enabled: Boolean(turnId) }).data?.harness
+  const accounts = useQuery(agentsQuery(LOCAL)).data ?? []
+  const set = useSetThreadHarness(thread.id)
+  const forced = thread.harness ?? ""
+  const choices = accounts.filter((a) => a.installed && a.signedIn && a.harness !== "shell").map((a) => a.harness)
+  if (forced && !choices.includes(forced)) choices.push(forced)
+  return (
+    <Menu>
+      <MenuTrigger render={<button type="button" aria-label="Coding agent" className={cn(quiet, "shrink-0 max-[760px]:hidden")} />}>
+        <Pending pending={set.isPending}>{forced ? harnessName(forced) : picked ? `Auto · ${harnessName(picked)}` : "Auto"}</Pending>
+      </MenuTrigger>
+      <MenuContent align="end">
+        <MenuItem onClick={() => set.mutate("")}>{!forced && "✓ "}Auto</MenuItem>
+        {choices.map((id) => <MenuItem key={id} onClick={() => set.mutate(id)}>{forced === id && "✓ "}{harnessName(id)}</MenuItem>)}
+      </MenuContent>
+    </Menu>
+  )
+}
+
 function Conversation({ threadId }: { threadId: string }) {
   const [provisional] = useState(() => provisionalThread(threadId))
   const { threads } = useCrewThreads()
@@ -384,6 +407,7 @@ function Conversation({ threadId }: { threadId: string }) {
           {membersWithTurns.length > 0 && (
             <button type="button" aria-pressed={Boolean(shown)} className={cn(quiet, "shrink-0 max-[760px]:hidden")} onClick={toggleContext}>Context</button>
           )}
+          {known && !thread.archived_at && <HarnessPicker thread={thread} turnId={lastTurn?.id} />}
           {thread.working && (
             <button type="button" className={cn(bold, "shrink-0 self-center max-[760px]:hidden")} onClick={() => stopThread.mutate(undefined)}>Stop</button>
           )}

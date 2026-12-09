@@ -27,12 +27,14 @@ export type CrewAgent = {
   budget_replies: number
   used_today: number
   rev: number
+  /** The agent's own folder on its owner machine, whose project pack holds its packages. Older gateways omit it. */
+  workspace?: { node: string; path: string }
   pending?: boolean
   retired_at?: string
   created_at?: string
 }
 
-export type CrewAgentInput = Omit<CrewAgent, "id" | "used_today" | "rev" | "retired_at" | "created_at"> & {
+export type CrewAgentInput = Omit<CrewAgent, "id" | "used_today" | "rev" | "workspace" | "retired_at" | "created_at"> & {
   id?: string
   rev?: number
 }
@@ -116,6 +118,14 @@ function readTraits(value: unknown, path: string): Traits {
   return object(value, path) as Traits
 }
 
+function readWorkspace(value: unknown, path: string): CrewAgent["workspace"] {
+  if (value === undefined || value === null) return undefined
+  const raw = object(value, path)
+  const node = optional(raw.node, `${path}.node`, string)
+  const dir = optional(raw.path, `${path}.path`, string)
+  return node && dir ? { node, path: dir } : undefined
+}
+
 export function readAgent(value: unknown, path = "agent"): CrewAgent {
   const raw = object(value, path)
   const projects = optional(raw.projects, `${path}.projects`, array)?.map((entry, index) => {
@@ -148,6 +158,7 @@ export function readAgent(value: unknown, path = "agent"): CrewAgent {
       ?? optional(raw.used, `${path}.used`, number)
       ?? 0,
     rev: optional(raw.rev, `${path}.rev`, number) ?? 0,
+    workspace: readWorkspace(raw.workspace, `${path}.workspace`),
     retired_at: retired || undefined,
     created_at: optional(raw.created_at, `${path}.created_at`, string) || undefined,
   }
