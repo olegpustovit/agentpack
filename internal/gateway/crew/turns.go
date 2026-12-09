@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -16,13 +17,11 @@ import (
 const concurrentTurns = 4
 
 type activeTurn struct {
-	binding runtimecrew.Binding
-	cancel  context.CancelFunc
-	visible bool
-}
-
-func supportedAgent(a state.CrewAgent) bool {
-	return (a.Harness == "" || runtimecrew.Supported(a.Harness)) && (a.Model == "" || strings.TrimSpace(a.Model) != "")
+	binding   runtimecrew.Binding
+	ctx       context.Context
+	cancel    context.CancelFunc
+	sessionID string
+	visible   bool
 }
 
 // cancelThread is called only with mu held. The active slot stays reserved until the runtime drains.
@@ -98,9 +97,9 @@ func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
 			return
 		}
 		p.CrewTurn = t
-		turnCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		turnCtx, cancel := context.WithCancel(ctx)
 		bind := runtimecrew.Binding{AccountID: p.Account, ThreadID: t.ThreadID, AgentID: t.AgentID, TurnID: t.ID, Attempt: t.Attempt}
-		s.active[t.ThreadID] = activeTurn{binding: bind, cancel: cancel}
+		s.active[t.ThreadID] = activeTurn{binding: bind, ctx: turnCtx, cancel: cancel}
 		turns.Add(1)
 		obs.Go("crew.turn", func() { defer turns.Done(); defer cancel(); s.execute(turnCtx, p, bind) })
 	}
@@ -112,31 +111,38 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 	event.Set("turn_id", p.ID)
 	event.Set("attempt", p.Attempt)
 	var result runtimecrew.Result
-	step := "charter"
+	var harness, model, reason string
 	agent, err := s.store.CrewAgent(ctx, p.Account, p.AgentID)
-	if err == nil && !supportedAgent(agent) {
-		err = errRuntimeUnavailable
-	}
 	if err == nil {
-		step = "launch"
-		result, err = s.host.RunCrewTurn(ctx, agent, func(ctx context.Context, harness, model string) (string, error) {
-			// Admitting the prompt under the mutation lock orders its context with membership and Forget.
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			prompt, receipt, err := s.prompt(ctx, p, agent)
-			if err != nil {
-				return "", err
+		var thread state.CrewThread
+		thread, err = s.store.CrewThread(ctx, p.Account, p.ThreadID)
+		if err == nil {
+			harness, model, reason, err = s.host.PickCrewHarness(ctx, agent, thread)
+			if err == nil {
+				result, err = s.host.RunCrewTurn(ctx, agent, harness, model, func(ctx context.Context, sessionID, actualModel string) (string, error) {
+					// Admit context after startup, ordered with membership and Forget.
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					prompt, receipt, err := s.prompt(ctx, p, agent)
+					if err != nil {
+						return "", err
+					}
+					receipt.Harness, receipt.Model, receipt.HarnessReason = harness, actualModel, reason
+					if err := s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection); err != nil {
+						return "", err
+					}
+					if err := s.store.SaveCrewReceipt(ctx, b, sessionID, jsonBody(receipt)); err != nil {
+						return "", err
+					}
+					active := s.active[p.ThreadID]
+					active.sessionID = sessionID
+					s.active[p.ThreadID] = active
+					event.Set("session_id", sessionID)
+					event.Set("prompt_bytes", len(prompt))
+					return prompt, nil
+				}, b)
 			}
-			receipt.Harness, receipt.Model = harness, model
-			if err := s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection); err != nil {
-				return "", err
-			}
-			if err := s.store.SaveCrewReceipt(ctx, b, jsonBody(receipt)); err != nil {
-				return "", err
-			}
-			event.Set("prompt_bytes", len(prompt))
-			return prompt, nil
-		}, b)
+		}
 	}
 
 	// Let a canceled launch drain before admitting another turn in the same thread.
@@ -157,13 +163,15 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 	}
 	outcome := state.CrewTurnExecution{Status: "completed", SessionID: result.SessionID, Usage: state.CrewTurnUsage(result.Usage), Visible: active.visible}
 	if current.Status == "needs_you" {
-		// ask_owner closed the prompt. Commit only its measured usage and scratch reference.
+		// ask_owner closed the prompt. Commit only its measured usage and chat reference.
 		outcome.Status = "needs_you"
 		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Attempt, outcome, time.Now())
 	} else if err != nil {
-		event.Set("step", step)
-		event.Fail(errors.New("crew turn failed"))
+		event.Fail(fmt.Errorf("crew turn failed: %w", err))
 		outcome.Status = "failed"
+		if len(current.Receipt) == 0 && harness != "" {
+			outcome.Receipt = jsonBody(receipt{TurnID: p.ID, AgentID: p.AgentID, Harness: harness, Model: model, HarnessReason: reason})
+		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			outcome.Status = "interrupted"
 		}

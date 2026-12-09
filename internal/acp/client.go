@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -21,10 +20,6 @@ type HarnessClient struct {
 	Log       *EventLog
 	Broker    *Broker
 	Terminals *TerminalPool
-
-	// Restricted disables worker-side capabilities for one-shot crew turns.
-	Restricted        bool
-	restrictedSession atomic.Pointer[sdkacp.SessionId]
 
 	// AutoApprove reports that the agent runs in a mode where the user chose never to be asked.
 	// Some agents still request permission then (Claude Code for commands outside the project).
@@ -76,16 +71,8 @@ func (c *HarnessClient) permissionRequestID(toolCallID sdkacp.ToolCallId) (strin
 
 // NewClientSideConnection returns an SDK client connection over the given transport.
 func (c *HarnessClient) NewClientSideConnection(peerInput io.Writer, peerOutput io.Reader) *sdkacp.ClientSideConnection {
-	log := c.Log
-	if c.Restricted {
-		log = nil // Only accept typed updates from the bound parent session.
-	}
-	c.updates = newNotificationGate(peerOutput, log)
+	c.updates = newNotificationGate(peerOutput, c.Log)
 	conn := sdkacp.NewClientSideConnection(gatedClient{Client: c, gate: c.updates}, peerInput, c.updates)
-	if c.Restricted {
-		// SDK parse errors can include the raw frame. The worker records the turn outcome instead.
-		conn.SetLogger(slog.New(slog.DiscardHandler))
-	}
 	c.Broker.setCancelSession(func(ctx context.Context, sessionID string) error {
 		return conn.Cancel(ctx, sdkacp.CancelNotification{SessionId: sdkacp.SessionId(sessionID)})
 	})
@@ -114,9 +101,6 @@ func (c *HarnessClient) DrainSessionUpdates(ctx context.Context) error {
 }
 
 func (c *HarnessClient) RequestPermission(ctx context.Context, p sdkacp.RequestPermissionRequest) (sdkacp.RequestPermissionResponse, error) {
-	if c.Restricted {
-		return refusal(p.Options), nil
-	}
 	if c.Refuse != nil {
 		var kind string
 		if p.ToolCall.Kind != nil {
@@ -220,17 +204,7 @@ func (c *HarnessClient) LogCellUpdate(u sdkacp.SessionUpdate, cell string) {
 	}
 }
 
-func (c *HarnessClient) BindRestrictedSession(id sdkacp.SessionId) {
-	c.restrictedSession.Store(&id)
-}
-
 func (c *HarnessClient) SessionUpdate(ctx context.Context, n sdkacp.SessionNotification) error {
-	if c.Restricted {
-		id := c.restrictedSession.Load()
-		if id == nil || *id != n.SessionId {
-			return nil
-		}
-	}
 	subagent := subagentID(c.Log.subagentSession(string(n.SessionId)), sessionUpdateMeta(n.Update))
 	if subagent == "" && n.Update.UserMessageChunk != nil && c.SuppressUserEcho != nil &&
 		c.SuppressUserEcho(n.Update.UserMessageChunk.Content) {
@@ -296,9 +270,6 @@ func (c *HarnessClient) logCodeModeRefusal(id sdkacp.ToolCallId, subagent string
 }
 
 func (c *HarnessClient) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if c.Restricted {
-		return nil, sdkacp.NewMethodNotFound(method)
-	}
 	switch method {
 	case "_agentpack/cursor/ask_question":
 		return c.cursorAskQuestion(ctx, params)
@@ -467,12 +438,7 @@ func (c *HarnessClient) waitAnswer(ctx context.Context, kind, idField, id string
 	return value, err
 }
 
-var errRestrictedClient = errors.New("worker capability unavailable to crew")
-
 func (c *HarnessClient) ReadTextFile(ctx context.Context, p sdkacp.ReadTextFileRequest) (sdkacp.ReadTextFileResponse, error) {
-	if c.Restricted {
-		return sdkacp.ReadTextFileResponse{}, errRestrictedClient
-	}
 	content, err := ReadWorkspaceFile(c.Root, nil, p.Path, p.Line, p.Limit)
 	if err != nil {
 		return sdkacp.ReadTextFileResponse{}, err
@@ -481,9 +447,6 @@ func (c *HarnessClient) ReadTextFile(ctx context.Context, p sdkacp.ReadTextFileR
 }
 
 func (c *HarnessClient) WriteTextFile(ctx context.Context, p sdkacp.WriteTextFileRequest) (sdkacp.WriteTextFileResponse, error) {
-	if c.Restricted {
-		return sdkacp.WriteTextFileResponse{}, errRestrictedClient
-	}
 	if err := WriteWorkspaceFile(c.Root, nil, p.Path, p.Content); err != nil {
 		return sdkacp.WriteTextFileResponse{}, err
 	}
@@ -491,9 +454,6 @@ func (c *HarnessClient) WriteTextFile(ctx context.Context, p sdkacp.WriteTextFil
 }
 
 func (c *HarnessClient) CreateTerminal(ctx context.Context, p sdkacp.CreateTerminalRequest) (sdkacp.CreateTerminalResponse, error) {
-	if c.Restricted {
-		return sdkacp.CreateTerminalResponse{}, errRestrictedClient
-	}
 	if c.Terminals == nil {
 		c.Terminals = NewTerminalPool()
 	}
@@ -505,9 +465,6 @@ func (c *HarnessClient) CreateTerminal(ctx context.Context, p sdkacp.CreateTermi
 }
 
 func (c *HarnessClient) KillTerminal(ctx context.Context, p sdkacp.KillTerminalRequest) (sdkacp.KillTerminalResponse, error) {
-	if c.Restricted {
-		return sdkacp.KillTerminalResponse{}, errRestrictedClient
-	}
 	if c.Terminals == nil {
 		return sdkacp.KillTerminalResponse{}, errUnknownTerminal
 	}
@@ -515,9 +472,6 @@ func (c *HarnessClient) KillTerminal(ctx context.Context, p sdkacp.KillTerminalR
 }
 
 func (c *HarnessClient) ReleaseTerminal(ctx context.Context, p sdkacp.ReleaseTerminalRequest) (sdkacp.ReleaseTerminalResponse, error) {
-	if c.Restricted {
-		return sdkacp.ReleaseTerminalResponse{}, errRestrictedClient
-	}
 	if c.Terminals == nil {
 		return sdkacp.ReleaseTerminalResponse{}, errUnknownTerminal
 	}
@@ -525,9 +479,6 @@ func (c *HarnessClient) ReleaseTerminal(ctx context.Context, p sdkacp.ReleaseTer
 }
 
 func (c *HarnessClient) TerminalOutput(ctx context.Context, p sdkacp.TerminalOutputRequest) (sdkacp.TerminalOutputResponse, error) {
-	if c.Restricted {
-		return sdkacp.TerminalOutputResponse{}, errRestrictedClient
-	}
 	if c.Terminals == nil {
 		return sdkacp.TerminalOutputResponse{}, errUnknownTerminal
 	}
@@ -535,9 +486,6 @@ func (c *HarnessClient) TerminalOutput(ctx context.Context, p sdkacp.TerminalOut
 }
 
 func (c *HarnessClient) WaitForTerminalExit(ctx context.Context, p sdkacp.WaitForTerminalExitRequest) (sdkacp.WaitForTerminalExitResponse, error) {
-	if c.Restricted {
-		return sdkacp.WaitForTerminalExitResponse{}, errRestrictedClient
-	}
 	if c.Terminals == nil {
 		return sdkacp.WaitForTerminalExitResponse{}, errUnknownTerminal
 	}

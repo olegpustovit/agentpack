@@ -41,8 +41,6 @@ func (ctx StageContext) StagingSubdir(segment string) (string, error) {
 }
 
 type LaunchContext struct {
-	Crew *CrewLaunch
-
 	ProjectRoot    string
 	WorkspaceRoot  string
 	Arguments      []string
@@ -57,16 +55,6 @@ type LaunchContext struct {
 	ReplaceSubagents bool
 	// CodeMode hides the agent's own shell and file tools; code mode scripts replace them.
 	CodeMode bool
-}
-
-// CrewLaunch contains operator-approved executables and the selected provider credential.
-type CrewLaunch struct {
-	Adapter, Native, Model, Home, OAuthToken string
-}
-
-// CrewProvision supplies the approved adapter, module root, and native executable for isolation.
-type CrewProvision struct {
-	Adapter, Modules, Native, OAuthToken string
 }
 
 type MCPProjectedFile struct {
@@ -285,7 +273,6 @@ type Harness struct {
 	ACPAdapter        string
 	ACPStageAtSession bool
 	LaunchACP         func(LaunchContext) (ACPLaunch, error)
-	ProvisionCrew     func(context.Context, []byte) (CrewProvision, error)
 	// CodeMode is set when LaunchACP hides the agent's own shell and file tools for
 	// LaunchContext.CodeMode; only such harnesses get code mode.
 	CodeMode bool

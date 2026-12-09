@@ -24,6 +24,7 @@ type AgentSessionCapabilities struct {
 }
 
 type CrewLink struct {
+	TurnChat bool   `json:"turn_chat,omitempty"`
 	ThreadID string `json:"thread_id"`
 	AgentID  string `json:"agent_id"`
 }

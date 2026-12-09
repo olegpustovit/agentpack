@@ -121,9 +121,9 @@ func (s *Store) AnswerCrewQuestion(ctx context.Context, account string, item Cre
 	return out, turn, err
 }
 
-func (s *Store) SaveCrewReceipt(ctx context.Context, b crew.Binding, receipt json.RawMessage) error {
+func (s *Store) SaveCrewReceipt(ctx context.Context, b crew.Binding, sessionID string, receipt json.RawMessage) error {
 	return s.crewWrite(WithCrewBinding(ctx, b), b.AccountID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.receipt',json(?),'$.rev',json_extract(execution,'$.rev')+1) WHERE id=? AND account=?", string(receipt), b.TurnID, b.AccountID)
+		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.receipt',json(?),'$.session_id',?,'$.rev',json_extract(execution,'$.rev')+1) WHERE id=? AND account=?", string(receipt), sessionID, b.TurnID, b.AccountID)
 		return err
 	})
 }

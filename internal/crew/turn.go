@@ -1,14 +1,10 @@
-// Package crew defines the identity and outcome shared by the crew gateway and worker.
+// Package crew defines the identity and outcome shared by Crew, state and MCP.
 package crew
 
 import (
 	"errors"
 	"strings"
 )
-
-const Purpose = "crew"
-
-func Supported(name string) bool { return isolationSupported && name == "claude" }
 
 var ErrCharterOwnerTrigger = errors.New("update_charter requires a turn triggered by the owner")
 
@@ -36,19 +32,6 @@ func (b Binding) Valid() bool {
 	return b.Attempt > 0 && strings.TrimSpace(b.AccountID) != "" && strings.TrimSpace(b.ThreadID) != "" &&
 		strings.TrimSpace(b.AgentID) != "" && strings.TrimSpace(b.TurnID) != ""
 }
-
-// Access is private connection material for the crew-only MCP ingress.
-type Access struct {
-	Binding Binding
-	URL     string
-	Token   string
-}
-
-const (
-	TokenPrefix = "crew-"
-	MCPPath     = "/mcp/crew"
-	MCPName     = "agentpack_crew"
-)
 
 type Usage struct {
 	Used   *int64   `json:"used"`

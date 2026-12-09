@@ -32,7 +32,6 @@ import (
 // WorkerLaunch is delivered through a private startup pipe, never HTTP or disk.
 // Launching agentpack itself here keeps staging, auth and cleanup in the CLI.
 type WorkerLaunch struct {
-	Purpose       string              `json:"purpose,omitempty"`
 	Session       session.SessionInfo `json:"session"`
 	Transport     string              `json:"transport,omitempty"`
 	StageInWorker bool                `json:"stage_in_worker,omitempty"`
@@ -44,9 +43,7 @@ type WorkerLaunch struct {
 	Rows          uint16              `json:"rows"`
 	Columns       uint16              `json:"columns"`
 
-	tools     chatTools
-	crew      *CrewRuntime
-	crewModel string
+	tools chatTools
 	// secretsHome is set by the worker that launches an agent, so only agents get shared secrets.
 	secretsHome string
 }
@@ -110,9 +107,6 @@ func RunWorker(ctx context.Context, home, version string, launch WorkerLaunch, r
 			started.End()
 		}
 	}()
-	if launch.Purpose != "" {
-		return 1, errors.New("worker purpose requires a private launch")
-	}
 	if !filepath.IsAbs(launch.Program) || !filepath.IsAbs(launch.Directory) {
 		return 1, errors.New("worker program and directory must be absolute")
 	}

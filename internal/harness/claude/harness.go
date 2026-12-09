@@ -28,7 +28,7 @@ var dotAgents = base.DotAgents{
 }
 
 func New() base.Harness {
-	return base.Harness{Target: base.Claude, Artifacts: &artifactLayout, DotAgents: &dotAgents, ProjectSkillRoot: ".claude/skills", ProjectSkillsShadow: true, PlannedSettings: planSettings, StagedConfigFiles: []string{settingsFilename}, UserRoots: nativeUserRoots, Root: stagedRoot, Reset: resetPaths, Setup: prepare, ProjectMCP: planMCP, ProjectLSP: planLSP, Guidance: injectGuidance, AfterStage: finalize, Check: verify, Launch: launch, ACPAdapter: claudeACPPackage, ACPStageAtSession: true, LaunchACP: acpLaunch, ProvisionCrew: ProvisionCrew, CodeMode: true, Capability: Capability, ResumeArgs: resumeArgs, Inheritance: base.Inheritance{
+	return base.Harness{Target: base.Claude, Artifacts: &artifactLayout, DotAgents: &dotAgents, ProjectSkillRoot: ".claude/skills", ProjectSkillsShadow: true, PlannedSettings: planSettings, StagedConfigFiles: []string{settingsFilename}, UserRoots: nativeUserRoots, Root: stagedRoot, Reset: resetPaths, Setup: prepare, ProjectMCP: planMCP, ProjectLSP: planLSP, Guidance: injectGuidance, AfterStage: finalize, Check: verify, Launch: launch, ACPAdapter: claudeACPPackage, ACPStageAtSession: true, LaunchACP: acpLaunch, CodeMode: true, Capability: Capability, ResumeArgs: resumeArgs, Inheritance: base.Inheritance{
 		Note:  "Claude still reads real ~/.claude.json and ~/.claude/settings.json; agentpack only adds --plugin-dir/--settings",
 		Paths: func(string) []string { return base.HomeFiles(".claude.json", ".claude/settings.json") },
 	}}

@@ -1,6 +1,7 @@
 package crew
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -195,17 +196,36 @@ func timestamp(ms int64) string {
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
 }
 
-type agentResponse struct {
-	state.CrewAgent
-	Seed      int64  `json:"seed"`
-	CreatedAt string `json:"created_at,omitempty"`
-	RetiredAt string `json:"retired_at,omitempty"`
-	UsedToday int    `json:"used_today"`
+type agentWorkspace struct {
+	Node string `json:"node"`
+	Path string `json:"path"`
 }
 
-func showAgent(a state.CrewAgent, used int) agentResponse {
+type agentResponse struct {
+	state.CrewAgent
+	Seed      int64           `json:"seed"`
+	CreatedAt string          `json:"created_at,omitempty"`
+	RetiredAt string          `json:"retired_at,omitempty"`
+	UsedToday int             `json:"used_today"`
+	Workspace *agentWorkspace `json:"workspace,omitempty"`
+}
+
+func (s *Service) showAgent(ctx context.Context, a state.CrewAgent, used int) (agentResponse, error) {
 	seed, _ := strconv.ParseInt(a.Seed, 10, 64)
-	return agentResponse{a, seed, timestamp(a.CreatedAt), timestamp(a.RetiredAt), used}
+	out := agentResponse{CrewAgent: a, Seed: seed, CreatedAt: timestamp(a.CreatedAt), RetiredAt: timestamp(a.RetiredAt), UsedToday: used}
+	if s.Home == "" {
+		return out, nil
+	}
+	node, err := s.store.NodeID(ctx)
+	if err != nil {
+		return out, err
+	}
+	path, err := EnsureWorkspace(s.Home, a.ID)
+	if err != nil {
+		return out, err
+	}
+	out.Workspace = &agentWorkspace{Node: node, Path: path}
+	return out, nil
 }
 
 func (s *Service) listAgents(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
@@ -219,7 +239,11 @@ func (s *Service) listAgents(_ http.ResponseWriter, r *http.Request, account str
 	}
 	out := make([]agentResponse, 0, len(agents))
 	for _, a := range agents {
-		out = append(out, showAgent(a, counts[a.ID]))
+		agent, err := s.showAgent(r.Context(), a, counts[a.ID])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, agent)
 	}
 	return map[string]any{"agents": out}, nil
 }
@@ -278,7 +302,10 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 		return nil, err
 	}
 	counts, err := s.store.CrewRepliesToday(r.Context(), account, time.Now())
-	return showAgent(saved, counts[saved.ID]), err
+	if err != nil {
+		return nil, err
+	}
+	return s.showAgent(r.Context(), saved, counts[saved.ID])
 }
 
 func (s *Service) deleteAgent(_ http.ResponseWriter, r *http.Request, account string) (any, error) {
@@ -297,6 +324,7 @@ type itemResponse struct {
 func showItem(item state.CrewItem) itemResponse { return itemResponse{item, timestamp(item.At)} }
 
 type turnResponse struct {
+	SessionID  string `json:"session_id,omitempty"`
 	ID         string `json:"id"`
 	AgentID    string `json:"agent_id"`
 	TriggerSeq int64  `json:"trigger_seq"`
@@ -306,7 +334,7 @@ type turnResponse struct {
 }
 
 func showTurn(t state.CrewTurn) turnResponse {
-	return turnResponse{t.ID, t.AgentID, t.TriggerSeq, t.Status, timestamp(t.StartedAt), timestamp(t.EndedAt)}
+	return turnResponse{t.SessionID, t.ID, t.AgentID, t.TriggerSeq, t.Status, timestamp(t.StartedAt), timestamp(t.EndedAt)}
 }
 
 type buildRef struct {

@@ -20,6 +20,7 @@ type receipt struct {
 	TurnID             string         `json:"turn_id"`
 	AgentID            string         `json:"agent_id"`
 	Harness            string         `json:"harness"`
+	HarnessReason      string         `json:"harness_reason,omitempty"`
 	Model              string         `json:"model"`
 	CharterRev         int64          `json:"charter_rev"`
 	InstructionsBytes  int            `json:"instructions_bytes"`
@@ -50,6 +51,9 @@ func (s *Service) turnReceipt(_ http.ResponseWriter, r *http.Request, account st
 	}
 	if fields == nil {
 		return nil, state.ErrCrewNotFound
+	}
+	if t.SessionID != "" {
+		fields["session_id"] = jsonBody(t.SessionID)
 	}
 	fields["usage"] = jsonBody(t.Usage)
 	return fields, nil

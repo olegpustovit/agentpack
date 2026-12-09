@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -52,7 +53,8 @@ func (s *Service) nameNewAgent(ctx context.Context, account string, agent *state
 }
 
 func validateCharter(agent state.CrewAgent) error {
-	if !supportedAgent(agent) || strings.TrimSpace(agent.Name) == "" || len(agent.Handles) > 5 ||
+	_, harnessErr := network.HarnessTarget(agent.Harness)
+	if agent.Harness != "" && harnessErr != nil || !(network.ChatStartOptions{Model: agent.Model}).Valid() || strings.TrimSpace(agent.Name) == "" || len(agent.Handles) > 5 ||
 		len(agent.Instructions)+len(agent.Job)+len(agent.HandsOff)+len(agent.DoneWhen)+len(strings.Join(agent.Handles, ", ")) > 7<<10 {
 		return state.ErrCrewInvalid
 	}
