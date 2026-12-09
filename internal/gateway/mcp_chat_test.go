@@ -232,7 +232,7 @@ func TestRunHelperInheritsExplicitGitIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		started.Store(nil)
-		_, _ = callTool(t, client, "run_helper", map[string]any{"agent": "codex", "prompt": "Check the checkout."})
+		_, _ = callTool(t, client, "run_helper", map[string]any{"name": "check", "agent": "codex", "prompt": "Check the checkout."})
 		h.gateway.starting.Wait()
 		info := started.Load()
 		if info == nil || info.Harness != "codex" || info.Directory != dir || info.ParentID != "session-git-parent" {
