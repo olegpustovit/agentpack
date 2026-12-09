@@ -48,7 +48,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
   family?: { count: number; open: boolean; toggle: () => void }
   /** A family row started by another family chat, named here. */
   via?: string
-  /** A repeated title's start time, said instead of its age. */
+  /** A start time that distinguishes repeated titles. */
   started?: string
 }) {
   const state = sessionGlyphState(session)
@@ -62,8 +62,7 @@ export function SessionRow({ session, title, selected, picked = false, tabStop, 
   const status = sessionStatusWord(session, stopping)
   const word = needs ? "needs you"
     : state === "waiting" ? waitingWord(openWaits(session, minute), minute)?.toLowerCase()
-    // An ended chat says when, not "Stopped": the next message resumes it. A stopped terminal says so.
-    : status ? status.toLowerCase() : at && shortAge(new Date(at), minute)
+    : status?.toLowerCase() ?? (!child && at ? shortAge(new Date(at), minute) : undefined)
   // A build is anonymous work; the personal agent that started it is named, never drawn.
   const by = useOwner(session.id)?.name
   const meta = child ? [needs ? word : undefined, harnessName(session.harness), !needs && !working ? started ?? word : undefined, via && `via ${via}`].filter(Boolean).join(" · ")

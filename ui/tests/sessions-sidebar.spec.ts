@@ -81,7 +81,7 @@ test("a family opens behind its count word, seven at a time, and arrows open and
   await page.getByRole("button", { name: "10 chats" }).click()
   await expect(rows).toHaveCount(8)
   // Newest start first; the root's own words are dropped.
-  await expect(rows.nth(1)).toContainText("UI kit lane 9 brief")
+  await expect(rows.nth(1)).toHaveAccessibleName("UI kit lane 9 brief Claude")
   await page.getByRole("button", { name: "Show 3 more" }).click()
   await expect(rows).toHaveCount(11)
   await rows.first().focus()
@@ -107,7 +107,7 @@ test("Find opens the family around a hit, and Escape restores the list", async (
   await expect(rows).toHaveCount(1)
 })
 
-test("family rows fit long titles and prioritize attention over live timers", async ({ page }) => {
+test("family rows fit long titles and show working and attention states", async ({ page }) => {
   await list(page, [
     { ...chat, title: "Fleet redesign" },
     { ...chat, id: "working", title: "Galley Files, Notes and Approvals", parent_id: "local-one", started_by: byAgent, harness: "agy", conversation_state: "working" },
