@@ -24,12 +24,12 @@ func (g *Gateway) startCrewBuild(ctx context.Context, account string, build stat
 	if err != nil {
 		return err
 	}
-	roles, err := g.store.Main(ctx)
+	thread, err := g.store.CrewThread(ctx, account, build.ThreadID)
 	if err != nil {
 		return err
 	}
-	if !roles.ActsAsMain(local) {
-		return state.ErrCrewUnavailable
+	if thread.NodeID != local {
+		return state.ErrCrewThreadOffline
 	}
 	actor := session.Actor{Kind: "mcp", Account: true, Incarnation: account}
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0", account).Scan(&actor.User); err != nil {
@@ -77,37 +77,40 @@ func (g *Gateway) startCrewBuild(ctx context.Context, account string, build stat
 
 func (g *Gateway) serveCrewBuildStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	roles, err := g.store.Main(ctx)
-	if err != nil {
-		fail(w, r, errors.New("crew_build_main_read_failed"))
-		return
-	}
-	authority, err := g.store.CrewAuthority(ctx)
-	if err != nil {
-		fail(w, r, errors.New("crew_build_authority_read_failed"))
-		return
-	}
 	actor, ok := session.ActorFrom(ctx)
-	var reason string
-	switch {
-	case !ok || !actor.Account || actor.Incarnation == "":
-		reason = "crew_build_actor_unbound"
-	case !roles.ActsAsMain(actor.StableNodeID):
-		reason = "crew_build_sender_not_main"
-	case authority.NodeID != actor.StableNodeID:
-		reason = "crew_build_authority_node_mismatch"
-	case authority.Epoch != roles.Epoch:
-		reason = "crew_build_authority_epoch_mismatch"
-	case authority.ReleasedTo != "":
-		reason = "crew_build_authority_released"
+	if !ok || !actor.Account || actor.Incarnation == "" || actor.StableNodeID == "" {
+		if event := obs.From(ctx); event != nil {
+			event.Fail(errors.New("crew_build_actor_unbound"))
+		}
+		http.Error(w, "crew build account unavailable", http.StatusForbidden)
+		return
 	}
-	if reason != "" {
-		obs.From(ctx).Fail(errors.New(reason))
-		http.Error(w, "crew writer unavailable", http.StatusServiceUnavailable)
+	owner, err := g.store.CrewOwner(ctx, actor.Incarnation)
+	if err != nil {
+		fail(w, r, errors.New("crew_build_account_read_failed"))
+		return
+	}
+	if !owner {
+		if event := obs.From(ctx); event != nil {
+			event.Fail(state.ErrCrewNotFound)
+		}
+		http.NotFound(w, r)
 		return
 	}
 	var build state.CrewBuild
 	if !network.ReadJSONLimit(w, r, &build, 64<<10) {
+		return
+	}
+	thread, err := g.store.CrewThread(ctx, actor.Incarnation, build.ThreadID)
+	if errors.Is(err, state.ErrCrewNotFound) || err == nil && thread.NodeID != actor.StableNodeID {
+		if event := obs.From(ctx); event != nil {
+			event.Fail(state.ErrCrewThreadOffline)
+		}
+		http.Error(w, "crew thread owner unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
+		fail(w, r, errors.New("crew_build_thread_read_failed"))
 		return
 	}
 	actor = session.Actor{Kind: "mcp", Account: true, User: actor.User, Incarnation: actor.Incarnation}

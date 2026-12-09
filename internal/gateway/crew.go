@@ -27,8 +27,7 @@ func (g *Gateway) registerCrew(mux routeMux) {
 	g.crewService.Register(mux, g.crewWakes)
 }
 
-func (g *Gateway) CrewNode(ctx context.Context) (string, error) { return g.nodeID(ctx) }
-func (g *Gateway) CrewCaughtUp() bool                           { return g.caughtUp() }
+func (g *Gateway) CrewCaughtUp() bool { return g.stateCaughtUp(false) }
 
 func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, admit func(context.Context, string, string) (string, error), binding runtimecrew.Binding) (runtimecrew.Result, error) {
 	if g.mcp == nil {
@@ -137,7 +136,7 @@ func (w *crewForwardResponse) WriteHeader(status int) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.ResponseWriter.WriteHeader(http.StatusServiceUnavailable)
-	network.WriteJSON(w.ResponseWriter, map[string]string{"error": "main_unavailable"})
+	network.WriteJSON(w.ResponseWriter, map[string]string{"error": "thread_offline"})
 }
 
 func (w *crewForwardResponse) Write(data []byte) (int, error) {

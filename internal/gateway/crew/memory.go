@@ -227,8 +227,6 @@ func (m Memory) handleMemory(account func(*http.Request) string, action func(*ht
 				status, code = http.StatusNotFound, "not_found"
 			case errors.Is(err, state.ErrCrewConflict):
 				status, code = http.StatusConflict, "memory_conflict"
-			case errors.Is(err, state.ErrCrewUnavailable):
-				status, code = http.StatusServiceUnavailable, "main_unavailable"
 			default:
 				status, code = http.StatusInternalServerError, "memory_unavailable"
 			}

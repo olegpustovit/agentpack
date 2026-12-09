@@ -24,6 +24,7 @@ type CrewWakeSchedule struct {
 }
 
 type CrewWake struct {
+	ScheduleKey string           `json:"schedule_key,omitempty"`
 	ID          string           `json:"id"`
 	AgentID     string           `json:"agent_id"`
 	ThreadID    string           `json:"thread_id"`
@@ -44,7 +45,14 @@ type CrewWake struct {
 	CIState     string           `json:"ci_state,omitempty"`
 }
 
-const crewWakes = "SELECT id,agent_id,thread_id,spec FROM crew_wakes WHERE account=?" + crewAccount
+// Keep owner-run progress independent of shared config edits. A replaced
+// schedule invalidates its old cursor and queued turn, but keeps rate limits.
+const crewWakeSpec = `CASE
+ WHEN coalesce(json_extract(runtime,'$.schedule_key'),'')=coalesce(json_extract(spec,'$.schedule_key'),'') THEN json_patch(spec,runtime)
+ ELSE json_set(spec,'$.last_slot',coalesce(json_extract(runtime,'$.last_slot'),json_extract(spec,'$.last_slot')),
+                    '$.last_run_at',coalesce(json_extract(runtime,'$.last_run_at'),json_extract(spec,'$.last_run_at')))
+ END`
+const crewWakes = "SELECT id,agent_id,thread_id," + crewWakeSpec + " FROM crew_wakes WHERE account=?" + crewAccount
 
 func scanCrewWake(row crewScanner) (CrewWake, error) {
 	var w CrewWake
@@ -62,24 +70,14 @@ func (s *Store) CrewWakes(ctx context.Context, account string) ([]CrewWake, erro
 	return crewList(ctx, s.Reader, scanCrewWake, crewWakes+" ORDER BY id", account)
 }
 
-const crewWakeDue = ` AND json_extract(spec,'$.enabled')=1
- AND json_extract(spec,'$.next_due') BETWEEN 1 AND ?
- AND (json_extract(spec,'$.expires_at')=0 OR json_extract(spec,'$.expires_at')>?)`
-
-func (s *Store) DueCrewWakes(ctx context.Context, account string, now time.Time, limit int) ([]CrewWake, error) {
-	return crewList(ctx, s.Reader, scanCrewWake, crewWakes+crewWakeDue+" ORDER BY json_extract(spec,'$.next_due'),id LIMIT ?", account, now.UnixMilli(), now.UnixMilli(), min(max(limit, 1), 200))
-}
-
 // ScheduledCrewWakes includes event watches and expired watches that need to be paused.
 func (s *Store) ScheduledCrewWakes(ctx context.Context) ([]CrewWake, error) {
-	return crewList(ctx, s.Reader, scanCrewWake, `SELECT w.id,w.agent_id,w.thread_id,w.spec FROM crew_wakes w
- JOIN crew_threads t ON t.id=w.thread_id AND t.account=w.account
- JOIN crew_agents a ON a.id=w.agent_id AND a.account=w.account
- JOIN crew_members m ON m.thread_id=w.thread_id AND m.agent_id=w.agent_id AND m.account=w.account
- WHERE json_extract(w.spec,'$.enabled')=1 AND json_extract(t.spec,'$.archived_at')=0
- AND json_extract(a.spec,'$.retired_at')=0 AND json_extract(m.spec,'$.active')=1
- AND w.account IN (SELECT incarnation FROM users WHERE disabled=0 AND incarnation<>'')
- ORDER BY w.id`)
+	wakes, err := crewList(ctx, s.Reader, scanCrewWake, `SELECT id,agent_id,thread_id,`+crewWakeSpec+` FROM crew_wakes
+ WHERE json_extract(spec,'$.enabled')=1 AND thread_id IN (SELECT id FROM crew_threads WHERE node_id=`+LocalNodeSQL+` AND json_extract(spec,'$.archived_at')=0)
+ AND EXISTS(SELECT 1 FROM crew_agents a WHERE a.id=crew_wakes.agent_id AND a.account=crew_wakes.account AND json_extract(a.spec,'$.retired_at')=0)
+ AND EXISTS(SELECT 1 FROM crew_members m WHERE m.thread_id=crew_wakes.thread_id AND m.agent_id=crew_wakes.agent_id AND m.account=crew_wakes.account AND json_extract(m.spec,'$.active')=1)
+ AND account IN (SELECT incarnation FROM users WHERE disabled=0 AND incarnation<>'') ORDER BY id`)
+	return slices.DeleteFunc(wakes, func(w CrewWake) bool { return !w.Enabled }), err
 }
 
 func (s *Store) CrewWakeAccount(ctx context.Context, id string) (string, error) {
@@ -92,7 +90,7 @@ func (s *Store) SaveCrewWake(ctx context.Context, account string, w CrewWake) (C
 	if strings.TrimSpace(w.Name) == "" || len(w.Name) > 160 || !slices.Contains([]string{"build_finished", "build_needs_you", "once", "daily", "ci"}, w.Kind) || w.NextDue < 0 || w.ExpiresAt < 0 {
 		return CrewWake{}, ErrCrewInvalid
 	}
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		if _, err := crewActiveMember(ctx, tx, account, w.ThreadID, w.AgentID); err != nil {
 			return err
 		}
@@ -100,7 +98,7 @@ func (s *Store) SaveCrewWake(ctx context.Context, account string, w CrewWake) (C
 			if w.Rev != 0 {
 				return ErrCrewInvalid
 			}
-			w.ID, w.Rev = rand.Text(), 1
+			w.ID, w.Rev, w.ScheduleKey = rand.Text(), 1, rand.Text()
 			w.LastSlot, w.LastStatus, w.ActiveTurn, w.CIState = "", "", "", ""
 			w.LastRunAt, w.Failures, w.SilentRuns = 0, 0, 0
 			return crewJSON(ctx, tx, w, "INSERT INTO crew_wakes(spec,id,account,agent_id,thread_id) VALUES(?,?,?,?,?)", w.ID, account, w.AgentID, w.ThreadID)
@@ -113,11 +111,10 @@ func (s *Store) SaveCrewWake(ctx context.Context, account string, w CrewWake) (C
 			return ErrCrewConflict
 		}
 		w.LastSlot, w.LastStatus, w.LastRunAt = old.LastSlot, old.LastStatus, old.LastRunAt
+		w.ScheduleKey = old.ScheduleKey
 		w.Failures, w.SilentRuns, w.ActiveTurn, w.CIState = old.Failures, old.SilentRuns, old.ActiveTurn, old.CIState
 		if old.Kind != w.Kind || old.Spec != w.Spec || old.Enabled != w.Enabled {
-			if err := cancelQueuedWake(ctx, tx, account, old); err != nil {
-				return err
-			}
+			w.ScheduleKey = rand.Text()
 			w.ActiveTurn, w.CIState = "", ""
 			if !w.Enabled && old.ActiveTurn != "" {
 				w.LastStatus = "canceled"
@@ -126,14 +123,20 @@ func (s *Store) SaveCrewWake(ctx context.Context, account string, w CrewWake) (C
 				w.Failures, w.SilentRuns, w.LastStatus = 0, 0, ""
 			}
 		}
-		return updateCrewWake(ctx, tx, account, &w)
+		w.Rev++
+		return crewJSON(ctx, tx, w, "UPDATE crew_wakes SET spec=? WHERE account=? AND id=?", account, w.ID)
 	})
 	return w, err
 }
 
-func updateCrewWake(ctx context.Context, tx *sql.Tx, account string, w *CrewWake) error {
-	w.Rev++
-	return crewJSON(ctx, tx, *w, "UPDATE crew_wakes SET spec=? WHERE account=? AND id=?", account, w.ID)
+func updateCrewWakeRuntime(ctx context.Context, tx *sql.Tx, account string, w CrewWake) error {
+	runtime := map[string]any{
+		"schedule_key": w.ScheduleKey, "enabled": w.Enabled, "next_due": w.NextDue,
+		"last_slot": w.LastSlot, "last_status": w.LastStatus, "last_run_at": w.LastRunAt,
+		"failures": w.Failures, "silent_runs": w.SilentRuns, "active_turn": w.ActiveTurn,
+		"source_since": w.SourceSince, "ci_state": w.CIState,
+	}
+	return crewJSON(ctx, tx, runtime, "UPDATE crew_wakes SET runtime=? WHERE account=? AND id=?", account, w.ID)
 }
 
 func cancelQueuedWake(ctx context.Context, tx *sql.Tx, account string, w CrewWake) error {
@@ -146,16 +149,13 @@ func cancelQueuedWake(ctx context.Context, tx *sql.Tx, account string, w CrewWak
 }
 
 func (s *Store) DeleteCrewWake(ctx context.Context, account, id string, rev int64) error {
-	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		w, err := scanCrewWake(tx.QueryRowContext(ctx, crewWakes+" AND id=?", account, id))
 		if err != nil {
 			return err
 		}
 		if w.Rev != rev {
 			return ErrCrewConflict
-		}
-		if err := cancelQueuedWake(ctx, tx, account, w); err != nil {
-			return err
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM crew_wakes WHERE account=? AND id=?", account, id)
 		return err
@@ -173,7 +173,7 @@ type CrewWakeSlot struct {
 }
 
 // ClaimCrewWakeSlot commits schedule advancement, deduplication and turn admission together.
-func (s *Store) ClaimCrewWakeSlot(ctx context.Context, account, id string, rev, epoch int64, slot CrewWakeSlot, now time.Time, item *CrewItem) (bool, error) {
+func (s *Store) ClaimCrewWakeSlot(ctx context.Context, account string, wake CrewWake, slot CrewWakeSlot, now time.Time, item *CrewItem) (bool, error) {
 	if slot.DueAt > 0 {
 		slot.Key = "due:" + strconv.FormatInt(slot.DueAt, 10)
 	}
@@ -181,19 +181,19 @@ func (s *Store) ClaimCrewWakeSlot(ctx context.Context, account, id string, rev, 
 		return false, ErrCrewInvalid
 	}
 	claimed := false
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, a CrewAuthority) error {
-		if epoch != a.Epoch {
-			return ErrCrewUnavailable
-		}
-		w, err := scanCrewWake(tx.QueryRowContext(ctx, crewWakes+" AND id=?", account, id))
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
+		w, err := scanCrewWake(tx.QueryRowContext(ctx, crewWakes+" AND id=?", account, wake.ID))
 		if err != nil {
 			return err
 		}
-		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_wake_runs WHERE account=? AND wake_id=? AND slot=?)", account, id, slot.Key).Scan(&exists); err != nil || exists {
+		if _, err := crewWritableThread(ctx, tx, account, w.ThreadID, slot.Manual); err != nil {
 			return err
 		}
-		if w.Rev != rev || !w.Enabled && !slot.Manual || w.ExpiresAt != 0 && w.ExpiresAt <= now.UnixMilli() || slot.DueAt > 0 && (w.NextDue != slot.DueAt || slot.DueAt > now.UnixMilli()) {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_wake_runs WHERE account=? AND wake_id=? AND slot=?)", account, w.ID, slot.Key).Scan(&exists); err != nil || exists {
+			return err
+		}
+		if w.Rev != wake.Rev || w.ScheduleKey != wake.ScheduleKey || !w.Enabled && !slot.Manual || w.ExpiresAt != 0 && w.ExpiresAt <= now.UnixMilli() || slot.DueAt > 0 && (w.NextDue != slot.DueAt || slot.DueAt > now.UnixMilli()) {
 			return ErrCrewConflict
 		}
 		if w.LastSlot != "" && now.UnixMilli()-w.LastRunAt < CrewWakeInterval.Milliseconds() {
@@ -214,11 +214,11 @@ func (s *Store) ClaimCrewWakeSlot(ctx context.Context, account, id string, rev, 
 		if item == nil {
 			return ErrCrewInvalid
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO crew_wake_runs(account,wake_id,slot) VALUES(?,?,?)", account, id, slot.Key); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO crew_wake_runs(account,wake_id,slot) VALUES(?,?,?)", account, w.ID, slot.Key); err != nil {
 			return err
 		}
 		post := *item
-		post.ThreadID, post.Kind, post.AuthorKind, post.OpID = w.ThreadID, "wake", "system", fmt.Sprintf("wake:%s:%x", id, sha256.Sum256([]byte(slot.Key)))
+		post.ThreadID, post.Kind, post.AuthorKind, post.OpID = w.ThreadID, "wake", "system", fmt.Sprintf("wake:%s:%x", w.ID, sha256.Sum256([]byte(slot.Key)))
 		saved, _, err := appendCrewItem(ctx, tx, account, post)
 		if err != nil {
 			return err
@@ -246,22 +246,22 @@ func (s *Store) ClaimCrewWakeSlot(ctx context.Context, account, id string, rev, 
 			countWakeOutcome(&w, "failed", false)
 		}
 		claimed = true
-		return updateCrewWake(ctx, tx, account, &w)
+		return updateCrewWakeRuntime(ctx, tx, account, w)
 	})
 	return claimed && err == nil, err
 }
 
 // ObserveCrewWake changes a poll cursor or expires the watch without creating a run.
-func (s *Store) ObserveCrewWake(ctx context.Context, account string, wake CrewWake, epoch int64, now time.Time, nextDue int64, ciState string) error {
-	return s.crewWrite(ctx, account, func(tx *sql.Tx, a CrewAuthority) error {
-		if epoch != a.Epoch {
-			return ErrCrewUnavailable
-		}
+func (s *Store) ObserveCrewWake(ctx context.Context, account string, wake CrewWake, now time.Time, nextDue int64, ciState string) error {
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		w, err := scanCrewWake(tx.QueryRowContext(ctx, crewWakes+" AND id=?", account, wake.ID))
 		if err != nil {
 			return err
 		}
-		if w.Rev != wake.Rev || !w.Enabled {
+		if _, err := crewWritableThread(ctx, tx, account, w.ThreadID, false); err != nil {
+			return err
+		}
+		if w.Rev != wake.Rev || w.ScheduleKey != wake.ScheduleKey || !w.Enabled {
 			return ErrCrewConflict
 		}
 		if w.ExpiresAt != 0 && w.ExpiresAt <= now.UnixMilli() {
@@ -272,7 +272,7 @@ func (s *Store) ObserveCrewWake(ctx context.Context, account string, wake CrewWa
 		} else {
 			w.NextDue, w.CIState = nextDue, ciState
 		}
-		return updateCrewWake(ctx, tx, account, &w)
+		return updateCrewWakeRuntime(ctx, tx, account, w)
 	})
 }
 
@@ -315,7 +315,7 @@ func finishCrewWakeTurn(ctx context.Context, tx *sql.Tx, account string, t CrewT
 	}
 	w.ActiveTurn = ""
 	countWakeOutcome(w, t.Status, visible || t.Status == "needs_you")
-	return updateCrewWake(ctx, tx, account, w)
+	return updateCrewWakeRuntime(ctx, tx, account, *w)
 }
 
 // CrewWakeRun keeps historical status in the durable wake item and its turn.

@@ -49,19 +49,8 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
-	local, main, err := s.writer(ctx)
-	if err != nil && !errors.Is(err, state.ErrCrewUnavailable) {
-		recordFailure(ctx, "resolve_writer", "")
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil || local != main.MainNode {
-		for _, active := range s.active {
-			active.cancel()
-		}
-		return
-	}
 	for _, active := range s.active {
 		if !s.ValidateCrewTurn(ctx, active.binding) {
 			active.cancel()
@@ -70,17 +59,9 @@ func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
 	if !s.host.CrewCaughtUp() {
 		return
 	}
-	authority, err := s.store.ClaimCrewAuthority(ctx, main.Epoch)
-	if errors.Is(err, state.ErrCrewUnavailable) {
-		return
-	}
-	if err != nil {
-		recordFailure(ctx, "claim_writer", "")
-		return
-	}
-	if err := s.builds.Reconcile(ctx, s.buildRepairEpoch != authority.Epoch); err == nil {
-		s.buildRepairEpoch = authority.Epoch
-	} else if !errors.Is(err, state.ErrCrewUnavailable) {
+	if err := s.builds.Reconcile(ctx, !s.buildsRepaired); err == nil {
+		s.buildsRepaired = true
+	} else {
 		recordFailure(ctx, "reconcile_builds", "")
 	}
 	pending, err := s.store.CrewPendingTurns(ctx)
@@ -94,7 +75,7 @@ func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
 		}
 		if p.Status == "running" {
 			// A previous dispatcher may have sent a prompt. Replaying could duplicate its effects.
-			_, err := s.store.FinishCrewTurn(ctx, p.Account, p.ID, authority.Epoch, p.Attempt, state.CrewTurnExecution{Status: "interrupted", Usage: p.Usage}, time.Now())
+			_, err := s.store.FinishCrewTurn(ctx, p.Account, p.ID, p.Attempt, state.CrewTurnExecution{Status: "interrupted", Usage: p.Usage}, time.Now())
 			if err != nil && !errors.Is(err, state.ErrCrewConflict) {
 				recordFailure(ctx, "interrupt_orphan", p.ID)
 			}
@@ -103,7 +84,7 @@ func (s *Service) dispatch(ctx context.Context, turns *sync.WaitGroup) {
 		if len(s.active) >= concurrentTurns {
 			break
 		}
-		t, err := s.store.ClaimCrewTurn(ctx, p.Account, p.ID, authority.Epoch, time.Now())
+		t, err := s.store.ClaimCrewTurn(ctx, p.Account, p.ID, time.Now())
 		switch {
 		case errors.Is(err, state.ErrCrewBusy), errors.Is(err, state.ErrCrewBudget):
 			continue
@@ -178,7 +159,7 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 	if current.Status == "needs_you" {
 		// ask_owner closed the prompt. Commit only its measured usage and scratch reference.
 		outcome.Status = "needs_you"
-		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Epoch, p.Attempt, outcome, time.Now())
+		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Attempt, outcome, time.Now())
 	} else if err != nil {
 		event.Set("step", step)
 		event.Fail(errors.New("crew turn failed"))
@@ -186,9 +167,9 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 		if errors.Is(ctx.Err(), context.Canceled) {
 			outcome.Status = "interrupted"
 		}
-		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Epoch, p.Attempt, outcome, time.Now())
+		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Attempt, outcome, time.Now())
 	} else if strings.TrimSpace(result.Message) == "" {
-		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Epoch, p.Attempt, outcome, time.Now())
+		_, err = s.store.FinishCrewTurn(commit, p.Account, p.ID, p.Attempt, outcome, time.Now())
 	} else {
 		var to []string
 		trigger, readErr := s.store.CrewItem(commit, p.Account, p.ThreadID, p.TriggerSeq)
@@ -206,9 +187,9 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 			body = jsonBody(map[string]string{"text": boundedText(result.Message, 10<<10), "turn_id": p.ID})
 		}
 		item := state.CrewItem{Kind: "message", Body: body, To: to, ReplyTo: p.TriggerSeq, OpID: "final:" + p.ID}
-		_, err = s.store.FinishCrewTurnAndAppend(commit, p.Account, p.ID, p.Epoch, p.Attempt, outcome, time.Now(), item)
+		_, err = s.store.FinishCrewTurnAndAppend(commit, p.Account, p.ID, p.Attempt, outcome, time.Now(), item)
 	}
-	if err != nil && !errors.Is(err, state.ErrCrewUnavailable) && !errors.Is(err, state.ErrCrewConflict) {
+	if err != nil && !errors.Is(err, state.ErrCrewThreadOffline) && !errors.Is(err, state.ErrCrewConflict) {
 		event.Fail(errors.New("commit crew outcome"))
 	}
 }

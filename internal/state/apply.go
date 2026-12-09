@@ -494,6 +494,9 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 		}
 		return true, "", nil
 	}
+	if c.Table == "crew_threads" {
+		return authorizeCrewThreadOwner(ctx, tx, c)
+	}
 	if c.Table != "sessions" && c.Table != "conversation_events" {
 		i := slices.Index(f.keys, f.owner)
 		if i < 0 || c.keys[i] != c.Node {
@@ -615,7 +618,14 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if row.deleted && !row.accepts(hlc, node, version) {
 		return false, "", nil
 	}
-	if revision < current.revision || revision == current.revision && !current.accepts(c.ColVersion, c.Node, version) {
+	wins := revision > current.revision || revision == current.revision && current.accepts(c.ColVersion, c.Node, version)
+	if c.Table == "crew_memories" && c.Column == "state" {
+		wins, err = crewMemoryStateWins(ctx, tx, c, wins)
+		if err != nil {
+			return false, "", err
+		}
+	}
+	if !wins {
 		return false, "", nil
 	}
 	if deleted {

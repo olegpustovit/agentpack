@@ -24,13 +24,7 @@ func crewFixture(t *testing.T) (*Store, CrewAgent, CrewThread) {
 	crewOK(t, err)
 	t.Cleanup(func() { crewOK(t, s.Close()) })
 	ctx := t.Context()
-	node, err := s.NodeID(ctx)
-	crewOK(t, err)
 	_, err = s.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('owner@example.com','owner-a'),('other@example.com','owner-b')")
-	crewOK(t, err)
-	_, err = s.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
-	crewOK(t, err)
-	_, err = s.ClaimCrewAuthority(ctx, 1)
 	crewOK(t, err)
 	a, err := s.SaveCrewAgent(ctx, "owner-a", CrewAgent{Name: "Agent", BudgetReplies: 2})
 	crewOK(t, err)
@@ -120,23 +114,23 @@ func TestCrewConcurrentAppendAndTurnBudget(t *testing.T) {
 	_, third, err := s.AppendItemAndEnqueue(ctx, "owner-a", post, CrewTurn{AgentID: a.ID})
 	crewOK(t, err)
 	now := time.Now()
-	first, err = s.ClaimCrewTurn(ctx, "owner-a", first.ID, 1, now)
+	first, err = s.ClaimCrewTurn(ctx, "owner-a", first.ID, now)
 	crewOK(t, err)
-	if _, err := s.ClaimCrewTurn(ctx, "owner-a", second.ID, 1, now); !errors.Is(err, ErrCrewBusy) {
+	if _, err := s.ClaimCrewTurn(ctx, "owner-a", second.ID, now); !errors.Is(err, ErrCrewBusy) {
 		t.Fatalf("second live turn: %v", err)
 	}
-	if _, err := s.FinishCrewTurn(ctx, "owner-a", first.ID, 1, first.Attempt+1, CrewTurnExecution{Status: "completed"}, now); !errors.Is(err, ErrCrewConflict) {
+	if _, err := s.FinishCrewTurn(ctx, "owner-a", first.ID, first.Attempt+1, CrewTurnExecution{Status: "completed"}, now); !errors.Is(err, ErrCrewConflict) {
 		t.Fatalf("wrong attempt: %v", err)
 	}
-	_, err = s.FinishCrewTurnAndAppend(ctx, "owner-a", first.ID, 1, first.Attempt, CrewTurnExecution{Status: "completed"}, now, CrewItem{
+	_, err = s.FinishCrewTurnAndAppend(ctx, "owner-a", first.ID, first.Attempt, CrewTurnExecution{Status: "completed"}, now, CrewItem{
 		Kind: "message", Body: json.RawMessage(`"finished"`), OpID: "final:" + first.ID,
 	})
 	crewOK(t, err)
-	second, err = s.ClaimCrewTurn(ctx, "owner-a", second.ID, 1, now)
+	second, err = s.ClaimCrewTurn(ctx, "owner-a", second.ID, now)
 	crewOK(t, err)
-	_, err = s.FinishCrewTurn(ctx, "owner-a", second.ID, 1, second.Attempt, CrewTurnExecution{Status: "completed"}, now)
+	_, err = s.FinishCrewTurn(ctx, "owner-a", second.ID, second.Attempt, CrewTurnExecution{Status: "completed"}, now)
 	crewOK(t, err)
-	if _, err := s.ClaimCrewTurn(ctx, "owner-a", third.ID, 1, now); !errors.Is(err, ErrCrewBudget) {
+	if _, err := s.ClaimCrewTurn(ctx, "owner-a", third.ID, now); !errors.Is(err, ErrCrewBudget) {
 		t.Fatalf("budget escaped: %v", err)
 	}
 	items, high, err := s.CrewItems(ctx, "owner-a", thread.ID, 0, 200)
@@ -171,12 +165,12 @@ func TestCrewMemorySearchReplicationAndRebuild(t *testing.T) {
 	wake, err := a.SaveCrewWake(ctx, "owner-a", CrewWake{AgentID: agent.ID, ThreadID: thread.ID, Name: "once", Kind: "once", Enabled: true, NextDue: 100})
 	crewOK(t, err)
 	slot := CrewWakeSlot{Key: "100", DueAt: 100, Status: "run"}
-	claimed, err := a.ClaimCrewWakeSlot(ctx, "owner-a", wake.ID, wake.Rev, 1, slot, time.UnixMilli(100), &CrewItem{Body: json.RawMessage(`"wake"`)})
+	claimed, err := a.ClaimCrewWakeSlot(ctx, "owner-a", wake, slot, time.UnixMilli(100), &CrewItem{Body: json.RawMessage(`"wake"`)})
 	crewOK(t, err)
 	if !claimed {
 		t.Fatal("slot was not claimed")
 	}
-	claimed, err = a.ClaimCrewWakeSlot(ctx, "owner-a", wake.ID, wake.Rev, 1, slot, time.UnixMilli(100), nil)
+	claimed, err = a.ClaimCrewWakeSlot(ctx, "owner-a", wake, slot, time.UnixMilli(100), nil)
 	crewOK(t, err)
 	if claimed {
 		t.Fatal("slot claimed twice")
@@ -188,12 +182,12 @@ func TestCrewMemorySearchReplicationAndRebuild(t *testing.T) {
 	hasSearch(b, "owner-a", "granite", keeper.ID)
 	members, err := b.CrewMembers(ctx, "owner-a", thread.ID)
 	crewOK(t, err)
-	due, err := b.DueCrewWakes(ctx, "owner-a", time.UnixMilli(101), 10)
+	replicatedWake, err := b.CrewWake(ctx, "owner-a", wake.ID)
 	crewOK(t, err)
 	turns, err := b.CrewTurns(ctx, "owner-a", thread.ID, "queued")
 	crewOK(t, err)
-	if len(members) != 1 || members[0].AgentID != agent.ID || len(turns) != 1 || len(due) != 0 {
-		t.Fatalf("replica mismatch: %+v %+v %+v", members, turns, due)
+	if len(members) != 1 || members[0].AgentID != agent.ID || len(turns) != 1 || replicatedWake.NextDue != 0 {
+		t.Fatalf("replica mismatch: %+v %+v %+v", members, turns, replicatedWake)
 	}
 	_, err = b.DB.Exec("DROP TABLE crew_memory_fts")
 	crewOK(t, err)
@@ -340,4 +334,135 @@ func TestCrewOfflineUpgradeAfterAccountReset(t *testing.T) {
 		replicateCrew(t, main, offline, 0)
 		assertReset(t, offline)
 	})
+}
+
+func TestCrewMeshConfigAndThreadOwner(t *testing.T) {
+	a, first, thread := crewFixture(t)
+	ctx := t.Context()
+	second, err := a.SaveCrewAgent(ctx, "owner-a", CrewAgent{Name: "Second"})
+	crewOK(t, err)
+	wake, err := a.SaveCrewWake(ctx, "owner-a", CrewWake{AgentID: first.ID, ThreadID: thread.ID, Name: "Daily", Kind: "daily", Enabled: true, NextDue: 100})
+	crewOK(t, err)
+	b, err := Open(t.TempDir())
+	crewOK(t, err)
+	defer b.Close()
+	fromA := replicateCrew(t, a, b, 0)
+
+	first.Name, second.Name = "Edited on A", "Edited on B"
+	_, err = a.SaveCrewAgent(ctx, "owner-a", first)
+	crewOK(t, err)
+	_, err = b.SaveCrewAgent(ctx, "owner-a", second)
+	crewOK(t, err)
+	slot := CrewWakeSlot{DueAt: 100, NextDue: 200, Status: "queued"}
+	now := time.UnixMilli(100)
+	item := CrewItem{Body: json.RawMessage("{}")}
+	if _, err := b.ClaimCrewWakeSlot(ctx, "owner-a", wake, slot, now, &item); !errors.Is(err, ErrCrewThreadOffline) {
+		t.Fatalf("replica claimed a wake: %v", err)
+	}
+	wake.Name = "Renamed on B"
+	_, err = b.SaveCrewWake(ctx, "owner-a", wake)
+	crewOK(t, err)
+	claimed, err := a.ClaimCrewWakeSlot(ctx, "owner-a", wake, slot, now, &item)
+	crewOK(t, err)
+	if !claimed {
+		t.Fatal("thread owner did not claim wake")
+	}
+	replicateCrew(t, a, b, fromA)
+	replicateCrew(t, b, a, 0)
+	for _, s := range []*Store{a, b} {
+		for _, want := range []CrewAgent{first, second} {
+			got, err := s.CrewAgent(ctx, "owner-a", want.ID)
+			crewOK(t, err)
+			if got.Name != want.Name {
+				t.Errorf("agent name = %q, want %q", got.Name, want.Name)
+			}
+		}
+		got, err := s.CrewWake(ctx, "owner-a", wake.ID)
+		crewOK(t, err)
+		if got.Name != wake.Name || got.NextDue != 200 || got.ActiveTurn == "" {
+			t.Fatalf("config or run progress lost: %+v", got)
+		}
+	}
+	pending, err := a.CrewPendingTurns(ctx)
+	crewOK(t, err)
+	if len(pending) != 1 {
+		t.Fatalf("owner queue = %+v", pending)
+	}
+	if _, err := b.ClaimCrewTurn(ctx, "owner-a", pending[0].ID, now); !errors.Is(err, ErrCrewThreadOffline) {
+		t.Fatalf("replica claimed a turn: %v", err)
+	}
+	remote, err := b.CrewPendingTurns(ctx)
+	crewOK(t, err)
+	if len(remote) != 0 {
+		t.Fatalf("replica queue = %+v", remote)
+	}
+	turn, err := a.ClaimCrewTurn(ctx, "owner-a", pending[0].ID, now)
+	crewOK(t, err)
+	if turn.Status != "running" {
+		t.Fatalf("owner claim = %+v", turn)
+	}
+}
+
+func TestCrewLegacyThreadAdoptsOnWriteAndFollowsNodeBinding(t *testing.T) {
+	a, _, _ := crewFixture(t)
+	ctx := t.Context()
+	_, err := a.DB.Exec("INSERT INTO crew_threads(id,account,spec) VALUES ('legacy','owner-a','{\"rev\":1}')")
+	crewOK(t, err)
+	b, err := Open(t.TempDir())
+	crewOK(t, err)
+	defer b.Close()
+	replicateCrew(t, a, b, 0)
+	legacy, err := b.CrewThread(ctx, "owner-a", "legacy")
+	crewOK(t, err)
+	if legacy.NodeID != "" {
+		t.Fatalf("reading claimed legacy thread: %+v", legacy)
+	}
+	post := CrewItem{ThreadID: legacy.ID, AuthorKind: "owner", Kind: "message", Body: json.RawMessage("\"Hello\""), OpID: "first"}
+	_, err = b.AppendItem(ctx, "owner-a", post)
+	crewOK(t, err)
+	fromB := replicateCrew(t, b, a, 0)
+	items, high, err := a.CrewItems(ctx, "owner-a", legacy.ID, 0, 10)
+	crewOK(t, err)
+	if len(items) != 1 || high != 1 {
+		t.Fatalf("replica history = %+v, high water = %d", items, high)
+	}
+	post.OpID = "other"
+	if _, err := a.AppendItem(ctx, "owner-a", post); !errors.Is(err, ErrCrewThreadOffline) {
+		t.Fatalf("non-owner appended: %v", err)
+	}
+	crewOK(t, b.BindNode(ctx, "bound-node"))
+	replicateCrew(t, b, a, fromB)
+	thread, err := a.CrewThread(ctx, "owner-a", legacy.ID)
+	crewOK(t, err)
+	if thread.NodeID != "bound-node" {
+		t.Fatalf("thread owner after bind = %q", thread.NodeID)
+	}
+}
+
+func TestCrewForgetWinsOverConcurrentPin(t *testing.T) {
+	a, _, _ := crewFixture(t)
+	ctx := t.Context()
+	memory, err := a.AddCrewMemory(ctx, "owner-a", CrewMemory{Scope: "owner", Kind: "fact", Text: "a detail to forget", Author: "owner", CrewMemoryState: CrewMemoryState{Status: "active"}})
+	crewOK(t, err)
+	b, err := Open(t.TempDir())
+	crewOK(t, err)
+	defer b.Close()
+	fromA := replicateCrew(t, a, b, 0)
+	_, err = a.ChangeCrewMemory(ctx, "owner-a", memory.ID, "forget", memory.Rev)
+	crewOK(t, err)
+	var forgetClock int64
+	crewOK(t, a.Reader.QueryRow("SELECT hlc FROM sync_meta WHERE id=1").Scan(&forgetClock))
+	_, err = b.DB.Exec("UPDATE sync_meta SET hlc=? WHERE id=1", forgetClock)
+	crewOK(t, err)
+	_, err = b.ChangeCrewMemory(ctx, "owner-a", memory.ID, "pin", memory.Rev)
+	crewOK(t, err)
+	replicateCrew(t, b, a, 0)
+	replicateCrew(t, a, b, fromA)
+	for _, s := range []*Store{a, b} {
+		rows, err := s.SearchCrewMemories(ctx, "owner-a", "detail", []CrewMemoryScope{{Scope: "owner"}}, 5)
+		crewOK(t, err)
+		if len(rows) != 0 {
+			t.Fatalf("stale pin revived forgotten memory: %+v", rows)
+		}
+	}
 }

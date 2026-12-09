@@ -31,7 +31,6 @@ export const STATE_FAMILIES: Record<string, string[][]> = {
   crew_memories: [["crew", "memories"]],
   crew_wakes: [["crew", "wakes"]],
   crew_wake_runs: [["crew"]],
-  crew_authority: [["crew"]],
   // Native chat ownership is read only by resume checks on the gateway.
   acp_session_owners: [],
   archive_blobs: [],

@@ -36,13 +36,7 @@ func wakeFixture(t *testing.T) (*WakeScheduler, *time.Time, state.CrewAgent, sta
 	wakeOK(t, err)
 	t.Cleanup(func() { wakeOK(t, store.Close()) })
 	ctx := t.Context()
-	node, err := store.NodeID(ctx)
-	wakeOK(t, err)
 	_, err = store.DB.ExecContext(ctx, "INSERT INTO users(email,incarnation,role) VALUES ('owner@example.test',?,'owner'),('other@example.test','other','owner')", wakeOwner)
-	wakeOK(t, err)
-	_, err = store.DB.ExecContext(ctx, "INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", node)
-	wakeOK(t, err)
-	_, err = store.ClaimCrewAuthority(ctx, 1)
 	wakeOK(t, err)
 	agent, err := store.SaveCrewAgent(ctx, wakeOwner, state.CrewAgent{Name: "Agent", BudgetReplies: 50})
 	wakeOK(t, err)
@@ -86,9 +80,9 @@ func tickWake(t *testing.T, s *WakeScheduler) {
 
 func finishWake(t *testing.T, s *WakeScheduler, w state.CrewWake, status string, visible bool) {
 	t.Helper()
-	turn, err := s.Store.ClaimCrewTurn(t.Context(), wakeOwner, currentWake(t, s, w.ID).ActiveTurn, 1, s.now())
+	turn, err := s.Store.ClaimCrewTurn(t.Context(), wakeOwner, currentWake(t, s, w.ID).ActiveTurn, s.now())
 	wakeOK(t, err)
-	_, err = s.Store.FinishCrewTurn(t.Context(), wakeOwner, turn.ID, 1, turn.Attempt, state.CrewTurnExecution{Status: status, Visible: visible}, s.now())
+	_, err = s.Store.FinishCrewTurn(t.Context(), wakeOwner, turn.ID, turn.Attempt, state.CrewTurnExecution{Status: status, Visible: visible}, s.now())
 	wakeOK(t, err)
 }
 
@@ -123,8 +117,8 @@ func TestWakeCatchesUpOnceAndPauseWins(t *testing.T) {
 	tickWake(t, s)
 	wakeRuns(t, s, w, 0)
 	caughtUp = true
-	wakeOK(t, s.schedule(t.Context(), 1, w, *now))
-	wakeOK(t, s.schedule(t.Context(), 1, w, *now))
+	wakeOK(t, s.schedule(t.Context(), w, *now))
+	wakeOK(t, s.schedule(t.Context(), w, *now))
 	tickWake(t, s)
 	run := wakeRuns(t, s, w, 1)[0]
 	if run.Slot != fmt.Sprintf("due:%d", w.NextDue) || run.Status != "queued" {
@@ -134,13 +128,10 @@ func TestWakeCatchesUpOnceAndPauseWins(t *testing.T) {
 	if got, want := time.UnixMilli(current.NextDue), wakeTime(t, "2026-03-10T06:30:00Z"); !got.Equal(want) {
 		t.Fatalf("due %s, want %s", got, want)
 	}
-	if _, err := s.claim(t.Context(), wakeOwner, 2, current, state.CrewWakeSlot{Key: "stale", Manual: true}, *now, ""); !errors.Is(err, state.ErrCrewUnavailable) {
-		t.Fatalf("stale epoch: %v", err)
-	}
 	current.Enabled = false
 	_, err := s.Store.SaveCrewWake(t.Context(), wakeOwner, current)
 	wakeOK(t, err)
-	if _, err = s.Store.ClaimCrewTurn(t.Context(), wakeOwner, run.TurnID, 1, *now); !errors.Is(err, state.ErrCrewConflict) {
+	if _, err = s.Store.ClaimCrewTurn(t.Context(), wakeOwner, run.TurnID, *now); !errors.Is(err, state.ErrCrewConflict) {
 		t.Fatalf("dispatch after disable: %v", err)
 	}
 	if got := wakeRuns(t, s, w, 1)[0].Status; got != "canceled" {
@@ -150,10 +141,8 @@ func TestWakeCatchesUpOnceAndPauseWins(t *testing.T) {
 
 func TestWakeRoutesManualExpiryAndHistory(t *testing.T) {
 	s, now, a, thread := wakeFixture(t)
-	node, err := s.Store.NodeID(t.Context())
-	wakeOK(t, err)
 	handler := http.NewServeMux()
-	New(s.Store, &fakeHost{node: node}, nil).Register(handler, s)
+	New(s.Store, &fakeHost{}, nil).Register(handler, s)
 	request := func(account, method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/crew/wakes"+path, strings.NewReader(body))
@@ -212,11 +201,11 @@ func TestWakeRunOutcomesAndInterval(t *testing.T) {
 		w := createWake(t, s, a, thread, "daily", state.CrewWakeSchedule{Time: "01:00", TZ: "UTC"})
 		for i := range tt.n {
 			w = currentWake(t, s, w.ID)
-			_, err := s.claim(t.Context(), wakeOwner, 1, w, state.CrewWakeSlot{Key: fmt.Sprint(i), Manual: true, Status: "queued"}, *now, "")
+			_, err := s.claim(t.Context(), wakeOwner, w, state.CrewWakeSlot{Key: fmt.Sprint(i), Manual: true, Status: "queued"}, *now, "")
 			wakeOK(t, err)
 			finishWake(t, s, w, tt.status, false)
 			w = currentWake(t, s, w.ID)
-			if _, err = s.claim(t.Context(), wakeOwner, 1, w, state.CrewWakeSlot{Key: "too soon", Manual: true, Status: "queued"}, *now, ""); !errors.Is(err, state.ErrCrewBusy) {
+			if _, err = s.claim(t.Context(), wakeOwner, w, state.CrewWakeSlot{Key: "too soon", Manual: true, Status: "queued"}, *now, ""); !errors.Is(err, state.ErrCrewBusy) {
 				t.Fatalf("interval: %v", err)
 			}
 			if w.Enabled != (i < tt.n-1) {

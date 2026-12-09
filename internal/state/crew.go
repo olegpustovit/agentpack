@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,25 +16,13 @@ import (
 )
 
 var (
-	ErrCrewNotFound    = errors.New("crew record not found")
-	ErrCrewConflict    = errors.New("crew record changed")
-	ErrCrewUnavailable = errors.New("crew writer unavailable")
-	ErrCrewInvalid     = errors.New("invalid crew record")
-	ErrCrewBusy        = errors.New("crew thread already has a live turn")
-	ErrCrewBudget      = errors.New("crew agent daily reply budget reached")
+	ErrCrewNotFound      = errors.New("crew record not found")
+	ErrCrewConflict      = errors.New("crew record changed")
+	ErrCrewThreadOffline = errors.New("crew thread owner unavailable")
+	ErrCrewInvalid       = errors.New("invalid crew record")
+	ErrCrewBusy          = errors.New("crew thread already has a live turn")
+	ErrCrewBudget        = errors.New("crew agent daily reply budget reached")
 )
-
-// CrewAuthority fences writes to one incarnation of Main. ReleaseOrigin and
-// ReleaseWatermark name the last position the successor must have ingested.
-type CrewAuthority struct {
-	NodeID           string `json:"node_id"`
-	Epoch            int64  `json:"epoch"`
-	ReleaseEpoch     int64  `json:"release_epoch,omitempty"`
-	ReleasedTo       string `json:"released_to"`
-	ReleaseOrigin    []byte `json:"release_origin"`
-	ReleaseWatermark int64  `json:"release_watermark"`
-	Rev              int64  `json:"rev"`
-}
 
 type crewQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -83,94 +72,11 @@ func crewJSON(ctx context.Context, tx *sql.Tx, value any, query string, args ...
 	return err
 }
 
-func readCrewAuthority(ctx context.Context, db crewQueryer) (CrewAuthority, error) {
-	var a CrewAuthority
-	err := scanCrewJSON(db.QueryRowContext(ctx, "SELECT state FROM crew_authority WHERE id=1"), &a)
-	if errors.Is(err, ErrCrewNotFound) {
-		err = nil
-	}
-	return a, err
-}
-
-func (s *Store) CrewAuthority(ctx context.Context) (CrewAuthority, error) {
-	return readCrewAuthority(ctx, s.Reader)
-}
-
-func crewMain(ctx context.Context, tx crewQueryer) (local, main string, epoch int64, released bool, err error) {
-	err = tx.QueryRowContext(ctx, "SELECT node_id,coalesce((SELECT value FROM mesh_settings WHERE key='main_node'),''),"+mainEpochSQL+", EXISTS(SELECT 1 FROM main_release WHERE epoch>="+mainEpochSQL+") FROM local_node WHERE id=1").Scan(&local, &main, &epoch, &released)
-	return
-}
-
-func (s *Store) ClaimCrewAuthority(ctx context.Context, expectedEpoch int64) (CrewAuthority, error) {
-	var a CrewAuthority
-	err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
-		local, main, epoch, released, err := crewMain(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if local == "" || main != local || epoch <= 0 || released || epoch != expectedEpoch {
-			return ErrCrewUnavailable
-		}
-		a, err = readCrewAuthority(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if a.NodeID == local && a.Epoch == epoch && a.ReleasedTo == "" {
-			return nil
-		}
-		if a.Rev != 0 || epoch != 1 {
-			handoff, err := readCrewHandoff(ctx, tx)
-			if err != nil {
-				return err
-			}
-			switch {
-			case handoff.matches(local, epoch) && a.NodeID == local && a.Epoch < epoch && (a.ReleasedTo == "" || a.ReleaseEpoch > 0):
-				// The incumbent can reclaim locally if it has never committed a successor's claim.
-			case a.Rev == 0 && handoff.matches(local, epoch) && handoff.Writer == local && handoff.WriterEpoch < epoch:
-				// A switch back can also recover an incumbent that never ran Crew.
-			case a.Rev == 0:
-				var bootstrap bool
-				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_bootstrap WHERE epoch=?)", epoch).Scan(&bootstrap); err != nil {
-					return err
-				}
-				if !bootstrap {
-					return ErrCrewUnavailable
-				}
-			default:
-				return ErrCrewUnavailable
-			}
-		}
-		a = CrewAuthority{NodeID: local, Epoch: epoch, Rev: a.Rev + 1}
-		return crewJSON(ctx, tx, a, "INSERT INTO crew_authority(id,state) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state")
-	})
-	return a, err
-}
-
-// ActiveCrewAuthority reads a consistent writer fence without opening a write transaction.
-func (s *Store) ActiveCrewAuthority(ctx context.Context) (CrewAuthority, error) {
-	var a CrewAuthority
-	err := Transaction(ctx, s.Reader, func(tx *sql.Tx) error {
-		local, main, epoch, released, err := crewMain(ctx, tx)
-		if err != nil {
-			return err
-		}
-		a, err = readCrewAuthority(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if local == "" || main != local || released || a.NodeID != local || a.Epoch != epoch || a.ReleasedTo != "" {
-			return ErrCrewUnavailable
-		}
-		return nil
-	})
-	return a, err
-}
-
 // crewAccount is appended to account-scoped reads so an account removed by a
 // reset immediately loses access, even if a caller cached its old ID.
 const crewAccount = " AND account<>'' AND account IN (SELECT incarnation FROM users WHERE disabled=0)"
 
-func (s *Store) crewWrite(ctx context.Context, account string, run func(*sql.Tx, CrewAuthority) error) error {
+func (s *Store) crewWrite(ctx context.Context, account string, run func(*sql.Tx) error) error {
 	return Transaction(ctx, s.DB, func(tx *sql.Tx) error {
 		var allowed bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE incarnation=? AND incarnation<>'' AND disabled=0)", account).Scan(&allowed); err != nil {
@@ -179,21 +85,10 @@ func (s *Store) crewWrite(ctx context.Context, account string, run func(*sql.Tx,
 		if !allowed {
 			return ErrCrewNotFound
 		}
-		local, main, epoch, released, err := crewMain(ctx, tx)
-		if err != nil {
+		if err := checkCrewWriteBinding(ctx, tx, account); err != nil {
 			return err
 		}
-		authority, err := readCrewAuthority(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if local == "" || local != main || released || authority.NodeID != local || authority.Epoch != epoch || authority.ReleasedTo != "" {
-			return ErrCrewUnavailable
-		}
-		if err := checkCrewWriteBinding(ctx, tx, account, authority); err != nil {
-			return err
-		}
-		return run(tx, authority)
+		return run(tx)
 	})
 }
 
@@ -262,7 +157,7 @@ func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) 
 	if a.Projects == nil {
 		a.Projects = []CrewProject{}
 	}
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		a.Account = account
 		if a.ID == "" {
 			if a.Rev != 0 || a.RetiredAt != 0 {
@@ -291,7 +186,7 @@ func updateCrewAgent(ctx context.Context, tx *sql.Tx, a *CrewAgent) error {
 
 // UpdateCrewCharter commits an owner-triggered edit and its notice together.
 func (s *Store) UpdateCrewCharter(ctx context.Context, b crew.Binding, edit func(*CrewAgent) (json.RawMessage, error)) (a CrewAgent, changed bool, err error) {
-	err = s.crewWrite(WithCrewBinding(ctx, b), b.AccountID, func(tx *sql.Tx, _ CrewAuthority) error {
+	err = s.crewWrite(WithCrewBinding(ctx, b), b.AccountID, func(tx *sql.Tx) error {
 		turn, err := scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", b.AccountID, b.TurnID))
 		if err != nil {
 			return err
@@ -325,7 +220,7 @@ func (s *Store) UpdateCrewCharter(ctx context.Context, b crew.Binding, edit func
 }
 
 func (s *Store) RetireCrewAgent(ctx context.Context, account, id string, rev int64) error {
-	return s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		a, err := scanCrewAgent(tx.QueryRowContext(ctx, crewAgents+" AND id=?", account, id))
 		if err != nil {
 			return err
@@ -342,6 +237,7 @@ func (s *Store) RetireCrewAgent(ctx context.Context, account, id string, rev int
 }
 
 type CrewThread struct {
+	NodeID         string `json:"-"`
 	ID             string `json:"id"`
 	Account        string `json:"-"`
 	CreatedAt      int64  `json:"created_at"`
@@ -362,14 +258,14 @@ type CrewMember struct {
 	Rev       int64  `json:"rev"`
 }
 
-const crewThreads = "SELECT id,account,created_at,spec FROM crew_threads WHERE account=?" + crewAccount
+const crewThreads = "SELECT id,account,created_at,node_id,spec FROM crew_threads WHERE account=?" + crewAccount
 const crewMembers = "SELECT thread_id,agent_id,spec FROM crew_members WHERE account=? AND thread_id=?" + crewAccount
 
 func scanCrewThread(row crewScanner) (CrewThread, error) {
 	var t CrewThread
 	var id, account string
 	var created int64
-	err := scanCrewJSON(row, &t, &id, &account, &created)
+	err := scanCrewJSON(row, &t, &id, &account, &created, &t.NodeID)
 	t.ID, t.Account, t.CreatedAt = id, account, created
 	return t, err
 }
@@ -390,6 +286,54 @@ func (s *Store) CrewThread(ctx context.Context, account, id string) (CrewThread,
 	return scanCrewThread(s.Reader.QueryRowContext(ctx, crewThreads+" AND id=?", account, id))
 }
 
+// A newly created thread stays on its creator. Only a legacy adoption can
+// compete with another first adoption, and only the origin can bind its site ID.
+func authorizeCrewThreadOwner(ctx context.Context, tx *sql.Tx, c receivedChange) (bool, string, error) {
+	if c.value != c.Node {
+		return false, "thread owner must be its claiming node", nil
+	}
+	var owner string
+	err := tx.QueryRowContext(ctx, "SELECT node_id FROM crew_threads WHERE id=?", c.keys[0]).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (owner == "" || owner == c.Node || owner == "site:"+hex.EncodeToString(c.SiteID)) {
+		return true, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if c.Op == "update" && c.OwnerHLC == 0 {
+		var competingAdoptions bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_log WHERE "table"='crew_threads' AND pk=?
+   AND "column"='node_id' AND value=? AND op='update' AND owner_hlc=0)`, c.PK, owner).Scan(&competingAdoptions)
+		if err != nil || competingAdoptions {
+			return competingAdoptions, "", err
+		}
+	}
+	return false, "thread owner conflicts with its recorded owner", nil
+}
+
+// crewWritableThread checks the owner inside the write transaction. Explicit
+// thread writes can claim a legacy row; background work requires a prior claim.
+func crewWritableThread(ctx context.Context, tx *sql.Tx, account, id string, adopt bool) (CrewThread, error) {
+	t, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, id))
+	if err != nil {
+		return t, err
+	}
+	var local string
+	if err := tx.QueryRowContext(ctx, "SELECT "+LocalNodeSQL).Scan(&local); err != nil {
+		return t, err
+	}
+	if t.NodeID == "" && adopt {
+		if _, err := tx.ExecContext(ctx, "UPDATE crew_threads SET node_id=? WHERE id=? AND node_id=''", local, id); err != nil {
+			return t, err
+		}
+		t.NodeID = local
+	}
+	if t.NodeID != local {
+		return t, ErrCrewThreadOffline
+	}
+	return t, nil
+}
+
 func (s *Store) CrewMembers(ctx context.Context, account, thread string) ([]CrewMember, error) {
 	return crewList(ctx, s.Reader, scanCrewMember, crewMembers+" ORDER BY agent_id", account, thread)
 }
@@ -397,7 +341,7 @@ func (s *Store) CrewMembers(ctx context.Context, account, thread string) ([]Crew
 // SaveCrewThread replaces the active membership when members is non-nil.
 // A nil membership on update preserves the existing roster.
 func (s *Store) SaveCrewThread(ctx context.Context, account string, t CrewThread, members []string) (CrewThread, error) {
-	err := s.crewWrite(ctx, account, func(tx *sql.Tx, _ CrewAuthority) error {
+	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		t.Account = account
 		creating := t.ID == ""
 		if creating {
@@ -406,14 +350,14 @@ func (s *Store) SaveCrewThread(ctx context.Context, account string, t CrewThread
 			}
 			t.ID, t.CreatedAt = rand.Text(), time.Now().UnixMilli()
 		} else {
-			old, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, t.ID))
+			old, err := crewWritableThread(ctx, tx, account, t.ID, true)
 			if err != nil {
 				return err
 			}
 			if old.Rev != t.Rev {
 				return ErrCrewConflict
 			}
-			t.CreatedAt = old.CreatedAt
+			t.CreatedAt, t.NodeID = old.CreatedAt, old.NodeID
 		}
 		current, err := crewList(ctx, tx, scanCrewMember, crewMembers, account, t.ID)
 		if err != nil {
@@ -471,7 +415,10 @@ func (s *Store) SaveCrewThread(ctx context.Context, account string, t CrewThread
 		}
 		t.Rev++
 		if creating {
-			return crewJSON(ctx, tx, t, "INSERT INTO crew_threads(spec,id,account,created_at) VALUES(?,?,?,?)", t.ID, account, t.CreatedAt)
+			if err := tx.QueryRowContext(ctx, "SELECT "+LocalNodeSQL).Scan(&t.NodeID); err != nil {
+				return err
+			}
+			return crewJSON(ctx, tx, t, "INSERT INTO crew_threads(spec,id,account,created_at,node_id) VALUES(?,?,?,?,?)", t.ID, account, t.CreatedAt, t.NodeID)
 		}
 		return crewJSON(ctx, tx, t, "UPDATE crew_threads SET spec=? WHERE account=? AND id=?", account, t.ID)
 	})

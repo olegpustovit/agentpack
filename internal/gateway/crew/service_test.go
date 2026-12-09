@@ -18,14 +18,12 @@ import (
 )
 
 type fakeHost struct {
-	node         string
 	forward      func(http.ResponseWriter, *http.Request, string)
 	beforePrompt func(context.Context, runtimecrew.Binding)
 	launch       func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
 }
 
-func (f *fakeHost) CrewNode(context.Context) (string, error) { return f.node, nil }
-func (f *fakeHost) CrewCaughtUp() bool                       { return true }
+func (f *fakeHost) CrewCaughtUp() bool { return true }
 func (f *fakeHost) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
 	f.forward(w, r, node)
 }
@@ -61,13 +59,7 @@ func fixture(t *testing.T, budget, n int) (*Service, *fakeHost, *http.ServeMux, 
 	ok(t, err)
 	t.Cleanup(func() { ok(t, store.Close()) })
 	host := &fakeHost{}
-	host.node, err = store.NodeID(ctx)
-	ok(t, err)
 	_, err = store.DB.Exec("INSERT INTO users(email,incarnation,role) VALUES ('owner@example.com','owner','owner'),('other@example.com','other','owner'),('member@example.com','member','member')")
-	ok(t, err)
-	_, err = store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch','1')", host.node)
-	ok(t, err)
-	_, err = store.ClaimCrewAuthority(ctx, 1)
 	ok(t, err)
 	var ids []string
 	for i := range n {
@@ -370,9 +362,9 @@ func TestCrewChainCapContinueAndCycle(t *testing.T) {
 	}
 }
 
-func TestCrewForwardNonMainWithoutBounce(t *testing.T) {
+func TestCrewForwardToThreadOwnerWithoutBounce(t *testing.T) {
 	s, h, mux, thread, _ := fixture(t, 1, 1)
-	_, err := s.store.DB.Exec("UPDATE mesh_settings SET value='remote' WHERE key='main_node'")
+	_, err := s.store.DB.Exec("UPDATE crew_threads SET node_id='remote' WHERE id=?", thread.ID)
 	ok(t, err)
 	count := 0
 	h.forward = func(w http.ResponseWriter, r *http.Request, node string) {
@@ -387,7 +379,7 @@ func TestCrewForwardNonMainWithoutBounce(t *testing.T) {
 	status(t, request(mux, "POST", p+"/stop", "", "owner", "browser"), 204)
 	w := request(mux, "POST", p+"/stop", "", "owner", "peer")
 	status(t, w, 503)
-	if count != 1 || !strings.Contains(w.Body.String(), "main_unavailable") {
+	if count != 1 || !strings.Contains(w.Body.String(), "thread_offline") {
 		t.Fatalf("count=%d body=%s", count, w.Body.String())
 	}
 }

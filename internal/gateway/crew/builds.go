@@ -24,7 +24,7 @@ type Builds struct {
 
 func (b *Builds) Answer(ctx context.Context, account, thread string, seq int64, opID, value string) (state.CrewItem, error) {
 	item, launch, err := b.Store.AnswerCrewBuild(ctx, account, thread, seq, opID, value)
-	if err != nil || launch.Epoch == 0 {
+	if err != nil || launch.SessionID == "" {
 		return item, err
 	}
 	return b.launch(ctx, account, item, launch)
@@ -39,11 +39,6 @@ func (b *Builds) launch(ctx context.Context, account string, item state.CrewItem
 	defer event.End()
 	event.Set("session_id", launch.SessionID)
 	status := "starting"
-	authority, err := b.Store.ActiveCrewAuthority(ctx)
-	if err != nil || authority.Epoch != launch.Epoch {
-		event.Fail(errors.New("build authority unavailable"))
-		return item, state.ErrCrewUnavailable
-	}
 	current, err := b.Store.CrewItem(ctx, account, item.ThreadID, item.Seq)
 	if err != nil {
 		event.Fail(errors.New("build reservation unavailable"))
@@ -71,7 +66,7 @@ func (b *Builds) launch(ctx context.Context, account string, item state.CrewItem
 	}
 	commit, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer done()
-	item, err = b.Store.UpdateCrewBuildStart(commit, state.CrewBuildRef{Account: account, Thread: item.ThreadID, Seq: item.Seq}, launch.Epoch, status)
+	item, err = b.Store.UpdateCrewBuildStart(commit, state.CrewBuildRef{Account: account, Thread: item.ThreadID, Seq: item.Seq}, status)
 	if err != nil {
 		event.Fail(errors.New("build start state unavailable"))
 	}

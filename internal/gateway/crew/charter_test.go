@@ -75,7 +75,7 @@ func claimCharterTurn(t *testing.T, s *Service, thread, agent, authorKind string
 		ThreadID: thread, AuthorKind: authorKind, AuthorID: authorID, Kind: "message", Body: jsonBody(map[string]string{"text": "Watch the release branch, too"}), OpID: authorKind,
 	}, state.CrewTurn{AgentID: agent})
 	ok(t, err)
-	turn, err = s.store.ClaimCrewTurn(ctx, "owner", turn.ID, 1, time.Now())
+	turn, err = s.store.ClaimCrewTurn(ctx, "owner", turn.ID, time.Now())
 	ok(t, err)
 	return turn, runtimecrew.Binding{AccountID: "owner", ThreadID: thread, AgentID: agent, TurnID: turn.ID, Attempt: turn.Attempt}
 }
@@ -120,7 +120,7 @@ func TestCrewUpdateCharterChecksTriggerAndWritesUndoNotice(t *testing.T) {
 	if context := contextPost(items[0]); strings.Contains(context, original.Job) || !strings.Contains(context, itemText(items[0])) {
 		t.Fatalf("unexpected charter notice in model context: %s", context)
 	}
-	_, err = s.store.FinishCrewTurn(ctx, "owner", turn.ID, turn.Epoch, turn.Attempt, state.CrewTurnExecution{Status: "completed"}, time.Now())
+	_, err = s.store.FinishCrewTurn(ctx, "owner", turn.ID, turn.Attempt, state.CrewTurnExecution{Status: "completed"}, time.Now())
 	ok(t, err)
 	_, b = claimCharterTurn(t, s, thread.ID, ids[0], "agent")
 	if err := call(b, `{"name":"Fern"}`); !errors.Is(err, runtimecrew.ErrCharterOwnerTrigger) {
