@@ -46,7 +46,7 @@ func (g *Gateway) listSessions(ctx context.Context, node, directory string, rece
 	if err != nil {
 		return nil, err
 	}
-	scope := sessionVisibilityFilter
+	scope := buildListFilter + sessionVisibilityFilter
 	args := []any{sessionAccount(ctx)}
 	if directory != "" && node == "" {
 		node = local
@@ -122,7 +122,9 @@ type sessionHistoryPage struct {
 	Next     string                `json:"next"`
 }
 
-const sessionHistorySelect = "SELECT " + session.SessionColumns + " FROM sessions WHERE hidden=0 AND transport='acp' AND parent_id=''"
+const buildListFilter = " AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0"
+
+const sessionHistorySelect = "SELECT " + session.SessionColumns + " FROM sessions WHERE hidden=0 AND transport='acp' AND parent_id=''" + buildListFilter
 const sessionHistoryBefore = " AND (last_used,id)<(?,?)"
 const sessionHistoryOrder = " ORDER BY last_used DESC,id DESC LIMIT ?"
 

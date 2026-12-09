@@ -15,9 +15,6 @@ import (
 )
 
 func TestCrewCreateWithJobOnlyAndRunOnAuto(t *testing.T) {
-	if !runtimecrew.Supported("claude") {
-		t.Skip("crew isolation is unavailable")
-	}
 	s, h, mux, _, _ := fixture(t, 4, 1)
 	ctx := t.Context()
 	const path = "/api/crew/agents"

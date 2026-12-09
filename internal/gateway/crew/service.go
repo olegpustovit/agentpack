@@ -4,21 +4,23 @@ package crew
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sync"
 
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 type Host interface {
 	ForwardCrew(http.ResponseWriter, *http.Request, string)
-	RunCrewTurn(context.Context, state.CrewAgent, func(context.Context, string, string) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
+	PickCrewHarness(context.Context, state.CrewAgent, state.CrewThread) (harness, model, reason string, err error)
+	RunCrewTurn(context.Context, state.CrewAgent, string, string, func(context.Context, string, string) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
 	CrewCaughtUp() bool
 }
 
 type Service struct {
+	Home           string
 	store          *state.Store
 	host           Host
 	memory         Memory
@@ -70,7 +72,7 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 	var out json.RawMessage
 	var err error
 	switch name {
-	case "recall", "remember", "forget":
+	case "recall", "remember", "forget", "save_skill":
 		out, err = s.memory.Call(ctx, b, name, input)
 	case "ask_owner", "handoff", "ask_agent":
 		out, err = s.routeTool(ctx, b, name, input)
@@ -118,4 +120,17 @@ func jsonBody(v any) json.RawMessage {
 	return body
 }
 
-var errRuntimeUnavailable = errors.New("crew runtime unavailable")
+// CallSessionTool binds an authenticated session to the running Crew attempt.
+func (s *Service) CallSessionTool(ctx context.Context, actor session.Actor, link session.CrewLink, name string, input json.RawMessage) (json.RawMessage, error) {
+	s.mu.Lock()
+	active, ok := s.active[link.ThreadID]
+	s.mu.Unlock()
+	if !ok || active.ctx.Err() != nil || active.sessionID != actor.Chat || active.binding.AccountID != actor.Incarnation || active.binding.AgentID != link.AgentID {
+		return nil, state.ErrCrewNotFound
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(active.ctx, cancel)
+	defer stop()
+	return s.CallCrewTool(ctx, active.binding, name, input)
+}

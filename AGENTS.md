@@ -161,7 +161,7 @@ environment values or terminal transcripts. See `docs/src/guides/diagnostics.md`
 
 ### Personal agents (Crew)
 
-Crew agents, threads, memory, builds and wakes follow `docs/src/concepts/personal-agents.md`. Crew is owner-only in v1: `/api/crew/*` answers 404 to other accounts, so the UI hides Agents as it does for old peers. Any gateway can write agent settings, owner memory changes and wake settings. Each thread’s creating gateway owns its history, turns and wake runs. Other gateways serve replicated reads and forward thread writes to the owner. Each turn is a fresh sandboxed Claude ACP session (Bubblewrap on Linux, sandbox-exec on macOS, none on Windows) holding only the owner's Claude access token and the `/mcp/crew` catalog. Agents never run commands; work happens in builds, which are ordinary chats. Never log prompts, replies or memory text.
+Crew agents, threads, memory, builds and wakes follow `docs/src/concepts/personal-agents.md`. Crew is owner-only in v1: `/api/crew/*` answers 404 to other accounts, so the UI hides Agents as it does for old peers. Any gateway can write agent settings, owner memory changes and wake settings. Each thread’s creating gateway owns its history, turns and wake runs. Other gateways serve replicated reads and forward thread writes to the owner. Each turn is a prompt in an ordinary owner-bound ACP chat with code mode. The agent workspace provides its packages and the session link scopes Crew tools. Never log prompts, replies or memory text.
 
 ### ACP chat sessions
 

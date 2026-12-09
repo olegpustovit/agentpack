@@ -21,7 +21,6 @@ import (
 
 	"github.com/gofrs/flock"
 
-	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
@@ -50,9 +49,6 @@ type GatewayOptions struct {
 
 	// ProjectMCPLogin saves the login a project uses for a remote MCP server; "" restores the first.
 	ProjectMCPLogin func(ctx context.Context, directory, url, credential string) error
-
-	// CrewRuntime provisions the verified, account-scoped and confined runtime for a turn.
-	CrewRuntime func(context.Context, runtimecrew.Binding) (network.CrewRuntime, error)
 }
 
 type Gateway struct {
@@ -687,7 +683,7 @@ func (g *Gateway) knownDirectory(ctx context.Context, directory string) bool {
 			ORDER BY last_used DESC,id DESC LIMIT 1
 	) WHERE folder_id=?
 	)`, filepath.Clean(directory), identity).Scan(&known)
-	return err == nil && (known || g.knownProjectCheckout(ctx, directory))
+	return err == nil && (known || g.knownProjectCheckout(ctx, directory) || g.knownCrewWorkspace(ctx, directory))
 }
 
 func NodeRequest(ctx context.Context, home, method, path string, body ...io.Reader) ([]byte, error) {

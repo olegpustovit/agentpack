@@ -16,9 +16,6 @@ import (
 const claudeACPPackage = "@agentclientprotocol/claude-agent-acp@0.100.0"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	if ctx.Crew != nil {
-		return launchCrew(ctx)
-	}
 	binary, err := base.EnsureACPAdapterExecutable(context.Background(), claudeACPPackage)
 	if err != nil {
 		return base.ACPLaunch{}, err

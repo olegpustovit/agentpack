@@ -20,7 +20,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
-	"github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	packmcp "github.com/olegpustovit/agentpack/internal/mcp"
@@ -272,17 +271,16 @@ type Server struct {
 	// Fetcher fetches Client ID Metadata Documents; nil uses metadataFetcher. Tests point it at a local server.
 	Fetcher *http.Client
 
-	crewGrants sync.Map // token digest -> *crewGrant
-
 	agentTasks     sync.Map         // task IDs whose answer is being delivered
 	agentTaskSeen  map[string]int64 // last_seq each asked chat had at the last pass; owned by RunTasks
 	agentTaskRetry time.Time        // when undelivered answers are tried again; owned by RunTasks
 
-	stdMCP   *mcp.Server
-	codeMCP  *mcp.Server
-	stdCat   *catalog
-	codeCat  *catalog
-	codeMode *codeEngine
+	crewMCP, crewCodeMCP *mcp.Server
+	stdMCP               *mcp.Server
+	codeMCP              *mcp.Server
+	stdCat               *catalog
+	codeCat              *catalog
+	codeMode             *codeEngine
 }
 
 // New builds the MCP server for a gateway with state in store and home, reached at loopback.
@@ -294,11 +292,14 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 	m.codeMode = newCodeEngine(m)
 	m.stdCat = newCatalog()
 	m.stdMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
-	m.buildMCPServer(m.stdMCP, m.stdCat, false)
+	m.buildMCPServer(m.stdMCP, m.stdCat, false, false)
 	m.codeCat = newCatalog()
 	m.codeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: codeInstructions})
-	m.buildMCPServer(m.codeMCP, m.codeCat, true)
-	crewStream := newCrewStream()
+	m.buildMCPServer(m.codeMCP, m.codeCat, true, false)
+	m.crewMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
+	m.crewCodeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: codeInstructions})
+	m.buildMCPServer(m.crewMCP, newCatalog(), false, true)
+	m.buildMCPServer(m.crewCodeMCP, newCatalog(), true, true)
 	getServer := m.mcpForRequest
 	chatStream := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	// The OAuth path validates Host and Origin before the SDK sees the public Host via a loopback proxy.
@@ -327,10 +328,6 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if r.URL.Path == crew.MCPPath || crewBearer(r) {
-			m.serveCrew(w, r, crewStream)
-			return
-		}
 		if ChatBearer(r) {
 			m.serveChatTools(w, r, chatStream)
 			return
@@ -356,7 +353,7 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 	return m, nil
 }
 
-func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode bool) {
+func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode, withCrew bool) {
 	direct := server
 	if withCode {
 		direct = nil // Code mode reaches agentpack tools only from execute's scripts.
@@ -364,6 +361,9 @@ func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode bool)
 	m.tools(direct, cat)
 	m.chatTools(direct, cat)
 	m.taskTools(direct, cat)
+	if withCrew {
+		m.crewTools(direct, cat)
+	}
 	if withCode {
 		m.codeMode.registerTools(m, server, cat)
 		server.AddReceivingMiddleware(m.codeMode.listConnected)
@@ -372,21 +372,27 @@ func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode bool)
 }
 
 func (m *Server) mcpForRequest(r *http.Request) *mcp.Server {
-	if r != nil && (crewBearer(r) || r.URL.Path == crew.MCPPath) {
-		return nil
-	}
 	if r == nil || !ChatBearer(r) {
 		return m.stdMCP
 	}
-	actor, err := m.chatCaller(r)
-	if err != nil {
+	actor, ok := session.ActorFrom(r.Context())
+	if !ok || actor.Chat == "" {
 		return m.stdMCP
 	}
 	info, err := session.StoredSession(r.Context(), m.store.Reader, actor.Chat)
-	if err != nil || !info.CodeMode {
+	if err != nil {
 		return m.stdMCP
 	}
-	return m.codeMCP
+	if info.CrewLink != nil {
+		if info.CodeMode {
+			return m.crewCodeMCP
+		}
+		return m.crewMCP
+	}
+	if info.CodeMode {
+		return m.codeMCP
+	}
+	return m.stdMCP
 }
 
 func (m *Server) tools(server *mcp.Server, cat *catalog) {
