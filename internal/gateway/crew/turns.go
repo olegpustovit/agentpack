@@ -22,7 +22,7 @@ type activeTurn struct {
 }
 
 func supportedAgent(a state.CrewAgent) bool {
-	return runtimecrew.Supported(a.Harness) && strings.TrimSpace(a.Model) != ""
+	return (a.Harness == "" || runtimecrew.Supported(a.Harness)) && (a.Model == "" || strings.TrimSpace(a.Model) != "")
 }
 
 // cancelThread is called only with mu held. The active slot stays reserved until the runtime drains.
@@ -138,7 +138,7 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 	}
 	if err == nil {
 		step = "launch"
-		result, err = s.host.RunCrewTurn(ctx, agent, func(ctx context.Context) (string, error) {
+		result, err = s.host.RunCrewTurn(ctx, agent, func(ctx context.Context, harness, model string) (string, error) {
 			// Admitting the prompt under the mutation lock orders its context with membership and Forget.
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -146,6 +146,7 @@ func (s *Service) execute(ctx context.Context, p state.CrewPendingTurn, b runtim
 			if err != nil {
 				return "", err
 			}
+			receipt.Harness, receipt.Model = harness, model
 			if err := s.memory.ValidateSelection(ctx, p.Account, p.ThreadID, agent.ID, receipt.MemorySelection); err != nil {
 				return "", err
 			}

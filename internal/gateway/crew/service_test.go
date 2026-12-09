@@ -29,11 +29,18 @@ func (f *fakeHost) CrewCaughtUp() bool                       { return true }
 func (f *fakeHost) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
 	f.forward(w, r, node)
 }
-func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, admit func(context.Context) (string, error), b runtimecrew.Binding) (runtimecrew.Result, error) {
+func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, admit func(context.Context, string, string) (string, error), b runtimecrew.Binding) (runtimecrew.Result, error) {
 	if f.beforePrompt != nil {
 		f.beforePrompt(ctx, b)
 	}
-	prompt, err := admit(ctx)
+	harness, model := a.Harness, a.Model
+	if harness == "" {
+		harness = "claude"
+	}
+	if model == "" {
+		model = "default-model"
+	}
+	prompt, err := admit(ctx, harness, model)
 	if err != nil {
 		return runtimecrew.Result{}, err
 	}

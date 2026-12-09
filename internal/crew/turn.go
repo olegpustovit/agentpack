@@ -1,11 +1,27 @@
 // Package crew defines the identity and outcome shared by the crew gateway and worker.
 package crew
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 const Purpose = "crew"
 
 func Supported(name string) bool { return isolationSupported && name == "claude" }
+
+var ErrCharterOwnerTrigger = errors.New("update_charter requires a turn triggered by the owner")
+
+const CharterNoticePrefix = "charter:"
+
+type CharterPatch struct {
+	Name         *string  `json:"name,omitempty"`
+	Job          *string  `json:"job,omitempty"`
+	Instructions *string  `json:"instructions,omitempty"`
+	Handles      []string `json:"handles,omitzero"`
+	HandsOff     *string  `json:"hands_off,omitempty"`
+	DoneWhen     *string  `json:"done_when,omitempty"`
+}
 
 // Binding names exactly one attempt. AccountID is the immutable account incarnation.
 type Binding struct {

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -25,7 +27,7 @@ func TestCrewGatewayStateInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("POST", origin.String()+"/api/crew/agents", strings.NewReader(`{"name":"Pip","seed":42,"harness":"claude","model":"fake"}`))
+	r := httptest.NewRequest("POST", origin.String()+"/api/crew/agents", strings.NewReader(`{"job":"Review release notes","seed":42}`))
 	r.Header.Set("Authorization", "Bearer "+g.local.Secret)
 	w := httptest.NewRecorder()
 	g.Handler().ServeHTTP(w, r)
@@ -68,6 +70,9 @@ func TestCrewProxyStatusPreservesOldPeerAndMasksTransportFailure(t *testing.T) {
 }
 
 func TestCrewRuntimeLendsClaudeSignInOnlyToTheOwner(t *testing.T) {
+	if !runtimecrew.Supported("claude") {
+		t.Skip("crew isolation is unavailable")
+	}
 	g, _ := identityGateway(t, t.TempDir(), nil)
 	ctx := t.Context()
 	if _, err := g.store.DB.Exec("UPDATE users SET incarnation = 'crew-owner', role = 'owner' WHERE email = ?", testBrowserEmail); err != nil {
@@ -85,5 +90,18 @@ func TestCrewRuntimeLendsClaudeSignInOnlyToTheOwner(t *testing.T) {
 	}
 	if _, err := g.crewRuntime(ctx, "claude", runtimecrew.Binding{AccountID: "crew-owner"}); err == nil || !strings.Contains(err.Error(), "not signed in") {
 		t.Fatalf("signed-out owner: %v", err)
+	}
+	binding := runtimecrew.Binding{AccountID: "crew-owner"}
+	if name, _, err := g.crewTurnRuntime(ctx, "", binding); err == nil || name != "" {
+		t.Fatalf("Auto selected a signed-out harness: %q, %v", name, err)
+	}
+	g.options.CrewRuntime = func(_ context.Context, b runtimecrew.Binding) (network.CrewRuntime, error) {
+		if b != binding {
+			t.Fatalf("provisioned for the wrong binding: %+v", b)
+		}
+		return network.CrewRuntime{}, nil
+	}
+	if name, _, err := g.crewTurnRuntime(ctx, "", binding); err != nil || name != "claude" {
+		t.Fatalf("Auto resolved to %q, %v", name, err)
 	}
 }

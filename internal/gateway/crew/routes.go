@@ -219,6 +219,9 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 	if id == "" && agent.ID != "" {
 		return nil, state.ErrCrewInvalid
 	}
+	if id == "" && strings.TrimSpace(agent.Job) == "" {
+		return nil, state.ErrCrewInvalid
+	}
 	agent.ID = id
 	if len(input.Seed) > 0 {
 		var seed int64
@@ -230,11 +233,13 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 			return nil, state.ErrCrewInvalid
 		}
 	}
-	if agent.Harness == "" {
-		agent.Harness = "claude"
+	if id == "" {
+		if err := s.nameNewAgent(r.Context(), account, &agent); err != nil {
+			return nil, err
+		}
 	}
-	if !supportedAgent(agent) || len(agent.Instructions)+len(agent.Job)+len(agent.HandsOff)+len(agent.DoneWhen)+len(strings.Join(agent.Handles, ", ")) > 7<<10 {
-		return nil, state.ErrCrewInvalid
+	if err := validateCharter(agent); err != nil {
+		return nil, err
 	}
 	saved, err := s.store.SaveCrewAgent(r.Context(), account, agent)
 	if err != nil {

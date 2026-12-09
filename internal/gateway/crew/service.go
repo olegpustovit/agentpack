@@ -15,7 +15,7 @@ import (
 type Host interface {
 	CrewNode(context.Context) (string, error)
 	ForwardCrew(http.ResponseWriter, *http.Request, string)
-	RunCrewTurn(context.Context, state.CrewAgent, func(context.Context) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
+	RunCrewTurn(context.Context, state.CrewAgent, func(context.Context, string, string) (string, error), runtimecrew.Binding) (runtimecrew.Result, error)
 	CrewCaughtUp() bool
 }
 
@@ -86,6 +86,12 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 		out, err = s.memory.Call(ctx, b, name, input)
 	case "ask_owner", "handoff", "ask_agent":
 		out, err = s.routeTool(ctx, b, name, input)
+	case "update_charter":
+		out, changed, err := s.updateCharter(ctx, b, input)
+		if changed {
+			s.markVisible(b)
+		}
+		return out, err
 	default:
 		return nil, state.ErrCrewInvalid
 	}

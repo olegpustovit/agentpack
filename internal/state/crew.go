@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/crew"
 )
 
 var (
@@ -276,10 +278,50 @@ func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) 
 		if old.Rev != a.Rev || old.RetiredAt != 0 {
 			return ErrCrewConflict
 		}
-		a.CreatedAt, a.RetiredAt, a.Rev = old.CreatedAt, 0, old.Rev+1
-		return crewJSON(ctx, tx, a, "UPDATE crew_agents SET spec=? WHERE account=? AND id=?", account, a.ID)
+		a.CreatedAt, a.RetiredAt = old.CreatedAt, 0
+		return updateCrewAgent(ctx, tx, &a)
 	})
 	return a, err
+}
+
+func updateCrewAgent(ctx context.Context, tx *sql.Tx, a *CrewAgent) error {
+	a.Rev++
+	return crewJSON(ctx, tx, a, "UPDATE crew_agents SET spec=? WHERE account=? AND id=?", a.Account, a.ID)
+}
+
+// UpdateCrewCharter commits an owner-triggered edit and its notice together.
+func (s *Store) UpdateCrewCharter(ctx context.Context, b crew.Binding, edit func(*CrewAgent) (json.RawMessage, error)) (a CrewAgent, changed bool, err error) {
+	err = s.crewWrite(WithCrewBinding(ctx, b), b.AccountID, func(tx *sql.Tx, _ CrewAuthority) error {
+		turn, err := scanCrewTurn(tx.QueryRowContext(ctx, crewTurns+" AND id=?", b.AccountID, b.TurnID))
+		if err != nil {
+			return err
+		}
+		trigger, err := scanCrewItem(tx.QueryRowContext(ctx, crewItems+" AND seq=?", b.AccountID, b.ThreadID, turn.TriggerSeq))
+		if err != nil {
+			return err
+		}
+		if trigger.AuthorKind != "owner" {
+			return crew.ErrCharterOwnerTrigger
+		}
+		a, err = scanCrewAgent(tx.QueryRowContext(ctx, crewAgents+" AND id=?", b.AccountID, b.AgentID))
+		if err != nil {
+			return err
+		}
+		body, err := edit(&a)
+		if err != nil || body == nil {
+			return err
+		}
+		if err := updateCrewAgent(ctx, tx, &a); err != nil {
+			return err
+		}
+		_, _, err = appendCrewItem(ctx, tx, b.AccountID, CrewItem{
+			ThreadID: b.ThreadID, AuthorKind: "agent", AuthorID: b.AgentID, Kind: "notice",
+			Body: body, ReplyTo: trigger.Seq, OpID: crew.CharterNoticePrefix + rand.Text(),
+		})
+		changed = err == nil
+		return err
+	})
+	return a, changed && err == nil, err
 }
 
 func (s *Store) RetireCrewAgent(ctx context.Context, account, id string, rev int64) error {
@@ -295,8 +337,7 @@ func (s *Store) RetireCrewAgent(ctx context.Context, account, id string, rev int
 			return nil
 		}
 		a.RetiredAt = time.Now().UnixMilli()
-		a.Rev++
-		return crewJSON(ctx, tx, a, "UPDATE crew_agents SET spec=? WHERE account=? AND id=?", account, id)
+		return updateCrewAgent(ctx, tx, &a)
 	})
 }
 
