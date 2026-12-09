@@ -1674,7 +1674,7 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 		w.WriteHeader(status)
-		WriteJSON(w, AgentSecrets{Env: map[string]string{"VAULT_TOKEN": "s3cret-value"}, Credentials: []string{"mcpc-1"}})
+		WriteJSON(w, AgentSecrets{Env: map[string]string{"VAULT_TOKEN": "s3cret-value", "GH_TOKEN": "gh-tok"}, Git: map[string]string{"GH_TOKEN": "gh-tok"}, Credentials: []string{"mcpc-1"}})
 	}))
 	t.Cleanup(gateway.Close)
 	record, _ := json.Marshal(NodeRecord{Address: gateway.Listener.Addr().String(), Secret: strings.Repeat("x", 64)})
@@ -1702,6 +1702,9 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 		}
 		if slices.Contains(process.shellEnv, "VAULT_TOKEN=s3cret-value") || !slices.Contains(process.shellEnv, "VAULT_TOKEN=from-the-machine") {
 			t.Fatal("the shell must only receive the ordinary launch environment")
+		}
+		if gotGit := slices.Contains(process.shellEnv, "GH_TOKEN=gh-tok"); gotGit != (secretsHome != "" && status == http.StatusOK) {
+			t.Fatalf("the shell must get the git identity and nothing else of the secrets: %v", gotGit)
 		}
 		return process.cmd.Env
 	}

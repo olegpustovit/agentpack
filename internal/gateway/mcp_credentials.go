@@ -634,6 +634,7 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string) (network.AgentSec
 		for name, value := range env {
 			secrets.Env[name] = value
 		}
+		secrets.Git = env
 		secrets.Credentials = append(secrets.Credentials, identity.ID)
 	}
 	return secrets, nil
