@@ -292,6 +292,73 @@ func TestSaveNetworkProjectChecksThePluginMCPSource(t *testing.T) {
 	}
 }
 
+func TestNetworkPackageInstallReloadsSessionsAfterTheRequestEnds(t *testing.T) {
+	home, root, source := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
+	if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: example\ndescription: Example skill\n---\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var restarts atomic.Int32
+	first, second := make(chan struct{}), make(chan struct{})
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/state" {
+			network.WriteJSON(w, session.TerminalState{Running: true})
+			return
+		}
+		if r.URL.Path != "/restart" || r.URL.Query().Get("when") != "idle" {
+			http.NotFound(w, r)
+			return
+		}
+		if restarts.Add(1) == 1 {
+			close(first)
+			<-ctx.Done()
+			network.WriteJSON(w, map[string]bool{"deferred": false})
+			return
+		}
+		network.WriteJSON(w, map[string]bool{"deferred": true})
+		close(second)
+	}))
+	defer worker.Close()
+	store, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, id := range []string{"session-first", "session-second"} {
+		dir := filepath.Join(home, "network", "sessions", id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Secret: strings.Repeat("a", 64), Address: strings.TrimPrefix(worker.URL, "http://")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.UpsertSession(ctx, store.DB, session.SessionInfo{ID: id, Directory: root, DefinitionRoot: root, Harness: "codex", Mode: "default", Transport: "acp"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := network.RecordLaunchEnvironment(home, id, root, root, "default", harness.Codex); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewRunner().installNetworkPackage(ctx, root, source, true, ""); err != nil || ctx.Err() != nil {
+		t.Fatalf("install must return before waiting for worker reloads: %v (request: %v)", err, ctx.Err())
+	}
+	select {
+	case <-first:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("first worker did not receive a reload")
+	}
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request cancellation prevented the remaining worker from reloading")
+	}
+}
+
 func TestSaveNetworkProjectLetsTheWorkerRestage(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)

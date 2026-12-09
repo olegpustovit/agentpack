@@ -16,6 +16,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/staging"
@@ -44,7 +45,7 @@ func (runner Runner) restartStaleSessions(ctx context.Context, definitionRoot st
 }
 
 func (runner Runner) installNetworkPackage(ctx context.Context, directory, spec string, restart bool, previewDigest string) error {
-	return runner.changeNetworkProject(ctx, directory, restart, true, func(ctx context.Context, root string) error {
+	return runner.installNetworkProject(ctx, directory, restart, func(ctx context.Context, root string) error {
 		if err := registry.CheckInstallPreview(root, spec, previewDigest); err != nil {
 			if !errors.Is(err, registry.ErrPreviewChanged) || paths.FoldedPathBase(root, directory) == root || paths.IsRegularFile(paths.ManifestPath(root)) || paths.IsRegularFile(paths.LockPath(root)) {
 				return err
@@ -66,7 +67,7 @@ func (runner Runner) installNetworkMCP(ctx context.Context, directory string, in
 	if err != nil {
 		return err
 	}
-	return runner.changeNetworkProject(ctx, directory, restart, true, func(ctx context.Context, root string) error {
+	return runner.installNetworkProject(ctx, directory, restart, func(ctx context.Context, root string) error {
 		if err := ensureFoldedMCPLock(root, directory); err != nil {
 			return err
 		}
@@ -74,9 +75,24 @@ func (runner Runner) installNetworkMCP(ctx context.Context, directory string, in
 	})
 }
 
-// changeNetworkProject applies a gateway install under the definition lock, captures the
-// project for the Library, and restarts the running agents the change affects.
-func (runner Runner) changeNetworkProject(ctx context.Context, directory string, restart, install bool, change func(ctx context.Context, root string) error) error {
+// A committed install can take longer to reload across workers than the client can wait.
+func (runner Runner) installNetworkProject(ctx context.Context, directory string, restart bool, change func(context.Context, string) error) error {
+	var reload func(context.Context, string) error
+	if restart {
+		reload = func(ctx context.Context, definition string) error {
+			obs.Go("gateway.package_reload", func() {
+				ctx, event := obs.Start(context.WithoutCancel(ctx), "gateway.package_reload", "restart affected sessions")
+				defer event.End()
+				event.Fail(runner.restartStaleSessions(ctx, definition))
+			})
+			return nil
+		}
+	}
+	return runner.changeNetworkProject(ctx, directory, true, reload, change)
+}
+
+// changeNetworkProject edits the definition and captures it before reloading its running agents.
+func (runner Runner) changeNetworkProject(ctx context.Context, directory string, install bool, reload func(context.Context, string) error, change func(context.Context, string) error) error {
 	packContext, err := resolveInvocationContext(Invocation{Global: Global{WorkspaceRoot: directory}}, true)
 	if err != nil {
 		return err
@@ -96,10 +112,10 @@ func (runner Runner) changeNetworkProject(ctx context.Context, directory string,
 			captureErr = fmt.Errorf("project settings saved, but Library capture failed: %w", captureErr)
 		}
 	}
-	if !restart {
+	if reload == nil {
 		return captureErr
 	}
-	reloadErr := runner.restartStaleSessions(ctx, definition)
+	reloadErr := reload(ctx, definition)
 	if reloadErr != nil {
 		reloadErr = errors.Join(gateway.ErrProjectReload, reloadErr)
 	}
@@ -197,7 +213,7 @@ func readProjectMCP(directory, name string) (registry.MCPServerInput, error) {
 }
 
 func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.ProjectSettingsInput) error {
-	return runner.changeNetworkProject(ctx, input.Directory, true, len(input.Add)+len(input.Servers) > 0, func(ctx context.Context, root string) (err error) {
+	return runner.changeNetworkProject(ctx, input.Directory, len(input.Add)+len(input.Servers) > 0, runner.restartStaleSessions, func(ctx context.Context, root string) (err error) {
 		runner.Service.WorkspaceRoot = input.Directory
 		loginPath, err := paths.ProjectMCPLoginsPath(root)
 		if err != nil {
