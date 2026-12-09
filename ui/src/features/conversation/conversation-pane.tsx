@@ -49,6 +49,7 @@ import { SubagentCard, subagentRunning } from "./subagent-card"
 import { ConversationInspector } from "./conversation-inspector"
 import { useConversationStream, useHistoryPaging, type DerivedState } from "./conversation-log"
 import { useChatConfig } from "./chat-config"
+import { ChatApps } from "@/features/sessions/project-apps"
 import { ChatActionsMenu, GitInspectorSections, branchLine, useSessionGit } from "./session-git"
 import { advertises, agentCommands } from "./composer-hints"
 import { listDiffChanges } from "./diff-summary"
@@ -492,6 +493,7 @@ export default function ConversationPane({
               {helpersWorking ? `${plural(helpersWorking, "helper")}${phone ? "" : " working"}` : plural(helperList.length, "helper")}
             </button>
           )}
+          {!subagentId && <ChatApps machine={machine} directory={info?.directory} phone={phone} />}
           {terminalAvailable && !phone && <button type="button" aria-pressed={terminalOpen} title="Terminal (⌘J)" onClick={toggleTerminal} className={cn(quiet, "shrink-0")}>Terminal</button>}
           {!subagentId && (
             <ChatActionsMenu machine={machine} sessionId={sessionId} info={info} git={git} readOnly={readOnly || needsUpdate}>
