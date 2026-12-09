@@ -522,7 +522,7 @@ function Conversation({ threadId }: { threadId: string }) {
                   const memoryId = typeof item.body.memory_id === "string" ? item.body.memory_id : ""
                   const action = typeof item.body.action === "string" ? item.body.action : undefined
                   const fallbackText = typeof item.body.text === "string" ? item.body.text : undefined
-                  return <SaveRow id={memoryId} who={name(item.author_id)} action={action} fallbackText={fallbackText} />
+                  return <SaveRow id={memoryId} who={name(item.author_id)} action={action} fallbackText={fallbackText} skill={typeof item.body.name === "string" ? item.body.name : undefined} />
                 }
                 if (item.kind === "summary") {
                   const text = itemText(item)

@@ -56,10 +56,11 @@ export function UsedRow({ ids }: { ids: string[] }) {
   )
 }
 
-export function SaveRow({ id, who, action, fallbackText }: { id: string; who: string; action?: string; fallbackText?: string }) {
+export function SaveRow({ id, who, action, fallbackText, skill }: { id: string; who: string; action?: string; fallbackText?: string; skill?: string }) {
   const memory = useThreadMemories().find((row) => row.id === id)
   const memoryAction = useMemoryAction()
   const [kept, setKept] = useState(false)
+  if (action === "skill_saved") return skill ? <p className={cn(line, "text-(--text2)")}><span className="min-w-0">{who} learned skill {skill}</span></p> : null
   if (memory && action === "forget_requested") {
     if (kept) return null
     return (
