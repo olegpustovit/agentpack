@@ -68,6 +68,20 @@ describe("buildList", () => {
     expect(list.strays.map((family) => [family.root.id, family.chats.length])).toEqual([["legacy", 0], ["orphan", 1]])
   })
 
+  it("lists a top-level start under its own project when its creator is in another one or isn't listed", () => {
+    const list = buildList([
+      chat("lead", { project_key: "github.com/o/astrosims" }),
+      byAgent("vault", { origin_id: "lead" }),
+      byAgent("vault-helper", { parent_id: "vault" }),
+      byAgent("from-crew", { origin_id: "hidden-crew-chat", started_at: at(1) }),
+    ])
+    expect(list.projects.map((project) => [project.label, project.families.map((family) => family.root.id)])).toEqual([
+      ["agentpack", ["from-crew", "vault"]], ["astrosims", ["lead"]],
+    ])
+    expect(list.families.get("vault")!.chats.map((entry) => entry.session.id)).toEqual(["vault-helper"])
+    expect(list.strays).toEqual([])
+  })
+
   it("lends a family member's needs-you to its root, and survives a creator loop", () => {
     const list = buildList([chat("root"), byAgent("ask", { parent_id: "root", conversation_state: "needs_you" }), byAgent("a", { parent_id: "b" }), byAgent("b", { parent_id: "a" })])
     expect(list.families.get("root")!.needsYou).toBe(true)

@@ -111,14 +111,15 @@ export function SessionList() {
   // roots, and a closed root while one of its chats still works. A hit inside a family opens it.
   type Shown = { family: Family; chats: Family["chats"]; open: boolean }
   function show(family: Family): Shown | undefined {
-    if (!listed(family.root)) return undefined
     const chats = family.chats.filter((chat) => listed(chat.session) && (query || !chat.session.closed_at))
+    // The machine filter keeps a root from elsewhere while it holds chats on that machine.
+    if (!listed(family.root) && !chats.length) return undefined
     if (query) {
       const hits = chats.filter((chat) => matchesFind(chat.session, query, family.root))
       return hits.length || matchesFind(family.root, query) ? { family, chats: hits.length ? hits : chats, open: hits.length > 0 } : undefined
     }
     if (family.root.closed_at && !chats.some((chat) => busy(chat.session))) return undefined
-    return { family, chats, open: open === rowKey(family.root) }
+    return { family, chats, open: open === rowKey(family.root) || !listed(family.root) }
   }
   const projects = list.projects.map((project) => ({ ...project, shown: project.families.flatMap((family) => show(family) ?? []) })).filter((project) => project.shown.length)
   const stray = list.strays.flatMap((family) => show(family) ?? [])
@@ -284,17 +285,19 @@ export function SessionList() {
     const key = rowKey(family.root)
     const all = showAll || Boolean(query)
     // The open chat always stays in view.
-    const listedChats = all ? chats : chats.filter((chat, index) => index < SHOWN || rowKey(chat.session) === routeKey)
+    // Closed, a family still shows its working top-level starts: they are chats of their own, not helpers.
+    const listedChats = !isOpen ? chats.filter((chat) => !chat.session.parent_id && busy(chat.session))
+      : all ? chats : chats.filter((chat, index) => index < SHOWN || rowKey(chat.session) === routeKey)
     return (
       <div key={key}>
         {row(family.root, family.title, {
           needsBelow: family.needsYou,
           family: chats.length ? { count: chats.length, open: isOpen, toggle: () => setOpen(isOpen ? undefined : key) } : undefined,
         })}
-        {isOpen && (
+        {(isOpen || listedChats.length > 0) && (
           <div role="group" aria-label={`Chats started from ${family.title}`}>
             {listedChats.map((chat) => row(chat.session, chat.title, { via: chat.via ?? "", started: chat.started }))}
-            {listedChats.length < chats.length && (
+            {isOpen && listedChats.length < chats.length && (
               <button type="button" data-ui="row.family-more" onClick={() => setShowAll(true)}
                 className="flex h-(--row-h) w-full items-center ps-(--s8) text-(length:--t-small) font-bold hover:bg-(--press) max-[760px]:ps-[calc(var(--margin)+var(--s5))]">
                 Show {chats.length - listedChats.length} more

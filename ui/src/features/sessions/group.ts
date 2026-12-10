@@ -52,10 +52,6 @@ export function shortTitle(session: ListedSession, root?: ListedSession): string
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-// The chat whose agent started this one: its parent, else the chat that made a top-level start.
-function creatorId(session: SessionInfo): string {
-  return session.parent_id || session.origin_id || ""
-}
 
 // `started` is set on exact title repeats: the start time tells them apart.
 export type FamilyChat = { session: ListedSession; title: string; via?: string; started?: string }
@@ -92,6 +88,13 @@ function startTime(session: ListedSession): string {
 // Agent chats with no known creator are strays, listed after the projects.
 export function buildList(sessions: ListedSession[]): { projects: Project[]; strays: Family[]; families: Map<string, Family>; rootOf: Map<string, ListedSession> } {
   const byId = new Map(sessions.map((session) => [session.id, session]))
+  // The chat a row folds under: a helper's parent, else the chat that made a top-level start. A top-level
+  // start in another project (or whose creator is closed or not listed) stays in its own project, where people look.
+  const creatorId = (session: ListedSession): string => {
+    if (session.parent_id) return session.parent_id
+    const origin = byId.get(session.origin_id ?? "")
+    return origin && !origin.closed_at && projectOf(origin).key === projectOf(session).key ? origin.id : ""
+  }
   const kids = new Map<string, ListedSession[]>()
   for (const session of sessions) {
     const creator = byId.get(creatorId(session))
@@ -128,7 +131,7 @@ export function buildList(sessions: ListedSession[]): { projects: Project[]; str
     return result
   }
   const isTop = (session: ListedSession) => !byId.has(creatorId(session)) || byId.get(creatorId(session)) === session
-  const mine = sessions.filter((session) => isTop(session) && !creatorId(session) && !session.started_by?.agent).toSorted(newestFirst).map(family)
+  const mine = sessions.filter((session) => isTop(session) && !creatorId(session) && (session.origin_id || !session.started_by?.agent)).toSorted(newestFirst).map(family)
   const strays = sessions.filter((session) => isTop(session) && !seen.has(session.id)).toSorted(newestFirst).map(family)
   // A creator loop has no top; its chats still show.
   for (const session of sessions.toSorted(newestFirst)) if (!seen.has(session.id)) strays.push(family(session))
