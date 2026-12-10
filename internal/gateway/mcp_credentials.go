@@ -622,12 +622,17 @@ func namesSecret(words []string, credential mcpCredential) bool {
 // agentSecrets is what the agent of session id gets as environment variables: the env credentials
 // that the account which started the session gives to agents, and those the person named in this
 // chat. gitOnly is the per-command read of a code mode shell: the Git identity and the named secrets.
-// The machine's local account binding plays no part, and names are checked again because rows replicate.
-func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly bool) (network.AgentSecrets, error) {
+// Named secrets go only to a worker that redacts (masks): an older one would put their values in
+// command output and the chat's history. The machine's local account binding plays no part, and
+// names are checked again because rows replicate.
+func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bool) (network.AgentSecrets, error) {
 	var secrets network.AgentSecrets
-	g.chatSecretsMu.Lock()
-	named := slices.Clone(g.chatSecrets[id])
-	g.chatSecretsMu.Unlock()
+	var named []string
+	if masks {
+		g.chatSecretsMu.Lock()
+		named = slices.Clone(g.chatSecrets[id])
+		g.chatSecretsMu.Unlock()
+	}
 	info, err := session.StoredSession(ctx, g.store.Reader, id)
 	if err != nil {
 		return secrets, err
@@ -953,7 +958,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 		if gitOnly {
 			w.Header().Set("X-Agentpack-Agent-Env", "git")
 		}
-		secrets, err := g.agentSecrets(r.Context(), r.PathValue("id"), gitOnly)
+		secrets, err := g.agentSecrets(r.Context(), r.PathValue("id"), gitOnly, r.URL.Query().Get("masked") == "1")
 		if errors.Is(err, session.ErrSessionNotFound) {
 			http.Error(w, "session not found", http.StatusNotFound)
 			return

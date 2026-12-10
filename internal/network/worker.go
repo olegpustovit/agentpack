@@ -344,11 +344,17 @@ type AgentSecrets struct {
 // session id. The values belong in the agent process's environment and nowhere else: not the launch,
 // the session row, a file or a log. When they cannot be read the agent starts without them.
 func agentSecretEnvironment(ctx context.Context, home, id string) []string {
-	env, _ := requestAgentEnvironment(ctx, home, id, "")
+	env, _ := requestAgentEnvironment(ctx, home, id, false)
 	return env
 }
 
-func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]string, error) {
+// requestAgentEnvironment says masked=1: this worker redacts the Masked values from command output,
+// so the gateway may also give it the secrets the person named in this chat.
+func requestAgentEnvironment(ctx context.Context, home, id string, gitOnly bool) ([]string, error) {
+	query := "?masked=1"
+	if gitOnly {
+		query = "?git=1&masked=1"
+	}
 	node, err := LoadNode(home)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil // no gateway has run on this machine, so there is nothing to give
@@ -364,7 +370,7 @@ func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]str
 			if response.StatusCode != http.StatusOK {
 				return fmt.Errorf("gateway refused the agent environment: %s", response.Status)
 			}
-			if query != "" && response.Header.Get("X-Agentpack-Agent-Env") != "git" {
+			if gitOnly && response.Header.Get("X-Agentpack-Agent-Env") != "git" {
 				return nil // older gateways ignored the query and returned every agent secret
 			}
 			if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&secrets) != nil {

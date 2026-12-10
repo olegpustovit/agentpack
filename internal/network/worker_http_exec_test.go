@@ -158,8 +158,8 @@ func TestExecLogsOneRowAsksOnceAndRunsWithTheAgentEnvironment(t *testing.T) {
 func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 	var rotated atomic.Bool
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawQuery != "git=1" {
-			t.Error("command requested the full agent environment")
+		if r.URL.RawQuery != "git=1&masked=1" {
+			t.Error("command requested the full agent environment, or did not say it redacts")
 		}
 		var token string
 		switch r.URL.Path {

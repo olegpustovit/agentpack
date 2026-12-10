@@ -782,7 +782,7 @@ func TestPersonNamedSecretReachesOnlyThatChat(t *testing.T) {
 	absent := func(why string) {
 		t.Helper()
 		for _, id := range []string{"session-asked", "session-other"} {
-			for _, query := range []string{"", "?git=1"} {
+			for _, query := range []string{"?masked=1", "?git=1&masked=1"} {
 				if got := read(id, query); len(got.Env) != 0 {
 					t.Fatalf("%s: %s%s got %v", why, id, query, slices.Collect(maps.Keys(got.Env)))
 				}
@@ -808,7 +808,7 @@ func TestPersonNamedSecretReachesOnlyThatChat(t *testing.T) {
 	r.Header.Set("Origin", g.origin.String())
 	r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "cookie"})
 	g.Handler().ServeHTTP(httptest.NewRecorder(), r)
-	for _, query := range []string{"", "?git=1"} {
+	for _, query := range []string{"?masked=1", "?git=1&masked=1"} {
 		got := read("session-asked", query)
 		if got.Env["OPENAI_API_KEY"] != "sk-synthetic-value" || len(got.Env) != 1 || !slices.Equal(got.Masked, []string{"OPENAI_API_KEY"}) || !slices.Equal(got.Credentials, []string{key}) {
 			t.Fatalf("the chat the person asked did not get the key%s: %v %v", query, slices.Collect(maps.Keys(got.Env)), got.Masked)
@@ -819,6 +819,32 @@ func TestPersonNamedSecretReachesOnlyThatChat(t *testing.T) {
 	}
 	if rows, err := g.store.Credentials().MCPForAccount(t.Context(), testBrowserEmail); err != nil || slices.ContainsFunc(rows, func(row state.MCPCredential) bool { return len(row.Plugins) != 0 }) {
 		t.Fatal("naming a secret changed its approvals", err)
+	}
+}
+
+// A worker from before masked secrets ignores Masked and would log values in command output, so the
+// secrets a person named reach only workers that say they redact. Given secrets reach both, as before.
+func TestNamedSecretsReachOnlyWorkersThatRedact(t *testing.T) {
+	g, home := startCredentialGateway(t)
+	named := setEnvCredential(t, g, testBrowserEmail, "named", map[string]string{"NAMED_KEY": "named-synthetic"}, false)
+	setEnvCredential(t, g, testBrowserEmail, "given", map[string]string{"GIVEN_KEY": "given-synthetic"}, true)
+	owner := session.BrowserActor(testBrowserEmail)
+	if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: "session-mixed", Harness: "codex", Transport: "acp", StartedBy: &owner}); err != nil {
+		t.Fatal(err)
+	}
+	g.chatSecrets = map[string][]string{"session-mixed": {named}}
+	for query, want := range map[string][]string{
+		"":                {"GIVEN_KEY"}, // an older worker starting its agent
+		"?git=1":          nil,           // an older worker's command
+		"?masked=1":       {"GIVEN_KEY", "NAMED_KEY"},
+		"?git=1&masked=1": {"NAMED_KEY"},
+	} {
+		var got network.AgentSecrets
+		localCall(t, home, http.MethodGet, "/api/sessions/session-mixed/agent-env"+query, nil, &got)
+		names := slices.Sorted(maps.Keys(got.Env))
+		if !slices.Equal(names, want) || strings.Contains(query, "masked") && !slices.Equal(slices.Sorted(slices.Values(got.Masked)), want) {
+			t.Fatalf("agent-env%s gave %v masked %v, want %v", query, names, got.Masked, want)
+		}
 	}
 }
 

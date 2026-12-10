@@ -225,7 +225,7 @@ func (s *chatShell) run(ctx context.Context, req ExecRequest) (result ExecResult
 	}
 	env := s.env
 	if s.secretsHome != "" {
-		git, err := requestAgentEnvironment(ctx, s.secretsHome, s.sessionID, "?git=1")
+		git, err := requestAgentEnvironment(ctx, s.secretsHome, s.sessionID, true)
 		if err != nil {
 			return ExecResult{}, errors.New("could not read this chat's Git identity")
 		}
