@@ -23,6 +23,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -569,7 +570,9 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		return session.SessionInfo{}, err
 	}
 	if input.GitHub != nil {
-		// Checking the worktree requires the repository on disk.
+		// Checking the worktree requires the repository on disk. The repository already names the project.
+		info.ProjectOrigin = network.CanonicalOrigin(strings.ToLower("github.com/" + input.GitHub.Owner + "/" + input.GitHub.Name))
+		info.ProjectKey = info.ProjectOrigin
 	} else if input.Worktree == "new" {
 		if !g.startableDirectory(ctx, actor, info.Directory) {
 			return session.SessionInfo{}, errUnknownFolder
@@ -594,13 +597,20 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		return session.SessionInfo{}, errUnknownFolder
 	}
 	var err error
+	if info.NodeID, err = g.nodeID(ctx); err != nil {
+		return session.SessionInfo{}, err
+	}
+	// The worktree has no folder yet; list the chat under its main folder's project meanwhile.
+	if input.GitHub == nil && input.Worktree != "" {
+		git, _ := paths.LookPathForBackground("git")
+		info.WorktreeOf = filepath.Clean(input.Directory)
+		info.ProjectOrigin = network.ProjectOrigin(ctx, git, info.WorktreeOf)
+		info.ProjectKey = network.CmpOr(info.ProjectKey, network.ProjectKey(ctx, git, info.NodeID, info.WorktreeOf))
+	}
 	if info.Directory != "" {
 		if info.FolderID, err = network.FolderIdentity(info.Directory); err != nil {
 			return session.SessionInfo{}, err
 		}
-	}
-	if info.NodeID, err = g.nodeID(ctx); err != nil {
-		return session.SessionInfo{}, err
 	}
 	info.StartedAt = time.Now().UTC()
 	info.LastUsed = info.StartedAt
