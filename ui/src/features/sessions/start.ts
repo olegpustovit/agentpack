@@ -165,8 +165,8 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
         // Join the folder's project group at once instead of appearing apart and merging later.
         const sibling = current?.find((row) => row.directory === input.directory && row.node_id === info.node_id && row.project_key)
         const repo = input.github && `github.com/${input.github.owner}/${input.github.name}`.toLowerCase()
-        const placed = sibling ? { ...info, project_key: sibling.project_key, project_origin: sibling.project_origin, worktree_of: sibling.worktree_of }
-          : repo ? { ...info, project_key: repo, project_origin: repo } : info
+        const placed = repo ? { ...info, project_key: repo, project_origin: repo }
+          : sibling ? { ...info, project_key: sibling.project_key, project_origin: sibling.project_origin, worktree_of: sibling.worktree_of } : info
         return [placed, ...(current ?? []).filter((row) => row.id !== id)]
       })
       const text = startSessionBody(input).first_message ?? ""
