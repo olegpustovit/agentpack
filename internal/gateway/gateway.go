@@ -126,6 +126,11 @@ type Gateway struct {
 	gitHubCloneURL          func(owner, name string) string // nil: https://github.com/<owner>/<name>.git
 	gitHubCache             gitHubCache
 
+	// chatSecrets holds, per chat, the IDs of env secrets the person named in their own messages to it.
+	// shortcut: in memory, so a gateway restart forgets them until the person names them again; persist if that bites.
+	chatSecretsMu sync.Mutex
+	chatSecrets   map[string][]string
+
 	worktreeHistoryMu sync.Mutex
 	worktreeHistory   map[string]worktreeDivergence
 

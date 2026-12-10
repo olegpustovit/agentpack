@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"golang.org/x/oauth2"
 
@@ -573,11 +574,60 @@ func reservedForAgents(values map[string]string) error {
 	return nil
 }
 
+// noteNamedSecrets gives chat info the env secrets of its account that a person's own message to it
+// names, by every word of the label or by a variable name. Its commands get them from the next one on.
+// Messages from agents never count: they arrive with a sender, or through an MCP or chat actor.
+func (g *Gateway) noteNamedSecrets(ctx context.Context, actor session.Actor, info session.SessionInfo, text string) {
+	owner := info.StartedBy
+	if !actor.CanStartNewFolder() || network.PromptFromContext(ctx) != nil || owner == nil || !owner.HasAccount() || !actor.SameAccount(*owner) || info.Transport == "shell" {
+		return
+	}
+	words := secretWords(text)
+	if len(words) == 0 {
+		return
+	}
+	credentials, err := g.listMCPCredentials(ctx, owner.User)
+	if err != nil {
+		obs.From(ctx).Fail(err)
+		return
+	}
+	g.chatSecretsMu.Lock()
+	defer g.chatSecretsMu.Unlock()
+	for _, credential := range credentials {
+		if credential.Kind != mcp.CredentialEnv || !namesSecret(words, credential) || slices.Contains(g.chatSecrets[info.ID], credential.ID) {
+			continue
+		}
+		if g.chatSecrets == nil {
+			g.chatSecrets = map[string][]string{}
+		}
+		g.chatSecrets[info.ID] = append(g.chatSecrets[info.ID], credential.ID)
+	}
+}
+
+func secretWords(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
+}
+
+// namesSecret: "use my personal OpenAI key" names "OpenAI Key (personal", and OPENAI_API_KEY names its variable.
+func namesSecret(words []string, credential mcpCredential) bool {
+	for name := range credential.State.Env {
+		if slices.Contains(words, strings.ToLower(name)) {
+			return true
+		}
+	}
+	label := secretWords(credential.Label)
+	return len(label) > 0 && !slices.ContainsFunc(label, func(word string) bool { return !slices.Contains(words, word) })
+}
+
 // agentSecrets is what the agent of session id gets as environment variables: the env credentials
-// that the account which started the session gives to agents. The machine's local account binding
-// plays no part, and names are checked again because rows replicate.
+// that the account which started the session gives to agents, and those the person named in this
+// chat. gitOnly is the per-command read of a code mode shell: the Git identity and the named secrets.
+// The machine's local account binding plays no part, and names are checked again because rows replicate.
 func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly bool) (network.AgentSecrets, error) {
 	var secrets network.AgentSecrets
+	g.chatSecretsMu.Lock()
+	named := slices.Clone(g.chatSecrets[id])
+	g.chatSecretsMu.Unlock()
 	info, err := session.StoredSession(ctx, g.store.Reader, id)
 	if err != nil {
 		return secrets, err
@@ -586,7 +636,7 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly bool) (ne
 	if info.Transport == "shell" || owner == nil || !owner.HasAccount() || !g.accountEnabled(ctx, owner.User) {
 		return secrets, nil
 	}
-	if gitOnly {
+	if gitOnly && len(named) == 0 {
 		return g.agentGitSecrets(ctx, info)
 	}
 	credentials, err := g.listMCPCredentials(ctx, owner.User)
@@ -594,7 +644,8 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly bool) (ne
 		return secrets, err
 	}
 	for _, credential := range credentials {
-		if credential.Kind != mcp.CredentialEnv || !slices.Contains(credential.Plugins, mcp.AgentsModule) {
+		given := !gitOnly && slices.Contains(credential.Plugins, mcp.AgentsModule)
+		if credential.Kind != mcp.CredentialEnv || !given && !slices.Contains(named, credential.ID) {
 			continue
 		}
 		used := false
@@ -607,6 +658,7 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly bool) (ne
 				secrets.Env = map[string]string{}
 			}
 			secrets.Env[name], used = value, true
+			secrets.Masked = append(secrets.Masked, name)
 		}
 		if used {
 			secrets.Credentials = append(secrets.Credentials, credential.ID)

@@ -336,6 +336,8 @@ func (worker *workerRuntime) startTerminal(ctx context.Context, validate func() 
 type AgentSecrets struct {
 	Env         map[string]string `json:"env,omitempty"`
 	Credentials []string          `json:"credentials,omitempty"`
+	// Masked names the Vault variables whose values code mode commands redact from their output.
+	Masked []string `json:"masked,omitempty"`
 }
 
 // agentSecretEnvironment asks the local gateway for the shared secrets of the account that started
@@ -380,9 +382,12 @@ func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]str
 	event.Set("connections", secrets.Credentials) // IDs only; obs would redact a key named credentials
 	event.Fail(err)
 	event.End()
-	environment := make([]string, 0, len(secrets.Env))
+	environment := make([]string, 0, len(secrets.Env)+1)
 	for name, value := range secrets.Env {
 		environment = append(environment, name+"="+value)
+	}
+	if len(secrets.Masked) != 0 {
+		environment = append(environment, maskedEnvMarker+"="+strings.Join(secrets.Masked, ","))
 	}
 	return environment, err
 }
@@ -391,6 +396,9 @@ func requestAgentEnvironment(ctx context.Context, home, id, query string) ([]str
 // shared secrets, the git identity and the harness launch (CODEX_CONFIG, CODEX_HOME). The AGENTPACK_
 // prefix is reserved, so no secret can set it.
 const sharedEnvMarker = "AGENTPACK_SHARED_ENV"
+
+// maskedEnvMarker names the Vault variables whose values RunCommand redacts from output.
+const maskedEnvMarker = "AGENTPACK_MASKED_ENV"
 
 // markSessionEnv appends sharedEnvMarker to env, naming every variable env sets beyond base and every
 // name a marker already in env lists.

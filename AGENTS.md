@@ -98,7 +98,9 @@ agent sign-ins. See `docs/src/concepts/mcp.md`.
 
 An env connection approved for `agentpack:agents` is a shared secret: it is never
 returned by MCP and reaches only agent processes (never shells), as environment
-variables, in sessions started by its owning account.
+variables, in sessions started by its owning account. A person's own message
+that names an env connection gives it to that one chat's code mode commands
+(`noteNamedSecrets`); messages from agents never do, and output redacts it.
 
 Web Push keys and subscriptions (`push_keys`, `push_subscriptions`) also
 replicate their secrets: Main notifies every device, and without a Main each

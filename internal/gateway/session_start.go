@@ -676,6 +676,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		event.End()
 		return session.StoredSession(context.WithoutCancel(ctx), g.store.Reader, info.ID)
 	}
+	g.noteNamedSecrets(ctx, actor, info, input.FirstMessage)
 	g.startInBackground(ctx, info, input.forkSessionID, &input)
 	return info, nil
 }

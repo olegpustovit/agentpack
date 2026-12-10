@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -757,6 +759,67 @@ func TestAgentEnvFollowsTheSessionsAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	nothing("a disabled account", &browser, "acp")
+}
+
+// A person names a stored secret in a message to one chat; only that chat's commands get it, without a grant.
+func TestPersonNamedSecretReachesOnlyThatChat(t *testing.T) {
+	g, home := startCredentialGateway(t)
+	testBrowserSession(t, g.auth, testBrowserEmail, "cookie")
+	key := setEnvCredential(t, g, testBrowserEmail, "OpenAI Key (personal", map[string]string{"OPENAI_API_KEY": "sk-synthetic-value"}, false)
+	setEnvCredential(t, g, testBrowserEmail, "stripe", map[string]string{"STRIPE_KEY": "stripe-value"}, false)
+	owner := session.BrowserActor(testBrowserEmail)
+	for _, id := range []string{"session-asked", "session-other"} {
+		if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Harness: "codex", Transport: "acp", ConversationState: "starting", StartedBy: &owner}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(id, query string) network.AgentSecrets {
+		t.Helper()
+		var secrets network.AgentSecrets
+		localCall(t, home, http.MethodGet, "/api/sessions/"+id+"/agent-env"+query, nil, &secrets)
+		return secrets
+	}
+	absent := func(why string) {
+		t.Helper()
+		for _, id := range []string{"session-asked", "session-other"} {
+			for _, query := range []string{"", "?git=1"} {
+				if got := read(id, query); len(got.Env) != 0 {
+					t.Fatalf("%s: %s%s got %v", why, id, query, slices.Collect(maps.Keys(got.Env)))
+				}
+			}
+		}
+	}
+	absent("before any message")
+	info, err := session.StoredSession(t.Context(), g.store.Reader, "session-asked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asked = "Transcribe the meeting with my personal OpenAI key, please."
+	fromAgent := network.WithPromptFrom(t.Context(), &acp.PromptFrom{Session: "session-helper", Task: "t_1"})
+	g.noteNamedSecrets(t.Context(), session.Actor{Kind: "mcp", User: testBrowserEmail, Agent: "codex", Chat: "session-helper"}, info, asked)
+	g.noteNamedSecrets(t.Context(), session.Actor{Kind: "peer", User: testBrowserEmail, Account: true}, info, asked)
+	g.noteNamedSecrets(fromAgent, owner, info, asked)
+	g.noteNamedSecrets(t.Context(), session.BrowserActor("other@example.com"), info, asked)
+	g.noteNamedSecrets(t.Context(), owner, info, "Transcribe the meeting with my OpenAI key.")
+	absent("after messages from agents, another account, and one that does not name every label word")
+
+	body, _ := json.Marshal(map[string]string{"text": asked})
+	r := httptest.NewRequest(http.MethodPost, g.origin.String()+"/api/sessions/session-asked/conversation/prompt", bytes.NewReader(body))
+	r.Header.Set("Origin", g.origin.String())
+	r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "cookie"})
+	g.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	for _, query := range []string{"", "?git=1"} {
+		got := read("session-asked", query)
+		if got.Env["OPENAI_API_KEY"] != "sk-synthetic-value" || len(got.Env) != 1 || !slices.Equal(got.Masked, []string{"OPENAI_API_KEY"}) || !slices.Equal(got.Credentials, []string{key}) {
+			t.Fatalf("the chat the person asked did not get the key%s: %v %v", query, slices.Collect(maps.Keys(got.Env)), got.Masked)
+		}
+		if got := read("session-other", query); len(got.Env) != 0 {
+			t.Fatal("another chat of the same account got the key")
+		}
+	}
+	if rows, err := g.store.Credentials().MCPForAccount(t.Context(), testBrowserEmail); err != nil || slices.ContainsFunc(rows, func(row state.MCPCredential) bool { return len(row.Plugins) != 0 }) {
+		t.Fatal("naming a secret changed its approvals", err)
+	}
 }
 
 func TestAgentEnvAndSecretRefuseEveryoneButTheCLI(t *testing.T) {

@@ -174,7 +174,11 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 			t.Error("unexpected session")
 		}
 		w.Header().Set("X-Agentpack-Agent-Env", "git")
-		WriteJSON(w, AgentSecrets{Env: map[string]string{"GH_TOKEN": token}, Credentials: []string{"giti-fixture"}})
+		secrets := AgentSecrets{Env: map[string]string{"GH_TOKEN": token}, Credentials: []string{"giti-fixture"}}
+		if rotated.Load() && r.URL.Path == "/api/sessions/work/agent-env" {
+			secrets.Env["OPENAI_API_KEY"], secrets.Masked = "sk-fixture-named", []string{"OPENAI_API_KEY"}
+		}
+		WriteJSON(w, secrets)
 	}))
 	t.Cleanup(gateway.Close)
 	home := t.TempDir()
@@ -206,7 +210,23 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 	check(work, "work")
 	check(personal, "personal")
 	rotated.Store(true)
-	check(work, "rotated")
+	// The person named a Vault secret in the work chat: its next command has it, redacted from output.
+	status, result, body := work.exec(t, ExecRequest{Cmd: "test \"$GH_TOKEN\" = fixture-rotated && printf '%s' \"$OPENAI_API_KEY\""})
+	if status != http.StatusOK || result.ExitCode != 0 || result.Output != "[redacted]" || strings.Contains(body, "sk-fixture-named") {
+		t.Fatalf("the named secret did not reach the next command, redacted: %d %+v", status, result)
+	}
+	if _, result, _ := personal.exec(t, ExecRequest{Cmd: "printf '%s' \"${OPENAI_API_KEY-unset}\""}); result.Output != "unset" {
+		t.Fatal("another chat's command got the named secret")
+	}
+}
+
+// A Vault variable a chat's command gets is redacted from what the command returns to the agent.
+func TestRunCommandRedactsVaultVariables(t *testing.T) {
+	env := []string{"PATH=" + os.Getenv("PATH"), "OPENAI_API_KEY=sk-synthetic-value", "OTHER=plain-value", maskedEnvMarker + "=OPENAI_API_KEY"}
+	result, err := RunCommand(t.Context(), t.TempDir(), env, ExecRequest{Cmd: "printf '%s %s' \"$OPENAI_API_KEY\" \"$OTHER\"; printf '%s' \"$OPENAI_API_KEY\" >&2"})
+	if err != nil || strings.Contains(result.Output, "sk-") || !strings.Contains(result.Output, "plain-value") || result.Stdout != "[redacted] plain-value" || result.Stderr != "[redacted]" {
+		t.Fatalf("%+v %v", result, err)
+	}
 }
 
 func TestExecAbsoluteCwdAndTimeout(t *testing.T) {

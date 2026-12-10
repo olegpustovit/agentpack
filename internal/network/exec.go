@@ -99,19 +99,20 @@ func RunCommand(ctx context.Context, dir string, env []string, req ExecRequest) 
 	}
 	command := shellCommand(req.Cmd)
 	command.Dir, command.Env = dir, env
-	// Only mask a token supplied by the session's Git identity. Other commands
+	// Only mask what agentpack supplied: the Git identity's token and Vault variables. Other commands
 	// may intentionally use their own environment and output.
-	var token string
-	for _, entry := range env {
-		if key, value, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, "GH_TOKEN") {
-			token = value
-		}
+	marked := func(marker, name string) bool {
+		return slices.ContainsFunc(env, func(entry string) bool {
+			names, ok := strings.CutPrefix(entry, marker+"=")
+			return ok && slices.Contains(strings.Split(names, ","), name)
+		})
 	}
-	if !slices.ContainsFunc(env, func(entry string) bool {
-		names, ok := strings.CutPrefix(entry, sharedEnvMarker+"=")
-		return ok && slices.Contains(strings.Split(names, ","), "GH_TOKEN")
-	}) {
-		token = ""
+	var secrets []string
+	for _, entry := range env {
+		if key, value, ok := strings.Cut(entry, "="); ok && value != "" &&
+			(strings.EqualFold(key, "GH_TOKEN") && marked(sharedEnvMarker, "GH_TOKEN") || marked(maskedEnvMarker, key)) {
+			secrets = append(secrets, value)
+		}
 	}
 	// A process outside the group may still hold a pipe open after the shell exits.
 	command.WaitDelay = 250 * time.Millisecond
@@ -149,10 +150,10 @@ func RunCommand(ctx context.Context, dir string, env []string, req ExecRequest) 
 		Output:   combined.tail(), Stdout: stdout.tail(), Stderr: stderr.tail(),
 		Truncated: cut || len(combined.data) > ShellOutputLimit,
 	}
-	if token != "" {
-		result.Output = strings.ReplaceAll(result.Output, token, "[redacted]")
-		result.Stdout = strings.ReplaceAll(result.Stdout, token, "[redacted]")
-		result.Stderr = strings.ReplaceAll(result.Stderr, token, "[redacted]")
+	for _, secret := range secrets {
+		result.Output = strings.ReplaceAll(result.Output, secret, "[redacted]")
+		result.Stdout = strings.ReplaceAll(result.Stdout, secret, "[redacted]")
+		result.Stderr = strings.ReplaceAll(result.Stderr, secret, "[redacted]")
 	}
 	return result, nil
 }

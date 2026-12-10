@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -26,8 +27,23 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/images") {
 		suffix = "/prompt/images"
 	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	notePrompt := func(info session.SessionInfo) {
+		var prompt struct {
+			Text string `json:"text"`
+		}
+		if actor, ok := session.ActorFrom(ctx); ok && json.Unmarshal(body, &prompt) == nil {
+			g.noteNamedSecrets(ctx, actor, info, prompt.Text)
+		}
+	}
 	if record, err := g.workerRecord(ctx, id); err == nil {
 		if session.AuthorizeWrite(w, r, record.Session) {
+			notePrompt(record.Session)
 			network.ProxyWorkerConversation(w, r, record, suffix)
 		}
 		return
@@ -44,12 +60,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	notePrompt(info)
 	prompt, steer, ok := network.ReadPromptRequest(w, r)
 	if !ok {
 		return
