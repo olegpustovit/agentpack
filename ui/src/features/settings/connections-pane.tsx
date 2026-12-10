@@ -192,6 +192,7 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
   const [removing, setRemoving] = useState(false)
   const [revoking, setRevoking] = useState("")
   const [replacing, setReplacing] = useState(false)
+  const [granting, setGranting] = useState(false)
   const secret = connection.kind === "env"
   const key = connectionsQuery(false).queryKey
   const refresh = () => queryClient.invalidateQueries({ queryKey: key })
@@ -223,6 +224,12 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
     accepted: refresh,
     failed: (error, module, retry) => hud.error(`Couldn't revoke ${module}: ${errorText(error)}`, retry, error),
   })
+  // Gives an existing secret to agents without asking for its values again.
+  const grant = useIntent({
+    request: () => api(`/api/mcp/credentials/${encodeURIComponent(connection.id)}/approvals`, { method: "POST", body: { module: AGENTS_MODULE } }),
+    accepted: refresh,
+    failed: (error, _, retry) => hud.error(`Couldn't give ${connection.label} to agents: ${errorText(error)}`, retry, error),
+  })
   const reconnect = useIntent({
     request: () => openConnectionsLogin({ url: connection.match, label: connection.label }, connection.id),
     failed: (error, _, retry) => hud.error(`Couldn't reconnect ${connection.label}: ${errorText(error)}`, retry, error),
@@ -234,7 +241,7 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
   return (
     <li ref={feedback ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined} className="set-item flex min-h-(--row-h-2) min-w-0 flex-wrap items-center gap-x-(--s4)">
       <div className="set-label min-w-0 flex-1">
-        <p className="text-(length:--t-body) wrap-anywhere"><Pending pending={pending || revoke.isPending || reconnect.isPending}>{connection.label}</Pending></p>
+        <p className="text-(length:--t-body) wrap-anywhere"><Pending pending={pending || revoke.isPending || grant.isPending || reconnect.isPending}>{connection.label}</Pending></p>
         <p className="text-(length:--t-meta) text-(--text2) wrap-anywhere" title={connection.plugins.join(", ")}>
           {[
             connection.match && serverName(connection.match),
@@ -262,6 +269,7 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
         <MenuContent align="end" className="w-max">
           {connection.kind === "oauth" && <MenuItem onClick={() => { if (!reconnect.isPending) reconnect.mutate(undefined) }}>Reconnect…</MenuItem>}
           {secret && <MenuItem onClick={() => setReplacing(true)}>Replace values…</MenuItem>}
+          {secret && !connection.plugins.includes(AGENTS_MODULE) && <MenuItem onClick={() => setGranting(true)}>Give to agents…</MenuItem>}
           {connection.plugins.length > 0 && <DropdownMenuSeparator className="mx-[11px] my-[5px]" />}
           {connection.plugins.map((module) => (
             <MenuItem key={module} onClick={() => setRevoking(module)}>{`Revoke ${moduleName(module)}…`}</MenuItem>
@@ -278,6 +286,15 @@ function ConnectionRow({ connection, single, first = false, pending = false, fee
             : `Remove its approval to use ${connection.label} on every machine. You can approve it again the next time a project requests this login.`}
           destructiveLabel="Revoke approval"
           onConfirm={() => { revoke.mutate(revoking); setRevoking("") }}
+        />}
+      </ConfirmAlert>
+      <ConfirmAlert open={granting} onOpenChange={setGranting}>
+        {granting && <ConfirmAlertContent
+          title={`Give ${connection.label} to agents?`}
+          description={`Agent chats you start on any machine get ${connection.names.join(", ")} in their environment. Running chats get it after a restart. Terminals never get it.`}
+          destructiveLabel="Give to agents"
+          destructive={false}
+          onConfirm={() => { setGranting(false); grant.mutate(undefined) }}
         />}
       </ConfirmAlert>
       <Sheet open={replacing} onOpenChange={setReplacing}>

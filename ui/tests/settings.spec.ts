@@ -560,10 +560,10 @@ test("adding a shared secret refuses unsafe names and shows a refused grant unde
   })).toBe(true)
 })
 
-async function openAgentSecret(page: Page) {
+async function openAgentSecret(page: Page, plugins = ["agentpack:agents"]) {
   await mockGateway(page)
   await page.route("**/api/mcp/credentials", (route) => answer(route, route.request().method() === "GET"
-    ? { callback_url: "", credentials: [secret("e1", "openai", "OPENAI_API_KEY", ["agentpack:agents"])] }
+    ? { callback_url: "", credentials: [secret("e1", "openai", "OPENAI_API_KEY", plugins)] }
     : { id: "e1" }))
   await page.route("**/api/mcp/credentials/e1", (route) => answer(route, { removed: true }))
   await page.route("**/api/mcp/credentials/e1/approvals", (route) => answer(route, { removed: true }))
@@ -585,6 +585,17 @@ test("a secret given to agents loses access before its new values land", async (
   await sheet.getByRole("button", { name: "Save" }).click()
   await expect(sheet).toBeHidden()
   expect(calls.map((call) => call.request)).toEqual(["DELETE /api/mcp/credentials/e1/approvals", "POST /api/mcp/credentials"])
+})
+
+test("a stored secret can be given to agents without typing its values again", async ({ page }) => {
+  const row = await openAgentSecret(page, [])
+  await row.getByRole("button", { name: "openai actions" }).click()
+  await page.getByRole("menuitem", { name: "Give to agents…" }).click()
+  const confirm = page.getByRole("alertdialog")
+  await expect(confirm).toContainText("get OPENAI_API_KEY in their environment")
+  expect(calls).toEqual([])
+  await confirm.getByRole("button", { name: "Give to agents" }).click()
+  await expect.poll(() => calls).toEqual([{ request: "POST /api/mcp/credentials/e1/approvals", body: { module: "agentpack:agents" } }])
 })
 
 test("removing a shared secret asks first", async ({ page }) => {
