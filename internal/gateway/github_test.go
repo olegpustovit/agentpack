@@ -397,7 +397,8 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 	}
 	g.starting.Wait()
 	var provisional session.SessionInfo
-	if err := json.Unmarshal(w.Body.Bytes(), &provisional); err != nil || provisional.ID != chatID || provisional.ConversationState != "starting" {
+	// The project is known before the clone, so the chat never lists under "Unknown project".
+	if err := json.Unmarshal(w.Body.Bytes(), &provisional); err != nil || provisional.ID != chatID || provisional.ConversationState != "starting" || provisional.ProjectKey != "github.com/octo-dev/demo" {
 		t.Fatalf("start response: %s (%v)", w.Body, err)
 	}
 	created, err := session.StoredSession(ctx, g.store.Reader, chatID)
