@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -27,24 +26,25 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/images") {
 		suffix = "/prompt/images"
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	notePrompt := func(info session.SessionInfo) {
-		var prompt struct {
-			Text string `json:"text"`
+	readPrompt := func(info session.SessionInfo) (acp.PromptInput, bool, bool) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return acp.PromptInput{}, false, false
 		}
-		if actor, ok := session.ActorFrom(ctx); ok && json.Unmarshal(body, &prompt) == nil {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		prompt, steer, ok := network.ReadPromptRequest(w, r)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if actor, found := session.ActorFrom(ctx); ok && found {
 			g.noteNamedSecrets(ctx, actor, info, prompt.Text)
 		}
+		return prompt, steer, ok
 	}
 	if record, err := g.workerRecord(ctx, id); err == nil {
 		if session.AuthorizeWrite(w, r, record.Session) {
-			notePrompt(record.Session)
-			network.ProxyWorkerConversation(w, r, record, suffix)
+			if _, _, ok := readPrompt(record.Session); ok {
+				network.ProxyWorkerConversation(w, r, record, suffix)
+			}
 		}
 		return
 	}
@@ -60,8 +60,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
-	notePrompt(info)
-	prompt, steer, ok := network.ReadPromptRequest(w, r)
+	prompt, steer, ok := readPrompt(info)
 	if !ok {
 		return
 	}
@@ -78,7 +77,6 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	if record, err := g.workerRecord(ctx, id); err == nil {
 		_ = lock.Close()
-		r.Body = io.NopCloser(bytes.NewReader(body))
 		if session.AuthorizeWrite(w, r, record.Session) {
 			network.ProxyWorkerConversation(w, r, record, suffix)
 		}

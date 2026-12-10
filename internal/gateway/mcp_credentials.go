@@ -574,15 +574,23 @@ func reservedForAgents(values map[string]string) error {
 	return nil
 }
 
-// noteNamedSecrets gives chat info the env secrets of its account that a person's own message to it
-// names, by every word of the label or by a variable name. Its commands get them from the next one on.
+var secretUseRequest = regexp.MustCompile(`(?i)^(?:(?:can|could|would|will)\s+you\s+)?(?:please[,\s]+)?use\s+(?:(?:my|the)\s+)?`)
+var secretUseRefusal = regexp.MustCompile(`(?i)\b(?:do\s+not|don['’]t|never)\s+(?:actually\s+)?use\b`)
+
+// noteNamedSecrets gives a chat the env secret its owner explicitly asks it to use.
 // Messages from agents never count: they arrive with a sender, or through an MCP or chat actor.
 func (g *Gateway) noteNamedSecrets(ctx context.Context, actor session.Actor, info session.SessionInfo, text string) {
 	owner := info.StartedBy
 	if !actor.CanStartNewFolder() || network.PromptFromContext(ctx) != nil || owner == nil || !owner.HasAccount() || !actor.SameAccount(*owner) || info.Transport == "shell" {
 		return
 	}
-	words := secretWords(text)
+	text = strings.TrimSpace(text)
+	request := secretUseRequest.FindStringIndex(text)
+	if request == nil || secretUseRefusal.MatchString(text) {
+		return
+	}
+	line, _, _ := strings.Cut(text[request[1]:], "\n")
+	words := secretWords(line)
 	if len(words) == 0 {
 		return
 	}
@@ -591,16 +599,28 @@ func (g *Gateway) noteNamedSecrets(ctx context.Context, actor session.Actor, inf
 		obs.From(ctx).Fail(err)
 		return
 	}
-	g.chatSecretsMu.Lock()
-	defer g.chatSecretsMu.Unlock()
+	selected, longest := "", 0
 	for _, credential := range credentials {
-		if credential.Kind != mcp.CredentialEnv || !namesSecret(words, credential) || slices.Contains(g.chatSecrets[info.ID], credential.ID) {
+		if credential.Kind != mcp.CredentialEnv {
 			continue
 		}
+		length := requestedSecretMatch(words, credential)
+		if length > longest {
+			selected, longest = credential.ID, length
+		} else if length != 0 && length == longest {
+			selected = ""
+		}
+	}
+	if selected == "" {
+		return
+	}
+	g.chatSecretsMu.Lock()
+	defer g.chatSecretsMu.Unlock()
+	if !slices.Contains(g.chatSecrets[info.ID], selected) {
 		if g.chatSecrets == nil {
 			g.chatSecrets = map[string][]string{}
 		}
-		g.chatSecrets[info.ID] = append(g.chatSecrets[info.ID], credential.ID)
+		g.chatSecrets[info.ID] = append(g.chatSecrets[info.ID], selected)
 	}
 }
 
@@ -608,15 +628,27 @@ func secretWords(text string) []string {
 	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
 }
 
-// namesSecret: "use my personal OpenAI key" names "OpenAI Key (personal", and OPENAI_API_KEY names its variable.
-func namesSecret(words []string, credential mcpCredential) bool {
-	for name := range credential.State.Env {
-		if slices.Contains(words, strings.ToLower(name)) {
-			return true
-		}
+// A direct object can end at the end of the line or before a purpose, source, or usage constraint.
+// Comparing whole words lets "personal OpenAI key" name "OpenAI Key (personal" without selecting OpenAI Key too.
+func requestedSecretMatch(words []string, credential mcpCredential) int {
+	boundary := func(length int) bool {
+		return length == len(words) || slices.Contains([]string{"for", "to", "from", "without", "please"}, words[length])
 	}
 	label := secretWords(credential.Label)
-	return len(label) > 0 && !slices.ContainsFunc(label, func(word string) bool { return !slices.Contains(words, word) })
+	if length := len(label); length > 0 && length <= len(words) && boundary(length) {
+		target := slices.Clone(words[:length])
+		slices.Sort(label)
+		slices.Sort(target)
+		if slices.Equal(target, label) {
+			return length
+		}
+	}
+	for name := range credential.State.Env {
+		if words[0] == strings.ToLower(name) && boundary(1) {
+			return 1
+		}
+	}
+	return 0
 }
 
 // agentSecrets is what the agent of session id gets as environment variables: the env credentials

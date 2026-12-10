@@ -766,7 +766,10 @@ func TestPersonNamedSecretReachesOnlyThatChat(t *testing.T) {
 	g, home := startCredentialGateway(t)
 	testBrowserSession(t, g.auth, testBrowserEmail, "cookie")
 	key := setEnvCredential(t, g, testBrowserEmail, "OpenAI Key (personal", map[string]string{"OPENAI_API_KEY": "sk-synthetic-value"}, false)
+	setEnvCredential(t, g, testBrowserEmail, "OpenAI Key", map[string]string{"OPENAI_WORK_KEY": "different-synthetic-value"}, false)
 	setEnvCredential(t, g, testBrowserEmail, "stripe", map[string]string{"STRIPE_KEY": "stripe-value"}, false)
+	setEnvCredential(t, g, testBrowserEmail, "duplicate A", map[string]string{"DUPLICATE_KEY": "a-synthetic-value"}, false)
+	setEnvCredential(t, g, testBrowserEmail, "duplicate B", map[string]string{"DUPLICATE_KEY": "b-synthetic-value"}, false)
 	owner := session.BrowserActor(testBrowserEmail)
 	for _, id := range []string{"session-asked", "session-other"} {
 		if err := session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Harness: "codex", Transport: "acp", ConversationState: "starting", StartedBy: &owner}); err != nil {
@@ -794,20 +797,41 @@ func TestPersonNamedSecretReachesOnlyThatChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const asked = "Transcribe the meeting with my personal OpenAI key, please."
+	const asked = "Use my personal OpenAI key for the transcription."
 	fromAgent := network.WithPromptFrom(t.Context(), &acp.PromptFrom{Session: "session-helper", Task: "t_1"})
 	g.noteNamedSecrets(t.Context(), session.Actor{Kind: "mcp", User: testBrowserEmail, Agent: "codex", Chat: "session-helper"}, info, asked)
 	g.noteNamedSecrets(t.Context(), session.Actor{Kind: "peer", User: testBrowserEmail, Account: true}, info, asked)
 	g.noteNamedSecrets(fromAgent, owner, info, asked)
 	g.noteNamedSecrets(t.Context(), session.BrowserActor("other@example.com"), info, asked)
-	g.noteNamedSecrets(t.Context(), owner, info, "Transcribe the meeting with my OpenAI key.")
-	absent("after messages from agents, another account, and one that does not name every label word")
+	for _, text := range []string{
+		"What is my personal OpenAI key?",
+		"OPENAI_API_KEY is the variable name.",
+		"Do not use my personal OpenAI key.",
+		"Use OPENAI_API_KEY. Don't actually use it yet.",
+		"> Use my personal OpenAI key for the transcription.",
+		"Use my personal key for the transcription.",
+		"Use DUPLICATE_KEY for the test.",
+	} {
+		g.noteNamedSecrets(t.Context(), owner, info, text)
+	}
+	absent("after messages from agents, another account, and messages without an affirmative, specific request")
 
-	body, _ := json.Marshal(map[string]string{"text": asked})
-	r := httptest.NewRequest(http.MethodPost, g.origin.String()+"/api/sessions/session-asked/conversation/prompt", bytes.NewReader(body))
-	r.Header.Set("Origin", g.origin.String())
-	r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "cookie"})
-	g.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	send := func(payload map[string]string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(payload)
+		r := httptest.NewRequest(http.MethodPost, g.origin.String()+"/api/sessions/session-asked/conversation/prompt", bytes.NewReader(body))
+		r.Header.Set("Origin", g.origin.String())
+		r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "cookie"})
+		response := httptest.NewRecorder()
+		g.Handler().ServeHTTP(response, r)
+		return response
+	}
+	if got := send(map[string]string{"text": asked, "unknown": "field"}); got.Code != http.StatusBadRequest {
+		t.Fatalf("invalid prompt: %d %s", got.Code, got.Body.String())
+	}
+	absent("after an invalid prompt")
+	if got := send(map[string]string{"text": asked}); got.Code != http.StatusOK {
+		t.Fatalf("valid prompt: %d %s", got.Code, got.Body.String())
+	}
 	for _, query := range []string{"?masked=1", "?git=1&masked=1"} {
 		got := read("session-asked", query)
 		if got.Env["OPENAI_API_KEY"] != "sk-synthetic-value" || len(got.Env) != 1 || !slices.Equal(got.Masked, []string{"OPENAI_API_KEY"}) || !slices.Equal(got.Credentials, []string{key}) {

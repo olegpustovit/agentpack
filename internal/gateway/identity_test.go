@@ -241,7 +241,7 @@ func TestACPSessionWritesRequireOwner(t *testing.T) {
 		status       int
 	}{{testBrowserEmail, "browser-owner", 204}, {"other@example.com", "browser-other", 403}} {
 		testBrowserSession(t, g.auth, account.email, account.token)
-		r := httptest.NewRequest(http.MethodPost, origin.String()+"/api/sessions/"+sessionID+"/conversation/prompt", strings.NewReader(`{}`))
+		r := httptest.NewRequest(http.MethodPost, origin.String()+"/api/sessions/"+sessionID+"/conversation/prompt", strings.NewReader(`{"text":"hello"}`))
 		r.Header.Set("Origin", origin.String())
 		r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: account.token})
 		w := httptest.NewRecorder()
@@ -296,7 +296,11 @@ func TestACPSessionWritesRequireOwner(t *testing.T) {
 
 	localCLI := session.Actor{Kind: "cli", User: owner.User, Node: owner.Node}
 	for _, path := range []string{"prompt", "permission", "cancel", "elicitation", "config", "blobs"} {
-		if got := request(http.MethodPost, "/conversation/"+path, `{}`, &localCLI).Code; got != http.StatusNoContent {
+		body := `{}`
+		if path == "prompt" {
+			body = `{"text":"hello"}`
+		}
+		if got := request(http.MethodPost, "/conversation/"+path, body, &localCLI).Code; got != http.StatusNoContent {
 			t.Fatalf("owner write %s: status %d", path, got)
 		}
 		if got := <-requests; got != "/conversation/"+path {
