@@ -307,6 +307,53 @@ func TestResumeRestartsAStoppedChatUnderItsOwnID(t *testing.T) {
 	}
 }
 
+// A killed agent leaves its worker running: the chat reads as stopped and must still resume.
+func TestWorkerThatOutlivedItsAgentIsStoppedSoTheChatResumes(t *testing.T) {
+	home := t.TempDir()
+	launched := make(chan session.SessionInfo, 1)
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		launched <- info
+		return info.ID, nil
+	})
+	const id = "session-zombie"
+	stuckChat(t, g, seedFolder(t, home), id)
+	if _, err := g.store.DB.Exec("UPDATE sessions SET ended_at=0,subagents='',conversation_state='idle',last_event_at=? WHERE id=?", time.Now().UnixNano(), id); err != nil {
+		t.Fatal(err)
+	}
+	var stops atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/state" {
+			network.WriteJSON(w, session.TerminalState{ExitCode: -1})
+			return
+		}
+		stops.Add(1)
+		if err := session.EndSession(r.Context(), g.store.DB, id, session.TerminalState{}); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer worker.Close()
+	dir := filepath.Join(home, "network", "sessions", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, PID: os.Getpid(), Address: strings.TrimPrefix(worker.URL, "http://"), Secret: strings.Repeat("s", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	// Just quiet is not enough for the reaper: the worker may be replacing its agent.
+	g.reapStoppedChats(t.Context())
+	if stops.Load() != 0 {
+		t.Fatal("reaper stopped a chat that just had activity")
+	}
+	if info, err := g.resumeSession(t.Context(), id, "", ""); err != nil || info.ConversationState != "starting" {
+		t.Fatalf("resume: %+v, %v", info, err)
+	}
+	g.starting.Wait()
+	if got := <-launched; got.ID != id || stops.Load() != 1 {
+		t.Fatalf("launched %+v after %d stops", got, stops.Load())
+	}
+}
+
 func TestMessageToAStoppedChatResumesItAndQueuesTheMessage(t *testing.T) {
 	home := t.TempDir()
 	launched := make(chan session.SessionInfo, 2)

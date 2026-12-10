@@ -839,20 +839,20 @@ func (m *Server) RunTasks(ctx context.Context, interval time.Duration) {
 // progress until a later turn ends with none left.
 func (m *Server) TaskPass(ctx context.Context) error {
 	db := m.store.DB
-	rows, err := m.store.Reader.QueryContext(ctx, `SELECT t.id,t.to_session,t.from_session,t.from_node,t.state,t.result,t.since_seq,coalesce(s.last_seq,-1),coalesce(s.ended_at,1),coalesce(s.waiting,''),coalesce(s.conversation_state,'')
+	rows, err := m.store.Reader.QueryContext(ctx, `SELECT t.id,t.to_session,t.from_session,t.from_node,t.state,t.result,t.since_seq,coalesce(s.last_seq,-1),coalesce(s.ended_at,1),coalesce(s.waiting,''),coalesce(s.conversation_state,''),t.request,coalesce(s.last_event_at,0)
  FROM agent_tasks t LEFT JOIN sessions s ON s.id=t.to_session WHERE t.role='in' AND t.state IN ('submitted','working') ORDER BY t.created_at`)
 	if err != nil {
 		return err
 	}
 	type open struct {
-		id, session, from, fromNode, progress, waiting, chat string
-		state                                                taskState
-		since, last, end                                     int64
+		id, session, from, fromNode, progress, waiting, chat, request string
+		state                                                         taskState
+		since, last, end, active                                      int64
 	}
 	var tasks []open
 	for rows.Next() {
 		var task open
-		if err := rows.Scan(&task.id, &task.session, &task.from, &task.fromNode, &task.state, &task.progress, &task.since, &task.last, &task.end, &task.waiting, &task.chat); err != nil {
+		if err := rows.Scan(&task.id, &task.session, &task.from, &task.fromNode, &task.state, &task.progress, &task.since, &task.last, &task.end, &task.waiting, &task.chat, &task.request, &task.active); err != nil {
 			rows.Close()
 			return err
 		}
@@ -894,7 +894,7 @@ func (m *Server) TaskPass(ctx context.Context) error {
 			}
 			continue
 		case ended && stopped && task.progress != "":
-			state, answer = taskFailed, "The chat stopped while background work it started for this task was still running. restart_session resumes it; ask again after. Its last message:\n\n"+task.progress
+			state, answer = taskFailed, "The chat stopped while background work it started for this task was still running. restart_session resumes it; ask again after.\n"+m.stopDetail(ctx, task.session, task.since, task.active, task.request)+"\n\nIts last message:\n\n"+task.progress
 		case ended:
 			state = taskCompleted
 			if strings.TrimSpace(answer) == "" {
@@ -903,7 +903,7 @@ func (m *Server) TaskPass(ctx context.Context) error {
 		case stopped && (turn.resuming || pending || time.Since(time.Unix(0, task.end)) < agentTaskResumeGrace):
 			continue // a turn cut off by a dead worker resumes by itself (the reaper queues it), and then answers
 		case stopped:
-			state, answer = taskFailed, "The chat stopped before answering. restart_session resumes its conversation; ask again after."
+			state, answer = taskFailed, "The chat stopped before answering. restart_session resumes its conversation; ask again after.\n"+m.stopDetail(ctx, task.session, task.since, task.active, task.request)
 		default:
 			if turn.started && task.state == taskSubmitted {
 				if _, err := db.ExecContext(ctx, "UPDATE agent_tasks SET state=?,updated_at=? WHERE id=? AND role='in' AND state=?", taskWorking, now, task.id, taskSubmitted); err != nil {
@@ -940,6 +940,25 @@ func (m *Server) TaskPass(ctx context.Context) error {
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
+}
+
+// stopDetail tells the asker which chat stopped, why, when it was last active and what it was asked.
+func (m *Server) stopDetail(ctx context.Context, id string, since, active int64, request string) string {
+	reason := "its agent or worker process exited, or someone stopped it"
+	var title, description string
+	// No error notice is the ordinary case, and a failed read only loses the detail.
+	if err := m.store.Reader.QueryRowContext(ctx, `SELECT coalesce(json_extract(body,'$.payload.title'),''),coalesce(json_extract(body,'$.payload.description'),'') FROM conversation_events
+ WHERE session_id=? AND seq>? AND kind='notice' AND json_extract(body,'$.payload.severity')='error' ORDER BY seq DESC LIMIT 1`, id, since).Scan(&title, &description); err == nil {
+		reason = strings.TrimSuffix(title+": "+description, ": ")
+	}
+	last := "unknown"
+	if active > 0 {
+		last = time.Unix(0, active).UTC().Format(time.RFC3339)
+	}
+	if runes := []rune(request); len(runes) > 200 {
+		request = string(runes[:200]) + "…"
+	}
+	return fmt.Sprintf("Chat: %s\nReason: %s\nLast activity: %s\nTask: %s", id, reason, last, request)
 }
 
 // backgroundWork reports whether a chat's stored waiting list holds work it will still wake for.

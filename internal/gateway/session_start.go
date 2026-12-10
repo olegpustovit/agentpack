@@ -1277,6 +1277,7 @@ func (g *Gateway) reapStoppedChats(ctx context.Context) { g.reapStoppedChatsExce
 // reapStoppedChatsExcept never resumes manual, the chat its caller is about to resume.
 func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 	g.reapWorkerEndpoints(ctx)
+	g.retireDeadAgents(ctx, manual)
 	now := time.Now()
 	rows, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+` FROM sessions WHERE archived_at=0 AND node_id=`+state.LocalNodeSQL+`
  AND ((ended_at>0 AND transport='acp' AND (conversation_state<>'idle' OR subagents<>'' OR waiting<>'' OR json_extract(state,'$.running') OR ended_at>?2))
@@ -1336,6 +1337,37 @@ func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 	}
 	if err != nil {
 		_, event := obs.Start(ctx, "gateway", "reap_stopped_chats")
+		event.Fail(err)
+		event.End()
+	}
+}
+
+// deadAgentQuiet leaves a worker that is replacing its agent time to say so.
+const deadAgentQuiet = 15 * time.Second
+
+// retireDeadAgents stops workers that outlived their agent (it crashed or was killed). Such a chat
+// shows as stopped while its row stays open, which refuses a resume and leaves the chats that asked
+// it waiting forever. manual, the chat being resumed, needs no quiet time.
+func (g *Gateway) retireDeadAgents(ctx context.Context, manual string) {
+	rows, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+` FROM sessions WHERE transport='acp' AND ended_at=0 AND closed_at=0 AND archived_at=0
+ AND conversation_state<>'starting' AND (last_event_at<?1 OR id=?2) AND node_id=`+state.LocalNodeSQL, time.Now().Add(-deadAgentQuiet).UnixNano(), manual)
+	states := network.WorkerStates(ctx, g.options.Home, rows)
+	for _, info := range rows {
+		live, answered := states[info.ID]
+		if _, starting := g.startingChats.Load(info.ID); starting || !answered || live.Running || live.Restarting {
+			continue
+		}
+		_, event := obs.Start(ctx, "gateway", "retire_dead_agent")
+		event.Set("session_id", info.ID)
+		stopped, stopErr := g.stopAndWait(ctx, info)
+		if stopErr == nil && !stopped.EndedAt.IsZero() {
+			stopErr = recordStop(ctx, g.store, info.ID, map[string]any{"title": "The agent stopped unexpectedly", "description": "Send a message to resume the chat."})
+		}
+		event.Fail(stopErr)
+		event.End()
+	}
+	if err != nil {
+		_, event := obs.Start(ctx, "gateway", "retire_dead_agents")
 		event.Fail(err)
 		event.End()
 	}

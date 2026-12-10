@@ -75,7 +75,7 @@ func TestUserServiceDefinitionsProtectSessionLifetimeAndPaths(t *testing.T) {
 	start := strings.Index(script, prefix) + len(prefix)
 	end := strings.Index(script[start:], "'") + start
 	bootstrap := decodeServiceScript(t, script[start:end])
-	if !strings.Contains(bootstrap, "Invoke-CimMethod -ClassName Win32_Process") || !strings.Contains(bootstrap, "EnvironmentVariables = $environment") || !strings.Contains(bootstrap, "CreateFlags = [uint32]1024") {
+	if !strings.Contains(bootstrap, "Invoke-CimMethod -ClassName Win32_Process") || !strings.Contains(bootstrap, "EnvironmentVariables = $environment") || !strings.Contains(bootstrap, "CreateFlags = [uint32]1024") || !strings.Contains(bootstrap, "ShowWindow = [uint16]0") {
 		t.Fatal("gateway would inherit scheduled task job")
 	}
 	start = strings.Index(bootstrap, prefix) + len(prefix)

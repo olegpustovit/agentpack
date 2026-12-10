@@ -209,6 +209,19 @@ Start-Sleep 120
 	}
 }
 
+// Without a console of its own, each agent gets a visible one whose closing kills it.
+func TestDetachedWorkerHasItsOwnHiddenConsole(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "session-test-console")
+	ConfigureDetached(command)
+	if err := command.Run(); err != nil {
+		t.Fatal("detached process has no console:", err)
+	}
+}
+
 // These subprocesses exercise the real control-event path used by the CLI.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
@@ -235,6 +248,11 @@ func TestMain(m *testing.M) {
 				os.Exit(1)
 			}
 			fmt.Printf("CONSOLE %d %d\n", columns, rows)
+			os.Exit(0)
+		case "session-test-console":
+			if _, err := windows.GetConsoleCP(); err != nil {
+				os.Exit(1)
+			}
 			os.Exit(0)
 		case "session-test-child":
 			fmt.Println("CHILD READY")

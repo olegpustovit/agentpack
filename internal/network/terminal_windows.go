@@ -224,7 +224,8 @@ func (terminal *terminal) terminate(process *os.Process, force, shell bool) erro
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			command := exec.CommandContext(ctx, executable, "session-signal", strconv.Itoa(process.Pid))
-			ConfigureDetached(command)
+			// No console of its own: AttachConsole fails in a process that has one.
+			command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
 			err = command.Run()
 		}
 		if err == nil {
@@ -251,9 +252,11 @@ func SignalConsole(pid uint32) error {
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, pid)
 }
 
-// ConfigureDetached isolates workers from the launching PowerShell window.
+// ConfigureDetached isolates workers from the launching PowerShell window. The hidden console is
+// inherited by agents and their tools: a process with no console (DETACHED_PROCESS) gives each of
+// them a visible one in Windows Terminal, and closing that window kills every agent on the machine.
 func ConfigureDetached(command *exec.Cmd) {
-	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
+	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
 }
 
 // ConPTY does not expose a foreground process group. Confirm before closing.

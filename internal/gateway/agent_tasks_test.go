@@ -268,7 +268,8 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 	if err := h.gateway.mcp.TaskPass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if state, result := taskRow(t, h, asked.TaskID, "out"); state != "failed" || !strings.Contains(result, "stopped") || !strings.Contains(result, "restart_session") {
+	if state, result := taskRow(t, h, asked.TaskID, "out"); state != "failed" || !strings.Contains(result, "stopped") || !strings.Contains(result, "restart_session") ||
+		!strings.Contains(result, "Chat: session-c\nReason: ") || !strings.Contains(result, "Last activity: ") || !strings.Contains(result, "Task: Anything") {
 		t.Fatal("stopped chat", state, result)
 	}
 	if last := lastPrompt(t, toA); last.from.Task != asked.TaskID || last.from.State != "failed" {
