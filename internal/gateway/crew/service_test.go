@@ -263,6 +263,110 @@ func TestCrewPostReplayReceiptAndIsolation(t *testing.T) {
 	}
 }
 
+func TestCrewFollowUpAcknowledgedWhileTurnRuns(t *testing.T) {
+	s, h, mux, thread, ids := fixture(t, 1)
+	running := make(chan struct{})
+	release := make(chan struct{})
+	h.launch = func(ctx context.Context, _ state.CrewAgent, prompt string, _ runtimecrew.Binding) (runtimecrew.Result, error) {
+		select {
+		case <-running:
+			if !strings.Contains(prompt, "Preserve the follow-up text.") {
+				t.Error("follow-up text missing from its turn")
+			}
+			return runtimecrew.Result{Message: "Follow-up processed."}, nil
+		default:
+			close(running)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return runtimecrew.Result{Message: "First turn completed."}, nil
+	}
+	start(t, s)
+	p := "/api/crew/threads/" + thread.ID + "/items"
+	post := func(in postInput) postResult {
+		w := request(mux, "POST", p, string(jsonBody(in)), "owner", "browser")
+		status(t, w, 200)
+		var result postResult
+		ok(t, json.Unmarshal(w.Body.Bytes(), &result))
+		if result.Turn == nil {
+			t.Fatal("post did not enqueue a turn")
+		}
+		return result
+	}
+	first := post(postInput{OpID: "first", Text: "Start work"})
+	select {
+	case <-running:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn never launched")
+	}
+	in := postInput{OpID: "second", Text: "Preserve the follow-up text.", To: ids, ReplyTo: first.Item.Seq}
+	second := post(in)
+	assertReplay := func() {
+		t.Helper()
+		if replay := post(in); replay.Item.ID != second.Item.ID || replay.Turn.ID != second.Turn.ID {
+			t.Fatal("replay diverged")
+		}
+	}
+	assertReplay()
+	if second.Turn.Status != "queued" || second.Turn.AgentID != ids[0] {
+		t.Fatalf("follow-up routing: %+v", second.Turn)
+	}
+	readItems := func() []itemResponse {
+		w := request(mux, "GET", p, "", "owner", "browser")
+		status(t, w, 200)
+		var page struct{ Items []itemResponse }
+		ok(t, json.Unmarshal(w.Body.Bytes(), &page))
+		return page.Items
+	}
+	items := readItems()
+	if len(items) != 3 || itemText(items[1].CrewItem) != in.Text || items[1].ReplyTo != in.ReplyTo ||
+		items[2].Kind != "notice" || items[2].AuthorKind != "system" || items[2].ReplyTo != second.Item.Seq ||
+		itemText(items[2].CrewItem) != "Follow-up received." {
+		t.Fatalf("items while first turn was running: %+v", items)
+	}
+	close(release)
+	waitStatus(t, s, second.Turn.ID, "completed")
+	assertReplay()
+	if items := readItems(); len(items) != 5 || itemText(items[4].CrewItem) != "Follow-up processed." {
+		t.Fatalf("items after both turns completed: %+v", items)
+	}
+}
+
+func TestCrewFollowUpAcknowledgedDuringRoutedAgentsBuild(t *testing.T) {
+	s, _, _, thread, ids := fixture(t, 2)
+	ctx := t.Context()
+	build, err := s.store.AppendItem(ctx, "owner", state.CrewItem{
+		ThreadID: thread.ID, AuthorKind: "agent", AuthorID: ids[1], Kind: "build", OpID: "build:active",
+		Body: jsonBody(state.CrewBuild{SessionID: "active-build", State: "working"}),
+	})
+	ok(t, err)
+	check := func(op, agent string, wantNotice bool) {
+		t.Helper()
+		result, err := s.post(ctx, "owner", thread.ID, postInput{OpID: op, Text: "Check the release", To: []string{agent}})
+		ok(t, err)
+		items, _, err := s.store.CrewItems(ctx, "owner", thread.ID, result.Item.Seq, 2)
+		ok(t, err)
+		if wantNotice {
+			if len(items) != 1 || items[0].Kind != "notice" || items[0].ReplyTo != result.Item.Seq || itemText(items[0]) != "Follow-up received." {
+				t.Fatalf("expected a notice for %q, got %+v", op, items)
+			}
+		} else if len(items) != 0 {
+			t.Fatalf("unexpected notice for %q: %+v", op, items)
+		}
+	}
+	check("other-agent", ids[0], false)
+	check("build-agent", ids[1], true)
+	check("build-agent", ids[1], true)
+	_, err = s.store.AppendItem(ctx, "owner", state.CrewItem{
+		ThreadID: thread.ID, AuthorKind: "system", Kind: "build", OpID: "result:" + build.ID, ReplyTo: build.Seq,
+		Body: jsonBody(state.CrewBuild{SessionID: "active-build", AgentID: ids[1], State: "finished"}),
+	})
+	ok(t, err)
+	check("finished-build", ids[1], false)
+}
+
 func TestCrewPromptUsesMembershipAndMemoriesAtAdmission(t *testing.T) {
 	s, h, mux, thread, ids := fixture(t, 1)
 	peer, err := s.store.SaveCrewAgent(t.Context(), "owner", state.CrewAgent{Name: "Peer"})
@@ -377,7 +481,7 @@ func TestCrewStopRevokesAttemptAndDiscardsLateOutput(t *testing.T) {
 	}
 	items, _, err := s.store.CrewItems(t.Context(), "owner", thread.ID, 0, 10)
 	ok(t, err)
-	if len(items) != 2 {
+	if len(items) != 3 || items[2].Kind != "notice" {
 		t.Fatalf("late item: %+v", items)
 	}
 }

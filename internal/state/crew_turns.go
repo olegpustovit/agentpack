@@ -133,7 +133,7 @@ func (s *Store) AppendItemAndEnqueue(ctx context.Context, account string, item C
 	return s.appendItemAndRoute(ctx, account, item, turn, nil)
 }
 
-func (s *Store) appendItemAndRoute(ctx context.Context, account string, item CrewItem, turn CrewTurn, resolve func(*sql.Tx) (string, error)) (CrewItem, CrewTurn, error) {
+func (s *Store) appendItemAndRoute(ctx context.Context, account string, item CrewItem, turn CrewTurn, resolve func(*sql.Tx, CrewItem) (string, error)) (CrewItem, CrewTurn, error) {
 	var result CrewItem
 	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		var duplicate bool
@@ -147,7 +147,7 @@ func (s *Store) appendItemAndRoute(ctx context.Context, account string, item Cre
 			return err
 		}
 		if resolve != nil {
-			turn.AgentID, err = resolve(tx)
+			turn.AgentID, err = resolve(tx, result)
 			if err != nil {
 				return err
 			}
@@ -245,6 +245,12 @@ func enqueueCrewTurn(ctx context.Context, tx *sql.Tx, account string, t CrewTurn
 	return t, err
 }
 
+func crewThreadRunning(ctx context.Context, tx *sql.Tx, account, thread string) (bool, error) {
+	var running bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_turns WHERE account=? AND thread_id=? AND json_extract(execution,'$.status')='running')", account, thread).Scan(&running)
+	return running, err
+}
+
 func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, now time.Time) (CrewTurn, error) {
 	var t CrewTurn
 	wakeCanceled := false
@@ -272,11 +278,11 @@ func (s *Store) ClaimCrewTurn(ctx context.Context, account, id string, now time.
 			}
 			return crewJSON(ctx, tx, t.CrewTurnExecution, "UPDATE crew_turns SET execution=? WHERE account=? AND id=?", account, id)
 		}
-		var live bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crew_turns WHERE account=? AND thread_id=? AND json_extract(execution,'$.status') IN ('running'))", account, t.ThreadID).Scan(&live); err != nil {
+		running, err := crewThreadRunning(ctx, tx, account, t.ThreadID)
+		if err != nil {
 			return err
 		}
-		if live {
+		if running {
 			return ErrCrewBusy
 		}
 		thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, t.ThreadID))

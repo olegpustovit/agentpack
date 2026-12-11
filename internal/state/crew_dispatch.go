@@ -11,6 +11,8 @@ import (
 
 type crewBindingKey struct{}
 
+const crewFollowUpNoticePrefix = "queued-follow-up:"
+
 // WithCrewBinding fences every crewWrite made on behalf of an MCP attempt.
 func WithCrewBinding(ctx context.Context, b crew.Binding) context.Context {
 	return context.WithValue(ctx, crewBindingKey{}, b)
@@ -74,7 +76,8 @@ func (s *Store) CrewItemByOp(ctx context.Context, account, thread, op string) (C
 }
 
 func (s *Store) CrewTail(ctx context.Context, account, thread string, first, last int64, limit int) ([]CrewItem, error) {
-	return crewList(ctx, s.Reader, scanCrewItem, crewItems+" AND seq>=? AND seq<=? ORDER BY seq DESC LIMIT ?", account, thread, first, last, limit)
+	// Queue acknowledgments belong in the transcript. The thread preview and prompt use the original post.
+	return crewList(ctx, s.Reader, scanCrewItem, crewItems+" AND seq>=? AND seq<=? AND NOT (author_kind='system' AND kind='notice' AND op_id GLOB ?) ORDER BY seq DESC LIMIT ?", account, thread, first, last, crewFollowUpNoticePrefix+"*", limit)
 }
 
 func (s *Store) CrewOpenQuestions(ctx context.Context, account, thread string) ([]CrewItem, error) {
@@ -146,7 +149,7 @@ func crewChainNotice(ctx context.Context, db crewQueryer, account, thread string
 
 // RouteCrewMessage orders a new owner post against the same snapshot used for its append.
 func (s *Store) RouteCrewMessage(ctx context.Context, account string, item CrewItem, choose func([]string, CrewItem, []CrewItem, string) (string, error)) (CrewItem, CrewTurn, error) {
-	return s.appendItemAndRoute(ctx, account, item, CrewTurn{}, func(tx *sql.Tx) (string, error) {
+	return s.appendItemAndRoute(ctx, account, item, CrewTurn{}, func(tx *sql.Tx, saved CrewItem) (string, error) {
 		thread, err := scanCrewThread(tx.QueryRowContext(ctx, crewThreads+" AND id=?", account, item.ThreadID))
 		if err != nil {
 			return "", err
@@ -165,17 +168,47 @@ func (s *Store) RouteCrewMessage(ctx context.Context, account string, item CrewI
 				return "", err
 			}
 		}
-		return choose(item.To, reply, questions, thread.Lead)
+		agent, err := choose(item.To, reply, questions, thread.Lead)
+		if err != nil {
+			return "", err
+		}
+		active, err := crewThreadRunning(ctx, tx, account, saved.ThreadID)
+		if err != nil {
+			return "", err
+		}
+		if !active {
+			active, err = crewActiveBuild(ctx, tx, account, saved.ThreadID, agent)
+		}
+		if err != nil || !active {
+			return agent, err
+		}
+		_, _, err = appendCrewItem(ctx, tx, account, CrewItem{
+			ThreadID: saved.ThreadID, AuthorKind: "system", Kind: "notice",
+			OpID: crewFollowUpNoticePrefix + saved.ID, ReplyTo: saved.Seq,
+			Body: json.RawMessage(`{"text":"Follow-up received."}`),
+		})
+		return agent, err
 	})
+}
+
+// Build result rows can supersede an earlier row for the same session.
+const crewLatestBuild = ` AND NOT EXISTS (SELECT 1 FROM crew_items AS newer WHERE newer.account=crew_items.account AND newer.thread_id=crew_items.thread_id
+    AND newer.kind='build' AND newer.seq>crew_items.seq AND newer.seq<=? AND json_extract(newer.body,'$.session_id')=json_extract(crew_items.body,'$.session_id'))`
+
+func crewActiveBuild(ctx context.Context, tx *sql.Tx, account, thread, agent string) (bool, error) {
+	var active bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crew_items WHERE account=? AND thread_id=? AND kind='build'
+    AND json_type(body,'$.session_id')='text' AND json_extract(body,'$.session_id')<>''
+    AND coalesce(nullif(json_extract(body,'$.agent_id'),''), CASE WHEN author_kind='agent' THEN author_id END)=?
+    AND json_extract(body,'$.state') IN ('unknown','starting','working','needs_you')`+crewLatestBuild+`)`,
+		account, thread, agent, int64(1<<63-1)).Scan(&active)
+	return active, err
 }
 
 // CrewBuildItems returns the most recent visible state of each linked build.
 func (s *Store) CrewBuildItems(ctx context.Context, account, thread string, first, last int64, limit int) ([]CrewItem, error) {
 	return crewList(ctx, s.Reader, scanCrewItem, crewItems+` AND kind='build' AND seq>=? AND seq<=?
-  AND json_type(body,'$.session_id')='text'
-  AND NOT EXISTS (SELECT 1 FROM crew_items AS newer WHERE newer.account=crew_items.account AND newer.thread_id=crew_items.thread_id
-    AND newer.kind='build' AND newer.seq>crew_items.seq AND newer.seq<=? AND json_extract(newer.body,'$.session_id')=json_extract(crew_items.body,'$.session_id'))
-  ORDER BY seq DESC LIMIT ?`, account, thread, first, last, last, limit)
+  AND json_type(body,'$.session_id')='text'`+crewLatestBuild+` ORDER BY seq DESC LIMIT ?`, account, thread, first, last, last, limit)
 }
 
 func (s *Store) CrewPendingBuildRequests(ctx context.Context, account, thread string) (int, error) {
