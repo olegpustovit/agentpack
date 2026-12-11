@@ -76,7 +76,7 @@ func TestDiagnosticsRoutesRequireLoginAndOrigin(t *testing.T) {
 func TestMCPDiagnosticToolsReuseAuthenticatedRoutes(t *testing.T) {
 	h, event := diagnosticGatewayFixture(t)
 	tokens := h.exchange(t, h.codeForm(h.code(t)), 200)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a hang guard; race on a busy host is slow
 	defer cancel()
 	client := mcp.NewClient(&mcp.Implementation{Name: "diagnostics-test", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: h.server.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpBearerTransport{tokens.Access}}}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})

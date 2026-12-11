@@ -135,7 +135,8 @@ func TestInlineHTMLDiscoveryAndExecute(t *testing.T) {
 	}
 
 	const doc = "<!doctype html><title>Results</title><button onclick='this.textContent=42'>Reveal value</button>"
-	code := "const title = 'Results', html = " + string(network.MustRawJSON(doc)) + "; return " + example
+	// The longest yield, so a slow race run still returns the result instead of a running cell.
+	code := "// @exec: {\"yield_time_ms\": 40000}\nconst title = 'Results', html = " + string(network.MustRawJSON(doc)) + "; return " + example
 	if result, msg := callTool(t, client, "execute", map[string]any{"code": code}); result.IsError || msg != `{"shown":true}` {
 		t.Fatalf("execute show: %s", msg)
 	}

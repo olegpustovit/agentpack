@@ -300,7 +300,9 @@ func TestNetworkPackageInstallReloadsSessionsAfterTheRequestEnds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: example\ndescription: Example skill\n---\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// No deadline: under -race the install alone can take seconds. The first worker blocks until cancel,
+	// so an install that waited for reloads would never return.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var restarts atomic.Int32
 	first, second := make(chan struct{}), make(chan struct{})
@@ -343,18 +345,25 @@ func TestNetworkPackageInstallReloadsSessionsAfterTheRequestEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := NewRunner().installNetworkPackage(ctx, root, source, true, ""); err != nil || ctx.Err() != nil {
-		t.Fatalf("install must return before waiting for worker reloads: %v (request: %v)", err, ctx.Err())
+	installed := make(chan error, 1)
+	go func() { installed <- NewRunner().installNetworkPackage(ctx, root, source, true, "") }()
+	select {
+	case err := <-installed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("install must return before waiting for worker reloads")
 	}
 	select {
 	case <-first:
 		cancel()
-	case <-ctx.Done():
+	case <-time.After(time.Minute):
 		t.Fatal("first worker did not receive a reload")
 	}
 	select {
 	case <-second:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("request cancellation prevented the remaining worker from reloading")
 	}
 }

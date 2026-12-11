@@ -45,8 +45,9 @@ func appWorkerFixture(t *testing.T, spec manifest.AppSpec) (*state.Store, string
 }
 
 func TestAppWorkerStopsDuringPrepare(t *testing.T) {
-	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{"printf 'preparing-child\n'; exec sleep 15"}, Run: "touch ran"})
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{"printf 'preparing-child\n'; exec sleep 60"}, Run: "touch ran"})
+	// A hang guard below the prepare sleep, so only /stop can end the prepare in time.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() {
@@ -136,7 +137,8 @@ func TestAppWorkerReadyAfterRestartWithoutPrepare(t *testing.T) {
 	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{"touch prepared"}, Run: "exec '" + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppFixtureChild$", ReadyPath: "/ready"})
 	launch.SkipPrepare = true
 	launch.Plain = map[string]string{"APP_TEST_CHILD": "1"}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	// A hang guard: the app is this race-instrumented test binary, slow to start on a busy host.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() {

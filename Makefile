@@ -65,8 +65,11 @@ lint:
 test:
 	$(GO) test ./...
 
+# internal/gateway runs serially and needs ~35 min under -race, past the default 10 min timeout; it is the long
+# pole, so two packages at a time costs little and keeps race-slowed packages from starving each other's
+# wall-clock bounds. shortcut: drop both flags once internal/gateway runs its tests in parallel.
 race:
-	CGO_ENABLED=1 $(GO) test -race ./...
+	CGO_ENABLED=1 $(GO) test -race -p 2 -timeout 60m ./...
 
 deadcode:
 	@findings=$$($(GO) run golang.org/x/tools/cmd/deadcode@v0.53.0 -filter '/internal/(harness(/.*)?|network|gateway(/.*)?|session|cache)$$' ./cmd/...) || exit $$?; \

@@ -72,7 +72,7 @@ func TestGatewayPasswordEntryThroughTerminal(t *testing.T) {
 				case <-time.After(10 * time.Second): // the command opens state first, which is slow under -race
 					t.Fatal("password prompt missing")
 				}
-				deadline := time.Now().Add(time.Second)
+				deadline := time.Now().Add(time.Minute) // a hang guard; echo goes off right after the prompt
 				for {
 					current, err := term.GetState(int(slave.Fd()))
 					if err != nil {
@@ -95,7 +95,7 @@ func TestGatewayPasswordEntryThroughTerminal(t *testing.T) {
 				if (result.err == nil && result.code == 0) != test.ok {
 					t.Fatalf("result=%+v", result)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(time.Minute): // a hang guard: bcrypt at default cost takes seconds under -race
 				t.Fatal("password command did not finish")
 			}
 			if test.ok {
