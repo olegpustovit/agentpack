@@ -64,10 +64,14 @@ func TestCrewComputerAgentSocket(t *testing.T) {
 		"https://forms.test/signup",
 		"agentpack://forms.test/signup", "agentpack://shop.test/checkout", "agentpack://docs.test/protocol",
 	} {
+		request := `{"action":"app.launch","app":"web","id":1}`
+		if address != "agentpack://start" && address != "agentpack://start/" {
+			request = fmt.Sprintf(`{"action":"app.launch","app":"web","id":1,"url":%q}`, strings.TrimPrefix(address, "agentpack://"))
+		}
 		calls = append(calls, socketCall{
 			tool:    "app_launch",
 			args:    fmt.Sprintf(`{"app":"web","url":%q}`, address),
-			request: fmt.Sprintf(`{"action":"app.launch","app":"web","id":1,"url":%q}`, address),
+			request: request,
 			reply:   `{"id":1,"window":2}`,
 		})
 	}

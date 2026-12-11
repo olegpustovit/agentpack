@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -165,8 +166,16 @@ func addComputerTool[In any](m *Server, server *mcp.Server, cat *catalog, comput
 			if json.Unmarshal(raw, &args) != nil || args == nil || resolved.Validate(args) != nil {
 				return computerFailure("invalid_arguments", "not_sent")
 			}
-			if address, ok := args["url"].(string); ok && address != "" && !computerWebURLAllowed(address) {
-				return computerFailure("invalid_arguments", "not_sent")
+			if address, ok := args["url"].(string); ok && address != "" {
+				address, valid := computerWebAddress(address)
+				if !valid {
+					return computerFailure("invalid_arguments", "not_sent")
+				}
+				if address == "" {
+					delete(args, "url")
+				} else {
+					args["url"] = address
+				}
 			}
 			if action == "screenshot" {
 				if region, ok := args["region"].([]any); ok && (region[2].(float64) <= 0 || region[3].(float64) <= 0) {
@@ -188,17 +197,17 @@ func addComputerTool[In any](m *Server, server *mcp.Server, cat *catalog, comput
 		})
 }
 
-func computerWebURLAllowed(address string) bool {
-	// Match the native Web start page and its offline fixture aliases.
+func computerWebAddress(address string) (string, bool) {
+	// Older desktops open the built-in start page when the URL is omitted and take bare fixture addresses.
 	switch address {
-	case "agentpack://start", "agentpack://start/",
-		"forms.test/signup", "agentpack://forms.test/signup",
-		"shop.test/checkout", "agentpack://shop.test/checkout",
-		"docs.test/protocol", "agentpack://docs.test/protocol":
-		return true
+	case "agentpack://start", "agentpack://start/":
+		return "", true
+	case "forms.test/signup", "shop.test/checkout", "docs.test/protocol",
+		"agentpack://forms.test/signup", "agentpack://shop.test/checkout", "agentpack://docs.test/protocol":
+		return strings.TrimPrefix(address, "agentpack://"), true
 	}
 	target, err := url.Parse(address)
-	return err == nil && (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != "" && target.User == nil
+	return address, err == nil && (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != "" && target.User == nil
 }
 
 func (c crewComputer) call(ctx context.Context, binding crew.Binding, live func(context.Context) bool, line []byte, resultKey string) *mcp.CallToolResult {
