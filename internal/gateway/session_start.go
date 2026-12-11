@@ -559,6 +559,9 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	} else if err := g.applyAgentDefaults(ctx, &info, input.Tools); err != nil {
 		return session.SessionInfo{}, err
 	}
+	if input.crewLink != nil && harnessHasCodeMode(info.Harness) {
+		info.Tools, info.CodeMode = true, true
+	}
 	if input.Worktree != "" && info.AgentSessionID != "" {
 		return session.SessionInfo{}, errResumeOwnFolder
 	}

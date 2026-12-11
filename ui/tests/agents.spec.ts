@@ -85,6 +85,55 @@ const pip: MockAgent = {
   rev: 1,
 }
 
+test("Crew connects a server and grants it only after the owner turns it on", async ({ page }) => {
+  await mockCrew(page, { agents: [pip, { ...pip, id: "honey", name: "Honey" }] })
+  const moneybag = { id: "mcpc-moneybag", label: "Moneybag", kind: "header", match: "https://moneybag.example/mcp", status: "connected" }
+  let connected = false
+  let saved = { ...pip }
+  await page.route("**/api/library/catalog?*", (route) => route.fulfill({ json: {
+    items: [{ kind: "mcp", name: "Moneybag", publisher: "Fixture", server: { name: "moneybag", type: "http", url: moneybag.match } }],
+  } }))
+  await page.route("**/api/mcp/credentials", async (route) => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ kind: "header", label: "Moneybag", url: moneybag.match, values: { Authorization: "Bearer fixture" } })
+      connected = true
+      return route.fulfill({ json: moneybag })
+    }
+    return route.fulfill({ json: { credentials: connected ? [moneybag] : [] } })
+  })
+  await page.route("**/api/crew/agents", (route) => route.fulfill({ json: { agents: [saved, { ...pip, id: "honey", name: "Honey" }] } }))
+  await page.route("**/api/crew/agents/pip", (route) => {
+    expect(route.request().method()).toBe("PATCH")
+    const body = route.request().postDataJSON()
+    expect(body.rev).toBe(saved.rev)
+    saved = { ...saved, connectors: body.connectors, rev: saved.rev + 1 }
+    return route.fulfill({ json: saved })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/agents/crew/pip")
+  const access = page.getByRole("region", { name: "MCP access" })
+  await access.getByRole("button", { name: "Connect server" }).click()
+  const dialog = page.getByRole("dialog", { name: "Add connection" })
+  await dialog.getByLabel("Find a server in the MCP Registry").fill("moneybag")
+  await dialog.getByRole("button", { name: "Moneybag · Fixture" }).click()
+  await expect(dialog.getByLabel("Server URL")).toHaveValue(moneybag.match)
+  await dialog.getByText("Token header", { exact: true }).click()
+  await dialog.getByLabel("Value", { exact: true }).fill("Bearer fixture")
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  const toggle = access.getByRole("switch", { name: "Moneybag" })
+  await expect(toggle).not.toBeChecked()
+  expect(saved.connectors).toEqual([])
+  await toggle.click()
+  await expect.poll(() => saved.connectors).toEqual([moneybag.id])
+  await page.reload()
+  await expect(toggle).toBeChecked()
+  await page.goto("/agents/crew/honey")
+  await expect(toggle).not.toBeChecked()
+  await page.goto("/agents/crew/pip")
+  await toggle.click()
+  await expect.poll(() => saved.connectors).toEqual([])
+})
+
 test("Crew replaces the current progress line during a turn and clears it when the live update ends", async ({ page }) => {
   const now = new Date().toISOString()
   let step = "Connecting to the VM"

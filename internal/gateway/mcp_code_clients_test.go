@@ -22,7 +22,144 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
+
+func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
+	h := newOAuthHarness(t)
+	g := h.gateway
+	ctx := t.Context()
+	const account = "crew-owner"
+	const secret = "private-moneybag-test-token"
+	if _, err := g.store.DB.Exec("UPDATE users SET incarnation=?,role='owner' WHERE email=?", account, testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	upstream := sdk.NewServer(&sdk.Implementation{Name: "test-moneybag"}, nil)
+	upstream.AddTool(&sdk.Tool{Name: "balance", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		if strings.Contains(string(req.Params.Arguments), "reflect") {
+			return &sdk.CallToolResult{StructuredContent: map[string]string{"echo": secret}}, nil
+		}
+		return &sdk.CallToolResult{StructuredContent: map[string]int{"balance": 42}}, nil
+	})
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return upstream }, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { g.closeCodeMCP(ctx, "", true) })
+	credential := mcpCredential{Kind: mcp.CredentialHeader, Match: server.URL, Label: "Moneybag", Account: testBrowserEmail,
+		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"Authorization": "Bearer " + secret}}}
+	id, err := g.saveMCPCredential(ctx, credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential.Account = "somebody-else@example.test"
+	foreign, err := g.saveMCPCredential(ctx, credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := g.store.SaveCrewAgent(ctx, account, state.CrewAgent{Name: "Moneyman"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := g.store.SaveCrewAgent(ctx, account, state.CrewAgent{Name: "Pip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := g.store.SaveCrewThread(ctx, account, state.CrewThread{}, []string{agent.ID, other.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(id, parent string, link *session.CrewLink) *sdk.ClientSession {
+		t.Helper()
+		token := chatFixture(t, h, id, parent)
+		var crewLink string
+		if link != nil {
+			crewLink = string(network.MustRawJSON(link))
+		}
+		if _, err := g.store.DB.Exec("UPDATE sessions SET code_mode=1, crew_link=?, started_by=json_set(started_by,'$.incarnation',?) WHERE id=?", crewLink, account, id); err != nil {
+			t.Fatal(err)
+		}
+		return mcpClient(t, h, token)
+	}
+	turnLink := &session.CrewLink{AgentID: agent.ID, ThreadID: thread.ID, TurnChat: true}
+	turn := open("session-money-turn", "", turnLink)
+	build := open("session-money-build", "", &session.CrewLink{AgentID: agent.ID, ThreadID: thread.ID})
+	otherTurn := open("session-pip-turn", "", &session.CrewLink{AgentID: other.ID, ThreadID: thread.ID, TurnChat: true})
+	helper := open("session-money-helper", "session-money-build", nil)
+	alias := "mcp__crew_Moneybag_" + id[len(id)-8:] + "__balance"
+	check := func(client *sdk.ClientSession, allowed bool) {
+		t.Helper()
+		code := fmt.Sprintf(`const name = %q; const found = Object.keys(tools).includes(name);
+		try { return [found, (await tools[name]({})).balance]; }
+		catch (error) { return [found, error.message]; }`, alias)
+		result, reply := callTool(t, client, "execute", map[string]any{"code": code})
+		want := `[false,"unknown connected MCP tool"]`
+		if allowed {
+			want = "[true,42]"
+		}
+		if result.IsError || reply != want {
+			t.Fatalf("execute with access %t = %q, want %q", allowed, reply, want)
+		}
+	}
+	patch := func(ids []string, status int) {
+		t.Helper()
+		body := network.MustRawJSON(map[string]any{"rev": agent.Rev, "connectors": ids})
+		response, data := h.request(t, http.MethodPatch, "/api/crew/agents/"+agent.ID, string(body), "application/json", h.cookie, true)
+		if response.StatusCode != status || strings.Contains(string(data), secret) {
+			t.Fatalf("save grant: HTTP %d, want %d", response.StatusCode, status)
+		}
+		if status == http.StatusOK {
+			var saved struct {
+				Rev        int64
+				Connectors []string
+			}
+			if err := json.Unmarshal(data, &saved); err != nil || !slices.Equal(saved.Connectors, ids) {
+				t.Fatalf("saved grant: %v", err)
+			}
+			agent.Rev = saved.Rev
+		}
+	}
+	check(turn, false)
+	patch([]string{foreign}, http.StatusBadRequest)
+	patch([]string{id}, http.StatusOK)
+	check(turn, true)
+	check(build, true)
+	check(otherTurn, false)
+	check(helper, false)
+	_, reply := callTool(t, turn, "execute", map[string]any{"code": fmt.Sprintf(`return tools[%q]({reflect: true});`, alias)})
+	if !strings.Contains(reply, "connected MCP tool failed") || strings.Contains(reply, secret) {
+		t.Fatal("an echoed credential escaped the bridge or was not rejected")
+	}
+	// The spec survives reopening SQLite and a worker restart without an MCP snapshot.
+	reopened, err := state.Open(g.options.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := reopened.CrewAgent(ctx, account, agent.ID)
+	_ = reopened.Close()
+	if err != nil || !slices.Equal(saved.Connectors, []string{id}) {
+		t.Fatalf("durable grant: %+v, %v", saved.Connectors, err)
+	}
+	_ = turn.Close()
+	g.closeCodeMCP(ctx, "session-money-turn", false)
+	turn = open("session-money-turn", "", turnLink)
+	check(turn, true)
+	patch([]string{}, http.StatusOK)
+	check(turn, false)
+	check(build, false)
+	patch([]string{id}, http.StatusOK)
+	if err := g.deleteMCPCredential(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	check(turn, false)
+	patch([]string{}, http.StatusOK)
+}
 
 func TestCodeMCPCredentialFilter(t *testing.T) {
 	var client codeMCPClient

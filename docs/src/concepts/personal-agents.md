@@ -40,6 +40,14 @@ The turn chat uses the same workspace and account permission model as an ordinar
 
 Agent responses include `workspace` with the serving machine’s stable `node` ID and absolute `path`. The turn list and receipt include `session_id` when a chat has been linked.
 
+## MCP access
+
+Open the agent in **Crew → MCP access**. Choose a Vault connection, or use **Connect server** to find a Streamable HTTP endpoint in the MCP Registry, choose a configured project endpoint, or enter a URL. Sign in with OAuth or save the server's token header, then turn on the connection for this agent. For example, once you have the Moneybag endpoint and the correct login, turn on its connection on Moneyman’s page.
+
+The grant follows the Crew agent in its turn chats and delegated Builds that use code mode. Agentpack checks the saved grant when listing or calling tools. An existing chat picks up changes after they reach its machine. A missing or disconnected login leaves the grant unavailable. Helpers started as ordinary chats have their own permissions. The gateway holds the login and supplies tools through `execute` and `tool_search`.
+
+Project and package MCP settings still apply in their own workspaces. Use **Packages** on the agent page to manage those definitions, including local command servers. Existing agents start with no Vault connection grants.
+
 ## Crew MCP catalog
 
 The ordinary `/mcp` catalog exposes these tools to chats with a Crew link. Agentpack reads the thread and agent from the authenticated session and checks that the session owns the active turn before applying a Crew tool.

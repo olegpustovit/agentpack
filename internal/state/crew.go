@@ -141,7 +141,7 @@ func (s *Store) CrewAgent(ctx context.Context, account, id string) (CrewAgent, e
 }
 
 func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) (CrewAgent, error) {
-	if strings.TrimSpace(a.Name) == "" || a.BuildsMax < 0 || len(a.Connectors) != 0 {
+	if strings.TrimSpace(a.Name) == "" || a.BuildsMax < 0 || len(a.Connectors) > 64 {
 		return CrewAgent{}, ErrCrewInvalid
 	}
 	if a.Builds == "" {
@@ -150,7 +150,9 @@ func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) 
 	if a.Builds != "never" && a.Builds != "ask" && a.Builds != "auto" {
 		return CrewAgent{}, ErrCrewInvalid
 	}
-	a.Connectors = []string{}
+	a.Connectors = append([]string{}, a.Connectors...)
+	slices.Sort(a.Connectors)
+	a.Connectors = slices.Compact(a.Connectors)
 	if a.Handles == nil {
 		a.Handles = []string{}
 	}
@@ -167,6 +169,9 @@ func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) 
 			if a.Rev != 0 || a.RetiredAt != 0 {
 				return ErrCrewInvalid
 			}
+			if err := validateCrewConnectors(ctx, tx, account, a.Connectors, nil); err != nil {
+				return err
+			}
 			a.ID, a.CreatedAt, a.Rev = rand.Text(), time.Now().UnixMilli(), 1
 			return crewJSON(ctx, tx, a, "INSERT INTO crew_agents(spec,id,account,created_at) VALUES(?,?,?,?)", a.ID, account, a.CreatedAt)
 		}
@@ -177,10 +182,31 @@ func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) 
 		if old.Rev != a.Rev || old.RetiredAt != 0 {
 			return ErrCrewConflict
 		}
+		if err := validateCrewConnectors(ctx, tx, account, a.Connectors, old.Connectors); err != nil {
+			return err
+		}
 		a.CreatedAt, a.RetiredAt = old.CreatedAt, 0
 		return updateCrewAgent(ctx, tx, &a)
 	})
 	return a, err
+}
+
+// Removed connections may stay in a saved spec until the owner clears them.
+func validateCrewConnectors(ctx context.Context, tx *sql.Tx, account string, ids, existing []string) error {
+	for _, id := range ids {
+		if slices.Contains(existing, id) {
+			continue
+		}
+		var found int
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM mcp_credentials JOIN users ON users.email=mcp_credentials.account WHERE users.incarnation=? AND mcp_credentials.id=? AND kind IN ('header','oauth') AND match<>''", account, id).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrCrewInvalid
+		}
+		if err != nil {
+			return fmt.Errorf("validate crew MCP connection: %w", err)
+		}
+	}
+	return nil
 }
 
 func updateCrewAgent(ctx context.Context, tx *sql.Tx, a *CrewAgent) error {

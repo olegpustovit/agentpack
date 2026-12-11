@@ -1,10 +1,15 @@
-import { Pending, RowSkeleton, Working } from "@/components/kit/feedback"
-import { Fragment, type ReactNode } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { LoadError, Pending, RowSkeleton, Working } from "@/components/kit/feedback"
+import { Sheet } from "@/components/kit/overlays"
+import { Fragment, useState, type ReactNode } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { identityQuery, useMachines } from "@/features/machines/queries"
+import { identityQuery, useMachineQueries, useMachines } from "@/features/machines/queries"
+import { useEventsConnected } from "@/features/events/use-events"
+import { AddConnection } from "@/features/settings/connections-pane"
+import { connectionsQuery, installedServers, serverName, waitForSignIn } from "@/features/settings/connections-model"
 import { hero, meta, pane, pick, quiet, word } from "@/features/sessions/galley"
-import { Group } from "@/features/system/row"
+import { Group, OnOff, Row, Word } from "@/features/system/row"
+import { projectsQuery } from "@/features/sessions/queries"
 import { useCrewThreads } from "@/features/threads/queries"
 import { LOCAL, traceOf } from "@/lib/api"
 import { harnessName, shortAge } from "@/lib/format"
@@ -12,7 +17,7 @@ import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
 import { Crew } from "./crew"
 import { Ledger, yours } from "./ledger"
-import { crewErrorText, projectLabel, useCrewAgents, useCrewWakes, useRunWake, useUpdateWake, wakeWhen, type CrewAgent, type CrewWake } from "./queries"
+import { crewErrorText, projectLabel, useCrewAgents, useCrewWakes, useRunWake, useUpdateAgent, useUpdateWake, wakeWhen, type CrewAgent, type CrewWake } from "./queries"
 
 function formatStamp(value: string | undefined, now: number): string | undefined {
   if (!value) return undefined
@@ -37,7 +42,6 @@ function Charter({ agent, machineName }: { agent: CrewAgent; machineName: (id: s
       {agent.exclude_projects.map((key) => <div key={key}>Excluding {projectLabel(key)}</div>)}
       {agent.exclude_machines.map((nodeId) => <div key={nodeId}>Excluding {machineName(nodeId)}</div>)}
     </>],
-    ["Connectors", agent.connectors.join(", ")],
     ["Coding agent", [agent.harness ? harnessName(agent.harness) : "Auto", agent.model].filter(Boolean).join(" · ")],
   ]
   return (
@@ -88,7 +92,63 @@ function TriggerRow({ wake, now }: { wake: CrewWake; now: number }) {
   )
 }
 
-export function AgentPage({ id }: { id: string }) {
+function MCPAccess({ agent, login }: { agent: CrewAgent; login?: string }) {
+  const [adding, setAdding] = useState(false)
+  const [loginSince] = useState(Date.now)
+  const connections = useQuery(connectionsQuery(useEventsConnected()))
+  const machines = useMachines()
+  const projects = useMachineQueries(projectsQuery, adding)
+  const installed = installedServers(machines.flatMap((machine) => projects.byMachine[machine.id]?.data ?? []))
+  const update = useUpdateAgent()
+  const client = useQueryClient()
+  const outcome = useQuery({
+    queryKey: ["crew-mcp-login", login],
+    enabled: Boolean(login),
+    retry: false,
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const id = await waitForSignIn(login ?? "", AbortSignal.any([signal, AbortSignal.timeout(60_000)]))
+      await client.invalidateQueries({ queryKey: ["mcp-credentials"] })
+      return id
+    },
+  })
+  const remote = (connections.data?.credentials ?? []).filter((connection) => connection.match && (connection.kind === "oauth" || connection.kind === "header"))
+  const missing = connections.data ? agent.connectors.filter((id) => !remote.some((connection) => connection.id === id)) : []
+  function setAccess(id: string, enabled: boolean) {
+    if (update.isPending || agent.pending) return
+    const connectors = enabled ? [...agent.connectors, id] : agent.connectors.filter((value) => value !== id)
+    update.mutate({ id: agent.id, patch: { rev: agent.rev, connectors } })
+  }
+  return (
+    <Group title="MCP access" action={<Word onClick={() => setAdding(true)}>Connect server</Word>}>
+      <p className={meta}>Allow Vault connections in {agent.name}’s Crew chats and builds. Project packages have their own settings.</p>
+      {login && outcome.isFetching && <Working label="Finishing MCP sign-in" since={loginSince} />}
+      {login && outcome.isSuccess && <p role="status" className={meta}>Connection saved. Turn it on below to grant access.</p>}
+      {login && outcome.isError && <p role="alert" className={meta}>Sign-in did not finish. Choose Connect server to try again.</p>}
+      {connections.error && <LoadError what="MCP connections" error={connections.error} retry={() => void connections.refetch()} />}
+      {connections.isPending && <RowSkeleton className="px-0" />}
+      {connections.data && remote.length === 0 && <Row label="No remote connections" />}
+      <ul>
+        {remote.map((connection) => {
+          const enabled = agent.connectors.includes(connection.id)
+          const needsLogin = connection.status === "needs_login"
+          const name = connection.label || serverName(connection.match)
+          return <li key={connection.id}><Row label={name} note={needsLogin ? "Sign-in required" : serverName(connection.match)} lead>
+            {needsLogin && <a className={word} href="/settings/connections">Manage sign-in</a>}
+            {(enabled || !needsLogin) && <OnOff label={name} on={enabled} busy={update.isPending} onChange={(on) => setAccess(connection.id, on)} />}
+          </Row></li>
+        })}
+        {missing.map((id) => <li key={id}><Row label="Connection unavailable"><Word onClick={() => setAccess(id, false)}>Remove grant</Word></Row></li>)}
+      </ul>
+      <Sheet open={adding} onOpenChange={setAdding}>
+        {adding && <AddConnection callbackURL={connections.data?.callbackURL ?? ""} initialURL="" remote={remote} installed={installed}
+          crewReturn={"/agents/crew/" + encodeURIComponent(agent.id)} onDone={() => setAdding(false)} />}
+      </Sheet>
+    </Group>
+  )
+}
+
+export function AgentPage({ id, login }: { id: string; login?: string }) {
   const agents = useCrewAgents()
   const { allAgents, isPending } = agents
   const wakeQuery = useCrewWakes()
@@ -125,6 +185,7 @@ export function AgentPage({ id }: { id: string }) {
         </div>
         {agent && <div className="ledger">
           <Group title="Charter"><Charter agent={agent} machineName={machineName} /></Group>
+          {agent.rev > 0 && !agent.retired_at && <MCPAccess agent={agent} login={login} />}
           {(wakeQuery.isPending || (!wakeQuery.data && wakeQuery.error) || own.length > 0) && (
             <Group title="Triggers">
               {wakeQuery.isPending && <RowSkeleton className="px-0" />}

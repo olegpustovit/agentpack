@@ -15,7 +15,8 @@ import { patchQuery } from "@/lib/query-client"
 import { hud } from "@/lib/hud"
 import { useMachineQueries, useMachines } from "@/features/machines/queries"
 import { projectsQuery } from "@/features/sessions/queries"
-import { connectionsQuery, installedServers, loginsFor, serverName, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
+import { catalogQuery, useSettled } from "@/features/sessions/package-queries"
+import { connectionsQuery, installedServers, loginsFor, serverName, signIn, signInOutcome, startSignIn, type Connection, type InstalledServer } from "./connections-model"
 import { SignInSheet, VaultAgents } from "./vault-agents"
 import { Group, Word, Row, RowWord, Slot } from "@/features/system/row"
 import { harnessName } from "@/lib/format"
@@ -371,7 +372,7 @@ function RevokeAll() {
 type Method = "oauth" | "header" | "env"
 type ConnectionDraft = { method: Method; url: string; label: string; clientID: string; clientSecret: string; header: string; value: string; variable: string }
 
-function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: { callbackURL: string; initialURL: string; remote: Connection[]; installed: InstalledServer[]; onDone: () => void }) {
+export function AddConnection({ callbackURL, initialURL, remote, installed, onDone, crewReturn }: { callbackURL: string; initialURL: string; remote: Connection[]; installed: InstalledServer[]; onDone: () => void; crewReturn?: string }) {
   const queryClient = useQueryClient()
   const [method, setMethod] = useState<Method>("oauth")
   const [url, setURL] = useState(initialURL)
@@ -385,6 +386,7 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
   const add = useIntent({
     scope: addingConnection,
     request: async ({ method, url, label, clientID, clientSecret, header, value, variable }: ConnectionDraft) => {
+      if (method === "oauth" && crewReturn) return signIn({ url, label, client_id: clientID, client_secret: clientSecret, return_to: crewReturn })
       const modules = installed.find((server) => server.url === url.trim().replace(/\/+$/, ""))?.modules
       if (method === "oauth") return openConnectionsLogin({ url, label, client_id: clientID, client_secret: clientSecret, modules })
       if (method === "env") await api("/api/mcp/credentials", { body: { kind: "env", label, values: { [variable]: value } } })
@@ -400,7 +402,7 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
   })
   const taken = loginsFor(url.trim().replace(/\/+$/, ""), remote).map((connection) => connection.label)
   // Saving under an existing label replaces that login (it is how Reconnect works), so a second login needs its own name.
-  const duplicate = method === "oauth" && taken.length > 0 && (!label.trim() || taken.includes(label.trim()))
+  const duplicate = (method === "oauth" || method === "header" && Boolean(crewReturn)) && taken.length > 0 && (!label.trim() || taken.includes(label.trim()))
   function submit(event: FormEvent) {
     event.preventDefault()
     setTried(true)
@@ -410,7 +412,8 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
   return (
     <SheetContent>
       <SheetTitle>{initialURL ? "Add login" : "Add connection"}</SheetTitle>
-      <SheetDescription>{initialURL ? `Create another sign-in for ${serverName(initialURL)}.` : "Choose how agents on the mesh can use this server."}</SheetDescription>
+      <SheetDescription>{crewReturn ? "Save the login, then turn on access for this agent." : initialURL ? `Create another sign-in for ${serverName(initialURL)}.` : "Choose how agents on the mesh can use this server."}</SheetDescription>
+      {crewReturn && <RegistryServerPicker onPick={(name, endpoint) => { setLabel(name); setURL(endpoint) }} />}
       <form className="flex flex-col gap-(--s4)" onSubmit={submit}>
         <FieldGrid>
           <Field>
@@ -424,7 +427,7 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
             }}>
               <SegmentedControlItem value="oauth">Sign in</SegmentedControlItem>
               <SegmentedControlItem value="header">Token header</SegmentedControlItem>
-              <SegmentedControlItem value="env">Variable</SegmentedControlItem>
+              {!crewReturn && <SegmentedControlItem value="env">Variable</SegmentedControlItem>}
             </SegmentedControl>
           )}
           {method !== "env" && (
@@ -481,5 +484,31 @@ function AddConnection({ callbackURL, initialURL, remote, installed, onDone }: {
         </SheetActions>
       </form>
     </SheetContent>
+  )
+}
+
+function RegistryServerPicker({ onPick }: { onPick: (name: string, url: string) => void }) {
+  const [text, setText] = useState("")
+  const [since, setSince] = useState(Date.now)
+  const search = useSettled(text.trim())
+  const enabled = search.length >= 2 && search === text.trim()
+  const catalog = useQuery({ ...catalogQuery(search), enabled })
+  const results = enabled && !catalog.isPlaceholderData
+    ? (catalog.data?.items ?? []).flatMap((item) => item.server?.type === "http" && item.server.url
+      ? [{ name: item.name, publisher: item.publisher, url: item.server.url }]
+      : []).slice(0, 5)
+    : []
+  return (
+    <Field>
+      <FieldLabel htmlFor="crew-mcp-search">Find a server in the MCP Registry</FieldLabel>
+      <Input id="crew-mcp-search" value={text} onChange={(event) => { setText(event.target.value); setSince(Date.now()) }} />
+      {enabled && (catalog.isError || catalog.data?.sources.some((source) => source.name === "MCP Registry" && source.error))
+        ? <p role="status">Registry unavailable. Enter the server URL below.</p>
+        : enabled && (catalog.isPending || catalog.isPlaceholderData) ? <Working label="Searching registry" since={since} />
+        : enabled && results.length === 0 ? <p role="status">No matching remote servers.</p> : null}
+      {results.length > 0 && <ul>{results.map((result) => (
+        <li key={result.url}><Word onClick={() => { onPick(result.name, result.url); setText("") }}>{result.name} · {result.publisher}</Word></li>
+      ))}</ul>}
+    </Field>
   )
 }
