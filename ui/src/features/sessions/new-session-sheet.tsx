@@ -22,7 +22,7 @@ import {
 import { SessionGitSelect } from "@/features/git-identities/commits-as"
 import { MACHINE } from "@/features/git-identities/model"
 import { isFolderPath } from "./folder-path"
-import { useMachineQueries, useMachines, useReplicatedQueries } from "@/features/machines/queries"
+import { compareAgentpackVersions, useAgentpackVersions, useMachineQueries, useMachines, useReplicatedQueries } from "@/features/machines/queries"
 import { agentsQuery } from "@/features/agents/queries"
 import { atQuery, commandSpans, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "@/features/conversation/composer-hints"
 import { ComposerHintsMenu, insertComposerHint } from "@/features/conversation/composer-hints-menu"
@@ -211,6 +211,9 @@ export function NewChat(props: {
     ? machines.find((machine) => machine.id === targetMachine)
     : online.find((machine) => machine.id === machineFilter) ?? online.find((machine) => machine.id === LOCAL) ?? online[0]
   const githubSelection = useGithubSelection({ repo: fromGithub ? githubRepo : null, machine: githubMachine })
+  // An older gateway would ignore the packages and start without them, so it offers none.
+  const targetVersion = useAgentpackVersions()(githubMachine?.id ?? LOCAL).version
+  const packagesSupported = !targetVersion || compareAgentpackVersions(targetVersion, "0.14.15") >= 0
   // GitHub reuses the same place/row plumbing as Recent, pointed at the checkout path.
   const checkoutPath = githubSelection.checkout?.path
   const githubPlace: ProjectPlace | undefined = fromGithub && githubRepo && githubMachine ? {
@@ -427,7 +430,7 @@ export function NewChat(props: {
       gitIdentity: gitPick === MACHINE ? "" : gitPick,
       github: githubSelection.start,
       githubReuse: githubSelection.checkout?.reuse,
-      packages: folderReady || view !== "chat" ? undefined : packagePicks,
+      packages: folderReady || view !== "chat" || !packagesSupported ? undefined : packagePicks,
     })
   }
 
@@ -671,7 +674,7 @@ export function NewChat(props: {
                   <button type="button" aria-label="Attach files" onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
                   <PermissionControl config={config} needsUpdate={false} />
                   <ModelEffortControl config={config} harness={harnessId} needsUpdate={false} />
-                  {!folderReady && <StartPackages picks={packagePicks} onChange={setPackagePicks} />}
+                  {!folderReady && packagesSupported && <StartPackages picks={packagePicks} onChange={setPackagePicks} />}
                 </>}
                 {modes.length > 1 && (
                   <Picker label="Mode" className={cn(quiet, underlined)} value={modeValue === "default" ? "Default mode" : modeValue} current={modeValue}
