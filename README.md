@@ -8,7 +8,7 @@ Pin skills, plugins, and MCP servers for your coding agents. Agentpack stages th
 
 ### macOS app
 
-[Download Agentpack for macOS](https://github.com/olegpustovit/agentpack/releases/download/v0.14.9/agentpack_0.14.9_darwin_universal.dmg). The universal DMG supports Apple silicon and Intel Macs running macOS 13 or later. Drag **Agentpack** into **Applications**, open it, and click **Start Gateway**.
+[Download Agentpack for macOS](https://github.com/olegpustovit/agentpack/releases/download/v0.14.10/agentpack_0.14.10_darwin_universal.dmg). The universal DMG supports Apple silicon and Intel Macs running macOS 13 or later. Drag **Agentpack** into **Applications**, open it, and click **Start Gateway**.
 
 ### Command line
 
