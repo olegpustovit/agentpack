@@ -178,6 +178,5 @@ _ship:
 	git add internal/cli/run.go integration/cli_test.go integration/installer_test.go README.md scripts/agentpack-installer.sh scripts/agentpack-installer.ps1; \
 	git commit -m "chore(release): v$$v"; \
 	git tag -a "v$$v" -m "v$$v"; \
-	git push origin "$(RELEASE_BRANCH)"; \
-	git push origin "v$$v"; \
+	git push --atomic origin "$(RELEASE_BRANCH)" "v$$v"; \
 	echo "Pushed v$$v — GoReleaser CI will publish binaries, checksums, the Homebrew cask, and the GitHub release."
