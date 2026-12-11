@@ -211,6 +211,15 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
               onChange={(event) => set({ instructions: event.target.value })} className={cn(field, "block h-24 resize-none py-(--s3)")} />
           </Row>
         </div>
+        <div className="flex items-center gap-(--s6) pt-(--s4)">
+          <Crew seed={draft.seed} traits={draft.traits} size={120} label={draft.name || saved.name} />
+          <div className="flex min-w-0 flex-1 flex-col items-start">
+            <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={word}>Shuffle</button>
+            <Choose label="Body" value={nearest(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
+            <Choose label="Eyes" value={nearest(EYES)} options={words(Object.keys(EYES))} onPick={(key) => trait(EYES[key as keyof typeof EYES])} />
+            <Choose label="Mouth" value={look.mouth} options={words(MOUTHS)} onPick={(mouth) => trait({ mouth: mouth as (typeof MOUTHS)[number] })} />
+          </div>
+        </div>
         <details>
           <summary className={cn(word, "list-none [&::-webkit-details-marker]:hidden")}>More</summary>
           <div className="flex flex-col gap-(--s2) pt-(--s2)">
@@ -249,15 +258,6 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
             <Row label="Done when">
               <input aria-label="Done when" value={draft.done_when} onChange={(event) => set({ done_when: event.target.value })} className={cn(field, "h-(--ctl)")} />
             </Row>
-            <div className="flex items-center gap-(--s6) pt-(--s4)">
-              <Crew seed={draft.seed} traits={draft.traits} size={120} label={draft.name || saved.name} />
-              <div className="flex min-w-0 flex-1 flex-col items-start">
-                <button type="button" onClick={() => set({ seed: randomSeed(), traits: {} })} className={word}>Shuffle</button>
-                <Choose label="Body" value={nearest(BODY)} options={words(Object.keys(BODY))} onPick={(key) => trait(BODY[key as keyof typeof BODY])} />
-                <Choose label="Eyes" value={nearest(EYES)} options={words(Object.keys(EYES))} onPick={(key) => trait(EYES[key as keyof typeof EYES])} />
-                <Choose label="Mouth" value={look.mouth} options={words(MOUTHS)} onPick={(mouth) => trait({ mouth: mouth as (typeof MOUTHS)[number] })} />
-              </div>
-            </div>
           </div>
         </details>
         <div className="flex items-center gap-(--s5)">

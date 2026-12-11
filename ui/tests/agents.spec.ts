@@ -397,6 +397,30 @@ test("start thread and send a message with @mention", async ({ page }) => {
   expect(mentionPost.op_id).toMatch(/^[0-9a-f]{32}$/)
 })
 
+test("thread row settings open the right agent with name and appearance controls", async ({ page }) => {
+  const now = new Date().toISOString()
+  await mockCrew(page, {
+    agents: [pip, honey],
+    threads: [{
+      id: "weekly", title: "Weekly release", lead: "pip", project_key: "", members: ["pip", "honey"],
+      asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now,
+    }],
+  })
+  await page.goto("/agents/t/weekly")
+  const row = page.getByRole("navigation", { name: "Threads" }).getByRole("link", { name: /Weekly release/ })
+  const menu = page.getByRole("menu", { name: "Context actions" })
+  await row.click({ button: "right" })
+  await expect(menu.getByRole("menuitem", { name: "Copy link" })).toBeVisible()
+  await expect(menu.getByRole("menuitem", { name: "Pip settings…" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(row).toBeFocused()
+  await row.press("Shift+F10")
+  await menu.getByRole("menuitem", { name: "Honey settings…" }).click()
+  await expect(page).toHaveURL((url) => url.pathname === "/agents/crew/honey")
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Honey")
+  await expect(page.getByRole("button", { name: "Shuffle", exact: true })).toBeVisible()
+})
+
 test("approve memory, answer build request, and open turn receipt", async ({ page }) => {
   const now = new Date().toISOString()
   const crew = await mockCrew(page, {

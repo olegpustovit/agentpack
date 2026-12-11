@@ -15,10 +15,10 @@ export type ContextAction = {
 const actionsByEvent = new WeakMap<Event, { items: ContextAction[]; source: HTMLElement }>()
 
 // A child region can supply actions without mounting a menu instance for every row.
-export function contextActions(items: () => ContextAction[]) {
+export function contextActions(items: (event: MouseEvent<HTMLElement>) => ContextAction[]) {
   return {
     onContextMenu(event: MouseEvent<HTMLElement>) {
-      if (!actionsByEvent.has(event.nativeEvent)) actionsByEvent.set(event.nativeEvent, { items: items(), source: event.currentTarget })
+      if (!actionsByEvent.has(event.nativeEvent)) actionsByEvent.set(event.nativeEvent, { items: items(event), source: event.currentTarget })
     },
   }
 }
