@@ -15,7 +15,7 @@ import { agentsQuery } from "@/features/agents/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
 import { projectDirectory } from "@/features/sessions/git"
-import { buildList, sessionLabel } from "@/features/sessions/group"
+import { buildList, lastActivity, sessionLabel } from "@/features/sessions/group"
 import { Picker } from "@/features/sessions/picker"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
@@ -25,7 +25,7 @@ import { ApiError, LOCAL, traceOf } from "@/lib/api"
 import { newIntentID } from "@/lib/intent"
 import { basename, harnessName, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { mentioned } from "./context"
+import { mentioned, referenceHints, tagSessionIds, type SessionRef } from "./context"
 import { Face, Faces } from "./faces"
 import { Inspector } from "./inspector"
 import {
@@ -345,6 +345,19 @@ function Conversation({ threadId }: { threadId: string }) {
     return machines.find((m) => m.id === nodeId)?.name ?? nodeId
   }
 
+  const { sessions } = useListedSessions()
+  const sessionRefs = sessions.map((session): SessionRef => {
+    const state = sessionGlyphState(session)
+    return {
+      id: session.id,
+      node: session.machine === LOCAL && identity ? identity.node.id : session.machine,
+      label: sessionLabel(session),
+      detail: [state === "needsYou" ? "needs you" : state === "running" ? "working" : "", basename(projectDirectory(session)), session.machineName].filter(Boolean).join(" · "),
+      attention: state === "needsYou" ? 0 : state === "running" ? 1 : 2,
+      at: Date.parse(lastActivity(session) ?? "") || 0,
+    }
+  })
+
   const asks = openAsks(items)
   const firstLabel = agents.length > 1 && lead ? `${lead.name}, lead` : lead?.name ?? ""
   const named = mentioned(draft, agents)
@@ -434,7 +447,7 @@ function Conversation({ threadId }: { threadId: string }) {
                 {loadOlder.isPending && <RowSkeleton className="flex-1" />}
               </div>
             )}
-            <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests
+            <ThreadView items={viewItems} machine={LOCAL} sessionId={thread.id} pinRequests mentions={allAgents}
               onQuote={unavailable ? undefined : (text) => {
                 setDraft(draft + (draft ? "\n\n" : "") + quoteMessage(text) + "\n")
                 inputRef.current?.focus()
@@ -535,7 +548,8 @@ function Conversation({ threadId }: { threadId: string }) {
         </div>
 
         <Composer composer={{ ...composer, send: { mutate: send } }} machine={LOCAL} sessionId={thread.id} parent={idleThread} commands={[]}
-          starting={false} needsUpdate={unavailable} threadScrollRef={scrollRef} stickToBottomRef={stickRef} mentions={agents.map((agent) => agent.name)}
+          starting={false} needsUpdate={unavailable} threadScrollRef={scrollRef} stickToBottomRef={stickRef} mentions={(before) => referenceHints(before, agents.map((agent) => agent.name), sessionRefs)}
+          tagPaste={(text) => tagSessionIds(text, (id) => sessionRefs.find((ref) => ref.id === id))}
           to={<span className="flex shrink-0 items-center gap-(--s2)">To{" "}
             {agents.length > 1 && !named.length ? (
               <Picker label="To" className={underlined} value={addressee} current={to}

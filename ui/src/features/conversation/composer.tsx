@@ -30,7 +30,6 @@ import { ContextMeter } from "./context-meter"
 import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
-import { mentionHints } from "@/features/threads/context"
 import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
 import { filesFromClipboard, isPreviewImage, promptRequest } from "./composer-attach"
 
@@ -307,7 +306,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
 export function Composer({
   composer, machine, sessionId, info, parent, history, chatConfig, commands, compact, contextReport,
   starting, needsUpdate, stopping, onFork, onSwitchTerminal, onGoalCommand,
-  threadScrollRef, stickToBottomRef, children, to, mentions,
+  threadScrollRef, stickToBottomRef, children, to, mentions, tagPaste,
 }: {
   /** A chat's useComposer, or an agent thread's draft with its own send. */
   composer: ReturnType<typeof useComposerDraft> & { send: { mutate: (input: SendInput) => void } }
@@ -320,8 +319,10 @@ export function Composer({
   /** Absent in an agent thread, which shows `to` instead of the model controls. */
   chatConfig?: ReturnType<typeof useChatConfig>
   to?: ReactNode
-  /** An agent thread's members: @ completes their names instead of files. */
-  mentions?: string[]
+  /** An agent thread's @ picker (members and sessions) in place of files. */
+  mentions?: (beforeCaret: string) => ComposerHint[]
+  /** Pasted text with known references tagged, or undefined to paste it as it is. */
+  tagPaste?: (text: string) => string | undefined
   commands: AgentCommand[]
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
@@ -434,7 +435,7 @@ export function Composer({
   const beforeCaret = draft.slice(0, caretAt)
   // An agent thread runs no gateway commands.
   const slashHints = filterSlashHints(beforeCaret, commands, { includeGateway: !mentions }).filter((hint) => hint.value !== "/fork" || onFork)
-  const atHints = mentions ? mentionHints(beforeCaret, mentions) : filterAtHints(beforeCaret, diffPaths)
+  const atHints = mentions ? mentions(beforeCaret) : filterAtHints(beforeCaret, diffPaths)
   const spans = draft.includes("/") ? commandSpans(draft, commands, { includeGateway: !mentions }) : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))
@@ -548,6 +549,17 @@ export function Composer({
                   if (files.length > 0) {
                     event.preventDefault()
                     if (!needsUpdate) attachFiles(files)
+                    return
+                  }
+                  const tagged = tagPaste?.(event.clipboardData.getData("text/plain"))
+                  if (!tagged) return
+                  event.preventDefault()
+                  // insertText keeps the paste on the field's own undo stack and fires onChange.
+                  const field = event.currentTarget
+                  if (!document.execCommand("insertText", false, tagged)) {
+                    field.setRangeText(tagged, field.selectionStart, field.selectionEnd, "end")
+                    setDraft(field.value)
+                    setCaret({ draft: field.value, at: field.selectionStart })
                   }
                 }}
                 onKeyDown={(event) => {

@@ -5,7 +5,11 @@ import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, t
 import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { Button } from "@/components/ui/button"
 import { Working } from "@/components/kit/feedback"
+import { useQuery } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { LOCAL } from "@/lib/api"
+import { identityQuery } from "@/features/machines/queries"
+import { messageParts } from "@/features/threads/context"
 import { useCopied } from "@/lib/hud"
 import { SignInCard } from "@/features/agents/sign-in"
 import { cn } from "@/lib/utils"
@@ -49,6 +53,7 @@ function UserMessageBody({
   onQuote,
   onFork,
   onOpenChat,
+  mentions,
 }: {
   data: unknown
   machine: string
@@ -56,6 +61,7 @@ function UserMessageBody({
   onQuote?: (text: string) => void
   onFork?: () => void
   onOpenChat?: (from: PromptFrom) => void
+  mentions?: Mention[]
 }) {
   const body = data as UserMessagePayload
   const text = promptText(body)
@@ -87,12 +93,30 @@ function UserMessageBody({
       {text ? (
         <MessageContextMenu text={text} onQuote={onQuote} onFork={onFork}>
           <p data-slot="user-bubble" className="w-full text-(length:--t-body) leading-[1.55] font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {text}
+            <MessageText text={text} mentions={mentions} />
           </p>
         </MessageContextMenu>
       ) : null}
     </div>
   )
+}
+
+type Mention = { id: string; name: string }
+
+// @member mentions and session tags as links; the session page applies its own access checks.
+function MessageText({ text, mentions = [] }: { text: string; mentions?: Mention[] }) {
+  const parts = messageParts(text, mentions)
+  return parts.length === 1 && !parts[0]!.agent && !parts[0]!.session ? text : <TaggedText parts={parts} />
+}
+
+function TaggedText({ parts }: { parts: ReturnType<typeof messageParts> }) {
+  const identity = useQuery(identityQuery).data
+  return parts.map((part, index) => part.session ? (
+    <Link key={index} to="/sessions/$machine/$sessionId" className="underline decoration-1 underline-offset-4 hover:bg-(--press)"
+      params={{ machine: part.node === identity?.node.id ? LOCAL : part.node!, sessionId: part.session }}>{part.text}</Link>
+  ) : part.agent ? (
+    <Link key={index} to="/agents/crew/$id" params={{ id: part.agent }} className="font-[750] hover:bg-(--press)">{part.text}</Link>
+  ) : part.text)
 }
 
 function safeLink(uri?: string): string | undefined {
@@ -722,6 +746,7 @@ function ThreadItemView({
   onSignedIn,
   onRetryStart,
   onOpenChat,
+  mentions,
   last,
   streaming,
   fresh,
@@ -738,6 +763,7 @@ function ThreadItemView({
   onSignedIn?: () => void
   onRetryStart?: (trace: string | null) => void
   onOpenChat?: (from: PromptFrom) => void
+  mentions?: Mention[]
   last?: boolean
   streaming?: boolean
   fresh?: boolean
@@ -746,7 +772,7 @@ function ThreadItemView({
   switch (item.kind) {
     case "user_message_chunk": {
       // A sent message looks the same before and after the agent records it.
-      return <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} />
+      return <UserMessageBody data={item.data} machine={machine} sessionId={sessionId} onQuote={onQuote} onFork={onFork} onOpenChat={onOpenChat} mentions={mentions} />
     }
     case "agent_message_chunk": {
       const attachments = chunkAttachments(item.data as TextChunkPayload)
@@ -972,6 +998,7 @@ export function ThreadView({
   pinRequests,
   retry: liveRetry,
   custom,
+  mentions,
 }: {
   readOnly?: boolean
   agent?: string
@@ -1005,6 +1032,8 @@ export function ThreadView({
   retry?: LiveRetry
   /** Draws kinds only the caller knows: an agent thread's name lines and builds. */
   custom?: (item: ThreadItem) => ReactNode
+  /** An agent thread's agents: their @mentions in sent messages link to them. */
+  mentions?: Mention[]
 }) {
   const retry = latestUserPrompt(items) && onRetry ? onRetry : undefined
   const lastAgent = items.findLast((item) => item.kind === "agent_message_chunk")
@@ -1166,6 +1195,7 @@ export function ThreadView({
           onSignedIn={entry === signIn ? onSignedIn : undefined}
           onRetryStart={entry === startFailure ? onRetryStart : undefined}
           onOpenChat={onOpenChat}
+          mentions={mentions}
           last={isLastAgent && !working}
           streaming={isLastAgent && working}
           fresh={fresh(entry)}

@@ -65,7 +65,7 @@ export function ComposerHintsMenu({
           <div key={hint.value}>
             {(index === 0 || heading) && (
               <p className="px-(--s3) pt-(--s1) pb-(--s1) text-(length:--fs-xs) text-(--fg3)">
-                {hint.source === "gateway" ? "Gateway" : hint.source === "agent" ? agentName ?? title : title}
+                {hint.source === "gateway" ? "Gateway" : hint.source === "agent" ? agentName ?? title : hint.source === "session" ? "Sessions" : title}
               </p>
             )}
             <button
@@ -80,7 +80,7 @@ export function ComposerHintsMenu({
             >
               <span className="flex min-w-0 items-baseline gap-(--s3)">
                 <code className="font-(family-name:--mono) text-(length:--fs-xs) text-(--fg)">
-                  {hint.value.startsWith("/") ? <Match value={hint.value} query={query} /> : hint.value}
+                  {hint.value.startsWith("/") ? <Match value={hint.value} query={query} /> : hint.label ?? hint.value}
                 </code>
                 {hint.hint && <span className="truncate font-(family-name:--mono) text-(length:--fs-xs) text-(--fg3)">{`<${hint.hint}>`}</span>}
               </span>

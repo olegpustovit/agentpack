@@ -1,4 +1,4 @@
-export type ComposerHint = { value: string; description: string; hint?: string; source?: "agent" | "gateway" }
+export type ComposerHint = { value: string; description: string; hint?: string; label?: string; source?: "agent" | "gateway" | "session" }
 
 // The agent advertises its own commands (skills, custom commands) over ACP; these are the gateway's.
 const gatewayCommands: ComposerHint[] = [
@@ -85,7 +85,7 @@ export function filterAtHints(draft: string, paths: string[]): ComposerHint[] {
 
 // Replaces the fragment ending at the caret; `before` is the draft up to it.
 export function applyHint(before: string, hint: ComposerHint): string {
-  if (hint.value.startsWith("@")) {
+  if (hint.value.startsWith("@") || hint.source === "session") {
     const at = before.lastIndexOf("@")
     if (at < 0) return `${before}${hint.value} `
     return `${before.slice(0, at)}${hint.value} `

@@ -656,3 +656,58 @@ test("a failed send keeps the composer open and replays the same operation on re
   const posts = crew.calls.filter((call) => call.method === "POST" && call.path.endsWith("/items"))
   expect(posts[1]?.body).toEqual(posts[0]?.body)
 })
+
+test("@ picks members then ranked sessions, pasted IDs become tags, and tags link in history", async ({ page }) => {
+  const now = new Date().toISOString()
+  const fixer: MockAgent = { ...honey, id: "fixer", name: "Fixer", seed: 3 }
+  const crew = await mockCrew(page, {
+    agents: [pip, honey, fixer],
+    threads: [{
+      id: "refs", title: "References", lead: "pip", project_key: "github.com/acme/agentpack", members: ["pip", "honey", "fixer"],
+      asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now,
+    }],
+    items: { refs: [{ id: "i1", seq: 1, at: now, author_kind: "owner", author_id: "owner", kind: "message", body: { text: "@Honey see [Old work](/sessions/gateway/session-aaa1)" }, to: ["honey"] }] },
+  })
+  const chat = (id: string, name: string, minutesAgo: number, conversation_state: string) => ({
+    id, name, directory: "/work/agentpack", harness: "claude", transport: "acp", conversation_state,
+    state: { interactive: true, running: conversation_state !== "idle", restarting: false, shared_input: true, responder: 1, rows: 24, columns: 80, exit_code: 0 },
+    started_at: now, last_used: now, last_event_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+  })
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: [
+    chat("session-aaa1", "Fix login", 1, "idle"), chat("session-bbb2", "Fix logout", 30, "working"), chat("session-ccc3", "Docs", 5, "needs_you"),
+  ] }))
+  await page.goto("/agents/t/refs")
+
+  const conversation = page.getByLabel("Conversation")
+  await expect(conversation.getByRole("link", { name: "Old work" })).toHaveAttribute("href", "/sessions/local/session-aaa1")
+  await expect(conversation.getByRole("link", { name: "@Honey" })).toHaveAttribute("href", "/agents/crew/honey")
+
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.fill("@Fixer check ")
+  await composer.pressSequentially("@fi")
+  await expect(page.getByRole("option")).toHaveText([/^@Fixer/, /^Fix logout.*working/, /^Fix login/])
+  await composer.press("ArrowDown")
+  await composer.press("Enter")
+  await expect(composer).toHaveValue("@Fixer check [Fix logout](/sessions/gateway/session-bbb2) ")
+
+  await composer.evaluate((field: HTMLTextAreaElement) => {
+    const data = new DataTransfer()
+    data.setData("text/plain", "and session-ccc3 not session-zzz9")
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }))
+  })
+  const tagged = "@Fixer check [Fix logout](/sessions/gateway/session-bbb2) and [Docs](/sessions/gateway/session-ccc3) not session-zzz9"
+  await expect(composer).toHaveValue(tagged)
+  await composer.press("ControlOrMeta+z")
+  await expect(composer).toHaveValue("@Fixer check [Fix logout](/sessions/gateway/session-bbb2) ")
+  await composer.press("ControlOrMeta+Shift+z")
+  await expect(composer).toHaveValue(tagged)
+
+  await composer.press("Enter")
+  await expect(conversation.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/sessions/local/session-ccc3")
+  const post = crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/threads/refs/items")!.body as { text: string; to?: string[] }
+  expect(post).toMatchObject({ text: tagged, to: ["fixer"] })
+
+  await page.reload()
+  await expect(conversation.getByRole("link", { name: "Fix logout" })).toHaveAttribute("href", "/sessions/local/session-bbb2")
+  await expect(conversation.getByRole("link", { name: "@Fixer" })).toBeVisible()
+})

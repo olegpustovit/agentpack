@@ -1,5 +1,6 @@
 import { expect, test } from "vitest"
-import { estimate, measured, mentioned, mentionHints, tokens } from "./context"
+import { applyHint } from "@/features/conversation/composer-hints"
+import { estimate, measured, mentioned, mentionHints, messageParts, referenceHints, tagSessionIds, tokens, type SessionRef } from "./context"
 
 test("formats token estimates and measured occupancy", () => {
   expect(estimate("x".repeat(40))).toBe(10)
@@ -16,4 +17,37 @@ test("@names pick the members, and complete while typing", () => {
   expect(mentioned("mail@pip.dev @Pippa", members)).toEqual([])
   expect(mentionHints("ask @ho", ["Pip", "Honey"]).map((hint) => hint.value)).toEqual(["@Honey"])
   expect(mentionHints("ask @honey", ["Pip", "Honey"])).toEqual([])
+})
+
+const ref = (id: string, label: string, attention: 0 | 1 | 2, at: number, detail = "agentpack · mac"): SessionRef => ({ id: "session-" + id, node: "n1", label, detail, attention, at })
+const refs = [
+  ref("OLD", "Fix login", 2, 1), ref("NEW", "Fix logout", 2, 9), ref("WORK", "Refactor fix", 1, 2),
+  ref("ASK", "Docs", 0, 3, "fixtures · mac"), ref("TIE", "Fix login", 2, 1), ref("18b2ae30", "Hex", 2, 0),
+]
+
+test("@ lists members above sessions ranked by match, attention and recency", () => {
+  const names = ["Pip", "Honey", "Fixer"]
+  const hints = referenceHints("see @fix", names, refs)
+  expect(hints.map((hint) => hint.label ?? hint.value)).toEqual(["@Fixer", "Fix logout", "Fix login", "Fix login", "Refactor fix", "Docs"])
+  expect(hints[2]!.value).toBe("[Fix login](/sessions/n1/session-OLD)")
+  expect(referenceHints("@", names, refs).map((hint) => hint.label ?? hint.value)).toEqual(["@Pip", "@Honey", "@Fixer", "Docs", "Refactor fix", "Fix logout", "Fix login", "Fix login", "Hex"])
+  // A finished member name offers no sessions, so Enter sends.
+  expect(referenceHints("@pip", ["Pip", "Pippa"], [ref("P", "Pip work", 1, 1)]).map((hint) => hint.value)).toEqual(["@Pippa"])
+  expect(applyHint("look @fix", hints[1]!)).toBe("look [Fix logout](/sessions/n1/session-NEW) ")
+})
+
+test("pasted session IDs become tags; unknown IDs and other text stay", () => {
+  const find = (id: string) => refs.find((row) => row.id === id)
+  expect(tagSessionIds("see session-NEW and session-NOPE.", find)).toBe("see [Fix logout](/sessions/n1/session-NEW) and session-NOPE.")
+  expect(tagSessionIds("session-NOPE", find)).toBeUndefined()
+  expect(tagSessionIds("(session-18b2ae30)", find)).toBe("([Hex](/sessions/n1/session-18b2ae30))")
+  expect(tagSessionIds("[x](/sessions/n1/session-NEW)", find)).toBeUndefined()
+  expect(tagSessionIds("session-ASK", () => ({ ...refs[3]!, label: "[a] @Pip" }))).toBe("[a Pip](/sessions/n1/session-ASK)")
+})
+
+test("posted messages split into mentions, session tags and text", () => {
+  expect(messageParts("@pip read [Fix login](/sessions/n1/session-OLD) now", [{ id: "p", name: "Pip" }])).toEqual([
+    { text: "@pip", agent: "p" }, { text: " read " }, { text: "Fix login", node: "n1", session: "session-OLD" }, { text: " now" },
+  ])
+  expect(messageParts("mail@pip.dev [x](https://evil/sessions/a/session-B)", [{ id: "p", name: "Pip" }])).toEqual([{ text: "mail@pip.dev [x](https://evil/sessions/a/session-B)" }])
 })
