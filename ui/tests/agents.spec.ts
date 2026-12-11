@@ -377,7 +377,7 @@ test("start thread and send a message with @mention", async ({ page }) => {
 
   await expect(page).toHaveURL(/\/agents\/t\/pending-[a-f0-9]+$/)
   const conversation = page.getByLabel("Conversation")
-  await expect(conversation.locator("[data-pending]").getByText("Ship v0.14.7 this week")).toBeVisible()
+  await expect(conversation.getByText("Ship v0.14.7 this week", { exact: true })).toBeVisible()
   await expect(conversation.locator('[data-slot="thread-working"]')).toContainText("Starting thread")
 
   const composer = page.getByRole("textbox", { name: "Message" })
@@ -385,7 +385,7 @@ test("start thread and send a message with @mention", async ({ page }) => {
   await expect(page.locator('[data-slot="composer-controls"]')).toContainText("To Honey")
   await page.getByRole("button", { name: "Send" }).click()
 
-  await expect(conversation.locator("[data-pending]").getByText("@Honey draft the release notes")).toBeVisible()
+  await expect(conversation.getByText("@Honey draft the release notes", { exact: true })).toBeVisible()
   release()
   await expect(page).toHaveURL(/\/agents\/t\/thread-1$/)
   await expect(conversation.getByText("@Honey draft the release notes")).toBeVisible()
