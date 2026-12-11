@@ -149,7 +149,7 @@ func TestCrewBuildClaimsOrdinaryChatAndScopesItsBacklink(t *testing.T) {
 	}
 	g.starting.Wait()
 	info, err := session.StoredSession(ctx, g.store.Reader, build.SessionID)
-	if err != nil || starts.Load() != 1 || info.ParentID != "" || info.CrewLink == nil || *info.CrewLink != (session.CrewLink{ThreadID: "weekly", AgentID: "pip"}) {
+	if err != nil || starts.Load() != 1 || info.ParentID != "" || !info.Tools || !info.CodeMode || info.CrewLink == nil || *info.CrewLink != (session.CrewLink{ThreadID: "weekly", AgentID: "pip"}) {
 		t.Fatalf("session %+v starts %d err %v", info, starts.Load(), err)
 	}
 	entries, _, _, err := network.StoredConversationTail(ctx, g.store.Reader, info.ID, 0)

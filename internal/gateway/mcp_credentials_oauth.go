@@ -369,7 +369,7 @@ func (g *Gateway) registerMCPOAuth(mux routeRegistrar) {
 		case <-time.After(30 * time.Second):
 		}
 		returnTo := login.returnTo
-		if target, err := url.Parse(returnTo); err == nil && target.Path == "/settings/connections" {
+		if target, err := url.Parse(returnTo); err == nil && (target.Path == "/settings/connections" || strings.HasPrefix(target.Path, "/agents/crew/")) {
 			params := target.Query()
 			params.Set("oauth_login", login.id)
 			params.Del("callback")

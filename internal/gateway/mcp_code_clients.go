@@ -26,6 +26,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 const (
@@ -48,11 +49,12 @@ type codeMCPKey struct{ chat, server string }
 
 type codeMCPClient struct {
 	// Acquisition and eviction are serialized by Gateway.codeMCPMu.
-	snapshot os.FileInfo
-	users    int
-	lastUsed time.Time
-	ctx      context.Context
-	cancel   context.CancelFunc
+	snapshot   os.FileInfo
+	credential string
+	users      int
+	lastUsed   time.Time
+	ctx        context.Context
+	cancel     context.CancelFunc
 	// Only the first acquirer connects. Closing ready publishes the result.
 	ready   chan struct{}
 	conn    *sdk.ClientSession
@@ -114,12 +116,16 @@ func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileIn
 		return actor, nil, nil, errCodeMCPUnavailable
 	}
 	file, err := readWorkerEndpointFile(codeMCPBridgePath(g.options.Home, actor.Chat), 1<<20)
-	if errors.Is(err, os.ErrNotExist) {
+	if info.CrewLink == nil && errors.Is(err, os.ErrNotExist) {
 		return actor, nil, nil, nil
 	}
+	var snapshot os.FileInfo
 	var bindings map[string]mcp.CodeServer
-	if err != nil || json.Unmarshal(file.data, &bindings) != nil {
-		return actor, nil, nil, errCodeMCPUnavailable
+	if !errors.Is(err, os.ErrNotExist) {
+		if err != nil || json.Unmarshal(file.data, &bindings) != nil {
+			return actor, nil, nil, errCodeMCPUnavailable
+		}
+		snapshot = file.info
 	}
 	if !g.codeMCPAccount(ctx, actor.User) {
 		return actor, nil, nil, nil
@@ -144,7 +150,50 @@ func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileIn
 			delete(bindings, name)
 		}
 	}
-	return actor, file.info, bindings, nil
+	if info.CrewLink != nil && info.ClosedAt.IsZero() && actor.SameAccount(*info.StartedBy) {
+		granted := g.crewCodeMCPBindings(ctx, actor, info.CrewLink.AgentID)
+		if bindings == nil {
+			return actor, snapshot, granted, nil
+		}
+		for name, binding := range granted {
+			if _, present := bindings[name]; !present {
+				bindings[name] = binding
+			}
+		}
+	}
+	return actor, snapshot, bindings, nil
+}
+
+// Crew grants use the current agent spec even when the underlying ACP chat is reused.
+func (g *Gateway) crewCodeMCPBindings(ctx context.Context, actor session.Actor, agentID string) map[string]mcp.CodeServer {
+	owner, err := g.store.CrewOwner(ctx, actor.Incarnation)
+	if err != nil || !owner {
+		if err != nil && obs.From(ctx) != nil {
+			obs.From(ctx).Fail(errCodeMCPUnavailable)
+		}
+		return nil
+	}
+	agent, err := g.store.CrewAgent(ctx, actor.Incarnation, agentID)
+	if err != nil || agent.RetiredAt != 0 || len(agent.Connectors) == 0 {
+		if err != nil && !errors.Is(err, state.ErrCrewNotFound) {
+			if event := obs.From(ctx); event != nil {
+				event.Fail(errCodeMCPUnavailable)
+			}
+		}
+		return nil
+	}
+	bindings := make(map[string]mcp.CodeServer, len(agent.Connectors))
+	for _, id := range agent.Connectors {
+		credential, err := g.loadMCPCredential(ctx, id)
+		if err != nil || credential.Account != actor.User || credential.Match == "" ||
+			(credential.Kind != mcp.CredentialOAuth && credential.Kind != mcp.CredentialHeader) || credential.State.Status == mcpStatusNeedsLogin {
+			continue
+		}
+		label := codeMCPNameChars.ReplaceAllString(credential.Label, "_")
+		name := "crew_" + label[:min(len(label), 32)] + "_" + id[max(0, len(id)-8):]
+		bindings[name] = mcp.CodeServer{URL: credential.Match, Credential: id}
+	}
+	return bindings
 }
 
 func (g *Gateway) codeMCPAccount(ctx context.Context, account string) bool {
@@ -408,16 +457,16 @@ func (g *Gateway) acquireCodeMCP(ctx context.Context, actor session.Actor, snaps
 	g.codeMCPMu.Lock()
 	// A stop or reload may have replaced the snapshot since it was read.
 	current, err := os.Stat(codeMCPBridgePath(g.options.Home, actor.Chat))
-	if g.codeMCPClosed || err != nil || !os.SameFile(snapshot, current) {
+	if g.codeMCPClosed || !(snapshot == nil && errors.Is(err, os.ErrNotExist) || err == nil && os.SameFile(snapshot, current)) {
 		g.codeMCPMu.Unlock()
 		return nil, nil, nil, errCodeMCPUnavailable
 	}
 	c := g.codeMCP[key]
-	stale := c != nil && !os.SameFile(c.snapshot, snapshot)
+	stale := c != nil && (c.credential != binding.Credential || (c.snapshot != nil || snapshot != nil) && !os.SameFile(c.snapshot, snapshot))
 	old := c
 	if c == nil || stale {
 		lifetime, cancel := context.WithCancel(context.Background())
-		c = &codeMCPClient{snapshot: snapshot, ctx: lifetime, cancel: cancel, ready: make(chan struct{})}
+		c = &codeMCPClient{snapshot: snapshot, credential: binding.Credential, ctx: lifetime, cancel: cancel, ready: make(chan struct{})}
 		if g.codeMCP == nil {
 			g.codeMCP = make(map[codeMCPKey]*codeMCPClient)
 		}

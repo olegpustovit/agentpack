@@ -291,10 +291,18 @@ func (s *Service) saveAgent(_ http.ResponseWriter, r *http.Request, account stri
 	}
 	input := struct {
 		*state.CrewAgent
-		Seed json.RawMessage `json:"seed"`
+		Seed       json.RawMessage `json:"seed"`
+		Connectors *[]string       `json:"connectors"`
 	}{CrewAgent: &agent}
 	if err := decode(r, &input); err != nil {
 		return nil, err
+	}
+	if input.Connectors != nil {
+		actor, _ := session.ActorFrom(r.Context())
+		if actor.Kind != "browser" && actor.Kind != "local" && actor.Kind != "peer" {
+			return nil, state.ErrCrewNotFound
+		}
+		agent.Connectors = *input.Connectors
 	}
 	if id != "" && agent.Rev <= 0 {
 		return nil, state.ErrCrewInvalid

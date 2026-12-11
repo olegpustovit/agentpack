@@ -181,7 +181,6 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
       builds: draft.builds,
       builds_max: draft.builds_max,
       projects: draft.projects,
-      connectors: [],
     }
     updateAgent.mutate({ id: saved.id, patch: { ...payload, rev: saved.rev } })
     void navigate({ to: "/agents/crew/$id", params: { id: saved.id } })

@@ -213,6 +213,29 @@ func runTestBridge(t *testing.T, home, id, endpoint string) (next func() map[str
 		}
 }
 
+func TestMCPCredentialOAuthReturnsToCrewWithoutPackageApproval(t *testing.T) {
+	fake := newFakeMCPAuthServer(t)
+	g, home := startCredentialGateway(t)
+	const crewPage = "/agents/crew/moneyman"
+	var started struct {
+		Login        string `json:"login"`
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	localCall(t, home, http.MethodPost, "/api/mcp/logins", map[string]any{"url": fake.URL + "/mcp", "label": "Fixture", "return_to": crewPage}, &started)
+	browser, err := http.Get(started.AuthorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser.Body.Close()
+	if url := browser.Request.URL; url.Path != crewPage || url.Query().Get("oauth_login") != started.Login {
+		t.Fatalf("browser ended at %s", url)
+	}
+	credentials, err := g.listMCPCredentials(t.Context(), testBrowserEmail)
+	if err != nil || len(credentials) != 1 || len(credentials[0].Plugins) != 0 {
+		t.Fatal("Crew OAuth did not save a login without package approvals")
+	}
+}
+
 func TestMCPCredentialOAuthLoginBridgeAndSingleRefresh(t *testing.T) {
 	fake := newFakeMCPAuthServer(t)
 	g, home := startCredentialGateway(t)
