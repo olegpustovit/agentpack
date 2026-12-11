@@ -997,6 +997,13 @@ func (g *Gateway) prepareChatWorkspace(ctx context.Context, info *session.Sessio
 		if err := g.prepareGitHubStart(ctx, actor, request); err != nil {
 			return fmt.Errorf("could not prepare %s/%s: %w", request.GitHub.Owner, request.GitHub.Name, err)
 		}
+		var before network.ProjectContents
+		if len(request.Packages) > 0 {
+			var err error
+			if before, err = g.options.Packages(ctx, request.Directory); err != nil {
+				return fmt.Errorf("could not read %s: %w", request.Directory, err)
+			}
+		}
 		// No agent runs here yet, so nothing restarts.
 		for _, spec := range request.Packages {
 			if err := g.options.Install(ctx, request.Directory, spec, false, ""); err != nil {
@@ -1006,6 +1013,11 @@ func (g *Gateway) prepareChatWorkspace(ctx context.Context, info *session.Sessio
 		for _, server := range request.MCPServers {
 			if err := g.options.InstallMCP(ctx, request.Directory, server, false); err != nil {
 				return fmt.Errorf("could not add %s: %w", server.Name, err)
+			}
+		}
+		if len(request.Packages) > 0 {
+			if err := g.startPluginLogins(ctx, actor, request.Directory, before); err != nil {
+				return fmt.Errorf("could not choose MCP logins: %w", err)
 			}
 		}
 	}

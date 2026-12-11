@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -513,6 +514,29 @@ func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
 		steps = append(steps, fmt.Sprintf("mcp %s %s %v", server.Name, directory, restart))
 		return nil
 	}
+	// A plugin server the picked package brings reuses the saved login; one the clone already had is left alone.
+	const linear = "https://mcp.linear.app/mcp"
+	g.options.Packages = func(context.Context, string) (network.ProjectContents, error) {
+		contents := network.ProjectContents{MCP: []network.ProjectMCP{{Name: "old", Source: "plugin", Module: "github.com/acme/old", URL: linear}}}
+		if len(steps) > 0 {
+			contents.MCP = append(contents.MCP, network.ProjectMCP{Name: "linear", Source: "plugin", Module: "github.com/acme/linear", URL: linear})
+		}
+		return contents, nil
+	}
+	g.options.SaveProject = func(_ context.Context, input ProjectSettingsInput) error {
+		for name, login := range input.PluginLogins {
+			steps = append(steps, fmt.Sprintf("login %s %s %s %s", name, login.Module, login.URL, login.Credential))
+		}
+		return nil
+	}
+	credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialHeader, linear, "", map[string]string{"Authorization": "Bearer x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := g.saveMCPCredential(t.Context(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bareOrigin := gitHubBareOrigin(t)
 	g.gitHubCloneURL = func(_, _ string) string { return bareOrigin }
 	ghIdent, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: "ghp_packagesToken1234567890abcdef", GHLogin: "octo-dev"})
@@ -539,7 +563,7 @@ func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
 	}
 	g.starting.Wait()
 	clone, _ := filepath.EvalSymlinks(filepath.Join(projectsRoot(home), "demo"))
-	want := []string{"install octo/skills " + clone + " false", "mcp docs " + clone + " false", "start " + clone}
+	want := []string{"install octo/skills " + clone + " false", "mcp docs " + clone + " false", "login linear github.com/acme/linear " + linear + " " + login, "start " + clone}
 	if !slices.Equal(steps, want) {
 		t.Fatalf("steps = %q, want %q", steps, want)
 	}

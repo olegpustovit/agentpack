@@ -1220,3 +1220,35 @@ func mcpOutboundClient() *http.Client {
 	transport.DialContext = dialer.DialContext
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second}
 }
+
+// startPluginLogins lets each plugin MCP server a start's packages added use the person's saved login for
+// its URL, as choosing that login in Project Settings does: picking the package at start is that choice.
+func (g *Gateway) startPluginLogins(ctx context.Context, actor session.Actor, directory string, before network.ProjectContents) error {
+	// Staging reads the logins of the account bound to this machine; another account's pick would disable the server.
+	if bound, err := g.localActor(ctx); err != nil || !actor.HasAccount() || bound.User != actor.User {
+		return nil
+	}
+	after, err := g.options.Packages(ctx, directory)
+	if err != nil {
+		return err
+	}
+	credentials, err := g.listMCPCredentials(ctx, actor.User)
+	if err != nil {
+		return err
+	}
+	logins := map[string]mcp.PluginLogin{}
+	for _, server := range after.MCP {
+		if server.Source != string(mcp.Plugin) || server.URL == "" || server.ProjectLogin ||
+			slices.ContainsFunc(before.MCP, func(old network.ProjectMCP) bool { return old.Name == server.Name && old.Module == server.Module }) {
+			continue
+		}
+		// The first login for a URL is its default, as in staging.
+		if i := slices.IndexFunc(credentials, func(c mcpCredential) bool { return c.Kind != mcp.CredentialEnv && c.Match == server.URL }); i >= 0 && !slices.Contains(credentials[i].Plugins, server.Module) {
+			logins[server.Name] = mcp.PluginLogin{Module: server.Module, URL: server.URL, Credential: credentials[i].ID}
+		}
+	}
+	if len(logins) == 0 {
+		return nil
+	}
+	return g.options.SaveProject(ctx, ProjectSettingsInput{Directory: directory, PluginLogins: logins})
+}
