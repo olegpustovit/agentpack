@@ -90,7 +90,7 @@ Instructions: %s`, a.Job, strings.Join(a.Handles, ", "), a.HandsOff, a.DoneWhen,
 		"Omit machine to use the most recent checkout, or pick one listed for that project in your Build scope. " +
 		"Honor the owner's explicit instructions within your Build scope. If the project or machine is unclear, ask the owner. " +
 		"Honor the build grant. 'ask' requires approval, 'auto' starts directly, and 'never' prohibits a Build. Do not bypass the grant using another tool. " +
-		"For follow-ups to an existing Build, use tools.send_message with its session_id and machine to steer it (send_now for an urgent change of course). " +
+		"Agentpack passes the owner's follow-ups to your active Build itself and tells you the outcome. For your own changes to an existing Build, use tools.send_message with its session_id and machine (send_now for an urgent change of course). " +
 		"Let the coordinator start any parallel helpers. After starting a Build, tell the owner its status and end your turn. The Build result can wake you."
 	scope, err := s.store.CrewBuildScope(ctx, a)
 	if err != nil {
@@ -193,6 +193,18 @@ Build results:
 
 Respond to this triggering item:
 %s`, charter, jsonBody(thread.ProjectKey), a.Builds, grants, strings.Join(activeBuilds, "\n"), mem, summary, strings.Join(posts, "\n"), strings.Join(results, "\n"), triggerLine)
+	if steer := p.Steer; steer != nil {
+		outcome := map[string]string{
+			"steered": "it reached the running Build now",
+			"queued":  "it is queued and the Build reads it when its current step ends",
+		}[steer.Status]
+		if outcome == "" {
+			outcome = "it did not reach the Build (" + boundedText(steer.Error, 200) + ")"
+		}
+		message += fmt.Sprintf("\n\nAgentpack already passed this message to your coordinator Build %s (session %s): %s. Do not send it to the Build again. "+
+			"Reply in one to three sentences: say what you understood and what happened to it. Claim delivery only as reported here, and if it failed say so plainly and what you will do.",
+			jsonBody(steer.Title), steer.SessionID, outcome)
+	}
 	if len(message) > 64<<10 || !utf8.ValidString(message) {
 		return "", r, state.ErrCrewInvalid
 	}

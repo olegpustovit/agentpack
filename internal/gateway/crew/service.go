@@ -22,6 +22,7 @@ type Host interface {
 	PickCrewHarness(context.Context, state.CrewAgent, state.CrewThread) (harness, model, reason string, err error)
 	RunCrewTurn(context.Context, state.CrewAgent, string, string, func(context.Context, string, string) (string, []runtimecrew.Image, error), runtimecrew.Binding) (runtimecrew.Result, error)
 	CrewCaughtUp() bool
+	SteerCrewBuild(ctx context.Context, account string, build state.CrewBuild, queueID, text string) state.CrewSteer
 }
 
 type Service struct {

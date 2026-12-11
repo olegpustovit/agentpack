@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -173,13 +174,11 @@ func (s *Store) RouteCrewMessage(ctx context.Context, account string, item CrewI
 		if err != nil {
 			return "", err
 		}
+		// A follow-up to an agent with an active Build is steered there and acknowledged by the service.
+		if _, building, err := crewActiveBuild(ctx, tx, account, saved.ThreadID, agent); err != nil || building {
+			return agent, err
+		}
 		active, err := crewThreadRunning(ctx, tx, account, saved.ThreadID)
-		if err != nil {
-			return "", err
-		}
-		if !active {
-			active, err = crewActiveBuild(ctx, tx, account, saved.ThreadID, agent)
-		}
 		if err != nil || !active {
 			return agent, err
 		}
@@ -196,14 +195,39 @@ func (s *Store) RouteCrewMessage(ctx context.Context, account string, item CrewI
 const crewLatestBuild = ` AND NOT EXISTS (SELECT 1 FROM crew_items AS newer WHERE newer.account=crew_items.account AND newer.thread_id=crew_items.thread_id
     AND newer.kind='build' AND newer.seq>crew_items.seq AND newer.seq<=? AND json_extract(newer.body,'$.session_id')=json_extract(crew_items.body,'$.session_id'))`
 
-func crewActiveBuild(ctx context.Context, tx *sql.Tx, account, thread, agent string) (bool, error) {
-	var active bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crew_items WHERE account=? AND thread_id=? AND kind='build'
+// crewActiveBuild returns the agent's newest active coordinator Build in the thread.
+func crewActiveBuild(ctx context.Context, db crewQueryer, account, thread, agent string) (CrewBuild, bool, error) {
+	var build CrewBuild
+	var body string
+	err := db.QueryRowContext(ctx, `SELECT body FROM crew_items WHERE account=? AND thread_id=? AND kind='build'
     AND json_type(body,'$.session_id')='text' AND json_extract(body,'$.session_id')<>''
     AND coalesce(nullif(json_extract(body,'$.agent_id'),''), CASE WHEN author_kind='agent' THEN author_id END)=?
-    AND json_extract(body,'$.state') IN ('unknown','starting','working','needs_you')`+crewLatestBuild+`)`,
-		account, thread, agent, int64(1<<63-1)).Scan(&active)
-	return active, err
+    AND json_extract(body,'$.state') IN ('unknown','starting','working','needs_you')`+crewLatestBuild+` ORDER BY seq DESC LIMIT 1`,
+		account, thread, agent, int64(1<<63-1)).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return build, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(body), &build)
+	}
+	return build, err == nil, err
+}
+
+func (s *Store) CrewActiveBuild(ctx context.Context, account, thread, agent string) (CrewBuild, bool, error) {
+	return crewActiveBuild(ctx, s.Reader, account, thread, agent)
+}
+
+// SaveCrewSteer records a follow-up's delivery on its still-queued turn, so its prompt can report it.
+func (s *Store) SaveCrewSteer(ctx context.Context, account, turn string, steer CrewSteer) error {
+	body, err := json.Marshal(steer)
+	if err != nil {
+		return err
+	}
+	return s.crewWrite(ctx, account, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE crew_turns SET execution=json_set(execution,'$.steer',json(?),'$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND id=? AND json_extract(execution,'$.status')='queued' AND json_extract(execution,'$.steer') IS NULL",
+			string(body), account, turn)
+		return err
+	})
 }
 
 // CrewBuildItems returns the most recent visible state of each linked build.

@@ -179,7 +179,16 @@ type CrewTurnExecution struct {
 	Receipt           json.RawMessage `json:"receipt"`
 	Usage             CrewTurnUsage   `json:"usage"`
 	RecalledMemoryIDs []string        `json:"recalled_memory_ids,omitempty"`
+	Steer             *CrewSteer      `json:"steer,omitempty"`
 	Rev               int64           `json:"rev"`
+}
+
+// CrewSteer records how an owner follow-up reached the agent's active coordinator Build.
+type CrewSteer struct {
+	SessionID string `json:"session_id"`
+	Title     string `json:"title,omitempty"`
+	Status    string `json:"status"` // steered (taken by the running Build now), queued, or failed
+	Error     string `json:"error,omitempty"`
 }
 
 type CrewTurnUsage struct {

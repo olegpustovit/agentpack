@@ -23,9 +23,16 @@ type fakeHost struct {
 	launch       func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
 	admitted     chan []runtimecrew.Image
 	sessionID    string
+	steer        func(state.CrewBuild, string, string) state.CrewSteer
 }
 
 func (f *fakeHost) CrewCaughtUp() bool { return true }
+func (f *fakeHost) SteerCrewBuild(_ context.Context, _ string, build state.CrewBuild, queueID, text string) state.CrewSteer {
+	if f.steer == nil {
+		return state.CrewSteer{SessionID: build.SessionID, Status: "failed", Error: "no steer fixture"}
+	}
+	return f.steer(build, queueID, text)
+}
 func (f *fakeHost) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
 	f.forward(w, r, node)
 }
@@ -335,37 +342,107 @@ func TestCrewFollowUpAcknowledgedWhileTurnRuns(t *testing.T) {
 	}
 }
 
-func TestCrewFollowUpAcknowledgedDuringRoutedAgentsBuild(t *testing.T) {
-	s, _, _, thread, ids := fixture(t, 2)
+func TestCrewFollowUpSteersTheRoutedAgentsBuildOnce(t *testing.T) {
+	s, h, _, thread, ids := fixture(t, 2)
 	ctx := t.Context()
 	build, err := s.store.AppendItem(ctx, "owner", state.CrewItem{
 		ThreadID: thread.ID, AuthorKind: "agent", AuthorID: ids[1], Kind: "build", OpID: "build:active",
-		Body: jsonBody(state.CrewBuild{SessionID: "active-build", State: "working"}),
+		Body: jsonBody(state.CrewBuild{SessionID: "active-build", Machine: "peer", Title: "Disk fix", State: "working"}),
 	})
 	ok(t, err)
-	check := func(op, agent string, wantNotice bool) {
+	delivered := map[string][]string{} // queue ID -> texts the coordinator received
+	h.steer = func(b state.CrewBuild, queueID, text string) state.CrewSteer {
+		if b.SessionID != "active-build" || b.Machine != "peer" {
+			t.Errorf("steered the wrong Build: %+v", b)
+		}
+		delivered[queueID] = append(delivered[queueID], text)
+		switch {
+		case strings.Contains(text, "unreachable"):
+			return state.CrewSteer{SessionID: b.SessionID, Title: b.Title, Status: "failed", Error: "session unavailable"}
+		case strings.Contains(text, "later"):
+			return state.CrewSteer{SessionID: b.SessionID, Title: b.Title, Status: "queued"}
+		}
+		return state.CrewSteer{SessionID: b.SessionID, Title: b.Title, Status: "steered"}
+	}
+	post := func(op, agent, text string) postResult {
 		t.Helper()
-		result, err := s.post(ctx, "owner", thread.ID, postInput{OpID: op, Text: "Check the release", To: []string{agent}})
+		result, err := s.post(ctx, "owner", thread.ID, postInput{OpID: op, Text: text, To: []string{agent}})
 		ok(t, err)
-		items, _, err := s.store.CrewItems(ctx, "owner", thread.ID, result.Item.Seq, 2)
+		return result
+	}
+	after := func(result postResult) []state.CrewItem {
+		t.Helper()
+		items, _, err := s.store.CrewItems(ctx, "owner", thread.ID, result.Item.Seq, 5)
 		ok(t, err)
-		if wantNotice {
-			if len(items) != 1 || items[0].Kind != "notice" || items[0].ReplyTo != result.Item.Seq || itemText(items[0]) != "Follow-up received." {
-				t.Fatalf("expected a notice for %q, got %+v", op, items)
-			}
-		} else if len(items) != 0 {
-			t.Fatalf("unexpected notice for %q: %+v", op, items)
+		return items
+	}
+	prompt := func(result postResult) string {
+		t.Helper()
+		turn, err := s.store.CrewTurn(ctx, "owner", result.Turn.ID)
+		ok(t, err)
+		agent, err := s.store.CrewAgent(ctx, "owner", turn.AgentID)
+		ok(t, err)
+		text, _, err := s.prompt(ctx, state.CrewPendingTurn{Account: "owner", CrewTurn: turn}, agent)
+		ok(t, err)
+		return text
+	}
+
+	// Idle Crew turn: the agent's own reply is the acknowledgment, so no generic notice; replays deliver once.
+	urgent := post("urgent", ids[1], "Stop, that's a bad idea. Keep the disk on C: and cap its size.")
+	for range 2 {
+		if replay := post("urgent", ids[1], "Stop, that's a bad idea. Keep the disk on C: and cap its size."); replay.Turn.ID != urgent.Turn.ID {
+			t.Fatal("replay made another turn")
 		}
 	}
-	check("other-agent", ids[0], false)
-	check("build-agent", ids[1], true)
-	check("build-agent", ids[1], true)
+	got := delivered["crew-followup-"+urgent.Item.ID]
+	if len(delivered) != 1 || len(got) != 1 || !strings.Contains(got[0], "Keep the disk on C:") || !strings.Contains(got[0], "relayed by B") {
+		t.Fatalf("coordinator received %q", delivered)
+	}
+	if items := after(urgent); len(items) != 0 {
+		t.Fatalf("generic notice beside the agent's acknowledgment: %+v", items)
+	}
+	if text := prompt(urgent); !strings.Contains(text, "it reached the running Build now") || !strings.Contains(text, "Do not send it to the Build again") || !strings.Contains(text, "Keep the disk on C:") {
+		t.Fatalf("prompt does not report the delivery: %s", text)
+	}
+
+	// Each follow-up is its own delivery and reports its own outcome.
+	queued := post("queued", ids[1], "Do this later: tidy the logs.")
+	failed := post("failed", ids[1], "unreachable check")
+	if len(delivered) != 3 {
+		t.Fatalf("deliveries %q", delivered)
+	}
+	if text := prompt(queued); !strings.Contains(text, "it is queued") {
+		t.Fatalf("queued prompt: %s", text)
+	}
+	if text := prompt(failed); !strings.Contains(text, "it did not reach the Build (session unavailable)") || !strings.Contains(text, "say so plainly") {
+		t.Fatalf("failed prompt: %s", text)
+	}
+
+	// Another agent's post is not the Build's business.
+	if post("other-agent", ids[0], "Check the release"); len(delivered) != 3 {
+		t.Fatalf("steered another agent's post: %q", delivered)
+	}
+
+	// Running Crew turn: its reply comes later, so a factual notice says what happened now.
+	s.active[thread.ID] = activeTurn{}
+	running := post("running", ids[1], "Use the 64 GB cap.")
+	if items := after(running); len(items) != 1 || items[0].Kind != "notice" || items[0].ReplyTo != running.Item.Seq || itemText(items[0]) != "Passed to Build “Disk fix” now." {
+		t.Fatalf("notice during a running turn: %+v", items)
+	}
+	post("running", ids[1], "Use the 64 GB cap.")
+	if items := after(running); len(items) != 1 || len(delivered) != 4 {
+		t.Fatalf("replay during a running turn: %+v %q", items, delivered)
+	}
+	delete(s.active, thread.ID)
+
 	_, err = s.store.AppendItem(ctx, "owner", state.CrewItem{
 		ThreadID: thread.ID, AuthorKind: "system", Kind: "build", OpID: "result:" + build.ID, ReplyTo: build.Seq,
 		Body: jsonBody(state.CrewBuild{SessionID: "active-build", AgentID: ids[1], State: "finished"}),
 	})
 	ok(t, err)
-	check("finished-build", ids[1], false)
+	if post("finished-build", ids[1], "Thanks"); len(delivered) != 4 {
+		t.Fatalf("steered a finished Build: %q", delivered)
+	}
 }
 
 func TestCrewPromptUsesMembershipAndMemoriesAtAdmission(t *testing.T) {

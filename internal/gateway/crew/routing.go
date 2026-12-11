@@ -86,7 +86,55 @@ func (s *Service) post(ctx context.Context, account, thread string, in postInput
 	}
 	item := state.CrewItem{ThreadID: thread, AuthorKind: "owner", Kind: "message", Body: jsonBody(body), OpID: in.OpID, To: in.To, ReplyTo: in.ReplyTo}
 	saved, turn, err := s.store.RouteCrewMessage(ctx, account, item, routeAgent)
+	if err == nil {
+		turn, err = s.steerFollowUp(ctx, account, saved, turn)
+	}
 	return routed(saved, turn), err
+}
+
+// steerFollowUp passes an owner post to the routed agent's active coordinator Build once, before its turn is
+// admitted (post holds s.mu), so the agent's reply can say what reached the Build. A replayed post reuses the
+// queue ID, and an error leaves no record so the owner's retry delivers again.
+// shortcut: only the text is passed on; images stay with the Crew agent until a Build needs them.
+func (s *Service) steerFollowUp(ctx context.Context, account string, item state.CrewItem, turn state.CrewTurn) (state.CrewTurn, error) {
+	text := strings.TrimSpace(itemText(item))
+	if turn.Status != "queued" || turn.Steer != nil || text == "" {
+		return turn, nil
+	}
+	build, ok, err := s.store.CrewActiveBuild(ctx, account, item.ThreadID, turn.AgentID)
+	if err != nil || !ok {
+		return turn, err
+	}
+	name := "your Crew agent"
+	if agent, err := s.store.CrewAgent(ctx, account, turn.AgentID); err == nil && agent.Name != "" {
+		name = agent.Name
+	}
+	steer := s.host.SteerCrewBuild(ctx, account, build, "crew-followup-"+item.ID,
+		"[Owner follow-up, relayed by "+name+"]\nThe owner sent this while you work on this Build. Apply it now if it changes your plan; if it is not about this Build, note it and continue.\n\n"+text)
+	if err := s.store.SaveCrewSteer(ctx, account, turn.ID, steer); err != nil {
+		return turn, err
+	}
+	turn.Steer = &steer
+	if _, running := s.active[item.ThreadID]; running {
+		// The agent is mid-turn, so its own reply comes later; say now what happened to the message.
+		_, err = s.store.AppendItem(ctx, account, state.CrewItem{ThreadID: item.ThreadID, AuthorKind: "system", Kind: "notice",
+			OpID: "queued-follow-up:" + item.ID, ReplyTo: item.Seq, Body: jsonBody(map[string]string{"text": steerNotice(steer)})})
+	}
+	return turn, err
+}
+
+func steerNotice(steer state.CrewSteer) string {
+	build := "the Build"
+	if steer.Title != "" {
+		build = "Build “" + steer.Title + "”"
+	}
+	switch steer.Status {
+	case "steered":
+		return "Passed to " + build + " now."
+	case "queued":
+		return "Queued for " + build + ". It reads this when its current step ends."
+	}
+	return "Couldn’t reach " + build + ": " + steer.Error
 }
 
 func validOwnerOp(op string) bool {

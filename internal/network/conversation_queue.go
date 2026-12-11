@@ -305,6 +305,12 @@ func placeQueued(queue []QueuedPrompt, item QueuedPrompt) []QueuedPrompt {
 	return append(queue, item)
 }
 
+func (cs *ConversationSession) isQueued(id string) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return slices.ContainsFunc(cs.Queue, func(queued QueuedPrompt) bool { return queued.ID == id })
+}
+
 func (cs *ConversationSession) EditQueued(id, text string) error {
 	cs.queueMu.Lock()
 	defer cs.queueMu.Unlock()

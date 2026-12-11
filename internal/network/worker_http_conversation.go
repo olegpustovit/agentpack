@@ -223,7 +223,13 @@ func (worker *WorkerHTTP) receivePrompt(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	worker.setTitle(r.Context(), prompt.Text)
-	WritePromptAccepted(w, queued)
+	body := map[string]any{"accepted": true}
+	if queued != "" {
+		body["queued"] = queued
+		// Delivered: the agent already took it (steered into its turn or started), so it no longer waits.
+		body["delivered"] = !worker.conversationSession().isQueued(queued)
+	}
+	WriteJSON(w, body)
 }
 
 func ReadPromptRequest(w http.ResponseWriter, r *http.Request) (acp.PromptInput, bool, bool) {

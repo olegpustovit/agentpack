@@ -262,6 +262,48 @@ func TestQueueRoutes(t *testing.T) {
 	agent.turns <- fakeTurn{}
 }
 
+func TestPromptReportsWhetherTheRunningTurnTookIt(t *testing.T) {
+	session, agent := newFakeAgentSession(t)
+	var steered []string
+	session.steer = func(_ context.Context, input acp.PromptInput) (bool, error) {
+		steered = append(steered, input.Text)
+		return true, nil
+	}
+	worker := &WorkerHTTP{Conversation: session}
+	mux := http.NewServeMux()
+	worker.RegisterConversation(mux)
+	send := func(body, key string) map[string]any {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/conversation/prompt", strings.NewReader(body))
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]any
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("prompt = %d %s", w.Code, w.Body)
+		}
+		return out
+	}
+	if _, _, err := session.Submit(t.Context(), acp.PromptInput{Text: "work"}, false); err != nil {
+		t.Fatal(err)
+	}
+	agent.nextPrompt(t)
+	for range 2 { // a replay reports the same outcome and steers once
+		if out := send(`{"text":"change course","steer":true}`, "crew-followup-steered-0001"); out["delivered"] != true {
+			t.Fatalf("steered prompt = %v", out)
+		}
+	}
+	if out := send(`{"text":"after this turn"}`, "crew-followup-queued-00001"); out["delivered"] != false || out["queued"] != "crew-followup-queued-00001" {
+		t.Fatalf("queued prompt = %v", out)
+	}
+	if len(steered) != 1 || steered[0] != "change course" {
+		t.Fatalf("steered %q", steered)
+	}
+	agent.turns <- fakeTurn{}
+	agent.nextPrompt(t)
+	agent.turns <- fakeTurn{}
+}
+
 func TestClientPromptIDIsAcceptedOnceAcrossReplay(t *testing.T) {
 	input := acp.PromptInput{Text: "one message", QueueID: "eab4f2c19b624b48ae06bbbc5e107d17"}
 	session, agent := newFakeAgentSession(t)

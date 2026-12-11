@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -224,3 +225,58 @@ func TestCrewBuildTargetRefusesNonOwner(t *testing.T) {
 	}
 }
 
+func TestCrewSteerReachesOnlyTheOwnersBuild(t *testing.T) {
+	home := t.TempDir()
+	dir := seedFolder(t, home)
+	g, _ := identityGateway(t, home, nil)
+	ctx := t.Context()
+	if _, err := g.store.DB.Exec("INSERT INTO users(email,incarnation) VALUES ('builder@example.com','build-owner'),('other@example.com','other-account')"); err != nil {
+		t.Fatal(err)
+	}
+	starting := func(id, user, account string) state.CrewBuild {
+		owner := session.Actor{Kind: "mcp", Account: true, User: user, Incarnation: account, Node: session.LocalHostname()}
+		info := session.SessionInfo{ID: id, Directory: dir, Harness: "claude", Transport: "acp", ConversationState: "starting", StartedBy: &owner, StartedAt: time.Now()}
+		if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		return state.CrewBuild{SessionID: id, Title: "Disk fix"}
+	}
+	queueID := "crew-followup-SAMEMACHINEFOLLOWUP"
+	mine := starting("session-0123456789abcdef0123456789abcdef", "builder@example.com", "build-owner")
+	for range 2 {
+		if got := g.SteerCrewBuild(ctx, "build-owner", mine, queueID, "Keep it on C:"); got.Status != "queued" || got.SessionID != mine.SessionID {
+			t.Fatalf("same machine steer = %+v", got)
+		}
+	}
+	var queued int
+	if err := g.store.Reader.QueryRow("SELECT count(*) FROM conversation_events WHERE session_id=? AND kind='queued_prompt' AND json_extract(body,'$.payload.queueId')=?", mine.SessionID, queueID).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("coordinator queue holds %d copies (%v)", queued, err)
+	}
+	theirs := starting("session-fedcba9876543210fedcba9876543210", "other@example.com", "other-account")
+	if got := g.SteerCrewBuild(ctx, "build-owner", theirs, "crew-followup-OTHERACCOUNTBUILD", "Read this"); got.Status != "failed" {
+		t.Fatalf("steered another account's Build: %+v", got)
+	}
+
+	var forwarded *http.Request
+	var body string
+	g.mcpNodes = func(node string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			forwarded, body = r, string(raw)
+			if node != "peer-node" {
+				http.Error(w, "wrong node", http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write([]byte(`{"accepted":true,"queued":"x","delivered":true}`))
+		})
+	}
+	remote := state.CrewBuild{SessionID: "session-remote", Machine: "peer-node"}
+	if got := g.SteerCrewBuild(ctx, "build-owner", remote, "crew-followup-REMOTEFOLLOWUP0", "Stop"); got.Status != "steered" {
+		t.Fatalf("remote steer = %+v", got)
+	}
+	actor, _ := session.ActorFrom(forwarded.Context())
+	if forwarded.URL.Path != "/api/sessions/session-remote/conversation/prompt" || forwarded.Header.Get("Idempotency-Key") != "crew-followup-REMOTEFOLLOWUP0" ||
+		body != `{"steer":true,"text":"Stop"}` || actor.User != "builder@example.com" || actor.Incarnation != "build-owner" {
+		t.Fatalf("forwarded %s %v %s as %+v", forwarded.URL, forwarded.Header, body, actor)
+	}
+}
