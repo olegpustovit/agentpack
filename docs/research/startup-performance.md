@@ -850,3 +850,15 @@ Alternate the binaries with `GOMAXPROCS=2` and the following arguments.
 ```bash
 -test.run '^$' -test.bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.cpu 2 -test.benchtime 15x
 ```
+
+### Claude ACP workflow replacement (December 11, 2026)
+
+Five alternating runs of the setup benchmarks on Linux x86_64, comparing
+`9bd0b5fb` with the Claude ACP environment change. These measure Agentpack
+setup. Claude's own startup is outside the benchmark.
+
+| Benchmark | Before (ms) | After (ms) |
+|---|---:|---:|
+| MaterializationHome | 0.436 | 0.435 |
+| CodexSetup/cold | 20.214 | 17.339 |
+| CodexSetup/warm | 0.159 | 0.154 |

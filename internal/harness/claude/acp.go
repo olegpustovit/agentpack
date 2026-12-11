@@ -31,13 +31,22 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 			env = selected
 		}
 	}
-	command.Env = append(env, "CLAUDE_CODE_EXECUTABLE="+claudeBinary)
+	command.Env = acpCommandEnv(env, claudeBinary, ctx.ReplaceSubagents)
 	// claude-agent-acp advertises promptQueueing: startTurn pushes a prompt sent during a turn
 	// onto Claude Code's input, which takes it in when the current model cycle ends. Its
 	// _session/steering injects into the running turn; session/cancel would stop background agents.
 	return base.ACPLaunch{Cmd: command, QueuesPrompts: true, Steers: true, PrepareSession: func() (func([]byte) []byte, error) {
 		return prepareSessionPlugins(ctx)
 	}}, nil
+}
+
+func acpCommandEnv(env []string, claudeBinary string, replaceSubagents bool) []string {
+	env = append(env, "CLAUDE_CODE_EXECUTABLE="+claudeBinary)
+	if replaceSubagents {
+		// Workflows can fan out to native subagents independently of the Agent tool.
+		env = append(env, "CLAUDE_CODE_DISABLE_WORKFLOWS=1")
+	}
+	return env
 }
 
 func prepareSessionPlugins(ctx base.LaunchContext) (func([]byte) []byte, error) {

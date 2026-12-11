@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -11,6 +12,49 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+func TestACPDelegationControls(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ctx       base.LaunchContext
+		inherited string
+		want      string
+	}{
+		{name: "replace native delegation", ctx: base.LaunchContext{AgentpackTools: true, ReplaceSubagents: true}, want: "CLAUDE_CODE_DISABLE_WORKFLOWS=1"},
+		{name: "keep native delegation", ctx: base.LaunchContext{AgentpackTools: true}},
+		{name: "without Agentpack tools"},
+		{name: "keep explicit native disable", ctx: base.LaunchContext{AgentpackTools: true}, inherited: "CLAUDE_CODE_DISABLE_WORKFLOWS=1", want: "CLAUDE_CODE_DISABLE_WORKFLOWS=1"},
+		{name: "replacement also overrides inherited zero", ctx: base.LaunchContext{AgentpackTools: true, ReplaceSubagents: true}, inherited: "CLAUDE_CODE_DISABLE_WORKFLOWS=0", want: "CLAUDE_CODE_DISABLE_WORKFLOWS=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var env []string
+			if tc.inherited != "" {
+				env = append(env, tc.inherited)
+			}
+			cmd := exec.Cmd{Env: acpCommandEnv(env, "/bin/claude", tc.ctx.ReplaceSubagents)}
+			wantEnv := []string{"CLAUDE_CODE_EXECUTABLE=/bin/claude"}
+			if tc.want != "" {
+				wantEnv = append(wantEnv, tc.want)
+			}
+			got := cmd.Environ()
+			for _, entry := range wantEnv {
+				if !slices.Contains(got, entry) {
+					t.Fatalf("Claude environment %v missing %q", got, entry)
+				}
+			}
+			if len(got) != len(wantEnv) && os.Getenv("SYSTEMROOT") == "" {
+				t.Fatalf("Claude environment = %v, want %v", got, wantEnv)
+			}
+			var wantTools []string
+			if tc.ctx.ReplaceSubagents {
+				wantTools = []string{"Agent", "Task"}
+			}
+			if got := disallowedSessionTools(tc.ctx); !slices.Equal(got, wantTools) {
+				t.Fatalf("disallowed tools = %v, want %v", got, wantTools)
+			}
+		})
+	}
+}
 
 func TestRewriteSessionPlugins(t *testing.T) {
 	rewrite := rewriteSessionPlugins([]string{"/plugins/agentpack"}, "/plugins/agentpack-bundle/agentpack-settings.json", subagentTools)
