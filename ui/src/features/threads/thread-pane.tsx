@@ -30,6 +30,7 @@ import { Face, Faces } from "./faces"
 import { Inspector } from "./inspector"
 import {
   answerValue,
+  crewProgressQuery,
   crewReceiptQuery,
   crewThreadItemsQuery,
   crewBlobSrc,
@@ -370,7 +371,12 @@ function Conversation({ threadId }: { threadId: string }) {
     : undefined
   const viewItems = toViewItems(items, thread.id, contextStartSeq)
   const workingAgent = thread.working_agent && name(thread.working_agent)
-  const activeTurn = itemsQuery.data?.turns?.findLast((turn) => turn.agent_id === thread.working_agent && !turn.ended_at)
+  const activeTurn = itemsQuery.data?.turns?.find((turn) => turn.status === "running" && !turn.ended_at)
+  const progress = useQuery(crewProgressQuery(thread.id, thread.working && !stopThread.isPending && !unavailable && !asks.length ? activeTurn?.id ?? "" : ""))
+  const currentStep = progress.isError ? undefined : progress.data
+  const progressAgent = activeTurn ? name(activeTurn.agent_id) : workingAgent
+  const workLabel = currentStep ? `${progressAgent} · ${currentStep}`
+    : activeTurn ? progressAgent + " is working" : workingAgent ? `Waiting for ${workingAgent} to start` : "Waiting to start"
   const workSince = Date.parse(activeTurn?.started_at || thread.last_item?.at || thread.updated_at)
   const lastTurn = itemsQuery.data?.turns?.at(-1)
   const failedAgent = !thread.working && (lastTurn?.status === "failed" || lastTurn?.status === "interrupted") ? name(lastTurn.agent_id) ?? "The agent" : undefined
@@ -522,7 +528,7 @@ function Conversation({ threadId }: { threadId: string }) {
                 Couldn't start thread: {crewErrorText(claim.error)} {traceOf(claim.error) && <code>{traceOf(claim.error)}</code>}
               </Banner>
             ) : claim.isPending ? <Working label="Starting thread" since={claim.submittedAt} /> : thread.working && asks.length === 0 && (
-              <Working label={workingAgent ? workingAgent + " is working" : "Working"} since={Number.isNaN(workSince) ? undefined : workSince} />
+              <Working label={workLabel} wrapLabel since={Number.isNaN(workSince) ? undefined : workSince} />
             )}
             {failedAgent && <p role="alert" className={settled}>{failedAgent} couldn't reply. Send again to retry.</p>}
           </div>

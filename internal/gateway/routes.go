@@ -124,6 +124,7 @@ var routeTable = append([]route{
 	{pattern: "PATCH /api/crew/threads/{id}", peer: peerWrite},
 	{pattern: "DELETE /api/crew/threads/{id}", peer: peerWrite},
 	{pattern: "GET /api/crew/threads/{id}/items"},
+	{pattern: "GET /api/crew/threads/{id}/progress", peer: peerWrite, noETag: true},
 	{pattern: "POST /api/crew/threads/{id}/items", peer: peerWrite},
 	{pattern: "POST /api/crew/threads/{id}/blobs", peer: peerWrite, timeout: timeoutLong},
 	{pattern: "GET /api/crew/threads/{id}/blobs/{sha}", peer: peerRead},

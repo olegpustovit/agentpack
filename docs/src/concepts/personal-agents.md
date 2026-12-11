@@ -46,6 +46,7 @@ The ordinary `/mcp` catalog exposes these tools to chats with a Crew link. Agent
 
 | Tool | Effect |
 |---|---|
+| `report_progress(text)` | Replaces the active turn’s status in the thread with a short, contextual description (up to 100 characters). The thread owner’s gateway holds the latest update in memory until the turn ends. |
 | `recall(query, scope?)` | FTS5 search over room-visible active memories (id, text, scope, source) plus up to five past messages of threads the agent belongs to, from the seq it joined at, never archived threads or the turn's trigger (thread id, seq, 300-byte excerpt; skipped when `scope` is neither empty nor `thread`). The message index is local and rebuilt on open |
 | `remember(text, kind, scope, replaces?)` | a verbatim owner fact in this turn’s standalone `Remember: …` instruction saves with Undo. Owner scope requires an explicit `Remember everywhere: …` (or `Remember for all agents: …`). Other inputs create proposals, except the agent's own `agent` scope, which is active at once (the owner can forget it). Writes a `memory` item |
 | `save_skill(name, description, body)` | writes `<agent workspace>/.agents/skills/<name>/SKILL.md` (name `^[a-z0-9][a-z0-9-]{1,47}$`, body up to 32 KiB, same secret scan as memory; the previous file is kept as `SKILL.md.bak`) so later turns stage the procedure. Writes a `memory` item with action `skill_saved` and the skill name |
@@ -59,6 +60,14 @@ The ordinary `/mcp` catalog exposes these tools to chats with a Crew link. Agent
 Gitleaks and exact matches against stored Vault, Git and provider credentials reject secret-bearing memory writes. The scanner can miss unknown formats. Forget removes the value and quote from the API and from future prompt and recall selection. Historical rows retain the sentence internally for suppression. Restore applies to superseded versions. A forgotten value can return through a fresh owner save.
 
 Room privacy: in a thread with more than one member, prompts and `recall` see only owner-scope facts marked for all agents, the thread's facts and the project's facts; never another agent's private facts.
+
+### AgentPack Computer
+
+On macOS or Linux, set `AGENTPACK_COMPUTER_DIR` to an absolute, gateway-owned directory with mode `0700` before starting the gateway that owns the thread. Computer tools are disabled by default. Start the standalone app with `--crew-agent <agent-id>` and the same socket directory. The app publishes `<dir>/<agent-id>.sock` with mode `0600` under the gateway’s OS user. Active turns for the same agent share that desktop across threads on the machine.
+
+Crew can list or focus windows, launch Files, Notes or Web, use public accessibility controls and capture a screenshot. The app owns human approval and blocks access to Terminal and the approval controls over the Crew socket. Each call opens one socket, waits up to 120 seconds and closes on cancellation. A disconnect after dispatch can leave the outcome unknown. The gateway never replays the call.
+
+In code mode, pass the screenshot’s `image_url` to `image({image_url})` to see the image. Large captures can be narrowed to a region to fit the image budget.
 
 ## Builds
 

@@ -3,7 +3,9 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -89,6 +91,35 @@ func addTool[In, Out any](m *Server, server *mcp.Server, cat *catalog, name, des
 				return nil, err
 			}
 			return data, nil
+		},
+	})
+}
+
+// addMediaTool keeps the MCP content blocks intact and provides a JSON value to code mode.
+func addMediaTool(server *mcp.Server, cat *catalog, tool *mcp.Tool, schema *jsonschema.Schema, call func(context.Context, json.RawMessage) *mcp.CallToolResult) {
+	if server != nil {
+		server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return call(ctx, req.Params.Arguments), nil
+		})
+	}
+	cat.add(toolCatalogEntry{name: tool.Name, description: tool.Description, input: schema,
+		call: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+			result := call(ctx, raw)
+			output := result.Content[0].(*mcp.TextContent).Text
+			if result.IsError {
+				return nil, errors.New(output)
+			}
+			if len(result.Content) == 1 {
+				return json.RawMessage(output), nil
+			}
+			img := result.Content[1].(*mcp.ImageContent)
+			if len(img.Data)+64 > codeImageBudget {
+				return nil, errors.New("image exceeds the code mode image budget; capture a smaller region")
+			}
+			return json.Marshal(struct {
+				Metadata json.RawMessage `json:"metadata"`
+				ImageURL string          `json:"image_url"`
+			}{json.RawMessage(output), "data:" + img.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(img.Data)})
 		},
 	})
 }

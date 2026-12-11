@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -369,6 +370,7 @@ func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode, with
 	m.taskTools(direct, cat)
 	if withCrew {
 		m.crewTools(direct, cat)
+		addCrewComputerTools(m, direct, cat, os.Getenv("AGENTPACK_COMPUTER_DIR"))
 	}
 	m.appTools(direct, cat)
 	if withCode {

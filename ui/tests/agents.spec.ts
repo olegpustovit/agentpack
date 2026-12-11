@@ -83,6 +83,31 @@ const pip: MockAgent = {
   rev: 1,
 }
 
+test("Crew replaces the current progress line during a turn and clears it when the live update ends", async ({ page }) => {
+  const now = new Date().toISOString()
+  let step = "Connecting to the VM"
+  await mockCrew(page, {
+    agents: [pip],
+    threads: [{ id: "live", title: "Fleet check", lead: "pip", project_key: "", members: ["pip"], asks: 0, working: true, builds: [], rev: 1, created_at: now, updated_at: now }],
+  })
+  await page.route("**/api/crew/threads/live/items?*", (route) => route.fulfill({ json: {
+    items: [], high_water: 0, turns: [{ id: "turn", agent_id: "pip", started_at: now, status: "running" }],
+  } }))
+  await page.route("**/api/crew/threads/live/progress", (route) => step
+    ? route.fulfill({ json: { turn_id: "turn", text: step } })
+    : route.fulfill({ status: 204 }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/agents/t/live")
+  const status = page.locator('[data-slot="thread-working"]')
+  await expect(status).toContainText("Pip · Connecting to the VM")
+  step = "Checking the service logs for the last successful restart on the backup machine"
+  await expect(status).toContainText(step)
+  await expect(status.getByText(step, { exact: false })).toHaveCSS("overflow-wrap", "anywhere")
+  await expect(status.getByText("Connecting to the VM")).toHaveCount(0)
+  step = ""
+  await expect(status).toContainText("Pip is working")
+})
+
 const honey: MockAgent = {
   id: "honey",
   name: "Honey",

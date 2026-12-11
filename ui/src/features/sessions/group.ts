@@ -59,11 +59,6 @@ export type FamilyChat = { session: ListedSession; title: string; via?: string; 
 export type Family = { root: ListedSession; title: string; chats: FamilyChat[]; needsYou: boolean }
 export type Project = { key: string; label: string; families: Family[] }
 
-function rank(session: ListedSession): number {
-  const state = sessionGlyphState(session)
-  return state === "needsYou" ? 0 : state === "running" || state === "starting" ? 1 : 2
-}
-
 const newestFirst = (a: ListedSession, b: ListedSession) => (b.started_at ?? "").localeCompare(a.started_at ?? "")
 
 function projectOf(session: ListedSession): { key: string; label: string } {
@@ -116,7 +111,7 @@ export function buildList(sessions: ListedSession[]): { projects: Project[]; str
       }
     }
     walk(root, 0)
-    chats.sort((a, b) => rank(a.session) - rank(b.session) || newestFirst(a.session, b.session))
+    chats.sort((a, b) => newestFirst(a.session, b.session) || a.session.id.localeCompare(b.session.id))
     // Exact repeats are told apart by start time; repeats started in the same minute (parallel lanes) also by order.
     for (const repeats of groupBy(chats, (chat) => chat.title.toLowerCase()).values()) {
       if (repeats.length < 2) continue

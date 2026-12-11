@@ -34,10 +34,11 @@ describe("buildList", () => {
     const list = buildList(rows)
     const family = list.families.get("metro")!
     expect(family.chats).toHaveLength(46)
-    // Working first, then newest start; deeper chats name the chat that started them.
-    expect(family.chats[0]!.session.id).toBe("lane-0-busy")
-    expect(family.chats[0]!.via).toBe("UI kit lane 0 brief")
-    expect(family.chats[1]!.session.id).toBe("lane-9-2")
+    // Sort by start time so a change in activity keeps the chat in place.
+    expect(family.chats[0]!.session.id).toBe("lane-9-2")
+    expect(family.chats.find((entry) => entry.session.id === "lane-0-busy")?.via).toBe("UI kit lane 0 brief")
+    const updated = buildList(rows.map((row) => row.id === "lane-0-busy" ? { ...row, conversation_state: "idle" } : row))
+    expect(updated.families.get("metro")?.chats.map((entry) => entry.session.id)).toEqual(family.chats.map((entry) => entry.session.id))
     expect(family.chats.find((entry) => entry.session.id === "lane-3")!.via).toBeUndefined()
     expect(list.rootOf.get("lane-4-1")?.id).toBe("metro")
     expect(list.projects.map((project) => [project.label, project.families.map((entry) => entry.root.id)])).toEqual([["agentpack", ["metro"]]])

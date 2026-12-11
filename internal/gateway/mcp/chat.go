@@ -49,6 +49,8 @@ func ChatBearer(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer session-")
 }
 
+type chatRequestContextKey struct{}
+
 // chatCaller authenticates a chat's agent. The agent runs on this machine, so the credential is
 // accepted from loopback only and never through a proxy. The agent acts as the chat's owner.
 func (m *Server) chatCaller(r *http.Request) (session.Actor, error) {
@@ -87,7 +89,8 @@ func (m *Server) serveChatTools(w http.ResponseWriter, r *http.Request, stream h
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, messageRequestLimit)
-	stream.ServeHTTP(w, r.WithContext(session.WithActor(r.Context(), actor)))
+	ctx := context.WithValue(session.WithActor(r.Context(), actor), chatRequestContextKey{}, r.Context())
+	stream.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // chatToolsOn reads the switch on every call, so turning it off takes effect without a reload.

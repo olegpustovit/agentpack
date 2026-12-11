@@ -13,7 +13,7 @@ owner = 'dietrichgebert'
 repo = 'ponytail'
 commit = '9b58c1ffb790c075ca32e70a89cf1d80588f4abf'
 cache_key = '14a939838da478918aef80cab384ab47aae7d1ee873d96bff48259da31d4815e'
-content_hash = 'sha256-tree-v1:909298647b750d598538e89316c4a7f10348c8852e33da3cb590a6cabce51e97'
+content_hash = 'sha256-tree-v2:909298647b750d598538e89316c4a7f10348c8852e33da3cb590a6cabce51e97'
 
 [[packages]]
 module = 'github.com/olegpustovit/agent-configs/mcps/playwright'
@@ -25,7 +25,7 @@ repo = 'agent-configs'
 path = 'mcps/playwright'
 commit = '876345d0199b15106d28eed4ac0130043190362e'
 cache_key = '46f88b183337834aaf469b2c4a15d498f3939b2106f24da5941c4d0aa34bd37e'
-content_hash = 'sha256-tree-v1:70e653d2cf61f80e08667ad2a197973a9cb5bf058022b7091d6a1aeb2d84e0c9'
+content_hash = 'sha256-tree-v2:70e653d2cf61f80e08667ad2a197973a9cb5bf058022b7091d6a1aeb2d84e0c9'
 
 [[packages]]
 module = 'github.com/olegpustovit/agent-configs/plugins/react-dev'
@@ -37,7 +37,7 @@ repo = 'agent-configs'
 path = 'plugins/react-dev'
 commit = '876345d0199b15106d28eed4ac0130043190362e'
 cache_key = '0c155e5053f198aa059f2ec45e95a183e86302dadfec93942c0eef86c066c642'
-content_hash = 'sha256-tree-v1:7990b1ea316c99d407b9a6895702fcd423a959c079dbedd163ddafbac16c8882'
+content_hash = 'sha256-tree-v2:7990b1ea316c99d407b9a6895702fcd423a959c079dbedd163ddafbac16c8882'
 
 [[packages]]
 module = 'github.com/olegpustovit/agent-configs/skills/build-go-stack'
@@ -48,7 +48,7 @@ repo = 'agent-configs'
 path = 'skills/build-go-stack'
 commit = '876345d0199b15106d28eed4ac0130043190362e'
 cache_key = 'd769657051bfa353229e2849391ac25c7d751d8078a7e353868cf2a602ec8713'
-content_hash = 'sha256-tree-v1:d44e1d1557e63799e55657050b2f9efd6f38c4c90124755fb16bca2b3048acb3'
+content_hash = 'sha256-tree-v2:d44e1d1557e63799e55657050b2f9efd6f38c4c90124755fb16bca2b3048acb3'
 
 [[packages]]
 module = 'github.com/pbakaus/impeccable'
@@ -59,7 +59,7 @@ owner = 'pbakaus'
 repo = 'impeccable'
 commit = 'd34c87e1a00989ae8dbdd7f6b30b70f23319e860'
 cache_key = 'f3b03acd00c63915b6face91082c60b6a12a7fed75251d5f81bf1267102106fb'
-content_hash = 'sha256-tree-v1:0f943c2286b433be583f43205df501099c37d630f6c5706f5c01f51f63123c08'
+content_hash = 'sha256-tree-v2:e030626200125e8bc50d43637cecad996f200b14ecddea718f699cbbedeabbd5'
 
 [[packages]]
 module = 'github.com/shadcn-ui/ui/skills/shadcn'
@@ -70,7 +70,7 @@ repo = 'ui'
 path = 'skills/shadcn'
 commit = 'b8d7baa15b1dca5716f13153e63795fc3d741f6b'
 cache_key = '94a8505e88587290f1a36b4bb7993dd20477d9fcbee6a373308acc67bb7f7fc6'
-content_hash = 'sha256-tree-v1:ed6e635dd7c1471a2e4c90b86b5a39946af17d104b0b6e2af74ea8e1090e87f1'
+content_hash = 'sha256-tree-v2:ed6e635dd7c1471a2e4c90b86b5a39946af17d104b0b6e2af74ea8e1090e87f1'
 
 [[packages]]
 module = 'github.com/tanstack/router/packages/react-router/skills/compositions/router-query'
@@ -81,7 +81,7 @@ repo = 'router'
 path = 'packages/react-router/skills/compositions/router-query'
 commit = 'da2adec76dbe6c0da6d6a0d5640f7b9388217f45'
 cache_key = 'cfa4b936bbea5f09f993c3d644d529c21e767e0a426f5c8230fc38012d31867f'
-content_hash = 'sha256-tree-v1:cde7c6baa20aa8ed03d5f45ca0c69173f03f921d9ae187a6035169cb8b23d687'
+content_hash = 'sha256-tree-v2:cde7c6baa20aa8ed03d5f45ca0c69173f03f921d9ae187a6035169cb8b23d687'
 
 [[packages]]
 module = 'github.com/tanstack/router/packages/react-router/skills/react-router'
@@ -92,7 +92,7 @@ repo = 'router'
 path = 'packages/react-router/skills/react-router'
 commit = 'da2adec76dbe6c0da6d6a0d5640f7b9388217f45'
 cache_key = '3d5bdf2f990e703d1ef0cc25db34e8c6f280173cd3a53bedfb51da61279428d7'
-content_hash = 'sha256-tree-v1:33ac9cb27033b55a4f38a97d5c81f224b8c20d38639278578341e9e01fc681b5'
+content_hash = 'sha256-tree-v2:33ac9cb27033b55a4f38a97d5c81f224b8c20d38639278578341e9e01fc681b5'
 
 [[packages]]
 module = 'github.com/tanstack/router/packages/router-core/skills/router-core'
@@ -103,7 +103,7 @@ repo = 'router'
 path = 'packages/router-core/skills/router-core'
 commit = 'da2adec76dbe6c0da6d6a0d5640f7b9388217f45'
 cache_key = '95d0ac3c4fc144fe699a8dcbc3247db3fda13a8e27ff4502b05344b2a1db926e'
-content_hash = 'sha256-tree-v1:f6054d22939f3550908494cfb05e9619b540a73f44108e72820fa21ab3174f97'
+content_hash = 'sha256-tree-v2:f6054d22939f3550908494cfb05e9619b540a73f44108e72820fa21ab3174f97'
 
 [[packages]]
 module = 'github.com/vercel-labs/agent-skills/skills/composition-patterns'
@@ -114,7 +114,7 @@ repo = 'agent-skills'
 path = 'skills/composition-patterns'
 commit = '1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62'
 cache_key = 'c64488561c2c99b1fc80591ebdb30a0b5074d538fc363fed98208eb24067537a'
-content_hash = 'sha256-tree-v1:caa49c02279519fba9ef55d92c256c52f1cad177216060865ec2b9590ba8b719'
+content_hash = 'sha256-tree-v2:caa49c02279519fba9ef55d92c256c52f1cad177216060865ec2b9590ba8b719'
 
 [[packages]]
 module = 'github.com/vercel-labs/agent-skills/skills/react-best-practices'
@@ -125,7 +125,7 @@ repo = 'agent-skills'
 path = 'skills/react-best-practices'
 commit = '1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62'
 cache_key = '9fcf58127901bf2b57888a34ef2b6d465a29be49ed80c81d6cd19feda641f7cb'
-content_hash = 'sha256-tree-v1:5a01ac4e21769ea41c11d319d3dfb0709e35f7f3abbf0f071c20ef632e49bdb2'
+content_hash = 'sha256-tree-v2:5a01ac4e21769ea41c11d319d3dfb0709e35f7f3abbf0f071c20ef632e49bdb2'
 
 [[mcp_servers]]
 name = 'playwright'

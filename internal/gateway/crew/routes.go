@@ -47,7 +47,7 @@ func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
 	}
 	for pattern, fn := range routes {
 		handler := s.serialize(handleEndpoint(fn))
-		if strings.Contains(pattern, "/threads/{id}") {
+		if !strings.HasPrefix(pattern, "GET ") && strings.Contains(pattern, "/threads/{id}") {
 			handler = s.threadRoute(handler, false)
 		}
 		mux.Handle(pattern, s.accountRoute(handler))
@@ -57,6 +57,7 @@ func (s *Service) Register(mux registrar, wakes *WakeScheduler) {
 	blobs := s.ownerRoute(s.threadRoute(http.HandlerFunc(s.threadBlob), false))
 	mux.Handle("POST /api/crew/threads/{id}/blobs", blobs)
 	mux.Handle("GET /api/crew/threads/{id}/blobs/{sha}", blobs)
+	mux.Handle("GET /api/crew/threads/{id}/progress", s.ownerRoute(s.threadRoute(handleEndpoint(s.threadProgress), false)))
 	memory := s.accountRoute(s.serialize(s.memory.Handler(Account)))
 	for _, pattern := range []string{"GET /api/crew/memories", "POST /api/crew/memories", "PATCH /api/crew/memories/{id}"} {
 		mux.Handle(pattern, memory)
@@ -135,11 +136,6 @@ func (s *Service) threadBlob(w http.ResponseWriter, r *http.Request) {
 // threadRoute resolves the owner before locking local dispatch or forwarding.
 func (s *Service) threadRoute(handler http.Handler, wakeRun bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Reads use replicated rows, except attachments, which only the thread's gateway has.
-		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.PathValue("sha") == "" {
-			handler.ServeHTTP(w, r)
-			return
-		}
 		ctx, account, threadID := r.Context(), Account(r), r.PathValue("id")
 		if wakeRun {
 			wake, err := s.store.CrewWake(ctx, account, threadID)
@@ -170,6 +166,20 @@ func (s *Service) threadRoute(handler http.Handler, wakeRun bool) http.Handler {
 		}
 		s.host.ForwardCrew(w, r, thread.NodeID)
 	})
+}
+
+func (s *Service) threadProgress(w http.ResponseWriter, r *http.Request, account string) (any, error) {
+	w.Header().Set("Cache-Control", "no-store")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active, ok := s.active[r.PathValue("id")]
+	if !ok || active.binding.AccountID != account || active.ctx.Err() != nil || active.progress == "" {
+		return nil, nil
+	}
+	return struct {
+		TurnID string `json:"turn_id"`
+		Text   string `json:"text"`
+	}{active.binding.TurnID, active.progress}, nil
 }
 
 func (s *Service) serialize(handler http.Handler) http.Handler {

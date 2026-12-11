@@ -132,7 +132,7 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 			var result json.RawMessage
 			err := c.e.m.chatToolsOn(ctx, c.chat)
 			if err == nil {
-				if workerLogged(name) {
+				if workerLogged(name) || name == "report_progress" {
 					result, err = call(ctx, json.RawMessage(data))
 				} else {
 					result, err = c.callLoggedTool(ctx, name, json.RawMessage(data), call)

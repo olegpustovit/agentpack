@@ -21,6 +21,7 @@ type activeTurn struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	sessionID string
+	progress  string
 	visible   bool
 }
 

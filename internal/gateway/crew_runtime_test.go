@@ -156,7 +156,7 @@ func TestCrewToolsAreVisibleOnlyInLinkedChats(t *testing.T) {
 		}
 		token := chatFixture(t, h, id, "")
 		if linked {
-			if _, err := h.gateway.store.DB.Exec(`UPDATE sessions SET crew_link='{"thread_id":"thread","agent_id":"agent"}' WHERE id=?`, id); err != nil {
+			if _, err := h.gateway.store.DB.Exec(`UPDATE sessions SET crew_link='{"thread_id":"thread","agent_id":"agent","turn_chat":true}' WHERE id=?`, id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -165,8 +165,10 @@ func TestCrewToolsAreVisibleOnlyInLinkedChats(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found := slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == "save_skill" }); found != linked {
-			t.Fatalf("linked=%t save_skill=%t", linked, found)
+		for _, name := range []string{"save_skill", "report_progress"} {
+			if found := slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == name }); found != linked {
+				t.Fatalf("linked=%t %s=%t", linked, name, found)
+			}
 		}
 		if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET code_mode=1 WHERE id=?", id); err != nil {
 			t.Fatal(err)
@@ -176,7 +178,7 @@ func TestCrewToolsAreVisibleOnlyInLinkedChats(t *testing.T) {
 			t.Fatal(err)
 		}
 		if found := slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool {
-			return tool.Name == "execute" && strings.Contains(tool.Description, "save_skill(")
+			return tool.Name == "execute" && strings.Contains(tool.Description, "save_skill(") && strings.Contains(tool.Description, "report_progress(")
 		}); found != linked {
 			t.Fatalf("linked=%t execute has save_skill=%t", linked, found)
 		}

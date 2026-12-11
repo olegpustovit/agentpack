@@ -25,6 +25,10 @@ var ErrCharterOwnerTrigger = errors.New("update_charter requires a turn triggere
 
 const CharterNoticePrefix = "charter:"
 
+type ProgressUpdate struct {
+	Text string `json:"text" jsonschema:"One short, public-facing phrase describing your current work."`
+}
+
 type CharterPatch struct {
 	Name         *string  `json:"name,omitempty"`
 	Job          *string  `json:"job,omitempty"`

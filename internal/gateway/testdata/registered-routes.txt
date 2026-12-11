@@ -38,6 +38,7 @@ GET /api/crew/threads
 GET /api/crew/threads/{id}
 GET /api/crew/threads/{id}/blobs/{sha}
 GET /api/crew/threads/{id}/items
+GET /api/crew/threads/{id}/progress
 GET /api/crew/threads/{id}/turns/{turn}/receipt
 GET /api/crew/wakes
 GET /api/crew/wakes/{id}/runs

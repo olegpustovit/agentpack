@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 
+	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -72,6 +73,14 @@ func (g *Gateway) CallCrewSessionTool(ctx context.Context, actor session.Actor, 
 	}
 	event.Fail(reloadErr)
 	return out, nil
+}
+
+func (g *Gateway) BindCrewSessionTurn(ctx context.Context, actor session.Actor, link session.CrewLink) (context.Context, runtimecrew.Binding, func(), error) {
+	return g.crewService.BindSessionTurn(ctx, actor, link)
+}
+
+func (g *Gateway) ValidateCrewTurn(ctx context.Context, binding runtimecrew.Binding) bool {
+	return g.crewService.ValidateCrewTurn(ctx, binding)
 }
 
 // Recognize an owner's agent workspace before it has launched its first chat.

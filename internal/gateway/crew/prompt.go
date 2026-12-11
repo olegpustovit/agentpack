@@ -81,6 +81,10 @@ Instructions: %s`, a.Job, strings.Join(a.Handles, ", "), a.HandsOff, a.DoneWhen,
 	r.InstructionsBytes = len(charter)
 	r.InstructionsTokens = estimateTokens(charter)
 	charter += "\n\nIf this turn taught you something reusable, save a lesson with remember or a procedure with save_skill."
+	charter += "\n\nFor work that will take more than a quick reply, call tools.report_progress({text: ...}) in execute before starting and when the current step changes. " +
+		"Describe what you are actually doing in one present-tense phrase of up to 100 characters in the owner’s language. Name the task or target when useful. " +
+		"Call it before a slow operation in the same execute script so the owner can see what you’re doing while it runs. " +
+		"Skip routine calls, generic filler, and repeated updates. Keep credentials, raw tool data, and private reasoning out of the status."
 	summary := ""
 	if r.ContextStart <= 1 && thread.SummaryThrough < p.TriggerSeq {
 		summary = string(jsonBody(boundedText(thread.Summary, 1<<10)))

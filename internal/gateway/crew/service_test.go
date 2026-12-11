@@ -321,8 +321,33 @@ func TestCrewStopRevokesAttemptAndDiscardsLateOutput(t *testing.T) {
 	if !s.ValidateCrewTurn(t.Context(), b) {
 		t.Fatal("running attempt refused")
 	}
+	status(t, request(mux, "GET", p+"/progress", "", "owner", "browser"), 204)
+	for _, text := range []string{"Connecting to the VM", "Checking the service logs"} {
+		update := runtimecrew.ProgressUpdate{Text: text}
+		_, err := s.CallCrewTool(t.Context(), b, "report_progress", jsonBody(update))
+		ok(t, err)
+		w := request(mux, "GET", p+"/progress", "", "owner", "browser")
+		status(t, w, 200)
+		var got struct {
+			TurnID string `json:"turn_id"`
+			Text   string `json:"text"`
+		}
+		ok(t, json.Unmarshal(w.Body.Bytes(), &got))
+		if got.TurnID != b.TurnID || got.Text != text {
+			t.Fatalf("progress: %+v", got)
+		}
+	}
+	_, progressErr := s.CallCrewTool(t.Context(), b, "report_progress", jsonBody(runtimecrew.ProgressUpdate{Text: strings.Repeat("a", 101)}))
+	if !errors.Is(progressErr, state.ErrCrewInvalid) {
+		t.Fatalf("oversized progress: %v", progressErr)
+	}
+	status(t, request(mux, "GET", p+"/progress", "", "other", "browser"), 404)
 	status(t, request(mux, "POST", p+"/items", `{"op_id":"second","text":"wait"}`, "owner", "browser"), 200)
 	status(t, request(mux, "POST", p+"/stop", "", "owner", "browser"), 204)
+	status(t, request(mux, "GET", p+"/progress", "", "owner", "browser"), 204)
+	if _, err := s.CallCrewTool(t.Context(), b, "report_progress", jsonBody(runtimecrew.ProgressUpdate{Text: "Late"})); !errors.Is(err, state.ErrCrewNotFound) {
+		t.Fatalf("late progress: %v", err)
+	}
 	if s.ValidateCrewTurn(t.Context(), b) {
 		t.Fatal("stopped attempt remained valid")
 	}
@@ -414,17 +439,18 @@ func TestCrewForwardToThreadOwnerWithoutBounce(t *testing.T) {
 	count := 0
 	h.forward = func(w http.ResponseWriter, r *http.Request, node string) {
 		count++
-		if node != "remote" || Account(r) != "owner" || r.Method != "POST" {
+		if node != "remote" || Account(r) != "owner" {
 			t.Errorf("wrong forwarding target: %s %s %s", node, Account(r), r.Method)
 		}
 		w.WriteHeader(204)
 	}
 	p := "/api/crew/threads/" + thread.ID
 	status(t, request(mux, "GET", p, "", "owner", "browser"), 200)
+	status(t, request(mux, "GET", p+"/progress", "", "owner", "browser"), 204)
 	status(t, request(mux, "POST", p+"/stop", "", "owner", "browser"), 204)
 	w := request(mux, "POST", p+"/stop", "", "owner", "peer")
 	status(t, w, 503)
-	if count != 1 || !strings.Contains(w.Body.String(), "thread_offline") {
+	if count != 2 || !strings.Contains(w.Body.String(), "thread_offline") {
 		t.Fatalf("count=%d body=%s", count, w.Body.String())
 	}
 }

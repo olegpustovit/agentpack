@@ -526,6 +526,22 @@ export const crewReceiptQuery = (threadId: string, turnId: string) =>
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 1,
   })
 
+export const crewProgressQuery = (threadId: string, turnId: string) =>
+  queryOptions({
+    queryKey: ["crew", "progress", threadId, turnId] as const,
+    enabled: Boolean(turnId),
+    queryFn: async ({ signal }) => {
+      const value = await api<unknown>(`/api/crew/threads/${encodeURIComponent(threadId)}/progress`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      })
+      if (value === undefined) return null
+      const progress = object(value, "crew.progress")
+      return string(progress.turn_id, "crew.progress.turn_id") === turnId ? string(progress.text, "crew.progress.text") : null
+    },
+    refetchInterval: ({ state }) => state.error instanceof ApiError && state.error.status === 404 ? false : state.error ? 10_000 : 2_000,
+    retry: false,
+  })
+
 export function useCrewThreads() {
   const available = useCrewAvailable()
   const query = useQuery({ ...crewThreadsQuery, enabled: available })
