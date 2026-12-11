@@ -23,6 +23,9 @@ func ThreadBlobDir(home, thread string) string {
 
 var ErrCharterOwnerTrigger = errors.New("update_charter requires a turn triggered by the owner")
 
+// ErrNoActiveTurn means a Crew tool call is not bound to a running turn of its agent.
+var ErrNoActiveTurn = errors.New("no active Crew turn")
+
 const CharterNoticePrefix = "charter:"
 
 type ProgressUpdate struct {

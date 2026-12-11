@@ -41,25 +41,108 @@ type CrewBuildLaunch struct {
 	Replay bool
 }
 
-func crewBuildGrant(agent CrewAgent, brief CrewBuildBrief) (string, error) {
-	if agent.Builds != "ask" && agent.Builds != "auto" {
-		return "", crewInvalid("build grant")
+var (
+	ErrCrewBuildsOff  = errors.New("builds are set to Never for this agent")
+	ErrCrewBuildScope = errors.New("project or machine is excluded from this agent's Build scope")
+	ErrCrewNoCheckout = errors.New("no available checkout of this project")
+)
+
+// CrewCheckout is one eligible project checkout on one machine.
+type CrewCheckout struct {
+	ProjectKey, Machine, Directory string
+}
+
+// CrewBuildCheckouts lists the account's Build checkouts, newest first: a visible, non-shell chat folder with a
+// project key on this node or a known mesh peer, never a Crew agent workspace. Discovery, approval and the
+// target's claim all read this list, so they agree on eligibility. Empty filters match everything.
+func (s *Store) CrewBuildCheckouts(ctx context.Context, account, projectKey, machine string) ([]CrewCheckout, error) {
+	return crewBuildCheckouts(ctx, s.Reader, account, projectKey, machine)
+}
+
+func crewBuildCheckouts(ctx context.Context, q crewQueryer, account, projectKey, machine string) ([]CrewCheckout, error) {
+	rows, err := q.QueryContext(ctx, `SELECT project_key,node_id,directory FROM sessions
+ WHERE hidden=0 AND transport<>'shell' AND project_key<>'' AND directory<>''
+  AND (?='' OR project_key=?) AND (?='' OR node_id=?)
+  AND (node_id=`+LocalNodeSQL+` OR node_id IN (SELECT node_id FROM mesh_nodes))
+  AND (crew_link='' AND account_private=0 OR CASE WHEN json_valid(started_by) THEN coalesce(json_extract(started_by,'$.incarnation')=nullif(?,''),0) ELSE 0 END)
+  AND directory NOT IN (SELECT directory FROM sessions WHERE crew_link LIKE '%"turn_chat":true%')
+ GROUP BY project_key,node_id,directory ORDER BY max(last_used) DESC,project_key,node_id,directory LIMIT 2000`,
+		projectKey, projectKey, machine, machine, account)
+	if err != nil {
+		return nil, err
 	}
-	for _, project := range agent.Projects {
-		if project.ProjectKey != brief.ProjectKey {
+	defer rows.Close()
+	var out []CrewCheckout
+	for rows.Next() {
+		var c CrewCheckout
+		if err := rows.Scan(&c.ProjectKey, &c.Machine, &c.Directory); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// AllowsBuild applies the owner's scope: exclusions always apply, and a non-empty legacy projects list still
+// restricts Builds to its projects and machines. An empty machine checks only the project.
+func (a CrewAgent) AllowsBuild(project, machine string) bool {
+	if slices.Contains(a.ExcludeProjects, project) || machine != "" && slices.Contains(a.ExcludeMachines, machine) {
+		return false
+	}
+	if len(a.Projects) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(a.Projects, func(p CrewProject) bool {
+		return p.ProjectKey == project && (machine == "" || slices.Contains(p.Machines, machine))
+	})
+}
+
+// CrewBuildScope lists the projects and machines an agent may build in, newest first.
+func (s *Store) CrewBuildScope(ctx context.Context, agent CrewAgent) ([]CrewProject, error) {
+	checkouts, err := s.CrewBuildCheckouts(ctx, agent.Account, "", "")
+	if err != nil {
+		return nil, err
+	}
+	var scope []CrewProject
+	for _, c := range checkouts {
+		if !agent.AllowsBuild(c.ProjectKey, c.Machine) {
 			continue
 		}
-		if brief.Machine == "" {
-			for _, machine := range project.Machines {
-				if machine != "" {
-					return machine, nil
-				}
-			}
-		} else if slices.Contains(project.Machines, brief.Machine) {
-			return brief.Machine, nil
+		i := slices.IndexFunc(scope, func(p CrewProject) bool { return p.ProjectKey == c.ProjectKey })
+		if i < 0 {
+			scope = append(scope, CrewProject{ProjectKey: c.ProjectKey})
+			i = len(scope) - 1
+		}
+		if !slices.Contains(scope[i].Machines, c.Machine) {
+			scope[i].Machines = append(scope[i].Machines, c.Machine)
 		}
 	}
-	return "", crewInvalid("build project or machine grant")
+	return scope, nil
+}
+
+// crewBuildGrant picks the machine for a Build: the requested one, or the newest eligible checkout.
+func crewBuildGrant(ctx context.Context, q crewQueryer, account string, agent CrewAgent, brief CrewBuildBrief) (string, error) {
+	if agent.Builds != "ask" && agent.Builds != "auto" {
+		return "", ErrCrewBuildsOff
+	}
+	if !agent.AllowsBuild(brief.ProjectKey, brief.Machine) {
+		return "", ErrCrewBuildScope
+	}
+	checkouts, err := crewBuildCheckouts(ctx, q, account, brief.ProjectKey, brief.Machine)
+	if err != nil {
+		return "", err
+	}
+	excluded := false
+	for _, c := range checkouts {
+		if agent.AllowsBuild(c.ProjectKey, c.Machine) {
+			return c.Machine, nil
+		}
+		excluded = true
+	}
+	if excluded {
+		return "", ErrCrewBuildScope
+	}
+	return "", ErrCrewNoCheckout
 }
 
 func crewBuildTitle(objective string) string {
@@ -108,7 +191,7 @@ func (s *Store) RequestCrewBuild(ctx context.Context, binding crew.Binding, brie
 		if !errors.Is(err, ErrCrewNotFound) {
 			return err
 		}
-		machine, err := crewBuildGrant(agent, brief)
+		machine, err := crewBuildGrant(ctx, tx, binding.AccountID, agent, brief)
 		if err != nil {
 			return err
 		}
@@ -185,7 +268,7 @@ func (s *Store) AnswerCrewBuild(ctx context.Context, account, thread string, seq
 			if err != nil {
 				return err
 			}
-			if _, err := crewBuildGrant(agent, build.CrewBuildBrief); err != nil {
+			if _, err := crewBuildGrant(ctx, tx, account, agent, build.CrewBuildBrief); err != nil {
 				return err
 			}
 			if request.Kind == "build" {

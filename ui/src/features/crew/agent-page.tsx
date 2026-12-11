@@ -32,11 +32,16 @@ function Charter({ agent, machineName }: { agent: CrewAgent; machineName: (id: s
     ["Hands off", agent.hands_off],
     ["Done when", agent.done_when],
     ["Builds", agent.builds === "never" ? "never" : `${agent.builds === "ask" ? "asks first" : "starts on its own"} · ${agent.builds_max} at a time`],
-    ["Projects", agent.projects.length > 0 && agent.projects.map((p) => (
-      <div key={p.project_key}>
-        {projectLabel(p.project_key)}{p.machines.length > 0 && <span className="text-(--text2)"> on {p.machines.map(machineName).join(", ")}</span>}
-      </div>
-    ))],
+    ["Build scope", <>
+      {agent.projects.length === 0 && <div>All projects and machines</div>}
+      {agent.projects.map((p) => (
+        <div key={p.project_key}>
+          Only {projectLabel(p.project_key)}{p.machines.length > 0 && <span className="text-(--text2)"> on {p.machines.map(machineName).join(", ")}</span>}
+        </div>
+      ))}
+      {agent.exclude_projects.map((key) => <div key={key}>Excluding {projectLabel(key)}</div>)}
+      {agent.exclude_machines.map((nodeId) => <div key={nodeId}>Excluding {machineName(nodeId)}</div>)}
+    </>],
     ["Coding agent", [agent.harness ? harnessName(agent.harness) : "Auto", agent.model].filter(Boolean).join(" · ")],
   ]
   return (

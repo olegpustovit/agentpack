@@ -279,4 +279,24 @@ func TestCrewWakeReplyReachesThread(t *testing.T) {
 	if got := messages(); len(got) != 2 || !strings.Contains(got[1], "Still work") {
 		t.Fatalf("unfinished turn was not posted once it ended: %q", got)
 	}
+	// A builder reply steered into a running crew turn is answered by that turn's own final reply, which the
+	// turn posts. The relay must not post it again, even when it reads the turn across several passes.
+	log.Append("prompt", 1, json.RawMessage(`{"queueId":"crew-eta"}`))
+	log.Append("agent_message_chunk", 2, json.RawMessage(`{"text":{"text":"Checking"}}`))
+	check(log.Flush())
+	check(g.relayCrewWakesOnce(ctx, seen))
+	log.Append("prompt", 1, json.RawMessage(`{"queueId":"t_3-r-1"}`))
+	log.Append("agent_message_chunk", 2, json.RawMessage(`{"text":{"text":"ETA 4-8 minutes"}}`))
+	check(log.Flush())
+	check(g.relayCrewWakesOnce(ctx, seen))
+	log.Append("turn_end", 3, json.RawMessage(`{"stopReason":"end_turn"}`))
+	check(log.Flush())
+	check(g.relayCrewWakesOnce(ctx, seen))
+	check(g.relayCrewWakesOnce(ctx, map[string]int64{}))
+	// The same text in a later, separate builder turn is a distinct result and is posted.
+	turn("t_4-r-1", "ETA 4-8 minutes", true)
+	check(g.relayCrewWakesOnce(ctx, seen))
+	if got := messages(); len(got) != 3 || !strings.Contains(got[2], "ETA 4-8 minutes") {
+		t.Fatalf("thread agent messages = %q", got)
+	}
 }

@@ -97,25 +97,27 @@ type CrewProject struct {
 }
 
 type CrewAgent struct {
-	ID           string          `json:"id"`
-	Account      string          `json:"-"`
-	CreatedAt    int64           `json:"created_at"`
-	Name         string          `json:"name"`
-	Seed         string          `json:"seed"`
-	Traits       json.RawMessage `json:"traits"`
-	Harness      string          `json:"harness"`
-	Model        string          `json:"model"`
-	Instructions string          `json:"instructions"`
-	Job          string          `json:"job"`
-	Handles      []string        `json:"handles"`
-	HandsOff     string          `json:"hands_off"`
-	DoneWhen     string          `json:"done_when"`
-	Builds       string          `json:"builds"`
-	BuildsMax    int             `json:"builds_max"`
-	Projects     []CrewProject   `json:"projects"`
-	Connectors   []string        `json:"connectors"`
-	Rev          int64           `json:"rev"`
-	RetiredAt    int64           `json:"retired_at"`
+	ID              string          `json:"id"`
+	Account         string          `json:"-"`
+	CreatedAt       int64           `json:"created_at"`
+	Name            string          `json:"name"`
+	Seed            string          `json:"seed"`
+	Traits          json.RawMessage `json:"traits"`
+	Harness         string          `json:"harness"`
+	Model           string          `json:"model"`
+	Instructions    string          `json:"instructions"`
+	Job             string          `json:"job"`
+	Handles         []string        `json:"handles"`
+	HandsOff        string          `json:"hands_off"`
+	DoneWhen        string          `json:"done_when"`
+	Builds          string          `json:"builds"`
+	BuildsMax       int             `json:"builds_max"`
+	Projects        []CrewProject   `json:"projects"` // legacy allowlist; empty means every eligible project
+	ExcludeProjects []string        `json:"exclude_projects"`
+	ExcludeMachines []string        `json:"exclude_machines"`
+	Connectors      []string        `json:"connectors"`
+	Rev             int64           `json:"rev"`
+	RetiredAt       int64           `json:"retired_at"`
 }
 
 // Use the canonical SQL identity fields when decoding a replicated spec.
@@ -157,6 +159,10 @@ func (s *Store) SaveCrewAgent(ctx context.Context, account string, a CrewAgent) 
 	if a.Projects == nil {
 		a.Projects = []CrewProject{}
 	}
+	if len(a.ExcludeProjects) > 256 || len(a.ExcludeMachines) > 256 {
+		return CrewAgent{}, ErrCrewInvalid
+	}
+	a.ExcludeProjects, a.ExcludeMachines = append([]string{}, a.ExcludeProjects...), append([]string{}, a.ExcludeMachines...)
 	err := s.crewWrite(ctx, account, func(tx *sql.Tx) error {
 		a.Account = account
 		if a.ID == "" {

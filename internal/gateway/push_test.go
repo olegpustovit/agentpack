@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // pushDevice is a browser subscription: it decrypts what the push service receives (RFC 8291).
@@ -385,5 +387,86 @@ func TestPushProjectNamesTheMainFolderOfAWorktree(t *testing.T) {
 		if got := pushProject(c.s); got != c.want {
 			t.Errorf("pushProject(%+v) = %q, want %q", c.s, got, c.want)
 		}
+	}
+}
+
+// A Crew turn chat runs in a workspace named by the agent ID: its notification names the agent as
+// it is called when the notification goes out and opens the thread. A build it started keeps the
+// project title and session link.
+func TestPushCrewChatsNameTheAgent(t *testing.T) {
+	g, origin := identityGateway(t, t.TempDir(), nil)
+	service := &pushService{}
+	server := httptest.NewTLSServer(service)
+	defer server.Close()
+	g.push.client = server.Client()
+	previous := pushServices
+	pushServices = append(slices.Clone(pushServices), "127.0.0.1")
+	t.Cleanup(func() { pushServices = previous })
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
+	device := newPushDevice(t)
+	r := httptest.NewRequest("POST", origin.String()+"/api/push/subscription", strings.NewReader(device.subscription(server.URL+"/owner")))
+	r.Header.Set("Origin", origin.String())
+	r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+	w := httptest.NewRecorder()
+	g.Handler().ServeHTTP(w, r)
+	if w.Code != 204 {
+		t.Fatal("subscribe", w.Code)
+	}
+	ctx, db := t.Context(), g.store.DB
+	account := "owner-account"
+	if _, err := db.Exec("UPDATE users SET incarnation=? WHERE email=?", account, testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := g.store.SaveCrewAgent(ctx, account, state.CrewAgent{Name: "Blurg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := `{"incarnation":"` + account + `"}`
+	for _, row := range [][]string{
+		{"crew-turn", "/home/o/crew/agents/" + agent.ID, `{"turn_chat":true,"thread_id":"T1","agent_id":"` + agent.ID + `"}`},
+		{"crew-gone", "/home/o/crew/agents/GONE", `{"turn_chat":true,"thread_id":"T2","agent_id":"GONE"}`},
+		{"crew-build", "/work/site", `{"thread_id":"T1","agent_id":"` + agent.ID + `"}`},
+	} {
+		if _, err := db.Exec(`INSERT INTO sessions(id,directory,harness,transport,conversation_state,owner_email,started_by,crew_link,node_id)
+ VALUES (?,?,'codex','acp','working',?,?,?,(SELECT node_id FROM local_node WHERE id=1))`, row[0], row[1], testBrowserEmail, started, row[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notify := func(seq int) map[string]pushMessage {
+		t.Helper()
+		if _, err := db.Exec("UPDATE sessions SET conversation_state='working'"); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = g.pushPass(ctx)
+		if _, err := db.Exec("UPDATE sessions SET conversation_state='needs_you',last_seq=?", seq); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.pushPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		bodies, _ := service.take()
+		messages := map[string]pushMessage{}
+		for _, body := range bodies {
+			message := device.decrypt(t, body)
+			messages[message.Session] = message
+		}
+		return messages
+	}
+	got := notify(1)
+	for id, want := range map[string][2]string{
+		"crew-turn":  {"Blurg", "/agents/t/T1"},
+		"crew-gone":  {"Agent", "/agents/t/T2"},
+		"crew-build": {"site", "/sessions/local/crew-build"},
+	} {
+		if m := got[id]; m.Title != want[0] || m.URL != want[1] {
+			t.Errorf("%s: title %q url %q, want %v", id, m.Title, m.URL, want)
+		}
+	}
+	agent.Name = "Zorp"
+	if _, err := g.store.SaveCrewAgent(ctx, account, agent); err != nil {
+		t.Fatal(err)
+	}
+	if m := notify(2)["crew-turn"]; m.Title != "Zorp" {
+		t.Errorf("renamed agent: title %q", m.Title)
 	}
 }

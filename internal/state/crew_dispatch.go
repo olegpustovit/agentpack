@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/crew"
@@ -35,7 +36,7 @@ func checkCrewBinding(ctx context.Context, tx *sql.Tx, b crew.Binding) error {
 		return err
 	}
 	if t.ThreadID != b.ThreadID || t.AgentID != b.AgentID || t.Status != "running" || t.Attempt != b.Attempt {
-		return ErrCrewNotFound
+		return fmt.Errorf("%w: %w", ErrCrewNotFound, crew.ErrNoActiveTurn)
 	}
 	thread, err := crewWritableThread(ctx, tx, b.AccountID, b.ThreadID, false)
 	if err != nil {

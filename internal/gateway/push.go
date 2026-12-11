@@ -20,6 +20,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -255,6 +256,8 @@ func (g *Gateway) runPush(ctx context.Context, interval time.Duration) {
 type pushSession struct {
 	id, node, name, directory, worktreeOf, definitionRoot, agent, state, owner, waiting string
 	seq                                                                                 int64
+	account                                                                             string // started_by incarnation, which owns the Crew agent
+	crew                                                                                *session.CrewLink
 }
 
 // pushPass sends one notification per new transition into needs_you or into idle from working or
@@ -288,7 +291,8 @@ func (g *Gateway) pushPass(ctx context.Context) (int, error) {
 		g.push.seen = nil
 		return 0, nil
 	}
-	rows, err := g.store.Reader.QueryContext(ctx, `SELECT id,node_id,name,directory,worktree_of,definition_root,harness,conversation_state,owner_email,last_seq,waiting FROM sessions
+	rows, err := g.store.Reader.QueryContext(ctx, `SELECT id,node_id,name,directory,worktree_of,definition_root,harness,conversation_state,owner_email,last_seq,waiting,
+ coalesce(json_extract(nullif(started_by,''),'$.incarnation'),''),crew_link FROM sessions
  WHERE transport='acp' AND ended_at=0 AND archived_at=0 AND hidden=0`)
 	if err != nil {
 		return 0, err
@@ -296,9 +300,13 @@ func (g *Gateway) pushPass(ctx context.Context) (int, error) {
 	var sessions []pushSession
 	for rows.Next() {
 		var s pushSession
-		if err := rows.Scan(&s.id, &s.node, &s.name, &s.directory, &s.worktreeOf, &s.definitionRoot, &s.agent, &s.state, &s.owner, &s.seq, &s.waiting); err != nil {
+		var crew string
+		if err := rows.Scan(&s.id, &s.node, &s.name, &s.directory, &s.worktreeOf, &s.definitionRoot, &s.agent, &s.state, &s.owner, &s.seq, &s.waiting, &s.account, &crew); err != nil {
 			rows.Close()
 			return 0, err
+		}
+		if crew != "" && json.Unmarshal([]byte(crew), &s.crew) != nil {
+			s.crew = nil
 		}
 		sessions = append(sessions, s)
 	}
@@ -352,6 +360,10 @@ func (g *Gateway) pushPass(ctx context.Context) (int, error) {
 			}
 			message.Machine = machine
 			message.URL = "/sessions/" + url.PathEscape(machine) + "/" + url.PathEscape(s.id)
+			if s.crew != nil && s.crew.TurnChat {
+				// Any gateway serves the thread: reads are replicated and writes forward to its owner.
+				message.URL = "/agents/t/" + url.PathEscape(s.crew.ThreadID)
+			}
 			if err := g.sendPush(ctx, sub, message); err != nil {
 				failures = append(failures, err)
 				continue
@@ -384,7 +396,7 @@ func (g *Gateway) pushMessageFor(ctx context.Context, s pushSession, kind, machi
 	if s.name != "" {
 		agent += " · " + s.name
 	}
-	message := pushMessage{Title: pushProject(s), Tag: "session:" + s.id, Session: s.id, Timestamp: time.Now().UnixMilli()}
+	message := pushMessage{Title: g.pushTitle(ctx, s), Tag: "session:" + s.id, Session: s.id, Timestamp: time.Now().UnixMilli()}
 	if kind == "finished" {
 		message.Body = agent + "\nFinished · ready for review"
 		return message, nil
@@ -406,6 +418,19 @@ func (g *Gateway) pushMessageFor(ctx context.Context, s pushSession, kind, machi
 		}
 	}
 	return message, nil
+}
+
+// pushTitle names a Crew turn chat by its agent's current name, since its folder is the agent's
+// workspace, named by ID; every other chat by its project.
+func (g *Gateway) pushTitle(ctx context.Context, s pushSession) string {
+	if s.crew == nil || !s.crew.TurnChat {
+		return pushProject(s)
+	}
+	agent, err := g.store.CrewAgent(ctx, s.account, s.crew.AgentID)
+	if err != nil || strings.TrimSpace(agent.Name) == "" {
+		return "Agent"
+	}
+	return agent.Name
 }
 
 // pushProject names the folder a session belongs to, as the session list groups it: a worktree
