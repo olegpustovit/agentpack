@@ -36,8 +36,10 @@ func buildFixture(t *testing.T, grant string) (string, *state.Store, runtimecrew
 	buildOK(t, err)
 	_, err = s.DB.Exec("INSERT INTO users(email,incarnation,role) VALUES ('owner@example.com','owner-a','owner')")
 	buildOK(t, err)
-	a, err := s.SaveCrewAgent(ctx, "owner-a", state.CrewAgent{Name: "Pip", Harness: "claude", Builds: grant, BuildsMax: 1, Projects: []state.CrewProject{{ProjectKey: "example.com/repo", Machines: []string{node}}}})
+	// No project list: every eligible checkout is in scope.
+	a, err := s.SaveCrewAgent(ctx, "owner-a", state.CrewAgent{Name: "Pip", Harness: "claude", Builds: grant, BuildsMax: 1})
 	buildOK(t, err)
+	seedCheckout(t, s, "checkout-"+node, node, "example.com/repo")
 	thread, err := s.SaveCrewThread(ctx, "owner-a", state.CrewThread{Title: "Weekly release"}, []string{a.ID})
 	buildOK(t, err)
 	_, turn, err := s.AppendItemAndEnqueue(ctx, "owner-a", state.CrewItem{ThreadID: thread.ID, AuthorKind: "owner", Kind: "message", Body: json.RawMessage(`{"text":"hello"}`), OpID: "first"}, state.CrewTurn{AgentID: a.ID})
@@ -45,6 +47,15 @@ func buildFixture(t *testing.T, grant string) (string, *state.Store, runtimecrew
 	turn, err = s.ClaimCrewTurn(ctx, "owner-a", turn.ID, time.Now())
 	buildOK(t, err)
 	return home, s, runtimecrew.Binding{AccountID: "owner-a", ThreadID: thread.ID, AgentID: a.ID, TurnID: turn.ID, Attempt: turn.Attempt}, node
+}
+
+// seedCheckout records a chat folder for a project, which makes it an eligible Build checkout.
+func seedCheckout(t *testing.T, s *state.Store, id, node, project string) {
+	t.Helper()
+	_, err := s.DB.Exec("INSERT OR IGNORE INTO mesh_nodes(node_id) VALUES (?)", node)
+	buildOK(t, err)
+	_, err = s.DB.Exec("INSERT INTO sessions(id,node_id,directory,project_key,transport,last_used) VALUES (?,?,?,?,'acp',1)", id, node, "/src/"+id, project)
+	buildOK(t, err)
 }
 
 const buildInput = `{"project_key":"example.com/repo","objective":"Ship this","done_when":"Tests pass","verify":"go test ./..."}`
@@ -68,9 +79,9 @@ func TestCoordinatorGuidanceOnOwnerAndBuildResultTurns(t *testing.T) {
 	agent.Instructions = "Use the existing project test suite."
 	agent.Builds = "auto"
 	agent.BuildsMax = 1
-	agent.Projects = []state.CrewProject{{ProjectKey: "example.com/repo", Machines: []string{"build-node"}}}
 	_, err = s.store.SaveCrewAgent(ctx, "owner", agent)
 	ok(t, err)
+	seedCheckout(t, s.store, "checkout", "build-node", "example.com/repo")
 	_, err = s.store.AppendItem(ctx, "owner", state.CrewItem{
 		ThreadID: thread.ID, AuthorKind: "agent", AuthorID: agent.ID, Kind: "build", OpID: "active-build",
 		Body: json.RawMessage(`{"session_id":"active-coordinator","machine":"build-node","project_key":"example.com/repo","state":"working"}`),
@@ -96,7 +107,7 @@ func TestCoordinatorGuidanceOnOwnerAndBuildResultTurns(t *testing.T) {
 	for _, want := range [][]string{{"Build policy: ask", "active-coordinator"}, {agent.Instructions, "Build policy: auto", "example.com/repo", "build-node", "active-coordinator"}, {"Verification passed"}} {
 		select {
 		case prompt := <-prompts:
-			for _, part := range append(want, "one Agentpack coordinator Build per request", "tools.start_build", "tools.list_nodes", "tools.list_recent_folders", "tools.send_message") {
+			for _, part := range append(want, "one Agentpack coordinator Build per request", "tools.start_build", "Build scope", "tools.send_message") {
 				if !strings.Contains(prompt, part) {
 					t.Errorf("prompt missing %q", part)
 				}
@@ -263,7 +274,7 @@ func TestBuildAskAndAmbiguousRetryUseSameClaim(t *testing.T) {
 	agent.Builds = "never"
 	agent, err = s.SaveCrewAgent(t.Context(), binding.AccountID, agent)
 	buildOK(t, err)
-	if _, err := service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start"); !errors.Is(err, state.ErrCrewInvalid) || len(calls) != 1 {
+	if _, err := service.builds.Answer(t.Context(), binding.AccountID, binding.ThreadID, request.Seq, "approve", "Start"); !errors.Is(err, state.ErrCrewBuildsOff) || len(calls) != 1 {
 		t.Fatalf("replay bypassed revoked grant: %v, %d calls", err, len(calls))
 	}
 	agent.Builds = "ask"

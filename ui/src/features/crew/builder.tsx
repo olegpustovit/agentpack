@@ -47,6 +47,16 @@ function Choose({ label, value, options, onPick }: { label: string; value: strin
   )
 }
 
+// One build scope line with its × remove button.
+function Scope({ remove, onRemove, children }: { remove: string; onRemove: () => void; children: ReactNode }) {
+  return (
+    <div className="flex min-h-(--ctl) items-center gap-x-(--s3) text-(length:--t-body)">
+      <span className="min-w-0 wrap-anywhere">{children}</span>
+      <button type="button" aria-label={remove} className="min-h-(--ctl) cursor-pointer px-(--s3) hover:bg-(--press)" onClick={onRemove}>×</button>
+    </div>
+  )
+}
+
 const BUILDS: { value: BuildsPolicy; label: string }[] = [
   { value: "never", label: "Never builds" },
   { value: "ask", label: "Asks before starting a build" },
@@ -181,6 +191,8 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
       builds: draft.builds,
       builds_max: draft.builds_max,
       projects: draft.projects,
+      exclude_projects: draft.exclude_projects,
+      exclude_machines: draft.exclude_machines,
       connectors: [],
     }
     updateAgent.mutate({ id: saved.id, patch: { ...payload, rev: saved.rev } })
@@ -229,24 +241,32 @@ function AgentBuilderForm({ saved, agents }: { saved: CrewAgent; agents: CrewAge
               <Choose label="At a time" value={String(draft.builds_max)} options={["1", "2", "3", "4"].map((value) => ({ value, label: value }))}
                 onPick={(value) => set({ builds_max: Number(value) })} />
             )}
-            <Row label="Projects">
+            <Row label="Build scope">
+              {draft.projects.length === 0 && <p className="flex min-h-(--ctl) items-center text-(length:--t-body)">All projects and machines</p>}
               {draft.projects.map((entry) => (
-                <div key={entry.project_key} className="flex min-h-(--ctl) flex-wrap items-center gap-x-(--s3) text-(length:--t-body)">
-                  {projectName(entry.project_key)} <span className="text-(--text2)">on</span>
-                  <Picker label={`Machines for ${projectName(entry.project_key)}`} className={pick} value={entry.machines.map(machineLabel).join(", ") || "no machine"}
-                    items={machineOptions.map((machine) => ({ value: machine.id, label: machine.name, detail: entry.machines.includes(machine.id) ? "on" : undefined }))}
-                    onPick={(nodeId) => set({
-                      projects: draft.projects.map((p) =>
-                        p !== entry ? p : { ...p, machines: p.machines.includes(nodeId) ? p.machines.filter((m) => m !== nodeId) : [...p.machines, nodeId] },
-                      ),
-                    })} />
-                  <button type="button" aria-label={`Remove ${projectName(entry.project_key)}`} className="min-h-(--ctl) cursor-pointer px-(--s3) hover:bg-(--press)"
-                    onClick={() => set({ projects: draft.projects.filter((p) => p !== entry) })}>×</button>
-                </div>
+                <Scope key={entry.project_key} remove={`Remove ${projectName(entry.project_key)}`}
+                  onRemove={() => set({ projects: draft.projects.filter((p) => p !== entry) })}>
+                  Only {projectName(entry.project_key)}{entry.machines.length > 0 && <span className="text-(--text2)"> on {entry.machines.map(machineLabel).join(", ")}</span>}
+                </Scope>
               ))}
-              <Picker label="Add project" className={cn(pick, "min-h-(--ctl)")} value="add"
-                items={mergedProjects.filter((project) => !draft.projects.some((p) => p.project_key === project.key)).map((project) => ({ value: project.key, label: project.name }))}
-                onPick={(key) => set({ projects: [...draft.projects, { project_key: key, machines: machineOptions.slice(0, 1).map((m) => m.id) }] })} />
+              {draft.exclude_projects.map((key) => (
+                <Scope key={key} remove={`Remove exclusion ${projectName(key)}`} onRemove={() => set({ exclude_projects: draft.exclude_projects.filter((p) => p !== key) })}>
+                  Excluding {projectName(key)}
+                </Scope>
+              ))}
+              {draft.exclude_machines.map((nodeId) => (
+                <Scope key={nodeId} remove={`Remove exclusion ${machineLabel(nodeId)}`} onRemove={() => set({ exclude_machines: draft.exclude_machines.filter((m) => m !== nodeId) })}>
+                  Excluding {machineLabel(nodeId)}
+                </Scope>
+              ))}
+              <div className="flex flex-wrap gap-x-(--s5)">
+                <Picker label="Exclude a project" className={cn(pick, "min-h-(--ctl)")} value="Exclude a project"
+                  items={mergedProjects.filter((project) => !draft.exclude_projects.includes(project.key)).map((project) => ({ value: project.key, label: project.name }))}
+                  onPick={(key) => set({ exclude_projects: [...draft.exclude_projects, key] })} />
+                <Picker label="Exclude a machine" className={cn(pick, "min-h-(--ctl)")} value="Exclude a machine"
+                  items={machineOptions.filter((machine) => !draft.exclude_machines.includes(machine.id)).map((machine) => ({ value: machine.id, label: machine.name }))}
+                  onPick={(nodeId) => set({ exclude_machines: [...draft.exclude_machines, nodeId] })} />
+              </div>
             </Row>
             <Row label="Handles">
               <textarea aria-label="Handles" rows={3} value={draft.handles.join("\n")} placeholder="One per line, 2 to 5"

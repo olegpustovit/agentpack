@@ -16,6 +16,8 @@ type MockAgent = {
   builds: "never" | "ask" | "auto"
   builds_max: number
   projects: { project_key: string; machines: string[] }[]
+  exclude_projects?: string[]
+  exclude_machines?: string[]
   connectors: string[]
   rev: number
 }
@@ -397,9 +399,9 @@ test("start thread and send a message with @mention", async ({ page }) => {
   expect(mentionPost.op_id).toMatch(/^[0-9a-f]{32}$/)
 })
 
-test("thread row settings open the right agent with name and appearance controls", async ({ page }) => {
+test("thread row settings open the right agent with name, appearance and build scope controls", async ({ page }) => {
   const now = new Date().toISOString()
-  await mockCrew(page, {
+  const crew = await mockCrew(page, {
     agents: [pip, honey],
     threads: [{
       id: "weekly", title: "Weekly release", lead: "pip", project_key: "", members: ["pip", "honey"],
@@ -419,6 +421,18 @@ test("thread row settings open the right agent with name and appearance controls
   await expect(page).toHaveURL((url) => url.pathname === "/agents/crew/honey")
   await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Honey")
   await expect(page.getByRole("button", { name: "Shuffle", exact: true })).toBeVisible()
+
+  await page.getByText("More", { exact: true }).click()
+  await expect(page.getByText(/^Only agentpack/)).toBeVisible()
+  await page.getByRole("button", { name: "Remove agentpack" }).click()
+  await expect(page.getByText("All projects and machines")).toBeVisible()
+  await page.getByRole("button", { name: /^Exclude a project/ }).click()
+  await page.getByRole("dialog", { name: "Exclude a project" }).getByRole("button").first().click()
+  const exclusion = page.getByRole("button", { name: /^Remove exclusion / })
+  await expect(exclusion).toHaveCount(1)
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(() => crew.calls.find((c) => c.method === "PATCH" && c.path === "/api/crew/agents/honey")?.body)
+    .toMatchObject({ projects: [], exclude_projects: [expect.any(String)], exclude_machines: [] })
 })
 
 test("approve memory, answer build request, and open turn receipt", async ({ page }) => {

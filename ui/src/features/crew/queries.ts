@@ -22,7 +22,10 @@ export type CrewAgent = {
   done_when: string
   builds: BuildsPolicy
   builds_max: number
+  /** Legacy allowlist: when non-empty, builds stay inside it. */
   projects: CrewProject[]
+  exclude_projects: string[]
+  exclude_machines: string[]
   connectors: string[]
   rev: number
   /** The agent's own folder on its owner machine, whose project pack holds its packages. Older gateways omit it. */
@@ -149,6 +152,8 @@ export function readAgent(value: unknown, path = "agent"): CrewAgent {
     builds: oneOf(raw.builds, `${path}.builds`, BUILDS_POLICIES, "ask"),
     builds_max: optional(raw.builds_max, `${path}.builds_max`, number) ?? 1,
     projects,
+    exclude_projects: stringList(raw.exclude_projects, `${path}.exclude_projects`),
+    exclude_machines: stringList(raw.exclude_machines, `${path}.exclude_machines`),
     connectors: stringList(raw.connectors, `${path}.connectors`),
     rev: optional(raw.rev, `${path}.rev`, number) ?? 0,
     workspace: readWorkspace(raw.workspace, `${path}.workspace`),
@@ -415,7 +420,7 @@ export function useCreateAgent(onSaved: (id: string, created: CrewAgent) => void
       void client.cancelQueries({ queryKey: key }, { revert: false })
       patch((agents) => [...agents, {
         ...input, id, name: input.name || "New agent", harness: "", model: "", instructions: "", handles: [], hands_off: "", done_when: "",
-        builds: "ask", builds_max: 1, projects: [], connectors: [], rev: 0, pending: true,
+        builds: "ask", builds_max: 1, projects: [], exclude_projects: [], exclude_machines: [], connectors: [], rev: 0, pending: true,
       }])
       return () => patch((agents) => agents.filter((agent) => agent.id !== id))
     },

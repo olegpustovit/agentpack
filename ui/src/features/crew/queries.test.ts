@@ -32,6 +32,8 @@ describe("crew readers", () => {
           builds: "ask",
           builds_max: 2,
           projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
+          exclude_projects: ["github.com/acme/site"],
+          exclude_machines: ["node-b"],
           connectors: [],
           rev: 3,
           retired_at: null,
@@ -47,6 +49,8 @@ describe("crew readers", () => {
       rev: 3,
       retired_at: undefined,
       projects: [{ project_key: "github.com/acme/agentpack", machines: ["gateway"] }],
+      exclude_projects: ["github.com/acme/site"],
+      exclude_machines: ["node-b"],
     })
     expect(agents[1]).toMatchObject({
       id: "minimal",
@@ -54,6 +58,8 @@ describe("crew readers", () => {
       builds_max: 1,
       handles: [],
       projects: [],
+      exclude_projects: [],
+      exclude_machines: [],
       connectors: [],
       rev: 0,
     })
@@ -61,6 +67,7 @@ describe("crew readers", () => {
     expect(() => readAgent({ id: 1, name: "Bad", harness: "claude" })).toThrow("unexpected agent.id")
     expect(() => readAgent({ id: "a", name: "Bad", harness: "claude", builds: "yolo" })).toThrow("unexpected agent.builds")
     expect(() => readAgent({ id: "a", name: "Bad", harness: "claude", projects: [{ project_key: 9 }] })).toThrow("unexpected agent.projects[0].project_key")
+    expect(() => readAgent({ id: "a", name: "Bad", exclude_machines: [1] })).toThrow("unexpected agent.exclude_machines")
     expect(() => readAgents({ agents: "nope" })).toThrow("unexpected crew.agents.agents")
   })
 

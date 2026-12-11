@@ -205,6 +205,12 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, state.ErrCrewInvalid):
 		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, state.ErrCrewBuildsOff):
+		status, code = http.StatusUnprocessableEntity, "builds_off"
+	case errors.Is(err, state.ErrCrewBuildScope):
+		status, code = http.StatusUnprocessableEntity, "build_scope"
+	case errors.Is(err, state.ErrCrewNoCheckout):
+		status, code = http.StatusUnprocessableEntity, "checkout_unavailable"
 	}
 	if event := obs.From(r.Context()); event != nil {
 		event.Fail(errors.New(code))

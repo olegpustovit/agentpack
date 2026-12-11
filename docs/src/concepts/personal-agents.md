@@ -1,6 +1,6 @@
 # Personal agents
 
-Personal agents ("crew") have a job, memory and threads. They work in ordinary Agentpack chats with the owner's permissions. A personal agent can also start a **build** in a project granted by the owner.
+Personal agents ("crew") have a job, memory and threads. They work in ordinary Agentpack chats with the owner's permissions. A personal agent can also start a **build** in any eligible project unless the owner excluded it.
 
 ## Authority
 
@@ -13,7 +13,7 @@ Personal agents ("crew") have a job, memory and threads. They work in ordinary A
 
 | Table | Key | Columns |
 |---|---|---|
-| `crew_agents` | id | account, name, seed, traits (JSON), harness, model, instructions, job, handles (JSON string[]), hands_off, done_when, builds (`never`/`ask`/`auto`), builds_max, projects (JSON [{project_key, machines: node ids}]), connectors (JSON string[], default []), rev, retired_at, created_at |
+| `crew_agents` | id | account, name, seed, traits (JSON), harness, model, instructions, job, handles (JSON string[]), hands_off, done_when, builds (`never`/`ask`/`auto`), builds_max, projects (JSON [{project_key, machines: node ids}], legacy allowlist), exclude_projects (JSON string[]), exclude_machines (JSON node id[]), connectors (JSON string[], default []), rev, retired_at, created_at |
 | `crew_threads` | id | account, node_id (owner), title, lead, project_key, archived_at, summary, summary_through, rev, created_at, optional harness and model (in spec JSON) |
 | `crew_members` | thread_id, agent_id | account, active, joined_seq, rev |
 | `crew_items` | thread_id, seq | id (unique), account, at, author_kind (`owner`/`agent`/`system`), author_id, kind, body (JSON, ≤ 64 KiB), to (JSON agent ids), reply_to, op_id (unique per thread) |
@@ -34,7 +34,7 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 4. The final ACP agent message becomes one `message` item. A `memory_used` item and local use-count increments commit with the reply for visible active memories supplied or recalled during the turn. The counts measure delivery to the model. Measured usage from `usage_update` goes to `crew_turns.usage`; absent values stay null.
 5. Chains: an agent wakes another only through `handoff` / `ask_agent`. Max 4 agent turns per owner message (`chain_depth`), A→B→A refused; then a `notice` item "Stopped after 4 turns" and the UI offers Continue. Continue starts a new chain with the capped transfer as its trigger. An `ask_agent` answer is a thread message directed to the requesting agent. Stop cancels the running turn, the queue and pending handoffs of the thread.
 6. Each prompt opens by naming the machine the chat runs on (mesh name and Tailscale name) and saying that `tools.sh` is a shell there, so the agent acts instead of asking the owner to run commands. Agents have no daily reply limit.
-7. A turn chat that wakes on its own, for example when a helper it started with `run_helper` replies, posts its final message to the thread as an agent `message` (op ID `wake:<chat>:<prompt seq>`). The thread owner's gateway reads its local turn chats every few seconds for this. Helpers of a turn chat show under From agents in Build.
+7. A turn chat that wakes on its own, for example when a helper it started with `run_helper` replies, posts its final message to the thread as an agent `message` (op ID `wake:<chat>:<prompt seq>`). The thread owner's gateway reads its local turn chats every few seconds for this. A prompt steered into a running Crew turn (a helper reply that arrives mid-turn) belongs to that turn: the turn posts the one reply, and the relay posts nothing for it. Helpers of a turn chat show under From agents in Build.
 
 The turn chat uses the same workspace and account permission model as an ordinary chat. Stop cancels the prompt and keeps the chat available for later turns. Turn chats are accessible through the thread’s turn receipt and stay out of Build and History lists.
 
@@ -55,7 +55,7 @@ The ordinary `/mcp` catalog exposes these tools to chats with a Crew link. Agent
 | `ask_owner(question, options?)` | `question` item; the turn ends; the answer starts a new turn |
 | `handoff(to, objective, done_when)` | `handoff` item; the target answers next |
 | `ask_agent(to, question)` | one bounded answer back to the caller |
-| `start_build(project_key, machine?, objective, done_when, verify?)` | `builds=never`: refused; `ask`: `build_request` item (Start / Not now); `auto`: start now. The build gets only the brief, no persona or memory. Result returns as a `build` item and wakes the requesting agent once |
+| `start_build(project_key, machine?, objective, done_when, verify?)` | `builds=never`: refused; `ask`: `build_request` item (Start / Not now); `auto`: start now. Refusals name their cause: no active turn, Builds set to Never, outside the Build scope, or no available checkout. The build gets only the brief, no persona or memory. Result returns as a `build` item and wakes the requesting agent once |
 
 Gitleaks and exact matches against stored Vault, Git and provider credentials reject secret-bearing memory writes. The scanner can miss unknown formats. Forget removes the value and quote from the API and from future prompt and recall selection. Historical rows retain the sentence internally for suppression. Restore applies to superseded versions. A forgotten value can return through a fresh owner save.
 
@@ -71,9 +71,11 @@ In code mode, pass the screenshot’s `image_url` to `image({image_url})` to see
 
 ## Builds
 
-For project development and research, Crew defaults to one coordinator Build per request across agent charters. Crew matches the request or thread project to its grant and uses the machine list and recent folders to find an available checkout. It sends follow-ups to the same Build. The coordinator can start Agentpack helpers, gather their answers, and report a combined result. Owner instructions can override this workflow within the existing Build grant.
+For project development and research, Crew defaults to one coordinator Build per request across agent charters. Crew matches the request or thread project to its Build scope, which its prompt lists as project checkouts by machine. It sends follow-ups to the same Build. The coordinator can start Agentpack helpers, gather their answers, and report a combined result. Owner instructions can override this workflow within the existing Build grant.
 
-- A grant names each project's stable project key and its permitted node IDs. When no machine is supplied, use the first machine in the grant. The target resolves the key to a known checkout and checks its current identity before claiming the chat. Zero builds_max allows no active builds. Starting, working, needs-you and unknown builds occupy a slot. The thread owner checks those slots against its local replica, so concurrent starts on different gateways can exceed the per-agent limit before replication catches up.
+- **Build scope.** Every eligible checkout is in scope by default: a visible, non-shell chat folder with a project key, on this gateway or a known mesh machine, belonging to the owner's account, and never a Crew workspace. A project or machine opened later joins the scope without a settings change. The owner can exclude projects and machines in the agent's settings and remove those exclusions. Ask / Auto / Never is separate from scope. Discovery (the prompt), the tool call, approval and the target's claim read the same checkout list, so they agree. When no machine is supplied, the most recently used eligible checkout's machine is chosen.
+- **Legacy settings.** An agent saved before exclusions existed keeps its `projects` list: a non-empty list still restricts Builds to those projects and machines, so a deliberate restriction survives the upgrade. Removing the last entry in settings returns the agent to every eligible project. An agent with an empty list, the old default that blocked every Build, now has every eligible project. Missing `exclude_*` fields read as empty.
+- The target resolves the key to a known checkout and checks its current identity before claiming the chat. Zero builds_max allows no active builds. Starting, working, needs-you and unknown builds occupy a slot. The thread owner checks those slots against its local replica, so concurrent starts on different gateways can exceed the per-agent limit before replication catches up.
 - Ask approval and retry use the item answer endpoint with Start, Not now or Retry. The thread owner commits the build item and stable session ID before contacting the target. An ambiguous launch stays unknown. Retry reuses that ID and target, and the thread owner reconciles the item when the linked session replicates.
 - Builds open as ordinary top-level chats. The session's crew_link contains thread_id and agent_id. Access to the chat and its backlink is bound to the starting account incarnation. When the build first finishes or needs you, the thread owner appends one linked result and queues a turn for the requesting agent. The result includes up to 4 KiB of the build's final answer.
 

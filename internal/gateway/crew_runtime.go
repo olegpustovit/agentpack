@@ -493,10 +493,11 @@ func (g *Gateway) relayCrewWakesOnce(ctx context.Context, seen map[string]int64)
 }
 
 // relayCrewChat posts each finished turn after from that a crew prompt did not start, and returns where to resume:
-// before an unfinished one, so its reply is read whole once it ends.
+// before an unfinished one, so its reply is read whole once it ends, and before an unfinished crew turn, so a
+// prompt steered into it is still recognized after the next read.
 func (g *Gateway) relayCrewChat(ctx context.Context, id string, link session.CrewLink, from int64) (int64, error) {
 	const page = 512
-	var reply *crewChatReply
+	var reply, crewTurn *crewChatReply
 	var promptSeq int64
 	resume, cursor := from, from
 	for {
@@ -527,10 +528,15 @@ func (g *Gateway) relayCrewChat(ctx context.Context, id string, link session.Cre
 					QueueID string `json:"queueId"`
 				}
 				_ = json.Unmarshal(entry.Payload, &prompt)
-				reply, promptSeq = nil, entry.Seq
-				if !strings.HasPrefix(prompt.QueueID, "crew-") {
-					reply = &crewChatReply{queueID: prompt.QueueID}
-				}
+				switch {
+				case strings.HasPrefix(prompt.QueueID, "crew-"):
+					reply, crewTurn = nil, &crewChatReply{queueID: prompt.QueueID}
+				case crewTurn == nil:
+					reply, promptSeq = &crewChatReply{queueID: prompt.QueueID}, entry.Seq
+				} // A prompt steered into a running crew turn shares that turn's reply, which the turn posts.
+			}
+			if crewTurn != nil && crewTurn.apply(entry) {
+				crewTurn = nil
 			}
 			if reply != nil && reply.apply(entry) {
 				if err := g.postCrewWake(ctx, id, link, promptSeq, reply); err != nil {
@@ -538,7 +544,7 @@ func (g *Gateway) relayCrewChat(ctx context.Context, id string, link session.Cre
 				}
 				reply = nil
 			}
-			if reply == nil {
+			if reply == nil && crewTurn == nil {
 				resume = entry.Seq
 			}
 		}

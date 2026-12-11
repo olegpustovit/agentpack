@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -76,7 +77,7 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 		return nil, err
 	}
 	if !s.ValidateCrewTurn(ctx, b) {
-		return nil, state.ErrCrewNotFound
+		return nil, fmt.Errorf("%w: %w", state.ErrCrewNotFound, runtimecrew.ErrNoActiveTurn)
 	}
 	ctx = state.WithCrewBinding(ctx, b)
 	var out json.RawMessage
@@ -170,7 +171,7 @@ func (s *Service) BindSessionTurn(ctx context.Context, actor session.Actor, link
 	active, ok := s.active[link.ThreadID]
 	s.mu.Unlock()
 	if !ok || active.ctx.Err() != nil || active.sessionID != actor.Chat || active.binding.AccountID != actor.Incarnation || active.binding.AgentID != link.AgentID {
-		return nil, runtimecrew.Binding{}, nil, state.ErrCrewNotFound
+		return nil, runtimecrew.Binding{}, nil, fmt.Errorf("%w: %w", state.ErrCrewNotFound, runtimecrew.ErrNoActiveTurn)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(active.ctx, cancel)

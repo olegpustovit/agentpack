@@ -22,6 +22,7 @@ type fakeHost struct {
 	beforePrompt func(context.Context, runtimecrew.Binding)
 	launch       func(context.Context, state.CrewAgent, string, runtimecrew.Binding) (runtimecrew.Result, error)
 	admitted     chan []runtimecrew.Image
+	sessionID    string
 }
 
 func (f *fakeHost) CrewCaughtUp() bool { return true }
@@ -43,7 +44,7 @@ func (f *fakeHost) RunCrewTurn(ctx context.Context, a state.CrewAgent, _, model 
 	if f.beforePrompt != nil {
 		f.beforePrompt(ctx, b)
 	}
-	prompt, images, err := admit(ctx, "", model)
+	prompt, images, err := admit(ctx, f.sessionID, model)
 	if err != nil {
 		return runtimecrew.Result{}, err
 	}

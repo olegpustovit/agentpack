@@ -147,26 +147,13 @@ func (g *Gateway) claimCrewBuild(ctx context.Context, actor session.Actor, build
 	if !errors.Is(err, session.ErrSessionNotFound) {
 		return err
 	}
-	rows, err := g.store.Reader.QueryContext(ctx, `SELECT directory FROM sessions WHERE node_id=`+state.LocalNodeSQL+`
- AND hidden=0 AND project_key=? AND transport<>'shell' GROUP BY directory ORDER BY max(last_used) DESC,directory`, build.ProjectKey)
+	checkouts, err := g.store.CrewBuildCheckouts(ctx, actor.Incarnation, build.ProjectKey, node)
 	if err != nil {
 		return err
 	}
-	var directories []string
-	for rows.Next() {
-		var directory string
-		if err := rows.Scan(&directory); err != nil {
-			rows.Close()
-			return err
-		}
-		directories = append(directories, directory)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	git, _ := paths.LookPathForBackground("git")
-	for _, directory := range directories {
+	for _, checkout := range checkouts {
+		directory := checkout.Directory
 		if !g.knownDirectory(ctx, directory) || network.ProjectKey(ctx, git, node, directory) != build.ProjectKey {
 			continue
 		}
