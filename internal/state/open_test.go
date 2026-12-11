@@ -213,7 +213,8 @@ func TestReopeningACurrentStoreTakesNoWriteLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	if elapsed := time.Since(started); elapsed > time.Second {
+	// A reopen that needed the write lock would wait out BusyTimeout (30 s); opening itself takes over a second under -race.
+	if elapsed := time.Since(started); elapsed > BusyTimeout/3 {
 		t.Fatalf("reopen waited %s for another writer", elapsed)
 	}
 }
