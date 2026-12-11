@@ -158,7 +158,8 @@ func TestExecOnAnotherMachineAsksThenRunsThereThenFinishesTheRow(t *testing.T) {
 	// Without cwd the command runs in the machine's recent folder named like the chat's.
 	result, err := one.gateway.Exec(execCtx(t), "session-a", network.ExecRequest{Cmd: "pwd; echo problem >&2; exit 2", Node: idTwo, Cell: "c1"})
 	want, _ := filepath.EvalSymlinks(project)
-	if err != nil || result.ExitCode != 2 || result.Stdout != want+"\n" || result.Stderr != "problem\n" {
+	gotDir, _ := filepath.EvalSymlinks(strings.TrimSpace(result.Stdout)) // pwd may print the logical path (macOS /var)
+	if err != nil || result.ExitCode != 2 || gotDir != want || result.Stderr != "problem\n" {
 		t.Fatalf("result = %+v, %v (want dir %s)", result, err, want)
 	}
 	got := calls.list()

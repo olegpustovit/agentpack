@@ -23,7 +23,10 @@ import (
 
 func projectsHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir()) // git reports resolved paths (macOS /var is a symlink)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := paths.EnsurePrivateDirectory(filepath.Join(home, "network")); err != nil {
 		t.Fatal(err)
 	}

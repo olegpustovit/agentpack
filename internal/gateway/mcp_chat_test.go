@@ -631,6 +631,9 @@ func TestChatToolsStdioBridgeReachesTheGateway(t *testing.T) {
 }
 
 func TestMCPGetLimitsSharesStaleRefresh(t *testing.T) {
+	passive := passiveProbes
+	passiveProbes = false
+	t.Cleanup(func() { passiveProbes = passive })
 	h := newOAuthHarness(t)
 	session := mcpClient(t, h, h.exchange(t, h.codeForm(h.code(t)), 200).Access)
 	cache := h.gateway.limits

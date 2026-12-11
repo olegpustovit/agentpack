@@ -41,8 +41,12 @@ type agentAccounts struct {
 	probing    singleflight.Group // concurrent readers share one round of probes
 }
 
+// passiveProbes skips native account and usage probes nobody asked for: on macOS they can raise Keychain
+// prompts and start agents. Tests turn it off to exercise the probing path.
+var passiveProbes = runtime.GOOS == "darwin"
+
 func (c *agentAccounts) read(ctx context.Context, fresh bool) []agentAccount {
-	probe := runtime.GOOS != "darwin" || fresh
+	probe := !passiveProbes || fresh
 	c.mu.Lock()
 	if !fresh && !c.at.IsZero() && (!probe || time.Since(c.at) < agentAccountsTTL) {
 		defer c.mu.Unlock()

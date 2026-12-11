@@ -105,7 +105,11 @@ func TestLostAppWorkerKeepsLastSafeTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := state.AppInstance{NodeID: node, Directory: t.TempDir(), ProjectKey: "fixture", RunID: network.NewSessionID(), Name: "demo", State: "running", AccountID: "owner", StartedAt: time.Now().Add(-2 * time.Minute).UnixMilli()}
+	directory, err := filepath.EvalSymlinks(t.TempDir()) // app rows hold resolved checkouts
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.AppInstance{NodeID: node, Directory: directory, ProjectKey: "fixture", RunID: network.NewSessionID(), Name: "demo", State: "running", AccountID: "owner", StartedAt: time.Now().Add(-2 * time.Minute).UnixMilli()}
 	if ok, err := g.store.ClaimApp(ctx, row, "", false); err != nil || !ok {
 		t.Fatalf("claim=%v err=%v", ok, err)
 	}
@@ -132,7 +136,11 @@ func TestStopRecoversAppWhoseWorkerIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := state.AppInstance{NodeID: node, Directory: t.TempDir(), ProjectKey: "fixture", RunID: network.NewSessionID(), Name: "demo", State: "running", AccountID: "owner", StartedAt: time.Now().UnixMilli()}
+	directory, err := filepath.EvalSymlinks(t.TempDir()) // app rows hold resolved checkouts
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.AppInstance{NodeID: node, Directory: directory, ProjectKey: "fixture", RunID: network.NewSessionID(), Name: "demo", State: "running", AccountID: "owner", StartedAt: time.Now().UnixMilli()}
 	if ok, err := g.store.ClaimApp(ctx, row, "", false); err != nil || !ok {
 		t.Fatalf("claim=%v err=%v", ok, err)
 	}

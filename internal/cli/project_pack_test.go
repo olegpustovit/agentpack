@@ -17,11 +17,19 @@ func TestFirstGitInstallCreatesFoldedPackAndNewCheckoutBinds(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
 	}
-	home := t.TempDir()
+	// Paths come back resolved; macOS temp directories sit under the /var symlink.
+	tempDir := func() string {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	home := tempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	checkout := t.TempDir()
+	checkout := tempDir()
 	const origin = "https://github.com/acme/demo.git"
 	git := func(directory string, args ...string) {
 		t.Helper()
@@ -71,7 +79,7 @@ func TestFirstGitInstallCreatesFoldedPackAndNewCheckoutBinds(t *testing.T) {
 	if _, revisions, err := store.Get(row.AgentpackID); err != nil || len(revisions) != 1 {
 		t.Fatalf("capture=%+v, %v", revisions, err)
 	}
-	fresh := t.TempDir()
+	fresh := tempDir()
 	git(fresh, "init", "-q")
 	git(fresh, "remote", "add", "origin", origin)
 	child := filepath.Join(fresh, "child")

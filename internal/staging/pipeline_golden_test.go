@@ -115,6 +115,9 @@ func TestPipelineStagedTreePerHarnessGolden(t *testing.T) {
 				trees["grok-home"] = snapshotGoldenTree(t, grokHome, normalize)
 			}
 			golden := filepath.Join("testdata", "staged", string(target)+".json")
+			if target == base.Cursor && runtime.GOOS == "darwin" {
+				golden = filepath.Join("testdata", "staged", "cursor.darwin.json") // Cursor keeps its data under ~/Library on macOS
+			}
 			data, err := json.MarshalIndent(trees, "", "  ")
 			if err != nil {
 				t.Fatal(err)

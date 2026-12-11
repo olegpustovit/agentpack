@@ -25,8 +25,9 @@ import (
 // Sign-in routes are the owner's, read each agent's account, and drive one login per agent.
 func TestAgentRoutesSignInForTheOwnerOnly(t *testing.T) {
 	home := t.TempDir()
-	saved := network.Agents
-	t.Cleanup(func() { network.Agents = saved })
+	saved, passive := network.Agents, passiveProbes
+	t.Cleanup(func() { network.Agents, passiveProbes = saved, passive })
+	passiveProbes = false
 	probes := 0
 	loggedOut := false
 	network.Agents = []registry.Entry{{Harness: harness.Harness{Target: harness.Codex}, Login: &harness.LoginSpec{Methods: []harness.LoginMethod{{ID: "chatgpt", Label: "ChatGPT account"}}, Account: func(context.Context) harness.Account {
