@@ -157,7 +157,7 @@ func TestCrewBuildClaimsOrdinaryChatAndScopesItsBacklink(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 	prompt, err := network.PromptInputFromLog(entries[0].Payload)
-	if err != nil || prompt.Text != "Project: "+project+"\n\nObjective: Fix the checkout\n\nDone when: Checks pass\n\nVerify: go test ./..." {
+	if err != nil || !strings.HasPrefix(prompt.Text, "Project: "+project+"\n\nObjective: Fix the checkout\n\nDone when: Checks pass\n\nVerify: go test ./...\n") || !strings.Contains(prompt.Text, "start Agentpack helpers with run_helper") {
 		t.Fatal(prompt, err)
 	}
 	for _, path := range []string{"/api/sessions/" + info.ID, "/api/sessions/" + info.ID + "/conversation"} {

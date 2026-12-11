@@ -122,8 +122,8 @@ func (g *Gateway) crewWhere(ctx context.Context) string {
 		where += fmt.Sprintf(" (Tailscale name %q)", self.DNS)
 	}
 	return "You run in an Agentpack code-mode chat on the machine " + where + ". In execute, tools.sh runs shell commands on this machine as the owner, " +
-		"agentpack tools take node to act on another mesh machine, and ssh reaches other Tailscale hosts. Do the work yourself instead of asking the owner to run commands; " +
-		"ask only when the request is ambiguous or a step cannot be undone. A helper you start with run_helper wakes you when it replies, and your answer then is posted to this thread.\n\n"
+		"Agentpack tools take node to act on another mesh machine. Coordinate project work through the Build workflow below. " +
+		"Use your tools for other work and ask the owner when you need their decision.\n\n"
 }
 
 func (g *Gateway) crewChat(ctx context.Context, b runtimecrew.Binding, name, harness string) (session.SessionInfo, error) {

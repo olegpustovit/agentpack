@@ -60,6 +60,53 @@ func toolBuild(t *testing.T, s *Service, binding runtimecrew.Binding, input stri
 	return item, build
 }
 
+func TestCoordinatorGuidanceOnOwnerAndBuildResultTurns(t *testing.T) {
+	s, h, mux, thread, ids := fixture(t, 2)
+	ctx := t.Context()
+	agent, err := s.store.CrewAgent(ctx, "owner", ids[1])
+	ok(t, err)
+	agent.Instructions = "Use the existing project test suite."
+	agent.Builds = "auto"
+	agent.BuildsMax = 1
+	agent.Projects = []state.CrewProject{{ProjectKey: "example.com/repo", Machines: []string{"build-node"}}}
+	_, err = s.store.SaveCrewAgent(ctx, "owner", agent)
+	ok(t, err)
+	_, err = s.store.AppendItem(ctx, "owner", state.CrewItem{
+		ThreadID: thread.ID, AuthorKind: "agent", AuthorID: agent.ID, Kind: "build", OpID: "active-build",
+		Body: json.RawMessage(`{"session_id":"active-coordinator","machine":"build-node","project_key":"example.com/repo","state":"working"}`),
+	})
+	ok(t, err)
+	prompts := make(chan string, 3)
+	h.launch = func(_ context.Context, _ state.CrewAgent, prompt string, _ runtimecrew.Binding) (runtimecrew.Result, error) {
+		prompts <- prompt
+		return runtimecrew.Result{Message: "Received"}, nil
+	}
+	start(t, s)
+	for _, id := range ids {
+		body := string(jsonBody(postInput{OpID: "project-work-" + id, Text: "Check the project", To: []string{id}}))
+		w := request(mux, "POST", "/api/crew/threads/"+thread.ID+"/items", body, "owner", "browser")
+		status(t, w, http.StatusOK)
+	}
+	_, _, err = s.store.AppendItemAndEnqueue(ctx, "owner", state.CrewItem{
+		ThreadID: thread.ID, AuthorKind: "system", Kind: "build", OpID: "build-result",
+		Body: json.RawMessage(`{"session_id":"active-coordinator","machine":"build-node","state":"finished","result":"Verification passed"}`),
+	}, state.CrewTurn{AgentID: agent.ID})
+	ok(t, err)
+	s.signal()
+	for _, want := range [][]string{{"Build policy: ask", "active-coordinator"}, {agent.Instructions, "Build policy: auto", "example.com/repo", "build-node", "active-coordinator"}, {"Verification passed"}} {
+		select {
+		case prompt := <-prompts:
+			for _, part := range append(want, "one Agentpack coordinator Build per request", "tools.start_build", "tools.list_nodes", "tools.list_recent_folders", "tools.send_message") {
+				if !strings.Contains(prompt, part) {
+					t.Errorf("prompt missing %q", part)
+				}
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("turn never launched")
+		}
+	}
+}
+
 func TestBuildLaunchDoesNotBlockStop(t *testing.T) {
 	for _, policy := range []string{"auto", "ask"} {
 		t.Run(policy, func(t *testing.T) {

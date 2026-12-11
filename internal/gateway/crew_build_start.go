@@ -178,6 +178,8 @@ func (g *Gateway) claimCrewBuild(ctx context.Context, actor session.Actor, build
 		if build.Verify != "" {
 			prompt += "\n\nVerify: " + build.Verify
 		}
+		prompt += "\n\nYou are the coordinator for this Agentpack Build. If parallel work helps, start Agentpack helpers with run_helper. " +
+			"Wait for their replies (answers in execute, or wait and tasks) and verify the combined work before giving your final result. Handle follow-ups in this Build."
 		_, err := g.claimChatStart(ctx, actor, chatStartRequest{
 			ID: build.SessionID, Directory: directory, Harness: harness, Transport: "acp", FirstMessage: prompt, crewLink: &link, crewProjectKey: build.ProjectKey,
 		})

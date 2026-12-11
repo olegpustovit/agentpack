@@ -195,6 +195,7 @@ type mcpSessions struct {
 	NextCursor string       `json:"next_cursor,omitempty"`
 }
 type mcpFolder struct {
+	ProjectKey        string    `json:"project_key,omitempty"`
 	NodeID            string    `json:"node_id,omitempty"`
 	Directory         string    `json:"directory"`
 	Agent             string    `json:"agent"`
@@ -484,7 +485,7 @@ func (m *Server) tools(server *mcp.Server, cat *catalog) {
 		}
 		folders, err := callAPI[[]network.RecentFolder](ctx, m, in.Node, "GET", "/api/recent", nil)
 		for _, folder := range folders {
-			out.Folders = append(out.Folders, mcpFolder{NodeID: folder.NodeID, Directory: folder.Directory, Agent: folder.Harness, Mode: folder.Mode,
+			out.Folders = append(out.Folders, mcpFolder{ProjectKey: folder.ProjectKey, NodeID: folder.NodeID, Directory: folder.Directory, Agent: folder.Harness, Mode: folder.Mode,
 				Available: folder.Available, UnavailableReason: folder.UnavailableReason, LastUsed: folder.LastUsed})
 		}
 		return nil, out, err

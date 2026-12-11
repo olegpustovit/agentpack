@@ -29,7 +29,7 @@ func (m *Server) crewTools(server *mcp.Server, cat *catalog) {
 	addCrewTool[crewAskOwner](m, server, cat, "ask_owner", "Ask the owner a question and end this turn.", mutating)
 	addCrewTool[crewHandoff](m, server, cat, "handoff", "Transfer the next reply to another agent.", mutating)
 	addCrewTool[crewAskAgent](m, server, cat, "ask_agent", "Request one bounded answer from another agent.", mutating)
-	addCrewTool[crewStartBuild](m, server, cat, "start_build", "Request or start a build under the owner's grant.", mutating)
+	addCrewTool[crewStartBuild](m, server, cat, "start_build", "Request or start the coordinator Build for project work under the owner's grant. Use a project key and machine from the grant. Send follow-ups to the existing Build.", mutating)
 	addCrewTool[crew.CharterPatch](m, server, cat, "update_charter", "Update your own charter. Change a field only for a lasting request from the owner. Keep every part the owner didn't mention.", mutating)
 }
 
