@@ -152,6 +152,11 @@ func TestCrewBuildClaimsOrdinaryChatAndScopesItsBacklink(t *testing.T) {
 	if err != nil || starts.Load() != 1 || info.ParentID != "" || !info.Tools || !info.CodeMode || info.CrewLink == nil || *info.CrewLink != (session.CrewLink{ThreadID: "weekly", AgentID: "pip"}) {
 		t.Fatalf("session %+v starts %d err %v", info, starts.Load(), err)
 	}
+	// The worker persists this owner once the ACP handshake names the native session.
+	info.AgentSessionID = "native-build"
+	if err := network.RememberACPConversationOwner(ctx, g.store, info, dir); err != nil {
+		t.Fatalf("persist build owner: %v", err)
+	}
 	entries, _, _, err := network.StoredConversationTail(ctx, g.store.Reader, info.ID, 0)
 	if err != nil || len(entries) != 1 {
 		t.Fatal(entries, err)
@@ -218,3 +223,4 @@ func TestCrewBuildTargetRefusesNonOwner(t *testing.T) {
 		t.Fatalf("target response %d diagnostics %s (%v)", w.Code, data, err)
 	}
 }
+

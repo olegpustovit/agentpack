@@ -129,6 +129,8 @@ func (g *Gateway) serveCrewBuildStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) claimCrewBuild(ctx context.Context, actor session.Actor, build state.CrewBuild) error {
+	// The ACP owner record needs the machine the Build runs on, like any other account start here.
+	actor.Node = session.LocalHostname()
 	node, err := g.nodeID(ctx)
 	if err != nil {
 		return err
