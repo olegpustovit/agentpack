@@ -1,4 +1,4 @@
-import { contextActions } from "@/components/kit/context-actions"
+import { contextActions, declaredControls } from "@/components/kit/context-actions"
 import { LoadError, RowSkeleton } from "@/components/kit/feedback"
 import { Link, useNavigate, useParams } from "@tanstack/react-router"
 import { useLayoutEffect, useRef, useState } from "react"
@@ -49,12 +49,21 @@ export function ThreadList() {
           const meta = [actor, status].filter(Boolean).join(" · ")
           const stamp = Date.parse(thread.updated_at)
           const selected = thread.id === threadId
+          const members = allAgents.filter((agent) => thread.members.includes(agent.id))
+          const editable = members.filter((agent) => !agent.pending)
           return (
             <div key={thread.id} data-context-row className="relative">
               {(ask || selected) && <span aria-hidden data-motion={ask ? "needs" : undefined} className={cn("absolute inset-y-0.5 left-0", ask ? "w-1.5 bg-(--signal)" : "w-[3px] bg-(--text)")} />}
-              <Link to="/agents/t/$threadId" params={{ threadId: thread.id }} data-context-label="Open thread" data-context-copy-link aria-current={selected ? "true" : undefined}
+              <Link to="/agents/t/$threadId" params={{ threadId: thread.id }} data-context-label="Open thread" data-context-copy-link
+                {...contextActions((event) => [
+                  ...declaredControls(event.currentTarget),
+                  ...editable.map((agent) => ({
+                    label: members.length === 1 ? "Agent settings…" : agent.name + " settings…",
+                    run: () => void navigate({ to: "/agents/crew/$id", params: { id: agent.id }, search: { edit: "1" } }),
+                  })),
+                ])} aria-current={selected ? "true" : undefined}
                 className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) hover:bg-(--press) focus-visible:bg-(--press) max-[760px]:px-(--margin) max-[760px]:py-2">
-                <Faces agents={allAgents.filter((agent) => thread.members.includes(agent.id))} asks={asker} />
+                <Faces agents={members} asks={asker} />
                 <span className="min-w-0 flex-1">
                   <span className={cn("block truncate text-(length:--t-body) leading-5 font-medium", ask ? "font-bold" : selected && "font-[650]")}>{thread.title || "Untitled thread"}</span>
                   <span className="flex gap-1 text-(length:--t-meta) leading-[17px] whitespace-nowrap text-(--text2) tabular-nums">
