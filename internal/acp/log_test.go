@@ -213,15 +213,23 @@ func TestEventLogKeepsEventsThroughAFailedWrite(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	var seenMu sync.Mutex
 	var seen []string
-	log.SetOnAppend(func(entry LogEntry) { seen = append(seen, entry.Kind) })
+	log.SetOnAppend(func(entry LogEntry) {
+		seenMu.Lock()
+		seen = append(seen, entry.Kind)
+		seenMu.Unlock()
+	})
 	log.Append("prompt", 1, chunk("go"))
 	if !errors.Is(log.Flush(), failure) {
 		t.Fatal("flush hid the failure")
 	}
 	// Later events still reach memory and subscribers while the store fails.
 	log.Append("turn_end", 2, chunk("done"))
-	if got := strings.Join(seen, ","); !strings.HasPrefix(got, "prompt") || !strings.Contains(got, "turn_end") {
+	seenMu.Lock()
+	got := strings.Join(seen, ",")
+	seenMu.Unlock()
+	if !strings.HasPrefix(got, "prompt") || !strings.Contains(got, "turn_end") {
 		t.Fatalf("subscribers saw %q", got)
 	}
 	if entries, _, _ := log.ReadSince(0); len(entries) < 2 {
