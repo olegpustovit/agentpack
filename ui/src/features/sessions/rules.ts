@@ -1,4 +1,4 @@
-import type { ProjectCheckout, ProjectRow, SessionInfo } from "@/lib/api-types"
+import type { CatalogItem, ProjectCheckout, ProjectRow, SessionInfo } from "@/lib/api-types"
 import { basename, plural } from "@/lib/format"
 import { ApiError } from "@/lib/api"
 import type { ListedSession } from "./group"
@@ -64,6 +64,8 @@ export function startSessionBody(input: {
   carry?: boolean
   gitIdentity?: string
   github?: { account: string; owner: string; name: string; branch: string }
+  // Catalog picks the gateway adds to a new clone before its agent starts.
+  packages?: CatalogItem[]
 }) {
   // Whether this start carries a first message: its text and its images travel together.
   const sending = input.view === "chat" && (!input.agentSessionId || input.sendOnResume)
@@ -79,6 +81,10 @@ export function startSessionBody(input: {
     ...(input.view === "chat" && input.config && Object.keys(input.config).length ? { config: input.config } : {}),
     ...(input.gitIdentity !== undefined ? { git_identity: input.gitIdentity } : {}),
     ...(input.github ? { github: input.github } : {}),
+    ...(input.github && input.packages?.length ? {
+      packages: input.packages.flatMap((item) => item.spec ? [item.spec] : []),
+      mcp_servers: input.packages.flatMap((item) => !item.spec && item.server ? [item.server] : []),
+    } : {}),
     ...(input.worktree ? { worktree: input.worktree, ...(input.worktreeName ? { worktree_name: input.worktreeName } : {}), ...(input.carry ? { carry: true } : {}) } : {}),
   }
 }

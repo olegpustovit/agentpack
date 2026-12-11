@@ -20,6 +20,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -493,6 +494,54 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(projects, "demo-3")); !os.IsNotExist(err) {
 		t.Fatalf("reuse should not have created demo-3")
+	}
+}
+
+func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	var steps []string
+	g, origin := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		steps = append(steps, "start "+info.Directory)
+		return info.ID, nil
+	})
+	g.options.Install = func(_ context.Context, directory, spec string, restart bool, _ string) error {
+		steps = append(steps, fmt.Sprintf("install %s %s %v", spec, directory, restart))
+		return nil
+	}
+	g.options.InstallMCP = func(_ context.Context, directory string, server registry.MCPServerInput, restart bool) error {
+		steps = append(steps, fmt.Sprintf("mcp %s %s %v", server.Name, directory, restart))
+		return nil
+	}
+	bareOrigin := gitHubBareOrigin(t)
+	g.gitHubCloneURL = func(_, _ string) string { return bareOrigin }
+	ghIdent, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: "ghp_packagesToken1234567890abcdef", GHLogin: "octo-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "owner-cookie")
+	handler := g.Handler()
+
+	w := browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"harness": "claude", "transport": "acp", "directory": home, "packages": []string{"octo/skills"},
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("packages without a clone: %d %s", w.Code, w.Body.String())
+	}
+	w = browserRequest(t, handler, origin.String(), "owner-cookie", http.MethodPost, "/api/sessions", map[string]any{
+		"id": "session-" + network.RandomToken()[:32], "harness": "claude", "transport": "acp",
+		"github":      map[string]string{"account": ghIdent.ID, "owner": "octo-dev", "name": "demo"},
+		"packages":    []string{"octo/skills"},
+		"mcp_servers": []map[string]string{{"name": "docs", "url": "https://docs.example.com/mcp"}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	g.starting.Wait()
+	clone, _ := filepath.EvalSymlinks(filepath.Join(projectsRoot(home), "demo"))
+	want := []string{"install octo/skills " + clone + " false", "mcp docs " + clone + " false", "start " + clone}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("steps = %q, want %q", steps, want)
 	}
 }
 

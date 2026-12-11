@@ -582,7 +582,7 @@ func writeSessionStart(w http.ResponseWriter, r *http.Request, info session.Sess
 		gitFailure(w, r, http.StatusUnprocessableEntity, ghCheckout.error, map[string]any{"field": "github"})
 		return
 	}
-	if errors.Is(err, errGitHubForbidden) {
+	if errors.Is(err, errGitHubForbidden) || errors.Is(err, errStartInstallOwner) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}

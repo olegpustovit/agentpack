@@ -63,6 +63,17 @@ describe("startSessionBody", () => {
     })).toMatchObject({ github: { account: "1", owner: "octo", name: "app", branch: "dev" } })
   })
 
+  it("sends catalog picks as packages and MCP servers, only with a clone", () => {
+    const base = { directory: "/w", harness: "claude", mode: "default", view: "chat" } as const
+    const packages = [
+      { kind: "plugin", name: "skills", source: "github", spec: "octo/skills" },
+      { kind: "mcp", name: "docs", source: "registry", server: { name: "docs", url: "https://docs.example/mcp" } },
+    ] as const
+    expect(startSessionBody({ ...base, packages: [...packages] })).not.toHaveProperty("packages")
+    expect(startSessionBody({ ...base, packages: [...packages], github: { account: "1", owner: "octo", name: "app", branch: "" } }))
+      .toMatchObject({ packages: ["octo/skills"], mcp_servers: [{ name: "docs", url: "https://docs.example/mcp" }] })
+  })
+
   it("maps chat to acp transport and terminal to terminal transport", () => {
     const base = { directory: "/work/x", harness: "claude", mode: "default" }
     expect(startSessionBody({ ...base, view: "chat" })).toMatchObject({ transport: "acp" })

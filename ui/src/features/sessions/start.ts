@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react"
 import { api, LOCAL, routeMissing } from "@/lib/api"
 import { useIntent } from "@/lib/intent"
 import { hud } from "@/lib/hud"
-import type { SessionInfo } from "@/lib/api-types"
+import type { CatalogItem, SessionInfo } from "@/lib/api-types"
 import { forgetStart, loadStart, saveStart } from "./start-storage"
 import { saveStartChoices } from "./choices"
 import { sessionRowQuery, sessionsQuery } from "./queries"
@@ -19,7 +19,7 @@ import { loadImageSize } from "@/features/conversation/upload-blob"
 // `prompt` is the new chat's first queued message.
 // `worktree` is "new", an existing worktree of directory, or "" for the folder itself (remembered as the
 // choice); a new worktree's branch is named from the prompt.
-export type StartInput = { machine: string; directory: string; harness: string; mode: string; view: SessionView; agentSessionId?: string; prompt?: string; sendOnResume?: boolean; files?: File[]; folderReady?: () => Promise<string>; config?: Record<string, string | boolean>; worktree?: string; carry?: boolean; forkFrom?: string; switchFrom?: string; gitIdentity?: string; crew?: string; githubReuse?: boolean; github?: { account: string; owner: string; name: string; branch: string } }
+export type StartInput = { machine: string; directory: string; harness: string; mode: string; view: SessionView; agentSessionId?: string; prompt?: string; sendOnResume?: boolean; files?: File[]; folderReady?: () => Promise<string>; config?: Record<string, string | boolean>; worktree?: string; carry?: boolean; forkFrom?: string; switchFrom?: string; gitIdentity?: string; crew?: string; githubReuse?: boolean; github?: { account: string; owner: string; name: string; branch: string }; packages?: CatalogItem[] }
 
 // Messages on their way, kept with the chat's draft so they survive a reload (composer.tsx re-sends them).
 // `files` names a start's attachments, shown until the log has them.

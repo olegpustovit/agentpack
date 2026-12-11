@@ -15,15 +15,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -434,6 +437,9 @@ type chatStartRequest struct {
 	Worktree     string `json:"worktree,omitempty"`
 	WorktreeName string `json:"worktree_name,omitempty"`
 	Carry        bool   `json:"carry,omitempty"`
+	// Packages and MCPServers are added to a GitHub clone before its agent starts.
+	Packages   []string                  `json:"packages,omitempty"`
+	MCPServers []registry.MCPServerInput `json:"mcp_servers,omitempty"`
 	// FirstImages travel with the first message; omitempty keeps older claim fingerprints.
 	FirstImages []firstImage `json:"first_images,omitempty"`
 
@@ -447,6 +453,8 @@ type chatStartRequest struct {
 	forkReplaceShell        bool
 	forkAccountPrivate      bool
 }
+
+var errStartInstallOwner = errors.New("only the owner can add MCP servers or Library packages")
 
 type startPlan struct {
 	chatStartRequest
@@ -540,6 +548,17 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		// The checkout discovers its own path. The browser only has a preview.
 		directory = ""
 	}
+	if len(input.Packages) > 0 || len(input.MCPServers) > 0 {
+		if input.GitHub == nil {
+			return session.SessionInfo{}, fmt.Errorf("%w: packages are added only to a new clone", errGitHubInput)
+		}
+		// The same rule as POST /api/mcp/servers and Library installs.
+		if len(input.MCPServers) > 0 || slices.ContainsFunc(input.Packages, func(spec string) bool { return strings.HasPrefix(strings.TrimSpace(spec), cache.LibraryModulePrefix) }) {
+			if owner, err := g.isOwner(session.WithActor(ctx, actor)); err != nil || !owner {
+				return session.SessionInfo{}, errors.Join(errStartInstallOwner, err)
+			}
+		}
+	}
 	info := session.SessionInfo{
 		ID: input.ID, Directory: directory, DefinitionRoot: input.definitionRoot, Harness: input.Harness,
 		Mode: input.Mode, Transport: input.Transport, AgentSessionID: network.CmpOr(input.AgentSessionID, input.Resume),
@@ -632,7 +651,8 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	if input.GitHub != nil || input.Worktree != "" || input.forkSessionID != "" {
 		// The transcript owns the prompt and blobs. Keep the workspace and fork source for retries.
 		plan := startPlan{chatStartRequest{Directory: input.Directory, GitHub: input.GitHub,
-			Worktree: input.Worktree, WorktreeName: input.WorktreeName, Carry: input.Carry}, input.forkSessionID}
+			Worktree: input.Worktree, WorktreeName: input.WorktreeName, Carry: input.Carry,
+			Packages: input.Packages, MCPServers: input.MCPServers}, input.forkSessionID}
 		claim = append(claim, network.MustRawJSON(plan)...)
 	}
 	inserted := false
@@ -976,6 +996,17 @@ func (g *Gateway) prepareChatWorkspace(ctx context.Context, info *session.Sessio
 	if request.GitHub != nil {
 		if err := g.prepareGitHubStart(ctx, actor, request); err != nil {
 			return fmt.Errorf("could not prepare %s/%s: %w", request.GitHub.Owner, request.GitHub.Name, err)
+		}
+		// No agent runs here yet, so nothing restarts.
+		for _, spec := range request.Packages {
+			if err := g.options.Install(ctx, request.Directory, spec, false, ""); err != nil {
+				return fmt.Errorf("could not add %s: %w", spec, err)
+			}
+		}
+		for _, server := range request.MCPServers {
+			if err := g.options.InstallMCP(ctx, request.Directory, server, false); err != nil {
+				return fmt.Errorf("could not add %s: %w", server.Name, err)
+			}
 		}
 	}
 	main := filepath.Clean(request.Directory)

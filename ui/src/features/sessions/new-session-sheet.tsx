@@ -41,6 +41,8 @@ import { useStartSession } from "./start"
 import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
+import { StartPackages } from "./start-packages"
+import type { CatalogItem } from "@/lib/api-types"
 
 // The gateway's limits on a first message.
 const maxImages = 32
@@ -117,6 +119,7 @@ export function NewChat(props: {
   const [newWorktree, setNewWorktree] = useState(initialLaunch === "worktree")
   const [carry, setCarry] = useState(true)
   const [pickedGithub, setPickedGithub] = useState<GithubListedRepo | null>(null)
+  const [packagePicks, setPackagePicks] = useState<CatalogItem[]>([])
   const [optionPicks, setOptionPicks] = useState<Record<string, ConfigValues>>({})
   const [hintIndex, setHintIndex] = useState(0)
   const [hintsClosed, setHintsClosed] = useState(false)
@@ -346,6 +349,7 @@ export function NewChat(props: {
 
   function resetProject() {
     githubSelection.resetBranch()
+    setPackagePicks([])
     setNewWorktree(initialLaunch === "worktree")
     setLegacyPlace(undefined)
     setChosenPlace(null)
@@ -423,6 +427,7 @@ export function NewChat(props: {
       gitIdentity: gitPick === MACHINE ? "" : gitPick,
       github: githubSelection.start,
       githubReuse: githubSelection.checkout?.reuse,
+      packages: folderReady || view !== "chat" ? undefined : packagePicks,
     })
   }
 
@@ -666,6 +671,7 @@ export function NewChat(props: {
                   <button type="button" aria-label="Attach files" onClick={() => fileRef.current?.click()} className={quiet}>Attach</button>
                   <PermissionControl config={config} needsUpdate={false} />
                   <ModelEffortControl config={config} harness={harnessId} needsUpdate={false} />
+                  {!folderReady && <StartPackages picks={packagePicks} onChange={setPackagePicks} />}
                 </>}
                 {modes.length > 1 && (
                   <Picker label="Mode" className={cn(quiet, underlined)} value={modeValue === "default" ? "Default mode" : modeValue} current={modeValue}
