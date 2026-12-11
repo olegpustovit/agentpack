@@ -833,14 +833,15 @@ func TestRunWorkerACPRestartAndStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	code, err := RunWorker(context.Background(), home, "test", WorkerLaunch{
+	code, err := RunWorker(t.Context(), home, "test", WorkerLaunch{
 		Session:   session.SessionInfo{ID: "test-session", Directory: directory, Harness: "claude", Mode: "default"},
 		Program:   program,
 		Directory: directory,
 		Transport: "acp",
 	}, func(id string) error {
+		// Start the restart and stop budget once the worker can serve requests.
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
 		if err := RestartWorker(ctx, home, id, "restart-operation-0001"); err != nil {
 			return err
 		}
