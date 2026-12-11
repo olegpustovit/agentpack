@@ -46,7 +46,7 @@ var (
 	replyStates = []taskState{taskCompleted, taskInputRequired, taskFailed, taskRejected}
 	errNotAChat = errors.New("reply, tasks and cancel with task_id work on the tasks of a chat's agent")
 	errTaskGone = errors.New("task not found")
-	// errAskerStopped: the answer is stored, and the asking chat is woken with it once it runs again.
+	// errAskerStopped: the answer is stored, and a later delivery wakes the asking chat with it.
 	errAskerStopped = errors.New("the asking chat is stopped")
 )
 
@@ -203,7 +203,10 @@ func (m *Server) applyAgentMessage(r *http.Request, id string, info session.Sess
 		if err != nil {
 			return 0, nil, err
 		}
-		if info.EndedAt.IsZero() && info.ArchivedAt.IsZero() {
+		// A reply wakes a stopped chat (a reboot stops idle ones too), as an ask does. A closed one waits
+		// until the person reopens it, and after a restart it waits for sign-ins to sync.
+		wait := !info.EndedAt.IsZero() && info.ArchivedAt.IsZero() && (!info.ClosedAt.IsZero() || !m.host.CaughtUp())
+		if !wait && info.ArchivedAt.IsZero() {
 			later := r.Clone(context.WithoutCancel(ctx))
 			held := m.replyWaits.hold(in.Task, func(taken bool) {
 				message := in
@@ -216,12 +219,17 @@ func (m *Server) applyAgentMessage(r *http.Request, id string, info session.Sess
 			})
 			if !held {
 				if status, body := m.queueTaskPrompt(r, id, in); status != http.StatusOK {
-					return status, body, nil
+					if info.EndedAt.IsZero() {
+						return status, body, nil
+					}
+					// It could not resume (its folder is gone, say): keep the answer readable in tasks and retry.
+					obs.From(ctx).Fail(fmt.Errorf("wake a stopped chat with a reply: %d %s", status, bytes.TrimSpace(body)))
+					wait = true
 				}
 			}
 		}
-		if _, err = db.ExecContext(ctx, "UPDATE agent_tasks SET state=?,result=?,updated_at=? WHERE id=? AND role='out'", in.State, in.Text, now, in.Task); err != nil || !info.EndedAt.IsZero() && info.ArchivedAt.IsZero() {
-			// A stopped chat gets the answer stored now and is woken with it by a later delivery, once it runs again.
+		if _, err = db.ExecContext(ctx, "UPDATE agent_tasks SET state=?,result=?,updated_at=? WHERE id=? AND role='out'", in.State, in.Text, now, in.Task); err != nil || wait {
+			// The answer is stored now; a later delivery wakes the chat.
 			return http.StatusConflict, []byte(errAskerStopped.Error()), err
 		}
 		return http.StatusOK, acceptedBody, nil
@@ -425,7 +433,7 @@ func (m *Server) ask(ctx context.Context, node, to, text, contextID string, send
 
 type mcpReplied struct {
 	State     taskState `json:"state" jsonschema:"The task's state now; submitted after answering a question means the asked chat continues with your answer."`
-	Delivered bool      `json:"delivered" jsonschema:"False when the asking chat's machine did not answer or the chat is stopped; it is woken with the answer once it runs again."`
+	Delivered bool      `json:"delivered" jsonschema:"False when the asking chat's machine did not answer or the chat is closed or cannot resume yet; delivery is retried."`
 	Queued    []string  `json:"queued,omitempty" jsonschema:"Newer messages for this chat, still waiting for this turn to end; read them with tasks."`
 }
 

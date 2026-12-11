@@ -1170,7 +1170,7 @@ func (g *Gateway) runMCPCredentials(ctx context.Context, interval time.Duration)
 }
 
 func (g *Gateway) renewMCPTokens(ctx context.Context) {
-	if !g.caughtUp() {
+	if !g.CaughtUp() {
 		return
 	}
 	rows, err := g.store.Credentials().MCPOfKind(ctx, mcp.CredentialOAuth)

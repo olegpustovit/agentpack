@@ -1327,7 +1327,7 @@ func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 		err = errors.Join(err, marshalErr)
 	}
 	for _, id := range resume {
-		if !g.caughtUp() {
+		if !g.CaughtUp() {
 			g.resumeWhenCaughtUp(ctx, id)
 			continue
 		}

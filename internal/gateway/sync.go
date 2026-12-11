@@ -469,9 +469,9 @@ func (g *Gateway) noticeWake() {
 	})
 }
 
-// caughtUp reports that state has been pulled since the start or last wake (from Main, when another
+// CaughtUp reports that state has been pulled since the start or last wake (from Main, when another
 // machine is Main), that there is nothing to pull from, or that catchUpLimit passed without it.
-func (g *Gateway) caughtUp() bool { return g.stateCaughtUp(true) }
+func (g *Gateway) CaughtUp() bool { return g.stateCaughtUp(true) }
 
 func (g *Gateway) stateCaughtUp(preferMain bool) bool {
 	g.noticeWake()
@@ -518,7 +518,7 @@ func (g *Gateway) stateCaughtUp(preferMain bool) bool {
 
 // awaitCaughtUp polls caughtUp until deadline. It reports false when ctx or the gateway ended.
 func (g *Gateway) awaitCaughtUp(ctx context.Context, deadline time.Time) bool {
-	for !g.caughtUp() && g.wallNow().Before(deadline) {
+	for !g.CaughtUp() && g.wallNow().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return false

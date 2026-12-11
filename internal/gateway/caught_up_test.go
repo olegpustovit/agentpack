@@ -105,17 +105,17 @@ func TestCaughtUpNeedsMainAndStartsOverAfterAWake(t *testing.T) {
 	now := startCatchingUp(t, g)
 	archiveRoles(t, g, "cedar", "cedar")
 	g.replicaStatus.Store("birch", replicaContact{LastSuccess: now.Add(time.Second)})
-	if g.caughtUp() {
+	if g.CaughtUp() {
 		t.Fatal("a pull from another peer counted while Main is cedar")
 	}
 	g.replicaStatus.Store("cedar", replicaContact{LastSuccess: now.Add(time.Second)})
-	if !g.caughtUp() {
+	if !g.CaughtUp() {
 		t.Fatal("a pull from Main did not count")
 	}
 	wake := make(chan struct{}, 1)
 	g.statePulls.Store("cedar", wake)
 	*now = now.Add(10 * time.Minute) // asleep: nothing looked
-	if g.caughtUp() {
+	if g.CaughtUp() {
 		t.Fatal("still caught up after a wake")
 	}
 	select {
@@ -124,7 +124,7 @@ func TestCaughtUpNeedsMainAndStartsOverAfterAWake(t *testing.T) {
 		t.Fatal("peers were not pulled again")
 	}
 	g.replicaStatus.Store("cedar", replicaContact{LastSuccess: now.Add(time.Second)})
-	if !g.caughtUp() {
+	if !g.CaughtUp() {
 		t.Fatal("the pull after the wake did not count")
 	}
 }

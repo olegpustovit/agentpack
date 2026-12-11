@@ -276,22 +276,20 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 		t.Fatalf("asker not woken by the failure: %+v", last)
 	}
 
-	// An asking chat that stopped gets the answer stored, and is woken with it once it runs again.
+	// A closed asking chat gets the answer stored, and is woken with it once the person reopens it.
 	asked, _, _ = structured[taskAsked](t, h, tokenA, "send_message", map[string]any{"session_id": "session-b", "text": "Last one"})
-	if err := session.EndSession(t.Context(), h.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
-		t.Fatal(err)
-	}
+	closeChat(t, h, "session-a")
 	if err := os.Remove(filepath.Join(h.gateway.options.Home, "network", "sessions", "session-a", "worker.json")); err != nil {
 		t.Fatal(err) // a stopped chat's worker is gone
 	}
 	woken := len(toA())
 	if replied, text, failed := structured[taskReplied](t, h, tokenB, "reply", map[string]any{"task_id": asked.TaskID, "text": "Done."}); failed || replied.Delivered || len(toA()) != woken {
-		t.Fatalf("reply to a stopped chat: %s %+v", text, replied)
+		t.Fatalf("reply to a closed chat: %s %+v", text, replied)
 	}
 	if state, result := taskRow(t, h, asked.TaskID, "out"); state != "completed" || result != "Done." {
-		t.Fatal("stopped asker's task", state, result)
+		t.Fatal("closed asker's task", state, result)
 	}
-	if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET ended_at=0 WHERE id='session-a'"); err != nil {
+	if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET ended_at=0,closed_at=0 WHERE id='session-a'"); err != nil {
 		t.Fatal(err)
 	}
 	toA = fakeChatWorker(t, h, "session-a")
@@ -299,7 +297,57 @@ func TestAgentsAskReplyAndWakeTheSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	if last := lastPrompt(t, toA); last.from.Task != asked.TaskID || !strings.HasSuffix(last.text, "Done.") {
-		t.Fatalf("resumed asker not woken: %+v", last)
+		t.Fatalf("reopened asker not woken: %+v", last)
+	}
+}
+
+func closeChat(t *testing.T, h *oauthHarness, id string) {
+	t.Helper()
+	if err := session.EndSession(t.Context(), h.gateway.store.DB, id, session.TerminalState{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.gateway.store.DB.Exec("UPDATE sessions SET closed_at=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An idle chat whose worker a reboot killed is resumed by a reply from another machine; nobody has
+// to type in it first.
+func TestAReplyWakesAStoppedChat(t *testing.T) {
+	one, two, _, idTwo := meshPair(t)
+	tokenA, tokenB := chatFixture(t, one, "session-a", ""), chatFixture(t, two, "session-b", "")
+	fakeChatWorker(t, two, "session-b")
+	asked, text, failed := structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Test it"})
+	if failed {
+		t.Fatal(text)
+	}
+	directory := t.TempDir()
+	if err := remember(one.gateway.options.Home, session.SessionInfo{Directory: directory, Harness: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	var started atomic.Bool
+	one.gateway.options.Start = func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		started.Store(info.ID == "session-a")
+		return info.ID, nil
+	}
+	if _, err := one.gateway.store.DB.Exec("UPDATE sessions SET directory=?,agent_session_id='agent-a' WHERE id='session-a'", directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.EndSession(t.Context(), one.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(one.gateway.options.Home, "network", "sessions", "session-a", "worker.json")); err != nil {
+		t.Fatal(err)
+	}
+	replied, text, failed := structured[taskReplied](t, two, tokenB, "reply", map[string]any{"task_id": asked.TaskID, "text": "Passed."})
+	one.gateway.starting.Wait()
+	if failed || !replied.Delivered || !started.Load() {
+		t.Fatalf("reply did not resume the chat: %s %+v", text, replied)
+	}
+	var queued int
+	if err := one.gateway.store.DB.QueryRow(`SELECT count(*) FROM conversation_events WHERE session_id='session-a' AND kind='queued_prompt'
+ AND json_extract(body,'$.payload.from.task')=?`, asked.TaskID).Scan(&queued); err != nil || queued != 1 {
+		t.Fatal("reply not queued for the resumed chat:", queued, err)
 	}
 }
 
@@ -704,11 +752,9 @@ func TestAgentsMessageAcrossMachines(t *testing.T) {
 	if state, _ := taskRow(t, two, asked.TaskID, "in"); state != "canceled" {
 		t.Fatal("cancel across machines:", state)
 	}
-	// A stopped asking chat on the other machine gets its answer in tasks; the wake waits for it to run.
+	// A closed asking chat on the other machine gets its answer in tasks; the wake waits for a reopen.
 	asked, _, _ = structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"session_id": "session-b", "node": idTwo, "text": "Last"})
-	if err := session.EndSession(t.Context(), one.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
-		t.Fatal(err)
-	}
+	closeChat(t, one, "session-a")
 	if err := os.Remove(filepath.Join(one.gateway.options.Home, "network", "sessions", "session-a", "worker.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -716,7 +762,7 @@ func TestAgentsMessageAcrossMachines(t *testing.T) {
 		t.Fatal(text)
 	}
 	if state, result := taskRow(t, one, asked.TaskID, "out"); state != "completed" || result != "Done remotely." {
-		t.Fatal("stopped asker across machines:", state, result)
+		t.Fatal("closed asker across machines:", state, result)
 	}
 	// An older machine without the route says so.
 	one.gateway.mcpNodes = func(string) http.Handler { return http.NotFoundHandler() }
@@ -794,17 +840,15 @@ func TestAgentImagesAcrossMachinesAndReplyAfterRestart(t *testing.T) {
 		t.Fatal("receiving node did not store the image", err)
 	}
 
-	if err := session.EndSession(t.Context(), one.gateway.store.DB, "session-a", session.TerminalState{}); err != nil {
-		t.Fatal(err)
-	}
+	closeChat(t, one, "session-a")
 	jpeg := append([]byte("\xff\xd8\xff"), bytes.Repeat([]byte("reply"), 175_000)...)
 	replied, message, failed := structured[taskReplied](t, two, tokenB, "reply", map[string]any{
 		"task_id": asked.TaskID, "images": []map[string]string{{"data": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}},
 	})
 	if failed || replied.Delivered {
-		t.Fatalf("reply should wait for the stopped chat: %+v %s", replied, message)
+		t.Fatalf("reply should wait for the closed chat: %+v %s", replied, message)
 	}
-	if _, err := one.gateway.store.DB.Exec("UPDATE sessions SET ended_at=0 WHERE id='session-a'"); err != nil {
+	if _, err := one.gateway.store.DB.Exec("UPDATE sessions SET ended_at=0,closed_at=0 WHERE id='session-a'"); err != nil {
 		t.Fatal(err)
 	}
 	toA := fakeChatWorker(t, one, "session-a")

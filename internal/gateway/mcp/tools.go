@@ -238,6 +238,8 @@ type Host interface {
 	RemoveStartingPrompt(ctx context.Context, session, queueID string) (bool, error)
 	// ResumePending reports a cut-off chat still waiting to resume by itself.
 	ResumePending(session string) bool
+	// CaughtUp reports that state has synced since the start, so an agent resumed now reads current sign-ins.
+	CaughtUp() bool
 	// Emit tells browsers that topic changed.
 	Emit(topic string)
 	// Changes signals gateway events until stop is called.

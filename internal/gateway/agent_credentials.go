@@ -206,7 +206,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 	// The renewer (Main when there is one, else the publisher) renews when due; every other holder
 	// takes over in turn once the renewer is that late, so a machine that is off or failing never
 	// leaves the token to the agent's own refresh, which every machine would spend at once.
-	case agent.Login.Refresh != nil && localUsable && same && g.caughtUp():
+	case agent.Login.Refresh != nil && localUsable && same && g.CaughtUp():
 		if _, failed := g.refreshFailed.Load(signInRevision{key, shared.Rev}); failed {
 			return false, nil // first refusal already recorded; Vault shows expired until a new sign-in
 		}
