@@ -1,4 +1,4 @@
-export type ComposerHint = { value: string; description: string; hint?: string; label?: string; source?: "agent" | "gateway" | "session" }
+export type ComposerHint = { value: string; description: string; hint?: string; label?: string; source?: "agent" | "gateway" | "session" | "crew" }
 
 // The agent advertises its own commands (skills, custom commands) over ACP; these are the gateway's.
 const gatewayCommands: ComposerHint[] = [

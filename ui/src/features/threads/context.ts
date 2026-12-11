@@ -22,11 +22,11 @@ export type SessionRef = { id: string; node: string; label: string; detail: stri
 export const sessionTag = (ref: Pick<SessionRef, "id" | "node" | "label">) =>
   `[${ref.label.replace(/[[\]@\s]+/g, " ").trim() || ref.id}](/sessions/${ref.node}/${ref.id})`
 
-/** Members first, then sessions by how well they match, needs-you and working first, newest first. */
+/** Agents first, then sessions by how well they match, needs-you and working first, newest first. */
 export function referenceHints(before: string, names: string[], sessions: SessionRef[]): ComposerHint[] {
   const query = atQuery(before)
   if (query === undefined) return []
-  const agents = mentionHints(before, names)
+  const agents = mentionHints(before, names).map((hint) => ({ ...hint, source: "crew" as const }))
   // A finished name sends on Enter instead of picking a session.
   if (names.some((name) => name.toLowerCase() === query)) return agents
   const score = (ref: SessionRef) => {

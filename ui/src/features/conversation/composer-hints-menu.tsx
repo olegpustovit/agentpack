@@ -60,12 +60,12 @@ export function ComposerHintsMenu({
       aria-label={title}
     >
       {hints.map((hint, index) => {
-        const heading = hint.source && hint.source !== hints[index - 1]?.source
+        const heading = index === 0 || hint.source !== hints[index - 1]?.source
         return (
           <div key={hint.value}>
-            {(index === 0 || heading) && (
+            {heading && (
               <p className="px-(--s3) pt-(--s1) pb-(--s1) text-(length:--fs-xs) text-(--fg3)">
-                {hint.source === "gateway" ? "Gateway" : hint.source === "agent" ? agentName ?? title : hint.source === "session" ? "Sessions" : title}
+                {hint.source === "gateway" ? "Gateway" : hint.source === "agent" ? agentName ?? title : hint.source === "session" ? "Sessions" : hint.source === "crew" ? "Agents" : title}
               </p>
             )}
             <button

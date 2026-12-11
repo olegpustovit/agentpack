@@ -30,6 +30,7 @@ import { ContextMeter } from "./context-meter"
 import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
+import { useReferences } from "@/features/threads/queries"
 import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
 import { filesFromClipboard, isPreviewImage, promptRequest } from "./composer-attach"
 
@@ -306,7 +307,7 @@ export function useComposer({ machine, sessionId, info, entries, reportTimings, 
 export function Composer({
   composer, machine, sessionId, info, parent, history, chatConfig, commands, compact, contextReport,
   starting, needsUpdate, stopping, onFork, onSwitchTerminal, onGoalCommand,
-  threadScrollRef, stickToBottomRef, children, to, mentions, tagPaste,
+  threadScrollRef, stickToBottomRef, children, to, members,
 }: {
   /** A chat's useComposer, or an agent thread's draft with its own send. */
   composer: ReturnType<typeof useComposerDraft> & { send: { mutate: (input: SendInput) => void } }
@@ -319,10 +320,8 @@ export function Composer({
   /** Absent in an agent thread, which shows `to` instead of the model controls. */
   chatConfig?: ReturnType<typeof useChatConfig>
   to?: ReactNode
-  /** An agent thread's @ picker (members and sessions) in place of files. */
-  mentions?: (beforeCaret: string) => ComposerHint[]
-  /** Pasted text with known references tagged, or undefined to paste it as it is. */
-  tagPaste?: (text: string) => string | undefined
+  /** An agent thread's members, ranked first in @; marks an agent thread, which tags pasted session IDs and lists no files. */
+  members?: string[]
   commands: AgentCommand[]
   /** Absent when the agent doesn't offer compaction. */
   compact?: () => void
@@ -420,7 +419,7 @@ export function Composer({
     recalledPromptRef.current = null
     const text = draft.trim()
     if (text) rememberPrompt(promptKey, text)
-    const goalCommand = attachments.length === 0 && uploads.length === 0 && !mentions ? parseGoalCommand(text) : undefined
+    const goalCommand = attachments.length === 0 && uploads.length === 0 && !members ? parseGoalCommand(text) : undefined
     if (goalCommand) {
       setDraft("")
       onGoalCommand?.(goalCommand)
@@ -430,16 +429,17 @@ export function Composer({
     send.mutate({ text, attachments, uploads, clearComposer: true, steer: !starting && (steer || (!held && working && steering)) })
   }
 
+  const references = useReferences()
   const diffPaths = listDiffChanges(parent.items).map((change) => change.path)
   const caretAt = caret?.draft === draft ? caret.at : draft.length
   const beforeCaret = draft.slice(0, caretAt)
   // An agent thread runs no gateway commands.
-  const slashHints = filterSlashHints(beforeCaret, commands, { includeGateway: !mentions }).filter((hint) => hint.value !== "/fork" || onFork)
-  const atHints = mentions ? mentions(beforeCaret) : filterAtHints(beforeCaret, diffPaths)
-  const spans = draft.includes("/") ? commandSpans(draft, commands, { includeGateway: !mentions }) : []
+  const slashHints = filterSlashHints(beforeCaret, commands, { includeGateway: !members }).filter((hint) => hint.value !== "/fork" || onFork)
+  const atHints = [...references.hints(beforeCaret, members), ...(members ? [] : filterAtHints(beforeCaret, diffPaths))]
+  const spans = draft.includes("/") ? commandSpans(draft, commands, { includeGateway: !members }) : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))
-  const hintTitle = slashHints.length > 0 ? "Commands" : mentions ? "Agents" : "Files in this thread"
+  const hintTitle = slashHints.length > 0 ? "Commands" : members ? "Agents" : "Files in this thread"
   // Up on an empty composer walks back through the prompts typed in this project, newest first.
   async function recallPrompt(direction: -1 | 1, input: HTMLTextAreaElement) {
     const current = recalledPromptRef.current
@@ -529,7 +529,7 @@ export function Composer({
                 data-ui="composer.message"
                 aria-label="Message"
                 rows={1}
-                placeholder={needsUpdate && !mentions ? "Update this peer to open the conversation…" : held || nextQueued || (working && !steering) ? "Message · sends after this turn" : "Message"}
+                placeholder={needsUpdate && !members ? "Update this peer to open the conversation…" : held || nextQueued || (working && !steering) ? "Message · sends after this turn" : "Message"}
                 value={draft}
                 disabled={needsUpdate}
                 aria-controls={composerHints.length > 0 ? "composer-hints-list" : undefined}
@@ -551,7 +551,7 @@ export function Composer({
                     if (!needsUpdate) attachFiles(files)
                     return
                   }
-                  const tagged = tagPaste?.(event.clipboardData.getData("text/plain"))
+                  const tagged = members && references.tag(event.clipboardData.getData("text/plain"))
                   if (!tagged) return
                   event.preventDefault()
                   // insertText keeps the paste on the field's own undo stack and fires onChange.

@@ -42,6 +42,7 @@ import { branchSlug, worktreeFolderInProject, worktreesQuery } from "./git"
 import { foundQuery, projectFilesQuery, projectsQuery, selectedProjectQuery, sessionsQuery } from "./queries"
 import { FolderBrowser, useFolderBrowser } from "./folder-browser"
 import { StartPackages } from "./start-packages"
+import { useReferences } from "@/features/threads/queries"
 import type { CatalogItem } from "@/lib/api-types"
 
 // The gateway's limits on a first message.
@@ -321,7 +322,8 @@ export function NewChat(props: {
     ...projectFilesQuery(place?.machine ?? "", fileDirectory),
     enabled: folderReady && startable && atActive && !hintsClosed && Boolean(place?.machine && fileDirectory),
   })
-  const atHints = atActive ? filterAtHints(beforeCaret, projectFiles.data?.files ?? []) : []
+  const references = useReferences()
+  const atHints = atActive ? [...references.hints(beforeCaret), ...filterAtHints(beforeCaret, projectFiles.data?.files ?? [])] : []
   const composerHints = hintsClosed ? [] : slashHints.length > 0 ? slashHints : atHints
   const hintTitle = slashHints.length > 0 ? "Commands" : "Project files"
   const activeHint = Math.min(hintIndex, Math.max(composerHints.length - 1, 0))

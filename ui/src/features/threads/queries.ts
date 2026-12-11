@@ -6,6 +6,13 @@ import { useIntent } from "@/lib/intent"
 import { loadSending, saveSending, sendingKey } from "@/lib/sending"
 import { array, boolean, number, object, optional, string, stringList } from "@/lib/validate"
 import { crewAgentsQuery, crewErrorText, isStaleRev, useCrewAgents, useCrewAvailable, type CrewAgent } from "@/features/crew/queries"
+import { identityQuery } from "@/features/machines/queries"
+import { projectDirectory } from "@/features/sessions/git"
+import { lastActivity, sessionLabel } from "@/features/sessions/group"
+import { useListedSessions } from "@/features/sessions/queries"
+import { sessionGlyphState } from "@/features/sessions/session-status"
+import { basename } from "@/lib/format"
+import { referenceHints, tagSessionIds, type SessionRef } from "./context"
 
 export type AuthorKind = "owner" | "agent" | "system"
 
@@ -885,4 +892,26 @@ export function useContinueThread(threadId: string) {
     },
     failed: (error, _seq, retry) => hud.error("Couldn't continue thread: " + crewErrorText(error), retry, error),
   })
+}
+
+/** The @ picker every composer shares: Crew agents (a thread's members first), then sessions; and pasted session IDs as tags. */
+export function useReferences() {
+  const { agents } = useCrewAgents()
+  const { sessions } = useListedSessions()
+  const identity = useQuery(identityQuery).data
+  const refs = sessions.map((session): SessionRef => {
+    const state = sessionGlyphState(session)
+    return {
+      id: session.id,
+      node: session.machine === LOCAL && identity ? identity.node.id : session.machine,
+      label: sessionLabel(session),
+      detail: [state === "needsYou" ? "needs you" : state === "running" ? "working" : "", basename(projectDirectory(session)), session.machineName].filter(Boolean).join(" · "),
+      attention: state === "needsYou" ? 0 : state === "running" ? 1 : 2,
+      at: Date.parse(lastActivity(session) ?? "") || 0,
+    }
+  })
+  return {
+    hints: (before: string, members: string[] = []) => referenceHints(before, [...new Set([...members, ...agents.map((agent) => agent.name)])], refs),
+    tag: (text: string) => tagSessionIds(text, (id) => refs.find((ref) => ref.id === id)),
+  }
 }

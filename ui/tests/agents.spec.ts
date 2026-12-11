@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import { mockAPI } from "./helpers"
+import { mockAPI, session } from "./helpers"
 
 type MockAgent = {
   id: string
@@ -710,4 +710,46 @@ test("@ picks members then ranked sessions, pasted IDs become tags, and tags lin
   await page.reload()
   await expect(conversation.getByRole("link", { name: "Fix logout" })).toHaveAttribute("href", "/sessions/local/session-bbb2")
   await expect(conversation.getByRole("link", { name: "@Fixer" })).toBeVisible()
+})
+
+// Regressions: the @ picker lists every Crew agent above sessions, in a thread and in both chat composers.
+const fleet: MockAgent = { ...honey, id: "fleet", name: "Fleet observer", seed: 4 }
+async function mockReferences(page: Page) {
+  const now = new Date().toISOString()
+  await mockCrew(page, {
+    agents: [pip, honey, fleet],
+    threads: [{
+      id: "refs", title: "References", lead: "pip", project_key: "github.com/acme/agentpack", members: ["pip", "honey"],
+      asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now,
+    }],
+  })
+  await page.route("**/api/sessions", (route) => route.request().method() !== "GET" ? route.fallback() : route.fulfill({ json: [
+    { ...session, id: "chat-one", name: "Fleet build", transport: "acp", last_event_at: now },
+    { ...session, id: "chat-two", name: "Bump deps", transport: "acp", last_event_at: now },
+  ] }))
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
+  await page.route("**/api/sessions/*/shells", (route) => route.fulfill({ json: [] }))
+}
+
+test("thread @ lists a Crew agent outside the thread above matching sessions", async ({ page }) => {
+  await mockReferences(page)
+  await page.goto("/agents/t/refs")
+  await page.getByRole("textbox", { name: "Message" }).pressSequentially("@fleet")
+  await expect(page.getByRole("option")).toHaveText([/^@Fleet observer/, /^Fleet build/])
+})
+
+test("New chat @ opens the picker with Crew agents above sessions", async ({ page }) => {
+  await mockReferences(page)
+  await page.goto("/sessions?new=1")
+  await page.getByRole("form", { name: "New chat" }).getByRole("textbox", { name: "First message" }).pressSequentially("@b")
+  await expect(page.getByRole("option").first()).toHaveText(/^@Fleet observer/)
+  await expect(page.getByRole("option", { name: /Bump deps/ })).toBeVisible()
+})
+
+test("Build session @ opens the picker with Crew agents above sessions", async ({ page }) => {
+  await mockReferences(page)
+  await page.goto("/sessions/local/chat-one")
+  await page.getByRole("textbox", { name: "Message" }).pressSequentially("@b")
+  await expect(page.getByRole("option").first()).toHaveText(/^@Fleet observer/)
+  await expect(page.getByRole("option", { name: /Bump deps/ })).toBeVisible()
 })
