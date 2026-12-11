@@ -562,7 +562,7 @@ test("approve memory, answer build request, and open turn receipt", async ({ pag
   await page.getByRole("button", { name: "Start" }).click()
   await expect(page.getByText("Allowed: Publish v0.14.7 and roll it out")).toBeVisible()
   const answerCall = crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/threads/weekly/items/4/answer")
-  expect(answerCall?.body).toMatchObject({ value: "allow" })
+  expect(answerCall?.body).toMatchObject({ value: "start" })
   expect((answerCall?.body as { op_id?: string }).op_id).toMatch(/^[0-9a-f]{32}$/)
 
   // 3. Open turn receipt in the Context inspector.

@@ -192,9 +192,9 @@ function ThreadAskDock({
                 {scope && <p data-slot="permission-scope" className="mt-(--s2) text-(length:--t-meta)">{scope}</p>}
               </div>
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-(--s4) max-[760px]:w-full">
-                <Button type="button" variant="default" disabled={disabled} onClick={() => onAnswer(ask.seq, "deny")}
+                <Button type="button" variant="default" disabled={disabled} onClick={() => onAnswer(ask.seq, "not now")}
                   className="cursor-pointer text-(length:--t-small) font-bold max-[760px]:h-11 max-[760px]:flex-1 pointer-coarse:h-11">Not now</Button>
-                <Button type="button" variant="primary" disabled={disabled} onClick={() => onAnswer(ask.seq, "allow")}
+                <Button type="button" variant="primary" disabled={disabled} onClick={() => onAnswer(ask.seq, "start")}
                   className="cursor-pointer text-(length:--t-small) font-bold max-[760px]:h-11 max-[760px]:flex-1 pointer-coarse:h-11">Start</Button>
               </div>
             </div>
@@ -473,7 +473,7 @@ function Conversation({ threadId }: { threadId: string }) {
                   const { item, answer, pending } = viewItem.data as { item: CrewItem; answer?: string; pending?: boolean }
                   if (item.kind === "build_request") {
                     const objective = typeof item.body.objective === "string" ? item.body.objective : ""
-                    const verdict = answer === "allow" ? "Allowed" : answer === "deny" ? "Denied" : answer ? `Answered ${answer}` : "Answered"
+                    const verdict = answer === "start" ? "Allowed" : answer === "not now" ? "Denied" : answer ? `Answered ${answer}` : "Answered"
                     return finish(verdict + (objective ? ": " + objective : ""), pending)
                   }
                   return finish("Answered: " + (answer ?? "—"), pending)
