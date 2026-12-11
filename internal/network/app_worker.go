@@ -52,10 +52,12 @@ func ReadAppWorker(home, run string) (WorkerRecord, error) {
 
 func (a AppLaunch) cwd() (string, error) {
 	cwd, err := filepath.EvalSymlinks(filepath.Join(a.Checkout, a.Spec.Cwd))
-	if err != nil {
+	// Compare resolved paths: a checkout under a symlink (macOS /var) is still inside.
+	root, rootErr := filepath.EvalSymlinks(a.Checkout)
+	if err != nil || rootErr != nil {
 		return "", errors.New("app directory unavailable")
 	}
-	rel, err := filepath.Rel(a.Checkout, cwd)
+	rel, err := filepath.Rel(root, cwd)
 	if err != nil || !filepath.IsLocal(rel) {
 		return "", errors.New("app directory escapes its checkout")
 	}
@@ -278,6 +280,14 @@ func appPort(ctx context.Context, store *state.Store, run string, fixed int, wor
 		base := fixed
 		for j := 0; j < 10; j++ {
 			port := base + j
+			if port != 0 {
+				// macOS lets a wildcard bind share a port another process holds on loopback, so check loopback first.
+				probe, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				if err != nil {
+					break
+				}
+				_ = probe.Close()
+			}
 			listener, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
 			if err != nil {
 				break
