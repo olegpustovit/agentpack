@@ -1,6 +1,8 @@
 package agy
 
 import (
+	"bytes"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,10 +33,24 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	return base.ACPLaunch{
 		Cmd:                    command,
 		Finish:                 finish,
+		AdaptAgent:             adaptAgentLine,
 		ClientPermissionBypass: true,
 		UnpromptedUsageSettle:  unpromptedUsageSettle,
 		PromptSteers:           supportsPromptSteering,
 	}, nil
+}
+
+// Antigravity reports a spent quota as the turn's only message and then ends the turn normally.
+var quotaMessage = regexp.MustCompile(`^\s*⚠\s*Individual quota reached`)
+
+func adaptAgentLine(line []byte) base.AgentAdaptResult {
+	if !bytes.Contains(line, []byte("quota reached")) {
+		return base.AgentAdaptResult{}
+	}
+	if text, ok := base.AgentMessageText(line); ok && quotaMessage.MatchString(text) {
+		return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
+	}
+	return base.AgentAdaptResult{}
 }
 
 func supportsPromptSteering(info base.ACPInitializeInfo) bool {

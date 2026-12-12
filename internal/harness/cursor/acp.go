@@ -1,8 +1,10 @@
 package cursor
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -72,6 +74,10 @@ func CodeModeDecision() map[string]any {
 	return map[string]any{"permission": "deny", "user_message": "Code mode: do this inside an agentpack execute script (sh, write, edit, apply_patch, MCP tools)."}
 }
 
+// Cursor appends a failed model request to the message it was writing ("Error: RetriableError:
+// [unavailable] Error") and ends the turn normally.
+var runError = regexp.MustCompile(`(?:^|\n)Error: \w+Error: [^\n]*$`)
+
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
 	var envelope struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -81,6 +87,13 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 	}
 	if err := json.Unmarshal(line, &envelope); err != nil {
 		return base.AgentAdaptResult{}
+	}
+	if envelope.Method == "session/update" && bytes.Contains(line, []byte("Error: ")) {
+		if text, ok := base.AgentMessageText(line); ok {
+			if failure := runError.FindString(text); failure != "" {
+				return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Cursor's run failed", strings.TrimSpace(failure))}}
+			}
+		}
 	}
 	if !strings.HasPrefix(envelope.Method, "cursor/") {
 		return base.AgentAdaptResult{}

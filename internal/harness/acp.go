@@ -69,6 +69,32 @@ type LogKind struct {
 	Payload json.RawMessage
 }
 
+// TurnFailedNotice is the row an adapter logs when its agent reports, only as message text, that
+// its provider failed the turn (a spent quota, a crashed run). Agent tasks fail on it.
+func TurnFailedNotice(title, description string) LogKind {
+	payload, _ := json.Marshal(map[string]any{"sessionUpdate": "notice", "severity": "error", "title": title, "description": description, "turnFailed": true})
+	return LogKind{Kind: "notice", Payload: payload}
+}
+
+// AgentMessageText is the text of an agent stdout session/update agent_message_chunk line.
+func AgentMessageText(line []byte) (string, bool) {
+	var message struct {
+		Method string `json:"method"`
+		Params struct {
+			Update struct {
+				Kind    string `json:"sessionUpdate"`
+				Content struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"update"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &message) != nil || message.Method != "session/update" || message.Params.Update.Kind != "agent_message_chunk" {
+		return "", false
+	}
+	return message.Params.Update.Content.Text, true
+}
+
 // AgentAdaptResult is the outcome of adapting one agent stdout JSON-RPC line.
 // Forward nil leaves the line unchanged; non-nil replaces it (empty drops it).
 type AgentAdaptResult struct {

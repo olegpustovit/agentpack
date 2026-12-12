@@ -197,8 +197,11 @@ func (m *Server) applyAgentMessage(r *http.Request, id string, info session.Sess
 	case "reply":
 		var state taskState
 		err := db.QueryRowContext(ctx, "SELECT state FROM agent_tasks WHERE id=? AND role='out' AND from_session=? AND to_session=?", in.Task, id, in.FromSession).Scan(&state)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && state == taskCanceled {
+		if errors.Is(err, sql.ErrNoRows) {
 			return http.StatusGone, []byte(errTaskGone.Error()), nil
+		}
+		if err == nil && state == taskCanceled {
+			return http.StatusOK, acceptedBody, nil // the asker canceled it: nothing to wake, and the answerer stops sending
 		}
 		if err != nil {
 			return 0, nil, err
@@ -813,10 +816,15 @@ func (m *Server) sendFromAnswerer(ctx context.Context, message agentMessage, nod
 		message.Kind, message.Operation = "reply", message.Task+"-r-"+strconv.FormatInt(updated, 10)
 	}
 	err = m.deliver(session.WithActor(ctx, actor), node, to, message, 0)
-	if err == nil || apiStatus(err) == http.StatusGone || time.Since(time.Unix(0, updated)) > agentTaskDeliveryWindow {
+	if err == nil || time.Since(time.Unix(0, updated)) > agentTaskDeliveryWindow {
 		return nil
 	}
-	if message.Kind == "reply" && apiStatus(err) == http.StatusConflict {
+	switch status := apiStatus(err); {
+	case message.Kind != "reply" && status == http.StatusGone:
+		return nil // a status for a task its asker does not have
+	case message.Kind == "reply" && (status == http.StatusConflict || status == http.StatusGone):
+		// 410: the asking machine does not have the task. A stale gateway holding that machine's
+		// mesh port answers so too, so the answer is retried until the delivery window ends.
 		return errAskerStopped
 	}
 	return fmt.Errorf("task %s: %w", message.Task, err)
@@ -890,6 +898,14 @@ func (m *Server) TaskPass(ctx context.Context) error {
 		now := time.Now().UnixNano()
 		var state taskState
 		switch stopped := task.end != 0; {
+		case ended && turn.failure != "":
+			// The agent ended the turn normally but reported its provider failed it.
+			state = taskFailed
+			if last := strings.TrimSpace(answer); last == "" || strings.Contains(turn.failure, last) {
+				answer = turn.failure
+			} else {
+				answer = turn.failure + "\n\nIts last message:\n\n" + answer
+			}
 		case ended && !stopped && !turn.next && (backgroundWork(task.waiting, time.Now()) || task.chat == string(network.StateWorking) || task.chat == string(network.StateNeedsYou)):
 			// Progress, not the answer: the chat wakes for its background work (or already woke and
 			// works) and answers later.
@@ -1000,9 +1016,10 @@ func taskTurn(ctx context.Context, db *sql.DB, task, session string, since int64
 // turnState is where a task's turn stands in the asked chat's log.
 type turnState struct {
 	started, ended bool
-	next           bool // another agent's message reached the chat after the answering turn
-	cut            bool // that turn ended in an error or cancel, as a stopping agent's turn does
-	resuming       bool // the gateway queued an automatic resume within AutoResumeWindow
+	next           bool   // another agent's message reached the chat after the answering turn
+	cut            bool   // that turn ended in an error or cancel, as a stopping agent's turn does
+	failure        string // the agent's provider failed the turn (a spent quota, a crashed run); see harness.TurnFailedNotice
+	resuming       bool   // the gateway queued an automatic resume within AutoResumeWindow
 	answer         string
 }
 
@@ -1048,9 +1065,18 @@ func turnAnswer(ctx context.Context, db *sql.DB, task, session string, since int
 		if err := rows.Scan(&body); err != nil {
 			return out, err
 		}
-		if json.Unmarshal([]byte(body), &entry) == nil {
-			entries = append(entries, entry)
+		if json.Unmarshal([]byte(body), &entry) != nil {
+			continue
 		}
+		var notice struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			TurnFailed  bool   `json:"turnFailed"`
+		}
+		if entry.Kind == "notice" && json.Unmarshal(entry.Payload, &notice) == nil && notice.TurnFailed {
+			out.failure = strings.TrimSuffix(notice.Title+": "+notice.Description, ": ")
+		}
+		entries = append(entries, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
