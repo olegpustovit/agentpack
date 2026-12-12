@@ -275,6 +275,25 @@ func (t *peerConnections) close() {
 	}
 }
 
+// listenProblem reports why the peer listener is down once per change; the loop retries every five
+// seconds. It is an issue, not only a log line: peers keep sending to this machine's address, and
+// whatever holds it (a stale gateway, say) answers for this machine.
+type listenProblem struct{ text string }
+
+func (p *listenProblem) report(ctx context.Context, err error) {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	if text != p.text && text != "" {
+		log.Printf("tailnet sharing is not listening: %s", text)
+		_, event := obs.Start(ctx, "gateway.tailnet_sharing", "listen")
+		event.Fail(err)
+		event.End()
+	}
+	p.text = text
+}
+
 // Serve keeps a peer listener on this machine's tailnet address while sharing is on,
 // rebinding when the address or the sharing policy changes.
 func (c *Cache) Serve(ctx context.Context, store *state.Store, host Host) {
@@ -291,18 +310,8 @@ func (c *Cache) Serve(ctx context.Context, store *state.Store, host Host) {
 		}
 	}
 	defer closeServer()
-	// The loop retries every five seconds, so log a problem when it changes, not on every tick.
-	var problem string
-	report := func(err error) {
-		text := ""
-		if err != nil {
-			text = err.Error()
-		}
-		if text != problem && text != "" {
-			log.Printf("tailnet sharing is not listening: %s", text)
-		}
-		problem = text
-	}
+	var problem listenProblem
+	report := func(err error) { problem.report(ctx, err) }
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
