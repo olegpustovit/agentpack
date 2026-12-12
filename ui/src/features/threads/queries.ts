@@ -1,4 +1,5 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useSyncExternalStore } from "react"
 import { useRouter } from "@tanstack/react-router"
 import { api, ApiError, LOCAL } from "@/lib/api"
 import { hud } from "@/lib/hud"
@@ -50,6 +51,8 @@ export type CrewThreadSummary = {
   working: boolean
   working_agent?: string
   working_builds: number
+  /** How the latest turn ended when it failed or was stopped (failed, interrupted). Older gateways omit it. */
+  last_turn?: string
   builds: ThreadBuildRef[]
   archived_at?: string
   summary?: string
@@ -239,6 +242,7 @@ export function readThreadSummary(value: unknown, path = "thread"): CrewThreadSu
     working,
     working_agent,
     working_builds: optional(raw.working_builds, `${path}.working_builds`, number) ?? 0,
+    last_turn: optional(raw.last_turn, `${path}.last_turn`, string) || undefined,
     builds,
     archived_at: optional(raw.archived_at, `${path}.archived_at`, string) || undefined,
     summary: optional(raw.summary, `${path}.summary`, string) || undefined,
@@ -548,6 +552,13 @@ export const crewProgressQuery = (threadId: string, turnId: string) =>
     refetchInterval: ({ state }) => state.error instanceof ApiError && state.error.status === 404 ? false : state.error ? 10_000 : 2_000,
     retry: false,
   })
+
+/** The step the open thread's pane is polling (crewProgressQuery), so its sidebar row acts the same turn out. */
+export function useLiveStep(threadId: string) {
+  const cache = useQueryClient().getQueryCache()
+  return useSyncExternalStore((change) => cache.subscribe(change), () =>
+    cache.findAll({ queryKey: ["crew", "progress", threadId], type: "active" }).map((query) => query.state.data as string | null | undefined).find(Boolean) ?? undefined)
+}
 
 export function useCrewThreads() {
   const available = useCrewAvailable()

@@ -392,6 +392,7 @@ type threadResponse struct {
 	AskingAgent   string             `json:"asking_agent,omitempty"`
 	Working       bool               `json:"working"`
 	WorkingAgent  string             `json:"working_agent,omitempty"`
+	LastTurn      string             `json:"last_turn,omitempty"`
 	Builds        []buildRef         `json:"builds"`
 	WorkingBuilds int                `json:"working_builds"`
 }
@@ -432,6 +433,17 @@ func (s *Service) threadView(r *http.Request, a string, t state.CrewThread) (thr
 		if len(turns) > 0 {
 			v.Working, v.WorkingAgent = true, turns[0].AgentID
 			break
+		}
+	}
+	if !v.Working {
+		// The sidebar shows a latest turn that failed or was stopped.
+		last, err := s.store.CrewLastTurn(ctx, a, t.ID)
+		if err != nil && !errors.Is(err, state.ErrCrewNotFound) {
+			return v, err
+		}
+		switch last.Status {
+		case "failed", "interrupted":
+			v.LastTurn = last.Status
 		}
 	}
 	builds, err := s.store.CrewBuildItems(ctx, a, t.ID, 0, 1<<63-1, 200)

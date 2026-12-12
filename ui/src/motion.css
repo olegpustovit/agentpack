@@ -73,6 +73,12 @@ meter{animation:m-fill var(--dur-4) var(--ease) var(--dur-1) backwards}
 [data-landed],[data-ghost],[data-ghost] *{animation:none!important}
 
 /* Characters move by the lab's own rig: features/crew/crew.css. */
+/* A thread row's news and a Working step's next label cast in along the line. */
+[data-motion=cast]{animation:m-fill var(--dur-3) var(--ease) backwards}
+/* A crew Working step: an ink sweep runs through it while the step lasts (progress, so it loops). */
+.step-sweep{background:linear-gradient(90deg,var(--text2) 0 35%,var(--text) 50%,var(--text2) 65% 100%) 0 0/300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:step-sweep 1.8s linear infinite}
+@keyframes step-sweep{from{background-position:100% 0}to{background-position:0 0}}
+@media (prefers-reduced-motion:reduce){.step-sweep{background:none;color:inherit}}
 
 /* Data draws itself once: limit bars fill (meter, above); chart columns rise with their figure's place in the cascade. */
 .draw-y{animation:draw-y var(--dur-3) var(--ease) calc(var(--i,0) * var(--stagger)) backwards}

@@ -45,12 +45,13 @@ export function RowSkeleton({ className }: { lines?: 1 | 2; className?: string }
   return <div aria-hidden className={cn("row-skeleton max-w-full", className)} />;
 }
 
-export function Working({ label, since, className, hideLabel, hideElapsed, wrapLabel }: { label: string; since?: number; className?: string; hideLabel?: boolean; hideElapsed?: boolean; wrapLabel?: boolean }) {
+/** `face` (a crew agent acting out the step) takes the progress line's place. */
+export function Working({ label, since, className, hideLabel, hideElapsed, wrapLabel, face }: { label: ReactNode; since?: number; className?: string; hideLabel?: boolean; hideElapsed?: boolean; wrapLabel?: boolean; face?: ReactNode }) {
   const [mountedAt] = useState(Date.now);
   const now = useNow(!hideElapsed);
   return (
     <span role="status" data-slot="thread-working" className={cn("flex min-w-0 items-center gap-(--s3) text-(length:--t-meta) text-(--text2)", className)}>
-      <span aria-hidden className="progress-line w-6 shrink-0" />
+      {face ?? <span aria-hidden className="progress-line w-6 shrink-0" />}
       <span className={hideLabel ? "sr-only" : cn("min-w-0", wrapLabel ? "[overflow-wrap:anywhere]" : "truncate")}>{label}</span>
       {!hideElapsed && <span aria-hidden className="shrink-0 tabular-nums">{clock(Math.max(0, now - (since ?? mountedAt)))}</span>}
     </span>

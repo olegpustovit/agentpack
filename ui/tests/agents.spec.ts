@@ -45,6 +45,7 @@ type MockThread = {
   asks: number
   asking_agent?: string
   working: boolean
+  last_turn?: string
   builds: { session_id: string; agent_id?: string }[]
   rev: number
   created_at: string
@@ -157,6 +158,63 @@ test("Crew replaces the current progress line during a turn and clears it when t
   await expect(status.getByText("Connecting to the VM")).toHaveCount(0)
   step = ""
   await expect(status).toContainText("Pip is working")
+})
+
+test("Crew faces act out each thread's state in the sidebar and the Working line, and hold still under reduced motion", async ({ page }) => {
+  const now = new Date().toISOString()
+  let step = "Searching the web for Slovak winters"
+  const thread = (id: string, title: string, extra: object) => ({ id, title, lead: "pip", project_key: "", members: ["pip"], asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now, ...extra })
+  await mockCrew(page, {
+    agents: [pip, honey],
+    threads: [thread("live", "Fleet check", { working: true }), thread("ask", "Release notes", { members: ["honey"], lead: "honey", asks: 1, asking_agent: "honey" }),
+      thread("broke", "Invoice cleanup", { last_turn: "failed" }), thread("pair", "Mesh flake", { members: ["pip", "honey"] })],
+  })
+  await page.route("**/api/crew/threads/live/items?*", (route) => route.fulfill({ json: {
+    items: [], high_water: 0, turns: [{ id: "turn", agent_id: "pip", started_at: now, status: "running" }],
+  } }))
+  await page.route("**/api/crew/threads/live/progress", (route) => route.fulfill({ json: { turn_id: "turn", text: step } }))
+  await page.emulateMedia({ reducedMotion: "no-preference" })
+  await page.clock.install()
+  await page.goto("/agents/t/live")
+  const status = page.locator('[data-slot="thread-working"]')
+  const working = status.locator(".ch")
+  const row = (title: string) => page.getByRole("navigation", { name: "Threads" }).getByRole("link", { name: new RegExp(title) })
+  await expect(status).toContainText("Pip · " + step)
+  await expect(status.locator(".progress-line")).toHaveCount(0)
+  await expect(working).toHaveClass(/scan/)
+  await expect(working.locator(".body")).toHaveCSS("animation-name", "scan")
+  await expect(working).toHaveCSS("width", "32px")
+  await expect(row("Fleet check").locator(".ch")).toHaveClass(/scan/)
+  await expect(row("Fleet check")).toContainText("Pip · " + step)
+  await expect(row("Fleet check")).toHaveCSS("min-height", "60px")
+  await expect(row("Fleet check").locator(".ch")).toHaveCSS("width", "44px")
+  await expect(row("Release notes").locator(".ch")).toHaveAttribute("data-s", "needs")
+  await expect(row("Invoice cleanup").locator(".ch")).toHaveClass(/down fail/)
+  await expect(row("Invoice cleanup").getByText("failed", { exact: true })).toHaveClass(/danger/)
+  await expect(row("Mesh flake").locator(".ch")).toHaveCount(2)
+  step = "Thinking"
+  await page.clock.runFor(2_100)
+  await expect(working).toHaveAttribute("data-s", "working")
+  await expect(working).not.toHaveClass(/scan/)
+  await expect(working.locator(".body")).toHaveCSS("animation-name", "knead")
+  step = "Found 6 sources"
+  await page.clock.runFor(2_100)
+  await expect(working).toHaveAttribute("data-s", "done")
+  await expect(working).toHaveClass(/poke/)
+  await expect(working.locator(".body")).toHaveCSS("animation-name", "jelly")
+  await expect(row("Invoice cleanup").locator(".body")).toHaveCSS("animation-name", "shake")
+  // Idle faces in a list only blink; a working one kneads.
+  await expect(row("Mesh flake").locator(".ch").first().locator(".body")).toHaveCSS("animation-name", "none")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  step = "Reading shmu.sk"
+  await page.clock.runFor(2_100)
+  await expect(working).toHaveClass(/scan/)
+  await expect(working.locator(".body")).toHaveCSS("animation-name", "none")
+  await expect(status.locator(".step-sweep")).not.toHaveCSS("color", "rgba(0, 0, 0, 0)")
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/agents")
+  await expect(row("Fleet check")).toHaveCSS("min-height", "72px")
+  await expect(row("Fleet check").locator(".ch")).toHaveCSS("width", "52px")
 })
 
 const honey: MockAgent = {

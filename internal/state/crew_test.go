@@ -130,6 +130,12 @@ func TestCrewConcurrentAppendAndTurnBudget(t *testing.T) {
 	crewOK(t, err)
 	_, err = s.FinishCrewTurn(ctx, "owner-a", second.ID, second.Attempt, CrewTurnExecution{Status: "completed"}, now)
 	crewOK(t, err)
+	if last, err := s.CrewLastTurn(ctx, "owner-a", thread.ID); err != nil || last.ID != third.ID {
+		t.Fatalf("last turn = %+v, %v", last, err)
+	}
+	if _, err := s.CrewLastTurn(ctx, "owner-a", "missing"); !errors.Is(err, ErrCrewNotFound) {
+		t.Fatalf("missing thread: %v", err)
+	}
 	// No daily reply cap: the third turn starts like the others.
 	_, err = s.ClaimCrewTurn(ctx, "owner-a", third.ID, now)
 	crewOK(t, err)

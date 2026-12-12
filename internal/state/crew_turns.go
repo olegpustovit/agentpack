@@ -211,6 +211,11 @@ func (s *Store) CrewTurn(ctx context.Context, account, id string) (CrewTurn, err
 	return scanCrewTurn(s.Reader.QueryRowContext(ctx, crewTurns+" AND id=?", account, id))
 }
 
+// CrewLastTurn is the thread's latest turn by trigger order, or ErrCrewNotFound.
+func (s *Store) CrewLastTurn(ctx context.Context, account, thread string) (CrewTurn, error) {
+	return scanCrewTurn(s.Reader.QueryRowContext(ctx, crewTurns+" AND thread_id=? ORDER BY trigger_seq DESC,id DESC LIMIT 1", account, thread))
+}
+
 func (s *Store) CrewTurns(ctx context.Context, account, thread, status string) ([]CrewTurn, error) {
 	return crewList(ctx, s.Reader, scanCrewTurn, crewTurns+" AND (?='' OR thread_id=?) AND (?='' OR json_extract(execution,'$.status')=?) ORDER BY trigger_seq,id", account, thread, thread, status, status)
 }

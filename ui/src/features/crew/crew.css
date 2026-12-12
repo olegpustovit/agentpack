@@ -66,8 +66,20 @@
 .ch[data-s=needs],.ch[data-s=done],.ch[data-s=asleep],.ch[data-s=needs] .body,.ch[data-s=done] .body,.ch[data-s=asleep] .body{animation-iteration-count:1}
 .ch:is([data-s=needs],[data-s=done],[data-s=asleep]) :is(.b,.rot,.ox,.oy,.rise){animation-iteration-count:1;animation-fill-mode:forwards}
 .ch[data-s=asleep] .body{transform:scale(1.12,.86)}
-/* In lists only a working character moves. */
-.ch.still,.ch.still *{animation:none!important}
-.ch.still[data-s=working] .body{animation:knead .55s ease-in-out infinite!important}
+/* Small faces idle calmly, only blinking, so any motion in a list means work or news. */
+.ch.still[data-s=idle],.ch.still[data-s=idle] :is(.body,.b,.rot,.ox,.oy,.rise,.gz){animation:none}
+/* searching: the working face sways side to side with a little rise, and the eyes track it. */
+.ch.scan{animation:lookscan 1.2s ease-in-out infinite!important}
+.ch.scan .body{animation:scan 1.2s ease-in-out infinite}
+.ch.scan .eye{animation:none}
+@keyframes scan{0%,100%{transform:rotate(-7deg) translateX(-2px)}25%{transform:rotate(0) translateY(-3px)}50%{transform:rotate(7deg) translateX(2px)}75%{transform:rotate(0) translateY(-3px)}}
+@keyframes lookscan{0%,100%{--lx:-.9;--ly:0}50%{--lx:.9;--ly:0}}
+/* found: the done face jellies once. */
+.ch.poke .body{animation:jelly .8s ease-out 1!important}
+/* failed and stopped: the asleep pose in grey; failed shakes once. */
+.ch.down svg{filter:grayscale(1) contrast(.85)}
+.ch.fail .body{animation:shake .42s ease-out 1!important}
+@keyframes shake{0%,100%{transform:scale(1.12,.86)}20%{transform:scale(1.12,.86) translateX(-3px)}40%{transform:scale(1.12,.86) translateX(3px)}60%{transform:scale(1.12,.86) translateX(-2px)}80%{transform:scale(1.12,.86) translateX(1px)}}
 .ch:not(.live),.ch:not(.live) *{animation-play-state:paused!important}
-@media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}}
+/* Reduced motion: the expression alone carries the state; searching looks aside. */
+@media (prefers-reduced-motion:reduce){.ch,.ch *{animation:none!important}.ch.scan .fp{transform:translate(4px,0)}}

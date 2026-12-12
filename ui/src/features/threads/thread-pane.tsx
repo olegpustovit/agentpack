@@ -23,7 +23,7 @@ import { newIntentID } from "@/lib/intent"
 import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { mentioned } from "./context"
-import { Face, Faces } from "./faces"
+import { Face, Faces, stepMood, useLanding, type Mood } from "./faces"
 import { Inspector } from "./inspector"
 import {
   answerValue,
@@ -355,6 +355,15 @@ function Conversation({ threadId }: { threadId: string }) {
   const workSince = Date.parse(activeTurn?.started_at || thread.last_item?.at || thread.updated_at)
   const lastTurn = itemsQuery.data?.turns?.at(-1)
   const failedAgent = !thread.working && (lastTurn?.status === "failed" || lastTurn?.status === "interrupted") ? name(lastTurn.agent_id) ?? "The agent" : undefined
+  // The working agent acts the turn out in place of the progress line; a reply landing pops it once before the line goes.
+  const workMood = useLanding(thread.working && !asks.length ? (currentStep ? stepMood(currentStep) : activeTurn ? "thinking" : "idle") : "idle", 700)
+  const workFace = (id: string | undefined, mood: Mood) => {
+    const agent = allAgents.find((row) => row.id === id)
+    return agent && <Face agent={agent} size={32} mood={mood} className="max-[760px]:size-10!" />
+  }
+  const workText = currentStep ? (
+    <span key={currentStep} data-motion="cast"><b className="font-semibold text-(--text)">{progressAgent}</b> · <span className="step-sweep">{currentStep}</span></span>
+  ) : workLabel
   const error = !known && !provisional ? detail.error : itemsQuery.isError && !itemsQuery.data ? itemsQuery.error : undefined
   const trace = traceOf(error)
   const finish = (text: string, pending?: boolean) => <p role="status" className={settled}><Pending pending={Boolean(pending)}>{text}</Pending></p>
@@ -503,9 +512,10 @@ function Conversation({ threadId }: { threadId: string }) {
                 Couldn't start thread: {crewErrorText(claim.error)} {traceOf(claim.error) && <code>{traceOf(claim.error)}</code>}
               </Banner>
             ) : claim.isPending ? <Working label="Starting thread" since={claim.submittedAt} /> : thread.working && asks.length === 0 && (
-              <Working label={workLabel} wrapLabel since={Number.isNaN(workSince) ? undefined : workSince} />
+              <Working label={workText} face={workFace(activeTurn?.agent_id ?? thread.working_agent, workMood)} wrapLabel since={Number.isNaN(workSince) ? undefined : workSince} />
             )}
-            {failedAgent && <p role="alert" className={settled}>{failedAgent} couldn't reply. Send again to retry.</p>}
+            {!thread.working && workMood === "found" && <Working label={<><b className="font-semibold text-(--text)">{name(lastTurn?.agent_id ?? "")}</b> · Done</>} face={workFace(lastTurn?.agent_id, "found")} hideElapsed />}
+            {failedAgent && <p role="alert" className={cn(settled, "gap-(--s3)")}>{workFace(lastTurn?.agent_id, lastTurn?.status === "failed" ? "failed" : "stopped")}{failedAgent} couldn't reply. Send again to retry.</p>}
           </div>
         </div>
 

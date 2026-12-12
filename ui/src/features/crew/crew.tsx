@@ -18,7 +18,7 @@ function useVisible() {
   return [ref, visible] as const
 }
 
-/** A Squish Lab character: a built-in agent wears its brand colour, a crew agent its seed's hue. Up to 48px only a working one moves. */
+/** A Squish Lab character: a built-in agent wears its brand colour, a crew agent its seed's hue. Up to 52px an idle one only blinks. */
 export function Crew({ seed, traits, harness, state = "idle", size = 96, label, className }: {
   seed: number
   traits?: Traits
@@ -30,7 +30,7 @@ export function Crew({ seed, traits, harness, state = "idle", size = 96, label, 
 }) {
   const [ref, visible] = useVisible()
   const tiny = size <= 32
-  const still = size <= 48
+  const still = size <= 52
   // The markup is built from numbers and fixed words only; no name or other typed text reaches it.
   const svg = build(generate(seed, traits), state, { tiny, color: harness === "agent" ? "cursor" : harness })
   return (
