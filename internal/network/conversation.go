@@ -48,6 +48,7 @@ type ConversationSession struct {
 	clientMode        string                 // Agentpack permission override; "" when unsupported
 	afterIdle         func()                 // one-shot, run when nothing would be cut off (readyToReload)
 	agentLost         func(recoverTurn bool) // set by the worker: replaces the agent on the same session
+	signInLost        bool                   // the last turn ended on a sign-in refusal; the next reload continues it
 	historyFailure    func(string) bool
 	historyRepaired   bool
 	waiting           int // background work items the idle agent will wake for

@@ -191,7 +191,8 @@ var tokenURL = "https://platform.claude.com/v1/oauth/token"
 const oauthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
 // Claude Code renews five minutes before expiry. Renewing an hour ahead lets one machine renew for
-// all of them, so no two machines ever spend the same rotating refresh token.
+// all of them, so no two machines ever spend the same rotating refresh token. A renewal revokes the
+// old access token at once: chats elsewhere fail until the new file replicates, then continue.
 const refreshAhead = time.Hour
 
 // RefreshCredential renews the sign-in in CredentialFile's contents once it has been due for late,

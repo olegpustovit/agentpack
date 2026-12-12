@@ -69,3 +69,32 @@ func (cs *ConversationSession) retryAfterNetworkDrop(err error) {
 func (cs *ConversationSession) logNotice(title, description string) {
 	cs.Log.Append("notice", cs.clock().UnixMilli(), MustRawJSON(map[string]string{"sessionUpdate": "notice", "severity": "warning", "title": title, "description": description}))
 }
+
+const signInRetryPrompt = "Your sign-in stopped working during your last turn and has been renewed. Continue where you left off."
+
+// noteSignInLost remembers a turn cut off by a sign-in refusal, such as a token another machine
+// rotated (which revokes the access token this agent held) before this machine installed the
+// renewal. Any later turn clears it.
+func (cs *ConversationSession) noteSignInLost(err error) {
+	cs.mu.Lock()
+	link := cs.store.info.CrewLink
+	cs.signInLost = authRequired(err) && !cs.userCancelled && cs.closedErr() == nil && (link == nil || !link.TurnChat)
+	cs.mu.Unlock()
+}
+
+// continueAfterSignIn resumes, on the reloaded agent, a turn the previous agent lost to a sign-in
+// refusal. The gateway reloads such a chat once per newer sign-in it holds (reloadSignedOutChats),
+// so a reload that is still refused waits for the next sign-in instead of looping.
+func (cs *ConversationSession) continueAfterSignIn(ctx context.Context, previous *ConversationSession) error {
+	if previous == nil {
+		return nil
+	}
+	previous.mu.Lock()
+	lost := previous.signInLost
+	previous.mu.Unlock()
+	if !lost {
+		return nil
+	}
+	_, _, err := cs.Submit(ctx, acp.PromptInput{Text: signInRetryPrompt}, false)
+	return err
+}

@@ -489,6 +489,7 @@ func (cs *ConversationSession) runTurns(ctx context.Context, input *acp.PromptIn
 		cs.finishTurn(ctx, err)
 		cs.replaceLostAgent(err, input.Text != historyRecoveryPrompt)
 		cs.retryAfterNetworkDrop(err)
+		cs.noteSignInLost(err)
 		input = nil
 	}
 }

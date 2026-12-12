@@ -204,3 +204,40 @@ func TestOversizedHistoryReplacesAgentAndRequestsOneContinuation(t *testing.T) {
 		})
 	}
 }
+
+// A turn cut off by a sign-in refusal (a token another machine rotated first) continues on the agent
+// reloaded for the renewed sign-in; a later turn that ends normally clears it.
+func TestSignInRefusalContinuesAfterReload(t *testing.T) {
+	session, agent := newFakeAgentSession(t)
+	if _, _, err := session.Submit(context.Background(), acp.PromptInput{Text: "audit"}, false); err != nil {
+		t.Fatal(err)
+	}
+	agent.nextPrompt(t)
+	agent.turns <- fakeTurn{err: sdkacp.NewAuthRequired(nil)}
+	waitReleased(session)
+	reloaded, next := newFakeAgentSession(t)
+	if err := reloaded.continueAfterSignIn(context.Background(), session); err != nil {
+		t.Fatal(err)
+	}
+	if input := next.nextPrompt(t); input.Text != signInRetryPrompt {
+		t.Fatalf("continued with %q", input.Text)
+	}
+	next.turns <- replyTurn("Done.")
+	waitReleased(reloaded)
+	// Other failures, and a turn that later succeeds, leave a reload alone.
+	if _, _, err := session.Submit(context.Background(), acp.PromptInput{Text: "again"}, false); err != nil {
+		t.Fatal(err)
+	}
+	agent.nextPrompt(t)
+	agent.turns <- fakeTurn{err: errors.New("overloaded")}
+	waitReleased(session)
+	other, idle := newFakeAgentSession(t)
+	if err := other.continueAfterSignIn(context.Background(), session); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case input := <-idle.prompts:
+		t.Fatalf("reload after another failure sent %q", input.Text)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

@@ -782,7 +782,7 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	launch, store := agent.launch, agent.store
+	launch, store, previous := agent.launch, agent.store, agent.current()
 	reload := *launch
 	if os.Getenv("AGENTPACK_TEST_ACP") == "" {
 		workspace := reload.Session.Directory
@@ -877,6 +877,12 @@ func (agent *acpAgent) restart(ctx context.Context) (result error) {
 		}
 	}
 	next.ResumeTurns()
+	if err := next.continueAfterSignIn(ctx, previous); err != nil {
+		_, event := obs.Start(ctx, "worker", "continue_after_sign_in")
+		event.Set("session_id", agent.record.ID)
+		event.Fail(err)
+		event.End()
+	}
 	return next.Log.Republish()
 }
 
