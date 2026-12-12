@@ -105,7 +105,7 @@ that names an env connection gives it to that one chat's code mode commands
 Web Push keys and subscriptions (`push_keys`, `push_subscriptions`) also
 replicate their secrets: Main notifies every device, and without a Main each
 node notifies the subscriptions it created. The oldest key pair is current;
-each subscription signs with the key it was made with until its browser renews.
+each subscription signs with the key it was made with until its browser renews. Only top-level chats notify (needs you, finished), including Builds a Crew agent starts and Crew turn chats; helpers (`parent_id` set) never do. A turn that ends with background work or a wake-up pending counts as waiting, not finished.
 
 `gateway main set` selects the Main gateway and raises the replicated Main epoch; once committed it asks the old Main over the mesh to release its epoch, so that machine stops MCP refreshes and push before the switch replicates (unreachable: a warning, and the old Main stops when the row arrives). Switching machines requires typing
 `switch`, cleanly stopping the old gateway and copying its `archive.db` and

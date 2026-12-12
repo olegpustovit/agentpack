@@ -11,7 +11,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -432,6 +434,11 @@ func TestPushCrewChatsNameTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A helper the Crew Build started: its parent reports the result, so it never notifies.
+	if _, err := db.Exec(`INSERT INTO sessions(id,directory,harness,transport,conversation_state,owner_email,started_by,parent_id,node_id)
+ VALUES ('helper','/work/site','claude','acp','working',?,?,'crew-build',(SELECT node_id FROM local_node WHERE id=1))`, testBrowserEmail, started); err != nil {
+		t.Fatal(err)
+	}
 	notify := func(seq int) map[string]pushMessage {
 		t.Helper()
 		if _, err := db.Exec("UPDATE sessions SET conversation_state='working'"); err != nil {
@@ -461,6 +468,35 @@ func TestPushCrewChatsNameTheAgent(t *testing.T) {
 		if m := got[id]; m.Title != want[0] || m.URL != want[1] {
 			t.Errorf("%s: title %q url %q, want %v", id, m.Title, m.URL, want)
 		}
+	}
+	if _, ok := got["helper"]; ok || len(got) != 3 {
+		t.Errorf("helper notified: %v", slices.Collect(maps.Keys(got)))
+	}
+	// A Crew Build's turn ends while its own ScheduleWakeup is pending: waiting. When the wake-up
+	// turn ends without scheduling another, it finished, as a person's Build does.
+	if _, err := db.Exec("UPDATE sessions SET conversation_state='working'"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = g.pushPass(ctx)
+	wake := fmt.Sprintf(`[{"kind":"wake","until":%d}]`, time.Now().Add(time.Hour).UnixMilli())
+	if _, err := db.Exec("UPDATE sessions SET conversation_state='idle',last_seq=3,waiting=? WHERE id IN ('crew-build','helper')", wake); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := g.pushPass(ctx); err != nil || count != 0 {
+		t.Fatal("finished while a wake-up is pending", count, err)
+	}
+	if _, err := db.Exec("UPDATE sessions SET conversation_state='working',last_seq=4,waiting='' WHERE id IN ('crew-build','helper')"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = g.pushPass(ctx)
+	if _, err := db.Exec("UPDATE sessions SET conversation_state='idle',last_seq=5 WHERE id IN ('crew-build','helper')"); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := g.pushPass(ctx); err != nil || count != 1 {
+		t.Fatal("crew build finished", count, err)
+	}
+	if bodies, _ := service.take(); len(bodies) != 1 || device.decrypt(t, bodies[0]).Session != "crew-build" {
+		t.Fatal("finished notification", len(bodies))
 	}
 	agent.Name = "Zorp"
 	if _, err := g.store.SaveCrewAgent(ctx, account, agent); err != nil {

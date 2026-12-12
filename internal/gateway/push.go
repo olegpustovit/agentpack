@@ -262,6 +262,7 @@ type pushSession struct {
 
 // pushPass sends one notification per new transition into needs_you or into idle from working or
 // waiting. An idle chat with open background work counts as waiting, so it is not "finished" yet.
+// Helpers never notify: their parent chat reports their result.
 // The first pass after subscriptions appear only records a baseline, so a restart never
 // re-announces what is already waiting, and neither does becoming Main.
 func (g *Gateway) pushPass(ctx context.Context) (int, error) {
@@ -293,7 +294,7 @@ func (g *Gateway) pushPass(ctx context.Context) (int, error) {
 	}
 	rows, err := g.store.Reader.QueryContext(ctx, `SELECT id,node_id,name,directory,worktree_of,definition_root,harness,conversation_state,owner_email,last_seq,waiting,
  coalesce(json_extract(nullif(started_by,''),'$.incarnation'),''),crew_link FROM sessions
- WHERE transport='acp' AND ended_at=0 AND archived_at=0 AND hidden=0`)
+ WHERE transport='acp' AND ended_at=0 AND archived_at=0 AND hidden=0 AND parent_id=''`)
 	if err != nil {
 		return 0, err
 	}
