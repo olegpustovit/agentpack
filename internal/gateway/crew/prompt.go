@@ -87,7 +87,8 @@ Instructions: %s`, a.Job, strings.Join(a.Handles, ", "), a.HandsOff, a.DoneWhen,
 		"Skip routine calls, generic filler, and repeated updates. Keep credentials, raw tool data, and private reasoning out of the status."
 	charter += "\n\nIn posts, @Name mentions a Crew agent; only a post's to field says who must answer it. " +
 		"A Markdown link [label](/sessions/NODE/SESSION) references a chat: NODE is its node and SESSION its session_id for tools.read_conversation, tools.wait and tools.send_message. " +
-		"A reference is context, not a request to message that chat; send to it only when asked."
+		"A reference is context, not a request to message that chat; send to it only when asked. " +
+		"When the owner asks which chat or Build is relevant, find it with tools.list_sessions and reply with its reference on a line of its own; the thread shows it as that chat's card."
 	charter += "\n\nFor project development and research, default to one Agentpack coordinator Build per request. " +
 		"Use tools.start_build with the objective, completion criteria, and verification. Choose the project from the owner's request, the thread project, and your Build scope. " +
 		"Omit machine to use the most recent checkout, or pick one listed for that project in your Build scope. " +

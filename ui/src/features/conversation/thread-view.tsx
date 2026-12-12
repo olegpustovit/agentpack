@@ -5,11 +5,10 @@ import { elementScroll, observeElementOffset, observeElementRect, Virtualizer, t
 import { contextActions, copyAction } from "@/components/kit/context-actions"
 import { Button } from "@/components/ui/button"
 import { Working } from "@/components/kit/feedback"
-import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { LOCAL } from "@/lib/api"
-import { identityQuery } from "@/features/machines/queries"
 import { messageParts } from "@/features/threads/context"
+import { useNodeMachine } from "@/features/sessions/session-card"
 import { useCopied } from "@/lib/hud"
 import { SignInCard } from "@/features/agents/sign-in"
 import { cn } from "@/lib/utils"
@@ -110,10 +109,10 @@ function MessageText({ text, mentions = [] }: { text: string; mentions?: Mention
 }
 
 function TaggedText({ parts }: { parts: ReturnType<typeof messageParts> }) {
-  const identity = useQuery(identityQuery).data
+  const machineOf = useNodeMachine()
   return parts.map((part, index) => part.session ? (
     <Link key={index} to="/sessions/$machine/$sessionId" className="underline decoration-1 underline-offset-4 hover:bg-(--press)"
-      params={{ machine: part.node === identity?.node.id ? LOCAL : part.node!, sessionId: part.session }}>{part.text}</Link>
+      params={{ machine: machineOf(part.node!), sessionId: part.session }}>{part.text}</Link>
   ) : part.agent ? (
     <Link key={index} to="/agents/crew/$id" params={{ id: part.agent }} className="font-[750] hover:bg-(--press)">{part.text}</Link>
   ) : part.text)

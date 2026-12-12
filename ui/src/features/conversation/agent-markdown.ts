@@ -49,6 +49,7 @@ class AgentRenderer extends Renderer {
 
   link(token: Tokens.Link) {
     if (/^https?:/i.test(token.href)) return super.link(token)
+    if (sessionPath.test(token.href)) return `<a href="${token.href}" data-session-link>${this.parser.parseInline(token.tokens)}</a>`
     const label = this.parser.parseInline(token.tokens)
     const path = localTextPath(token.href)
     if (!this.filePrefix || !path) return label
@@ -72,20 +73,35 @@ const sanitize = (html: string) => DOMPurify.sanitize(html, {
   FORBID_TAGS: ["img"],
   ADD_ATTR: ["target"],
   ADD_URI_SAFE_ATTR: ["target"],
-  ALLOWED_URI_REGEXP: /^(?:https?:|\/api\/sessions\/[\w-]+\/conversation\/file\?)/i,
+  ALLOWED_URI_REGEXP: /^(?:https?:|\/api\/sessions\/[\w-]+\/conversation\/file\?|\/sessions\/[\w.:-]+\/session-[A-Za-z0-9]+$)/i,
 })
 
-// One sanitized HTML string per top-level block. While streaming, remend closes half-typed
+// A session reference (context.ts sessionTag): opens the chat in this app and never messages it.
+const sessionPath = /^\/sessions\/([\w.:-]+)\/(session-[A-Za-z0-9]+)$/
+const sessionLine = /^\[([^\]\n]+)\]\((\/sessions\/[\w.:-]+\/session-[A-Za-z0-9]+)\)$/
+
+/** A paragraph that is only a session reference, drawn as the session's card. */
+export type SessionBlock = { node: string; session: string; label: string }
+
+// One sanitized HTML string per top-level block, or a SessionBlock (one per session per message). While streaming, remend closes half-typed
 // syntax first, so a reply never flashes raw ** or an open fence. Finished blocks yield the same
 // string on every chunk, so React leaves their DOM (and any selection in it) alone.
 // `_highlighter` is the caller's useHighlighter() value, so a memoized render reruns when it loads.
-export function renderAgentBlocks(text: string, streaming = false, _highlighter?: Highlighter, filePrefix?: string): string[] {
+export function renderAgentBlocks(text: string, streaming = false, _highlighter?: Highlighter, filePrefix?: string): (string | SessionBlock)[] {
   const tokens = markdown.lexer(streaming && mend ? mend(text) : text) as TokensList
   const linked = Object.keys(tokens.links).length > 0
-  const blocks: string[] = []
+  const blocks: (string | SessionBlock)[] = []
   const options = { ...markdown.defaults, renderer: new AgentRenderer(filePrefix) }
   for (const token of tokens as Token[]) {
     if (token.type === "space") continue
+    const lines = token.type === "paragraph" ? token.raw.trim().split("\n").map((line) => sessionLine.exec(line.trim())) : []
+    if (lines.length && lines.every(Boolean)) {
+      for (const line of lines) {
+        const [, node, session] = sessionPath.exec(line![2]!)!
+        if (!blocks.some((block) => typeof block !== "string" && block.session === session)) blocks.push({ node: node!, session: session!, label: line![1]! })
+      }
+      continue
+    }
     // Reference definitions can cross block boundaries, and file links belong to one chat.
     const key = filePrefix ? `${filePrefix}\0${token.raw}` : token.raw
     const cached = linked ? undefined : renderedBlocks.get(key)

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import { mockAPI, session } from "./helpers"
+import { fleetNodes, mockAPI, session } from "./helpers"
 
 type MockAgent = {
   id: string
@@ -773,4 +773,97 @@ test("Build session @ lists Crew agents above sessions and inserts a session tag
   await mockReferences(page)
   await page.goto("/sessions/local/chat-one")
   await pickSessionTag(page, page.getByRole("textbox", { name: "Message" }), /\/conversation\/prompt$/)
+})
+
+// Owner screenshots IMG_2869/2870: a blank band under the phone composer and one Build drawn twice.
+test("phone thread pads the home indicator once and draws one card per Build", async ({ page }) => {
+  const now = new Date().toISOString()
+  // Chromium has no safe areas; give it an iPhone's 34 px home indicator.
+  await page.route("**/assets/*.css", async (route) => {
+    const response = await route.fetch()
+    route.fulfill({ response, body: (await response.text()).replace(/env\(safe-area-inset-bottom[^)]*\)/g, "34px") })
+  })
+  const long = Array.from({ length: 6 }, (_, i) => `Paragraph ${i} ` + "words that wrap across the narrow phone screen ".repeat(4)).join("\n\n")
+  await mockCrew(page, {
+    agents: [pip],
+    threads: [{ id: "t", title: "Dev lead", lead: "pip", project_key: "", members: ["pip"], asks: 0, working: false, builds: [{ session_id: "local-one" }], rev: 1, created_at: now, updated_at: now }],
+    items: { t: [
+      { id: "1", seq: 1, at: now, author_kind: "owner", author_id: "o", kind: "message", body: { text: "Fix it" }, to: ["pip"] },
+      { id: "2", seq: 2, at: now, author_kind: "agent", author_id: "pip", kind: "build", body: { session_id: "local-one", title: "Crew picker", state: "working" }, to: [] },
+      { id: "3", seq: 3, at: now, author_kind: "agent", author_id: "pip", kind: "message", body: { text: long }, to: [] },
+      { id: "4", seq: 4, at: now, author_kind: "system", author_id: "", kind: "build", body: { session_id: "local-one", title: "Crew picker", state: "finished", result: "done" }, to: [] },
+    ] },
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/agents/t/t")
+  await expect(page.getByText("Paragraph 5")).toBeVisible()
+  await expect(page.locator('[data-slot="session-card"]')).toHaveCount(1)
+  // The card stays where the Build started, above the reply that followed it.
+  const card = await page.locator('[data-slot="session-card"]').boundingBox()
+  const reply = await page.getByText("Paragraph 0").boundingBox()
+  expect(card!.y).toBeLessThan(reply!.y)
+  const field = await page.getByRole("textbox", { name: "Message" }).boundingBox()
+  const attach = await page.getByRole("button", { name: "Attach" }).boundingBox()
+  // Only the frame pads the inset: below Attach sit the composer's 8 px and the 34 px indicator, not twice that.
+  expect(844 - (attach!.y + attach!.height)).toBeLessThanOrEqual(34 + 8 + 2)
+  expect(field!.y).toBeGreaterThan(844 - 34 - 140)
+})
+
+test("an agent's session reference is one card and a link that open the chat on its machine and send nothing", async ({ page }) => {
+  const now = new Date().toISOString()
+  const ref = "[Fleet audit](/sessions/peer-2/session-remote9)"
+  const crew = await mockCrew(page, {
+    agents: [pip],
+    threads: [{ id: "t", title: "Which chat", lead: "pip", project_key: "", members: ["pip"], asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now }],
+    items: { t: [
+      { id: "1", seq: 1, at: now, author_kind: "owner", author_id: "o", kind: "message", body: { text: "Which session handles the audit?" }, to: ["pip"] },
+      { id: "2", seq: 2, at: now, author_kind: "agent", author_id: "pip", kind: "message", body: { text: `This one:\n\n${ref}\n\nIt is ${ref} on oracle-vm.\n\n${ref}\n\n[Gone](/sessions/peer-2/session-hidden1)` }, to: [] },
+    ] },
+  })
+  await page.route("**/api/nodes", (route) => route.fulfill({ json: fleetNodes }))
+  await page.route("**/api/sessions?*", (route) => route.fallback())
+  await page.route("**/api/sessions", (route) => route.request().method() !== "GET" ? route.fallback() : route.fulfill({ json: [
+    { ...session, id: "session-remote9", name: "Fleet audit", node_id: "peer-2", reachable: true, transport: "acp", last_event_at: now },
+  ] }))
+  await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
+  const sent: string[] = []
+  page.on("request", (req) => { if (req.method() !== "GET") sent.push(new URL(req.url()).pathname) })
+  await page.goto("/agents/t/t")
+  const message = page.locator('[data-slot="agent-message"]')
+  const cards = message.locator('[data-slot="session-card"]')
+  await expect(cards).toHaveCount(2)
+  await expect(cards.first()).toHaveAttribute("href", "/sessions/peer-2/session-remote9")
+  await expect(cards.first()).toContainText("Fleet audit")
+  // A session this account cannot list keeps only the agent's words; its page does the access check.
+  await expect(cards.last()).toHaveText("GoneSession")
+  await expect(cards.last()).toHaveAttribute("href", "/sessions/peer-2/session-hidden1")
+  await page.reload()
+  await expect(cards).toHaveCount(2)
+  await page.evaluate(() => { (window as unknown as { stayed: boolean }).stayed = true })
+  await message.locator("a[data-session-link]").click()
+  await expect(page).toHaveURL(/\/sessions\/peer-2\/session-remote9$/)
+  expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true)
+  expect(sent.filter((path) => !/^\/api\/(ui|telemetry)/.test(path))).toEqual([])
+  expect(crew.calls.filter((call) => call.method !== "GET")).toEqual([])
+})
+
+test("a thread row's context menu opens agent settings and deletes the thread after confirming", async ({ page }) => {
+  const now = new Date().toISOString()
+  const crew = await mockCrew(page, {
+    agents: [pip],
+    threads: [{ id: "t", title: "Release check", lead: "pip", project_key: "", members: ["pip"], asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now }],
+    items: { t: [] },
+  })
+  await page.goto("/agents/t/t")
+  const row = page.getByRole("navigation", { name: "Threads" }).getByRole("link", { name: /Release check/ })
+  await row.click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Agent settings…" }).click()
+  await expect(page).toHaveURL(/\/agents\/crew\/pip\?edit=/)
+  await page.goBack()
+  await row.click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Delete thread…" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click()
+  await expect(row).toHaveCount(0)
+  await expect.poll(() => crew.calls.some((call) => call.method === "DELETE" && call.path === "/api/crew/threads/t")).toBe(true)
+  await expect(page).not.toHaveURL(/\/agents\/t\/t$/)
 })

@@ -1,6 +1,8 @@
-import type { MouseEvent } from "react"
+import type { MouseEvent, ReactNode } from "react"
+import { useNavigate } from "@tanstack/react-router"
+import { SessionCard, useNodeMachine } from "@/features/sessions/session-card"
 import { copyText } from "@/lib/hud"
-import { renderAgentBlocks, useHighlighter } from "./agent-markdown"
+import { renderAgentBlocks, useHighlighter, type SessionBlock } from "./agent-markdown"
 import { stripAgentText } from "./agent-text"
 
 const mdClass =
@@ -21,7 +23,7 @@ function copyCode(event: MouseEvent<HTMLDivElement>) {
 export function AgentMessageBody({ text, streaming = false, filePrefix }: { text: string; streaming?: boolean; filePrefix?: string }) {
   const cleaned = stripAgentText(text)
   const highlighter = useHighlighter()
-  let blocks: string[] = []
+  let blocks: (string | SessionBlock)[] = []
   if (cleaned) {
     try {
       blocks = renderAgentBlocks(cleaned, streaming, highlighter, filePrefix)
@@ -31,11 +33,33 @@ export function AgentMessageBody({ text, streaming = false, filePrefix }: { text
   }
   if (blocks.length > 0) {
     return (
-      <div className={mdClass} onClick={copyCode}>
+      <SessionLinks linked={blocks.some((block) => typeof block !== "string" || block.includes("data-session-link"))}>
         {/* Keyed by position: a finished block's HTML never changes, so React keeps its DOM and selection. */}
-        {blocks.map((html, index) => <div key={index} dangerouslySetInnerHTML={{ __html: html }} />)}
-      </div>
+        {blocks.map((block, index) => typeof block === "string"
+          ? <div key={index} dangerouslySetInnerHTML={{ __html: block }} />
+          : <SessionCard key={index} kind="Session" node={block.node} sessionId={block.session} title={block.label} state="" />)}
+      </SessionLinks>
     )
   }
   return <p className="text-(length:--fs-sm) text-(--fg) whitespace-pre-wrap">{cleaned}</p>
+}
+
+function SessionLinks({ linked, children }: { linked: boolean; children: ReactNode }) {
+  return linked ? <Routed>{children}</Routed> : <div className={mdClass} onClick={copyCode}>{children}</div>
+}
+
+// Only replies with a session reference need the router: an inline reference opens in the app, like the card.
+function Routed({ children }: { children: ReactNode }) {
+  const navigate = useNavigate()
+  const machineOf = useNodeMachine()
+  return (
+    <div className={mdClass} onClick={(event) => {
+      copyCode(event)
+      const link = event.target instanceof Element && !event.metaKey && !event.ctrlKey ? event.target.closest<HTMLAnchorElement>("a[data-session-link]") : null
+      const [, node, sessionId] = link?.getAttribute("href")?.split("/").slice(1) ?? []
+      if (!link || !node || !sessionId) return
+      event.preventDefault()
+      void navigate({ to: "/sessions/$machine/$sessionId", params: { machine: machineOf(node), sessionId } })
+    }}>{children}</div>
+  )
 }

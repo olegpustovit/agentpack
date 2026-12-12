@@ -1,5 +1,6 @@
 import { contextActions, declaredControls } from "@/components/kit/context-actions"
 import { LoadError, RowSkeleton } from "@/components/kit/feedback"
+import { ConfirmAlert, ConfirmAlertContent } from "@/components/kit/overlays"
 import { Link, useNavigate, useParams } from "@tanstack/react-router"
 import { useLayoutEffect, useRef, useState } from "react"
 import { useCrewAgents } from "@/features/crew/queries"
@@ -11,7 +12,7 @@ import { flipList } from "@/motion"
 import { useNow } from "@/lib/use-now"
 import { cn } from "@/lib/utils"
 import { Faces } from "./faces"
-import { byAttention, useCrewThreads } from "./queries"
+import { byAttention, useCrewThreads, useDeleteThread, type CrewThreadSummary } from "./queries"
 
 export function ThreadList() {
   const { threads, data, error, isPending, refetch } = useCrewThreads()
@@ -20,6 +21,8 @@ export function ThreadList() {
   const { sessions } = useListedSessions()
   const { threadId } = useParams({ strict: false }) as { threadId?: string }
   const [find, setFind] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<CrewThreadSummary>()
+  const deleteThread = useDeleteThread()
   const now = useNow(true, 60_000)
   const nav = useRef<HTMLElement>(null)
   useLayoutEffect(() => flipList(nav.current, "a[href]"), [])
@@ -61,6 +64,7 @@ export function ThreadList() {
                     label: members.length === 1 ? "Agent settings…" : agent.name + " settings…",
                     run: () => void navigate({ to: "/agents/crew/$id", params: { id: agent.id }, search: { edit: "1" } }),
                   })),
+                  { label: "Delete thread…", danger: true, group: 1, run: () => setDeleting(thread) },
                 ])} aria-current={selected ? "true" : undefined}
                 className="flex min-h-(--row-list) items-center gap-(--s4) px-(--s5) hover:bg-(--press) focus-visible:bg-(--press) max-[760px]:px-(--margin) max-[760px]:py-2">
                 <Faces agents={members} asks={asker} />
@@ -75,6 +79,16 @@ export function ThreadList() {
             </div>
           )
         })}
+        <ConfirmAlert open={Boolean(deleting)} onOpenChange={(open) => { if (!open) setDeleting(undefined) }}>
+          {deleting && <ConfirmAlertContent title={`Delete ${deleting.title || "this thread"}?`}
+            description="Running replies stop and the thread leaves your list."
+            destructiveLabel="Delete"
+            onConfirm={() => {
+              setDeleting(undefined)
+              deleteThread.mutate(deleting.id)
+              if (deleting.id === threadId) void navigate({ to: "/agents" })
+            }} />}
+        </ConfirmAlert>
         {needle && data && rows.length === 0 && <p className="px-(--s5) py-3 text-(length:--t-body) text-(--text2) max-[760px]:px-(--margin)">No thread matches.</p>}
       </nav>
     </div>

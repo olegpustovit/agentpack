@@ -84,6 +84,10 @@ test("a family opens behind its count word, seven at a time, and arrows open and
   await expect(rows.nth(1)).toHaveAccessibleName("UI kit lane 9 brief Claude")
   await page.getByRole("button", { name: "Show 3 more" }).click()
   await expect(rows).toHaveCount(11)
+  await page.getByRole("button", { name: "Show less" }).click()
+  await expect(rows).toHaveCount(8)
+  await page.getByRole("button", { name: "Show 3 more" }).click()
+  await expect(rows).toHaveCount(11)
   await rows.first().focus()
   await page.keyboard.press("ArrowLeft")
   await expect(rows).toHaveCount(1)
@@ -91,6 +95,18 @@ test("a family opens behind its count word, seven at a time, and arrows open and
   await expect(rows).toHaveCount(8)
   await rows.nth(1).click()
   await expect(page.getByRole("link", { name: "from Metro redesign" })).toBeVisible()
+})
+
+test("an open family with working helpers lists only those until Show more", async ({ page }) => {
+  await list(page, metro.map((row, index) => index === 2 || index === 9 ? { ...row, conversation_state: "working" } : row))
+  await page.goto("/sessions")
+  const rows = page.getByRole("navigation", { name: "Chats" }).locator("[data-row-key]")
+  await page.getByRole("button", { name: "10 chats" }).click()
+  await expect(rows).toHaveCount(3)
+  await page.getByRole("button", { name: "Show 8 more" }).click()
+  await expect(rows).toHaveCount(11)
+  await page.getByRole("button", { name: "Show less" }).click()
+  await expect(rows).toHaveCount(3)
 })
 
 test("Find opens the family around a hit, and Escape restores the list", async ({ page }) => {

@@ -63,7 +63,7 @@ export function SessionList() {
   const search = useSearch({ strict: false }) as { q?: string; on?: string; new?: string }
   const [find, setFindState] = useState<string | null>(search.q ?? kept.find)
   const [open, setOpenState] = useState(kept.open)
-  const [showAll, setShowAll] = useState(false)
+  const [showAll, setShowAll] = useState<string>()
   const [folded, setFolded] = useState(readFolded)
   const [strays, setStraysState] = useState(kept.strays)
   const nav = useRef<HTMLElement>(null)
@@ -77,7 +77,7 @@ export function SessionList() {
   function setOpen(next: string | undefined) {
     keep({ open: next })
     setOpenState(next)
-    setShowAll(false)
+    setShowAll(undefined)
   }
   function setStrays(next: boolean) {
     keep({ strays: next })
@@ -283,11 +283,13 @@ export function SessionList() {
 
   function familyRows({ family, chats, open: isOpen }: Shown): ReactNode {
     const key = rowKey(family.root)
-    const all = showAll || Boolean(query)
+    const all = showAll === key || Boolean(query)
     // The open chat always stays in view.
     // Closed, a family still shows its working top-level starts: they are chats of their own, not helpers.
-    const listedChats = !isOpen ? chats.filter((chat) => !chat.session.parent_id && busy(chat.session))
-      : all ? chats : chats.filter((chat, index) => index < SHOWN || rowKey(chat.session) === routeKey)
+    // Open while helpers work, it shows only those; history waits behind Show more.
+    const working = chats.some((chat) => busy(chat.session))
+    const short = chats.filter((chat, index) => (working ? busy(chat.session) : index < SHOWN) || rowKey(chat.session) === routeKey)
+    const listedChats = !isOpen ? chats.filter((chat) => !chat.session.parent_id && busy(chat.session)) : all ? chats : short
     return (
       <div key={key}>
         {row(family.root, family.title, {
@@ -297,10 +299,10 @@ export function SessionList() {
         {(isOpen || listedChats.length > 0) && (
           <div role="group" aria-label={`Chats started from ${family.title}`}>
             {listedChats.map((chat) => row(chat.session, chat.title, { via: chat.via ?? "", started: chat.started }))}
-            {isOpen && listedChats.length < chats.length && (
-              <button type="button" data-ui="row.family-more" onClick={() => setShowAll(true)}
+            {isOpen && !query && short.length < chats.length && (
+              <button type="button" data-ui="row.family-more" aria-expanded={all} onClick={() => setShowAll(all ? undefined : key)}
                 className="flex h-(--row-h) w-full items-center ps-(--s8) text-(length:--t-small) font-bold hover:bg-(--press) max-[760px]:ps-[calc(var(--margin)+var(--s5))]">
-                Show {chats.length - listedChats.length} more
+                {all ? "Show less" : `Show ${chats.length - short.length} more`}
               </button>
             )}
           </div>

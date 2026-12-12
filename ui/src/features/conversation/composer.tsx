@@ -505,7 +505,7 @@ export function Composer({
         <div {...contextActions(() => needsUpdate ? [] : [
           { label: "Attach files", run: () => fileInputRef.current?.click() },
           { label: "Paste", disabled: !navigator.clipboard?.readText, run: () => pasteText(inputRef.current, setDraft) },
-        ])} className="px-(--origin) pt-(--s4) pb-[max(var(--s2),env(safe-area-inset-bottom))]">
+        ])} className="px-(--origin) pt-(--s4) pb-(--s2) min-[761px]:pb-[max(var(--s2),env(safe-area-inset-bottom))]">
         <div className="flex w-full max-w-(--measure) flex-col">
           <div className="relative flex min-h-(--ctl-h) flex-col gap-(--s2)">
             {attachments.map((item, index) => (

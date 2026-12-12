@@ -14,16 +14,13 @@ import { charterUndo, crewErrorText, projectLabel, useCrewAgents, useUpdateAgent
 import { agentsQuery } from "@/features/agents/queries"
 import { identityQuery, useMachines } from "@/features/machines/queries"
 import { quiet, value as underlined, word as bold } from "@/features/sessions/galley"
-import { projectDirectory } from "@/features/sessions/git"
-import { buildList, sessionLabel } from "@/features/sessions/group"
+import { SessionCard } from "@/features/sessions/session-card"
 import { Picker } from "@/features/sessions/picker"
-import { useListedSessions } from "@/features/sessions/queries"
-import { sessionGlyphState } from "@/features/sessions/session-status"
 import { StickyHead } from "@/features/shell/column-head"
 import { useIsPhone } from "@/features/shell/use-is-phone"
 import { ApiError, LOCAL, traceOf } from "@/lib/api"
 import { newIntentID } from "@/lib/intent"
-import { basename, harnessName, plural } from "@/lib/format"
+import { harnessName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { mentioned } from "./context"
 import { Face, Faces } from "./faces"
@@ -63,41 +60,8 @@ import { HandoffRow, NoticeRow, SaveRow, SummaryRow, UsedRow, WakeRow, type Hand
 const settled = "flex min-h-(--row-h) items-center text-(length:--t-meta) text-(--text2)"
 
 function BuildRow({ body }: { body: Record<string, unknown> }) {
-  const sessionId = typeof body.session_id === "string" ? body.session_id : ""
-  const { sessions } = useListedSessions()
-  const session = sessionId ? sessions.find((row) => row.id === sessionId) : undefined
-  if (session) {
-    const chats = buildList(sessions).families.get(session.id)?.chats.length ?? 0
-    const state = sessionGlyphState(session)
-    const word = state === "needsYou" ? "needs you" : state === "running" ? "working" : "done"
-    return (
-      <Link to="/sessions/$machine/$sessionId" params={{ machine: session.machine, sessionId: session.id }}
-        className="flex min-w-0 flex-col border-l-2 border-(--text) py-(--s1) ps-(--s5) text-(length:--t-small) leading-5 hover:bg-(--press) focus-visible:bg-(--press)">
-        <span className={cn("truncate font-[650]", underlined)}>{sessionLabel(session)}</span>
-        <span className="truncate text-(length:--t-meta) text-(--text2)">
-          Build · <span className={cn(word !== "done" && "font-bold text-(--text)")}>{word}</span>
-          {[chats ? plural(chats, "chat") : undefined, basename(projectDirectory(session)), session.machineName].filter(Boolean).map((part) => ` · ${part}`)}
-        </span>
-      </Link>
-    )
-  }
-  const title = typeof body.title === "string" ? body.title : sessionId || "Build"
-  const state = typeof body.state === "string" ? body.state : "done"
-  const machine = typeof body.machine === "string" ? body.machine : LOCAL
-  const result = typeof body.result === "string" ? body.result : ""
-  const inner = (
-    <>
-      <span className={cn("truncate font-[650]", sessionId && underlined)}>{title}</span>
-      <span className="truncate text-(length:--t-meta) text-(--text2)">
-        Build · <span className={cn(state !== "done" && state !== "completed" && "font-bold text-(--text)")}>{state}</span>
-        {result && ` · ${result}`}
-      </span>
-    </>
-  )
-  const cls = "flex min-w-0 flex-col border-l-2 border-(--text) py-(--s1) ps-(--s5) text-(length:--t-small) leading-5"
-  return sessionId ? (
-    <Link to="/sessions/$machine/$sessionId" params={{ machine, sessionId }} className={cn(cls, "hover:bg-(--press) focus-visible:bg-(--press)")}>{inner}</Link>
-  ) : <div className={cls}>{inner}</div>
+  const text = (key: string) => typeof body[key] === "string" ? body[key] as string : undefined
+  return <SessionCard kind="Build" sessionId={text("session_id") ?? ""} node={text("machine")} title={text("title")} state={text("state")} result={text("result")} />
 }
 
 const idleThread: ThreadState = { items: [], needs_you: false, working: false }
@@ -135,6 +99,14 @@ function toViewItems(items: CrewItem[], threadId: string, contextStartSeq?: numb
       if (!isAnswered(item, items)) continue
       out.push({ kind: "crew-settled", seq: item.seq, data: { item, answer: answerValue(item, items), pending: items.some((row) => row.pending && row.kind === "answer" && row.reply_to === item.seq) } })
       continue
+    }
+    if (item.kind === "build" && typeof item.body.session_id === "string") {
+      // The start and each state change post a build item; one card per session, at its first place, with the newest state.
+      const first = out.find((row) => row.kind === "crew-build" && (row.data as CrewItem).body.session_id === item.body.session_id)
+      if (first) {
+        first.data = { ...(first.data as CrewItem), body: { ...(first.data as CrewItem).body, ...item.body } }
+        continue
+      }
     }
     out.push({ kind: `crew-${item.kind}`, seq: item.seq, data: item })
   }
