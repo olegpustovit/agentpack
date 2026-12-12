@@ -7,9 +7,14 @@ export const measured = (used?: number, size?: number) => (used !== undefined &&
 
 const escaped = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-/** Members the text names with @Name, in member order. */
-export const mentioned = (text: string, members: { id: string; name: string }[]) =>
-  members.filter(({ name }) => new RegExp(`(^|\\s)@${escaped(name)}(?![\\w-])`, "i").test(text)).map((member) => member.id)
+/** Agents the text names with @Name, in text order; where two names start at one @, the longer wins. */
+export function mentioned(text: string, members: { id: string; name: string }[]) {
+  const hits = members.flatMap(({ id, name }) => {
+    const match = new RegExp(`(^|\\s)@${escaped(name)}(?![\\w-])`, "i").exec(text)
+    return match ? [{ id, at: match.index + match[1]!.length, length: name.length }] : []
+  })
+  return hits.filter((hit) => !hits.some((other) => other.at === hit.at && other.length > hit.length)).sort((a, b) => a.at - b.at).map((hit) => hit.id)
+}
 
 /** The @fragment being typed, completed to member names; a finished name offers nothing, so Enter sends. */
 export const mentionHints = (before: string, names: string[]) =>
@@ -48,8 +53,9 @@ export type MessagePart = { text: string; agent?: string; node?: string; session
 
 /** Splits a posted message into plain text, @member mentions and session tags. */
 export function messageParts(text: string, members: { id: string; name: string }[]): MessagePart[] {
-  const names = members.map(({ name }) => escaped(name)).join("|")
-  const pattern = new RegExp(`\\[([^\\]\\n]+)\\]\\(/sessions/([\\w.-]+)/(session-[A-Za-z0-9]+)\\)${names ? `|(^|\\s)@(${names})(?![\\w-])` : ""}`, "gi")
+  // Longest first, so "@Fleet observer" is not read as "@Fleet".
+  const names = members.map(({ name }) => name).sort((a, b) => b.length - a.length).map(escaped).join("|")
+  const pattern = new RegExp(`\\[([^\\]\\n]+)\\]\\(/sessions/([\\w.:-]+)/(session-[A-Za-z0-9]+)\\)${names ? `|(^|\\s)@(${names})(?![\\w-])` : ""}`, "gi")
   const parts: MessagePart[] = []
   let last = 0
   for (const match of text.matchAll(pattern)) {

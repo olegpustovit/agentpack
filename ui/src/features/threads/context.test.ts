@@ -11,6 +11,14 @@ test("formats token estimates and measured occupancy", () => {
   expect(measured(500, 0)).toBeUndefined()
 })
 
+test("@names resolve in text order, multiword and longest first", () => {
+  const crew = [{ id: "f", name: "Fleet" }, { id: "fo", name: "Fleet observer" }, { id: "p", name: "Pip" }]
+  expect(mentioned("@Pip then @Fleet observer", crew)).toEqual(["p", "fo"])
+  expect(mentioned("@fleet observer and @Fleet", crew)).toEqual(["fo"])
+  expect(mentioned("ask @Fleet, then @pip", crew)).toEqual(["f", "p"])
+  expect(messageParts("@Fleet observer, look", crew)).toEqual([{ text: "@Fleet observer", agent: "fo" }, { text: ", look" }])
+})
+
 test("@names pick the members, and complete while typing", () => {
   const members = [{ id: "p", name: "Pip" }, { id: "h", name: "Honey" }]
   expect(mentioned("@honey, draft it", members)).toEqual(["h"])
@@ -49,5 +57,7 @@ test("posted messages split into mentions, session tags and text", () => {
   expect(messageParts("@pip read [Fix login](/sessions/n1/session-OLD) now", [{ id: "p", name: "Pip" }])).toEqual([
     { text: "@pip", agent: "p" }, { text: " read " }, { text: "Fix login", node: "n1", session: "session-OLD" }, { text: " now" },
   ])
+  // A gateway without Tailscale has a site: node ID.
+  expect(messageParts("[Hex](/sessions/site:a1ce/session-18b2ae30)", [])).toEqual([{ text: "Hex", node: "site:a1ce", session: "session-18b2ae30" }])
   expect(messageParts("mail@pip.dev [x](https://evil/sessions/a/session-B)", [{ id: "p", name: "Pip" }])).toEqual([{ text: "mail@pip.dev [x](https://evil/sessions/a/session-B)" }])
 })

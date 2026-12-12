@@ -731,25 +731,46 @@ async function mockReferences(page: Page) {
   await page.route("**/api/sessions/*/shells", (route) => route.fulfill({ json: [] }))
 }
 
-test("thread @ lists a Crew agent outside the thread above matching sessions", async ({ page }) => {
+test("thread @ lists a Crew agent outside the thread above sessions; the post goes to one member only", async ({ page }) => {
   await mockReferences(page)
+  const posts: unknown[] = []
+  page.on("request", (req) => { if (req.method() === "POST" && req.url().endsWith("/api/crew/threads/refs/items")) posts.push(req.postDataJSON()) })
   await page.goto("/agents/t/refs")
-  await page.getByRole("textbox", { name: "Message" }).pressSequentially("@fleet")
+  const composer = page.getByRole("textbox", { name: "Message" })
+  await composer.pressSequentially("@fleet")
   await expect(page.getByRole("option")).toHaveText([/^@Fleet observer/, /^Fleet build/])
+  await composer.press("Enter")
+  await expect(composer).toHaveValue("@Fleet observer ")
+  // A non-member mention is said out loud and gets nothing; the lead still receives it.
+  await expect(page.getByText("· Fleet observer isn't in this thread")).toBeVisible()
+  await expect(page.getByRole("button", { name: "To: Pip, lead" })).toBeVisible()
+  await composer.pressSequentially("ask @Honey and @Pip")
+  await expect(page.getByText("To Honey")).toBeVisible()
+  await composer.press("Enter")
+  await expect.poll(() => posts.length).toBe(1)
+  expect(posts[0]).toMatchObject({ text: "@Fleet observer ask @Honey and @Pip", to: ["honey"] })
 })
 
-test("New chat @ opens the picker with Crew agents above sessions", async ({ page }) => {
+// Picking a session inserts its tag and sends nothing.
+async function pickSessionTag(page: Page, field: ReturnType<Page["getByRole"]>, sends: RegExp) {
+  const sent: string[] = []
+  page.on("request", (req) => { if (req.method() === "POST" && sends.test(new URL(req.url()).pathname)) sent.push(req.url()) })
+  await field.pressSequentially("@b")
+  await expect(page.getByRole("option")).toHaveText([/^@Fleet observer/, /^Bump deps/, /^Fleet build/])
+  await field.press("ArrowDown")
+  await field.press("Enter")
+  await expect(field).toHaveValue(/^\[Bump deps\]\(\/sessions\/[\w.:-]+\/chat-two\) $/)
+  expect(sent).toEqual([])
+}
+
+test("New chat @ lists Crew agents above sessions and inserts a session tag without sending", async ({ page }) => {
   await mockReferences(page)
   await page.goto("/sessions?new=1")
-  await page.getByRole("form", { name: "New chat" }).getByRole("textbox", { name: "First message" }).pressSequentially("@b")
-  await expect(page.getByRole("option").first()).toHaveText(/^@Fleet observer/)
-  await expect(page.getByRole("option", { name: /Bump deps/ })).toBeVisible()
+  await pickSessionTag(page, page.getByRole("form", { name: "New chat" }).getByRole("textbox", { name: "First message" }), /^\/api\/sessions$/)
 })
 
-test("Build session @ opens the picker with Crew agents above sessions", async ({ page }) => {
+test("Build session @ lists Crew agents above sessions and inserts a session tag without sending", async ({ page }) => {
   await mockReferences(page)
   await page.goto("/sessions/local/chat-one")
-  await page.getByRole("textbox", { name: "Message" }).pressSequentially("@b")
-  await expect(page.getByRole("option").first()).toHaveText(/^@Fleet observer/)
-  await expect(page.getByRole("option", { name: /Bump deps/ })).toBeVisible()
+  await pickSessionTag(page, page.getByRole("textbox", { name: "Message" }), /\/conversation\/prompt$/)
 })

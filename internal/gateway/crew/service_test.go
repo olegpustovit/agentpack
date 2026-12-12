@@ -232,7 +232,7 @@ func TestCrewRoutingTable(t *testing.T) {
 func TestCrewPostReplayReceiptAndIsolation(t *testing.T) {
 	s, h, mux, thread, _ := fixture(t, 1)
 	h.launch = func(_ context.Context, _ state.CrewAgent, prompt string, _ runtimecrew.Binding) (runtimecrew.Result, error) {
-		if !strings.Contains(prompt, "Review the release") || !strings.Contains(prompt, "hello") {
+		if !strings.Contains(prompt, "Review the release") || !strings.Contains(prompt, "hello") || !strings.Contains(prompt, "[label](/sessions/NODE/SESSION)") {
 			t.Error("missing prompt inputs")
 		}
 		tokens := int64(42)

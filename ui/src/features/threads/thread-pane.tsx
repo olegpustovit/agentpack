@@ -347,14 +347,17 @@ function Conversation({ threadId }: { threadId: string }) {
 
   const asks = openAsks(items)
   const firstLabel = agents.length > 1 && lead ? `${lead.name}, lead` : lead?.name ?? ""
-  const named = mentioned(draft, agents)
+  const tagged = mentioned(draft, allAgents.filter((agent) => !agent.retired_at || thread.members.includes(agent.id)))
+  // A post goes to one agent: the first @member. An @agent outside the thread is only a mention.
+  const recipient = tagged.find((id) => thread.members.includes(id))
+  const outside = tagged.filter((id) => !thread.members.includes(id))
   // An @name in the draft wins over the picker, so it never goes to the lead instead.
-  const addressee = named.length ? named.map(name).join(", ") : to ? name(to) : firstLabel
+  const addressee = recipient ? name(recipient) : to ? name(to) : firstLabel
   // The message goes out once its attachments are uploaded; a failed upload stays in the composer with Retry.
   const send = (input: SendInput) => {
     if (unavailable) return
     const { text, attachments, uploads = [] } = input
-    const targetIds = named.length ? named : to ? [to] : undefined
+    const targetIds = recipient ? [recipient] : to ? [to] : undefined
     setDraft((current) => current.trim() === text ? "" : current)
     void Promise.all(uploads.map(composer.uploadFile)).then((uploaded) => {
       composer.setAttachments((current) => current.filter((item) => !attachments.includes(item)))
@@ -537,11 +540,12 @@ function Conversation({ threadId }: { threadId: string }) {
         <Composer composer={{ ...composer, send: { mutate: send } }} machine={LOCAL} sessionId={thread.id} parent={idleThread} commands={[]}
           starting={false} needsUpdate={unavailable} threadScrollRef={scrollRef} stickToBottomRef={stickRef} members={agents.map((agent) => agent.name)}
           to={<span className="flex shrink-0 items-center gap-(--s2)">To{" "}
-            {agents.length > 1 && !named.length ? (
+            {agents.length > 1 && !recipient ? (
               <Picker label="To" className={underlined} value={addressee} current={to}
                 items={[{ value: "", label: firstLabel }, ...others.map((agent) => ({ value: agent.id, label: agent.name, icon: <Face agent={agent} size={20} /> }))]}
                 onPick={(value) => { setTo(value); writeThreadDraft(threadId + "/to", value) }} />
             ) : <span>{addressee}</span>}
+            {outside.length > 0 && <span className="text-(--text2)">{`· ${outside.map(name).join(", ")} ${outside.length > 1 ? "aren't" : "isn't"} in this thread`}</span>}
           </span>}>
           <ThreadAskDock key={asks[0]?.seq} draftKey={threadId + "/answer/" + asks[0]?.seq} asks={asks} agents={allAgents} disabled={unavailable} machineName={machineName}
             onAnswer={(seq, value) => answerItem.mutate({ seq, value })} />

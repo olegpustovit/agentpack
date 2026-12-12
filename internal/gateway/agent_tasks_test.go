@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -921,5 +923,28 @@ func TestMessageDeliveredMidTurnSharesTheAnswer(t *testing.T) {
 		if state, result := taskRow(t, h, id, "out"); state != "completed" || !strings.HasSuffix(result, "Section 3 rewritten; 6 pages.") {
 			t.Fatal(id, state, result)
 		}
+	}
+}
+
+// A session tag from the @ picker carries the node and session ID the existing tools take, across machines.
+func TestSessionTagReachesItsChatAcrossMachines(t *testing.T) {
+	one, two, _, idTwo := meshPair(t)
+	tokenA := chatFixture(t, one, "session-a", "")
+	chatFixture(t, two, "session-b", "")
+	toB := fakeChatWorker(t, two, "session-b")
+	appendEvents(t, two, "session-b", message(1, "Benchmark at 42 it/s"))
+	tag := regexp.MustCompile(`\]\(/sessions/([\w.:-]+)/(session-[A-Za-z0-9]+)\)`).FindStringSubmatch("see [Fix login](/sessions/" + idTwo + "/session-b) now")
+	if tag == nil {
+		t.Fatal("tag not parsed:", idTwo)
+	}
+	read, text, failed := structured[struct{ Items []json.RawMessage }](t, one, tokenA, "read_conversation", map[string]any{"node": tag[1], "session_id": tag[2]})
+	if failed || !strings.Contains(fmt.Sprint(read.Items), "42 it/s") {
+		t.Fatal("read through the tag:", text)
+	}
+	if _, text, failed := structured[taskAsked](t, one, tokenA, "send_message", map[string]any{"node": tag[1], "session_id": tag[2], "text": "Rerun it"}); failed {
+		t.Fatal("send through the tag:", text)
+	}
+	if last := lastPrompt(t, toB); !strings.HasSuffix(last.text, "Rerun it") {
+		t.Fatalf("B received %+v", last)
 	}
 }
