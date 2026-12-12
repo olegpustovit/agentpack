@@ -461,6 +461,11 @@ func TestThreadReducerWaitsForAskedChatReply(t *testing.T) {
 		t.Fatalf("script ask: %+v", state.Waiting)
 	}
 	apply("prompt", `{"text":{"text":"x"},"from":{"session":"session-d","kind":"reply"}}`)
+	// A reply a wait or answers call took is queued, then dequeued: it never becomes a prompt.
+	apply("tool_call", `{"toolCallId":"cell-2","title":"send_message","_cell":"`+ScriptCallPrefix+`fedcba0987654321","rawInput":{"session_id":"session-e"}}`)
+	if state = apply("queued_prompt", `{"text":{"text":"x"},"from":{"session":"session-e","kind":"reply","task":"t2"}}`); len(state.Waiting) != 0 {
+		t.Fatalf("a queued reply left the wait open: %+v", state.Waiting)
+	}
 	apply("async_task_spawned", `{"asyncTaskId":"b1","taskType":"shell"}`)
 	if state = apply("agent_exit", `{}`); len(state.Waiting) != 0 {
 		t.Fatal("agent exit kept background work", state.Waiting)

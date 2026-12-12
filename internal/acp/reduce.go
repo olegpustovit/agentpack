@@ -716,7 +716,9 @@ func (reducer *ThreadReducer) applyWaiting(entry LogEntry) {
 		case isAskTool(name) && call.RawInput.SessionID != "":
 			reducer.openWait(WaitItem{Kind: "reply", Until: entry.TS + replyLimit, Peer: call.RawInput.SessionID, key: key})
 		}
-	case "prompt":
+	case "prompt", "queued_prompt":
+		// A queued reply already reached the chat, even when a wait or answers call takes it and the
+		// queue drops the prompt.
 		var prompt struct {
 			From *PromptFrom `json:"from"`
 		}
