@@ -59,6 +59,16 @@ func authStatusWithFallback(ctx context.Context, exe string, fallback []string) 
 }
 
 func macSyncedCredentialEnv() []string {
+	if entry := ShellEnv(); entry != nil {
+		return append(os.Environ(), entry...)
+	}
+	return nil
+}
+
+// ShellEnv points Claude Code at the synced sign-in file on macOS, where Claude otherwise reads its
+// default Keychain login first. Every other agent's processes get it, so a claude one of them runs
+// from its shell uses the sign-in agentpack keeps renewed, not a Keychain login that may have lapsed.
+func ShellEnv() []string {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
@@ -79,7 +89,7 @@ func macSyncedCredentialEnv() []string {
 	// The trailing /. selects a separate Keychain entry while resolving to the same credential file.
 	dir := filepath.Dir(path) + "/."
 	clearStaleSyncedKeychain(dir, info.ModTime())
-	return append(os.Environ(), "CLAUDE_SECURESTORAGE_CONFIG_DIR="+dir)
+	return []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=" + dir}
 }
 
 // clearStaleSyncedKeychain deletes the Keychain entry Claude Code keeps for dir when it is older than

@@ -442,6 +442,7 @@ func connectACP(ctx context.Context, launch WorkerLaunch, workspace string, acpL
 	clientInR, clientInW := io.Pipe()
 	cmd.Stdout, cmd.Stderr, cmd.Dir = agentOutW, stderr, workspace
 	shellEnv := workerAgentEnvironment(launch.Environment, cmd.Env, workspace)
+	shellEnv = append(shellEnv, otherSignIns(launch.Session.Harness, shellEnv)...)
 	shellEnv = append(shellEnv, "AGENTPACK_TRACE="+obs.ParseTraceParent(obs.TraceParent(ctx)).ID)
 	cmd.Env = shellEnv
 	if launch.secretsHome != "" {
@@ -742,6 +743,25 @@ func resolveWorkerMode(definitionRoot, name string) (mode.Effective, error) {
 		return mode.Effective{}, fmt.Errorf("unknown mode: %s", name)
 	}
 	return mode.NewEffective(name, definition, nil)
+}
+
+// otherSignIns is what other agents' LoginSpec.ShellEnv adds for this session's agent, skipping a key
+// env already sets. The session's own agent picks its sign-in in its launch.
+func otherSignIns(harness string, env []string) []string {
+	own, _ := HarnessTarget(harness)
+	var out []string
+	for _, entry := range registry.All() {
+		if entry.Target == own || entry.Login == nil || entry.Login.ShellEnv == nil {
+			continue
+		}
+		for _, item := range entry.Login.ShellEnv() {
+			key, _, _ := strings.Cut(item, "=")
+			if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, key+"=") }) {
+				out = append(out, item)
+			}
+		}
+	}
+	return out
 }
 
 func workerAgentEnvironment(launchEnv, cmdEnv []string, workspace string) []string {

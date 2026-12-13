@@ -30,7 +30,7 @@ type Entry struct {
 func All() []Entry {
 	return []Entry{
 		{Harness: claude.New(), Hooks: claude.HookRenderer{}, Limits: claude.ReadLimits, Probe: claude.Probe,
-			Login: &base.LoginSpec{Methods: claude.LoginMethods, Account: claude.Account, Login: claude.Login, Logout: claude.Logout, Credential: claude.CredentialFile, ValidCredential: claude.ValidCredential, Freshness: claude.Freshness, FreshnessExpires: true, Refresh: claude.RefreshCredential}},
+			Login: &base.LoginSpec{Methods: claude.LoginMethods, Account: claude.Account, Login: claude.Login, Logout: claude.Logout, Credential: claude.CredentialFile, ValidCredential: claude.ValidCredential, Freshness: claude.Freshness, FreshnessExpires: true, Refresh: claude.RefreshCredential, ShellEnv: claude.ShellEnv}},
 		{Harness: cursor.New(), Hooks: cursor.HookRenderer{}, Limits: cursor.ReadLimits,
 			Login: &base.LoginSpec{Methods: cursor.LoginMethods, Account: cursor.Account, Login: cursor.Login, Logout: cursor.Logout, Credential: cursor.CredentialFile, ValidCredential: cursor.ValidCredential, Freshness: cursor.Freshness, FreshnessExpires: true}},
 		{Harness: codex.New(), Hooks: codex.HookRenderer{}, Limits: func(ctx context.Context) base.LimitSnapshot { return codex.ReadLimits(ctx, "") }, Probe: codex.Probe,

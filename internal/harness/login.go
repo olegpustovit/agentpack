@@ -146,6 +146,9 @@ type LoginSpec struct {
 	// Borrow signs this agent in to the providers other agents lend, after every sign-in round.
 	// It never replaces a sign-in of the agent's own that still works, and reports whether it wrote.
 	Borrow func(ctx context.Context, tokens map[string]BorrowedToken) (bool, error)
+	// ShellEnv is added to every other agent's processes, so this agent's CLI run from their shells
+	// finds the sign-in agentpack keeps (Claude on macOS: the synced file, not a lapsed Keychain login).
+	ShellEnv func() []string
 }
 
 // BorrowedToken is an access token one agent lends another. It carries no refresh token, so the
