@@ -58,6 +58,12 @@ ssh oracle-vm journalctl --user -u agentpack-gateway -n 100 --no-pager
 ssh oracle-vm systemctl --user stop agentpack-gateway
 ```
 
+### Restarting the gateway from its own chat
+
+`ap gateway restart`, `make dev-deploy` and `make local-release` on the machine that runs the chat never stop the gateway in the calling process. The restart is a detached relauncher that waits 5 s when it was asked from a chat's cell, so the cell returns its result first. It stops the gateway, starts the service up to three times and, if the service manager keeps refusing, runs a detached gateway, so a deploy cannot leave the host without one. Each chat's agentpack tools reach the gateway through its worker's relay, which waits up to 90 s for the new gateway to publish its address instead of failing the call; the turn goes on. Workers survive the restart. A cell or call that was still running inside the old gateway is lost (`unknown cell`); run it again.
+
+`local-release.sh` detects a host that is this machine (same `hostname`) and restarts it this way. On macOS, `launchctl bootout` returns while launchd still tears the job down, and a `bootstrap` in that window fails with `37: Operation already in progress` (reported as exit 5), which is how a deploy once left the Mac mini without a gateway; the bootstrap is now retried for 10 s. A crashed gateway is relaunched by launchd (`KeepAlive`), systemd (`Restart=on-failure`) and the Windows scheduled task (every minute).
+
 Stopping this gateway closes remote access. The unit uses `KillMode=process` so independent session workers survive service stops and restarts. Use the application's separate stop-agents action to end sessions.
 
 Closing the terminal or tmux pane that launched an interactive agent stops that session and lets its cleanup finish. Closing a browser tab or temporarily losing its connection leaves the agent running. Detaching a tmux client keeps the pane and its agent running.

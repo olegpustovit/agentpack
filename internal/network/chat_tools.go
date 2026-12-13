@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -47,13 +48,8 @@ func NewChatTools(home, id string) chatTools {
 	}
 	relay := &httputil.ReverseProxy{
 		// No X-Forwarded-* headers: the gateway accepts the chat credential only from a direct loopback peer.
-		Rewrite: func(r *httputil.ProxyRequest) {
-			node, err := LoadNode(home)
-			if err != nil {
-				node.Address = "127.0.0.1:1" // gateway down: the call fails and the agent sees an error
-			}
-			r.SetURL(&url.URL{Scheme: "http", Host: node.Address})
-		},
+		Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "http", Host: "gateway"}) },
+		Transport:     &http.Transport{DialContext: gatewayDialer(home, gatewayRestartWait), DisableKeepAlives: true},
 		FlushInterval: -1, // MCP answers stream
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +65,34 @@ func NewChatTools(home, id string) chatTools {
 		tools.bridge = &sdkacp.McpServerStdio{Name: "agentpack", Command: executable, Args: []string{"mcp-bridge", "chat:" + id, "--url", tools.URL}, Env: []sdkacp.EnvVariable{}}
 	}
 	return tools
+}
+
+const gatewayRestartWait = 90 * time.Second
+
+// gatewayDialer connects to whichever gateway the node record names now. While none answers (a restart
+// or a deploy), it keeps trying for wait, so a call made then is late instead of failed and the agent's
+// turn goes on. Nothing has been sent when a dial fails, so waiting here never repeats a request.
+func gatewayDialer(home string, wait time.Duration) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		deadline := time.Now().Add(wait)
+		for {
+			node, err := LoadNode(home)
+			if err == nil {
+				var conn net.Conn
+				if conn, err = (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", node.Address); err == nil {
+					return conn, nil
+				}
+			}
+			if time.Now().After(deadline) {
+				return nil, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
 }
 
 func ChatToolsTokenPath(home, id string) string {

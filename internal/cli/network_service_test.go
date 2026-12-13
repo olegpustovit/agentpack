@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -168,5 +170,22 @@ func TestLoginShellPathSkipsProfileOutput(t *testing.T) {
 		if got := loginShellPath(context.Background(), missing); got != "" {
 			t.Fatalf("shell %q gave PATH %q", missing, got)
 		}
+	}
+}
+
+func TestRetryRidesOutLaunchdTearingTheJobDown(t *testing.T) {
+	calls := 0
+	err := retry(t.Context(), 5, time.Millisecond, func() error {
+		if calls++; calls < 3 {
+			return errors.New("Bootstrap failed: 37: Operation already in progress")
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("calls %d, err %v", calls, err)
+	}
+	calls = 0
+	if err := retry(t.Context(), 2, time.Millisecond, func() error { calls++; return errors.New("still failing") }); err == nil || calls != 2 {
+		t.Fatalf("calls %d, err %v", calls, err)
 	}
 }

@@ -99,6 +99,18 @@ func scheduleGatewayRestart(home, executable string) error {
 	return nil
 }
 
+// waitForRestartCaller holds a restart requested from a chat's cell back until the cell has returned
+// its result: the gateway that serves the cell is the one about to stop.
+func waitForRestartCaller(ctx context.Context) {
+	if os.Getenv("AGENTPACK_SESSION") == "" {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+	}
+}
+
 func inMacApp(executable string) bool {
 	macOS := filepath.Dir(executable)
 	contents := filepath.Dir(macOS)

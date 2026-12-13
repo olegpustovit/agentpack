@@ -2,8 +2,13 @@ package network
 
 import (
 	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp/acptest"
@@ -31,5 +36,28 @@ func TestChatGetsAgentpackToolsOverHTTPOrTheStdioBridge(t *testing.T) {
 			servers[0].Http.Headers[0].Value != "Bearer session-x.secret" {
 			t.Fatalf("mcpServers: %+v", servers)
 		}
+	}
+}
+
+func TestGatewayDialerWaitsForARestartingGateway(t *testing.T) {
+	home := t.TempDir()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		time.Sleep(300 * time.Millisecond) // the new gateway publishes its address after the old one is gone
+		data, _ := json.Marshal(NodeRecord{Address: listener.Addr().String(), Secret: strings.Repeat("s", 64)})
+		_ = os.MkdirAll(filepath.Join(home, "network"), 0o700)
+		_ = os.WriteFile(filepath.Join(home, "network", "node.json"), data, 0o600)
+	}()
+	conn, err := gatewayDialer(home, 10*time.Second)(t.Context(), "tcp", "gateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if _, err := gatewayDialer(t.TempDir(), 600*time.Millisecond)(t.Context(), "tcp", "gateway"); err == nil {
+		t.Fatal("a gateway that never returns must fail the call after the wait")
 	}
 }

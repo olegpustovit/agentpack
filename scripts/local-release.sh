@@ -134,10 +134,14 @@ case $platform in
         *) echo "$host: no binary for this platform" >&2; exit 1 ;;
 esac
 scp -q "$out/$binary" "$host:/tmp/ap-new"
-ssh "$host" /bin/sh -s <<'EOF'
+# A host that is this machine serves the chat running this script: stopping its gateway here would end
+# the ssh session between stop and start and leave the gateway down. It gets a detached restart instead.
+self=0
+[ "$(ssh "$host" hostname)" != "$(hostname)" ] || { self=1; echo "$host: this machine; restarting its gateway detached" >&2; }
+ssh "$host" env SELF=$self /bin/sh -s <<'EOF'
 set -eu
 bin=$HOME/.local/bin
-"$bin/ap" gateway stop >/dev/null 2>&1 || true
+[ "$SELF" = 1 ] || "$bin/ap" gateway stop >/dev/null 2>&1 || true
 for name in ap agentpack; do
     # agentpack is replaced only where the installer left a real file, not a link to ap.
     if [ "$name" = agentpack ] && { [ ! -f "$bin/agentpack" ] || [ -L "$bin/agentpack" ]; }; then continue; fi
@@ -145,6 +149,13 @@ for name in ap agentpack; do
 done
 rm -f /tmp/ap-new
 # A login shell gives the gateway the PATH its chat agents need (node from a nix or nvm profile).
-"${SHELL:-/bin/sh}" -lc '"$HOME/.local/bin/ap" gateway start' >/dev/null
+if [ "$SELF" = 1 ]; then
+    # restart-after-update retries the service and falls back to a detached gateway; wait until it answers.
+    "${SHELL:-/bin/sh}" -lc '"$HOME/.local/bin/ap" gateway restart' >/dev/null
+    sleep 5
+    i=0; until "$bin/ap" gateway status >/dev/null 2>&1; do i=$((i+1)); [ "$i" -lt 60 ] || { echo "gateway did not come back" >&2; exit 1; }; sleep 1; done
+else
+    "${SHELL:-/bin/sh}" -lc '"$HOME/.local/bin/ap" gateway start' >/dev/null
+fi
 printf '%s: %s\n' "$(hostname)" "$("$bin/ap" --version)"
 EOF

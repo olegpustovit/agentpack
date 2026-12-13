@@ -142,12 +142,13 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 				return 0, gateway.WaitForGateway(ctx, home)
 			}
 		}
+		waitForRestartCaller(ctx)
 		if _, err := gateway.NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
 			if err := gateway.StopGateway(ctx, home); err != nil {
 				return 1, err
 			}
 		}
-		return 0, runner.startGateway(ctx, home, executable)
+		return 0, runner.startGatewayOrFallBack(ctx, home, executable)
 	case "start":
 		if err := runner.startGateway(ctx, home, executable); err != nil {
 			return 1, err

@@ -102,6 +102,32 @@ func (runner Runner) startGateway(ctx context.Context, home, executable string) 
 	return runner.startGatewayService(ctx, home, "start")
 }
 
+// startGatewayOrFallBack never leaves the gateway down after a restart: it retries the service start
+// and, when the service manager keeps refusing, runs a detached gateway that the next login replaces.
+func (runner Runner) startGatewayOrFallBack(ctx context.Context, home, executable string) error {
+	err := retry(ctx, 3, 2*time.Second, func() error {
+		err := runner.startGateway(ctx, home, executable)
+		if err != nil {
+			fmt.Fprintf(runner.Stderr, "gateway start failed: %v\n", err)
+		}
+		return err
+	})
+	if err == nil {
+		return nil
+	}
+	if _, healthy := gateway.NodeRequest(ctx, home, "GET", "/healthz"); healthy == nil {
+		return nil
+	}
+	if enableErr := gateway.SetGatewayEnabled(home, true); enableErr != nil {
+		return errors.Join(err, enableErr)
+	}
+	if fallbackErr := gateway.EnsureNode(ctx, home, executable); fallbackErr != nil {
+		return errors.Join(err, fallbackErr)
+	}
+	fmt.Fprintln(runner.Stderr, "gateway service did not start; running a detached gateway instead")
+	return nil
+}
+
 func (runner Runner) startGatewayService(ctx context.Context, home, action string) error {
 	if _, err := runner.runNetworkService(ctx, []string{action}); err != nil {
 		return err
@@ -225,7 +251,16 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		return 0, nil
 	}
 	for _, arguments := range plan.commands {
-		if err = runner.runServiceCommand(ctx, action, arguments[0], arguments[1:]...); err != nil {
+		// launchctl bootout returns while launchd still tears the job down; a bootstrap in that window
+		// fails with 37 "Operation already in progress", which launchctl reports as exit 5 and which left
+		// the gateway down after a deploy. The job is gone within launchd's 5 s cleanup.
+		attempts := 1
+		if runtime.GOOS == "darwin" && len(arguments) > 1 && arguments[1] == "bootstrap" {
+			attempts = 20
+		}
+		if err = retry(ctx, attempts, 500*time.Millisecond, func() error {
+			return runner.runServiceCommand(ctx, action, arguments[0], arguments[1:]...)
+		}); err != nil {
 			return 1, err
 		}
 	}
@@ -254,6 +289,20 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		fmt.Fprintln(runner.Stdout, "Gateway service "+action+" complete. Existing CLI sessions keep running.")
 	}
 	return 0, nil
+}
+
+// retry runs fn up to attempts times, pausing between failures, and returns the last error.
+func retry(ctx context.Context, attempts int, delay time.Duration, fn func() error) error {
+	err := fn()
+	for i := 1; err != nil && i < attempts; i++ {
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(delay):
+		}
+		err = fn()
+	}
+	return err
 }
 
 func (runner Runner) runServiceCommand(ctx context.Context, action, name string, args ...string) error {
