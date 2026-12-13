@@ -16,6 +16,15 @@ export function mentioned(text: string, members: { id: string; name: string }[])
   return hits.filter((hit) => !hits.some((other) => other.at === hit.at && other.length > hit.length)).sort((a, b) => a.at - b.at).map((hit) => hit.id)
 }
 
+/** Where a chat message that opens with @Agent goes: that agent's Crew thread, the one that started this chat if it is in it, else its newest. */
+export function crewRoute(text: string, agents: { id: string; name: string }[], threads: { id: string; members: string[]; builds: { session_id: string }[]; updated_at: string }[], sessionId: string) {
+  const agent = agents.find(({ id }) => id === mentioned(text, agents)[0])
+  if (!agent || !text.trimStart().toLowerCase().startsWith("@" + agent.name.toLowerCase())) return undefined
+  const own = threads.filter((thread) => thread.members.includes(agent.id))
+  const thread = own.find((row) => row.builds.some((build) => build.session_id === sessionId)) ?? own.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))[0]
+  return thread && { thread: thread.id, agent: agent.id, name: agent.name }
+}
+
 /** The @fragment being typed, completed to member names; a finished name offers nothing, so Enter sends. */
 export const mentionHints = (before: string, names: string[]) =>
   filterAtHints(before, names).filter((hint) => hint.value.slice(1).toLowerCase() !== atQuery(before)).map((hint) => ({ ...hint, description: "" }))

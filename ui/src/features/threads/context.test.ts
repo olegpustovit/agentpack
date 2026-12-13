@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 import { applyHint } from "@/features/conversation/composer-hints"
-import { estimate, measured, mentioned, mentionHints, messageParts, referenceHints, tagSessionIds, tokens, type SessionRef } from "./context"
+import { crewRoute, estimate, measured, mentioned, mentionHints, messageParts, referenceHints, tagSessionIds, tokens, type SessionRef } from "./context"
 
 test("formats token estimates and measured occupancy", () => {
   expect(estimate("x".repeat(40))).toBe(10)
@@ -60,4 +60,15 @@ test("posted messages split into mentions, session tags and text", () => {
   // A gateway without Tailscale has a site: node ID.
   expect(messageParts("[Hex](/sessions/site:a1ce/session-18b2ae30)", [])).toEqual([{ text: "Hex", node: "site:a1ce", session: "session-18b2ae30" }])
   expect(messageParts("mail@pip.dev [x](https://evil/sessions/a/session-B)", [{ id: "p", name: "Pip" }])).toEqual([{ text: "mail@pip.dev [x](https://evil/sessions/a/session-B)" }])
+})
+
+test("a chat message that opens with @Agent routes to the thread that started the chat, else the agent's newest", () => {
+  const agents = [{ id: "p", name: "Pip" }, { id: "h", name: "Honey" }]
+  const thread = (id: string, members: string[], updated_at: string, builds: string[] = []) => ({ id, members, updated_at, builds: builds.map((session_id) => ({ session_id })) })
+  const threads = [thread("old", ["p", "h"], "2026-01-01", ["chat"]), thread("new", ["p", "h"], "2026-02-01"), thread("solo", ["p"], "2026-03-01")]
+  expect(crewRoute("@Honey check", agents, threads, "chat")).toEqual({ thread: "old", agent: "h", name: "Honey" })
+  expect(crewRoute("  @honey check", agents, threads, "other")).toEqual({ thread: "new", agent: "h", name: "Honey" })
+  expect(crewRoute("@Pip check", agents, threads, "other")?.thread).toBe("solo")
+  expect(crewRoute("ask @Honey to check", agents, threads, "chat")).toBeUndefined()
+  expect(crewRoute("@Honey check", agents, [], "chat")).toBeUndefined()
 })

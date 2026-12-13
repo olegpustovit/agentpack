@@ -30,7 +30,7 @@ import { ContextMeter } from "./context-meter"
 import { commandSpans, type AgentCommand, filterAtHints, filterSlashHints, moveHint, slashQuery, type ComposerHint } from "./composer-hints"
 import { ComposerHintsMenu, insertComposerHint } from "./composer-hints-menu"
 import { listDiffChanges } from "./diff-summary"
-import { useReferences } from "@/features/threads/queries"
+import { tellAgent, useReferences } from "@/features/threads/queries"
 import { forgetStagedFile, loadAttachments, readStagedFile, revokePreview, saveAttachments, stageFile, uploadBlob, type DraftUpload, type PendingAttachment } from "./upload-blob"
 import { filesFromClipboard, isPreviewImage, promptRequest } from "./composer-attach"
 
@@ -404,6 +404,8 @@ export function Composer({
   const held = !starting && parent.needs_you
   const nextQueued = parent.queue?.find((item) => !item.steer && !item.delivered)
 
+  const references = useReferences()
+
   function submit(steer = false) {
     // OWNER REQUIREMENT: removed once by an audit (fdc2f019); do not remove.
     if (!draft.trim() && attachments.length === 0 && uploads.length === 0) {
@@ -425,11 +427,17 @@ export function Composer({
       onGoalCommand?.(goalCommand)
       return
     }
+    // A message that opens with @Agent is for that Crew agent, not for this chat's agent, which would start its own session.
+    const route = !members && attachments.length === 0 && uploads.length === 0 ? references.route(text, sessionId) : undefined
+    if (route) {
+      setDraft("")
+      tellAgent(queryClient, route, text)
+      return
+    }
     // An agent that takes messages mid-turn gets them at once; one that would have to be interrupted queues them.
     send.mutate({ text, attachments, uploads, clearComposer: true, steer: !starting && (steer || (!held && working && steering)) })
   }
 
-  const references = useReferences()
   const diffPaths = listDiffChanges(parent.items).map((change) => change.path)
   const caretAt = caret?.draft === draft ? caret.at : draft.length
   const beforeCaret = draft.slice(0, caretAt)

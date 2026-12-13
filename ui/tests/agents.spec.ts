@@ -772,13 +772,13 @@ test("@ picks members then ranked sessions, pasted IDs become tags, and tags lin
 
 // Regressions: the @ picker lists every Crew agent above sessions, in a thread and in both chat composers.
 const fleet: MockAgent = { ...honey, id: "fleet", name: "Fleet observer", seed: 4 }
-async function mockReferences(page: Page) {
+async function mockReferences(page: Page, builds: MockThread["builds"] = []) {
   const now = new Date().toISOString()
-  await mockCrew(page, {
+  const crew = await mockCrew(page, {
     agents: [pip, honey, fleet],
     threads: [{
       id: "refs", title: "References", lead: "pip", project_key: "github.com/acme/agentpack", members: ["pip", "honey"],
-      asks: 0, working: false, builds: [], rev: 1, created_at: now, updated_at: now,
+      asks: 0, working: false, builds, rev: 1, created_at: now, updated_at: now,
     }],
   })
   await page.route("**/api/sessions", (route) => route.request().method() !== "GET" ? route.fallback() : route.fulfill({ json: [
@@ -787,7 +787,22 @@ async function mockReferences(page: Page) {
   ] }))
   await page.route("**/api/sessions/*/conversation**", (route) => route.fulfill({ body: "", contentType: "application/x-ndjson" }))
   await page.route("**/api/sessions/*/shells", (route) => route.fulfill({ json: [] }))
+  return crew
 }
+
+// Regression: a Build chat's message that opens with @Agent started a new session instead of reaching the Crew agent.
+test("Build session message that opens with @Agent goes to that agent's thread, not into the chat", async ({ page }) => {
+  const crew = await mockReferences(page, [{ session_id: "chat-one", agent_id: "honey" }])
+  const prompts: string[] = []
+  await page.route("**/api/sessions/chat-one/conversation/prompt**", (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { accepted: true } }) })
+  await page.goto("/sessions/local/chat-one")
+  await page.getByRole("textbox", { name: "Message" }).fill("@Honey please check the deploy")
+  await page.keyboard.press("Enter")
+  await expect.poll(() => crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/threads/refs/items")?.body)
+    .toMatchObject({ text: "@Honey please check the deploy", to: ["honey"] })
+  await expect(page.getByText("Sent to Honey")).toBeVisible()
+  expect(prompts).toEqual([])
+})
 
 test("thread @ lists a Crew agent outside the thread above sessions; the post goes to one member only", async ({ page }) => {
   await mockReferences(page)

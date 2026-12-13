@@ -1,9 +1,9 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { useSyncExternalStore } from "react"
 import { useRouter } from "@tanstack/react-router"
 import { api, ApiError, LOCAL } from "@/lib/api"
 import { hud } from "@/lib/hud"
-import { useIntent } from "@/lib/intent"
+import { newIntentID, useIntent } from "@/lib/intent"
 import { loadSending, saveSending, sendingKey } from "@/lib/sending"
 import { array, boolean, number, object, optional, string, stringList } from "@/lib/validate"
 import { crewAgentsQuery, crewErrorText, isStaleRev, useCrewAgents, useCrewAvailable, type CrewAgent } from "@/features/crew/queries"
@@ -13,7 +13,7 @@ import { lastActivity, sessionLabel } from "@/features/sessions/group"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { basename } from "@/lib/format"
-import { referenceHints, tagSessionIds, type SessionRef } from "./context"
+import { crewRoute, referenceHints, tagSessionIds, type SessionRef } from "./context"
 
 export type AuthorKind = "owner" | "agent" | "system"
 
@@ -638,6 +638,14 @@ function postThreadMessage(threadId: string, { id: op_id, text, images, to, repl
   }).then(readPostItemResult)
 }
 
+/** Sends a chat message that opens with @Agent to that agent's Crew thread; the chat's own agent never sees it. */
+export function tellAgent(client: QueryClient, route: { thread: string; agent: string; name: string }, text: string, id = newIntentID()) {
+  postThreadMessage(route.thread, { id, text, to: [route.agent] }).then(() => {
+    hud.success("Sent to " + route.name)
+    void client.invalidateQueries({ queryKey: crewThreadsQuery.queryKey })
+  }, (error) => hud.error("Couldn't send to " + route.name + ": " + crewErrorText(error), () => tellAgent(client, route, text, id), error))
+}
+
 export function useClaimThread(id: string, onClaim: (thread: CrewThreadSummary) => void) {
   const client = useQueryClient()
   const router = useRouter()
@@ -910,6 +918,7 @@ export function useReferences() {
   const { agents } = useCrewAgents()
   const { sessions } = useListedSessions()
   const identity = useQuery(identityQuery).data
+  const { threads } = useCrewThreads()
   const refs = sessions.map((session): SessionRef => {
     const state = sessionGlyphState(session)
     return {
@@ -923,6 +932,7 @@ export function useReferences() {
   })
   return {
     hints: (before: string, members: string[] = []) => referenceHints(before, [...new Set([...members, ...agents.map((agent) => agent.name)])], refs),
+    route: (text: string, sessionId: string) => crewRoute(text, agents, threads, sessionId),
     tag: (text: string) => tagSessionIds(text, (id) => refs.find((ref) => ref.id === id)),
   }
 }
