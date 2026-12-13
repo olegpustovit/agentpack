@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,5 +61,30 @@ func TestGatewayDialerWaitsForARestartingGateway(t *testing.T) {
 	conn.Close()
 	if _, err := gatewayDialer(t.TempDir(), 600*time.Millisecond)(t.Context(), "tcp", "gateway"); err == nil {
 		t.Fatal("a gateway that never returns must fail the call after the wait")
+	}
+}
+
+// Regression: the relay once sent "Host: gateway", which the gateway's MCP server answers with 403 invalid Host header.
+func TestChatToolsRelayKeepsALoopbackHostHeader(t *testing.T) {
+	home := t.TempDir()
+	var host string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { host = r.Host }))
+	defer upstream.Close()
+	data, _ := json.Marshal(NodeRecord{Address: strings.TrimPrefix(upstream.URL, "http://"), Secret: strings.Repeat("s", 64)})
+	if err := os.MkdirAll(filepath.Join(home, "network", "sessions", "session-x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "network", "node.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tools := NewChatTools(home, "session-x")
+	defer tools.Close()
+	response, err := http.Get(tools.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if name, _, _ := net.SplitHostPort(host); name != "127.0.0.1" {
+		t.Fatalf("gateway saw Host %q, want a loopback address", host)
 	}
 }

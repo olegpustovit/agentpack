@@ -48,7 +48,15 @@ func NewChatTools(home, id string) chatTools {
 	}
 	relay := &httputil.ReverseProxy{
 		// No X-Forwarded-* headers: the gateway accepts the chat credential only from a direct loopback peer.
-		Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "http", Host: "gateway"}) },
+		// The URL host only names the Host header, which must stay a loopback address (the MCP server refuses any
+		// other name); the dialer picks the gateway that answers now.
+		Rewrite: func(r *httputil.ProxyRequest) {
+			host := "127.0.0.1:1"
+			if node, err := LoadNode(home); err == nil {
+				host = node.Address
+			}
+			r.SetURL(&url.URL{Scheme: "http", Host: host})
+		},
 		Transport:     &http.Transport{DialContext: gatewayDialer(home, gatewayRestartWait), DisableKeepAlives: true},
 		FlushInterval: -1, // MCP answers stream
 	}
