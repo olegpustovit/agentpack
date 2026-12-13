@@ -24,7 +24,7 @@ import (
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
-var Version = "0.14.27"
+var Version = "0.14.28"
 
 // workerMemoryLimit is a soft GC target for session workers; GOMEMLIMIT overrides it.
 const workerMemoryLimit = 64 << 20
