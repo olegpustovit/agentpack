@@ -28,6 +28,7 @@ case "$cutover" in
   legacy) ready_seconds="$legacy_ready_seconds" ;;
   *) echo 'Could not identify the gateway state schema.' >&2; exit 1 ;;
 esac
+# ap gateway/service commands recognise this unit by its Description and never rewrite it.
 cat >"$work/agentpack-gateway.service" <<'UNIT'
 [Unit]
 Description=Agentpack public gateway

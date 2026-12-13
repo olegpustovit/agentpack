@@ -9,7 +9,7 @@ RELEASE_BRANCH ?= dev
 export CGO_ENABLED := 0
 VERSION := $(shell sh scripts/build-version.sh)
 
-.PHONY: help all build release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release
+.PHONY: help all build release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release public-smoke
 
 .PHONY: deadcode
 
@@ -131,9 +131,15 @@ dev-deploy:
 	"$(INSTALL_DIR)/$(BINARY)" deploy
 	ssh -o BatchMode=yes oracle-vm "sh -c 'set -e; cd ~/.local/bin; for t in ap agentpack; do [ \$$t = agentpack ] && [ ! -f agentpack ] && continue; cp ~/.local/lib/agentpack/agentpack .\$$t.new; mv -f .\$$t.new \$$t; done; ./ap --version'"
 	"$(INSTALL_DIR)/$(BINARY)" gateway restart
+	$(MAKE) public-smoke
 
 local-release:
 	./scripts/local-release.sh $(HOSTS)
+	$(MAKE) public-smoke
+
+# ap gateway status only sees the local gateway; this catches a public gateway taken off :7420.
+public-smoke:
+	curl --fail --silent --show-error --max-time 20 https://agentpack.microapps.space/api/status | grep -q claimed
 
 uninstall:
 	rm -f "$(INSTALL_DIR)/$(BINARY)"

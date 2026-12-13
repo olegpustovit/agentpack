@@ -58,6 +58,8 @@ ssh oracle-vm journalctl --user -u agentpack-gateway -n 100 --no-pager
 ssh oracle-vm systemctl --user stop agentpack-gateway
 ```
 
+On the deployed host, `ap gateway install|start|restart` (and `ap service install|start`) restart the unit through systemd and never rewrite it; `ap gateway stop|uninstall` refuse, so only `systemctl` or `ap deploy` changes it. `make dev-deploy` and `make local-release` end with `make public-smoke`, which fetches `https://agentpack.microapps.space/api/status`.
+
 ### Restarting the gateway from its own chat
 
 `ap gateway restart`, `make dev-deploy` and `make local-release` on the machine that runs the chat never stop the gateway in the calling process. The restart is a detached relauncher that waits 5 s when it was asked from a chat's cell, so the cell returns its result first. It stops the gateway, starts the service up to three times and, if the service manager keeps refusing, runs a detached gateway, so a deploy cannot leave the host without one. Each chat's agentpack tools reach the gateway through its worker's relay, which waits up to 90 s for the new gateway to publish its address instead of failing the call; the turn goes on. Workers survive the restart. A cell or call that was still running inside the old gateway is lost (`unknown cell`); run it again.

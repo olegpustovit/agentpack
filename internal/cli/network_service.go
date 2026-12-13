@@ -128,7 +128,47 @@ func (runner Runner) startGatewayOrFallBack(ctx context.Context, home, executabl
 	return nil
 }
 
+// deployGatewayDescription marks the unit ap deploy installs (deploy_remote.sh). It serves the public
+// gateway on a fixed listener, so local service commands drive it through systemd and never rewrite it.
+const deployGatewayDescription = "\nDescription=Agentpack public gateway\n"
+
+func userConfigHome() (string, error) {
+	configHome := os.Getenv("XDG_CONFIG_HOME")
+	if filepath.IsAbs(configHome) {
+		return configHome, nil
+	}
+	userHome, err := os.UserHomeDir()
+	return filepath.Join(userHome, ".config"), err
+}
+
+func deployedGatewayUnit() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	configHome, err := userConfigHome()
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(configHome, "systemd", "user", gatewayServiceName))
+	return err == nil && bytes.Contains(data, []byte(deployGatewayDescription))
+}
+
+// restartDeployedGateway restarts the deployed unit, leaving its file and the enabled flag alone.
+func (runner Runner) restartDeployedGateway(ctx context.Context, home string) error {
+	if err := runner.runServiceCommand(ctx, "restart", "systemctl", "--user", "restart", gatewayServiceName); err != nil {
+		return err
+	}
+	// Only a process started by that unit shares its AGENTPACK_HOME; a login shell's home is another gateway.
+	if os.Getenv("AGENTPACK_PUBLIC_URL") == "" {
+		return nil
+	}
+	return gateway.WaitForGateway(ctx, home)
+}
+
 func (runner Runner) startGatewayService(ctx context.Context, home, action string) error {
+	if deployedGatewayUnit() {
+		return runner.restartDeployedGateway(ctx, home)
+	}
 	if _, err := runner.runNetworkService(ctx, []string{action}); err != nil {
 		return err
 	}
@@ -172,6 +212,17 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 		}
 		return runner.serveGateway(ctx, home, executable, "127.0.0.1:0")
 	}
+	if deployedGatewayUnit() {
+		switch action {
+		case "install", "start":
+			if err := runner.restartDeployedGateway(ctx, home); err != nil {
+				return 1, err
+			}
+			return 0, nil
+		case "stop", "uninstall":
+			return 1, fmt.Errorf("%s was installed by ap deploy and serves the public gateway; refusing to %s it (use systemctl --user stop %s)", gatewayServiceName, action, gatewayServiceName)
+		}
+	}
 	install := action == "install" || action == "start"
 	if install {
 		home, err = filepath.Abs(home)
@@ -187,9 +238,9 @@ func (runner Runner) runNetworkService(ctx context.Context, args []string) (int,
 	if err != nil {
 		return 1, err
 	}
-	configHome := os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(configHome) {
-		configHome = filepath.Join(userHome, ".config")
+	configHome, err := userConfigHome()
+	if err != nil {
+		return 1, err
 	}
 	plan, err := makeNetworkServicePlan(runtime.GOOS, action, executable, home, configHome, userHome, strconv.Itoa(os.Getuid()))
 	if err != nil {

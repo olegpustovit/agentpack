@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -133,14 +132,12 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 		fmt.Fprintln(runner.Stdout, "Gateway restart scheduled")
 		return 0, nil
 	case "restart-after-update":
-		// The public deployment owns its fixed listener and service environment.
-		if runtime.GOOS == "linux" && os.Getenv("AGENTPACK_PUBLIC_URL") != "" {
-			if userHome, err := os.UserHomeDir(); err == nil && executable == filepath.Join(userHome, ".local", "lib", "agentpack", "agentpack") {
-				if err := exec.CommandContext(ctx, "systemctl", "--user", "restart", gatewayServiceName).Run(); err != nil {
-					return 1, fmt.Errorf("restart deployed gateway: %w", err)
-				}
-				return 0, gateway.WaitForGateway(ctx, home)
+		// The public deployment owns its unit, fixed listener and service environment.
+		if deployedGatewayUnit() {
+			if err := runner.restartDeployedGateway(ctx, home); err != nil {
+				return 1, err
 			}
+			return 0, nil
 		}
 		waitForRestartCaller(ctx)
 		if _, err := gateway.NodeRequest(ctx, home, "GET", "/healthz"); err == nil {

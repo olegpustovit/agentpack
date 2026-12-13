@@ -5,8 +5,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +56,84 @@ func TestServiceInstallStopAndUninstallWithNativeCommand(t *testing.T) {
 	stop := "--user disable --now agentpack-gateway.service\n"
 	if want := start + stop + start + stop + "--user daemon-reload\n"; string(data) != want {
 		t.Fatalf("commands = %q, want %q", data, want)
+	}
+}
+
+// The unit ap deploy installs serves the public gateway on its fixed listener: local service commands
+// restart it through systemd, never rewrite it, and refuse to stop or disable it.
+func TestServiceCommandsKeepTheDeployedPublicGatewayUnit(t *testing.T) {
+	directory := t.TempDir()
+	home := filepath.Join(directory, "data")
+	commands := filepath.Join(directory, "commands")
+	unitPath := filepath.Join(directory, "config", "systemd", "user", gatewayServiceName)
+	t.Setenv("AGENTPACK_HOME", home)
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(directory, "config"))
+	t.Setenv("AGENTPACK_SERVICE_TEST_LOG", commands)
+	t.Setenv("AGENTPACK_SERVICE_TEST_PID", strconv.Itoa(os.Getpid()))
+	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// show answers with this process so the user manager counts as sharing its network namespace.
+	if err := os.WriteFile(filepath.Join(directory, "systemctl"), []byte(`#!/bin/sh
+[ "$1" = show ] && echo "$AGENTPACK_SERVICE_TEST_PID"
+printf '%s\n' "$*" >> "$AGENTPACK_SERVICE_TEST_LOG"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(deployScript, "<<'UNIT'\n")
+	unit, _, found := strings.Cut(rest, "\nUNIT\n")
+	if !found || !strings.Contains("\n"+unit, deployGatewayDescription) {
+		t.Fatalf("deploy script unit lacks %q", deployGatewayDescription)
+	}
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unitPath, []byte(unit), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	runner := Runner{Stdout: &output, Stderr: &output}
+	for _, step := range []struct {
+		args    []string
+		refused bool
+	}{
+		{[]string{"gateway", "restart-after-update"}, false},
+		{[]string{"gateway", "install"}, false},
+		{[]string{"gateway", "start"}, false},
+		{[]string{"service", "install"}, false},
+		{[]string{"gateway", "stop"}, true},
+		{[]string{"gateway", "uninstall"}, true},
+		{[]string{"service", "stop"}, true},
+		{[]string{"service", "uninstall"}, true},
+	} {
+		var code int
+		var err error
+		if step.args[0] == "service" {
+			// Execute renders a service error itself; the refusal is checked on the returned error.
+			code, err = runner.runNetworkService(t.Context(), step.args[1:])
+		} else {
+			code, err = runner.Execute(t.Context(), step.args)
+		}
+		if step.refused != (err != nil && strings.Contains(err.Error(), "installed by ap deploy")) {
+			t.Fatalf("%v: %d %v %s", step.args, code, err, output.String())
+		}
+		if !step.refused && strings.Contains(fmt.Sprint(err), "restart") {
+			t.Fatalf("%v: %v", step.args, err)
+		}
+		data, err := os.ReadFile(unitPath)
+		if err != nil || string(data) != unit {
+			t.Fatalf("%v rewrote the deployed unit: %v\n%s", step.args, err, data)
+		}
+		if enabled, err := gateway.GatewayEnabled(home); err != nil || !enabled {
+			t.Fatalf("%v disabled the gateway: %v", step.args, err)
+		}
+	}
+	data, err := os.ReadFile(commands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if strings.Count(log, "--user restart "+gatewayServiceName) != 4 || strings.Contains(log, "disable") || strings.Contains(log, "daemon-reload") {
+		t.Fatalf("systemctl calls:\n%s", log)
 	}
 }
 
