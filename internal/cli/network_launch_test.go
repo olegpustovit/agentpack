@@ -149,7 +149,8 @@ func startNativePresenceGateway(t *testing.T, home string) {
 			t.Error("gateway did not stop")
 		}
 	})
-	ready, stop := context.WithTimeout(ctx, 2*time.Second)
+	// A hang guard, not a speed budget: a loaded host took 8 s to serve its first request.
+	ready, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
