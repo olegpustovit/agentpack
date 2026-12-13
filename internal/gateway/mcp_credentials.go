@@ -657,6 +657,34 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 // Named secrets go only to a worker that redacts (masks): an older one would put their values in
 // command output and the chat's history. The machine's local account binding plays no part, and
 // names are checked again because rows replicate.
+// addProjectSecrets gives an agent the Vault variables its project declares and resolves (bound, or
+// matched to the owner's one connection providing the name), so a secret the owner added reaches
+// agents in the projects that ask for it. A folder that is no project simply has none.
+func (g *Gateway) addProjectSecrets(ctx context.Context, info session.SessionInfo, secrets *network.AgentSecrets) {
+	project, err := g.loadAppProject(ctx, info.Directory)
+	if err != nil {
+		return
+	}
+	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
+	if err != nil {
+		_, event := obs.Start(ctx, "gateway", "project_agent_env")
+		event.Set("session_id", info.ID)
+		event.Fail(err)
+		event.End()
+		return
+	}
+	for name, value := range values {
+		if _, set := secrets.Env[name]; set || !agentEnvName(name) {
+			continue
+		}
+		if secrets.Env == nil {
+			secrets.Env = map[string]string{}
+		}
+		secrets.Env[name] = value
+		secrets.Masked = append(secrets.Masked, name)
+	}
+}
+
 func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bool) (network.AgentSecrets, error) {
 	var secrets network.AgentSecrets
 	var named []string
@@ -700,6 +728,9 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 		if used {
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
+	}
+	if !gitOnly {
+		g.addProjectSecrets(ctx, info, &secrets)
 	}
 	git, err := g.agentGitSecrets(ctx, info)
 	if err != nil {

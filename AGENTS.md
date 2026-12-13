@@ -96,6 +96,10 @@ account. Main (or the creating node) renews each rotating refresh token; other
 nodes ask it over the mesh, and take over in node order when it is late, like
 agent sign-ins. See `docs/src/concepts/mcp.md`.
 
+A secret variable a project declares (`set_project_env`) resolves to its binding or, unbound, to
+the owner's one connected Vault env connection providing that name; new agent sessions in the
+project receive it, masked like other agent secrets. Other accounts and ambiguous names need a binding.
+
 An env connection approved for `agentpack:agents` is a shared secret: it is never
 returned by MCP and reaches only agent processes (never shells), as environment
 variables, in sessions started by its owning account. A person's own message

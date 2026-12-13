@@ -170,7 +170,7 @@ func (g *Gateway) serveProjectApps(w http.ResponseWriter, r *http.Request) {
 			}
 			view.Bound = g.appSecretBound(ctx, actor.User, bindings[name], name)
 			if !view.Bound {
-				view.Next = "Open Settings → Vault to add an env connection, then bind " + name + " in the project Environment section."
+				view.Next = "The owner adds an env connection providing " + name + " in Settings → Vault; it is used here automatically when it is the only one providing " + name + ", otherwise they bind one in the project Environment section."
 			}
 		}
 		network.WriteJSON(w, view)
@@ -399,11 +399,33 @@ func appURL(host string, a state.AppInstance) string {
 
 func (g *Gateway) appSecret(ctx context.Context, account, id, name string) (string, bool) {
 	if id == "" {
-		return "", false
+		return g.matchedAppSecret(ctx, account, name)
 	}
 	c, err := g.loadMCPCredential(ctx, id)
 	value, ok := c.State.Env[name]
 	return value, err == nil && c.Kind == mcp.CredentialEnv && c.Account == account && ok && !strings.ContainsRune(value, 0)
+}
+
+// matchedAppSecret resolves an unbound project secret to the owner's one connected Vault env
+// connection that provides it: adding a secret to the Vault is the owner's choice to use it in
+// their projects. Two connections providing the name, or another account, still need a binding.
+func (g *Gateway) matchedAppSecret(ctx context.Context, account, name string) (string, bool) {
+	var owner bool
+	if err := g.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND role='owner' AND disabled=0)", account).Scan(&owner); err != nil || !owner {
+		return "", false
+	}
+	credentials, err := g.listMCPCredentials(ctx, account)
+	if err != nil {
+		return "", false
+	}
+	var value string
+	found := 0
+	for _, c := range credentials {
+		if v, ok := c.State.Env[name]; ok && c.Kind == mcp.CredentialEnv && c.State.Status == mcpStatusConnected && !strings.ContainsRune(v, 0) {
+			value, found = v, found+1
+		}
+	}
+	return value, found == 1
 }
 
 func (g *Gateway) appSecretBound(ctx context.Context, account, id, name string) bool {
