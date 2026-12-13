@@ -3,8 +3,6 @@ import { leave } from "@/motion"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { useCrewAvailable, useHasCrew } from "@/features/crew/queries"
 import { cn } from "@/lib/utils"
-import { useMachines } from "@/features/machines/queries"
-import { plural } from "@/lib/format"
 import { ActivityViewer } from "./activity"
 import { columnHead, ViewTabs } from "./column-head"
 import { ConnectionWords } from "./connection"
@@ -13,7 +11,7 @@ import { useIsPhone } from "./use-is-phone"
 import { useRoutePosition } from "./views"
 
 // The app frame. `list` fills the left column (the whole screen on a phone), `children` the work.
-// The frame owns the words around them (offline, activity, System / ‹ Chats); routes never draw them.
+// The frame owns the words around them (connection, activity, System / ‹ Chats); routes never draw them.
 export function ListDetail({ list, children }: { list: ReactNode; children: ReactNode }) {
   const phone = useIsPhone()
   const { view, detail } = useRoutePosition()
@@ -79,22 +77,16 @@ function BackWord() {
   )
 }
 
-// Where else there is to go. Offline machines are named beside it only when there are some.
+// Where else there is to go. Machine availability lives in System → Machines, not here.
 function ColumnFoot() {
   const { view } = useRoutePosition()
   const crewAvailable = useCrewAvailable()
   const crewPage = useRouterState({ select: (state) => state.location.pathname.startsWith("/agents/crew") })
   const here = (on: boolean) => ({ "aria-current": on ? "page" as const : undefined, className: cn(word, "border-b-2 border-transparent", on && "border-(--text)"), activeProps: {} })
-  const offline = useMachines().filter((machine) => !machine.online).length
   return (
     <nav data-context-row aria-label="Views" className="flex shrink-0 items-center gap-(--s6) border-t border-(--edge) bg-(--bg) px-(--s5) py-(--s3) max-[760px]:px-(--margin) max-[760px]:py-(--s2)">
       {crewAvailable && <Link to="/agents/crew" data-ui="toolbar.crew" data-context-label="Crew" {...here(crewPage)}>Crew</Link>}
       <Link to="/usage" data-ui="toolbar.view-system" data-context-label="System" data-context-shortcut="G 3" {...here(view === "system")}>System</Link>
-      {offline > 0 && (
-        <Link to="/machines/topology" className="ms-auto inline-flex min-h-(--ctl) items-center text-(length:--t-meta) text-(--text2) hover:bg-(--press)">
-          {plural(offline, "machine")} offline
-        </Link>
-      )}
     </nav>
   )
 }

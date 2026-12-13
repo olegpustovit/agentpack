@@ -49,15 +49,16 @@ test("the frame reports when the gateway is unreachable", async ({ page }) => {
   await expect(status.getByRole("button", { name: "retry" })).toBeVisible()
 })
 
-test("the footer reports offline machines and links to machines", async ({ page }) => {
+test("the footer holds only Crew and System; Machines names the offline peer", async ({ page }) => {
   await page.route("**/api/nodes", (route) =>
     route.fulfill({ json: [{ id: "n2", name: "oracle-vm", online: false }] }),
   )
   await page.goto("/sessions")
-  const link = page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "1 machine offline" })
-  await expect(link).toBeVisible()
-  await expect(link).toHaveAttribute("href", "/machines/topology")
-  await link.click()
-  await expect(page).toHaveURL(/\/system#machines$/)
+  const foot = page.getByRole("navigation", { name: "Views" })
+  await expect(foot.getByRole("link", { name: "System" })).toBeVisible()
+  await expect(foot).not.toContainText("offline")
+  await foot.getByRole("link", { name: "System" }).click()
+  await expect(page).toHaveURL(/\/system/)
+  await page.goto("/system#machines")
   await expect(page.getByText("oracle-vm")).toBeVisible()
 })

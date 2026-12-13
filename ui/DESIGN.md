@@ -78,7 +78,7 @@ Limits first (can I keep working, and with which CLI?), then tokens.
 - **Tokens:** one number, range word and reported cost; chart; CLI rows (tokens, share, cost); top projects. Pointing at, focusing or tapping a bar makes the number and rows read that bar.
 
 ## Frame (`features/shell/list-detail.tsx`)
-Desktop: the `--list-w` column and the work. The column is headed by the Agents / Build switch; its foot holds Crew and System (and "n machines offline"). Agents shows only when the account has agents. Phone: one of the two, with "‹ Agents" or "‹ Build" on the way back; System keeps the switch instead. The frame draws "offline · retry" and the activity line. ⌥⌘1–3 open Agents, Build and System; ⌘K opens the palette.
+Desktop: the `--list-w` column and the work. The column is headed by the Agents / Build switch; its foot holds Crew and System only; machine availability is shown in System → Machines. Agents shows only when the account has agents. Phone: one of the two, with "‹ Agents" or "‹ Build" on the way back; System keeps the switch instead. The frame draws "offline · retry" and the activity line. ⌥⌘1–3 open Agents, Build and System; ⌘K opens the palette.
 
 System is one page at `/system`: the column lists Usage, Machines, Memory and Settings (a phone shows them above the section), one section at a time, chosen by the hash.
 
