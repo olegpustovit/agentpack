@@ -13,7 +13,7 @@ import (
 
 const limitsSource = "claude -p /usage"
 
-var usageLine = regexp.MustCompile(`^(Current [^:]+):\s*([0-9]+(?:\.[0-9]+)?)%\s*used\s*·\s*resets\s+(.+?)\s*$`)
+var usageLine = regexp.MustCompile(`(?i)^(Current [^:]+):\s*<?([0-9]+(?:\.[0-9]+)?)%\s*used(?:\s*[·•-]\s*resets\s+(.+?))?\s*$`)
 
 // ReadLimits runs the signed-in Claude CLI's /usage report non-interactively and parses the
 // windows it prints. Reset times are kept as the CLI's own prose, never converted to clock values.

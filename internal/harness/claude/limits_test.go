@@ -2,6 +2,14 @@ package claude
 
 import "testing"
 
+func TestParseUsageKeepsWindowWithoutReset(t *testing.T) {
+	// The CLI prints no reset for an unused window; the weekly line must not be dropped.
+	windows := parseUsage("Current session: 5% used · resets 2pm (UTC)\nCurrent week (all models): 0% used\nCurrent week (Fable): <1% used\n")
+	if len(windows) != 3 || windows[1].ID != "current-week-all-models" || windows[1].ResetText != "" {
+		t.Fatalf("windows = %+v", windows)
+	}
+}
+
 func TestParseUsageKeepsPrintedWindowsAndResetProse(t *testing.T) {
 	output := `You are currently using your subscription to power your Claude Code usage
 
