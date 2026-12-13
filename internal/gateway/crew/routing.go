@@ -102,12 +102,15 @@ func (s *Service) steerFollowUp(ctx context.Context, account string, item state.
 		return turn, nil
 	}
 	build, ok, err := s.store.CrewActiveBuild(ctx, account, item.ThreadID, turn.AgentID)
-	if err != nil || !ok {
+	if err != nil {
 		return turn, err
 	}
 	name := "your Crew agent"
 	if agent, err := s.store.CrewAgent(ctx, account, turn.AgentID); err == nil && agent.Name != "" {
 		name = agent.Name
+	}
+	if !ok {
+		return s.followUpRunningTurn(ctx, account, item, turn, text)
 	}
 	steer := s.host.SteerCrewBuild(ctx, account, build, "crew-followup-"+item.ID,
 		"[Owner follow-up, relayed by "+name+"]\nThe owner sent this while you work on this Build. Apply it now if it changes your plan; if it is not about this Build, note it and continue.\n\n"+text)
@@ -120,6 +123,31 @@ func (s *Service) steerFollowUp(ctx context.Context, account string, item state.
 		_, err = s.store.AppendItem(ctx, account, state.CrewItem{ThreadID: item.ThreadID, AuthorKind: "system", Kind: "notice",
 			OpID: "queued-follow-up:" + item.ID, ReplyTo: item.Seq, Body: jsonBody(map[string]string{"text": steerNotice(steer)})})
 	}
+	return turn, err
+}
+
+// followUpRunningTurn handles an owner post that arrives while a turn is running and no Build is active. A turn of
+// the routed agent takes the post itself, so its own in-voice update (post_update) is the acknowledgment and
+// the queued turn would only repeat it. Any other case keeps the queued turn and says the post was received.
+func (s *Service) followUpRunningTurn(ctx context.Context, account string, item state.CrewItem, turn state.CrewTurn, text string) (state.CrewTurn, error) {
+	active, running := s.active[item.ThreadID]
+	if !running {
+		return turn, nil
+	}
+	if active.sessionID != "" && active.binding.AgentID == turn.AgentID {
+		// The chat is the turn's own, on this gateway. A prompt the chat only queued would run again later, so it does not count.
+		steer := s.host.SteerCrewBuild(ctx, account, state.CrewBuild{SessionID: active.sessionID, Title: "your running turn"}, "crew-followup-"+item.ID,
+			"[Owner follow-up, posted while you work]\nThe owner sent this during your current turn. First call tools.post_update with one to three sentences in your voice: "+
+				"what you understood and what you will do with it, naming the correction if it changes course. Then fold it into the work now. "+
+				"Your final reply covers it too, so no separate answer is needed. If this exact message reaches you again later, ignore it.\n\n"+text)
+		if steer.Status == "steered" {
+			err := s.store.CancelCrewQueued(ctx, account, turn.ID)
+			turn.Status = "canceled"
+			return turn, err
+		}
+	}
+	_, err := s.store.AppendItem(ctx, account, state.CrewItem{ThreadID: item.ThreadID, AuthorKind: "system", Kind: "notice",
+		OpID: "queued-follow-up:" + item.ID, ReplyTo: item.Seq, Body: jsonBody(map[string]string{"text": "Follow-up received."})})
 	return turn, err
 }
 

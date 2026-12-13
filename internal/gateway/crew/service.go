@@ -108,6 +108,8 @@ func (s *Service) CallCrewTool(ctx context.Context, b runtimecrew.Binding, name 
 		active.progress = text
 		s.active[b.ThreadID] = active
 		return json.RawMessage(`{"ok":true}`), nil
+	case "post_update":
+		out, err = s.postUpdate(ctx, b, input)
 	case "recall", "remember", "forget", "save_skill":
 		out, err = s.memory.Call(ctx, b, name, input)
 	case "ask_owner", "handoff", "ask_agent":

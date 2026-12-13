@@ -174,20 +174,7 @@ func (s *Store) RouteCrewMessage(ctx context.Context, account string, item CrewI
 		if err != nil {
 			return "", err
 		}
-		// A follow-up to an agent with an active Build is steered there and acknowledged by the service.
-		if _, building, err := crewActiveBuild(ctx, tx, account, saved.ThreadID, agent); err != nil || building {
-			return agent, err
-		}
-		active, err := crewThreadRunning(ctx, tx, account, saved.ThreadID)
-		if err != nil || !active {
-			return agent, err
-		}
-		_, _, err = appendCrewItem(ctx, tx, account, CrewItem{
-			ThreadID: saved.ThreadID, AuthorKind: "system", Kind: "notice",
-			OpID: crewFollowUpNoticePrefix + saved.ID, ReplyTo: saved.Seq,
-			Body: json.RawMessage(`{"text":"Follow-up received."}`),
-		})
-		return agent, err
+		return agent, nil
 	})
 }
 

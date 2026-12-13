@@ -165,7 +165,7 @@ func TestCrewToolsAreVisibleOnlyInLinkedChats(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"save_skill", "report_progress"} {
+		for _, name := range []string{"save_skill", "report_progress", "post_update"} {
 			if found := slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == name }); found != linked {
 				t.Fatalf("linked=%t %s=%t", linked, name, found)
 			}

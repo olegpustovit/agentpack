@@ -32,6 +32,10 @@ type ProgressUpdate struct {
 	Text string `json:"text" jsonschema:"One short, public-facing phrase describing your current work."`
 }
 
+type PostUpdate struct {
+	Text string `json:"text" jsonschema:"One to three sentences in your own voice, posted to the thread now."`
+}
+
 type CharterPatch struct {
 	Name         *string  `json:"name,omitempty"`
 	Job          *string  `json:"job,omitempty"`

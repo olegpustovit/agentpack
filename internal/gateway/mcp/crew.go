@@ -23,6 +23,7 @@ type crewTurnHost interface {
 
 func (m *Server) crewTools(server *mcp.Server, cat *catalog) {
 	addCrewTool[crew.ProgressUpdate](m, server, cat, "report_progress", "Replace the live status in your Crew thread with a short phrase about what you are doing now. Update when the work changes.", mutating)
+	addCrewTool[crew.PostUpdate](m, server, cat, "post_update", "Post a short message in your own voice to the Crew thread while your turn runs: acknowledge an owner follow-up and say what you understood, or report a milestone (new subtask, finding, blocker, change of direction). Not a timer: post when something real changed.", mutating)
 	addCrewTool[crewRecall](m, server, cat, "recall", "Search room-visible active memories and thread history.", readOnly)
 	addCrewTool[crewSaveSkill](m, server, cat, "save_skill", "Save a reusable procedure as one of your own skills.", mutating)
 	addCrewTool[crewRemember](m, server, cat, "remember", "Save or propose a memory from this turn.", mutating)
@@ -46,7 +47,7 @@ func addCrewTool[In any](m *Server, server *mcp.Server, cat *catalog, name, desc
 				return nil, nil, errors.New("crew tool requires a linked chat")
 			}
 			info, err := session.StoredSession(ctx, m.store.Reader, actor.Chat)
-			if err != nil || info.CrewLink == nil || !info.CanRead(actor) || name == "report_progress" && !info.CrewLink.TurnChat {
+			if err != nil || info.CrewLink == nil || !info.CanRead(actor) || (name == "report_progress" || name == "post_update") && !info.CrewLink.TurnChat {
 				err := errors.New("crew tool requires a linked chat")
 				event.Fail(err)
 				return nil, nil, err

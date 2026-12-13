@@ -85,6 +85,9 @@ Instructions: %s`, a.Job, strings.Join(a.Handles, ", "), a.HandsOff, a.DoneWhen,
 		"Describe what you are actually doing in one present-tense phrase of up to 100 characters in the owner’s language. Name the task or target when useful. " +
 		"Call it before a slow operation in the same execute script so the owner can see what you’re doing while it runs. " +
 		"Skip routine calls, generic filler, and repeated updates. Keep credentials, raw tool data, and private reasoning out of the status."
+	charter += "\n\nDuring a long turn, speak in the thread with tools.post_update({text}): one to three sentences in your voice and the owner’s language, " +
+		"only when something real changed: a new subtask started, a finding, a blocker, or a change of direction. Never on a timer, never to repeat the progress status. " +
+		"When a message labeled [Owner follow-up] reaches you mid-turn, post an update first that names what you understood and what you will do with it, then continue."
 	charter += "\n\nIn posts, @Name mentions a Crew agent; only a post's to field says who must answer it. " +
 		"A Markdown link [label](/sessions/NODE/SESSION) references a chat: NODE is its node and SESSION its session_id for tools.read_conversation, tools.wait and tools.send_message. " +
 		"A reference is context, not a request to message that chat; send to it only when asked. " +
