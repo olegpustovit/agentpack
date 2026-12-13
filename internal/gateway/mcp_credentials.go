@@ -653,7 +653,8 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 
 // agentSecrets is what the agent of session id gets as environment variables: the env credentials
 // that the account which started the session gives to agents, and those the person named in this
-// chat. gitOnly is the per-command read of a code mode shell: the Git identity and the named secrets.
+// chat. gitOnly is the per-command read of a code mode shell: the Git identity, the named secrets and,
+// for a masking worker, the project's secrets.
 // Named secrets go only to a worker that redacts (masks): an older one would put their values in
 // command output and the chat's history. The machine's local account binding plays no part, and
 // names are checked again because rows replicate.
@@ -701,7 +702,7 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 	if info.Transport == "shell" || owner == nil || !owner.HasAccount() || !g.accountEnabled(ctx, owner.User) {
 		return secrets, nil
 	}
-	if gitOnly && len(named) == 0 {
+	if gitOnly && len(named) == 0 && !masks {
 		return g.agentGitSecrets(ctx, info)
 	}
 	credentials, err := g.listMCPCredentials(ctx, owner.User)
@@ -729,7 +730,8 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
 	}
-	if !gitOnly {
+	// A code mode command reads them again, so a secret added after the chat started reaches it.
+	if !gitOnly || masks {
 		g.addProjectSecrets(ctx, info, &secrets)
 	}
 	git, err := g.agentGitSecrets(ctx, info)

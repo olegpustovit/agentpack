@@ -380,7 +380,7 @@ func requestAgentEnvironment(ctx context.Context, home, id string, gitOnly bool)
 			return nil
 		}()
 	}
-	if err == nil && len(secrets.Credentials) == 0 {
+	if err == nil && len(secrets.Env) == 0 {
 		return nil, nil
 	}
 	_, event := obs.Start(ctx, "vault", "use")

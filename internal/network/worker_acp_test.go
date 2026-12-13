@@ -1675,7 +1675,7 @@ func TestVaultSecretsInACPAgentEnvironment(t *testing.T) {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 		w.WriteHeader(status)
-		WriteJSON(w, AgentSecrets{Env: map[string]string{"VAULT_TOKEN": "s3cret-value"}, Credentials: []string{"mcpc-1"}})
+		WriteJSON(w, AgentSecrets{Env: map[string]string{"VAULT_TOKEN": "s3cret-value"}}) // a project secret lists no connection
 	}))
 	t.Cleanup(gateway.Close)
 	record, _ := json.Marshal(NodeRecord{Address: gateway.Listener.Addr().String(), Secret: strings.Repeat("x", 64)})

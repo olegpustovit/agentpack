@@ -44,6 +44,13 @@ func TestOwnersOnlyVaultMatchReachesProjectAgents(t *testing.T) {
 		}
 	}
 	start("session-owner", testBrowserEmail)
+	// Code mode commands (tools.sh) read the per-command git-only environment: a masking worker gets it.
+	if secrets, err := g.agentSecrets(t.Context(), "session-owner", true, true); err != nil || secrets.Env["OPENROUTER_API_KEY"] != value || !slices.Contains(secrets.Masked, "OPENROUTER_API_KEY") {
+		t.Fatalf("code mode command: masked=%v err=%v", secrets.Masked, err)
+	}
+	if secrets, _ := g.agentSecrets(t.Context(), "session-owner", true, false); secrets.Env["OPENROUTER_API_KEY"] != "" {
+		t.Fatal("a worker that does not redact got the project secret")
+	}
 	secrets, err := g.agentSecrets(t.Context(), "session-owner", false, true)
 	if err != nil || secrets.Env["OPENROUTER_API_KEY"] != value || !slices.Contains(secrets.Masked, "OPENROUTER_API_KEY") {
 		t.Fatalf("owner's project agent: masked=%v has=%v err=%v", secrets.Masked, secrets.Env["OPENROUTER_API_KEY"] != "", err)

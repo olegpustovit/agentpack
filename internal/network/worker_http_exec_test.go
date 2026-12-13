@@ -179,6 +179,10 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 		if rotated.Load() && r.URL.Path == "/api/sessions/work/agent-env" {
 			secrets.Env["OPENAI_API_KEY"], secrets.Masked = "sk-fixture-named", []string{"OPENAI_API_KEY"}
 		}
+		if rotated.Load() && r.URL.Path == "/api/sessions/personal/agent-env" {
+			// Only a project secret: no connection or Git identity is listed in Credentials.
+			secrets = AgentSecrets{Env: map[string]string{"OPENROUTER_API_KEY": "sk-fixture-project"}, Masked: []string{"OPENROUTER_API_KEY"}}
+		}
 		WriteJSON(w, secrets)
 	}))
 	t.Cleanup(gateway.Close)
@@ -220,6 +224,10 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 	}
 	if _, result, _ := personal.exec(t, ExecRequest{Cmd: "printf '%s' \"${OPENAI_API_KEY-unset}\""}); result.Output != "unset" {
 		t.Fatal("another chat's command got the named secret")
+	}
+	// The project's Vault secret reaches a command even with nothing else to give, redacted.
+	if _, result, body := personal.exec(t, ExecRequest{Cmd: "test ${#OPENROUTER_API_KEY} = 18 && printf '%s' \"$OPENROUTER_API_KEY\""}); result.ExitCode != 0 || result.Output != "[redacted]" || strings.Contains(body, "sk-fixture-project") {
+		t.Fatalf("the project secret did not reach the command, redacted: %+v", result)
 	}
 }
 
