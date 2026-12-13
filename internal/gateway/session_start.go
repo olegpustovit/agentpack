@@ -647,6 +647,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		images = append(images, acp.PromptImage{Sha: hex.EncodeToString(sum[:]),
 			Name: network.SanitizePromptImageName(image.Name), Width: image.Width, Height: image.Height})
 	}
+	mentions := g.promptMentions(ctx, actor, info, input.FirstMessage)
 	claim := fingerprint[:]
 	if input.GitHub != nil || input.Worktree != "" || input.forkSessionID != "" {
 		// The transcript owns the prompt and blobs. Keep the workspace and fork source for retries.
@@ -682,7 +683,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 			return err
 		}
 		if prompt := strings.TrimSpace(input.FirstMessage); prompt != "" || len(images) > 0 {
-			message := acp.PromptInput{Text: prompt, Images: images, QueueID: token}
+			message := acp.PromptInput{Text: prompt, Images: images, QueueID: token, Mentions: mentions}
 			if actor.Chat != "" && input.ParentID == "" {
 				message.From = &acp.PromptFrom{Session: actor.Chat, Agent: actor.Agent, Kind: "start"}
 			}

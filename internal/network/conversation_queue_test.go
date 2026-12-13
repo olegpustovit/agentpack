@@ -541,3 +541,29 @@ func TestRemoveStrandedQueuedPrompt(t *testing.T) {
 		})
 	}
 }
+
+// A mention outlives a worker restart, reaches the agent as guidance, and never enters the person's bubble.
+func TestPromptMentionsReachOnlyTheAgent(t *testing.T) {
+	mention := []acp.PromptMention{{ID: "AGENT1", Name: "Blurg"}}
+	payload := QueuedPromptPayload(QueuedPrompt{ID: "q", Input: acp.PromptInput{Text: "tell @Blurg to fix that", Mentions: mention}})
+	decoded, err := PromptInputFromLog(payload)
+	if err != nil || len(decoded.Mentions) != 1 || decoded.Mentions[0] != mention[0] {
+		t.Fatalf("decoded = %+v, %v", decoded, err)
+	}
+	var logged struct{ Text struct{ Text string } }
+	if json.Unmarshal(payload, &logged) != nil || logged.Text.Text != "tell @Blurg to fix that" {
+		t.Fatalf("logged text = %s", payload)
+	}
+	blocks, _, err := promptContentBlocks(t.TempDir(), decoded, false, false)
+	if err != nil || len(blocks) != 1 || blocks[0].Text == nil {
+		t.Fatalf("blocks = %+v, %v", blocks, err)
+	}
+	if sent := blocks[0].Text.Text; !strings.HasPrefix(sent, "tell @Blurg to fix that\n\n[agentpack: @Blurg") || !strings.Contains(sent, `tell_agent tool with agent "AGENT1"`) {
+		t.Fatalf("agent got %q", sent)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/conversation/prompt", nil)
+	r.Header.Set(promptMentionsHeaderName, `[{"id":"AGENT1","name":"Blurg"},{"id":"","name":"x"}]`)
+	if got := PromptMentionsFromHeader(r); len(got) != 1 || got[0] != mention[0] {
+		t.Fatalf("header mentions = %+v", got)
+	}
+}

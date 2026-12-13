@@ -205,6 +205,7 @@ func (worker *WorkerHTTP) receivePrompt(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	prompt.From = PromptFromHeader(r)
+	prompt.Mentions = PromptMentionsFromHeader(r)
 	// A reload that failed leaves its notice; the prompt still goes to the agent if one runs.
 	if reloaded, err := worker.reloadBeforePrompt(r.Context()); reloaded || err != nil {
 		conv = worker.conversationSession()
@@ -486,6 +487,9 @@ func ProxyWorkerConversation(w http.ResponseWriter, r *http.Request, record Work
 		}
 		if from := PromptFromContext(r.Context()); from != nil {
 			request.Header.Set(promptFromHeaderName, string(MustRawJSON(from)))
+		}
+		if mentions := PromptMentionsFromContext(r.Context()); len(mentions) > 0 {
+			request.Header.Set(promptMentionsHeaderName, string(MustRawJSON(mentions)))
 		}
 		contentType := "application/json"
 		if suffix == "/blobs" {

@@ -41,6 +41,14 @@ type PromptInput struct {
 	From         *PromptFrom
 	// Goal marks a command the gateway sent for Set/Update/Clear/pause, so the thread skips the bubble.
 	Goal bool
+	// Mentions are the Crew agents the person named with @Name; the gateway resolves them.
+	Mentions []PromptMention
+}
+
+// PromptMention is a Crew agent a person's prompt names, so the agent learns how to reach it.
+type PromptMention struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // PromptFrom names the chat whose agent sent a prompt. A person's prompt has no sender chat.

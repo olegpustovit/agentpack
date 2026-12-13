@@ -7,13 +7,21 @@ export const measured = (used?: number, size?: number) => (used !== undefined &&
 
 const escaped = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-/** Agents the text names with @Name, in text order; where two names start at one @, the longer wins. */
+/** Agents the text names with @Name, in text order, each once; where two names start at one @, the longer wins.
+ * internal/crew/mention.go applies the same rule on the gateway; testdata/mentions.json holds the cases both pass. */
 export function mentioned(text: string, members: { id: string; name: string }[]) {
-  const hits = members.flatMap(({ id, name }) => {
-    const match = new RegExp(`(^|\\s)@${escaped(name)}(?![\\w-])`, "i").exec(text)
-    return match ? [{ id, at: match.index + match[1]!.length, length: name.length }] : []
-  })
-  return hits.filter((hit) => !hits.some((other) => other.at === hit.at && other.length > hit.length)).sort((a, b) => a.at - b.at).map((hit) => hit.id)
+  const out: string[] = []
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
+    if (at > 0 && !/\s/.test(text[at - 1]!)) continue
+    let best: { id: string; name: string } | undefined
+    for (const member of members) {
+      const end = at + 1 + member.name.length
+      if (!member.name || text.slice(at + 1, end).toLowerCase() !== member.name.toLowerCase() || /[\w-]/.test(text[end] ?? "")) continue
+      if (!best || member.name.length > best.name.length) best = member
+    }
+    if (best && !out.includes(best.id)) out.push(best.id)
+  }
+  return out
 }
 
 /** Where a chat message that opens with @Agent goes: that agent's Crew thread, the one that started this chat if it is in it, else its newest. */

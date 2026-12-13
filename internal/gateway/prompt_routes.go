@@ -37,6 +37,10 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if actor, found := session.ActorFrom(ctx); ok && found {
 			g.noteNamedSecrets(ctx, actor, info, prompt.Text)
+			// The worker proxy reads them from the request; a prompt queued here carries them itself.
+			if prompt.Mentions = g.promptMentions(ctx, actor, info, prompt.Text); len(prompt.Mentions) > 0 {
+				r = r.WithContext(network.WithPromptMentions(r.Context(), prompt.Mentions))
+			}
 		}
 		return prompt, steer, ok
 	}

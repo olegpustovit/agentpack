@@ -1,5 +1,8 @@
 import { expect, test } from "vitest"
 import { applyHint } from "@/features/conversation/composer-hints"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { crewRoute, estimate, measured, mentioned, mentionHints, messageParts, referenceHints, tagSessionIds, tokens, type SessionRef } from "./context"
 
 test("formats token estimates and measured occupancy", () => {
@@ -14,9 +17,16 @@ test("formats token estimates and measured occupancy", () => {
 test("@names resolve in text order, multiword and longest first", () => {
   const crew = [{ id: "f", name: "Fleet" }, { id: "fo", name: "Fleet observer" }, { id: "p", name: "Pip" }]
   expect(mentioned("@Pip then @Fleet observer", crew)).toEqual(["p", "fo"])
-  expect(mentioned("@fleet observer and @Fleet", crew)).toEqual(["fo"])
+  expect(mentioned("@fleet observer and @Fleet", crew)).toEqual(["fo", "f"])
   expect(mentioned("ask @Fleet, then @pip", crew)).toEqual(["f", "p"])
   expect(messageParts("@Fleet observer, look", crew)).toEqual([{ text: "@Fleet observer", agent: "fo" }, { text: ", look" }])
+})
+
+test("@names match the gateway's cases", () => {
+  const cases: { text: string; names: string[]; want: string[] }[] = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "testdata", "mentions.json"), "utf8"))
+  for (const { text, names, want } of cases) {
+    expect(mentioned(text, names.map((name) => ({ id: name, name }))), text).toEqual(want)
+  }
 })
 
 test("@names pick the members, and complete while typing", () => {

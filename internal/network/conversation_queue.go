@@ -591,14 +591,15 @@ func PromptInputFromLog(payload json.RawMessage) (acp.PromptInput, error) {
 		ResourceLink *struct {
 			Blob, Name string
 		} `json:"resource_link"`
-		From *acp.PromptFrom `json:"from"`
-		Goal bool            `json:"goal"`
+		From     *acp.PromptFrom     `json:"from"`
+		Goal     bool                `json:"goal"`
+		Mentions []acp.PromptMention `json:"mentions"`
 	}
 	var input acp.PromptInput
 	if err := json.Unmarshal(payload, &body); err != nil {
 		return input, err
 	}
-	input.QueueID, input.From, input.Goal = body.QueueID, body.From, body.Goal
+	input.QueueID, input.From, input.Goal, input.Mentions = body.QueueID, body.From, body.Goal, body.Mentions
 	sha := func(blob string) string { return strings.TrimPrefix(blob, "sha256:") }
 	if body.Text != nil {
 		input.Text = body.Text.Text

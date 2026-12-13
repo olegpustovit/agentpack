@@ -372,6 +372,8 @@ func (m *Server) buildMCPServer(server *mcp.Server, cat *catalog, withCode, with
 	if withCrew {
 		m.crewTools(direct, cat)
 		addCrewComputerTools(m, direct, cat, os.Getenv("AGENTPACK_COMPUTER_DIR"))
+	} else {
+		m.tellAgentTool(direct, cat)
 	}
 	m.appTools(direct, cat)
 	if withCode {

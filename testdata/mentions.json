@@ -1,0 +1,89 @@
+[
+ {
+  "text": "can u tell @Blurg to fix that?",
+  "names": [
+   "Blurg",
+   "Pip"
+  ],
+  "want": [
+   "Blurg"
+  ]
+ },
+ {
+  "text": "@blurg first",
+  "names": [
+   "Blurg"
+  ],
+  "want": [
+   "Blurg"
+  ]
+ },
+ {
+  "text": "mail oleg@Blurg.com",
+  "names": [
+   "Blurg"
+  ],
+  "want": []
+ },
+ {
+  "text": "@BlurgX and @Blurg-2 and @Blurg_3",
+  "names": [
+   "Blurg"
+  ],
+  "want": []
+ },
+ {
+  "text": "ask @Fleet observer and @Fleet",
+  "names": [
+   "Fleet",
+   "Fleet observer"
+  ],
+  "want": [
+   "Fleet observer",
+   "Fleet"
+  ]
+ },
+ {
+  "text": "@Pip then @Blurg then @pip",
+  "names": [
+   "Blurg",
+   "Pip"
+  ],
+  "want": [
+   "Pip",
+   "Blurg"
+  ]
+ },
+ {
+  "text": "line\n@Pip, please",
+  "names": [
+   "Pip"
+  ],
+  "want": [
+   "Pip"
+  ]
+ },
+ {
+  "text": "@Pipé",
+  "names": [
+   "Pip"
+  ],
+  "want": [
+   "Pip"
+  ]
+ },
+ {
+  "text": "no mention here",
+  "names": [
+   "Pip"
+  ],
+  "want": []
+ },
+ {
+  "text": "(@Pip)",
+  "names": [
+   "Pip"
+  ],
+  "want": []
+ }
+]

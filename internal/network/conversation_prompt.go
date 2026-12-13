@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -75,6 +76,9 @@ func promptLogFields(input acp.PromptInput) map[string]any {
 	if input.Goal {
 		body["goal"] = true
 	}
+	if len(input.Mentions) > 0 {
+		body["mentions"] = input.Mentions
+	}
 	return body
 }
 
@@ -93,7 +97,7 @@ func promptContentBlocks(sessionDir string, input acp.PromptInput, imageCapable,
 		return nil, input, errors.New("prompt cannot include both an image and a resource link")
 	}
 	if input.Text != "" {
-		blocks = append(blocks, sdkacp.TextBlock(input.Text))
+		blocks = append(blocks, sdkacp.TextBlock(input.Text+mentionGuidance(input.Mentions)))
 	}
 	if len(input.Images) > 0 {
 		if len(input.Images) > MaxPromptImages {
@@ -309,7 +313,38 @@ func PromptFromHeader(r *http.Request) *acp.PromptFrom {
 	return &from
 }
 
+type promptMentionsKey struct{}
+
+// The Crew agents a person's prompt names travel like its sender: the gateway resolves them and only it
+// can reach a worker, so a client cannot claim a mention.
+func WithPromptMentions(ctx context.Context, mentions []acp.PromptMention) context.Context {
+	return context.WithValue(ctx, promptMentionsKey{}, mentions)
+}
+
+func PromptMentionsFromContext(ctx context.Context) []acp.PromptMention {
+	mentions, _ := ctx.Value(promptMentionsKey{}).([]acp.PromptMention)
+	return mentions
+}
+
+func PromptMentionsFromHeader(r *http.Request) []acp.PromptMention {
+	var mentions []acp.PromptMention
+	if json.Unmarshal([]byte(r.Header.Get(promptMentionsHeaderName)), &mentions) != nil {
+		return nil
+	}
+	return slices.DeleteFunc(mentions, func(m acp.PromptMention) bool { return m.ID == "" || m.Name == "" })
+}
+
+// mentionGuidance tells the agent how to reach the Crew agents the person named; the chat shows only their text.
+func mentionGuidance(mentions []acp.PromptMention) string {
+	var b strings.Builder
+	for _, m := range mentions {
+		fmt.Fprintf(&b, "\n\n[agentpack: @%s in this message is the person's Crew agent %q. To pass something to it, call the agentpack tell_agent tool with agent %q and the whole message: resolve words like \"that\" from this chat, which %s cannot see. Its answer appears in its Crew thread.]", m.Name, m.Name, m.ID, m.Name)
+	}
+	return b.String()
+}
+
 const (
-	EnvelopeSeparator    = "\n---\n"
-	promptFromHeaderName = "X-Agentpack-From"
+	EnvelopeSeparator        = "\n---\n"
+	promptFromHeaderName     = "X-Agentpack-From"
+	promptMentionsHeaderName = "X-Agentpack-Mentions"
 )

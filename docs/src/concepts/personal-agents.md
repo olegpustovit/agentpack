@@ -36,6 +36,10 @@ Item kinds: `message`, `question`, `answer`, `handoff`, `build` (body: session_i
 6. Each prompt opens by naming the machine the chat runs on (mesh name and Tailscale name) and saying that `tools.sh` is a shell there, so the agent acts instead of asking the owner to run commands. Agents have no daily reply limit.
 7. A turn chat that wakes on its own, for example when a helper it started with `run_helper` replies, posts its final message to the thread as an agent `message` (op ID `wake:<chat>:<prompt seq>`). The thread owner's gateway reads its local turn chats every few seconds for this. A prompt steered into a running Crew turn (a helper reply that arrives mid-turn) belongs to that turn: the turn posts the one reply, and the relay posts nothing for it. Helpers of a turn chat show under From agents in Build.
 
+### Mention an agent from any chat
+
+A message that starts with `@Agent` goes straight to that agent's thread with a link back to the chat, and the chat's own agent never sees it. Anywhere else in a message, `@Agent` stays in the chat, and the gateway tells the chat's agent which Crew agent it is and how to reach it: the agent gets a note after the text (the bubble shows only what you typed), and calls `tell_agent` with a self-contained message. The post goes to the thread that started the chat, else the agent's newest, else a new one. Names match like the thread composer's: case-insensitive, whole name, longest first (`testdata/mentions.json` holds the shared cases). Only the owner's own messages count; text from another agent or a tool never lets a chat post as the owner, and Crew turn chats never get the tool.
+
 The turn chat uses the same workspace and account permission model as an ordinary chat. Stop cancels the prompt and keeps the chat available for later turns. Turn chats are accessible through the thread’s turn receipt and stay out of Build and History lists.
 
 Agent responses include `workspace` with the serving machine’s stable `node` ID and absolute `path`. The turn list and receipt include `session_id` when a chat has been linked.

@@ -239,6 +239,7 @@ The gateway serves its own MCP server at `/mcp` (see [Deploy the public gateway]
 | `wait` | Returns when a listed session reaches `needs_you`, `idle` or any change, or a listed task (`task_ids`) changes state or is answered, within 25 seconds. Read-only. |
 | `read_conversation` | Typed transcript items after a sequence number. Read-only. |
 | `send_message` | Sends a message to a chat. From a person it is sent as the person; from a chat's agent it is a task that names the sending chat (see below). It queues behind a running turn and waits for a chat that is still starting. Set `send_now: true` for Send now. |
+| `tell_agent` | Posts a message as the person to a Crew agent the person named with `@Name` in their own message in this chat, in that agent's Crew thread, with a link back to the chat. Ordinary chats only; Crew turn chats use `ask_agent` and `handoff`. A retry with the same text posts once. |
 | `respond_permission`, `answer_question` | Answer a request. Repeating an applied answer is a no-op. |
 | `cancel`, `fork_session` | Cancel a task this chat sent (`task_id`), a chat's turn (`session_id`) or one of its subagents; fork a chat (the agent's own fork of the whole conversation). |
 | `get_usage`, `get_limits` | Usage for an RFC 3339 range (default: the last seven days) and reported plan limits. Read-only. |

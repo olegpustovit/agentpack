@@ -431,7 +431,7 @@ export function Composer({
     const route = !members && attachments.length === 0 && uploads.length === 0 ? references.route(text, sessionId) : undefined
     if (route) {
       setDraft("")
-      tellAgent(queryClient, route, text)
+      tellAgent(queryClient, route, route.text)
       return
     }
     // An agent that takes messages mid-turn gets them at once; one that would have to be interrupted queues them.

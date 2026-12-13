@@ -13,7 +13,7 @@ import { lastActivity, sessionLabel } from "@/features/sessions/group"
 import { useListedSessions } from "@/features/sessions/queries"
 import { sessionGlyphState } from "@/features/sessions/session-status"
 import { basename } from "@/lib/format"
-import { crewRoute, referenceHints, tagSessionIds, type SessionRef } from "./context"
+import { crewRoute, referenceHints, sessionTag, tagSessionIds, type SessionRef } from "./context"
 
 export type AuthorKind = "owner" | "agent" | "system"
 
@@ -932,7 +932,12 @@ export function useReferences() {
   })
   return {
     hints: (before: string, members: string[] = []) => referenceHints(before, [...new Set([...members, ...agents.map((agent) => agent.name)])], refs),
-    route: (text: string, sessionId: string) => crewRoute(text, agents, threads, sessionId),
+    // The agent cannot see the chat, so the post links back to it, as the tell_agent tool does.
+    route: (text: string, sessionId: string) => {
+      const route = crewRoute(text, agents, threads, sessionId)
+      const ref = refs.find((row) => row.id === sessionId)
+      return route && { ...route, text: ref ? `${text}\n\nFrom ${sessionTag(ref)}` : text }
+    },
     tag: (text: string) => tagSessionIds(text, (id) => refs.find((ref) => ref.id === id)),
   }
 }
