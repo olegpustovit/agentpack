@@ -148,3 +148,16 @@ func TestKeepRefreshedCredentialsPreservesNewerSharedLogin(t *testing.T) {
 		t.Fatalf("shared credential was overwritten: %v", err)
 	}
 }
+
+func TestLendPicksTheLatestXAISignIn(t *testing.T) {
+	early := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	later := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339Nano)
+	data := []byte(`{"https://auth.x.ai::old":{"key":"old-key","expires_at":"` + early + `","email":"A@B.com"},"https://auth.x.ai::new":{"key":"new-key","expires_at":"` + later + `","email":"Later@X.ai"}}`)
+	provider, token, ok := Lend(data)
+	if !ok || provider != "xai" || token.Access != "new-key" || token.Email != "later@x.ai" {
+		t.Fatalf("lent %s %+v %v", provider, token, ok)
+	}
+	if _, _, ok := Lend([]byte(`{"api":{"key":"k","expires_at":"` + later + `"}}`)); ok {
+		t.Fatal("an API key was lent")
+	}
+}

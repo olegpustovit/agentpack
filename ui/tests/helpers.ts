@@ -132,7 +132,7 @@ export async function mockAPI(page: Page, { authenticated = true, unclaimed = fa
     }
     else if (url.pathname === "/api/library/agentpacks") data = []
     else if (url.pathname === "/api/limits") {
-      data = { limits: [{ harness: "codex", state: "available", source: "codex app-server account/rateLimits/read", observed_at: new Date().toISOString(), windows: [{ id: "codex/primary", label: "Codex 5h", used_percent: 28, remaining_percent: 72, reset_at: "2026-10-30T16:10:00Z" }] }, { harness: "grok", state: "error", source: "grok agent stdio _x.ai/billing", observed_at: new Date().toISOString(), error: "grok billing: authentication required", windows: [] }] }
+      data = { limits: [{ harness: "codex", state: "available", source: "codex app-server account/rateLimits/read", observed_at: new Date().toISOString(), windows: [{ id: "codex/primary", label: "Codex 5h", used_percent: 28, remaining_percent: 72, reset_at: "2026-10-30T16:10:00Z" }] }, { harness: "grok", state: "error", source: "grok agent stdio x.ai/billing", observed_at: new Date().toISOString(), error: "grok billing: authentication required", windows: [] }] }
     } else if (url.pathname === "/api/usage") data = { hourly: [], sessions: [], samples: [] }
     else if (url.pathname === "/api/machine") data = machineInfo
     else if (url.pathname.includes("/conversation")) {

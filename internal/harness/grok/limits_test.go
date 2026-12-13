@@ -71,6 +71,7 @@ func TestReadLimitsUsesSharedAgentpackCredentials(t *testing.T) {
 IFS= read -r fixture_initialize || exit 1
 printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r fixture_billing || exit 1
+case "$fixture_billing" in *'"method":"x.ai/billing"'*) ;; *) exit 2 ;; esac
 printf '%s\n' '{"id":2,"result":{"config":{"creditUsagePercent":25}}}'
 `), 0700); err != nil {
 		t.Fatal(err)

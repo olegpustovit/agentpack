@@ -15,7 +15,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
-const limitsSource = "grok agent stdio _x.ai/billing"
+const limitsSource = "grok agent stdio x.ai/billing"
 
 // ReadLimits asks the signed-in Grok CLI for included-credit usage over ACP. It makes no REST or
 // browser-auth calls. A wallet without a utilization value is not reported as 0% usage.
@@ -80,7 +80,7 @@ func ReadLimits(ctx context.Context) base.LimitSnapshot {
 		snapshot.Error = err.Error()
 		return snapshot
 	}
-	if err := rpc.Send(`{"jsonrpc":"2.0","id":2,"method":"_x.ai/billing","params":{}}`); err != nil {
+	if err := rpc.Send(`{"jsonrpc":"2.0","id":2,"method":"x.ai/billing","params":{}}`); err != nil {
 		snapshot.Error = err.Error()
 		return snapshot
 	}

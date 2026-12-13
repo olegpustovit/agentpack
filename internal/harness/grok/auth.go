@@ -228,12 +228,22 @@ func Lend(data []byte) (string, base.BorrowedToken, bool) {
 	if json.Unmarshal(data, &entries) != nil {
 		return "", base.BorrowedToken{}, false
 	}
+	var best base.BorrowedToken
+	found := false
 	for scope, entry := range entries {
-		if strings.HasPrefix(scope, "https://auth.x.ai::") && entry.Key != "" && !entry.ExpiresAt.IsZero() {
-			return "xai", base.BorrowedToken{Access: entry.Key, Expires: entry.ExpiresAt, AccountID: entry.UserID, Email: strings.ToLower(strings.TrimSpace(entry.Email))}, true
+		if !strings.HasPrefix(scope, "https://auth.x.ai::") || entry.Key == "" || entry.ExpiresAt.IsZero() {
+			continue
 		}
+		if found && !entry.ExpiresAt.After(best.Expires) {
+			continue
+		}
+		found = true
+		best = base.BorrowedToken{Access: entry.Key, Expires: entry.ExpiresAt, AccountID: entry.UserID, Email: strings.ToLower(strings.TrimSpace(entry.Email))}
 	}
-	return "", base.BorrowedToken{}, false
+	if !found {
+		return "", base.BorrowedToken{}, false
+	}
+	return "xai", best, true
 }
 
 // Borrow borrows nothing: it hands a shared sign-in agentpack renewed to the Grok homes of running

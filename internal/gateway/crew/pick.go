@@ -71,17 +71,19 @@ var defaultModelTiers = map[harness.Target]float64{
 }
 
 var modelTiers = map[string]float64{
-	"opus":              frontier,
-	"sonnet":            strong,
-	"haiku":             fast,
-	"claude-opus-4-6":   frontier,
-	"claude-sonnet-4-6": strong,
-	"claude-haiku-4-5":  fast,
-	"gpt-5.4":           frontier,
-	"gpt-5.4-mini":      fast,
-	"gpt-5.4-nano":      fast,
-	"grok-4":            frontier,
-	"grok-4-fast":       fast,
+	"opus":                frontier,
+	"sonnet":              strong,
+	"haiku":               fast,
+	"claude-opus-4-6":     frontier,
+	"claude-sonnet-4-6":   strong,
+	"claude-haiku-4-5":    fast,
+	"gpt-5.4":             frontier,
+	"gpt-5.4-mini":        fast,
+	"gpt-5.4-nano":        fast,
+	"grok-4.7":            frontier,
+	"grok-4.7-build-fast": fast,
+	"grok-4.6":            strong,
+	"grok-4.5":            strong,
 }
 
 // ModelTier estimates capability while leaving the harness to select its default model.

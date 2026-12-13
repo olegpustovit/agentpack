@@ -55,4 +55,14 @@ func TestModelTier(t *testing.T) {
 			t.Errorf("model %q got %v, want %v", tt.model, got, tt.want)
 		}
 	}
+	for _, tt := range []struct {
+		model string
+		want  float64
+	}{
+		{"grok-4.7", frontier}, {"grok-4.7-build-fast", fast}, {"grok-4.6", strong}, {"grok-4.5", strong}, {"grok-4", strong},
+	} {
+		if got := ModelTier(harness.Grok, tt.model); got != tt.want {
+			t.Errorf("grok model %q got %v, want %v", tt.model, got, tt.want)
+		}
+	}
 }
