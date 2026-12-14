@@ -17,6 +17,8 @@
 //! Capability bit 7 adds ordered migration policy scripts (op 34) on the current transaction.
 //! Handles are used serially except for the atomic cancellation flag.
 
+#[cfg(test)]
+mod allocations;
 mod conflict;
 mod migrations;
 mod replication;
@@ -26,9 +28,6 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::{null, null_mut};
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-#[global_allocator]
-static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const SQLITE_INTEGER: u8 = 1;
 const SQLITE_FLOAT: u8 = 2;
@@ -232,8 +231,7 @@ pub unsafe extern "C" fn ap_db_call(
             sqlite3_set_last_insert_rowid(db, 0);
             let status = run(db, sql, &input[1..], None);
             if status.is_ok() {
-                result.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
-                result.extend(sqlite3_changes64(db).to_le_bytes());
+                exec_result(db, &mut result);
             }
             status
         }
@@ -302,9 +300,14 @@ unsafe fn archive_journal(
     apply(0)?;
     sqlite3_set_last_insert_rowid(db, 0);
     run(db, insert, &input[1..], None)?;
-    result.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
-    result.extend(sqlite3_changes64(db).to_le_bytes());
+    exec_result(db, result);
     apply(1)
+}
+
+unsafe fn exec_result(db: *mut Db, out: &mut Vec<u8>) {
+    out.reserve_exact(16);
+    out.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
+    out.extend(sqlite3_changes64(db).to_le_bytes());
 }
 
 unsafe fn buf_bytes(buf: &ApBuf) -> Option<&[u8]> {
@@ -414,9 +417,12 @@ unsafe fn statement_op(
             .iter()
             .position(Option::is_none)
             .unwrap_or(statements.len());
+        let columns = sqlite3_column_count(stmt);
+        if columns == 0 {
+            out.reserve_exact(12);
+        }
         out.extend((slot as u32).to_le_bytes());
         out.extend((sqlite3_bind_parameter_count(stmt) as u32).to_le_bytes());
-        let columns = sqlite3_column_count(stmt);
         out.extend((columns as u32).to_le_bytes());
         for col in 0..columns {
             let name = sqlite3_column_name(stmt, col);
@@ -458,8 +464,7 @@ unsafe fn statement_op(
                         _ => return Err(sqlite_error(db)),
                     }
                 }
-                out.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
-                out.extend(sqlite3_changes64(db).to_le_bytes());
+                exec_result(db, out);
             }
         }
         6 => match sqlite3_step(stmt) {
@@ -643,16 +648,11 @@ pub unsafe extern "C" fn ap_db_close(h: *mut c_void) {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn ap_db_alloc_count() -> u64 {
-    ap_mem::alloc_count()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn input(bytes: &[u8]) -> ApBuf {
+    pub(super) fn input(bytes: &[u8]) -> ApBuf {
         ApBuf {
             ptr: bytes.as_ptr().cast_mut(),
             len: bytes.len(),
@@ -661,6 +661,7 @@ mod tests {
 
     #[test]
     fn opens_executes_and_reuses_allocation_free_exec() {
+        let _sqlite = allocations::SQLITE_TEST.lock().unwrap();
         unsafe {
             let mut abi = ap_abi::info();
             assert_eq!(ap_db_abi(&mut abi), ERR_OK);
@@ -680,14 +681,13 @@ mod tests {
                 ap_db_call(handle, 2, insert.as_ptr(), 2, null_mut(), 0),
                 ERR_OK
             );
-            let bytes = ap_mem::alloc_bytes();
-            let count = ap_db_alloc_count();
-            assert_eq!(
-                ap_db_call(handle, 2, insert.as_ptr(), 2, null_mut(), 0),
-                ERR_OK
-            );
-            assert_eq!(ap_mem::alloc_bytes(), bytes);
-            assert_eq!(ap_db_alloc_count(), count);
+            let (count, bytes) = allocations::measure_rust(|| {
+                assert_eq!(
+                    ap_db_call(handle, 2, insert.as_ptr(), 2, null_mut(), 0),
+                    ERR_OK
+                );
+            });
+            assert_eq!((count, bytes), (0, 0));
 
             let query = input(b"SELECT count(DISTINCT token) AS n, body FROM sample");
             let mut output = [owned_buf(Vec::new()), owned_buf(Vec::new())];
