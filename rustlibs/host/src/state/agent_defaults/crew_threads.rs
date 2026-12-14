@@ -24,6 +24,7 @@ pub(super) enum Route {
     Thread(String),
     Items(String),
     Receipt(String, String),
+    Stop(String),
 }
 
 impl Route {
@@ -50,6 +51,7 @@ impl Route {
         ) {
             (None, None, None, None) => Some(Self::Thread(thread)),
             (Some("items"), None, None, None) => Some(Self::Items(thread)),
+            (Some("stop"), None, None, None) => Some(Self::Stop(thread)),
             (Some("turns"), Some(turn), Some("receipt"), None) if !turn.is_empty() => {
                 Some(Self::Receipt(thread, turn.to_owned()))
             }
@@ -65,15 +67,18 @@ impl Route {
         same_origin: bool,
     ) -> Reply {
         let update = match (&self, request.method()) {
-            (_, Method::Get | Method::Head) => false,
-            (Self::List, Method::Post) | (Self::Thread(_), Method::Patch) => true,
+            (Self::Stop(_), Method::Post)
+            | (Self::List, Method::Post)
+            | (Self::Thread(_), Method::Patch | Method::Delete) => true,
+            (route, Method::Get | Method::Head) if !matches!(route, Self::Stop(_)) => false,
             (route, _) => {
                 return add(
                     error(405, "Method Not Allowed"),
                     "Allow",
                     match route {
                         Self::List => "GET, HEAD, POST",
-                        Self::Thread(_) => "GET, HEAD, PATCH",
+                        Self::Thread(_) => "GET, HEAD, PATCH, DELETE",
+                        Self::Stop(_) => "POST",
                         _ => "GET, HEAD",
                     },
                 )
@@ -94,18 +99,24 @@ impl Route {
             .flat_map(|pair| url::form_urlencoded::parse(pair.as_bytes()).into_owned())
             .collect::<Vec<_>>();
         let result = caller(db, request, lifecycle, same_origin, update).and_then(|hash| {
-            if update {
-                let id = match self {
-                    Self::Thread(id) => Some(id),
-                    _ => None,
-                };
-                write::save(db, request, hash.as_ref(), id.as_deref())
-            } else {
-                self.read(db, hash.as_ref(), &query)
+            let hash = hash.as_ref();
+            match (self, request.method()) {
+                (Self::List, Method::Post) => write::save(db, request, hash, None).map(Some),
+                (Self::Thread(id), Method::Patch) => {
+                    write::save(db, request, hash, Some(&id)).map(Some)
+                }
+                (Self::Thread(id), Method::Delete) => {
+                    write::stop(db, request, hash, &id, true).map(|()| None)
+                }
+                (Self::Stop(id), Method::Post) => {
+                    write::stop(db, request, hash, &id, false).map(|()| None)
+                }
+                (route, _) => route.read(db, hash, &query).map(Some),
             }
         });
         match result {
-            Ok(body) => json_response(request, &query, body, update),
+            Ok(Some(body)) => json_response(request, &query, body, update),
+            Ok(None) => Response::from_data(Vec::new()).with_status_code(204),
             Err(write::OFFLINE) => add(crew_error(write::OFFLINE), "Cache-Control", "no-store"),
             Err(failure @ (NOT_FOUND | INVALID | FAILED | write::CONFLICT)) => crew_error(failure),
             Err((status, message)) => error(status, message),
@@ -147,6 +158,7 @@ impl Route {
                 Self::Receipt(id, turn) => {
                     receipt(db, &account, &text_param(&id), &text_param(&turn))
                 }
+                Self::Stop(_) => unreachable!("stop is a write"),
             }
         })
     }
@@ -503,13 +515,7 @@ fn items(
     let limit = number("limit", PAGE, 1)?.min(PAGE);
     thread(db, account, id)?;
     let params = &[account, id];
-    let high_water = integer_query(
-        db,
-        b"SELECT coalesce(max(seq),0) FROM crew_items WHERE account=? AND thread_id=?",
-        params,
-    )
-    .map_err(|_| crew_failure())?
-    .unwrap_or_default();
+    let high_water = high_water(db, account, id)?;
     let after = if after < 0 {
         high_water.saturating_sub(limit)
     } else {
@@ -534,6 +540,16 @@ fn items(
         items,
         turns: turns.into_iter().map(Turn::view).collect(),
     })
+}
+
+fn high_water(db: &mut Handle, account: &[u8], id: &[u8]) -> Result<i64, Failure> {
+    integer_query(
+        db,
+        b"SELECT coalesce(max(seq),0) FROM crew_items WHERE account=? AND thread_id=?",
+        &[account, id],
+    )
+    .map_err(|_| crew_failure())?
+    .ok_or_else(crew_failure)
 }
 
 struct Turn {

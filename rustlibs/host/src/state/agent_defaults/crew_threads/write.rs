@@ -51,14 +51,11 @@ impl<'de> Deserialize<'de> for Edit {
     }
 }
 
-// Read and validate the body before taking the writer lock. Check the same
-// caller again inside the transaction that assigns ownership and writes rows.
-pub(super) fn save(
+fn write_body(
     db: &mut Handle,
     request: &mut Request,
     hash: Option<&[u8; 33]>,
-    id: Option<&str>,
-) -> Result<String, Failure> {
+) -> Result<(Vec<u8>, Vec<u8>), Failure> {
     let caller = transaction(db, false, |db| account(db, hash))?;
     let mut body = Vec::new();
     request
@@ -69,21 +66,62 @@ pub(super) fn save(
     if body.len() as u64 > MAX_BODY {
         return Err(INVALID);
     }
+    Ok((caller, body))
+}
+
+fn same_account(db: &mut Handle, hash: Option<&[u8; 33]>, caller: &[u8]) -> Result<(), Failure> {
+    if account(db, hash)? != caller {
+        return Err(NOT_FOUND);
+    }
+    Ok(())
+}
+
+fn local_thread(db: &mut Handle, account: &[u8], id: &[u8], node: &str) -> Result<Thread, Failure> {
+    let thread = thread(db, account, id)?;
+    if !thread.node_id.is_empty() && thread.node_id != node {
+        return Err(OFFLINE);
+    }
+    Ok(thread)
+}
+
+fn adopt(
+    db: &mut Handle,
+    account: &[u8],
+    id: &[u8],
+    node: &[u8],
+    thread: &Thread,
+) -> Result<(), Failure> {
+    if thread.node_id.is_empty() {
+        mutate(
+            db,
+            &[
+                b"UPDATE crew_threads SET node_id=? WHERE account=? AND id=? AND node_id=''",
+                node,
+                account,
+                id,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+// Read and validate the body before taking the writer lock. Check the same
+// caller again inside the transaction that assigns ownership and writes rows.
+pub(super) fn save(
+    db: &mut Handle,
+    request: &mut Request,
+    hash: Option<&[u8; 33]>,
+    id: Option<&str>,
+) -> Result<String, Failure> {
+    let (account, body) = write_body(db, request, hash)?;
     let edit = serde_json::from_slice::<Option<Edit>>(&body)
         .map(Option::unwrap_or_default)
         .map_err(|_| INVALID);
     transaction(db, true, |db| {
-        let account = account(db, hash)?;
-        if account != caller {
-            return Err(NOT_FOUND);
-        }
+        same_account(db, hash, &account)?;
         let node = local_node(db)?;
         let mut thread = if let Some(id) = id {
-            let thread = thread(db, &account, &text_param(id))?;
-            if !thread.node_id.is_empty() && thread.node_id != node {
-                return Err(OFFLINE);
-            }
-            thread
+            local_thread(db, &account, &text_param(id), &node)?
         } else {
             Thread::default()
         };
@@ -138,17 +176,8 @@ pub(super) fn save(
             return Err(CONFLICT);
         }
         let id = text_param(&thread.id);
-        if !creating && thread.node_id.is_empty() {
-            // Legacy adoption and capture must roll back with any invalid roster edit.
-            mutate(
-                db,
-                &[
-                    b"UPDATE crew_threads SET node_id=? WHERE account=? AND id=? AND node_id=''",
-                    &text_param(&node),
-                    &account,
-                    &id,
-                ],
-            )?;
+        if !creating {
+            adopt(db, &account, &id, &text_param(&node), &thread)?;
         }
         thread.node_id = node;
         let current = Thread::members(db, &[&account, &id])?;
@@ -166,13 +195,7 @@ pub(super) fn save(
         if !agents.contains(&thread.lead) {
             return Err(INVALID);
         }
-        let high = integer_query(
-            db,
-            b"SELECT coalesce(max(seq),0) FROM crew_items WHERE thread_id=? AND account=?",
-            &[&id, &account],
-        )
-        .map_err(|_| crew_failure())?
-        .unwrap_or_default();
+        let high = high_water(db, &account, &id)?;
         if !(0..=high).contains(&thread.summary_through) {
             return Err(INVALID);
         }
@@ -182,19 +205,154 @@ pub(super) fn save(
         if creating {
             mutate(db, &[b"INSERT INTO crew_threads(spec,id,account,created_at,node_id) VALUES(?,?,?,?,?)", &spec, &id, &account, &integer(thread.created_ms), &text_param(&thread.node_id)])?;
         } else {
-            mutate(
-                db,
-                &[
-                    b"UPDATE crew_threads SET spec=? WHERE account=? AND id=?",
-                    &spec,
-                    &account,
-                    &id,
-                ],
-            )?;
+            update_spec(db, &account, &id, &spec)?;
         }
         thread.enrich(db, &account)?;
         render(&thread)
     })
+}
+
+pub(super) fn stop(
+    db: &mut Handle,
+    request: &mut Request,
+    hash: Option<&[u8; 33]>,
+    id: &str,
+    archive: bool,
+) -> Result<(), Failure> {
+    let (account, _) = write_body(db, request, hash)?;
+    let id = text_param(id);
+    transaction(db, true, |db| {
+        same_account(db, hash, &account)?;
+        let node = local_node(db)?;
+        let mut thread = local_thread(db, &account, &id, &node)?;
+        let node = text_param(&node);
+        adopt(db, &account, &id, &node, &thread)?;
+        if thread.archived_ms != 0 {
+            return Ok(());
+        }
+        // A running claim may be launching its chat. A waiting turn can still
+        // be draining the prompt that asked its question.
+        if worker_required(db, &account, &id, &node)? {
+            return Err(CONFLICT);
+        }
+        let now = now_ms()?;
+        mutate(db, &[
+            b"UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,
+                '$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND thread_id=?
+                AND json_extract(execution,'$.status') IN ('queued','needs_you')",
+            &integer(now), &account, &id,
+        ])?;
+        stop_notice(db, &account, &id)?;
+        if archive {
+            thread.archived_ms = now;
+            thread.rev = revision(thread.rev)?;
+            update_spec(db, &account, &id, &spec(&thread)?)?;
+        }
+        Ok(())
+    })
+}
+
+fn worker_required(
+    db: &mut Handle,
+    account: &[u8],
+    id: &[u8],
+    node: &[u8],
+) -> Result<bool, Failure> {
+    let active = integer_query(db, b"SELECT EXISTS(
+        SELECT 1 FROM crew_turns t WHERE t.account=?1 AND t.thread_id=?2 AND (
+            json_extract(t.execution,'$.status')='running'
+            OR (json_extract(t.execution,'$.status')='needs_you' AND (
+                EXISTS (SELECT 1 FROM sessions s WHERE s.node_id=?3 AND s.ended_at=0
+                    AND CASE WHEN json_valid(s.crew_link) THEN
+                        json_extract(s.crew_link,'$.turn_chat')=1 AND json_extract(s.crew_link,'$.thread_id')=?2 END)
+                OR (coalesce(json_extract(t.execution,'$.session_id'),'')<>'' AND NOT EXISTS (
+                    SELECT 1 FROM sessions s WHERE s.id=json_extract(t.execution,'$.session_id')
+                    AND s.node_id=?3 AND s.ended_at>0
+                    AND CASE WHEN json_valid(s.started_by) THEN json_extract(s.started_by,'$.incarnation')=?1 END
+                    AND CASE WHEN json_valid(s.crew_link) THEN
+                        json_extract(s.crew_link,'$.turn_chat')=1 AND json_extract(s.crew_link,'$.thread_id')=?2
+                        AND json_extract(s.crew_link,'$.agent_id')=t.agent_id END))
+            ))
+        ))", &[account, id, node]).map_err(|_| crew_failure())?;
+    Ok(active == Some(1))
+}
+
+fn stop_notice(db: &mut Handle, account: &[u8], id: &[u8]) -> Result<(), Failure> {
+    let Some(notice) = rows(
+        db,
+        &format!(
+            "{ITEM} AND kind='notice' AND (op_id LIKE 'cap:%'
+        OR op_id LIKE 'stopped:%') ORDER BY seq DESC LIMIT 1"
+        ),
+        &[account, id],
+        11,
+        scan_item,
+    )?
+    .pop() else {
+        return Ok(());
+    };
+    if !notice.op_id.starts_with("cap:") {
+        return Ok(());
+    }
+    let by_op = format!("{ITEM} AND op_id=?");
+    if !rows(
+        db,
+        &by_op,
+        &[account, id, &text_param(&format!("continue:{}", notice.id))],
+        11,
+        scan_item,
+    )?
+    .is_empty()
+    {
+        return Ok(());
+    }
+    let op_id = format!("stopped:{}", notice.id);
+    if op_id.len() > 256 {
+        return Err(INVALID);
+    }
+    const BODY: &str = r#"{"text":"Stopped"}"#;
+    let op_id = text_param(&op_id);
+    if let Some(prior) = rows(db, &by_op, &[account, id, &op_id], 11, scan_item)?.pop() {
+        if prior.kind == "notice"
+            && prior.author_kind == "system"
+            && prior.author_id.is_empty()
+            && prior.reply_to == 0
+            && prior.to.as_ref().is_none_or(Vec::is_empty)
+            && prior.body.get() == BODY
+        {
+            return Ok(());
+        }
+        return Err(CONFLICT);
+    }
+    let seq = high_water(db, account, id)?
+        .checked_add(1)
+        .ok_or(CONFLICT)?;
+    mutate(
+        db,
+        &[
+            b"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,op_id)
+            VALUES(?,?,?,?,?,'system','notice',?,?)",
+            id,
+            &integer(seq),
+            &text_param(&new_id()?),
+            account,
+            &integer(now_ms()?),
+            &text_param(BODY),
+            &op_id,
+        ],
+    )
+}
+
+fn update_spec(db: &mut Handle, account: &[u8], id: &[u8], spec: &[u8]) -> Result<(), Failure> {
+    mutate(
+        db,
+        &[
+            b"UPDATE crew_threads SET spec=? WHERE account=? AND id=?",
+            spec,
+            account,
+            id,
+        ],
+    )
 }
 
 fn roster(
