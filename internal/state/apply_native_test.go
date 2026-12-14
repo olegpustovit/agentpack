@@ -233,14 +233,16 @@ func TestNativeArchiveReadsAndPruneRollback(t *testing.T) {
 			}
 			checkRollback()
 			executeSQL(t, s, `UPDATE sync_meta SET applying=1; UPDATE sessions SET conversation_state='idle'; UPDATE sync_meta SET applying=0`)
-			executeSQL(t, s, `CREATE TRIGGER reject_prune_cursor BEFORE INSERT ON sync_source_cursors
-				WHEN EXISTS(SELECT 1 FROM archive_edits) AND NOT EXISTS(SELECT 1 FROM conversation_events)
-				BEGIN SELECT RAISE(ABORT,'prune cursor fault'); END`)
-			if rejected, err := s.Replicator().ApplyPage(ctx, page, origin, 1); err == nil || !strings.Contains(err.Error(), "prune cursor fault") {
-				t.Fatalf("expected failure after journal and prune: %v %v", rejected, err)
+			for _, statement := range []string{"BEFORE UPDATE OF hlc ON sync_meta", "BEFORE INSERT ON sync_source_cursors"} {
+				executeSQL(t, s, "CREATE TRIGGER reject_prune "+statement+`
+					WHEN EXISTS(SELECT 1 FROM archive_edits) AND NOT EXISTS(SELECT 1 FROM conversation_events)
+					BEGIN SELECT RAISE(ABORT,'prune apply fault'); END`)
+				if rejected, err := s.Replicator().ApplyPage(ctx, page, origin, 1); err == nil || !strings.Contains(err.Error(), "prune apply fault") {
+					t.Fatalf("expected %s to fail after journal and prune: %v %v", statement, rejected, err)
+				}
+				checkRollback()
+				executeSQL(t, s, "DROP TRIGGER reject_prune")
 			}
-			checkRollback()
-			executeSQL(t, s, "DROP TRIGGER reject_prune_cursor")
 			home := s.home
 			crewOK(t, s.Close())
 			t.Setenv("AGENTPACK_IMPL_DB", mode.after)

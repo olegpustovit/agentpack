@@ -66,7 +66,7 @@ type dbLibrary struct {
 	pageTransaction, collectTombstones, typedArchiveJournal                 bool
 	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
 	typedCrewThreadOwner, legacyIncarnation, archiveReads                   bool
-	crewMemoryDecision                                                      bool
+	crewMemoryDecision, batchTransaction                                    bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -151,6 +151,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.legacyIncarnation = info.minor >= 14 && info.caps&(1<<24) != 0
 	lib.archiveReads = info.minor >= 15 && info.caps&(1<<25) != 0
 	lib.crewMemoryDecision = info.minor >= 16 && info.caps&(1<<26) != 0
+	lib.batchTransaction = lib.pageTransaction && info.minor >= 17 && info.caps&(1<<27) != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -230,6 +231,7 @@ const (
 	dbReadPruneBody       = 54
 	dbReadArchiveGuard    = 55
 	dbReadCrewMemoryWin   = 56
+	dbApplyBatchTx        = 57
 )
 
 type dbConnector struct {
@@ -459,6 +461,14 @@ func (c *dbConn) callPageTx(ctx context.Context, action string) error {
 func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
 	if err := c.checkTx(); err != nil {
 		return nil, err
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyBatchTx && c.lib.batchTransaction {
+		input, err := dbParameters([][]byte{[]byte(query)}, args)
+		if err != nil {
+			return nil, err
+		}
+		_, err = c.call(ctx, dbApplyBatchTx, input, false)
+		return dbResult{}, err
 	}
 	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbTypedArchiveJournal && c.lib.typedArchiveJournal {
 		input, err := dbParameters([][]byte{nil}, args)

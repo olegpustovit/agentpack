@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -478,16 +479,37 @@ func (r *Replicator) reconcileReplay(ctx context.Context, tx *sql.Tx, batch int6
 // A savepoint lets a guarded batch remain in the durable relay log without
 // exposing a partially applied transaction.
 func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch []receivedChange, rejected *[]RejectedChange) (visible, relay []receivedChange, result error) {
-	if _, err := tx.ExecContext(ctx, "SAVEPOINT apply_batch"); err != nil {
+	driver, native := r.s.DB.Driver().(dbConnector)
+	nativeBatch := native && driver.lib.batchTransaction && ctx.Value(dbPageTransactionKey{}) == true
+	begin, batchCtx := "SAVEPOINT apply_batch", ctx
+	if nativeBatch {
+		begin, batchCtx = "BEGIN", withDBOp(ctx, dbApplyBatchTx)
+	}
+	if _, err := tx.ExecContext(batchCtx, begin); err != nil {
 		return nil, nil, err
 	}
+	var high int64
 	defer func() {
-		if result != nil {
-			_, err := tx.ExecContext(ctx, "ROLLBACK TO apply_batch")
-			result = errors.Join(result, err)
+		var cleanup error
+		if nativeBatch {
+			if result == nil {
+				_, cleanup = tx.ExecContext(batchCtx, "RELEASE", high)
+			} else {
+				_, cleanup = tx.ExecContext(batchCtx, "ROLLBACK")
+			}
+		} else {
+			if result != nil {
+				_, cleanup = tx.ExecContext(ctx, "ROLLBACK TO apply_batch")
+			}
+			_, err := tx.ExecContext(ctx, "RELEASE apply_batch")
+			cleanup = errors.Join(cleanup, err)
 		}
-		_, err := tx.ExecContext(ctx, "RELEASE apply_batch")
-		result = errors.Join(result, err)
+		// Only a successful rollback may turn a failed batch into a deferred one.
+		if cleanup != nil && (errors.Is(result, ErrArchivePending) || errors.Is(result, errOwnerPending)) {
+			result = fmt.Errorf("rollback deferred replication batch: %w", cleanup)
+			return
+		}
+		result = errors.Join(result, cleanup)
 	}()
 	var rejects []RejectedChange
 	// An older Main can relay its verified prune after another Main rewrote
@@ -516,7 +538,6 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 			ordered = append(ordered, c)
 		}
 	}
-	var high int64
 	for _, c := range ordered {
 		c.pruneProven = proofs[string(c.PK)]
 		if c.Table == "sessions" && c.Column == "archived_at" {
@@ -552,7 +573,7 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 	// Relay in the source order; archive prioritization is only a local apply detail.
 	slices.SortFunc(relay, func(a, b receivedChange) int { return a.order - b.order })
 
-	if high > 0 {
+	if high > 0 && !nativeBatch {
 		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMergeHLC), "UPDATE sync_meta SET hlc=max(hlc,?) WHERE id=1", high); err != nil {
 			return nil, nil, err
 		}

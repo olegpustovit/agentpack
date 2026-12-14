@@ -45,6 +45,8 @@ func TestApplyPageRollsBackBeforeCursorAndSignal(t *testing.T) {
 	}{
 		{"capture entry", "BEFORE UPDATE OF applying ON sync_meta WHEN OLD.applying=0 AND NEW.applying=1",
 			"INSERT INTO test_page_child VALUES (NULL); SELECT RAISE(FAIL,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
+		{"batch HLC", "BEFORE UPDATE OF hlc ON sync_meta WHEN EXISTS(SELECT 1 FROM mesh_settings WHERE key='atomic')",
+			"SELECT RAISE(ABORT,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
 		{"quarantine", "BEFORE INSERT ON sync_quarantine WHEN (SELECT count(*) FROM sync_log)>0",
 			"SELECT RAISE(ABORT,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
 		{"cursor", "BEFORE INSERT ON sync_source_cursors WHEN (SELECT count(*) FROM sync_quarantine)=2",
@@ -163,6 +165,57 @@ func TestApplyPageTransactionRequiresFinalization(t *testing.T) {
 	}
 	if err := store.DB.QueryRowContext(ctx, "SELECT applying FROM sync_meta").Scan(&applying); err != nil || applying != 0 {
 		t.Fatalf("capture after page = %d, want 0: %v", applying, err)
+	}
+}
+
+func TestNativeApplyBatchTransaction(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.batchTransaction {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_BATCH_TX") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native batch transaction control")
+		}
+		t.Skip("native batch transaction control unavailable")
+	}
+	s := originStore(t, "receiver")
+	ctx := context.WithValue(t.Context(), dbPageTransactionKey{}, true)
+	batch := withDBOp(ctx, dbApplyBatchTx)
+	finish := withDBOp(ctx, dbApplyFinishPage)
+	if _, err := s.DB.ExecContext(batch, "BEGIN"); err == nil {
+		t.Fatal("batch began outside a replication page")
+	}
+	exec := func(tx *sql.Tx, ctx context.Context, action string, args ...any) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, action, args...)
+		crewOK(t, err)
+	}
+	err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+		exec(tx, batch, "BEGIN")
+		exec(tx, ctx, "INSERT INTO mesh_settings VALUES ('kept','value')")
+		if _, err := tx.ExecContext(batch, "BEGIN"); err == nil {
+			t.Fatal("nested batch began")
+		}
+		if _, err := tx.ExecContext(finish, "", false, nil, 0); err == nil || !strings.Contains(err.Error(), "closed batch") {
+			t.Fatalf("page finalization with an open batch: %v", err)
+		}
+		if _, err := tx.ExecContext(batch, "RELEASE", -1); err == nil {
+			t.Fatal("batch accepted a negative HLC")
+		}
+		exec(tx, batch, "RELEASE", 9)
+		exec(tx, batch, "BEGIN")
+		exec(tx, ctx, "INSERT INTO mesh_settings VALUES ('discarded','value')")
+		exec(tx, ctx, "UPDATE sync_meta SET hlc=12 WHERE id=1")
+		exec(tx, batch, "ROLLBACK")
+		exec(tx, finish, "", false, nil, 0)
+		if _, err := tx.ExecContext(batch, "BEGIN"); err == nil {
+			t.Fatal("batch began after page finalization")
+		}
+		return nil
+	})
+	crewOK(t, err)
+	var key string
+	var rows, applying, hlc int
+	crewOK(t, s.Reader.QueryRow("SELECT key, count(*), applying, hlc FROM mesh_settings, sync_meta").Scan(&key, &rows, &applying, &hlc))
+	if key != "kept" || rows != 1 || applying != 0 || hlc != 9 {
+		t.Fatalf("key=%q rows=%d applying=%d HLC=%d", key, rows, applying, hlc)
 	}
 }
 

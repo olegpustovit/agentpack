@@ -295,6 +295,30 @@ injects a clock-write failure after the forget wins, and verifies that the
 pin, clock and position roll back together. The retry preserves the exact
 relay bytes, and later pin delivery cannot restore the forgotten memory.
 
+## Phase 2 apply-batch transaction lifecycle (2026-12-14)
+
+DB ABI 1.17 capability bit 27 adds op 57. Within an op 45 page it opens the
+batch savepoint, rolls back a held batch, or merges the highest accepted HLC
+and releases the savepoint in one call. Op 44 requires the savepoint to be
+closed. Go still orders and authorizes changes, determines when to defer a
+batch, and publishes post-commit notifications. The opt-in apply setting
+and Go fallback for earlier pins continue to select the respective paths.
+
+The audit of the opted-in apply path at ABI 1.16 found raw SQL for the
+batch savepoint lifecycle and the empty-origin-page probe. The probe still
+reads the origin position and the deferred queue before opening a writer
+transaction. The HLC merge already had a typed statement and now runs in
+op 57. The in-transaction reserve, deferred replay, conflict and ownership
+decisions, archive guards and writes, row and clock mutations, relay append,
+and page finalization all use typed DB operations on the current native path.
+
+The strict fixture checks the savepoint lifecycle and verifies that rolling
+back one batch preserves an earlier batch's writes and HLC. A second fixture
+injects a merge failure before the page advances its cursor or notifies
+observers. The mixed archive fixture checks the same failure after a journal
+write and prune, then reopens with the other backend and compares the relay
+bytes against the incoming page. Wire and schema versions stay the same.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

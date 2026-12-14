@@ -199,7 +199,10 @@ pub(crate) unsafe fn persist_batch(db: *mut Db, args: &[ApBuf]) -> Result<(), Ve
 
 pub(super) enum PageTransaction {
     Idle,
-    Applying(HashMap<String, FieldSchema>),
+    Applying {
+        schema: HashMap<String, FieldSchema>,
+        batch_open: bool,
+    },
     Finalized,
 }
 
@@ -210,7 +213,10 @@ impl PageTransaction {
             b"BEGIN" if !active => {
                 *self = Self::Idle;
                 run(db, b"BEGIN IMMEDIATE", &[], None)?;
-                *self = Self::Applying(HashMap::new());
+                *self = Self::Applying {
+                    schema: HashMap::new(),
+                    batch_open: false,
+                };
                 run(db, b"UPDATE sync_meta SET applying=1 WHERE id=1", &[], None)
             }
             b"BEGIN" => Err(b"replication page requires an idle connection".to_vec()),
@@ -230,6 +236,37 @@ impl PageTransaction {
             _ => Err(b"invalid replication page transaction action".to_vec()),
         }
     }
+
+    pub(super) unsafe fn control_batch(
+        &mut self,
+        db: *mut Db,
+        action: &[u8],
+        args: &[ApBuf],
+    ) -> Result<(), Vec<u8>> {
+        let Self::Applying { batch_open, .. } = self else {
+            return Err(b"batch requires an applying replication page".to_vec());
+        };
+        if sqlite3_get_autocommit(db) != 0 {
+            return Err(b"batch requires an active write transaction".to_vec());
+        }
+        match (action, args, *batch_open) {
+            (b"BEGIN", [], false) => {
+                run(db, b"SAVEPOINT apply_batch", &[], None)?;
+                *batch_open = true;
+                return Ok(());
+            }
+            (b"RELEASE", [high], true) => match integer(high) {
+                Some(0) => (),
+                Some(high) if high > 0 => run(db, statement(25).unwrap().as_bytes(), args, None)?,
+                _ => return Err(b"invalid replication batch HLC".to_vec()),
+            },
+            (b"ROLLBACK", [], true) => run(db, b"ROLLBACK TO apply_batch", &[], None)?,
+            _ => return Err(b"invalid replication batch transaction action".to_vec()),
+        }
+        run(db, b"RELEASE apply_batch", &[], None)?;
+        *batch_open = false;
+        Ok(())
+    }
 }
 
 pub(super) unsafe fn finish_page(
@@ -239,6 +276,15 @@ pub(super) unsafe fn finish_page(
 ) -> Result<(), Vec<u8>> {
     if sqlite3_get_autocommit(db) != 0 {
         return Err(b"page finalization requires a transaction".to_vec());
+    }
+    if matches!(
+        page,
+        PageTransaction::Applying {
+            batch_open: true,
+            ..
+        }
+    ) {
+        return Err(b"page finalization requires a closed batch".to_vec());
     }
     let [origin, source, next, rejected @ ..] = args else {
         return Err(b"missing page finalization arguments".to_vec());
@@ -280,7 +326,7 @@ pub(super) unsafe fn finish_page(
         run(db, statement(cursor).unwrap().as_bytes(), &params, None)?;
     }
     run(db, b"UPDATE sync_meta SET applying=0 WHERE id=1", &[], None)?;
-    if matches!(page, PageTransaction::Applying(_)) {
+    if matches!(page, PageTransaction::Applying { .. }) {
         *page = PageTransaction::Finalized;
     }
     Ok(())
@@ -794,7 +840,7 @@ pub(crate) unsafe fn apply_typed_field(
     // The writer lock keeps the schema stable for the lifetime of an apply page.
     let uncached;
     let schema = match page {
-        PageTransaction::Applying(cache) => match cache.entry(table_name.to_owned()) {
+        PageTransaction::Applying { schema, .. } => match schema.entry(table_name.to_owned()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(FieldSchema::read(db, table, table_name)?),
         },

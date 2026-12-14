@@ -34,6 +34,7 @@
 //! Capability bit 24 adds the legacy account incarnation lookup (op 52).
 //! Capability bit 25 adds archive replication reads (ops 53–55).
 //! Capability bit 26 adds Crew memory conflict arbitration (op 56).
+//! Capability bit 27 adds replication batch transaction control (op 57).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -196,8 +197,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 16;
-    (*out).caps = 0x7ffffff;
+    (*out).abi_minor = 17;
+    (*out).caps = 0xfffffff;
     ERR_OK
 }
 
@@ -228,7 +229,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=51) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=51 | 57) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -334,6 +335,9 @@ pub unsafe extern "C" fn ap_db_call(
         }
         (51, Some([])) if !db.is_null() && nout == 2 => {
             replication::resolve_crew_thread_owner(db, &input[1..], &mut result)
+        }
+        (57, Some(action)) if !db.is_null() && nout == 1 => {
+            (*handle).page.control_batch(db, action, &input[1..])
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {

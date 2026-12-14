@@ -247,6 +247,12 @@ typedef struct {
    state. If both agree, the result follows field arbitration. The caller
    validates the incoming state and excludes blocked tombstones before lookup.
    Finalize the prepared statement as usual.
+   DB ABI 1.17 capability bit 27 advertises op 57 within an op 45 page.
+   With one error output, pass BEGIN or ROLLBACK with no parameters, or
+   RELEASE with the highest accepted typed HLC (0 if none). BEGIN opens one
+   batch savepoint. ROLLBACK discards its changes and closes it. RELEASE
+   merges a positive HLC and closes it. Close the batch before op 44.
+   If op 57 fails, roll back the enclosing page with op 45.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),
