@@ -56,3 +56,80 @@ with access to the gateway address space. The native result therefore falls
 short of the cap and isolation gate. The experiment is standalone and the
 gateway continues to use wazero. Native tool-bridge performance and
 platforms other than Linux amd64 were outside this measurement.
+
+## Linux child process follow-up
+
+This fixed return-42 fixture loads the gateway's actual prelude, starts its
+async entry point, drains the promise queue, and returns the result through a
+pipe. Every iteration includes process creation, applying limits, request and
+reply I/O, and waiting for process exit. Only the finish callback is bound.
+The shipping wazero benchmark runs the same return cell with the full bridge.
+
+Linux amd64, Core i9-12900K, GCC 13.3.0. Five samples of at least 250 ms each.
+
+| Return-42 cell | Median | Sample range |
+|---|---:|---:|
+| QuickJS-NG child | 1.271 ms | 1.207–1.283 ms |
+| Shipping wazero gateway cell | 5.782 ms | 5.548–11.025 ms |
+
+The child applies a hard and soft 96 MiB Linux address-space cap before
+reading the request. The 64 MiB QuickJS heap limit sits within that cap. A
+separate request tests the OS cap by asking the C allocator for 128 MiB and
+requiring ENOMEM. The address-space cap includes executable mappings, native
+stack and allocations made outside QuickJS. The wazero limit covers 64 MiB
+of guest linear memory. These are different ceilings. The parent gives each
+child a two-second benchmark deadline and waits for it to exit.
+
+Process separation protects the gateway's address space. The native child
+still runs with the launcher's OS identity. Clearing the environment and
+using a scratch working directory leaves filesystem and network permissions
+intact. Omitting QuickJS native modules limits the JS API surface. It leaves
+OS resources accessible to native code in the child. Matching wazero would
+require OS confinement on every supported platform and a broker that retains
+the existing actor, authorization, cancellation, and bridge-budget rules.
+Only the Linux memory probe and the fixed no-tool cell were exercised.
+Production continues to use wazero.
+
+Reuse the pinned QuickJS checkout above and run from the repository root:
+
+```sh
+ulimit -c 0
+(
+  cd rustlibs/codemode
+  cc -O3 -D_GNU_SOURCE -I.phase6/quickjs bench/child.c \
+    .phase6/quickjs/{quickjs,dtoa,libregexp,libunicode}.c -lm -pthread -o .phase6/child
+  python3 - <<'PY'
+import statistics
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+bench = Path.cwd()
+command = [bench / '.phase6/child', bench / '../../internal/gateway/mcp/code_runtime.js']
+with tempfile.TemporaryDirectory(dir=bench / '.phase6') as scratch:
+    def run(request, expected):
+        reply = subprocess.run(command, input=request, capture_output=True,
+                               cwd=scratch, env={}, timeout=2, check=True)
+        assert reply.stdout == expected and not reply.stderr, reply
+
+    run(b'limit\n', b'ENOMEM\n')
+    run(b'return\n', b'42\n')
+    samples = []
+    for _ in range(5):
+        start = time.perf_counter()
+        count = 0
+        while True:
+            run(b'return\n', b'42\n')
+            count += 1
+            elapsed = time.perf_counter() - start
+            if elapsed >= .25:
+                break
+        samples.append(elapsed * 1000 / count)
+    print(samples, 'median', statistics.median(samples), 'ms/cell')
+PY
+)
+GOMAXPROCS=2 go test ./internal/gateway/mcp \
+  -run 'TestCodeCellHardMemoryLimit|TestCodeModeSandboxGlobals' \
+  -bench '^BenchmarkCodeCell$/^return$' -benchtime=250ms -count=5
+```
