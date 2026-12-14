@@ -1,14 +1,27 @@
 use super::*;
-use crate::state::scan_bound_rows;
+use crate::state::{open_plain_read_only, scan_bound_rows};
 use browser_auth::{db_string, text_param};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use std::path::Path;
 
 const UNAVAILABLE: Failure = (404, "conversation unavailable");
+const ARCHIVE_ERROR: Failure = (503, "archive unavailable");
 const HISTORY_ERROR: Failure = (500, "conversation history unavailable");
 const SNAPSHOT_BYTES: usize = 4 << 20;
 const INITIAL_BYTES: usize = 256 << 10;
 const PAGE_BYTES: usize = 1 << 20;
+
+pub(super) struct ArchiveSource<'a> {
+    pub(super) home: &'a Path,
+    pub(super) library: &'a libraries::VerifiedLibrary,
+}
+
+struct Page {
+    since: i64,
+    before: i64,
+    stream: bool,
+}
 
 pub(super) fn path_id(path: &str) -> Option<&str> {
     saved_sessions::detail_path(path.strip_suffix("/conversation")?)
@@ -20,6 +33,7 @@ pub(super) fn read(
     id: &str,
     query: &[(String, String)],
     request: &Request,
+    archive: &ArchiveSource,
 ) -> Result<Reply, Failure> {
     transaction(db, false, |db| {
         let viewer = browser_auth::authenticate(db, hash, now_ms()?)
@@ -43,41 +57,103 @@ pub(super) fn read(
         if !node.is_empty() && node != info.node_id {
             return Err((400, "session belongs to another node"));
         }
+        let header = |name| {
+            request
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv(name))
+                .map(|h| h.value.as_str())
+                .unwrap_or_default()
+        };
+        let stream = argument("stream") == "1" || header("Accept").contains("text/event-stream");
+        let mut since = cursor(argument("since"));
+        if stream {
+            since = since.max(cursor(header("Last-Event-ID"))).min(i64::MAX - 1);
+        }
+        let span = Page {
+            since,
+            before: cursor(argument("before")),
+            stream,
+        };
+        let id = text_param(&id);
         if info.archived_at.is_some() {
-            return archive_unavailable(db);
+            return archived_page(db, &id, &span, archive);
         }
         if info.transport != "acp" {
             return Err(UNAVAILABLE);
         }
-        if argument("stream") == "1"
-            || request
-                .headers()
-                .iter()
-                .find(|h| h.field.equiv("Accept"))
-                .is_some_and(|h| h.value.as_str().contains("text/event-stream"))
-        {
+        if stream {
             return Err((501, "conversation streaming unavailable"));
         }
-        page(
-            db,
-            &id,
-            cursor(argument("since")),
-            cursor(argument("before")),
-        )
+        let metadata = conversation_metadata(db, &id)?;
+        page(db, &id, &span, metadata)
     })
 }
 
-fn archive_unavailable(db: &mut Handle) -> Result<Reply, Failure> {
-    let mut reply = error(503, "archive unavailable");
-    bound_rows(db, DB_PREPARE, b"SELECT coalesce((SELECT name FROM mesh_nodes WHERE node_id=main AND name<>''),main) FROM (SELECT coalesce((SELECT value FROM mesh_settings WHERE key='main_node'),'') AS main)", &[], 1, |row| {
-        let name = db_string(row)?;
-        if !name.chars().any(char::is_control) {
-            if let Ok(header) = Header::from_bytes("X-Agentpack-Archive-Main", name.as_bytes()) {
-                reply.add_header(header);
-            }
+fn archived_page(
+    db: &mut Handle,
+    id: &[u8],
+    span: &Page,
+    archive: &ArchiveSource,
+) -> Result<Reply, Failure> {
+    let mut role = None;
+    bound_rows(db, DB_PREPARE, b"SELECT coalesce((SELECT name FROM mesh_nodes WHERE node_id=main AND name<>''),main),
+        main<>'' AND main=node_id AND main=coalesce((SELECT value FROM mesh_settings WHERE key='archive_node'),'')
+        FROM (SELECT node_id,coalesce((SELECT value FROM mesh_settings WHERE key='main_node'),'') AS main FROM local_node WHERE id=1)",
+        &[], 2, |row| {
+            role = Some((db_string(row)?, sqlite_bool(row)?));
+            Ok(())
+        }).map_err(|_| ARCHIVE_ERROR)?;
+    let (main_name, local_ready) = role.ok_or(ARCHIVE_ERROR)?;
+    let mut reply = if local_ready {
+        read_local_archive(db, id, span, archive)
+            .unwrap_or_else(|_| error(ARCHIVE_ERROR.0, ARCHIVE_ERROR.1))
+    } else {
+        error(ARCHIVE_ERROR.0, ARCHIVE_ERROR.1)
+    };
+    if !main_name.chars().any(char::is_control) {
+        if let Ok(header) = Header::from_bytes("X-Agentpack-Archive-Main", main_name.as_bytes()) {
+            reply.add_header(header);
         }
-        Ok(())
-    }).map_err(|_| (503, "archive unavailable"))?;
+    }
+    Ok(reply)
+}
+
+fn read_local_archive(
+    db: &mut Handle,
+    id: &[u8],
+    span: &Page,
+    source: &ArchiveSource,
+) -> Result<Reply, Failure> {
+    // The Go gateway owns archive edit reconciliation and late-event migration.
+    let pending = integer_query(db, b"SELECT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?)
+        OR EXISTS(SELECT 1 FROM archive_edits a JOIN sessions s ON s.id=json_extract(a.edit,'$.session') WHERE s.archived_at>0)", &[id]).map_err(|_| ARCHIVE_ERROR)?;
+    if pending != Some(0) {
+        return Err(ARCHIVE_ERROR);
+    }
+    let path = std::path::absolute(source.home.join("archive.db")).map_err(|_| ARCHIVE_ERROR)?;
+    if !path
+        .symlink_metadata()
+        .map_err(|_| ARCHIVE_ERROR)?
+        .is_file()
+        || cfg!(windows) && path.to_str().is_none()
+    {
+        return Err(ARCHIVE_ERROR);
+    }
+    let metadata = conversation_metadata(db, id).map_err(|_| ARCHIVE_ERROR)?;
+    let mut archive = open_plain_read_only(source.library, &path).map_err(|_| ARCHIVE_ERROR)?;
+    exec(&mut archive, &[b"BEGIN"]).map_err(|_| ARCHIVE_ERROR)?;
+    let highest = integer_query(
+        &mut archive,
+        b"SELECT coalesce(max(seq),0) FROM conversation_events WHERE session_id=?",
+        &[id],
+    )
+    .map_err(|_| ARCHIVE_ERROR)?;
+    if highest != Some(metadata.0) || metadata.0 == 0 {
+        return Err(ARCHIVE_ERROR);
+    }
+    let reply = page(&mut archive, id, span, metadata).map_err(|_| ARCHIVE_ERROR)?;
+    exec(&mut archive, &[b"COMMIT"]).map_err(|_| ARCHIVE_ERROR)?;
     Ok(reply)
 }
 
@@ -98,14 +174,13 @@ fn cursor(value: &str) -> i64 {
     }
 }
 
-fn page(db: &mut Handle, id: &str, since: i64, before: i64) -> Result<Reply, Failure> {
-    let id = text_param(id);
+fn conversation_metadata(db: &mut Handle, id: &[u8]) -> Result<(i64, bool), Failure> {
     let mut metadata = None;
     bound_rows(
         db,
         DB_PREPARE,
         b"SELECT last_seq,conversation_truncated FROM sessions WHERE id=?",
-        &[&id],
+        &[id],
         2,
         |row| {
             metadata = Some((take_integer(row)?, sqlite_bool(row)?));
@@ -113,11 +188,24 @@ fn page(db: &mut Handle, id: &str, since: i64, before: i64) -> Result<Reply, Fai
         },
     )
     .map_err(|_| HISTORY_ERROR)?;
-    let (last_seq, recorded_loss) = metadata.ok_or(HISTORY_ERROR)?;
+    metadata.ok_or(HISTORY_ERROR)
+}
+
+fn page(
+    db: &mut Handle,
+    id: &[u8],
+    span: &Page,
+    (last_seq, recorded_loss): (i64, bool),
+) -> Result<Reply, Failure> {
+    let Page {
+        since,
+        before,
+        stream,
+    } = *span;
     let mut truncated = before == 0 && recorded_loss;
     let budget = if before > 0 {
         PAGE_BYTES
-    } else if since == 0 {
+    } else if since == 0 && !stream {
         INITIAL_BYTES
     } else {
         SNAPSHOT_BYTES
@@ -132,13 +220,13 @@ fn page(db: &mut Handle, id: &str, since: i64, before: i64) -> Result<Reply, Fai
     scan_bound_rows(db, DB_PREPARE,
         b"SELECT seq,length(CAST(body AS BLOB)), CASE WHEN length(CAST(body AS BLOB))<=? THEN body ELSE '' END
           FROM conversation_events WHERE session_id=? AND seq>? AND seq<? ORDER BY seq DESC",
-        &[&integer(SNAPSHOT_BYTES as i64), &id, &integer(since), &integer(upper)], 3,
+        &[&integer(SNAPSHOT_BYTES as i64), id, &integer(since), &integer(upper)], 3,
         SNAPSHOT_BYTES + 32, |row| {
             let seq = take_integer(row)?;
             let size = usize::try_from(take_integer(row)?).map_err(|_| "invalid event size")?;
             let size = size.saturating_add(1);
             // Go keeps a single large event readable so it can still act as a cursor.
-            if size > budget.saturating_sub(used) && !(lines.is_empty() && size <= SNAPSHOT_BYTES) {
+            if size > budget.saturating_sub(used) && !(!stream && lines.is_empty() && size <= SNAPSHOT_BYTES) {
                 truncated = true;
                 return Ok(false);
             }
@@ -149,20 +237,30 @@ fn page(db: &mut Handle, id: &str, since: i64, before: i64) -> Result<Reply, Fai
             }
             entry.payload = entry.payload.map(|payload| compact_payload(payload.get())).transpose()?;
             let line = serde_json::to_string(&entry).map_err(|_| "invalid stored conversation entry")?;
-            lines.push(saved_sessions::escape_json(&line));
+            lines.push((seq, saved_sessions::escape_json(&line)));
             used += size;
             Ok(true)
         }).map_err(|_| HISTORY_ERROR)?;
     let mut output = Vec::with_capacity(used);
-    for line in lines.into_iter().rev() {
+    for (seq, line) in lines.into_iter().rev() {
+        if stream {
+            output.extend(format!("id: {seq}\ndata: ").bytes());
+        }
         output.extend(line.bytes());
         output.push(b'\n');
+        if stream {
+            output.push(b'\n');
+        }
     }
-    let mut reply = add(
-        Response::from_data(output),
-        "Content-Type",
-        "application/x-ndjson",
-    );
+    if stream && truncated {
+        output.extend(b"event: truncated\n\n");
+    }
+    let mime = if stream {
+        "text/event-stream"
+    } else {
+        "application/x-ndjson"
+    };
+    let mut reply = add(Response::from_data(output), "Content-Type", mime);
     if truncated {
         reply = add(reply, "X-Agentpack-Truncated", "true");
     }

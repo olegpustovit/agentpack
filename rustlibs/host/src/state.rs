@@ -96,6 +96,13 @@ fn open_read_only(
     if library.info.caps & capabilities != capabilities {
         return Err("installed libap_db lacks the typed state reads capability".into());
     }
+    open_plain_read_only(&library, path)
+}
+
+fn open_plain_read_only(
+    library: &libraries::VerifiedLibrary,
+    path: &Path,
+) -> Result<Handle, String> {
     let mut db = library.allocate()?;
     execute(
         &mut db,

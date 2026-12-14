@@ -78,10 +78,13 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	}
 	seedSavedSessions(t, fixture, now)
 	seedConversations(t, fixture)
+	seedArchive(t, fixture, goHome, now)
 	if err := fixture.Close(); err != nil {
 		t.Fatal(err)
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	archivePath := filepath.Join(rustHome, "archive.db")
+	archiveDigest := sha256.Sum256(copyParityFile(t, filepath.Join(goHome, "archive.db"), archivePath, 0600))
 	binary := filepath.Join(root, filepath.Base(host))
 	copyParityFile(t, host, binary, 0700)
 	libName := map[string]string{"linux": "libap_db.so", "darwin": "libap_db.dylib", "windows": "libap_db.dll"}[runtime.GOOS]
@@ -135,7 +138,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	goURL, rustURL := "http://"+node.Address, strings.TrimSpace(address)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
-	type request struct{ method, cookie, body, origin, host, etag, path string }
+	type request struct{ method, cookie, body, origin, host, etag, path, accept, lastEventID, byteRange string }
 	type result struct {
 		status                                                                int
 		body, etag, cache, contentType, cookie, retry, truncated, archiveMain string
@@ -162,6 +165,15 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		}
 		if input.etag != "" {
 			r.Header.Set("If-None-Match", input.etag)
+		}
+		if input.accept != "" {
+			r.Header.Set("Accept", input.accept)
+		}
+		if input.lastEventID != "" {
+			r.Header.Set("Last-Event-ID", input.lastEventID)
+		}
+		if input.byteRange != "" {
+			r.Header.Set("Range", input.byteRange)
 		}
 		// These headers alone must not grant peer or owner authority.
 		r.Header.Set("X-Agentpack-Peer", "fake-node")
@@ -292,6 +304,60 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		}
 	}
 	compare(request{method: "HEAD", path: conversation, cookie: owner}, 200)
+	const archived = "/api/sessions/conversation-archived/conversation"
+	compare(request{method: "GET", path: archived}, 401)
+	compare(request{method: "GET", path: archived, cookie: member}, 404)
+	compare(request{method: "GET", path: archived, cookie: owner, etag: "*", byteRange: "bytes=0-5"}, 200)
+	archivePage := compare(request{method: "GET", path: archived + "?before=3&since=1", cookie: owner}, 200)
+	if archivePage.archiveMain != session.LocalHostname() || archivePage.truncated != "" || !strings.HasPrefix(archivePage.body, "{\"seq\":2,") || strings.Count(archivePage.body, "\n") != 1 {
+		t.Fatalf("unexpected archive page: %+v", archivePage)
+	}
+	stream := compare(request{method: "GET", path: archived + "?stream=1", cookie: owner, lastEventID: "2"}, 200)
+	if stream.contentType != "text/event-stream" || !strings.HasPrefix(stream.body, "id: 3\ndata: ") || !strings.HasSuffix(stream.body, "event: truncated\n\n") {
+		t.Fatalf("unexpected archive stream: %+v", stream)
+	}
+	compare(request{method: "GET", path: archived + "?before=3", cookie: owner, accept: "text/event-stream"}, 200)
+	compare(request{method: "HEAD", path: archived, cookie: owner}, 200)
+	archiveBytes, err := os.ReadFile(archivePath)
+	if err != nil || sha256.Sum256(archiveBytes) != archiveDigest {
+		t.Fatalf("archive bytes changed: %v", err)
+	}
+	// An unready archive or late local events must not expose older bodies or write archive.db.
+	rustStore, err := state.Open(rustHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rustStore.Close() })
+	for _, mutation := range []struct{ prepare, restore string }{
+		{"UPDATE mesh_settings SET value='other' WHERE key='archive_node'", "UPDATE mesh_settings SET value='parity-node' WHERE key='archive_node'"},
+		{"INSERT INTO conversation_events(session_id,seq,body) VALUES('conversation-archived',4,'{}')", "DELETE FROM conversation_events WHERE session_id='conversation-archived'"},
+		{`INSERT INTO archive_edits(id,edit) VALUES ('pending','{"session":"conversation-archived"}')`, "DELETE FROM archive_edits WHERE id='pending'"},
+	} {
+		if _, err := rustStore.DB.Exec(mutation.prepare); err != nil {
+			t.Fatal(err)
+		}
+		if reply := call(rustURL, request{method: "GET", path: archived, cookie: owner}); reply.status != 503 || reply.body != "archive unavailable\n" {
+			t.Fatalf("archive should pause: %+v", reply)
+		}
+		if _, err := rustStore.DB.Exec(mutation.restore); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parkedArchive := archivePath + ".fixture"
+	if err := os.Rename(archivePath, parkedArchive); err != nil {
+		t.Fatal(err)
+	}
+	if reply := call(rustURL, request{method: "GET", path: archived, cookie: owner}); reply.status != 503 || reply.archiveMain != session.LocalHostname() {
+		t.Fatalf("missing archive should pause: %+v", reply)
+	}
+	if _, err := os.Lstat(archivePath); !os.IsNotExist(err) {
+		t.Fatalf("archive read created a file: %v", err)
+	}
+	if err := os.Rename(parkedArchive, archivePath); err != nil {
+		t.Fatal(err)
+	}
+	compare(request{method: "GET", path: archived, cookie: owner}, 200)
+
 	compare(request{method: "GET", path: "/api/sessions/remote/conversation?node=some-peer", cookie: owner}, 404)
 	if got := call(rustURL, request{method: "GET", path: conversation + "?stream=1", cookie: owner}).status; got != 501 {
 		t.Fatalf("unsupported stream returned %d", got)
@@ -504,5 +570,37 @@ func seedConversations(t *testing.T, store *state.Store) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func seedArchive(t *testing.T, store *state.Store, home string, now time.Time) {
+	t.Helper()
+	owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-incarnation"}
+	info := session.SessionInfo{ID: "conversation-archived", ParentID: "public", Transport: "acp", StartedBy: owner, AccountPrivate: true}
+	if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("UPDATE sessions SET last_seq=3,conversation_truncated=1,ended_at=?,archived_at=? WHERE id=?", now.UnixNano(), now.UnixNano(), info.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node','parity-node'),('archive_node','parity-node') ON CONFLICT(key) DO UPDATE SET value=excluded.value"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("INSERT INTO mesh_nodes(node_id,name) VALUES ('parity-node',?)", session.LocalHostname()); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := state.OpenArchive(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = archive.Close() })
+	for seq := 1; seq <= 3; seq++ {
+		body := fmt.Sprintf(`{"seq":%d,"ts":27,"kind":"agent_message_chunk","payload":{"text":"archive <&>"}}`, seq)
+		if _, err := archive.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", info.ID, seq, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

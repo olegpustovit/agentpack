@@ -207,9 +207,13 @@ visibility and check the cookie and session in the same read transaction.
 The preview preserves the Go page budgets, including a single large event as a
 usable page cursor.
 
-Live SSE and archive reads remain with the Go gateway. In the preview a
-stream request returns 501, and an archived conversation returns 503 after
-its access check.
+Archived chats are read from the existing `archive.db` on the local gateway
+when it holds both the Main and archive roles. The same endpoint offers NDJSON
+and finite SSE replay, including `Last-Event-ID`. Archive reads require a
+complete tail and return 503 for a missing archive, an incomplete handover,
+or pending edits or late events that need reconciliation. The Go gateway owns
+reconciliation and proxying to a remote Main. Live SSE for unarchived chats
+remains with Go.
 
 ## Next gateway read candidate
 

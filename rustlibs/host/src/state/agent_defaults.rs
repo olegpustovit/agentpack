@@ -78,6 +78,10 @@ pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
     println!("{origin}");
+    let archive = conversation::ArchiveSource {
+        home: &home,
+        library: &library,
+    };
     let mut login_limits = browser_auth::LoginLimits::default();
     for mut request in server.incoming_requests() {
         let reply = route(
@@ -85,7 +89,7 @@ pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
             &mut db,
             &host,
             &origin,
-            &home,
+            &archive,
             &mut login_limits,
         )
         .unwrap_or_else(|(status, message)| error(status, message));
@@ -99,7 +103,7 @@ fn route(
     db: &mut Handle,
     host: &str,
     origin: &str,
-    home: &std::path::Path,
+    archive: &conversation::ArchiveSource,
     limits: &mut browser_auth::LoginLimits,
 ) -> Result<Reply, Failure> {
     let (endpoint, query) = {
@@ -164,7 +168,7 @@ fn route(
         return Err((403, "peer routing is unavailable"));
     }
     if endpoint == "/api/status" {
-        return browser_auth::status(db, request, home);
+        return browser_auth::status(db, request, archive.home);
     }
     let claimed = integer_query(
         db,
@@ -186,7 +190,7 @@ fn route(
     let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
     let session = browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
     if let Some(id) = conversation_id {
-        return conversation::read(db, &hash, id, &query, request);
+        return conversation::read(db, &hash, id, &query, request, archive);
     }
     if saved {
         let body = saved_sessions::read(db, &hash, detail, &query)?;
