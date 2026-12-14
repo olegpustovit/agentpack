@@ -230,6 +230,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Fetch dependencies for offline native parity tests
+        working-directory: rustlibs
+        run: cargo fetch --locked
       - name: Test Codex Windows credentials
         run: go test ./internal/harness/codex -count=1
       - name: Test full Windows package, launch and PowerShell suite
@@ -272,6 +275,9 @@ jobs:
         with:
           path: ~/.cache/agentpack-go/windows_amd64
           key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-windows_amd64
+      - name: Fetch dependencies for offline native parity tests
+        working-directory: rustlibs
+        run: cargo fetch --locked
       - uses: oven-sh/setup-bun@v2
         if: github.event_name != 'workflow_dispatch'
         with:
