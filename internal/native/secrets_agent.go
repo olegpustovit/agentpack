@@ -35,6 +35,7 @@ type agentSignInWire struct {
 func DecodeAgentSignIn(value []byte) (AgentSignIn, error) {
 	var wire agentSignInWire
 	if json.Unmarshal(value, &wire) != nil {
+		clear(wire.Data)
 		return AgentSignIn{}, errors.New("invalid agent sign-in")
 	}
 	return AgentSignIn{data: wire.Data, Rev: wire.Rev, Modified: wire.Modified, Node: wire.Node}, nil
@@ -51,12 +52,16 @@ func (s AgentSignIn) WriteLegacy(write func([]byte) error) error {
 }
 
 func (c SecretCodec) OpenAgentSignIn(record SecretRecord, key *[32]byte, envelope []byte) (AgentSignIn, error) {
-	body, err := c.Open(record, key, envelope)
+	var signIn AgentSignIn
+	_, err := c.openRecord(record, key, envelope, func(body []byte) error {
+		var err error
+		signIn, err = DecodeAgentSignIn(body)
+		return err
+	})
 	if err != nil {
 		return AgentSignIn{}, err
 	}
-	defer clear(body)
-	return DecodeAgentSignIn(body)
+	return signIn, nil
 }
 
 func (c SecretCodec) SealAgentSignIn(record SecretRecord, key *[32]byte, signIn AgentSignIn) (envelope []byte, signedIn bool, err error) {

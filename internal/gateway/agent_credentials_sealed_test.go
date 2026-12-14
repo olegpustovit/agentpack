@@ -149,6 +149,13 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 		t.Fatal("existing legacy sign-in did not round-trip")
 	}
 	provisionVaultFixture(t, peerHome, key)
+	tampered := initial
+	tampered.SignedIn = false
+	encoded, err := json.Marshal(tampered)
+	check(err)
+	if _, rejected, err := openSealedAgent(vaultCodec{codec: native.InstalledSecretCodec(), key: &key}, sealedID, encoded); err == nil || rejected.Present() {
+		t.Fatal("mismatched sealed metadata released a sign-in")
+	}
 	if installed, err := peer.syncAgentCredential(ctx, agent.Target, agent.Login, remote, "peer", false); err != nil || !installed {
 		t.Fatal("sealed sign-in was not installed", err)
 	}

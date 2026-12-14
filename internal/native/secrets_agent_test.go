@@ -46,6 +46,32 @@ func checkAgentSignInDelivery(t *testing.T, writer, reader SecretCodec) {
 	if signIn, err = reader.OpenAgentSignIn(record, &key, sealed); err != nil || signIn.Rev != 5 || signIn.Modified != 12 || signIn.Node != "peer" {
 		t.Fatalf("open previous-format sign-in: %v", err)
 	}
+	wrong = record
+	wrong.Revision++
+	if got, err := reader.OpenAgentSignIn(wrong, &key, sealed); err == nil || got.Present() {
+		t.Fatal("mismatched seal revision returned a credential")
+	}
+	for _, tc := range []struct {
+		name, body, data string
+		present, valid   bool
+	}{
+		{"legacy byte array", `{"data":[102,105,120],"rev":6,"modified":13}`, "fix", true, true},
+		{"sign-out", `{"rev":6,"modified":13}`, "", false, true},
+		{"wrong base64", `{"data":"%%%","rev":6,"modified":13}`, "", false, false},
+		{"decoded bytes followed by invalid metadata", `{"data":"Zml4","rev":false,"modified":13}`, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Write the legacy JSON bytes verbatim, including accepted older data shapes.
+			envelope, err := writer.Seal(record, &key, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := reader.OpenAgentSignIn(record, &key, envelope)
+			if (err == nil) != tc.valid || got.Present() != tc.present || !bytes.Equal(got.data, []byte(tc.data)) {
+				t.Fatalf("sealed sign-in reader changed behavior: %v", err)
+			}
+		})
+	}
 	path := filepath.Join(t.TempDir(), "auth.json")
 	write := func(body string) {
 		t.Helper()

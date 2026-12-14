@@ -171,7 +171,10 @@ Agent sign-ins use the existing renewed agent_credentials.value cell. A sealed
 cell retains the clear sign-in revision, publisher, timestamp, sign-in state,
 and provider expiry for listing. The authenticated payload binds the sign-in
 to the mesh scope, canonical harness/file key, and immutable seal revision.
-Sealed reads work through Go rollback. Metadata listing opens neither the key
+The sealed reader decodes the sign-in from the borrowed ABI v1 operation 4
+buffer. Rust wipes the decrypted JSON envelope on release. Go retains the
+decoded credential for harness validation and installation. Sealed reads work
+through Go rollback. Metadata listing opens neither the key
 nor sealed payload. Sign-out writes a newer authenticated empty sign-in, leaving
 other nodes' local files in place and requiring explicit sign-in to share again.
 Provider refresh and logout on a sealed row require the write fence before the
