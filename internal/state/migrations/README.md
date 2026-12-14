@@ -9,6 +9,15 @@ in `internal/state/fields.go` and update the UI's generated table list. Local
 tables stay outside the capture policy. The migration runner rebuilds capture
 triggers in the same schema transaction. Generated columns stay derived.
 
+The Rust DB embeds these numbered files and the generated fresh bootstrap
+policy. After changing capture, seed policy, or the Crew full-text indexes,
+regenerate the policy and run DB qualification.
+
+```sh
+AGENTPACK_UPDATE_DB_BOOTSTRAP=1 go test -count=1 ./internal/state -run '^TestFreshBootstrapPolicyMatchesGo$'
+make db-qualification
+```
+
 Migration 0059 keeps the materialized rows intact, converts retained archive
 keys, reclaims the old replication tables, and seeds the origin log and clocks
 in one transaction. Finish deferred archive versions on the previous release before

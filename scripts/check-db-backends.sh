@@ -37,14 +37,14 @@ test_backend() {
 
 set -- ./internal/state ./internal/session ./internal/obs ./internal/gateway ./internal/gateway/crew \
     ./internal/gateway/mcp ./internal/gateway/mesh ./internal/network ./internal/registry ./internal/cli
-AGENTPACK_LIB_DB="$repo/rustlibs/target/debug/$library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 CGO_ENABLED=0 \
+AGENTPACK_LIB_DB="$repo/rustlibs/target/debug/$library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_BOOTSTRAP=1 CGO_ENABLED=0 \
     test_backend native "$@"
 AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
     test_backend go "$@"
 
 if [ -n "$reports" ]; then
     for test in TestStatePoolsUseSelectedBackend TestNativeReplicationReadsMatchGo TestNativeApplyPersistenceMatchesGo \
-        TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo \
+        TestNativeBootstrapMatchesGo TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo \
         TestReplicatedFieldMutationRollsBack/go-to-native TestReplicatedFieldMutationRollsBack/native-to-go; do
         if ! jq -es --arg name "$test" 'any(.[]; .Test == $name and .Action == "pass")' "$reports/db-native.jsonl" >/dev/null; then
             echo "Required native DB case did not pass: $test" >&2

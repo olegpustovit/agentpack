@@ -32,13 +32,35 @@ The full dead-code target at base `906f2330` reports three pre-existing
 harness findings: `NativeLibraryName`, Claude `ProjectDir`, and OpenCode
 `adaptAgentLine`. They remain visible in `make ci-full` and pre-push. The
 warm result covers the selected smoke and checks on Linux. Full suite timing,
-cache-cold performance, and fresh native-host bootstrap parity remain open.
+cache-cold performance, and the full race suite remain open.
 
 ```sh
 AGENTPACK_IMPL_DB=go GOMAXPROCS=2 /usr/bin/time -p make host-smoke
 AGENTPACK_IMPL_DB=go GOMAXPROCS=2 /usr/bin/time -p make ci
 GOMAXPROCS=2 make db-qualification
 ```
+
+## Phase 2 native fresh state bootstrap (2026-12-14)
+
+DB ABI 1.2 capability bit 12 adds op 39. The Rust host passes one empty
+input buffer on a writable handle. The DB owns the schema transaction,
+checks the version under the write lock, and accepts a current schema
+without changing its identity. The numbered migrations are shared with Go.
+The embedded policy initializes the replication site, seeds the origin
+position, installs capture, and creates both Crew full-text indexes.
+
+Linux amd64 qualification covers concurrent initialization, exact SQLite
+schema parity, FTS inserts and queries, bidirectional replication with a
+Go peer, and Go reopening the new DB. Native unit tests inject failures
+during the policy and at commit, then exercise a successful retry through
+op 39. The DB qualification JSON requires a passing bootstrap case.
+
+The Linux browser parity test reached the fresh-state listener. A separate
+check with the candidate pin initialized a new home in 0.16 s wall time,
+reopened it with the same identity, and verified private file permissions.
+The published ABI 1.0 pin reopened the database and refused a fresh start
+before creating a home. macOS and Windows fresh-host qualification remains
+open.
 
 ## Phase 2 replicated field mutation (2026-12-14)
 

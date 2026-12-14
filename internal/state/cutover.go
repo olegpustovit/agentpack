@@ -91,13 +91,14 @@ func cutover(ctx context.Context, conn *sql.Conn, fields map[string]tableFields)
 	if len(site) != 16 {
 		return errors.New("invalid replication site")
 	}
-	return runMigrationPolicy(ctx, conn, legacySeedScripts(site, fields, obsolete))
+	siteSQL := "INSERT INTO sync_meta(id,site) VALUES (1,X'" + hex.EncodeToString(site) + "')"
+	return runMigrationPolicy(ctx, conn, legacySeedScripts(siteSQL, fields, obsolete))
 }
 
 // Stage CRR tombstones before reclaiming shadow tables, then seed live rows
 // and deletions before publishing the local origin position.
-func legacySeedScripts(site []byte, fields map[string]tableFields, obsolete []string) []schemaScript {
-	scripts := []schemaScript{{sql: []byte("INSERT INTO sync_meta(id,site) VALUES (1,X'" + hex.EncodeToString(site) + "')")},
+func legacySeedScripts(siteSQL string, fields map[string]tableFields, obsolete []string) []schemaScript {
+	scripts := []schemaScript{{sql: []byte(siteSQL)},
 		{sql: []byte(`CREATE TEMP TABLE legacy_deletes("table" TEXT NOT NULL,pk BLOB NOT NULL)`)}}
 	tables := slices.Sorted(maps.Keys(fields))
 	for _, table := range tables {

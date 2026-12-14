@@ -14,3 +14,4 @@ ap_abi = { path = "../ap_abi" }
 
 [build-dependencies]
 cc = "1.2.60"
+flate2 = "1.1.11"

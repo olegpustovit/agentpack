@@ -113,13 +113,7 @@ func migratePending(ctx context.Context, conn *sql.Conn, files []string, content
 		}
 		if current < 67 && latest >= 67 {
 			// Capture the backfill for replay, but order the field by account creation.
-			if err := runMigrationPolicy(ctx, conn, []schemaScript{{"backfill account incarnations", []byte(`UPDATE users SET incarnation='legacy:'||hex(json_array(email,created_at))
-			WHERE incarnation='' AND EXISTS(SELECT 1 FROM field_clock WHERE "table"='users' AND "column"='-row'
-			 AND pk=CAST(json_array(users.email) AS BLOB));
-			UPDATE field_clock AS incarnation SET (hlc,node)=(creation.hlc,creation.node)
-			FROM field_clock AS creation
-			WHERE incarnation."table"='users' AND incarnation."column"='incarnation'
-			 AND creation."table"='users' AND creation."column"='-row' AND creation.pk=incarnation.pk;`)}}); err != nil {
+			if err := runMigrationPolicy(ctx, conn, []schemaScript{{"backfill account incarnations", []byte(backfillAccountIncarnationsSQL)}}); err != nil {
 				return err
 			}
 		}
@@ -138,6 +132,14 @@ func migratePending(ctx context.Context, conn *sql.Conn, files []string, content
 	committed = true
 	return nil
 }
+
+const backfillAccountIncarnationsSQL = `UPDATE users SET incarnation='legacy:'||hex(json_array(email,created_at))
+			WHERE incarnation='' AND EXISTS(SELECT 1 FROM field_clock WHERE "table"='users' AND "column"='-row'
+			 AND pk=CAST(json_array(users.email) AS BLOB));
+			UPDATE field_clock AS incarnation SET (hlc,node)=(creation.hlc,creation.node)
+			FROM field_clock AS creation
+			WHERE incarnation."table"='users' AND incarnation."column"='incarnation'
+			 AND creation."table"='users' AND creation."column"='-row' AND creation.pk=incarnation.pk;`
 
 type schemaScript struct {
 	name string

@@ -18,6 +18,8 @@
 //! Capability bit 8 adds archive journal apply (op 35).
 //! Capability bit 9 adds deferred replay completion (op 36).
 //! Capability bit 10 adds conversation event apply (op 37).
+//! Capability bit 11 adds atomic replicated field mutations (op 38).
+//! Capability bit 12 adds fresh bootstrap (op 39) on a writable handle.
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -53,6 +55,7 @@ extern "C" {
         vfs: *const c_char,
     ) -> c_int;
     fn sqlite3_close(db: *mut Db) -> c_int;
+    fn sqlite3_db_readonly(db: *mut Db, name: *const c_char) -> c_int;
     fn sqlite3_busy_timeout(db: *mut Db, milliseconds: c_int) -> c_int;
     fn ap_sqlite_interruptible_busy(db: *mut Db);
     fn sqlite3_progress_handler(
@@ -178,8 +181,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 1;
-    (*out).caps = 0b1111_1111_1111;
+    (*out).abi_minor = 2;
+    (*out).caps = 0x1fff;
     ERR_OK
 }
 
@@ -209,7 +212,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=38) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=39) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -262,6 +265,9 @@ pub unsafe extern "C" fn ap_db_call(
                 &mut (*handle).field_reset_sql,
                 &mut result,
             )
+        }
+        (39, Some([])) if !db.is_null() && nin == 1 && nout == 1 => {
+            migrations::bootstrap(db, migrations::BOOTSTRAP_POLICY)
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {

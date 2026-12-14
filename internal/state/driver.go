@@ -61,7 +61,7 @@ type dbLibrary struct {
 	sessionOwner                                                            func(uint32, int64, int64, int64) int32
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
-	archiveJournal, completeReplay, eventApply, fieldWrite                  bool
+	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -131,6 +131,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.completeReplay = info.caps&512 != 0
 	lib.eventApply = info.caps&1024 != 0
 	lib.fieldWrite = info.minor >= 1 && info.caps&2048 != 0
+	lib.freshBootstrap = info.minor >= 2 && info.caps&4096 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -192,6 +193,7 @@ const (
 	dbApplyCompleteReplay = 36
 	dbApplyEvent          = 37
 	dbApplyField          = 38
+	dbBootstrap           = 39
 )
 
 type dbConnector struct {

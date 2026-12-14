@@ -129,7 +129,11 @@ unsafe fn prepare_query(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<State
     Ok(stmt)
 }
 
-unsafe fn query_integer(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<i64, Vec<u8>> {
+pub(super) unsafe fn query_integer(
+    db: *mut Db,
+    sql: &[u8],
+    args: &[ApBuf],
+) -> Result<i64, Vec<u8>> {
     let stmt = prepare_query(db, sql, args)?;
     match sqlite3_step(stmt.0) {
         SQLITE_ROW => (),

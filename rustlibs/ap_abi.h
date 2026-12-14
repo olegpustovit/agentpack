@@ -68,6 +68,11 @@ typedef struct {
    parameters and the mutation parameters. Success has an empty data buffer,
    or byte 1 if a row constraint rejected the mutation. A bookkeeping error
    requires rolling back the transaction.
+   DB ABI 1.2 capability bit 12 advertises op 39. Call on an open writable
+   handle outside a transaction with one empty input and one error output.
+   The operation owns the transaction and initializes an empty main database.
+   A current schema version is a no-op. Errors use the usual SQLite status
+   prefix and leave existing state intact.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),
