@@ -16,6 +16,8 @@ func TestOMPSettingsRoutesAndOverlay(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("OMP_PATH", filepath.Join(home, "no-omp")) // schema checks only; never the user's omp
 	g, origin := identityGateway(t, home, nil)
+	settings := &omp.NetworkSettings{}
+	g.options.AgentSettings = settings
 	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
 	testBrowserSession(t, g.auth, "member@example.com", "member")
 	handler := g.Handler()
@@ -50,7 +52,7 @@ func TestOMPSettingsRoutesAndOverlay(t *testing.T) {
 	if _, err := g.store.DB.Exec(`INSERT INTO omp_settings(key,value) VALUES ('edit.fuzzyMatch','false')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.omp.WriteOverlay(t.Context(), g.store.Reader); err != nil {
+	if err := settings.WriteOverlay(t.Context(), g.store.Reader); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(overlay); err != nil || string(data) != "edit:\n  fuzzyMatch: false\n  mode: patch\n" {
@@ -66,7 +68,7 @@ func TestOMPSettingsRoutesAndOverlay(t *testing.T) {
 	if code, _ := call("DELETE", "/api/omp/settings/modelRoles", "", "owner"); code != 200 {
 		t.Fatal("record reset", code)
 	}
-	if network, err := g.omp.Network(t.Context(), g.store.Reader); err != nil || network["modelRoles.smol"] != nil {
+	if network, err := settings.Network(t.Context(), g.store.Reader); err != nil || network["modelRoles.smol"] != nil {
 		t.Fatalf("role kept after its record was reset: %v, %v", network, err)
 	}
 	for _, key := range []string{"edit.mode", "edit.fuzzyMatch"} {

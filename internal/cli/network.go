@@ -17,6 +17,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/omp"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -407,7 +408,7 @@ func (runner Runner) serveGateway(ctx context.Context, home, executable, address
 			os.Setenv("PATH", mergePath(path, os.Getenv("PATH")))
 		}
 	}
-	options := gateway.GatewayOptions{Home: home, Address: address, PublicURL: os.Getenv("AGENTPACK_PUBLIC_URL"), Assets: gateway.WebAssets(), Version: Version}
+	options := gateway.GatewayOptions{AgentSettings: &omp.NetworkSettings{}, Home: home, Address: address, PublicURL: os.Getenv("AGENTPACK_PUBLIC_URL"), Assets: gateway.WebAssets(), Version: Version}
 	options.StageVaultReadiness = os.Getenv("AGENTPACK_STAGE_VAULT_READINESS") == "1"
 	options.Start = func(ctx context.Context, info session.SessionInfo, forkSessionID string) (string, error) {
 		return runner.startRemoteSession(ctx, home, executable, info, forkSessionID)

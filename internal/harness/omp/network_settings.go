@@ -141,8 +141,8 @@ func (c *NetworkSettings) Network(ctx context.Context, reader *sql.DB) (map[stri
 }
 
 // Run keeps the overlay that every OMP launch reads in step with replicated rows.
-func (c *NetworkSettings) Run(ctx context.Context, reader *sql.DB, interval time.Duration) {
-	ticker := time.NewTicker(interval)
+func (c *NetworkSettings) Run(ctx context.Context, reader *sql.DB) {
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
 		if err := c.WriteOverlay(ctx, reader); err != nil && ctx.Err() == nil {

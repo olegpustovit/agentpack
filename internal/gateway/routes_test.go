@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/harness/omp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -33,6 +34,7 @@ func peerPatterns() []string {
 func TestRouteTableCoversMux(t *testing.T) {
 	home := t.TempDir()
 	g, _ := identityGateway(t, home, nil)
+	g.options.AgentSettings = &omp.NetworkSettings{}
 	store, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
 	if err != nil {
 		t.Fatal(err)
