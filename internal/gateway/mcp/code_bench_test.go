@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"github.com/FourCoreLabs/qjs"
 	"testing"
 )
 
@@ -32,5 +33,37 @@ func BenchmarkCodeCell(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkCodeVM matches the native engine-only benchmark in rustlibs/codemode/bench.
+func BenchmarkCodeVM(b *testing.B) {
+	configureCodeVM()
+	options := qjs.Option{
+		Context: b.Context(), CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
+		CacheDir: b.TempDir(), MemoryLimit: codeMemoryLimit,
+	}
+	warm, err := qjs.New(options)
+	if err != nil {
+		b.Fatal(err)
+	}
+	warm.Close()
+	b.ResetTimer()
+	for range b.N {
+		rt, err := qjs.New(options)
+		if err != nil {
+			b.Fatal(err)
+		}
+		value, err := rt.Context().Eval("<cell>", qjs.Code("42"))
+		if err != nil {
+			rt.Close()
+			b.Fatal(err)
+		}
+		result := value.Int32()
+		value.Free()
+		rt.Close()
+		if result != 42 {
+			b.Fatal(result)
+		}
 	}
 }
