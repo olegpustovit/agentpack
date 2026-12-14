@@ -1357,3 +1357,33 @@ with the library from d7928bca as baseline. Each run used two scheduler threads,
 | CodexSetup/cold | 18.830 ms | 18.903 ms | <20 ms |
 | CodexSetup/warm | 0.355 ms | 0.389 ms | <1 ms |
 | CodexSetup/warm-packages | 17.131 ms | 17.150 ms | — |
+
+### Coalesce launch orphan scans on the ARM64 reference host
+
+Five quiet alternating pairs compared
+`157f46f7f22437798d6691c572dedb06f6cd7dc9` with
+`886fd0ad4cc145a4ac597273d5fa88cde5a3cfad` on Linux ARM64. The host had
+88 GiB free before benchmarking. Code Mode released the benchmark window.
+Two one-second readings above the 75% idle threshold preceded each pair
+(98/97, 97/98, 98/98, 98/76, and 98/97 percent). Both binaries used the
+same 32 MiB fixture, `GOMAXPROCS=2`, `-test.cpu=2`, 20 iterations per sample,
+and published PM 0.1.2 library SHA-256
+`e2484df09f3f2fe9fac3976b0705b615e65d94410d6b332c17a9fe2aee9dbfff`. Run
+`^BenchmarkMaterializationHome$` and `^BenchmarkCodexSetup$/^(warm|cold)$`
+separately with `-test.run '^$'` and alternate binary order between pairs.
+
+| Benchmark | Base samples, ms | Candidate samples, ms | Base → candidate median, ms | Budget, ms |
+| --- | --- | --- | --- | --- |
+| Home materialization | 0.642, 0.682, 0.655, 0.642, 0.630 | 0.650, 0.640, 0.646, 0.711, 0.629 | 0.642 → 0.646 | <1 |
+| Codex cold | 17.853, 18.676, 18.030, 18.811, 19.101 | 17.465, 18.048, 17.746, 18.204, 17.451 | 18.676 → 17.746 | <20 |
+| Codex warm | 0.338, 0.405, 0.336, 0.353, 0.382 | 0.355, 0.507, 0.444, 0.322, 0.341 | 0.353 → 0.355 | <1 |
+
+A separate 120-iteration baseline CPU profile attributed 0.74 of 1.96 sampled
+CPU seconds to orphan scans. Go's syscall trace also measured 1.71 seconds in
+`fsync` across goroutines. The change coalesces background orphan scanning
+for the same parent and prefix in one process, with a one-minute retry interval.
+Explicit sync still sweeps immediately. Generation leases, staging journals,
+and file durability stay in place. The candidate's 120-iteration profile
+sampled 1.23 CPU seconds, including 0.01 seconds in the orphan scan. Its instrumented cold
+run measured 20.285 ms. The release budget above uses the five 20-iteration
+samples without profiling.
