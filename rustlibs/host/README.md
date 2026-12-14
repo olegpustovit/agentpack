@@ -476,3 +476,20 @@ baseline and candidate medians of 23.46 and 24.51 ms for a cold launch, 0.45
 and 0.50 ms for an idempotent request, and 23.68 and 23.41 ms for saved-session
 resume. The candidate's Go-recorded launch took a median 25.49 ms with manifest
 decoding and Node startup included.
+
+For the durable launch checkpoint, five alternating Linux amd64 pairs used
+the same gateway fixture built from baseline `a942a267`, DB ABI 1.15, Claude
+ABI 1.3, and published PM 0.1.3. Run the fixture with each release host binary
+as `AGENTPACK_RUST_HOST`, changing only that binary. The fixture logs the HTTP
+request durations. Medians in milliseconds were:
+
+| Request | Baseline | Checkpoint `cb60fa83` |
+| --- | ---: | ---: |
+| Cold new session | 25.24 | 34.59 |
+| Repeat while live | 0.40 | 0.50 |
+| Saved-session resume | 24.68 | 30.20 |
+| Go-recorded generation | 28.32 | 31.70 |
+
+The cold and resume requests include synthetic Node startup and the candidate's
+durable database write before the response. Both hosts used the same two CPUs
+on a shared system with 244 GiB free throughout.
