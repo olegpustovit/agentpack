@@ -100,7 +100,9 @@ On Windows, run the source build in Git Bash.
 
 ## Local release snapshot
 
-The product snapshot packages a pinned PM library from each of the five targets. To reuse an independent PM release, run these commands from the repository root with GitHub CLI, GoReleaser, Go, Python 3.12 or newer, and Bun available.
+The product snapshot packages a pinned PM library from each of the five targets. On Linux, the cgo-free Go host uses the system GNU dynamic loader for native libraries and imports unversioned glibc symbols. Both Linux hosts passed the state smoke on glibc 2.17. The PM libraries separately target glibc 2.17, with the highest imported versions verified as 2.14 on amd64 and 2.17 on arm64.
+
+To reuse an independent PM release, run these commands from the repository root with GitHub CLI, GoReleaser, Go, Python 3.12 or newer, and Bun available.
 
 ```sh
 assets=.release-assets/pm-input

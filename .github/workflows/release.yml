@@ -221,10 +221,6 @@ jobs:
         run: python3 scripts/release-pm.py archive dist smoke ${{ matrix.goos }}/${{ matrix.goarch }}
       - name: Check WAL replication and system linkage
         run: |
-          if [ '${{ matrix.goos }}' = linux ]; then
-            file smoke/ap | grep 'statically linked'
-            if readelf -l smoke/ap | grep -q INTERP; then exit 1; fi
-          fi
           if [ '${{ matrix.goos }}' = darwin ]; then
             if otool -L smoke/ap | grep -Eiq 'crsqlite|sqlite3'; then exit 1; fi
           fi

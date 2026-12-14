@@ -4,6 +4,7 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,17 +94,32 @@ func TestReleaseBinaryDependencies(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer file.Close()
+				// The PM loader uses glibc's dlopen with cgo disabled.
+				interpreter := ""
 				for _, program := range file.Progs {
 					if program.Type == elf.PT_INTERP {
-						t.Fatal("Linux binary has an interpreter")
+						data, err := io.ReadAll(program.Open())
+						if err != nil {
+							t.Fatal(err)
+						}
+						interpreter = strings.TrimSuffix(string(data), "\x00")
 					}
+				}
+				want := "/lib64/ld-linux-x86-64.so.2"
+				if target == "linux_arm64" {
+					want = "/lib/ld-linux-aarch64.so.1"
+				}
+				if interpreter != want {
+					t.Fatalf("Linux interpreter = %q, want %q", interpreter, want)
 				}
 				libraries, err = file.ImportedLibraries()
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(libraries) > 0 {
-					t.Fatalf("Linux binary has dynamic dependencies: %v", libraries)
+				for _, library := range libraries {
+					if !slices.Contains([]string{"libc.so.6", "libdl.so.2", "libpthread.so.0"}, library) {
+						t.Errorf("unexpected Linux shared dependency: %s", library)
+					}
 				}
 			case strings.HasPrefix(target, "darwin_"):
 				file, err := macho.Open(matches[0])
