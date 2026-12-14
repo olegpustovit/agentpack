@@ -65,7 +65,9 @@ func TestVaultStagedOAuthLoginSealsReplicatesAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := parsed.Query()
-	if params.Get("client_id") != clientID || params.Get("scope") != "fixture:read fixture:write" || strings.Contains(authorizeURL, clientSecret) {
+	scopes := strings.Fields(params.Get("scope"))
+	slices.Sort(scopes)
+	if params.Get("client_id") != clientID || !slices.Equal(scopes, []string{"fixture:read", "fixture:write"}) || strings.Contains(authorizeURL, clientSecret) {
 		t.Fatal("pre-registered login changed the browser arguments or revealed its client secret")
 	}
 	challenge := params.Get("code_challenge")
