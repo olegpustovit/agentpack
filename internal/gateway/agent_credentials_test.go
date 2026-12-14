@@ -138,7 +138,7 @@ func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {
 	// After a sign-out, the file a machine still holds is neither republished nor removed, nor is
 	// a later change to it (an agent rotating its token looks the same as a CLI sign-in);
 	// only a web UI sign-in shares again.
-	if err := g.stopSharingAgentCredential(ctx, network.Agents[0]); err != nil {
+	if err := g.stopSharingAgentCredential(ctx, network.Agents[0].Target, network.Agents[0].Login); err != nil {
 		t.Fatal(err)
 	}
 	write(`{"renewed":1}`, base)
@@ -172,7 +172,7 @@ func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {
 		t.Fatalf("first sight published a stale file: shared %+v local %q backup %q", got, read(), backup)
 	}
 	// And a machine first seeing a sign-out keeps its file to itself.
-	if err := g.stopSharingAgentCredential(ctx, network.Agents[0]); err != nil {
+	if err := g.stopSharingAgentCredential(ctx, network.Agents[0].Target, network.Agents[0].Login); err != nil {
 		t.Fatal(err)
 	}
 	forget()
@@ -211,7 +211,7 @@ func TestCursorSharingSkipsAnExpiredLoginAndInstallsAReplacement(t *testing.T) {
 	if err := os.WriteFile(path, expired, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if installed, err := g.syncAgentCredential(ctx, agent, path, "local", false); installed || err != nil {
+	if installed, err := g.syncAgentCredential(ctx, agent.Target, agent.Login, path, "local", false); installed || err != nil {
 		t.Fatalf("expired local login: installed=%v err=%v", installed, err)
 	}
 	const key = "cursor/auth.json"
@@ -222,7 +222,7 @@ func TestCursorSharingSkipsAnExpiredLoginAndInstallsAReplacement(t *testing.T) {
 	if err := g.publishAgentCredential(ctx, key, sharedAgentCredential{Data: valid, Rev: 1, Node: "another-machine"}); err != nil {
 		t.Fatal(err)
 	}
-	if installed, err := g.syncAgentCredential(ctx, agent, path, "local", false); !installed || err != nil {
+	if installed, err := g.syncAgentCredential(ctx, agent.Target, agent.Login, path, "local", false); !installed || err != nil {
 		t.Fatalf("usable shared login: installed=%v err=%v", installed, err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != string(valid) {
@@ -274,7 +274,7 @@ func TestAgentCredentialAStaleFileDoesNotWin(t *testing.T) {
 	shared, peerPublish := credentialRow(t, g, "claude/.credentials.json")
 	sync := func(signedIn bool) {
 		t.Helper()
-		if _, err := g.syncAgentCredential(ctx, agent, path, "local", signedIn); err != nil {
+		if _, err := g.syncAgentCredential(ctx, agent.Target, agent.Login, path, "local", signedIn); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,7 +329,7 @@ func TestAgentCredentialAStaleFileDoesNotWin(t *testing.T) {
 	writeCredential(t, path, web)
 	sync(true)
 	expect("web sign-in", string(web), string(web))
-	if err := g.stopSharingAgentCredential(ctx, agent); err != nil {
+	if err := g.stopSharingAgentCredential(ctx, agent.Target, agent.Login); err != nil {
 		t.Fatal(err)
 	}
 	writeCredential(t, path, later)
@@ -349,7 +349,7 @@ func TestAgentCredentialAnEmptyFileIsNeverPublished(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "auth.json")
 		writeCredential(t, path, []byte(`{}`))
 		for _, signedIn := range []bool{false, true} {
-			if _, err := g.syncAgentCredential(t.Context(), agent, path, "local", signedIn); err != nil {
+			if _, err := g.syncAgentCredential(t.Context(), agent.Target, agent.Login, path, "local", signedIn); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -378,7 +378,7 @@ func TestAgentCredentialRenewalSurvivesShutdownAndAFailedWrite(t *testing.T) {
 		return string(data)
 	}
 	writeCredential(t, path, []byte(`{"n":1}`))
-	if _, err := g.syncAgentCredential(t.Context(), agent, path, "local", false); err != nil {
+	if _, err := g.syncAgentCredential(t.Context(), agent.Target, agent.Login, path, "local", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -387,7 +387,7 @@ func TestAgentCredentialRenewalSurvivesShutdownAndAFailedWrite(t *testing.T) {
 		cancel() // the gateway stops while the server answers
 		return []byte(`{"n":2}`)
 	}
-	if _, err := g.syncAgentCredential(ctx, agent, path, "local", false); err != nil {
+	if _, err := g.syncAgentCredential(ctx, agent.Target, agent.Login, path, "local", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := shared(); string(got.Data) != `{"n":2}` || read() != `{"n":2}` {
@@ -401,7 +401,7 @@ func TestAgentCredentialRenewalSurvivesShutdownAndAFailedWrite(t *testing.T) {
 		}
 		return []byte(`{"n":3}`)
 	}
-	if _, err := g.syncAgentCredential(t.Context(), agent, path, "local", false); err == nil {
+	if _, err := g.syncAgentCredential(t.Context(), agent.Target, agent.Login, path, "local", false); err == nil {
 		t.Fatal("the failed write was not reported")
 	}
 	if got := shared(); string(got.Data) != `{"n":3}` || got.Rev != 3 {
@@ -412,7 +412,7 @@ func TestAgentCredentialRenewalSurvivesShutdownAndAFailedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCredential(t, path, []byte(`{"n":2}`)) // the spent file is still there
-	if _, err := g.syncAgentCredential(t.Context(), agent, path, "local", false); err != nil {
+	if _, err := g.syncAgentCredential(t.Context(), agent.Target, agent.Login, path, "local", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := shared(); read() != `{"n":3}` || string(got.Data) != `{"n":3}` || got.Rev != 3 {
@@ -438,7 +438,7 @@ func TestAgentCredentialAnotherHolderRenewsWhenTheRenewerIsLate(t *testing.T) {
 	writeCredential(t, path, []byte(`{"n":1}`))
 	round := func() {
 		t.Helper()
-		if _, err := g.syncAgentCredential(t.Context(), agent, path, self, false); err != nil {
+		if _, err := g.syncAgentCredential(t.Context(), agent.Target, agent.Login, path, self, false); err != nil {
 			t.Fatal(err)
 		}
 	}

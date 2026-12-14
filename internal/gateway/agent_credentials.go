@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -43,8 +42,8 @@ type signInRevision struct {
 	rev int64
 }
 
-func agentCredentialKey(agent registry.Entry, path string) string {
-	return string(agent.Target) + "/" + filepath.Base(path)
+func agentCredentialKey(target harness.Target, path string) string {
+	return string(target) + "/" + filepath.Base(path)
 }
 
 // runAgentCredentials shares agent sign-ins across the mesh: an agent signed in on any machine is
@@ -84,7 +83,7 @@ func (g *Gateway) syncAgentCredentials(ctx context.Context, signedIn string) {
 		if path == "" || string(agent.Target) != signedIn && paths.RequiresUserAccess(path) {
 			continue
 		}
-		installed, err := g.syncAgentCredential(ctx, agent, path, node, string(agent.Target) == signedIn)
+		installed, err := g.syncAgentCredential(ctx, agent.Target, agent.Login, path, node, string(agent.Target) == signedIn)
 		if err != nil && ctx.Err() == nil {
 			_, event := obs.Start(ctx, "gateway", "agent_credentials")
 			event.Set("harness", string(agent.Target))
@@ -141,8 +140,8 @@ func (g *Gateway) borrowAgentCredentials(ctx context.Context) {
 // published it, installs the shared one when its rev is higher and the local file is unchanged, and
 // renews the shared one ahead of the agent when this machine is its renewer. After a web UI sign-out
 // nothing is published until signedIn. It reports whether it replaced the local file.
-func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry, path, node string, signedIn bool) (bool, error) {
-	key := agentCredentialKey(agent, path)
+func (g *Gateway) syncAgentCredential(ctx context.Context, target harness.Target, login *harness.LoginSpec, path, node string, signedIn bool) (bool, error) {
+	key := agentCredentialKey(target, path)
 	shared, err := g.sharedAgentCredential(ctx, key)
 	if err != nil {
 		return false, err
@@ -156,7 +155,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 		return false, err
 	}
 	localUsable, sharedUsable := local != nil, shared.Data != nil
-	if valid := agent.Login.ValidCredential; valid != nil {
+	if valid := login.ValidCredential; valid != nil {
 		localUsable = localUsable && valid(local)
 		sharedUsable = sharedUsable && valid(shared.Data)
 	}
@@ -177,7 +176,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 	changed := localChanged // for .bak
 	// A changed file whose token is older than the shared one is stale (restored, or left from before
 	// a sleep): install the shared one instead. Token age never promotes a file.
-	if age := agent.Login.Freshness; age != nil && localChanged && !signedIn && !signedOut && localUsable && sharedUsable {
+	if age := login.Freshness; age != nil && localChanged && !signedIn && !signedOut && localUsable && sharedUsable {
 		if mine, theirs := age(local), age(shared.Data); !mine.IsZero() && !theirs.IsZero() && mine.Before(theirs) {
 			localChanged, sharedNewer = false, true
 		}
@@ -196,7 +195,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 			return false, err
 		}
 		return true, g.recordAgentCredential(ctx, key, shared)
-	case (shared.Node == "" || agent.Login.Refresh != nil && shared.Node != node && roles.ActsAsMain(node)) && localUsable && same:
+	case (shared.Node == "" || login.Refresh != nil && shared.Node != node && roles.ActsAsMain(node)) && localUsable && same:
 		// Main claims every row it renews, so Vault names the machine that signed in to the others;
 		// any holder claims a row published before rows named their publisher. That is hours before a renewal is due, so the replicated choice settles first.
 		shared.Node = node
@@ -206,7 +205,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 	// The renewer (Main when there is one, else the publisher) renews when due; every other holder
 	// takes over in turn once the renewer is that late, so a machine that is off or failing never
 	// leaves the token to the agent's own refresh, which every machine would spend at once.
-	case agent.Login.Refresh != nil && localUsable && same && g.CaughtUp():
+	case login.Refresh != nil && localUsable && same && g.CaughtUp():
 		if _, failed := g.refreshFailed.Load(signInRevision{key, shared.Rev}); failed {
 			return false, nil // first refusal already recorded; Vault shows expired until a new sign-in
 		}
@@ -216,7 +215,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 		}
 		// Once sent, the server may rotate the token whatever happens here: a shutdown must not drop the answer.
 		ctx := context.WithoutCancel(ctx)
-		renewed, err := agent.Login.Refresh(ctx, local, late)
+		renewed, err := login.Refresh(ctx, local, late)
 		// Only a terminal provider refusal marks the sign-in expired: after a network error, throttle,
 		// or outage the token may still work. Report the first refusal once; later rounds skip it.
 		var refused harness.RefreshRefused
@@ -240,7 +239,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, agent registry.Entry,
 			return false, errors.Join(publishErr, installErr, g.recordAgentCredential(ctx, key, sharedAgentCredential{Data: local, Rev: credential.Rev}))
 		}
 		_, event := obs.Start(ctx, "gateway", "agent_renewal")
-		event.Set("harness", string(agent.Target))
+		event.Set("harness", string(target))
 		event.Set("late", late.String())
 		event.End()
 		return installed, publishErr
@@ -311,13 +310,13 @@ func (g *Gateway) publishAgentCredential(ctx context.Context, key string, creden
 
 // stopSharingAgentCredential follows a sign-out with a newer empty row, so no machine republishes
 // the sign-in it still holds, or a later rotation of it, until a web UI sign-in.
-func (g *Gateway) stopSharingAgentCredential(ctx context.Context, agent registry.Entry) error {
-	if agent.Login.Credential == nil || agent.Login.Credential() == "" {
+func (g *Gateway) stopSharingAgentCredential(ctx context.Context, target harness.Target, login *harness.LoginSpec) error {
+	if login.Credential == nil || login.Credential() == "" {
 		return nil
 	}
 	g.credentialsMu.Lock()
 	defer g.credentialsMu.Unlock()
-	key := agentCredentialKey(agent, agent.Login.Credential())
+	key := agentCredentialKey(target, login.Credential())
 	shared, err := g.sharedAgentCredential(ctx, key)
 	if err != nil {
 		return err

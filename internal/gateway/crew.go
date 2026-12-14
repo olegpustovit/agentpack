@@ -35,7 +35,7 @@ func (g *Gateway) crewRuntime() crew.ChatRuntime {
 			return g.startSession(ctx, actor, info, "")
 		},
 		Resume: g.resumeSession, StopAndWait: g.stopAndWait, WorkerRecord: g.workerRecord,
-		SupportsCodeMode: harnessHasCodeMode,
+		SupportsCodeMode: network.SupportsCodeMode,
 		MachineNames: func(ctx context.Context) (string, string) {
 			self := g.selfIdentity(ctx)
 			return self.displayName(), self.DNS

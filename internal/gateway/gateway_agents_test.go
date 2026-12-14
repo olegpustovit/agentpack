@@ -176,7 +176,7 @@ func TestSharedAgentsReportsMetadataOnly(t *testing.T) {
 	// A network error leaves the sign-in shared: the token may still be fine.
 	refused := failing
 	failing = &url.Error{Op: "Post", URL: "https://example.invalid/token", Err: errors.New("no route to host")}
-	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
+	if _, err := g.syncAgentCredential(ctx, claude.Target, claude.Login, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
 		t.Fatal("offline renewal", err)
 	}
 	if _, _, rows := call("owner"); rows["claude"].State != "shared" {
@@ -184,14 +184,14 @@ func TestSharedAgentsReportsMetadataOnly(t *testing.T) {
 	}
 	// So does an outage at the provider.
 	failing = errors.New("token refresh answered 503 Service Unavailable")
-	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
+	if _, err := g.syncAgentCredential(ctx, claude.Target, claude.Login, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
 		t.Fatal("renewal during an outage", err)
 	}
 	if _, _, rows := call("owner"); rows["claude"].State != "shared" {
 		t.Fatalf("an outage marked the sign-in expired: %+v", rows["claude"])
 	}
 	failing = refused
-	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
+	if _, err := g.syncAgentCredential(ctx, claude.Target, claude.Login, claude.Login.Credential(), node, false); !errors.Is(err, failing) {
 		t.Fatal("renewal refusal", err)
 	}
 	if _, _, rows := call("owner"); rows["claude"].State != "expired" || rows["claude"].RefreshErrorAt.IsZero() {
@@ -199,7 +199,7 @@ func TestSharedAgentsReportsMetadataOnly(t *testing.T) {
 	}
 	// A later round for the same revision must not call the provider again or Fail again.
 	failing = errors.New("refresh must not run again for a refused revision")
-	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); err != nil {
+	if _, err := g.syncAgentCredential(ctx, claude.Target, claude.Login, claude.Login.Credential(), node, false); err != nil {
 		t.Fatal("refused revision retried", err)
 	}
 	failing = nil
@@ -210,7 +210,7 @@ func TestSharedAgentsReportsMetadataOnly(t *testing.T) {
 	if err := g.recordAgentCredential(ctx, "claude/auth.json", sharedAgentCredential{Data: data, Rev: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.syncAgentCredential(ctx, claude, claude.Login.Credential(), node, false); err != nil {
+	if _, err := g.syncAgentCredential(ctx, claude.Target, claude.Login, claude.Login.Credential(), node, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, rows := call("owner"); rows["claude"].State != "shared" || !rows["claude"].RefreshErrorAt.IsZero() {

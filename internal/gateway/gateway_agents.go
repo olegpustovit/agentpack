@@ -210,7 +210,7 @@ func (g *Gateway) registerAgents(mux routeRegistrar) {
 		}
 		err := agent.Login.Logout(r.Context())
 		if err == nil {
-			err = g.stopSharingAgentCredential(r.Context(), agent)
+			err = g.stopSharingAgentCredential(r.Context(), agent.Target, agent.Login)
 		}
 		g.agents.forget()
 		if err != nil {
@@ -278,7 +278,7 @@ func (g *Gateway) sharedSignIns(ctx context.Context) ([]sharedSignIn, error) {
 		if path == "" {
 			continue
 		}
-		key := agentCredentialKey(agent, path)
+		key := agentCredentialKey(agent.Target, path)
 		shared, err := g.sharedAgentCredential(ctx, key)
 		if err != nil {
 			return nil, err
