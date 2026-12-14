@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -35,8 +36,18 @@ func TreeMetadata(root string) (string, time.Time, error) {
 		if info.ModTime().After(newest) {
 			newest = info.ModTime()
 		}
+		mode := info.Mode()
+		if runtime.GOOS == "windows" && mode.IsRegular() {
+			executable, err := PackageExecutable(path, mode)
+			if err != nil {
+				return err
+			}
+			if executable {
+				mode |= 0o111
+			}
+		}
 		inode, changed := changeStamp(info)
-		fmt.Fprintf(hasher, "%s\x00%s\x00%d\x00%d\x00%d\x00%d\x00", filepath.ToSlash(relative), info.Mode(), info.Size(), info.ModTime().UnixNano(), inode, changed)
+		fmt.Fprintf(hasher, "%s\x00%s\x00%d\x00%d\x00%d\x00%d\x00", filepath.ToSlash(relative), mode, info.Size(), info.ModTime().UnixNano(), inode, changed)
 		return nil
 	})
 	if err != nil {

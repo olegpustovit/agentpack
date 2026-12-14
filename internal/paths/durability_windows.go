@@ -25,13 +25,17 @@ func RenameDurable(source, target string, replace bool) error {
 	if replace {
 		flags |= windows.MOVEFILE_REPLACE_EXISTING
 	}
-	return windows.MoveFileEx(from, to, flags)
+	return retryAtomicRename(func() error { return windows.MoveFileEx(from, to, flags) })
 }
 
 func replaceAtomic(source, target string) error {
+	return retryAtomicRename(func() error { return os.Rename(source, target) })
+}
+
+func retryAtomicRename(rename func() error) error {
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for {
-		err := os.Rename(source, target)
+		err := rename()
 		// Concurrent replacements or open readers can briefly deny a rename.
 		if !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) || !time.Now().Before(deadline) {
 			return err

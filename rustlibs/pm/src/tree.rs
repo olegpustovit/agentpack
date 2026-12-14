@@ -272,6 +272,12 @@ fn walk(
             continue;
         }
         let kind = metadata_kind(&meta)?;
+        #[cfg(windows)]
+        let kind = if kind == b'f' && windows_executable(&entry.path())? {
+            b'x'
+        } else {
+            kind
+        };
         visit(dir, entry, meta, kind)?;
     }
     Ok(())
@@ -292,6 +298,27 @@ fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
     #[cfg(not(unix))]
     let executable = false;
     Ok(file_kind(executable))
+}
+
+#[cfg(windows)]
+fn windows_executable(path: &Path) -> io::Result<bool> {
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":agentpack-executable:$DATA");
+    let mut file = match fs::File::open(stream) {
+        Ok(file) => file,
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || matches!(err.raw_os_error(), Some(50 | 123)) =>
+        {
+            return Ok(false)
+        }
+        Err(err) => return Err(err),
+    };
+    let mut value = [0; 2];
+    if file.read(&mut value)? != 1 || value[0] != b'x' || file.read(&mut value[..1])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(true)
 }
 
 fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {

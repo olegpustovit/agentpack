@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestPeerTarRoundTripPreservesDigest(t *testing.T) {
@@ -22,6 +23,9 @@ func TestPeerTarRoundTripPreservesDigest(t *testing.T) {
 	}
 	for name, body := range map[string]string{"SKILL.md": "# Peer", "bin/run": "#!/bin/sh\nexit 0\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := paths.PackageFileMode(filepath.Join(root, name), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}

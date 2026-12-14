@@ -9,6 +9,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // VerifyLibraryProjection checks reviewed bytes against one mode's package plan
@@ -64,8 +65,12 @@ func (pipeline Pipeline) VerifyLibraryProjection(pkg lockfile.Package, visible m
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("Library artifact is shadowed in mode %s", pipeline.Mode.Name())
 		}
+		executable, err := paths.PackageExecutable(destination, info.Mode())
+		if err != nil {
+			return err
+		}
 		data, err := os.ReadFile(destination)
-		if err != nil || !bytes.Equal(data, file.Contents) || (info.Mode()&0o111 != 0) != (file.ExecuteBits != 0) {
+		if err != nil || !bytes.Equal(data, file.Contents) || executable != (file.ExecuteBits != 0) {
 			return fmt.Errorf("Library artifact changes staged output in mode %s", pipeline.Mode.Name())
 		}
 	}

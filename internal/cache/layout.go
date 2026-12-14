@@ -186,7 +186,12 @@ func hashAndCopySourceTree(source, destination string) (string, error) {
 			input.Close()
 			return "", fmt.Errorf("inspect %s: %w", sourcePath, err)
 		}
-		permissions := 0o644 | info.Mode().Perm()&0o111
+		bits, err := paths.PackageExecuteBits(sourcePath, info.Mode())
+		if err != nil {
+			input.Close()
+			return "", err
+		}
+		permissions := 0o644 | bits
 		output, err := os.OpenFile(destinationPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, permissions)
 		if err != nil {
 			input.Close()
@@ -205,7 +210,7 @@ func hashAndCopySourceTree(source, destination string) (string, error) {
 		if closeOutputErr != nil {
 			return "", fmt.Errorf("close %s: %w", destinationPath, closeOutputErr)
 		}
-		if err := os.Chmod(destinationPath, permissions); err != nil {
+		if err := paths.PackageFileMode(destinationPath, permissions); err != nil {
 			return "", fmt.Errorf("set mode %s: %w", destinationPath, err)
 		}
 	}

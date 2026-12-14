@@ -17,22 +17,23 @@ import (
 )
 
 const (
-	pmDigestPrefix       = "sha256-tree-v2:"
-	pmABIMajor           = 1
-	pmOpDigest           = 1
-	pmOpLockCheck        = 2
-	pmOpVerify           = 3
-	pmOpStageFiles       = 4
-	pmOpArchiveLink      = 5
-	pmOpResolveWave      = 6
-	pmOpResolveEdge      = 7
-	pmOpArchiveEntry     = 8
-	pmOpStageClassify    = 9
-	pmOpStageSnapshot    = 10
-	pmOpResolveCandidate = 11
-	pmOK                 = 0
-	pmUnsupported        = 1
-	pmMismatch           = 3
+	pmDigestPrefix            = "sha256-tree-v2:"
+	pmABIMajor                = 1
+	pmOpDigest                = 1
+	pmOpLockCheck             = 2
+	pmOpVerify                = 3
+	pmOpStageFiles            = 4
+	pmOpArchiveLink           = 5
+	pmOpResolveWave           = 6
+	pmOpResolveEdge           = 7
+	pmOpArchiveEntry          = 8
+	pmOpStageClassify         = 9
+	pmOpStageSnapshot         = 10
+	pmOpResolveCandidate      = 11
+	pmOK                      = 0
+	pmUnsupported             = 1
+	pmMismatch                = 3
+	pmWindowsExecutableStream = 1 << 32
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -69,7 +70,7 @@ func enabledPM() *pmLibrary {
 // TreeDigest returns an empty digest and nil error when Go should hash the tree.
 func TreeDigest(root string) (string, error) {
 	pm := enabledPM()
-	if pm == nil {
+	if pm == nil || runtime.GOOS == "windows" && pm.info.caps&pmWindowsExecutableStream == 0 {
 		return "", nil
 	}
 	return pm.digest(root)
@@ -92,7 +93,7 @@ func CheckLock(encode func() ([]byte, error)) bool {
 // VerifyPackage reports whether the library reached a match or mismatch.
 func VerifyPackage(root, expected string) (checked, matched bool) {
 	pm := enabledPM()
-	if pm == nil {
+	if pm == nil || runtime.GOOS == "windows" && pm.info.caps&pmWindowsExecutableStream == 0 {
 		return false, false
 	}
 	status, err := pm.invoke(pmOpVerify, nil, []byte(root), []byte(expected))

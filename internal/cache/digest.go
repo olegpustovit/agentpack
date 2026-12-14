@@ -255,7 +255,11 @@ func TreeDigest(root string) (string, error) {
 			continue
 		}
 		kind := "f"
-		if item.mode.Perm()&0o111 != 0 {
+		executable, err := paths.PackageExecutable(path, item.mode)
+		if err != nil {
+			return "", err
+		}
+		if executable {
 			kind = "x"
 		}
 		if slot := slots[index]; slot != nil {

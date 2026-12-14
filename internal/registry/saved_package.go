@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"os"
 	"path"
@@ -552,7 +553,7 @@ func (s *Store) FillSavedPackage(pin lockfile.Package, destination string) error
 			return err
 		}
 		_, writeErr := out.Write(file.Data)
-		if err := errors.Join(writeErr, out.Chmod(mode), out.Close()); err != nil {
+		if err := errors.Join(writeErr, out.Close(), paths.PackageFileMode(filepath.Join(destination, name), mode)); err != nil {
 			return err
 		}
 	}

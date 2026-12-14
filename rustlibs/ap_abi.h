@@ -41,6 +41,8 @@ typedef struct {
              little-endian uint64 values: input index, major, minor, patch; then a NUL-terminated
              prerelease string. out[0] little-endian uint64 selected index, or MAX for no eligible
              candidate. Returns 1 for tied highest precedence to preserve host tie behavior).
+   PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
+   This feature bit is independent of the operation capability bits.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

@@ -42,9 +42,21 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 	write(override, "index.html", overrideIndex)
 	write(override, "assets/index-mounted.js", "console.log(1)")
 
+	open := func(exe string) webAssetHandler {
+		t.Helper()
+		var files fs.FS
+		if build := selectUIBuild(exe); build != nil {
+			t.Cleanup(func() { _ = build.Close() })
+			files = build.FS()
+		} else {
+			files, _ = fs.Sub(webDist, "webdist")
+		}
+		return webAssetHandler{Handler: webAssets(files), files: files}
+	}
+
 	t.Setenv("AGENTPACK_UI", override)
-	check(webAssets(uiFiles(exe)), "/", overrideIndex)
-	handler := WebAssets()
+	check(open(exe), "/", overrideIndex)
+	handler := open(exe)
 	check(handler, "/sessions/local/chat", overrideIndex)
 	check(handler, "/assets/index-mounted.js", "console.log(1)")
 
@@ -61,23 +73,23 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 	}
 
 	t.Setenv("AGENTPACK_UI", "")
-	check(webAssets(uiFiles(exe)), "/", "packaged build")
+	check(open(exe), "/", "packaged build")
 	adjacent := filepath.Join(bin, "ui", "adjacent")
 	write(adjacent, "index.html", "adjacent build")
-	check(webAssets(uiFiles(exe)), "/", "adjacent build")
+	check(open(exe), "/", "adjacent build")
 	digest := strings.Repeat("a", 64)
 	write(filepath.Join(bin, "ui", digest), "index.html", "selected build")
 	write(bin, "ui.current", digest+"\n")
-	check(webAssets(uiFiles(exe)), "/", "selected build")
+	check(open(exe), "/", "selected build")
 	if runtime.GOOS != "windows" {
 		alias := filepath.Join(t.TempDir(), "ap")
 		if err := os.Symlink(exe, alias); err != nil {
 			t.Fatal(err)
 		}
-		check(webAssets(uiFiles(alias)), "/", "selected build")
+		check(open(alias), "/", "selected build")
 	}
 	write(bin, "ui.current", "../override\n")
-	check(webAssets(uiFiles(exe)), "/", "packaged build")
+	check(open(exe), "/", "packaged build")
 	if err := os.Remove(filepath.Join(adjacent, "index.html")); err != nil {
 		t.Fatal(err)
 	}
@@ -90,11 +102,11 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 	}
 	otherBundle := filepath.Join(base, "ui", "efgh5678")
 	write(otherBundle, "index.html", "another packaged build")
-	check(webAssets(uiFiles(exe)), "/", string(embedded))
+	check(open(exe), "/", string(embedded))
 	for _, dir := range []string{bundle, otherBundle} {
 		if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check(webAssets(uiFiles(exe)), "/", string(embedded))
+	check(open(exe), "/", string(embedded))
 }

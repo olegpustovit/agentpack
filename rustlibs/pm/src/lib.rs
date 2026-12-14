@@ -23,12 +23,18 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
 const PM_ABI_MINOR: u16 = (OP_PM_RESOLVE_CANDIDATE - OP_PM_CACHE_VERIFY) as u16;
-const PM_CAPS: u64 = ((1 << OP_PM_RESOLVE_CANDIDATE) - 1)
+const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
+const PM_CAPS: u64 = (((1 << OP_PM_RESOLVE_CANDIDATE) - 1)
     & !(if cfg!(target_os = "linux") {
         0
     } else {
         1 << (OP_PM_STAGE_SNAPSHOT - 1)
-    });
+    }))
+    | if cfg!(windows) {
+        PM_WINDOWS_EXECUTABLE_STREAM
+    } else {
+        0
+    };
 
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
