@@ -17,14 +17,15 @@ import (
 const claudeACPPackage = "@agentclientprotocol/claude-agent-acp@0.100.0"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	binary, err := base.EnsureACPAdapterExecutable(context.Background(), claudeACPPackage)
+	return acpLaunchWithPlan(ctx, base.EnsureACPAdapterExecutable, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, resolve func(context.Context, string) (string, error), plan planCall) (base.ACPLaunch, error) {
+	bootstrap := acpBootstrapPlan(ctx.ReplaceSubagents, plan)
+	binary, err := resolve(context.Background(), bootstrap.packageSpec)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return acpLaunchWithAdapter(ctx, binary, nativePlan)
-}
-
-func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) (base.ACPLaunch, error) {
 	command := base.ACPAdapterCommand(binary)
 	claudeBinary, err := claudeCodeExecutable()
 	if err != nil {
@@ -36,25 +37,45 @@ func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) 
 			env = selected
 		}
 	}
-	command.Env = acpCommandEnv(env, claudeBinary, ctx.ReplaceSubagents, plan)
-	// claude-agent-acp advertises promptQueueing: startTurn pushes a prompt sent during a turn
-	// onto Claude Code's input, which takes it in when the current model cycle ends. Its
-	// _session/steering injects into the running turn; session/cancel would stop background agents.
-	return base.ACPLaunch{Cmd: command, QueuesPrompts: true, Steers: true, PrepareSession: func() (func([]byte) []byte, error) {
+	command.Env = bootstrap.commandEnv(env, claudeBinary)
+	return base.ACPLaunch{Cmd: command, QueuesPrompts: bootstrap.queuesPrompts, Steers: bootstrap.steers, PrepareSession: func() (func([]byte) []byte, error) {
 		return prepareSessionPlugins(ctx, plan)
 	}}, nil
 }
 
-func acpCommandEnv(env []string, claudeBinary string, replaceSubagents bool, plan planCall) []string {
-	if fields := plan(opACPEnv, strconv.FormatBool(replaceSubagents)); len(fields) == 1 || len(fields) == 2 {
-		return append(append(env, fields[0]+claudeBinary), fields[1:]...)
+type acpBootstrap struct {
+	packageSpec           string
+	queuesPrompts, steers bool
+	environment           []string
+}
+
+func acpBootstrapPlan(replaceSubagents bool, plan planCall) acpBootstrap {
+	replace := strconv.FormatBool(replaceSubagents)
+	fields := plan(opACPBootstrap, replace)
+	// The Go preflight stages this pin per session. A newer adapter can advertise
+	// a different pin to the Rust host while this host uses its own verified pin.
+	if (len(fields) == 5 || len(fields) == 6) && fields[0] == claudeACPPackage && fields[3] == "true" {
+		queuesPrompts, queueErr := strconv.ParseBool(fields[1])
+		steers, steerErr := strconv.ParseBool(fields[2])
+		if queueErr == nil && steerErr == nil {
+			return acpBootstrap{packageSpec: fields[0], queuesPrompts: queuesPrompts, steers: steers, environment: fields[4:]}
+		}
 	}
-	env = append(env, "CLAUDE_CODE_EXECUTABLE="+claudeBinary)
-	if replaceSubagents {
-		// Workflows can fan out to native subagents independently of the Agent tool.
-		env = append(env, "CLAUDE_CODE_DISABLE_WORKFLOWS=1")
+	environment := plan(opACPEnv, replace)
+	if len(environment) != 1 && len(environment) != 2 {
+		environment = []string{"CLAUDE_CODE_EXECUTABLE="}
+		if replaceSubagents {
+			// Workflows can fan out to native subagents independently of the Agent tool.
+			environment = append(environment, "CLAUDE_CODE_DISABLE_WORKFLOWS=1")
+		}
 	}
-	return env
+	// The adapter queues prompts at model-cycle boundaries and injects steering
+	// into a running turn without cancelling native background work.
+	return acpBootstrap{packageSpec: claudeACPPackage, queuesPrompts: true, steers: true, environment: environment}
+}
+
+func (bootstrap acpBootstrap) commandEnv(env []string, claudeBinary string) []string {
+	return append(append(env, bootstrap.environment[0]+claudeBinary), bootstrap.environment[1:]...)
 }
 
 func prepareSessionPlugins(ctx base.LaunchContext, plan planCall) (func([]byte) []byte, error) {

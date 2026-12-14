@@ -13,6 +13,40 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
+const claudeACPFixture = `
+const { readFileSync } = require("node:fs");
+const { env, stdout } = process;
+if (env.CLAUDE_CODE_EXECUTABLE !== env.AGENTPACK_TEST_CLAUDE_ACP_EXECUTABLE ||
+    env.CLAUDE_CODE_DISABLE_WORKFLOWS !== "1") {
+  throw new Error("unexpected Claude process environment");
+}
+const frame = JSON.parse(readFileSync(0, "utf8"));
+if (frame.method !== "session/resume") {
+  throw new Error("expected session/resume");
+}
+const { plugins, settings, disallowedTools } = frame.params._meta.claudeCode.options;
+if (plugins.length !== 2 || !settings || plugins.some(p => p.type !== "local" || !p.path)) {
+  throw new Error("expected staged settings and two local plugins");
+}
+for (const tool of ["Agent", "Bash", "mcp__plugin_agentpack-bundle_test_server"]) {
+  if (!disallowedTools.includes(tool)) throw new Error("missing tool restriction: " + tool);
+}
+stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { sessionId: "fixture" } }));
+`
+
+func TestACPBootstrapKeepsPreflightPin(t *testing.T) {
+	bootstrap := acpBootstrapPlan(true, func(op uint32, _ ...string) []string {
+		if op == opACPBootstrap {
+			return []string{"@agentclientprotocol/claude-agent-acp@999.0.0", "false", "false", "true", "CLAUDE_CODE_EXECUTABLE="}
+		}
+		return nil
+	})
+	if bootstrap.packageSpec != New().ACPAdapter || !bootstrap.queuesPrompts || !bootstrap.steers ||
+		!slices.Contains(bootstrap.environment, "CLAUDE_CODE_DISABLE_WORKFLOWS=1") {
+		t.Fatalf("fallback bootstrap = %#v", bootstrap)
+	}
+}
+
 func TestACPDelegationControls(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -31,7 +65,7 @@ func TestACPDelegationControls(t *testing.T) {
 			if tc.inherited != "" {
 				env = append(env, tc.inherited)
 			}
-			cmd := exec.Cmd{Env: acpCommandEnv(env, "/bin/claude", tc.ctx.ReplaceSubagents, nativePlan)}
+			cmd := exec.Cmd{Env: acpBootstrapPlan(tc.ctx.ReplaceSubagents, nativePlan).commandEnv(env, "/bin/claude")}
 			wantEnv := []string{"CLAUDE_CODE_EXECUTABLE=/bin/claude"}
 			if tc.want != "" {
 				wantEnv = append(wantEnv, tc.want)

@@ -4,6 +4,7 @@ package claude
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -60,6 +61,8 @@ func TestNativePlansMatchGo(t *testing.T) {
 		{opAuth, []string{"status"}, []string{"auth", "status", "--json"}},
 		{opAuth, []string{"logout"}, []string{"auth", "logout"}},
 		{opTerminalSession, nil, goTerminalSession[:]},
+		{opACPBootstrap, []string{"false"}, []string{claudeACPPackage, "true", "true", "true", "CLAUDE_CODE_EXECUTABLE="}},
+		{opACPBootstrap, []string{"true"}, []string{claudeACPPackage, "true", "true", "true", "CLAUDE_CODE_EXECUTABLE=", "CLAUDE_CODE_DISABLE_WORKFLOWS=1"}},
 	} {
 		if got := call(op.id, op.input...); !slices.Equal(got, op.want) {
 			t.Fatalf("op %d %q = %q, want %q", op.id, op.input, got, op.want)
@@ -73,14 +76,17 @@ func TestNativePlansMatchGo(t *testing.T) {
 	if call(opTerminalSession, "opaque host session ID") != nil {
 		t.Fatal("terminal session policy accepted an input")
 	}
+	if call(opACPBootstrap, "maybe") != nil {
+		t.Fatal("ACP bootstrap accepted an invalid replace-subagents flag")
+	}
 	t.Run("release_facade", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
 		plan := base.NativePlanFor(base.Claude)
 		checkClaudeBoundary(t, func(op uint32, args ...string) []string {
 			result := plan(op, args...)
-			if result == nil {
-				t.Fatalf("release library did not implement op %d", op)
+			if result == nil || op == opACPEnv {
+				t.Fatalf("release library fell back at operation %d", op)
 			}
 			return result
 		})
@@ -109,6 +115,17 @@ func TestNativePlansMatchGo(t *testing.T) {
 			previous := base.NativePlanFor(base.Claude)
 			if previous(opTerminal, "false", "0") == nil || previous(opTerminalSession) != nil {
 				t.Fatal("ABI 1.1 did not load at the expected boundary")
+			}
+			checkClaudeBoundary(t, previous)
+		})
+	}
+	if path := os.Getenv("AGENTPACK_TEST_CLAUDE_ABI_1_2_LIBRARY"); path != "" {
+		t.Run("abi_1_2_facade", func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
+			t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
+			previous := base.NativePlanFor(base.Claude)
+			if previous(opTerminalSession) == nil || previous(opACPBootstrap, "true") != nil {
+				t.Fatal("ABI 1.2 did not load at the expected boundary")
 			}
 			checkClaudeBoundary(t, previous)
 		})
@@ -193,10 +210,20 @@ func checkClaudeBoundary(t *testing.T, plan planCall) {
 			t.Fatalf("login flow differs for %q: %v, %v", method, err, wantErr)
 		}
 	}
+	adapterPath := filepath.Join(t.TempDir(), "claude-acp.cjs")
+	if err := os.WriteFile(adapterPath, []byte(claudeACPFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(_ context.Context, spec string) (string, error) {
+		if spec != New().ACPAdapter {
+			t.Fatalf("ACP resolver requested unrecognized adapter pin %q", spec)
+		}
+		return adapterPath, nil
+	}
 	for flags := range 4 {
 		ctx.ReplaceSubagents, ctx.CodeMode = flags&1 != 0, flags&2 != 0
-		want, wantErr := acpLaunchWithAdapter(ctx, exe, goOnly)
-		got, err := acpLaunchWithAdapter(ctx, exe, plan)
+		want, wantErr := acpLaunchWithPlan(ctx, resolve, goOnly)
+		got, err := acpLaunchWithPlan(ctx, resolve, plan)
 		if err != nil || wantErr != nil || !slices.Equal(got.Cmd.Args, want.Cmd.Args) || !slices.Equal(got.Cmd.Env, want.Cmd.Env) || !got.QueuesPrompts || !got.Steers {
 			t.Fatalf("ACP command differs for flags %d: %v, %v", flags, err, wantErr)
 		}
@@ -214,6 +241,20 @@ func checkClaudeBoundary(t *testing.T, plan planCall) {
 		malformed := []byte(`{"method":"session/new","params":null}`)
 		if !bytes.Equal(gotRewrite(malformed), malformed) {
 			t.Error("ACP rewrote null session parameters")
+		}
+		if ctx.CodeMode && ctx.ReplaceSubagents {
+			t.Run("stdio", func(t *testing.T) {
+				if _, err := exec.LookPath("node"); err != nil {
+					t.Skip("Node.js is unavailable")
+				}
+				frame := gotRewrite([]byte(`{"jsonrpc":"2.0","id":1,"method":"session/resume","params":{"sessionId":"fixture","cwd":"/test"}}`))
+				got.Cmd.Env = append(got.Cmd.Env, "AGENTPACK_TEST_CLAUDE_ACP_EXECUTABLE="+exe)
+				got.Cmd.Stdin = bytes.NewReader(frame)
+				output, err := got.Cmd.CombinedOutput()
+				if err != nil || strings.TrimSpace(string(output)) != `{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fixture"}}` {
+					t.Fatalf("Claude ACP fixture returned %q: %v", output, err)
+				}
+			})
 		}
 	}
 	if runtime.GOOS != "windows" {

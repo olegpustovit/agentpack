@@ -18,6 +18,7 @@ const (
 	opAuth
 	opACPPlugins
 	opTerminalSession
+	opACPBootstrap
 )
 
 var goTerminalSession = [...]string{

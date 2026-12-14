@@ -7,6 +7,14 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_TERMINAL_SESSION: u32 = 10;
+const OP_ACP_BOOTSTRAP: u32 = 11;
+
+const ACP_BOOTSTRAP: &str = concat!(
+    "@agentclientprotocol/claude-agent-acp@0.100.0\0",
+    "true\0true\0true\0",
+    "CLAUDE_CODE_EXECUTABLE=\0",
+    "CLAUDE_CODE_DISABLE_WORKFLOWS=1",
+);
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -16,8 +24,8 @@ pub unsafe extern "C" fn libap_harness_claude_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = 1 << (OP_TERMINAL_SESSION - 1);
+    info.abi_minor = 3;
+    info.caps = (1 << (OP_TERMINAL_SESSION - 1)) | (1 << (OP_ACP_BOOTSTRAP - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -106,6 +114,11 @@ pub unsafe extern "C" fn libap_harness_claude_call(
             "Stop\0\0idle",
         )
         .as_bytes(),
+        (OP_ACP_BOOTSTRAP, [replace]) => match unsafe { input_bytes(replace) } {
+            b"true" => ACP_BOOTSTRAP.as_bytes(),
+            b"false" => ACP_BOOTSTRAP.rsplit_once('\0').unwrap().0.as_bytes(),
+            _ => return ERR_UNSUPPORTED,
+        },
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -260,6 +273,8 @@ fn warm_calls_do_not_allocate() {
         (7, &[input(b"true")]),
         (8, &[input(b"status")]),
         (OP_TERMINAL_SESSION, &[]),
+        (OP_ACP_BOOTSTRAP, &[input(b"true")]),
+        (OP_ACP_BOOTSTRAP, &[input(b"false")]),
     ] {
         let mut call = || unsafe {
             libap_harness_claude_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
