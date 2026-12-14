@@ -508,9 +508,24 @@ func TestConversationPersistTimeoutCoversBusyWait(t *testing.T) {
 		}
 		defer log.Close()
 		tx := hold()
+		defer tx.Rollback()
 		log.Append("prompt", 1, json.RawMessage(`{}`))
 		done := make(chan error, 1)
 		go func() { done <- log.Flush() }()
+		// Wait until the flusher has a connection and its deadline is running.
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		wait := time.NewTimer(2 * time.Second)
+		defer wait.Stop()
+		for store.DB.Stats().InUse == 0 {
+			select {
+			case err := <-done:
+				return err
+			case <-tick.C:
+			case <-wait.C:
+				t.Fatal("conversation flusher did not acquire a connection")
+			}
+		}
 		time.Sleep(holdFor)
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
