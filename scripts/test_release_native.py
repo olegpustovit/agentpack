@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest import mock
 
 
 NATIVE = runpy.run_path(str(Path(__file__).with_name('release-native.py')))
@@ -68,9 +69,59 @@ class NativeReleaseTests(unittest.TestCase):
                         NATIVE['stage_pinned_ui'](payload, maps, ui_pin, maps_pin)
                     self.assertFalse(Path('ui/dist').exists())
                     self.assertEqual(list(webdist.iterdir()), [webdist / 'placeholder.html'])
+                NATIVE['stage_pinned_ui'](payload, maps, ui_sha, maps_sha, external_only=True)
+                self.assertEqual(list(webdist.iterdir()), [webdist / 'placeholder.html'])
+                self.assertTrue(Path('ui/dist/assets/index-test.js.map').is_file())
                 NATIVE['stage_pinned_ui'](payload, maps, ui_sha, maps_sha)
                 self.assertEqual((webdist / 'index.html').read_bytes(), b'index')
                 self.assertTrue(Path('ui/dist/assets/index-test.js.map').is_file())
+
+    def test_ui_install_and_rollback_preserve_host_and_active_pointer_on_failure(self):
+        def payload(root, body):
+            pin = hashlib.sha256(b'index.html\0' + str(len(body)).encode() + b'\0' + body).hexdigest()
+            bundle = root / 'ui' / pin
+            bundle.mkdir(parents=True)
+            (bundle / 'index.html').write_bytes(body)
+            (root / 'ui.current').write_bytes(pin.encode() + b'\n')
+            return pin
+
+        install, rollback, pointer = (NATIVE[name] for name in ('install_ui', 'rollback_ui', 'ui_pointer'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest, source = root / 'installed', root / 'download'
+            prior, current = payload(dest, b'prior UI'), payload(source, b'new UI')
+            host = dest / 'ap'
+            host.write_bytes(b'host executable')
+            with self.assertRaisesRegex(ValueError, 'expected hash'):
+                install(dest, source, prior)
+            self.assertEqual(pointer(dest), prior)
+            self.assertFalse((dest / 'ui' / current).exists())
+
+            with mock.patch.object(Path, 'replace', side_effect=PermissionError('interrupted activation')):
+                with self.assertRaises(PermissionError):
+                    install(dest, source, current)
+            self.assertEqual(pointer(dest), prior)
+            self.assertEqual(list(dest.glob('.ui.current-*')), [])
+            install(dest, source, current)
+            self.assertEqual(pointer(dest), current)
+            self.assertEqual(host.read_bytes(), b'host executable')
+
+            prior_index = dest / 'ui' / prior / 'index.html'
+            prior_index.write_bytes(b'corrupted UI')
+            with self.assertRaisesRegex(ValueError, 'content does not match'):
+                rollback(dest, prior)
+            self.assertEqual(pointer(dest), current)
+            prior_index.write_bytes(b'prior UI')
+            rollback(dest, prior)
+            self.assertEqual(pointer(dest), prior)
+            self.assertEqual(host.read_bytes(), b'host executable')
+
+    def test_ui_updater_rejects_macos_app_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            resources = Path(directory) / 'Agentpack.app' / 'Contents' / 'Resources'
+            resources.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'signed app release'):
+                NATIVE['rollback_ui'](resources, '0' * 64)
 
     def test_ui_runs_must_be_successful_dispatches_from_same_repository(self):
         repo = 'example/agentpack'

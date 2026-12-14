@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"path/filepath"
 
@@ -18,7 +17,7 @@ import (
 func (g *Gateway) registerConfig(mux routeRegistrar) {
 	buildID := g.options.UIBuildID
 	if buildID == "" {
-		files, _ := fs.Sub(webDist, "webdist")
+		files := embeddedUI
 		if assets, ok := g.options.Assets.(webAssetHandler); ok {
 			files = assets.files
 		}

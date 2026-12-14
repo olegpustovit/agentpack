@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Pin native libraries, stage the PM product payload, and smoke the packaged ABI."""
 import ctypes
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -197,19 +199,34 @@ def extract(dist, output, target):
     verify_ui(output)
 
 
-def verify_ui(root, pin=None):
-    expected = (root / 'ui.current').read_bytes().decode('ascii').removesuffix('\n')
+def ui_pointer(root):
+    pointer = root / 'ui.current'
+    if pointer.is_symlink() or not pointer.is_file():
+        raise ValueError('missing or invalid UI pointer')
+    expected = pointer.read_bytes().decode('ascii').removesuffix('\n')
     if not re.fullmatch('[0-9a-f]{64}', expected):
-        raise ValueError('invalid packaged UI pointer')
+        raise ValueError('invalid UI pointer')
+    return expected
+
+
+def verify_ui(root, pin=None):
+    expected = ui_pointer(root)
     if pin is not None and expected != pin:
         raise ValueError('packaged UI does not match the expected hash')
-    bundle = root / 'ui' / expected
+    return verify_ui_bundle(root / 'ui' / expected, expected)
+
+
+def verify_ui_bundle(bundle, expected):
+    if bundle.is_symlink() or bundle.parent.is_symlink() or bundle.is_junction() or bundle.parent.is_junction():
+        raise ValueError('packaged UI contains a linked directory')
     if not (bundle / 'index.html').is_file():
         raise ValueError('missing packaged UI index')
-    entries = list(bundle.rglob('*'))
-    if bundle.is_symlink() or bundle.parent.is_symlink() or any(path.is_symlink() for path in entries):
-        raise ValueError('packaged UI contains a symbolic link')
-    names = {path.relative_to(bundle).as_posix() for path in entries if path.is_file()}
+    names = set()
+    for parent, directories, files in bundle.walk():
+        entries = (parent / name for name in directories + files)
+        if any(path.is_symlink() or path.is_junction() or not (path.is_dir() or path.is_file()) for path in entries):
+            raise ValueError('packaged UI contains a link or unsupported file type')
+        names.update((parent / name).relative_to(bundle).as_posix() for name in files)
     compressed = {name + '.gz' for name in names if re.fullmatch(r'assets/.*[.](js|css|svg)', name)}
     sha = hashlib.sha256()
     for name in sorted(names - compressed, key=lambda value: value.encode('utf-16-be')):
@@ -222,6 +239,61 @@ def verify_ui(root, pin=None):
     if sha.hexdigest() != expected:
         raise ValueError('packaged UI content does not match ui.current')
     return bundle
+
+
+def standalone_ui_install_dir(root):
+    resolved = root.resolve(strict=True)
+    if any(part.lower().endswith('.app') for path in (root.absolute(), resolved) for part in path.parts):
+        raise ValueError('macOS app resources must be updated through the signed app release')
+    binaries = (resolved / 'ap', resolved / 'ap.exe')
+    if not any(binary.is_file() and not binary.is_symlink() for binary in binaries):
+        raise ValueError('expected an already-installed standalone ap or ap.exe')
+    ui_pointer(resolved)
+    return resolved
+
+
+def activate_ui(root, pin):
+    pending = tempfile.NamedTemporaryFile(dir=root, prefix='.ui.current-', delete=False)
+    pointer = Path(pending.name)
+    try:
+        with pending:
+            pending.write((pin + '\n').encode('ascii'))
+        pointer.chmod(stat.S_IMODE((root / 'ui.current').stat().st_mode))
+        pointer.replace(root / 'ui.current')
+    finally:
+        pointer.unlink(missing_ok=True)
+    print(f'ui_sha256={pin}')
+
+
+def install_ui(root, source, pin):
+    root = standalone_ui_install_dir(root)
+    bundle = verify_ui(source, pin)
+    directory = root / 'ui'
+    if directory.is_symlink() or directory.is_junction():
+        raise ValueError('installed UI directory must be a real directory')
+    directory.mkdir(exist_ok=True)
+    destination = directory / pin
+    if not destination.exists():
+        with tempfile.TemporaryDirectory(dir=directory, prefix='.pending-') as temporary:
+            pending = Path(temporary) / pin
+            shutil.copytree(bundle, pending, symlinks=True)
+            verify_ui_bundle(pending, pin)
+            try:
+                pending.rename(destination)
+            except OSError as error:
+                # Another updater may have installed the same immutable directory.
+                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not destination.exists():
+                    raise
+    verify_ui_bundle(destination, pin)
+    activate_ui(root, pin)
+
+
+def rollback_ui(root, pin):
+    root = standalone_ui_install_dir(root)
+    if not re.fullmatch('[0-9a-f]{64}', pin):
+        raise ValueError('rollback requires the prior UI SHA-256')
+    verify_ui_bundle(root / 'ui' / pin, pin)
+    activate_ui(root, pin)
 
 
 def smoke_external_ui(root, target):
@@ -325,14 +397,15 @@ def verify_ui_run(run, repository):
         raise ValueError('UI artifact must come from a successful same-repository Release dispatch')
 
 
-def stage_pinned_ui(root, maps, ui_pin, maps_pin):
+def stage_pinned_ui(root, maps, ui_pin, maps_pin, external_only=False):
     bundle = verify_ui(root, ui_pin)
     verify_source_maps(maps, bundle, maps_pin)
-    webdist = Path('internal/gateway/webdist')
-    placeholder = (webdist / 'placeholder.html').read_bytes()
-    shutil.rmtree(webdist)
-    shutil.copytree(bundle, webdist)
-    (webdist / 'placeholder.html').write_bytes(placeholder)
+    if not external_only:
+        webdist = Path('internal/gateway/webdist')
+        placeholder = (webdist / 'placeholder.html').read_bytes()
+        shutil.rmtree(webdist)
+        shutil.copytree(bundle, webdist)
+        (webdist / 'placeholder.html').write_bytes(placeholder)
     dist = Path('ui/dist')
     if dist.exists():
         shutil.rmtree(dist)
@@ -399,7 +472,13 @@ if __name__ == "__main__":
             print(f'maps_sha256={verify_source_maps(Path(maps), bundle)}')
         case ["ui-stage", root, maps, ui_pin, maps_pin]:
             stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin)
+        case ["ui-stage", root, maps, ui_pin, maps_pin, "--external-only"]:
+            stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin, external_only=True)
         case ["ui-copy", root, pin, output]:
             copy_pinned_ui(Path(root), pin, Path(output))
+        case ["ui-install", install_dir, source, pin]:
+            install_ui(Path(install_dir), Path(source), pin)
+        case ["ui-rollback", install_dir, pin]:
+            rollback_ui(Path(install_dir), pin)
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA [--external-only] | ui-copy ROOT UI_SHA OUTPUT | ui-install INSTALL_DIR SOURCE UI_SHA | ui-rollback INSTALL_DIR UI_SHA")

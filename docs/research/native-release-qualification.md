@@ -48,7 +48,26 @@ The independently published DB, Secrets and seven harnesses passed Linux amd64 A
 
 All five product archives contained the same 272-file external UI tree, `7a45ae31b2d6d6d12589679beb56824add4719d2243848f90bc725d054c4fb26`. The associated source-map tree was `bb6409f9cd8051bf06967394521e519c9346c1f9f09a39e52261595519df2d62`. The installed Linux host returned the exact index at both root and SPA routes, plus byte-identical plain and gzip responses for the entry JS. A generated file present only in the external tree proved that lookup used the external bundle. The final served-asset check took 1.22 s.
 
+## Standalone UI update and external-only host
+
+On December 14, 2026 the Linux amd64 v0.14.33 installer scratch copy served the
+original bundle, then the update, then the original after rollback. Each probe
+started a fresh loopback gateway and checked the served index, entry JS and gzip
+bytes. The fixture changed only the index in a copy of the published Vite tree
+and passed through the normal `bundle.ts` packager. The verified hash moved from
+`7a45ae31b2d6d6d12589679beb56824add4719d2243848f90bc725d054c4fb26` to
+`51831f8358ada70d2aac537ded15f8017580f994f3efb5a8eb00cb257a9e600e` and back.
+Update took 0.12 s and rollback took 0.08 s. The executable SHA-256 was
+`00858dc16ecb41cf1f7734c4d904839a29b235f41facebbba0d69b41567c3544` at all
+three points.
+
+The Linux amd64 external-only candidate used the published PM 0.1.1 and the
+original UI and map pins. Pinned staging left the Go embed directory untouched.
+Go's input list contained no `webdist/` files for the tagged build. The candidate
+passed the external UI and PM smokes with those exact assets. The release
+workflow selects this mode for `host-snapshot` dispatches.
+
 ## Remaining cutover gates
 
-- Phase 5 still needs a product UI-only update that leaves the host hash unchanged. The UI-only workflow produces an independently pinned bundle. The host-snapshot workflow still copies those bytes into the Go embed tree, and the published release still carries the embed fallback. Signed DMG runtime and Windows and macOS installer probes need their native platforms.
+- The Phase 5 update and rollback work on the installed Linux product. The external-only host snapshot qualifies the eventual removal of the product fallback. Before switching ordinary product builds, complete the hosted snapshot matrix and verify the external-only signed DMG and platform installers on their native platforms.
 - Phase 7 still requires one clean product release for each library over the operations whose Go implementations would be deleted. Archive PM coverage is limited to the published capabilities and the exercised operations. DB, Secrets, harnesses and the prospective code-mode library still need product-release evidence.

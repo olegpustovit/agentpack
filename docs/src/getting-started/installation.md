@@ -115,17 +115,38 @@ make release-check
 
 To check unpublished PM changes, run `scripts/build-release-lib.sh pm GOOS GOARCH OUTPUT` on each target using the toolchain pinned in `rustlibs/rust-toolchain.toml`. Use `linux amd64`, `linux arm64`, `darwin amd64`, `darwin arm64`, and `windows amd64`. Linux requires `cargo-zigbuild` and Zig for the glibc 2.17 build. Collect the five resulting files in one directory and run `python3 scripts/release-native.py pin OUTPUT` there by passing that directory as `OUTPUT`. Run `AGENTPACK_RELEASE_PM_ASSETS=OUTPUT make release-check` with the same directory.
 
-To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT`. This creates
-`ui/<hash>/` and `ui.current` in `OUTPUT`. Copy the complete bundle alongside
-the executable, atomically replace `ui.current`, and restart the gateway to
-select it. To revert, restore the previous bundle's hash in `ui.current`.
+To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT` or download the
+`standalone-ui` artifact from a successful UI-only workflow run. Use a UI
+bundle qualified for the installed host. Record the current hash from
+`INSTALL_DIR/ui.current` before upgrading. With Python 3.12 or later, run
+these commands from the Agentpack checkout with the verified artifact hash
+and the previously recorded hash.
+
+```sh
+python3 scripts/release-native.py ui-install INSTALL_DIR OUTPUT NEW_UI_SHA256
+python3 scripts/release-native.py ui-rollback INSTALL_DIR PRIOR_UI_SHA256
+```
+
+The updater verifies the complete tree, stores it under `ui/<hash>/` and
+atomically replaces `ui.current`. Rollback re-verifies the retained prior
+bundle and changes the same pointer. Restart the gateway after either command
+to select the active hash. The running process continues to serve the bundle
+it selected at startup.
+
+The macOS DMG seals the UI under `Agentpack.app/Contents/Resources`. Use the
+signed app update path for that installation. In-place changes would invalidate
+the app's resource seal, so the standalone updater rejects destinations inside
+an app bundle.
 
 To qualify a pinned host snapshot in GitHub Actions, dispatch the Release workflow in
 UI-only mode on the intended source ref. Wait for the standalone browser and unit
 checks and record the successful run ID, `ui_sha256`, and `maps_sha256` from its
 summary. Dispatch the same workflow in `host-snapshot` mode with those three
 values. It fetches the published PM pin and checks both UI digests before staging
-the bundle. The host snapshot and asset checks run without rebuilding Vite.
+the bundle. This qualification snapshot builds with `agentpack_external_ui`
+and serves the pinned tree without rebuilding Vite. If the external bundle is
+unavailable, browser routes return HTTP 503 while the gateway API stays active.
+Ordinary tagged releases still include the embedded fallback during qualification.
 
 ## Optional native library upgrades
 

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"bytes"
-	"embed"
 	"errors"
 	"io/fs"
 	"mime"
@@ -15,11 +14,13 @@ import (
 	"time"
 )
 
-//go:embed all:webdist
-var webDist embed.FS
+var embeddedUI fs.FS
 
 // uiBuildID reads Vite's generated entry name, without hashing or scanning assets.
 func uiBuildID(files fs.FS) string {
+	if files == nil {
+		return ""
+	}
 	index, err := fs.ReadFile(files, "index.html")
 	if err != nil {
 		return ""
@@ -35,7 +36,7 @@ func uiBuildID(files fs.FS) string {
 	return id
 }
 
-// WebAssets serves a UI build from disk or falls back to the embedded assets.
+// WebAssets selects the UI build for this gateway process.
 func WebAssets() http.Handler {
 	exe, _ := os.Executable()
 	files := uiFiles(exe)
@@ -51,8 +52,7 @@ func uiFiles(exe string) fs.FS {
 	if build := selectUIBuild(exe); build != nil {
 		return build.FS()
 	}
-	embedded, _ := fs.Sub(webDist, "webdist")
-	return embedded
+	return embeddedUI
 }
 
 func selectUIBuild(exe string) *os.Root {
@@ -141,6 +141,10 @@ func webAssets(files fs.FS) http.Handler {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if files == nil {
+			http.Error(w, "Agentpack UI bundle is unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		index := "index.html"

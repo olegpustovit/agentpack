@@ -334,10 +334,12 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.ui_run_id }}
           path: .release-assets/ui-maps
-      - name: Build snapshot with pinned UI
+      - name: Build external-only snapshot with pinned UI
         if: github.event_name == 'workflow_dispatch'
         uses: goreleaser/goreleaser-action@v7
         env:
+          AGENTPACK_EXTERNAL_UI: '1'
+          GOFLAGS: -tags=agentpack_external_ui
           AGENTPACK_RELEASE_UI_ROOT: .release-assets/ui-input
           AGENTPACK_RELEASE_UI_MAPS: .release-assets/ui-maps
           AGENTPACK_RELEASE_UI_SHA256: ${{ inputs.ui_sha256 }}
@@ -419,6 +421,9 @@ jobs:
       - name: Compare packaged PM with the Go fallback
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
+      - name: Check that the host snapshot excludes the embedded UI
+        if: github.event_name == 'workflow_dispatch' && matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: go version -m smoke/ap | grep -F -- '-tags=agentpack_external_ui'
       - name: Check the Rust host state self-check candidate
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: |

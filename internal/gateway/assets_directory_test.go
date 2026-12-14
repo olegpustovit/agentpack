@@ -23,13 +23,17 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := func(handler http.Handler, path, body string) {
+	checkResponse := func(handler http.Handler, path string, status int, body string) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-		if w.Code != http.StatusOK || w.Body.String() != body {
-			t.Fatalf("%s: got %d %q, want 200 %q", path, w.Code, w.Body.String(), body)
+		if w.Code != status || w.Body.String() != body {
+			t.Fatalf("%s: got %d %q, want %d %q", path, w.Code, w.Body.String(), status, body)
 		}
+	}
+	check := func(handler http.Handler, path, body string) {
+		t.Helper()
+		checkResponse(handler, path, http.StatusOK, body)
 	}
 	base := t.TempDir()
 	bin := filepath.Join(base, "bin")
@@ -49,7 +53,7 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 			t.Cleanup(func() { _ = build.Close() })
 			files = build.FS()
 		} else {
-			files, _ = fs.Sub(webDist, "webdist")
+			files = embeddedUI
 		}
 		return webAssetHandler{Handler: webAssets(files), files: files}
 	}
@@ -93,20 +97,24 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 	if err := os.Remove(filepath.Join(adjacent, "index.html")); err != nil {
 		t.Fatal(err)
 	}
-	embedded, err := fs.ReadFile(webDist, "webdist/index.html")
-	if err != nil {
-		embedded, err = fs.ReadFile(webDist, "webdist/placeholder.html")
+	fallbackStatus, fallbackBody := http.StatusServiceUnavailable, "Agentpack UI bundle is unavailable\n"
+	if embeddedUI != nil {
+		embedded, err := fs.ReadFile(embeddedUI, "index.html")
 		if err != nil {
-			t.Fatal(err)
+			embedded, err = fs.ReadFile(embeddedUI, "placeholder.html")
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
+		fallbackStatus, fallbackBody = http.StatusOK, string(embedded)
 	}
 	otherBundle := filepath.Join(base, "ui", "efgh5678")
 	write(otherBundle, "index.html", "another packaged build")
-	check(open(exe), "/", string(embedded))
+	checkResponse(open(exe), "/", fallbackStatus, fallbackBody)
 	for _, dir := range []string{bundle, otherBundle} {
 		if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check(open(exe), "/", string(embedded))
+	checkResponse(open(exe), "/", fallbackStatus, fallbackBody)
 }

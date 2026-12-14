@@ -112,7 +112,7 @@ ui-bundle: ui-build
 
 ifdef AGENTPACK_RELEASE_UI_ROOT
 ui-stage:
-	python3 scripts/release-native.py ui-stage "$$AGENTPACK_RELEASE_UI_ROOT" "$$AGENTPACK_RELEASE_UI_MAPS" "$$AGENTPACK_RELEASE_UI_SHA256" "$$AGENTPACK_RELEASE_UI_MAPS_SHA256"
+	python3 scripts/release-native.py ui-stage "$$AGENTPACK_RELEASE_UI_ROOT" "$$AGENTPACK_RELEASE_UI_MAPS" "$$AGENTPACK_RELEASE_UI_SHA256" "$$AGENTPACK_RELEASE_UI_MAPS_SHA256" $(if $(filter 1,$(AGENTPACK_EXTERNAL_UI)),--external-only)
 else
 ui-stage: ui-build
 	cd ui && bun scripts/stage.ts
