@@ -26,7 +26,10 @@ typedef struct {
            6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs),
            7 resolve_edge (in[0] flags byte then merged exact commit, in[1] resolved commit;
              flags: 1 queued, 2 resolved, 4 previously exact; out[0] action byte:
-             0 keep, 1 enqueue, 2 repin, 3 conflict).
+             0 keep, 1 enqueue, 2 repin, 3 conflict),
+           8 archive_entry (in[0] flags byte then clean relative parent, in[1] link target;
+             flags: 1 below link, 2 directory, 4 symlink, 8 executable; out[0] action byte:
+             0 skip, 1 directory, 2 file, 3 symlink, add 4 for executable file fallback).
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

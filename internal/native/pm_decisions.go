@@ -15,3 +15,21 @@ const (
 	ResolveWasResolved
 	ResolveWasExact
 )
+
+// ArchiveAction describes the write for a selected archive entry.
+type ArchiveAction byte
+
+const (
+	ArchiveSkip ArchiveAction = iota
+	ArchiveDirectory
+	ArchiveFile
+	ArchiveSymlink
+	ArchiveExecutable
+)
+
+const (
+	ArchiveBelowLink byte = 1 << iota
+	ArchiveIsDirectory
+	ArchiveIsSymlink
+	ArchiveIsExecutable
+)

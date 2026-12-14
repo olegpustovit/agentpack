@@ -16,17 +16,18 @@ import (
 )
 
 const (
-	pmABIMajor      = 1
-	pmOpDigest      = 1
-	pmOpLockCheck   = 2
-	pmOpVerify      = 3
-	pmOpStageFiles  = 4
-	pmOpArchiveLink = 5
-	pmOpResolveWave = 6
-	pmOpResolveEdge = 7
-	pmOK            = 0
-	pmUnsupported   = 1
-	pmMismatch      = 3
+	pmABIMajor       = 1
+	pmOpDigest       = 1
+	pmOpLockCheck    = 2
+	pmOpVerify       = 3
+	pmOpStageFiles   = 4
+	pmOpArchiveLink  = 5
+	pmOpResolveWave  = 6
+	pmOpResolveEdge  = 7
+	pmOpArchiveEntry = 8
+	pmOK             = 0
+	pmUnsupported    = 1
+	pmMismatch       = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -116,6 +117,25 @@ func ArchiveLink(parent, target string) (allowed, checked bool) {
 	}
 	status, err := pm.invoke(pmOpArchiveLink, nil, []byte(parent), []byte(target))
 	return status == pmOK && err == nil, err == nil && (status == pmOK || status == pmMismatch)
+}
+
+// ArchiveEntry plans the action for a decoded entry with a validated output path.
+func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
+	if runtime.GOOS == "windows" {
+		return 0, false
+	}
+	pm := enabledPM()
+	if pm == nil {
+		return 0, false
+	}
+	action, ok := pm.decision(pmOpArchiveEntry, append([]byte{flags}, parent...), []byte(target))
+	switch ArchiveAction(action) {
+	case ArchiveSkip, ArchiveDirectory, ArchiveFile, ArchiveSymlink,
+		ArchiveFile | ArchiveExecutable, ArchiveSymlink | ArchiveExecutable:
+		return ArchiveAction(action), ok
+	default:
+		return 0, false
+	}
 }
 
 // StageFiles lists a regular package tree. Go handles links and walk errors.

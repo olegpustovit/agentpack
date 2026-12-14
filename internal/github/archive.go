@@ -64,12 +64,11 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 		if err != nil {
 			return 0, err
 		}
-		if belowLink(links, extractRelative) {
-			// Git never stores an entry below a link; writing one would
-			// leave the destination through it.
+		action := archiveEntryAction(header, extractRelative, belowLink(links, extractRelative))
+		switch action &^ native.ArchiveExecutable {
+		case native.ArchiveSkip:
 			continue
-		}
-		if header.Typeflag == tar.TypeSymlink && LinkStaysInside(extractRelative, header.Linkname) {
+		case native.ArchiveSymlink:
 			if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 				return 0, fmt.Errorf("create archive parent %s: %w", filepath.Dir(output), err)
 			}
@@ -79,8 +78,7 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 				continue
 			}
 			// Where links cannot be created the entry stays an empty file.
-		}
-		if header.FileInfo().IsDir() {
+		case native.ArchiveDirectory:
 			if err := os.MkdirAll(output, 0o755); err != nil {
 				return 0, fmt.Errorf("create archive directory %s: %w", output, err)
 			}
@@ -91,7 +89,7 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 		}
 		// Git records only the execute bit; keep it so hook and MCP scripts run.
 		permissions := os.FileMode(0o644)
-		if header.Mode&0o111 != 0 {
+		if action&native.ArchiveExecutable != 0 {
 			permissions = 0o755
 		}
 		file, err := os.OpenFile(output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, permissions)
@@ -110,6 +108,41 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 	}
 }
 
+func archiveEntryAction(header *tar.Header, relative string, below bool) native.ArchiveAction {
+	var flags byte
+	if below {
+		flags |= native.ArchiveBelowLink
+	}
+	if header.FileInfo().IsDir() {
+		flags |= native.ArchiveIsDirectory
+	}
+	if header.Typeflag == tar.TypeSymlink {
+		flags |= native.ArchiveIsSymlink
+	}
+	if header.Mode&0o111 != 0 {
+		flags |= native.ArchiveIsExecutable
+	}
+	if parent, ok := archiveLinkParent(relative); ok {
+		if action, ok := native.ArchiveEntry(flags, parent, header.Linkname); ok {
+			return action
+		}
+	}
+	if below {
+		return native.ArchiveSkip
+	}
+	if flags&native.ArchiveIsDirectory != 0 {
+		return native.ArchiveDirectory
+	}
+	action := native.ArchiveFile
+	if flags&native.ArchiveIsSymlink != 0 && LinkStaysInside(relative, header.Linkname) {
+		action = native.ArchiveSymlink
+	}
+	if flags&native.ArchiveIsExecutable != 0 {
+		action |= native.ArchiveExecutable
+	}
+	return action
+}
+
 // LinkStaysInside reports whether a symbolic link at relative (inside the
 // extracted tree) may be created as written. The target must be a clean
 // relative path — any ".." only at its start — that still lies inside the
@@ -120,11 +153,7 @@ func LinkStaysInside(relative, target string) bool {
 	if target == "" || strings.ContainsRune(target, '\\') || strings.ContainsRune(target, 0) || path.IsAbs(target) || filepath.VolumeName(target) != "" {
 		return false
 	}
-	parent := path.Dir(relative)
-	if parent == "." {
-		parent = ""
-	}
-	if parent == "" || (!path.IsAbs(parent) && parent != ".." && !strings.HasPrefix(parent, "../")) {
+	if parent, ok := archiveLinkParent(relative); ok {
 		if allowed, checked := native.ArchiveLink(parent, target); checked {
 			return allowed
 		}
@@ -135,6 +164,14 @@ func LinkStaysInside(relative, target string) bool {
 	}
 	resolved := path.Join(path.Dir(relative), clean)
 	return resolved != ".." && !strings.HasPrefix(resolved, "../")
+}
+
+func archiveLinkParent(relative string) (string, bool) {
+	parent := path.Dir(relative)
+	if parent == "." {
+		return "", true
+	}
+	return parent, !path.IsAbs(parent) && parent != ".." && !strings.HasPrefix(parent, "../")
 }
 
 func belowLink(links map[string]bool, relative string) bool {

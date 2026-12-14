@@ -17,3 +17,5 @@ func ArchiveLink(string, string) (bool, bool) { return false, false }
 func ResolveWave(string) ([]string, bool) { return nil, false }
 
 func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, false }
+
+func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }

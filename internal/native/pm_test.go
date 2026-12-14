@@ -129,6 +129,10 @@ func TestPMCargoLibrary(t *testing.T) {
 			t.Fatalf("ArchiveLink for an absolute target = %t, %t", allowed, checked)
 		}
 
+		if action, ok := ArchiveEntry(ArchiveIsSymlink|ArchiveIsExecutable, "scripts", "../README.md"); !ok || action != ArchiveSymlink|ArchiveExecutable {
+			t.Fatalf("ArchiveEntry = %d, %t; want executable symlink", action, ok)
+		}
+
 		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
 			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
 		}
@@ -142,6 +146,10 @@ func TestPMCargoLibrary(t *testing.T) {
 
 	if wave, ok := ResolveWave("b\x00a\x00b\x00c\x00"); !ok || strings.Join(wave, ",") != "b,a,c" {
 		t.Fatalf("ResolveWave = %q, %t; want [b a c], true", wave, ok)
+	}
+
+	if action, ok := ResolveEdge(ResolveWasQueued|ResolveWasResolved, "new", "old"); !ok || action != ResolveRepin {
+		t.Fatalf("ResolveEdge = %d, %t; want repin", action, ok)
 	}
 
 	lock.Packages[0].Commit = "123456"
@@ -178,6 +186,12 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	}
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
+	}
+	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {
+		t.Fatal("ResolveEdge succeeded without falling back")
+	}
+	if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "../README.md"); ok {
+		t.Fatal("ArchiveEntry succeeded without falling back")
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")
