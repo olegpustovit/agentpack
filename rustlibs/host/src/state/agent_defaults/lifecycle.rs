@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
@@ -459,6 +459,9 @@ fn private_network(home: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn private_network(_: &Path) -> Result<PathBuf, String> {
-    Err("managed gateway requires a private Windows home DACL".into())
+fn private_network(home: &Path) -> Result<PathBuf, String> {
+    crate::platform::private_directory(home)?;
+    let directory = home.join("network");
+    crate::platform::private_directory(&directory)?;
+    Ok(directory)
 }

@@ -35,7 +35,7 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 		return
 	}
 	if runtime.GOOS == "windows" {
-		t.Skip("managed Windows gateway needs a private-home DACL")
+		t.Skip("this fixture uses POSIX signals; TestRustFreshBootstrapGoParity covers Windows startup and shutdown")
 	}
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_DB")

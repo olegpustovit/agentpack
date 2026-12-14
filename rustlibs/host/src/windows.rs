@@ -4,6 +4,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
+#[path = "windows/private.rs"]
+mod private;
+pub(crate) use private::{private_directory, private_file};
+
 type Module = *mut c_void;
 const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x100;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;

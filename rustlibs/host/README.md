@@ -171,11 +171,12 @@ same origin as browser authentication. `GET /healthz` checks the listener.
 
 `ap-host state init` opens and validates current state without starting HTTP.
 On an empty home both entrypoints require the fresh-bootstrap capability
-(DB operation 39, capability bit 12). Supported published pins open current
+(DB operation 39, capability bit 12). Pins without this capability open current
 state and refuse fresh initialization before creating the home. The bootstrap
 operation owns the schema, site identity, capture triggers and Crew FTS
-indexes. Existing older schemas still require the Go migration path. Fresh
-Windows startup also requires a private-home DACL implementation.
+indexes. Existing older schemas still require the Go migration path. On Windows
+the host protects the state and gateway directories with current-user-only
+DACLs and verifies ownership and permissions before opening the database.
 
 - `GET /api/status` reports local account and cookie status.
 - `POST /api/claim` creates the first owner on a direct same-origin loopback
@@ -223,8 +224,8 @@ used at install time. Native registration leaves deployed public units under
 the shipping host's control.
 
 `serve-browser` remains the preview command for the same UI and browser APIs.
-Windows managed startup needs a private-home DACL. Tailnet identity binding,
-public access, and macOS and Windows service registration remain with the Go host.
+Tailnet identity binding, public access, and macOS and Windows service
+registration remain with the Go host.
 
 ## Manage local gateway users
 
