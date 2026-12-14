@@ -1,0 +1,79 @@
+package gateway
+
+import (
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
+	write := func(dir, name, body string) {
+		t.Helper()
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(handler http.Handler, path, body string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK || w.Body.String() != body {
+			t.Fatalf("%s: got %d %q, want 200 %q", path, w.Code, w.Body.String(), body)
+		}
+	}
+	base := t.TempDir()
+	bin := filepath.Join(base, "bin")
+	exe := filepath.Join(bin, "ap")
+	bundle := filepath.Join(base, "ui", "abcd1234")
+	override := filepath.Join(base, "override")
+	overrideIndex := `<script src="/assets/index-mounted.js"></script>`
+	write(bin, "ap", "")
+	write(bundle, "index.html", "packaged build")
+	write(override, "index.html", overrideIndex)
+	write(override, "assets/index-mounted.js", "console.log(1)")
+
+	t.Setenv("AGENTPACK_UI", override)
+	check(webAssets(uiFiles(exe)), "/", overrideIndex)
+	handler := WebAssets()
+	check(handler, "/sessions/local/chat", overrideIndex)
+	check(handler, "/assets/index-mounted.js", "console.log(1)")
+
+	g := Gateway{options: GatewayOptions{Assets: handler}}
+	mux := http.NewServeMux()
+	g.registerConfig(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	var config struct {
+		BuildID string `json:"ui_build_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &config); err != nil || w.Code != http.StatusOK || config.BuildID != "mounted" {
+		t.Fatalf("/api/config: got %d %q, want build ID mounted", w.Code, w.Body.String())
+	}
+
+	t.Setenv("AGENTPACK_UI", "")
+	check(webAssets(uiFiles(exe)), "/", "packaged build")
+	embedded, err := fs.ReadFile(webDist, "webdist/index.html")
+	if err != nil {
+		embedded, err = fs.ReadFile(webDist, "webdist/placeholder.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherBundle := filepath.Join(base, "ui", "efgh5678")
+	write(otherBundle, "index.html", "another packaged build")
+	check(webAssets(uiFiles(exe)), "/", string(embedded))
+	for _, dir := range []string{bundle, otherBundle} {
+		if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(webAssets(uiFiles(exe)), "/", string(embedded))
+}

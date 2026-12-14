@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -31,10 +33,66 @@ func uiBuildID(files fs.FS) string {
 	return id
 }
 
-// WebAssets serves the embedded React build. webdist holds only a placeholder until `make ui-stage` copies ui/dist in.
+// WebAssets serves a UI build from disk or falls back to the embedded assets.
 func WebAssets() http.Handler {
-	files, _ := fs.Sub(webDist, "webdist")
-	return webAssets(files)
+	exe, _ := os.Executable()
+	files := uiFiles(exe)
+	return webAssetHandler{Handler: webAssets(files), files: files}
+}
+
+type webAssetHandler struct {
+	http.Handler
+	files fs.FS
+}
+
+func uiFiles(exe string) fs.FS {
+	embedded, _ := fs.Sub(webDist, "webdist")
+	if dir := os.Getenv("AGENTPACK_UI"); dir != "" {
+		if build := openUIBuild(dir); build != nil {
+			return build.FS()
+		}
+		return embedded
+	}
+	if exe == "" {
+		return embedded
+	}
+	dir := filepath.Join(filepath.Dir(exe), "..", "ui")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return embedded
+	}
+	var build *os.Root
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		candidate := openUIBuild(filepath.Join(dir, entry.Name()))
+		if candidate == nil {
+			continue
+		}
+		if build != nil {
+			_ = build.Close()
+			_ = candidate.Close()
+			return embedded
+		}
+		build = candidate
+	}
+	if build != nil {
+		return build.FS()
+	}
+	return embedded
+}
+
+func openUIBuild(dir string) *os.Root {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	if info, err := root.Stat("index.html"); err == nil && info.Mode().IsRegular() {
+		return root
+	}
+	_ = root.Close()
+	return nil
 }
 
 // spaRoutes are first path segments the client router owns; a missing file under them gets index.html.
