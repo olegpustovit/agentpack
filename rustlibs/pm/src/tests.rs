@@ -1,0 +1,152 @@
+use super::*;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("ap_pm-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("{err}"),
+            }
+        }
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Handle(*mut c_void);
+impl Handle {
+    fn new() -> Self {
+        let mut h = ptr::null_mut();
+        assert_eq!(unsafe { ap_pm_open(&mut h) }, ERR_OK);
+        Self(h)
+    }
+    fn call(&self, op: u32, inputs: &[ApBuf]) -> i32 {
+        unsafe {
+            ap_pm_call(
+                self.0,
+                op,
+                inputs.as_ptr(),
+                inputs.len(),
+                ptr::null_mut(),
+                0,
+            )
+        }
+    }
+    fn digest(&self, path: &Path) -> Vec<u8> {
+        let input = buf(path.as_os_str().as_encoded_bytes());
+        let mut output = buf(&[]);
+        assert_eq!(
+            unsafe { ap_pm_call(self.0, OP_PM_DIGEST, &input, 1, &mut output, 1) },
+            ERR_OK
+        );
+        let digest = unsafe { bytes(&output).unwrap().to_vec() };
+        unsafe {
+            ap_pm_free(output);
+        }
+        digest
+    }
+}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            ap_pm_close(self.0);
+        }
+    }
+}
+
+fn buf(bytes: &[u8]) -> ApBuf {
+    ApBuf {
+        ptr: bytes.as_ptr().cast_mut(),
+        len: bytes.len(),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn digest_of_normalized_plugin_is_pinned() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Temp::new();
+    let manifest = root.0.join(".claude-plugin/plugin.json");
+    fs::create_dir(manifest.parent().unwrap()).unwrap();
+    fs::write(
+        manifest,
+        br#"{"name":"demo","version":"1.2.3","description":"Demo"}"#,
+    )
+    .unwrap();
+    fs::write(root.0.join(".mcp.json"), br#"{"mcpServers":{}}"#).unwrap();
+    let hook = root.0.join("hooks/run.sh");
+    fs::create_dir(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    normalize_plugin_layout(&root.0).unwrap();
+    assert_eq!(
+        Handle::new().digest(&root.0),
+        b"sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9"
+    );
+}
+
+const LOCK: &str = "lockfile_version = 3\n\
+[[packages]]\n\
+kind = 'plugin'\n\
+url = 'https://github.com/acme/demo'\n\
+owner = 'ACME'\n\
+repo = 'Demo'\n\
+path = 'plugins/demo'\n\
+commit = ' ABCDEF ' # normalized when computing the key\n\
+cache_key = 'eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865'\n\
+content_hash = 'sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9'\n";
+
+#[test]
+fn valid_lock() {
+    let h = Handle::new();
+    assert_eq!(h.call(OP_PM_LOCK_CHECK, &[buf(LOCK.as_bytes())]), ERR_OK);
+}
+
+#[test]
+fn rejects_edited_commit() {
+    let tampered = LOCK.replace("ABCDEF", "123456");
+    assert_eq!(
+        Handle::new().call(OP_PM_LOCK_CHECK, &[buf(tampered.as_bytes())]),
+        ERR_FAILED
+    );
+}
+
+#[test]
+fn verifies_cache_bytes_on_every_call() {
+    let root = Temp::new();
+    let file = root.0.join("data");
+    fs::write(&file, b"data").unwrap();
+    let h = Handle::new();
+    let digest = h.digest(&root.0);
+    let input = [buf(root.0.as_os_str().as_encoded_bytes()), buf(&digest)];
+    assert_eq!(h.call(OP_PM_CACHE_VERIFY, &input), ERR_OK);
+    fs::write(&file, b"edit").unwrap();
+    assert_eq!(h.call(OP_PM_CACHE_VERIFY, &input), ERR_CACHE_MISMATCH);
+    fs::remove_dir_all(&root.0).unwrap();
+    assert_eq!(h.call(OP_PM_CACHE_VERIFY, &input), ERR_FAILED);
+}
+
+#[cfg(unix)]
+#[test]
+fn hashes_link_target_text() {
+    let root = Temp::new();
+    fs::write(root.0.join("target"), b"data").unwrap();
+    std::os::unix::fs::symlink("target", root.0.join("alias")).unwrap();
+    assert_eq!(
+        Handle::new().digest(&root.0),
+        b"sha256-tree-v2:6c4283b7a670e9eaba31c7e9828143499ccdee636728670068f58354305dac98"
+    );
+}
