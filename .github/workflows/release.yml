@@ -19,16 +19,19 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/pm/v[0-9]+.[0-9]+.[0-9]+*"
+      - "lib/db/v[0-9]+.[0-9]+.[0-9]+*"
+      - "lib/harness_*/v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions:
   contents: read
 
 env:
   CGO_ENABLED: '0'
+  NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
 
 jobs:
-  pm-build:
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/pm/v')
+  native-build:
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/')
     strategy:
       fail-fast: false
       matrix:
@@ -47,6 +50,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Select native library
+        id: release
+        run: python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - name: Install Linux cross-linker
         if: matrix.goos == 'linux'
         run: |
@@ -56,21 +62,22 @@ jobs:
           echo "$PWD/.release-assets/tools" >> "$GITHUB_PATH"
           cd rustlibs
           cargo install --locked --version 0.24.1 cargo-zigbuild
-      - name: Build PM
+      - name: Build native library
         env:
-          AGENTPACK_TEST_RELEASE_PM: ${{ github.event_name == 'push' && '1' || '0' }}
-        run: ./scripts/build-release-pm.sh ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/pm-input
-      - name: Smoke the PM ABI and digest
-        run: python3 scripts/release-pm.py smoke-asset .release-assets/pm-input ${{ matrix.goos }}/${{ matrix.goarch }}
+          LIBRARY: ${{ steps.release.outputs.library }}
+          AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name == 'push' && '1' || '0' }}
+        run: ./scripts/build-release-lib.sh "$LIBRARY" ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/native-input
+      - name: Smoke the native ABI
+        run: python3 scripts/release-native.py smoke-asset .release-assets/native-input ${{ matrix.goos }}/${{ matrix.goarch }} "$NATIVE_RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
-          name: pm-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: .release-assets/pm-input/*
+          name: native-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .release-assets/native-input/*
           include-hidden-files: true
           if-no-files-found: error
 
-  pm-pin:
-    needs: [pm-build]
+  native-pin:
+    needs: [native-build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -80,24 +87,26 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: pm-*
+          pattern: native-*
           merge-multiple: true
-          path: .release-assets/pm-input
-      - name: Record PM artifact hashes
-        run: python3 scripts/release-pm.py pin .release-assets/pm-input
+          path: .release-assets/native-input
+      - name: Record native artifact hashes
+        id: release
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_release_native.py
+          python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          python3 scripts/release-native.py pin .release-assets/native-input "$NATIVE_RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
-          name: pinned-pm
-          path: .release-assets/pm-input/*
+          name: pinned-${{ steps.release.outputs.library }}
+          path: .release-assets/native-input/*
           include-hidden-files: true
           if-no-files-found: error
-      - name: Publish independently tagged PM assets
-        if: startsWith(github.ref, 'refs/tags/lib/pm/v')
+      - name: Publish independently tagged native assets
+        if: startsWith(github.ref, 'refs/tags/lib/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_REF_NAME" = "lib/pm/v$(cat scripts/release-pm-version)"
-          gh release create "$GITHUB_REF_NAME" .release-assets/pm-input/* --verify-tag --latest=false --title "$GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" .release-assets/native-input/* --verify-tag --latest=false --title "$GITHUB_REF_NAME"
 
   codex-windows:
     if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
@@ -116,8 +125,8 @@ jobs:
           go test ./... -count=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   goreleaser:
-    needs: [pm-pin]
-    if: always() && ((github.event_name == 'pull_request' && needs.pm-pin.result == 'success') || (startsWith(github.ref, 'refs/tags/v') && needs.pm-pin.result == 'skipped'))
+    needs: [native-pin]
+    if: always() && ((github.event_name == 'pull_request' && needs.native-pin.result == 'success') || (startsWith(github.ref, 'refs/tags/v') && needs.native-pin.result == 'skipped'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -218,7 +227,7 @@ jobs:
           name: release-snapshot
           path: dist
       - name: Verify the archived PM and UI bundle
-        run: python3 scripts/release-pm.py archive dist smoke ${{ matrix.goos }}/${{ matrix.goarch }}
+        run: python3 scripts/release-native.py archive dist smoke ${{ matrix.goos }}/${{ matrix.goarch }}
       - name: Check WAL replication and system linkage
         run: |
           if [ '${{ matrix.goos }}' = darwin ]; then

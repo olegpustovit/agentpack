@@ -111,7 +111,7 @@ gh release download "lib/pm/v$(cat scripts/release-pm-version)" \
 make release-check
 ```
 
-To check unpublished PM changes, run `scripts/build-release-pm.sh GOOS GOARCH OUTPUT` on each target using the toolchain pinned in `rustlibs/rust-toolchain.toml`. Use `linux amd64`, `linux arm64`, `darwin amd64`, `darwin arm64`, and `windows amd64`. Linux requires `cargo-zigbuild` and Zig for the glibc 2.17 build. Collect the five resulting files in one directory and run `python3 scripts/release-pm.py pin OUTPUT` there by passing that directory as `OUTPUT`. Run `AGENTPACK_RELEASE_PM_ASSETS=OUTPUT make release-check` with the same directory.
+To check unpublished PM changes, run `scripts/build-release-lib.sh pm GOOS GOARCH OUTPUT` on each target using the toolchain pinned in `rustlibs/rust-toolchain.toml`. Use `linux amd64`, `linux arm64`, `darwin amd64`, `darwin arm64`, and `windows amd64`. Linux requires `cargo-zigbuild` and Zig for the glibc 2.17 build. Collect the five resulting files in one directory and run `python3 scripts/release-native.py pin OUTPUT` there by passing that directory as `OUTPUT`. Run `AGENTPACK_RELEASE_PM_ASSETS=OUTPUT make release-check` with the same directory.
 
 To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT`. This creates
 `ui/<hash>/` and `ui.current` in `OUTPUT`. Copy the complete bundle alongside
@@ -126,6 +126,12 @@ release. Library names are `pm`, `db`, and `harness_<agent>`, such as
 checks the library's SHA-256 and ABI before pinning it in
 `$AGENTPACK_HOME/libs.lock`. New processes use the pin. Upgrade each library
 with the current host binary to preserve all pins in that file.
+
+## Independent DB and harness libraries
+
+Tags such as `lib/db/v0.1.0` and `lib/harness_agy/v0.1.0` run the selected crate's tests and build its library on the same five targets. Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
+
+For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY GOOS GOARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
 
 ## Verify
 

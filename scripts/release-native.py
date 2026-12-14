@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the five PM builds, stage archives, and smoke the packaged ABI."""
+"""Pin native libraries, stage the PM product payload, and smoke the packaged ABI."""
 import ctypes
 import hashlib
 import json
@@ -13,15 +13,32 @@ import zipfile
 
 
 TARGETS = {
-    "linux/amd64": "libap_pm.so",
-    "linux/arm64": "libap_pm.so",
-    "darwin/amd64": "libap_pm.dylib",
-    "darwin/arm64": "libap_pm.dylib",
-    "windows/amd64": "libap_pm.dll",
+    "linux/amd64": ".so",
+    "linux/arm64": ".so",
+    "darwin/amd64": ".dylib",
+    "darwin/arm64": ".dylib",
+    "windows/amd64": ".dll",
 }
 ABI_MAJOR = 1
-VERSION = Path(__file__).with_name("release-pm-version").read_text().strip()
+PM_VERSION = Path(__file__).with_name("release-pm-version").read_text().strip()
 MANIFEST = "release-manifest.json"
+
+
+LIBRARIES = {
+    "pm", "db", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
+    "harness_grok", "harness_omp", "harness_opencode",
+}
+
+
+def release_selection(tag):
+    if not tag:
+        return "pm", PM_VERSION
+    tag = re.fullmatch(r"lib/([a-z_]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
+    if not tag or tag[1] not in LIBRARIES:
+        raise ValueError("unsupported native library release tag")
+    if tag[1] == "pm" and tag[2] != PM_VERSION:
+        raise ValueError(f"PM release tag must match the pinned version {PM_VERSION}")
+    return tag[1], tag[2]
 
 
 def digest(path):
@@ -29,18 +46,17 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def asset(root, target):
-    library = Path(TARGETS[target])
-    return root / f"{library.stem}-{target.replace('/', '_')}{library.suffix}"
+def asset(root, target, name):
+    return root / f"libap_{name}-{target.replace('/', '_')}{TARGETS[target]}"
 
 
-def pin(root):
+def pin(root, name, version):
     manifest = {
         "abi_major": ABI_MAJOR,
         "libraries": [{
-            "name": "pm",
-            "version": VERSION,
-            "sha256": {target: digest(asset(root, target)) for target in TARGETS},
+            "name": name,
+            "version": version,
+            "sha256": {target: digest(asset(root, target, name)) for target in TARGETS},
         }],
     }
     (root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -49,19 +65,19 @@ def pin(root):
 def checksums(root):
     manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     library, = manifest["libraries"]
-    if manifest["abi_major"] != ABI_MAJOR or library["name"] != "pm" or library["version"] != VERSION:
+    if manifest["abi_major"] != ABI_MAJOR or library["name"] != "pm" or library["version"] != PM_VERSION:
         raise ValueError("PM release pin has an incompatible ABI, name, or version")
     return library["sha256"]
 
 
 def library_path(root, target):
-    return root / "agentpack-libs" / "pm" / VERSION / TARGETS[target]
+    return root / "agentpack-libs" / "pm" / PM_VERSION / ("libap_pm" + TARGETS[target])
 
 
 def stage(root, output):
     hashes = checksums(root)
     for target in TARGETS:
-        source = asset(root, target)
+        source = asset(root, target, "pm")
         if digest(source) != hashes[target]:
             raise ValueError(f"PM release hash mismatch: {target}")
         destination = library_path(output / target.replace("/", "_"), target)
@@ -78,11 +94,16 @@ def verified_library(root, target):
 
 
 def smoke(root, target):
-    smoke_library(verified_library(root, target), target)
+    smoke_library(verified_library(root, target), target, "pm")
 
 
-def smoke_library(path, target):
-    pm = ctypes.CDLL(str(path.resolve()))
+def smoke_library(path, target, name):
+    library = ctypes.CDLL(str(path.resolve()))
+    prefix = "libap_" if name.startswith("harness_") else "ap_"
+    abi, open_handle, call, free, close = (
+        getattr(library, f"{prefix}{name}_{symbol}")
+        for symbol in ("abi", "open", "call", "free", "close")
+    )
 
     class ABI(ctypes.Structure):
         _fields_ = [("size", ctypes.c_uint32), ("major", ctypes.c_uint16),
@@ -91,35 +112,54 @@ def smoke_library(path, target):
     class Buffer(ctypes.Structure):
         _fields_ = [("ptr", ctypes.c_void_p), ("length", ctypes.c_size_t)]
 
-    pm.ap_pm_abi.argtypes = [ctypes.POINTER(ABI)]
-    pm.ap_pm_open.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
-    pm.ap_pm_call.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Buffer),
-                             ctypes.c_size_t, ctypes.POINTER(Buffer), ctypes.c_size_t]
-    pm.ap_pm_free.argtypes = [Buffer]
-    pm.ap_pm_free.restype = None
-    pm.ap_pm_close.argtypes = [ctypes.c_void_p]
-    pm.ap_pm_close.restype = None
-    abi = ABI()
-    if pm.ap_pm_abi(ctypes.byref(abi)) or abi.size != ctypes.sizeof(abi) or abi.major != ABI_MAJOR:
-        raise ValueError(f"packaged PM ABI mismatch: {target}")
+    abi.argtypes = [ctypes.POINTER(ABI)]
+    open_handle.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    call.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Buffer),
+                     ctypes.c_size_t, ctypes.POINTER(Buffer), ctypes.c_size_t]
+    free.argtypes = [Buffer]
+    free.restype = None
+    close.argtypes = [ctypes.c_void_p]
+    close.restype = None
+    info = ABI()
+    if abi(ctypes.byref(info)) or info.size != ctypes.sizeof(info) or info.major != ABI_MAJOR:
+        raise ValueError(f"packaged {name} ABI mismatch: {target}")
     handle = ctypes.c_void_p()
-    if pm.ap_pm_open(ctypes.byref(handle)) or not handle:
-        raise ValueError(f"could not open packaged PM: {target}")
+    if open_handle(ctypes.byref(handle)) or not handle:
+        raise ValueError(f"could not open packaged {name}: {target}")
+
+    def invoke(op, data=None, outputs=1):
+        payload = ctypes.create_string_buffer(data) if data is not None else None
+        inputs = Buffer(ctypes.addressof(payload), len(data)) if payload is not None else None
+        result = (Buffer * outputs)()
+        status = call(handle, op, ctypes.byref(inputs) if inputs is not None else None,
+                      int(inputs is not None), result, outputs)
+        try:
+            if status:
+                raise ValueError(f"packaged {name} operation {op} failed with status {status}: {target}")
+            return [ctypes.string_at(out.ptr, out.length) if out.ptr else b"" for out in result]
+        finally:
+            for out in result:
+                if out.ptr:
+                    free(out)
+
     try:
-        with tempfile.TemporaryDirectory() as directory:
-            name = ctypes.create_string_buffer(directory.encode())
-            inputs = Buffer(ctypes.addressof(name), len(name) - 1)
-            result = Buffer()
-            if pm.ap_pm_call(handle, 1, ctypes.byref(inputs), 1, ctypes.byref(result), 1):
-                raise ValueError(f"packaged PM digest failed: {target}")
-            try:
+        if name == "pm":
+            with tempfile.TemporaryDirectory() as directory:
+                result, = invoke(1, directory.encode())
                 expected = b"sha256-tree-v2:" + hashlib.sha256(b"").hexdigest().encode()
-                if ctypes.string_at(result.ptr, result.length) != expected:
+                if result != expected:
                     raise ValueError(f"packaged PM returned an incorrect digest: {target}")
-            finally:
-                pm.ap_pm_free(result)
+        elif name == "db":
+            invoke(1, b":memory:")
+            rows, error = invoke(2, b"SELECT 1", outputs=2)
+            if not rows or error:
+                raise ValueError(f"packaged DB returned no rows: {target}")
+        else:
+            result, = invoke(1)
+            if not result:
+                raise ValueError(f"packaged {name} returned no harness data: {target}")
     finally:
-        pm.ap_pm_close(handle)
+        close(handle)
 
 
 def extract(dist, output, target):
@@ -166,7 +206,12 @@ def pin_macos_bundle(root):
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["pin", root]:
-            pin(Path(root))
+            pin(Path(root), "pm", PM_VERSION)
+        case ["pin", root, tag]:
+            pin(Path(root), *release_selection(tag))
+        case ["select", tag]:
+            name, version = release_selection(tag)
+            print(f"library={name}\nversion={version}")
         case ["stage", root, output]:
             stage(Path(root), Path(output))
         case ["smoke", root, target]:
@@ -176,8 +221,11 @@ if __name__ == "__main__":
             if mode == "archive":
                 smoke(Path(output), target)
         case ["smoke-asset", root, target]:
-            smoke_library(asset(Path(root), target), target)
+            smoke_library(asset(Path(root), target, "pm"), target, "pm")
+        case ["smoke-asset", root, target, tag]:
+            name, _ = release_selection(tag)
+            smoke_library(asset(Path(root), target, name), target, name)
         case ["pin-macos-bundle", root]:
             pin_macos_bundle(Path(root))
         case _:
-            sys.exit("usage: release-pm.py pin ASSETS | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET | pin-macos-bundle ROOT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT")

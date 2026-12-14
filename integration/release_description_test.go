@@ -89,8 +89,8 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	}
 	for job, dependencies := range map[string][]string{
 		"codex-windows": nil,
-		"pm-pin":        {"pm-build"},
-		"goreleaser":    {"pm-pin"},
+		"native-pin":    {"native-build"},
+		"goreleaser":    {"native-pin"},
 		"smoke":         {"goreleaser"},
 		"macos-dmg":     {"goreleaser"},
 		"publish":       {"smoke", "codex-windows", "macos-dmg"},
@@ -102,8 +102,8 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	}
 	gate := workflow.Jobs["goreleaser"].If
 	for _, required := range []string{
-		"github.event_name == 'pull_request' && needs.pm-pin.result == 'success'",
-		"startsWith(github.ref, 'refs/tags/v') && needs.pm-pin.result == 'skipped'",
+		"github.event_name == 'pull_request' && needs.native-pin.result == 'success'",
+		"startsWith(github.ref, 'refs/tags/v') && needs.native-pin.result == 'skipped'",
 	} {
 		if !strings.Contains(gate, required) {
 			t.Errorf("GoReleaser dependency gate must include %q", required)

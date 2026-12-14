@@ -72,7 +72,7 @@ cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 "$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
 
 for arch in amd64 arm64; do
-    python3 "$root/scripts/release-pm.py" extract "$dist" "$work/$arch" "darwin/$arch"
+    python3 "$root/scripts/release-native.py" extract "$dist" "$work/$arch" "darwin/$arch"
 done
 [[ $(xcrun lipo -archs "$work/amd64/ap") == x86_64 ]] || fail 'The darwin/amd64 archive must contain an x86_64 binary.'
 [[ $(xcrun lipo -archs "$work/arm64/ap") == arm64 ]] || fail 'The darwin/arm64 archive must contain an arm64 binary.'
@@ -91,7 +91,7 @@ if [[ $mode == --release ]]; then
     codesign "${signing[@]}" --force --options runtime "$app/Contents/MacOS/ap"
     codesign "${signing[@]}" --force --options runtime "$app/Contents/$pm"
 fi
-python3 "$root/scripts/release-pm.py" pin-macos-bundle "$app/Contents"
+python3 "$root/scripts/release-native.py" pin-macos-bundle "$app/Contents"
 if [[ $mode == --release ]]; then
     sparkle_code=$framework/Versions/B
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/XPCServices/Installer.xpc"
@@ -151,7 +151,7 @@ case $(uname -m) in
     arm64) pm_arch=arm64 ;;
     x86_64) pm_arch=amd64 ;;
 esac
-python3 "$root/scripts/release-pm.py" smoke "$app/Contents" "darwin/$pm_arch"
+python3 "$root/scripts/release-native.py" smoke "$app/Contents" "darwin/$pm_arch"
 [[ $("$app/Contents/MacOS/ap" state-selfcheck) == ok ]] || fail 'The bundled CLI failed its state smoke test.'
 export AGENTPACK_HOME="$work/gateway"
 unset AGENTPACK_PUBLIC_URL
