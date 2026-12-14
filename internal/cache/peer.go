@@ -10,10 +10,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 const MaxPeerTarBytes = 512 << 20
@@ -25,7 +27,46 @@ func WithPeerRestore(ctx context.Context, restore func(context.Context, lockfile
 	return context.WithValue(ctx, peerRestoreKey{}, restore)
 }
 
-type peerTarFS struct{ fs.ReadLinkFS }
+type peerTarFS struct {
+	fs.ReadLinkFS
+	root string
+}
+
+type peerTarEntry struct {
+	fs.DirEntry
+	path string
+}
+
+type peerTarInfo struct{ fs.FileInfo }
+
+func (info peerTarInfo) Mode() fs.FileMode { return info.FileInfo.Mode() | 0o111 }
+
+func (entry peerTarEntry) Info() (fs.FileInfo, error) {
+	info, err := entry.DirEntry.Info()
+	if err != nil {
+		return nil, err
+	}
+	executable, err := paths.PackageExecutable(entry.path, info.Mode())
+	if err != nil {
+		return nil, err
+	}
+	if executable {
+		return peerTarInfo{info}, nil
+	}
+	return info, nil
+}
+
+func (files peerTarFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(files.ReadLinkFS, name)
+	if runtime.GOOS == "windows" {
+		for i, entry := range entries {
+			if entry.Type().IsRegular() {
+				entries[i] = peerTarEntry{entry, filepath.Join(files.root, filepath.FromSlash(name), entry.Name())}
+			}
+		}
+	}
+	return entries, err
+}
 
 func (files peerTarFS) ReadLink(name string) (string, error) {
 	target, err := files.ReadLinkFS.ReadLink(name)
@@ -46,7 +87,7 @@ func WritePeerTar(root string, out io.Writer) error {
 	}
 	defer opened.Close()
 	writer := tar.NewWriter(out)
-	return errors.Join(writer.AddFS(peerTarFS{opened.FS().(fs.ReadLinkFS)}), writer.Close())
+	return errors.Join(writer.AddFS(peerTarFS{opened.FS().(fs.ReadLinkFS), root}), writer.Close())
 }
 
 // ExtractPeerTar uses an OS-confined root; package integrity is checked before installation.
@@ -71,7 +112,7 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 			return err
 		}
 		name := strings.TrimSuffix(header.Name, "/")
-		if !fs.ValidPath(name) || name == "." || strings.ContainsRune(name, '\\') || seen[name] {
+		if !fs.ValidPath(name) || name == "." || strings.ContainsRune(name, '\\') || !filepath.IsLocal(filepath.FromSlash(name)) || seen[name] {
 			return errors.New("invalid or duplicate peer archive path")
 		}
 		seen[name] = true
@@ -107,7 +148,7 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 			if err := errors.Join(copyErr, file.Close()); err != nil {
 				return err
 			}
-			if err := root.Chmod(name, mode); err != nil {
+			if err := paths.PackageFileMode(filepath.Join(destination, filepath.FromSlash(name)), mode); err != nil {
 				return err
 			}
 		default:

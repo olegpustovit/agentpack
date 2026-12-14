@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func CollectRepoRelativePaths(archive io.Reader) (map[string]struct{}, error) {
@@ -101,7 +102,7 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 		if copyErr != nil || closeErr != nil {
 			return 0, fmt.Errorf("write archive file %s: %w", output, firstError(copyErr, closeErr))
 		}
-		if err := os.Chmod(output, permissions); err != nil {
+		if err := paths.PackageFileMode(output, permissions); err != nil {
 			return 0, fmt.Errorf("set archive file mode %s: %w", output, err)
 		}
 		files++
@@ -236,7 +237,11 @@ func safeExtractPath(destination, relative string) (string, error) {
 	if clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) || clean == "." {
 		return "", fmt.Errorf("unsafe path in archive entry (path traversal): %s", relative)
 	}
-	return filepath.Join(destination, filepath.FromSlash(clean)), nil
+	local := filepath.FromSlash(clean)
+	if !filepath.IsLocal(local) {
+		return "", fmt.Errorf("unsafe path in archive entry: %s", relative)
+	}
+	return filepath.Join(destination, local), nil
 }
 
 func firstError(errors ...error) error {

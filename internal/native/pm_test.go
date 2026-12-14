@@ -112,7 +112,11 @@ func TestPMCargoLibrary(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		lastOp = pmOpStageSnapshot
 	}
-	if pm.info.minor != pmOpStageSnapshot-pmOpVerify || pm.info.caps != (1<<lastOp)-1 {
+	wantCaps := uint64((1 << lastOp) - 1)
+	if runtime.GOOS == "windows" {
+		wantCaps |= pmWindowsExecutableStream
+	}
+	if pm.info.minor != pmOpStageSnapshot-pmOpVerify || pm.info.caps != wantCaps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -123,6 +127,35 @@ func TestPMCargoLibrary(t *testing.T) {
 
 	root := t.TempDir()
 	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	if runtime.GOOS == "windows" {
+		tree := t.TempDir()
+		file := filepath.Join(tree, "run.sh")
+		if err := os.WriteFile(file, []byte("fixture"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := paths.PackageFileMode(file, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		want := pmDigestPrefix + fmt.Sprintf("%x", sha256.Sum256([]byte("x\x00run.sh\x007\x00fixture")))
+		if got, err := TreeDigest(tree); err != nil || got != want {
+			t.Fatalf("native executable digest = %q, %v; want %q", got, err, want)
+		}
+		if checked, matched := VerifyPackage(tree, want); !checked || !matched {
+			t.Fatalf("native executable verify = %t, %t", checked, matched)
+		}
+		pm.info.caps &^= pmWindowsExecutableStream
+		if got, err := TreeDigest(tree); err != nil || got != "" {
+			t.Fatalf("older library digest = %q, %v", got, err)
+		}
+		pm.info.caps |= pmWindowsExecutableStream
+		if err := paths.PackageFileMode(file, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if checked, matched := VerifyPackage(tree, want); !checked || matched {
+			t.Fatalf("native tampered executable verify = %t, %t", checked, matched)
+		}
+	}
+
 	lock := []byte(`lockfile_version = 3
 
 [[packages]]
@@ -249,14 +282,18 @@ content_hash = "` + emptyTree + `"
 		}
 		defer func() { pm.info, pm.call = info, call }()
 		emptyRoot := t.TempDir()
-		if digest, err := TreeDigest(emptyRoot); err != nil || digest != emptyTree {
+		wantDigest := emptyTree
+		if runtime.GOOS == "windows" {
+			wantDigest = ""
+		}
+		if digest, err := TreeDigest(emptyRoot); err != nil || digest != wantDigest {
 			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
 		}
 		if !CheckLock(encode) {
 			t.Fatal("legacy lock check was skipped")
 		}
-		if checked, matched := VerifyPackage(emptyRoot, emptyTree); !checked || !matched {
-			t.Fatal("legacy cache verification was skipped")
+		if checked, matched := VerifyPackage(emptyRoot, emptyTree); checked != (wantDigest != "") || matched != checked {
+			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
 		}
 		checkOptionalPMFallback(t, root)
 	})

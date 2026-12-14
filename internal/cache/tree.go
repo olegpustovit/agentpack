@@ -55,7 +55,11 @@ func copyInside(root *os.Root, source, destination string, open []os.FileInfo) e
 			return fmt.Errorf("open copy source %s: %w", source, err)
 		}
 		defer input.Close()
-		return copyReader(input, destination, info.Mode())
+		bits, err := paths.PackageExecuteBits(filepath.Join(root.Name(), filepath.FromSlash(source)), info.Mode())
+		if err != nil {
+			return err
+		}
+		return copyReader(input, destination, bits)
 	}
 	for _, ancestor := range open {
 		if os.SameFile(ancestor, info) {
@@ -87,7 +91,11 @@ func copyFile(source, destination string) error {
 	if err != nil {
 		return fmt.Errorf("inspect copy source %s: %w", source, err)
 	}
-	return copyReader(input, destination, info.Mode())
+	bits, err := paths.PackageExecuteBits(source, info.Mode())
+	if err != nil {
+		return err
+	}
+	return copyReader(input, destination, bits)
 }
 
 // copyReader writes destination 0644, keeping the execute bits of mode.
@@ -101,7 +109,7 @@ func copyReader(input io.Reader, destination string, mode fs.FileMode) error {
 		return fmt.Errorf("create copy destination %s: %w", destination, err)
 	}
 	_, copyErr := io.Copy(output, input)
-	if err := errors.Join(copyErr, output.Close(), os.Chmod(destination, permissions)); err != nil {
+	if err := errors.Join(copyErr, output.Close(), paths.PackageFileMode(destination, permissions)); err != nil {
 		return fmt.Errorf("copy to %s: %w", destination, err)
 	}
 	return nil

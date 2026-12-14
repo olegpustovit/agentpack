@@ -3,10 +3,13 @@ package registry
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestSavedTreeReplicatesWithoutEnteringIndex(t *testing.T) {
@@ -91,5 +94,23 @@ func TestSavePackageReplayAndRetainedReplicaPin(t *testing.T) {
 	}
 	if digest, err := cache.TreeDigest(dir); err != nil || digest != first.ContentHash {
 		t.Fatalf("restored digest = %s, %v", digest, err)
+	}
+	if err := paths.PackageFileMode(filepath.Join(dir, "skills/portable/run.sh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if digest, err := cache.TreeDigest(dir); err != nil || digest == first.ContentHash {
+		t.Fatalf("execute-bit tampering was missed: %s, %v", digest, err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.FillSavedPackage(pin, dir); err != nil {
+		t.Fatal(err)
+	}
+	if digest, err := cache.TreeDigest(dir); err != nil || digest != first.ContentHash {
+		t.Fatalf("repaired digest = %s, %v", digest, err)
 	}
 }

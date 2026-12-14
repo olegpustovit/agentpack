@@ -156,7 +156,9 @@ fn walk(
                 use std::os::unix::fs::PermissionsExt;
                 meta.permissions().mode() & 0o111 != 0
             };
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            let executable = windows_executable(&path)?;
+            #[cfg(not(any(unix, windows)))]
             let executable = false;
             file_kind(executable)
         } else {
@@ -165,6 +167,27 @@ fn walk(
         visit(path, meta, kind)?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn windows_executable(path: &Path) -> io::Result<bool> {
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":agentpack-executable:$DATA");
+    let mut file = match fs::File::open(stream) {
+        Ok(file) => file,
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || matches!(err.raw_os_error(), Some(50 | 123)) =>
+        {
+            return Ok(false)
+        }
+        Err(err) => return Err(err),
+    };
+    let mut value = [0; 2];
+    if file.read(&mut value)? != 1 || value[0] != b'x' || file.read(&mut value[..1])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(true)
 }
 
 fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {

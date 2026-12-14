@@ -22,12 +22,19 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
 const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SNAPSHOT - OP_PM_CACHE_VERIFY) as u16;
+// Windows executable metadata support for the existing digest/verify operations.
+const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 10;
 const PM_CAPS: u64 =
-    (1 << if cfg!(target_os = "linux") {
+    ((1 << if cfg!(target_os = "linux") {
         OP_PM_STAGE_SNAPSHOT
     } else {
         OP_PM_STAGE_CLASSIFY
-    }) - 1;
+    }) - 1)
+        | if cfg!(windows) {
+            PM_WINDOWS_EXECUTABLE_STREAM
+        } else {
+            0
+        };
 
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;

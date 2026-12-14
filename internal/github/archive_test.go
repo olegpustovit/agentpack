@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestExtractTarballWithPrefixAndCollectPaths(t *testing.T) {
@@ -43,18 +45,20 @@ func TestExtractTarballWithPrefixAndCollectPaths(t *testing.T) {
 
 // Hook and MCP scripts are run by path, so Git's execute bit must survive.
 func TestExtractTarballKeepsTheExecuteBit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX file modes")
-	}
 	t.Parallel()
 	archive := githubTarball(t, map[string]string{"repo-sha/hooks/run.sh": "#!/bin/sh\n", "repo-sha/SKILL.md": "# Demo"})
 	destination := t.TempDir()
 	if _, err := ExtractTarballWithPrefix(bytes.NewReader(archive), "", destination); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]os.FileMode{"hooks/run.sh": 0o755, "SKILL.md": 0o644} {
-		if info, err := os.Stat(filepath.Join(destination, name)); err != nil || info.Mode().Perm() != want {
-			t.Fatalf("%s mode = %v, %v; want %v", name, info.Mode(), err, want)
+	for name, want := range map[string]bool{"hooks/run.sh": true, "SKILL.md": false} {
+		file := filepath.Join(destination, name)
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := paths.PackageExecutable(file, info.Mode()); err != nil || got != want {
+			t.Fatalf("%s executable = %t, %v; want %t", name, got, err, want)
 		}
 	}
 }

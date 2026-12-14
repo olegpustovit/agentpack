@@ -117,8 +117,12 @@ func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Ef
 				if err != nil {
 					return PackageTreePlan{}, err
 				}
+				executeBits, err := paths.PackageExecuteBits(file.Path, info.Mode())
+				if err != nil {
+					return PackageTreePlan{}, err
+				}
 				for _, root := range roots {
-					plan.Files = append(plan.Files, PlannedPackageFile{Target: root.Target, SourceRelative: file.Real, RelativePath: destination, Contents: data, ExecuteBits: info.Mode().Perm() & 0o111, Verbatim: true})
+					plan.Files = append(plan.Files, PlannedPackageFile{Target: root.Target, SourceRelative: file.Real, RelativePath: destination, Contents: data, ExecuteBits: executeBits, Verbatim: true})
 				}
 			}
 			continue
@@ -249,7 +253,7 @@ func ApplyPackageTreePlan(plan PackageTreePlan, roots []HarnessRoot) error {
 		if shareable {
 			written[key] = destination
 		}
-		if err := os.Chmod(destination, 0o644|file.ExecuteBits); err != nil {
+		if err := paths.PackageFileMode(destination, 0o644|file.ExecuteBits); err != nil {
 			return fmt.Errorf("set staged permissions %s: %w", destination, err)
 		}
 	}
@@ -300,8 +304,12 @@ func planRawSupport(sourceRoot, module string, effective mode.Effective, roots [
 			if err != nil {
 				return err
 			}
+			executeBits, err := paths.PackageExecuteBits(path, info.Mode())
+			if err != nil {
+				return err
+			}
 			for _, target := range destinations[subdirectory] {
-				plan.Files = append(plan.Files, PlannedPackageFile{Target: target, SourceRelative: fullRelative, RelativePath: fullRelative, Contents: data, ExecuteBits: info.Mode().Perm() & 0o111, Verbatim: true})
+				plan.Files = append(plan.Files, PlannedPackageFile{Target: target, SourceRelative: fullRelative, RelativePath: fullRelative, Contents: data, ExecuteBits: executeBits, Verbatim: true})
 			}
 			return nil
 		})

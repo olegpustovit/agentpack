@@ -252,8 +252,14 @@ func stagedFile(path string, info fs.FileInfo, hash bool) (stagedEntry, error) {
 	case !info.Mode().IsRegular():
 		entry.Kind = info.Mode().Type().String()
 		return entry, nil
-	case info.Mode().Perm()&0o111 != 0:
-		entry.Kind = "x"
+	default:
+		executable, err := paths.PackageExecutable(path, info.Mode())
+		if err != nil {
+			return entry, err
+		}
+		if executable {
+			entry.Kind = "x"
+		}
 	}
 	if !hash {
 		return entry, nil
