@@ -75,8 +75,11 @@ func TreeDigest(root string) (string, error) {
 // CheckLockEntries reports whether the library accepted the encoded lock.
 // Go handles other results because op 2 cannot identify the offending entry.
 func CheckLockEntries(lock lockfile.PackLock) bool {
+	if len(lock.Packages) == 0 {
+		return false
+	}
 	pm := enabledPM()
-	if pm == nil || len(lock.Packages) == 0 {
+	if pm == nil {
 		return false
 	}
 	for _, pkg := range lock.Packages {
