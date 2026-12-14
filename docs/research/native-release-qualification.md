@@ -7,8 +7,9 @@ The library-tag job runs source parity against the tagged revision on Linux amd6
 Run from the checkout root with the repository's Go and Rust toolchains and jq. Use a fresh report directory for each run. The script's tag argument selects the suite. Check out the tag to test its source revision.
 
 PM qualification takes the built release library and records its SHA-256. It
-requires overlay planning and lock pin validation to dispatch through that
-library and to match the forced-Go path. For example, on Linux amd64:
+requires overlay planning, lock pin validation, and cache-tree preparation to
+dispatch through that library and match the forced-Go path. For example, on
+Linux amd64:
 
     ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
     ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \

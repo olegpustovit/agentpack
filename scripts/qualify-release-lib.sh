@@ -52,6 +52,7 @@ case "$library" in
             fi
             AGENTPACK_TEST_PM_STAGE_OVERLAY="$dispatch" require_tests "pm-overlay-$dispatch" ./internal/staging TestPackOverlayParity
             AGENTPACK_TEST_PM_LOCK_PINS="$dispatch" require_tests "pm-lock-pins-$dispatch" ./internal/cache TestNativeLockPinsParity
+            AGENTPACK_TEST_PM_PREPARE_TREE="$dispatch" require_tests "pm-prepare-tree-$dispatch" ./internal/cache TestPrepareCacheTreeParity
         done
         ;;
     db)
