@@ -159,7 +159,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                 },
                 path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
                     &mut db,
-                    &request,
+                    &mut request,
                     lifecycle.as_ref(),
                     same_origin,
                 ),

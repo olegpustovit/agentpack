@@ -32,28 +32,7 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedCrewThreadReads(t, goHome)
-	if err := os.Mkdir(rustHome, 0700); err != nil {
-		t.Fatal(err)
-	}
-	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
-	binary := installBrowserParity(t, root, host, library)
-
-	// The Go lifecycle subprocess uses a scratch Tailscale socket and only loopback.
-	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
-	command.Env = append(os.Environ(), lifecycleGoFixture+"="+goHome)
-	command.Stderr = os.Stderr
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
-	if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
-		t.Fatal(err)
-	}
-	goRecord, err := network.LoadNode(goHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
+	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
 	type reply struct {
@@ -173,6 +152,33 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 	}
 	compare(t, "GET", collection, "", true, nil, 404, `{"error":"not_found"}`)
 	compare(t, "GET", collection, "owner", false, nil, 200, `"threads"`)
+}
+
+func startCrewThreadParity(t *testing.T, root, goHome, rustHome, host, library string) (network.NodeRecord, network.NodeRecord) {
+	t.Helper()
+	if err := os.Mkdir(rustHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	binary := installBrowserParity(t, root, host, library)
+
+	// The Go lifecycle subprocess uses a scratch Tailscale socket and only loopback.
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
+	command.Env = append(os.Environ(), lifecycleGoFixture+"="+goHome)
+	command.Stderr = os.Stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
+		t.Fatal(err)
+	}
+	goRecord, err := network.LoadNode(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
+	return goRecord, rustRecord
 }
 
 func seedCrewThreadReads(t *testing.T, home string) {

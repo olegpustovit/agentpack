@@ -1,3 +1,5 @@
+mod write;
+
 use super::*;
 use percent_encoding::percent_decode_str;
 use serde::de::DeserializeOwned;
@@ -9,7 +11,7 @@ const COLLECTION: &str = "/api/crew/threads";
 const NOT_FOUND: Failure = (404, "not_found");
 const INVALID: Failure = (400, "invalid_request");
 const FAILED: Failure = (500, "crew_failed");
-const THREAD: &str = "SELECT id,created_at,spec FROM crew_threads WHERE account=?";
+const THREAD: &str = "SELECT id,created_at,node_id,spec FROM crew_threads WHERE account=?";
 const ITEM: &str =
     "SELECT thread_id,seq,id,author_kind,author_id,kind,body,targets,reply_to,op_id,at
     FROM crew_items WHERE account=? AND thread_id=?";
@@ -58,13 +60,25 @@ impl Route {
     pub(super) fn respond(
         self,
         db: &mut Handle,
-        request: &Request,
+        request: &mut Request,
         lifecycle: Option<&lifecycle::Lifecycle>,
         same_origin: bool,
     ) -> Reply {
-        if !matches!(request.method(), Method::Get | Method::Head) {
-            return add(error(405, "Method Not Allowed"), "Allow", "GET, HEAD");
-        }
+        let update = match (&self, request.method()) {
+            (_, Method::Get | Method::Head) => false,
+            (Self::List, Method::Post) | (Self::Thread(_), Method::Patch) => true,
+            (route, _) => {
+                return add(
+                    error(405, "Method Not Allowed"),
+                    "Allow",
+                    match route {
+                        Self::List => "GET, HEAD, POST",
+                        Self::Thread(_) => "GET, HEAD, PATCH",
+                        _ => "GET, HEAD",
+                    },
+                )
+            }
+        };
         let query = request.url().split_once('?').map_or("", |(_, query)| query);
         let query = query
             .split('&')
@@ -79,14 +93,21 @@ impl Route {
             })
             .flat_map(|pair| url::form_urlencoded::parse(pair.as_bytes()).into_owned())
             .collect::<Vec<_>>();
-        match self.read(db, request, lifecycle, same_origin, &query) {
-            Ok(body) => json_response(request, &query, body, false),
-            Err(failure @ (NOT_FOUND | INVALID | FAILED)) => add(
-                Response::from_data(format!("{{\"error\":\"{}\"}}\n", failure.1))
-                    .with_status_code(failure.0),
-                "Content-Type",
-                "application/json",
-            ),
+        let result = caller(db, request, lifecycle, same_origin, update).and_then(|hash| {
+            if update {
+                let id = match self {
+                    Self::Thread(id) => Some(id),
+                    _ => None,
+                };
+                write::save(db, request, hash.as_ref(), id.as_deref())
+            } else {
+                self.read(db, hash.as_ref(), &query)
+            }
+        });
+        match result {
+            Ok(body) => json_response(request, &query, body, update),
+            Err(write::OFFLINE) => add(crew_error(write::OFFLINE), "Cache-Control", "no-store"),
+            Err(failure @ (NOT_FOUND | INVALID | FAILED | write::CONFLICT)) => crew_error(failure),
             Err((status, message)) => error(status, message),
         }
     }
@@ -94,35 +115,11 @@ impl Route {
     fn read(
         self,
         db: &mut Handle,
-        request: &Request,
-        lifecycle: Option<&lifecycle::Lifecycle>,
-        same_origin: bool,
+        hash: Option<&[u8; 33]>,
         query: &[(String, String)],
     ) -> Result<String, Failure> {
-        let hash = if lifecycle.is_some_and(|gateway| gateway.trusted_bearer(request, same_origin))
-        {
-            None
-        } else {
-            if !browser_auth::claimed(db)? {
-                return Err((403, "unclaimed"));
-            }
-            let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
-            browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
-            Some(hash)
-        };
         transaction(db, false, |db| {
-            let account = if let Some(hash) = hash {
-                let browser = browser_auth::authenticate(db, &hash, now_ms()?)
-                    .map_err(|_| LOGIN)?
-                    .ok_or(LOGIN)?;
-                browser.owner.then_some(browser.incarnation)
-            } else {
-                lifecycle::local_account(db)?
-                    .filter(|account| account.owner)
-                    .map(|account| account.incarnation)
-            };
-            // Resolve the account and read its rows in the same SQLite snapshot.
-            let account = text_param(&account.filter(|a| !a.is_empty()).ok_or(NOT_FOUND)?);
+            let account = account(db, hash)?;
             match self {
                 Self::List => {
                     #[derive(Serialize)]
@@ -133,7 +130,7 @@ impl Route {
                         db,
                         &format!("{THREAD} ORDER BY created_at DESC,id"),
                         &[&account],
-                        3,
+                        4,
                         scan_thread,
                     )?;
                     for thread in &mut threads {
@@ -155,6 +152,53 @@ impl Route {
     }
 }
 
+fn crew_error(failure: Failure) -> Reply {
+    add(
+        Response::from_data(format!("{{\"error\":\"{}\"}}\n", failure.1))
+            .with_status_code(failure.0),
+        "Content-Type",
+        "application/json",
+    )
+}
+
+fn caller(
+    db: &mut Handle,
+    request: &Request,
+    lifecycle: Option<&lifecycle::Lifecycle>,
+    same_origin: bool,
+    update: bool,
+) -> Result<Option<[u8; 33]>, Failure> {
+    if lifecycle.is_some_and(|gateway| gateway.trusted_bearer(request, same_origin)) {
+        return Ok(None);
+    }
+    if !browser_auth::claimed(db)? {
+        return Err((403, "unclaimed"));
+    }
+    if update && !same_origin {
+        return Err((403, "origin required"));
+    }
+    let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
+    browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
+    Ok(Some(hash))
+}
+
+// Revalidate authority in the same snapshot as the protected rows.
+fn account(db: &mut Handle, hash: Option<&[u8; 33]>) -> Result<Vec<u8>, Failure> {
+    let account = if let Some(hash) = hash {
+        let browser = browser_auth::authenticate(db, hash, now_ms()?)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        browser.owner.then_some(browser.incarnation)
+    } else {
+        lifecycle::local_account(db)?
+            .filter(|account| account.owner)
+            .map(|account| account.incarnation)
+    };
+    Ok(text_param(
+        &account.filter(|a| !a.is_empty()).ok_or(NOT_FOUND)?,
+    ))
+}
+
 fn rows<T>(
     db: &mut Handle,
     sql: &str,
@@ -172,7 +216,7 @@ fn rows<T>(
 }
 
 fn crew_failure() -> Failure {
-    eprintln!("ap-host: Crew saved thread read failed");
+    eprintln!("ap-host: Crew saved thread operation failed");
     FAILED
 }
 
@@ -209,6 +253,10 @@ fn date(ms: i64) -> String {
 struct Thread {
     #[serde(skip_deserializing)]
     id: String,
+    #[serde(skip)]
+    node_id: String,
+    #[serde(skip)]
+    created_ms: i64,
     title: String,
     lead: String,
     project_key: String,
@@ -270,10 +318,13 @@ struct Build {
 
 fn scan_thread(row: &mut &[u8]) -> Result<Thread, String> {
     let id = db_string(row)?;
-    let created_at = date(take_integer(row)?);
+    let created_ms = take_integer(row)?;
+    let node_id = db_string(row)?;
     let mut thread: Thread = decode(&db_string(row)?)?;
     thread.id = id;
-    thread.created_at = created_at;
+    thread.node_id = node_id;
+    thread.created_ms = created_ms;
+    thread.created_at = date(created_ms);
     thread.archived_at = date(thread.archived_ms);
     Ok(thread)
 }
@@ -283,7 +334,7 @@ fn thread(db: &mut Handle, account: &[u8], id: &[u8]) -> Result<Thread, Failure>
         db,
         &format!("{THREAD} AND id=?"),
         &[account, id],
-        3,
+        4,
         scan_thread,
     )?
     .pop()
@@ -291,10 +342,8 @@ fn thread(db: &mut Handle, account: &[u8], id: &[u8]) -> Result<Thread, Failure>
 }
 
 impl Thread {
-    fn enrich(&mut self, db: &mut Handle, account: &[u8]) -> Result<(), Failure> {
-        let id = text_param(&self.id);
-        let params: &[&[u8]] = &[account, &id];
-        self.members = rows(
+    fn members(db: &mut Handle, params: &[&[u8]]) -> Result<Vec<Member>, Failure> {
+        rows(
             db,
             "SELECT thread_id,agent_id,spec FROM crew_members
             WHERE account=? AND thread_id=? ORDER BY agent_id",
@@ -308,7 +357,13 @@ impl Thread {
                 member.agent_id = agent_id;
                 Ok(member)
             },
-        )?;
+        )
+    }
+
+    fn enrich(&mut self, db: &mut Handle, account: &[u8]) -> Result<(), Failure> {
+        let id = text_param(&self.id);
+        let params: &[&[u8]] = &[account, &id];
+        self.members = Self::members(db, params)?;
         self.last_item = rows(
             db,
             &format!(
