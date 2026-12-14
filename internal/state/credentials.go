@@ -212,19 +212,49 @@ func (c Credentials) Revoke(ctx context.Context, id, module string) error {
 	return err
 }
 
+const agentValueSealed = "CASE WHEN json_valid(value) THEN json_type(value,'$.seal_format') IS NOT NULL ELSE 0 END"
+
 // Agent returns the shared sign-in record for key, or nil when none was published.
-func (c Credentials) Agent(ctx context.Context, key string) ([]byte, error) {
-	var value string
-	err := c.s.Reader.QueryRowContext(ctx, "SELECT value FROM agent_credentials WHERE key=?", key).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+// A metadata read projects the sealed cell without its ciphertext. Legacy callers
+// still need the old file bytes to calculate harness-specific expiry.
+func (c Credentials) Agent(ctx context.Context, key string, metadataOnly bool) (value []byte, sealed bool, err error) {
+	column := "value"
+	if metadataOnly {
+		column = `CASE WHEN (` + agentValueSealed + `) THEN json_object(
+ 'seal_format',value->'$.seal_format','seal_revision',value->'$.seal_revision','rev',value->'$.rev',
+ 'modified',value->'$.modified','node',value->'$.node','signed_in',value->'$.signed_in',
+ 'expires_at',value->'$.expires_at') ELSE value END`
 	}
-	return []byte(value), err
+	var encoded string
+	err = c.s.Reader.QueryRowContext(ctx, "SELECT "+column+","+agentValueSealed+" FROM agent_credentials WHERE key=?", key).Scan(&encoded, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	return []byte(encoded), sealed, err
 }
 
-func (c Credentials) PublishAgent(ctx context.Context, key string, value []byte) error {
-	_, err := c.s.DB.ExecContext(ctx, "INSERT INTO agent_credentials(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(value))
-	return err
+// PublishAgent preserves the representation once a sign-in key exists. The
+// sealer runs in the write transaction with the previous sealed value, if any.
+func (c Credentials) PublishAgent(ctx context.Context, key string, value []byte, seal func(previous []byte) ([]byte, error)) error {
+	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
+		var previous []byte
+		var sealed bool
+		err := tx.QueryRowContext(ctx, "SELECT value,"+agentValueSealed+" FROM agent_credentials WHERE key=?", key).Scan(&previous, &sealed)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if sealed || errors.Is(err, sql.ErrNoRows) && seal != nil {
+			if seal == nil {
+				return errors.New("sealed agent sign-in requires a mesh write fence")
+			}
+			value, err = seal(previous)
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO agent_credentials(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(value))
+		return err
+	})
 }
 
 // AgentInstall is this machine's record of the sign-in file it holds for key (never replicated).

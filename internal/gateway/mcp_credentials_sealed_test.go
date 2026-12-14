@@ -72,7 +72,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		Client: mcpOAuthClient{ClientID: "fixture", ClientSecret: "fake-client-value", Issuer: "https://issuer.example.test"},
 		State: mcpCredentialState{Generation: 3, Status: mcpStatusConnected, Headers: map[string]string{"X-Test": "fake-header-value"},
 			Token: &mcpToken{AccessToken: "fake-access-value", RefreshToken: "fake-refresh-value", Expiry: expires}}}
-	source.mcpBroker.sealWriteFence = func(ctx context.Context, local native.SecretCapability, write func() error) error {
+	source.vault.writeFence = func(ctx context.Context, local native.SecretCapability, write func() error) error {
 		return native.CheckSecretWritePreflight(local, []string{"test-peer"}, nil)
 	}
 	if _, err := source.saveMCPCredential(ctx, credential); err == nil {
@@ -81,7 +81,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	if rows, err := source.store.Credentials().MCPForAccount(ctx, testBrowserEmail); err != nil || len(rows) != 1 {
 		t.Fatal("denied write altered local rows", err)
 	}
-	source.mcpBroker.sealWriteFence = fence
+	source.vault.writeFence = fence
 	if again := save(source, legacy); again != legacyID {
 		t.Fatal("legacy replacement changed identity")
 	}
@@ -106,7 +106,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		row, err := g.store.Credentials().MCP(ctx, id)
 		var cell mcpSealedCell
 		if err != nil || !row.Sealed || row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil ||
-			cell.Format != mcpSealFormat || cell.Revision != revision || cell.Generation != generation || len(cell.Payload) == 0 {
+			cell.Format != vaultSealFormat || cell.Revision != revision || cell.Generation != generation || len(cell.Payload) == 0 {
 			t.Fatalf("expected sealed revision %d generation %d: %v", revision, generation, err)
 		}
 		checkNoSecrets(row.State)
@@ -177,7 +177,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		t.Fatal("legacy-only writer could update a sealed row")
 	}
 	checkRow(peer, 1, 3)
-	peer.mcpBroker.sealWriteFence = fence
+	peer.vault.writeFence = fence
 	if err := peer.writeMCPState(ctx, id, sameGeneration); err != nil {
 		t.Fatal(err)
 	}
@@ -237,9 +237,9 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 			t.Fatal(err)
 		}
 		refreshID, fake := mcpDueCredential(t, source, self)
-		t.Cleanup(func() { source.mcpBroker.sealWriteFence = fence })
+		t.Cleanup(func() { source.vault.writeFence = fence })
 		denied := errors.New("test peer is unavailable")
-		source.mcpBroker.sealWriteFence = func(context.Context, native.SecretCapability, func() error) error { return denied }
+		source.vault.writeFence = func(context.Context, native.SecretCapability, func() error) error { return denied }
 		if _, err := source.refreshMCPToken(ctx, refreshID, 1); !errors.Is(err, denied) || fake.refreshes.Load() != 0 {
 			t.Fatal("denied refresh reached the provider", err)
 		}
@@ -249,7 +249,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 				t.Error("provider rotated the token outside the fence")
 			}
 		}
-		source.mcpBroker.sealWriteFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+		source.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
 			held.Store(true)
 			defer held.Store(false)
 			if err := write(); err != nil {

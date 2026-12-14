@@ -100,6 +100,7 @@ type Gateway struct {
 	agents            agentAccounts
 	tailnet           mesh.Cache
 	mcpBroker         mcpBroker
+	vault             vaultStorage
 	codeMCPMu         sync.Mutex
 	codeMCP           map[codeMCPKey]*codeMCPClient
 	codeMCPClosed     bool

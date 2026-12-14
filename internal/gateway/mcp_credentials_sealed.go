@@ -13,17 +13,13 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-const mcpSealFormat = 1
-
 type mcpSealedCell struct {
-	Format     int       `json:"seal_format"`
-	Revision   uint64    `json:"seal_revision"`
+	vaultEnvelope
 	Generation int64     `json:"generation"`
 	Status     string    `json:"status"`
 	Issuer     string    `json:"issuer,omitempty"`
 	ExpiresAt  time.Time `json:"expires_at,omitzero"`
 	Names      []string  `json:"names,omitempty"`
-	Payload    []byte    `json:"sealed_payload"`
 }
 
 type mcpSealedPayload struct {
@@ -31,40 +27,35 @@ type mcpSealedPayload struct {
 	State  mcpCredentialState `json:"state"`
 }
 
-func mcpSealRecord(row state.MCPCredential, revision uint64) native.SecretRecord {
-	return native.SecretRecord{Table: "mcp_credentials", Account: row.Account, Row: row.ID, Revision: revision}
+func mcpSealRecord(row state.MCPCredential) native.SecretRecord {
+	return native.SecretRecord{Table: "mcp_credentials", Account: row.Account, Row: row.ID}
 }
 
-func openSealedMCP(codec native.SecretCodec, key *[32]byte, row state.MCPCredential) (mcpSealedCell, mcpSealedPayload, error) {
+func openSealedMCP(codec vaultCodec, row state.MCPCredential) (mcpSealedCell, mcpSealedPayload, error) {
 	var cell mcpSealedCell
 	var payload mcpSealedPayload
-	if row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil || cell.Format != mcpSealFormat || cell.Revision == 0 {
+	if row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil {
 		return cell, payload, errors.New("invalid sealed MCP credential")
 	}
-	data, err := codec.Open(mcpSealRecord(row, cell.Revision), key, cell.Payload)
-	if err != nil {
-		return cell, payload, fmt.Errorf("open sealed MCP credential: %w", err)
+	if err := codec.open(mcpSealRecord(row), cell.vaultEnvelope, &payload); err != nil {
+		return cell, mcpSealedPayload{}, fmt.Errorf("open sealed MCP credential: %w", err)
 	}
-	defer clear(data)
-	if json.Unmarshal(data, &payload) != nil || payload.State.Generation != cell.Generation {
-		return cell, mcpSealedPayload{}, errors.New("invalid sealed MCP credential payload")
+	if payload.State.Generation != cell.Generation {
+		return cell, mcpSealedPayload{}, errors.New("invalid sealed MCP credential generation")
 	}
 	return cell, payload, nil
 }
 
-func sealMCP(codec native.SecretCodec, key *[32]byte, previous, next state.MCPCredential) (string, error) {
-	cell := mcpSealedCell{Format: mcpSealFormat, Revision: 1}
+func sealMCP(codec vaultCodec, previous, next state.MCPCredential) (string, error) {
+	var cell mcpSealedCell
 	var payload mcpSealedPayload
 	var oldGeneration int64
 	if previous.Sealed {
-		old, opened, err := openSealedMCP(codec, key, previous)
+		old, opened, err := openSealedMCP(codec, previous)
 		if err != nil {
 			return "", err
 		}
-		if old.Revision == math.MaxUint64 {
-			return "", errors.New("sealed MCP revision exhausted")
-		}
-		cell.Revision = old.Revision + 1
+		cell.Revision = old.Revision
 		oldGeneration = old.Generation
 		payload.Client = opened.Client
 	}
@@ -85,12 +76,8 @@ func sealMCP(codec native.SecretCodec, key *[32]byte, previous, next state.MCPCr
 	}
 	info := (mcpCredential{Client: payload.Client, State: payload.State}).info()
 	cell.Generation, cell.Status, cell.Issuer, cell.ExpiresAt, cell.Names = payload.State.Generation, info.Status, info.Issuer, info.ExpiresAt, info.Names
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	defer clear(data)
-	cell.Payload, err = codec.Seal(mcpSealRecord(next, cell.Revision), key, data)
+	envelope, err := codec.seal(mcpSealRecord(next), cell.Revision, payload)
+	cell.vaultEnvelope = envelope
 	if err != nil {
 		return "", err
 	}
@@ -101,18 +88,12 @@ func sealMCP(codec native.SecretCodec, key *[32]byte, previous, next state.MCPCr
 // withMCPSeal keeps existing legacy writes available. Sealed writes run only
 // inside an explicitly installed fence covering the database commit.
 func (g *Gateway) withMCPSeal(ctx context.Context, write func(state.MCPSeal) error) error {
-	fence := g.mcpBroker.sealWriteFence
-	if fence == nil {
-		return write(nil)
-	}
-	key, err := native.LoadMeshSecretKey(g.options.Home)
-	if err != nil {
-		return err
-	}
-	defer clear(key[:])
-	return fence(ctx, native.MeshSecretCapability(key, true), func() error {
+	return g.withVaultWriter(ctx, func(codec *vaultCodec) error {
+		if codec == nil {
+			return write(nil)
+		}
 		return write(func(previous, next state.MCPCredential) (string, error) {
-			return sealMCP(g.mcpBroker.sealCodec, key, previous, next)
+			return sealMCP(*codec, previous, next)
 		})
 	})
 }

@@ -27,7 +27,6 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/mcp"
-	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -128,15 +127,13 @@ type mcpBridgeSecret struct {
 }
 
 type mcpBroker struct {
-	mu             sync.Mutex
-	indexMu        sync.Mutex
-	locks          map[string]*sync.Mutex
-	fresh          map[string]mcpBridgeSecret // tokens from the refresher that replication has not delivered yet
-	logins         map[string]*mcpLogin
-	wake           chan struct{}
-	indexed        []byte
-	sealCodec      native.SecretCodec
-	sealWriteFence func(context.Context, native.SecretCapability, func() error) error
+	mu      sync.Mutex
+	indexMu sync.Mutex
+	locks   map[string]*sync.Mutex
+	fresh   map[string]mcpBridgeSecret // tokens from the refresher that replication has not delivered yet
+	logins  map[string]*mcpLogin
+	wake    chan struct{}
+	indexed []byte
 	// target finds a mesh node's address; nil means the tailnet. Tests point it at a local server.
 	target func(context.Context, string) (*url.URL, error)
 }
@@ -181,13 +178,11 @@ func mcpCredentialFromRow(row state.MCPCredential) mcpCredential {
 func (g *Gateway) decodeMCPCredential(row state.MCPCredential) (mcpCredential, error) {
 	credential := mcpCredentialFromRow(row)
 	if row.Sealed {
-		key, err := native.LoadMeshSecretKey(g.options.Home)
-		if err != nil {
-			return credential, err
-		}
-		defer clear(key[:])
-		_, payload, err := openSealedMCP(g.mcpBroker.sealCodec, key, row)
-		credential.Client, credential.State = payload.Client, payload.State
+		err := g.withVaultReader(func(codec vaultCodec) error {
+			_, payload, err := openSealedMCP(codec, row)
+			credential.Client, credential.State = payload.Client, payload.State
+			return err
+		})
 		return credential, err
 	}
 	if row.Client != "" {

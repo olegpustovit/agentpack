@@ -138,7 +138,7 @@ func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {
 	// After a sign-out, the file a machine still holds is neither republished nor removed, nor is
 	// a later change to it (an agent rotating its token looks the same as a CLI sign-in);
 	// only a web UI sign-in shares again.
-	if err := g.stopSharingAgentCredential(ctx, network.Agents[0]); err != nil {
+	if err := g.stopSharingAgentCredential(ctx, network.Agents[0], nil); err != nil {
 		t.Fatal(err)
 	}
 	write(`{"renewed":1}`, base)
@@ -172,7 +172,7 @@ func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {
 		t.Fatalf("first sight published a stale file: shared %+v local %q backup %q", got, read(), backup)
 	}
 	// And a machine first seeing a sign-out keeps its file to itself.
-	if err := g.stopSharingAgentCredential(ctx, network.Agents[0]); err != nil {
+	if err := g.stopSharingAgentCredential(ctx, network.Agents[0], nil); err != nil {
 		t.Fatal(err)
 	}
 	forget()
@@ -329,7 +329,7 @@ func TestAgentCredentialAStaleFileDoesNotWin(t *testing.T) {
 	writeCredential(t, path, web)
 	sync(true)
 	expect("web sign-in", string(web), string(web))
-	if err := g.stopSharingAgentCredential(ctx, agent); err != nil {
+	if err := g.stopSharingAgentCredential(ctx, agent, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeCredential(t, path, later)

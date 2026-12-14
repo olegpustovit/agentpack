@@ -54,7 +54,7 @@ func TestMCPCredentialGenerationRules(t *testing.T) {
 	if _, err := creds.MCP(ctx, "mcpc-1"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
-	if value, err := creds.Agent(ctx, "claude/x"); err != nil || value != nil {
+	if value, _, err := creds.Agent(ctx, "claude/x", false); err != nil || value != nil {
 		t.Fatal(value, err)
 	}
 	if _, _, ok, err := creds.AgentInstall(ctx, "claude/x"); err != nil || ok {

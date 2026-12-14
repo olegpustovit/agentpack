@@ -208,10 +208,7 @@ func (g *Gateway) registerAgents(mux routeRegistrar) {
 		if event := obs.From(r.Context()); event != nil {
 			event.Set("harness", name)
 		}
-		err := agent.Login.Logout(r.Context())
-		if err == nil {
-			err = g.stopSharingAgentCredential(r.Context(), agent)
-		}
+		err := g.stopSharingAgentCredential(r.Context(), agent, agent.Login.Logout)
 		g.agents.forget()
 		if err != nil {
 			fail(w, r, err)
@@ -279,7 +276,11 @@ func (g *Gateway) sharedSignIns(ctx context.Context) ([]sharedSignIn, error) {
 			continue
 		}
 		key := agentCredentialKey(agent, path)
-		shared, err := g.sharedAgentCredential(ctx, key)
+		var expiry func([]byte) time.Time
+		if agent.Login.FreshnessExpires {
+			expiry = agent.Login.Freshness
+		}
+		shared, err := g.sharedAgentMetadata(ctx, key, expiry)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +288,7 @@ func (g *Gateway) sharedSignIns(ctx context.Context) ([]sharedSignIn, error) {
 		if shared.Modified > 0 {
 			row.UpdatedAt = time.UnixMilli(shared.Modified).UTC()
 		}
-		if shared.Data == nil {
+		if !shared.SignedIn {
 			if shared.Rev > 0 {
 				row.State = "stopped"
 			}
@@ -295,9 +296,7 @@ func (g *Gateway) sharedSignIns(ctx context.Context) ([]sharedSignIn, error) {
 			continue
 		}
 		row.State, row.PublisherNode = "shared", shared.Node
-		if agent.Login.Freshness != nil && agent.Login.FreshnessExpires {
-			row.ExpiresAt = agent.Login.Freshness(shared.Data)
-		}
+		row.ExpiresAt = shared.ExpiresAt
 		if agent.Login.Refresh != nil {
 			row.RenewerNode = cmp.Or(roles.MainNode, shared.Node)
 			if at, ok := g.refreshFailed.Load(signInRevision{key, shared.Rev}); ok {
