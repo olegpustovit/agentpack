@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,6 +134,12 @@ func TestPMCargoLibrary(t *testing.T) {
 			t.Fatalf("ArchiveEntry = %d, %t; want executable symlink", action, ok)
 		}
 
+		paths := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
+		want := []StageFileClass{{Markdown: true}, {SupportPath: "skills/demo/a.md"}, {}}
+		if classes, ok := ClassifyStageFiles(paths, ""); !ok || !slices.Equal(classes, want) {
+			t.Fatalf("ClassifyStageFiles = %+v, %t; want %+v", classes, ok, want)
+		}
+
 		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
 			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
 		}
@@ -186,6 +193,9 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	}
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
+	}
+	if _, ok := ClassifyStageFiles(slices.Values([]string{"SKILL.md"}), "demo"); ok {
+		t.Fatal("ClassifyStageFiles succeeded without falling back")
 	}
 	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {
 		t.Fatal("ResolveEdge succeeded without falling back")

@@ -33,3 +33,9 @@ const (
 	ArchiveIsSymlink
 	ArchiveIsExecutable
 )
+
+// StageFileClass selects markdown parsing or a verbatim skill support copy.
+type StageFileClass struct {
+	Markdown    bool
+	SupportPath string
+}

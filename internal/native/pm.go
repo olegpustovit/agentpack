@@ -4,6 +4,7 @@ package native
 
 import (
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,18 +17,19 @@ import (
 )
 
 const (
-	pmABIMajor       = 1
-	pmOpDigest       = 1
-	pmOpLockCheck    = 2
-	pmOpVerify       = 3
-	pmOpStageFiles   = 4
-	pmOpArchiveLink  = 5
-	pmOpResolveWave  = 6
-	pmOpResolveEdge  = 7
-	pmOpArchiveEntry = 8
-	pmOK             = 0
-	pmUnsupported    = 1
-	pmMismatch       = 3
+	pmABIMajor        = 1
+	pmOpDigest        = 1
+	pmOpLockCheck     = 2
+	pmOpVerify        = 3
+	pmOpStageFiles    = 4
+	pmOpArchiveLink   = 5
+	pmOpResolveWave   = 6
+	pmOpResolveEdge   = 7
+	pmOpArchiveEntry  = 8
+	pmOpStageClassify = 9
+	pmOK              = 0
+	pmUnsupported     = 1
+	pmMismatch        = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -144,7 +146,7 @@ func StageFiles(root string) ([]string, bool) {
 	if pm == nil || runtime.GOOS == "windows" {
 		return nil, false
 	}
-	files, ok := pm.list(pmOpStageFiles, root)
+	files, ok := pm.list(pmOpStageFiles, []byte(root))
 	if !ok {
 		return nil, false
 	}
@@ -156,13 +158,54 @@ func StageFiles(root string) ([]string, bool) {
 	return files, true
 }
 
+// ClassifyStageFiles plans source handling before Go opens or renders the files.
+func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, bool) {
+	if runtime.GOOS == "windows" {
+		return nil, false
+	}
+	pm := enabledPM()
+	if pm == nil {
+		return nil, false
+	}
+	var input strings.Builder
+	count := 0
+	for path := range paths {
+		if path == "" || strings.ContainsRune(path, 0) || filepath.Clean(path) != path {
+			return nil, false
+		}
+		input.WriteString(path)
+		input.WriteByte(0)
+		count++
+	}
+	if count == 0 {
+		return nil, false
+	}
+	output, ok := pm.list(pmOpStageClassify, []byte(input.String()), []byte(bareSkill))
+	if !ok || len(output) != count {
+		return nil, false
+	}
+	classes := make([]StageFileClass, count)
+	for i, record := range output {
+		switch {
+		case record == "":
+		case record == "m":
+			classes[i].Markdown = true
+		case strings.HasPrefix(record, "sskills/"):
+			classes[i].SupportPath = record[1:]
+		default:
+			return nil, false
+		}
+	}
+	return classes, true
+}
+
 // ResolveWave removes duplicate pending modules in first-seen order.
 func ResolveWave(pending string) ([]string, bool) {
 	pm := enabledPM()
 	if pm == nil {
 		return nil, false
 	}
-	return pm.list(pmOpResolveWave, pending)
+	return pm.list(pmOpResolveWave, []byte(pending))
 }
 
 func ResolveEdge(flags byte, exact, current string) (ResolveEdgeAction, bool) {
@@ -186,9 +229,9 @@ func (pm *pmLibrary) decision(op uint32, inputs ...[]byte) (byte, bool) {
 	return *output.ptr, true
 }
 
-func (pm *pmLibrary) list(op uint32, input string) ([]string, bool) {
+func (pm *pmLibrary) list(op uint32, inputs ...[]byte) ([]string, bool) {
 	var output apBuf
-	status, err := pm.invoke(op, &output, []byte(input))
+	status, err := pm.invoke(op, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
