@@ -54,39 +54,29 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    let output: Vec<u8> = match (op, input) {
-        (1, []) => b"--workspace\0--force\0--yolo\0--trust".to_vec(),
-        (2, []) => b"login\0NO_OPEN_BROWSER=1".to_vec(),
-        (3, []) => b"acp".to_vec(),
+    let output: &[u8] = match (op, input) {
+        (1, []) => b"--workspace\0--force\0--yolo\0--trust",
+        (2, []) => b"login\0NO_OPEN_BROWSER=1",
+        (3, []) => b"acp",
         (4, [kind]) => match unsafe { input_bytes(kind) } {
-            b"ask_question" | b"create_plan" => b"request".to_vec(),
-            b"update_todos" | b"task" | b"generate_image" => b"notice".to_vec(),
-            _ => b"drop".to_vec(),
+            b"ask_question" | b"create_plan" => b"request",
+            b"update_todos" | b"task" | b"generate_image" => b"notice",
+            _ => b"drop",
         },
         _ => return ERR_UNSUPPORTED,
     };
-    let bytes = Box::leak(output.into_boxed_slice());
     unsafe {
         out.write(ApBuf {
-            ptr: bytes.as_mut_ptr(),
-            len: bytes.len(),
+            ptr: output.as_ptr().cast_mut(),
+            len: output.len(),
         })
     };
     ERR_OK
 }
 
-/// # Safety
-/// The buffer must have been returned by this library and not already freed.
+// Returned bytes are static; the caller must not modify them.
 #[no_mangle]
-pub unsafe extern "C" fn libap_harness_cursor_free(buf: ApBuf) {
-    if !buf.ptr.is_null() {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
-    }
-}
+pub extern "C" fn libap_harness_cursor_free(_buf: ApBuf) {}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_cursor_close(_h: *mut c_void) {}
@@ -94,4 +84,33 @@ pub extern "C" fn libap_harness_cursor_close(_h: *mut c_void) {}
 #[no_mangle]
 pub extern "C" fn libap_harness_cursor_alloc_count() -> u64 {
     ap_mem::alloc_count()
+}
+
+#[cfg(test)]
+#[test]
+fn warm_calls_do_not_allocate() {
+    fn input(bytes: &'static [u8]) -> ApBuf {
+        ApBuf {
+            ptr: bytes.as_ptr().cast_mut(),
+            len: bytes.len(),
+        }
+    }
+    let handle = std::ptr::dangling_mut();
+    let mut out = input(b"");
+    for (op, args) in [
+        (1, &[][..]),
+        (2, &[]),
+        (3, &[]),
+        (4, &[input(b"ask_question")]),
+    ] {
+        let mut call = || unsafe {
+            libap_harness_cursor_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        };
+        assert_eq!(call(), ERR_OK);
+        let before = ap_mem::alloc_bytes();
+        let status = std::hint::black_box(call());
+        let allocated = ap_mem::alloc_bytes() - before;
+        assert_eq!(status, ERR_OK);
+        assert_eq!(allocated, 0);
+    }
 }

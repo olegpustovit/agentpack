@@ -41,8 +41,8 @@ func TestNativePlansMatchGo(t *testing.T) {
 		{2, []string{"1"}, []string{"auth", "login", "--provider"}},
 		{2, []string{"2"}, []string{"auth", "login"}},
 		{3, nil, []string{"acp", childSessionUpdatesMeta}},
-		{4, []string{"first", "second", "third", "last"}, []string{"first"}},
-		{4, []string{"", "", "third", "last"}, []string{"third"}},
+		{4, []string{"first", "second", "third", "last"}, []string{"0"}},
+		{4, []string{"", "", "third", "last"}, []string{"2"}},
 	} {
 		if got := call(op.id, op.input...); !slices.Equal(got, op.want) {
 			t.Fatalf("op %d %q = %q, want %q", op.id, op.input, got, op.want)

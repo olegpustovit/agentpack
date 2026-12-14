@@ -54,42 +54,30 @@ pub unsafe extern "C" fn libap_harness_claude_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    let output: Vec<u8> = match (op, input) {
-        (1, []) => b"--dangerously-skip-permissions\0--settings\0--plugin-dir".to_vec(),
+    let output: &[u8] = match (op, input) {
+        (1, []) => b"--dangerously-skip-permissions\0--settings\0--plugin-dir",
         (2, [method]) if (unsafe { input_bytes(method) }) == b"console" => {
-            b"auth\0login\0--console\0code".to_vec()
+            b"auth\0login\0--console\0code"
         }
-        (2, [_]) => b"auth\0login\0--claudeai\0code".to_vec(),
+        (2, [_]) => b"auth\0login\0--claudeai\0code",
         (3, [method]) => match unsafe { input_bytes(method) } {
-            b"session/new" | b"session/load" | b"session/resume" | b"session/fork" => {
-                b"configure".to_vec()
-            }
-            _ => b"unchanged".to_vec(),
+            b"session/new" | b"session/load" | b"session/resume" | b"session/fork" => b"configure",
+            _ => b"unchanged",
         },
         _ => return ERR_UNSUPPORTED,
     };
-    let bytes = Box::leak(output.into_boxed_slice());
     unsafe {
         out.write(ApBuf {
-            ptr: bytes.as_mut_ptr(),
-            len: bytes.len(),
+            ptr: output.as_ptr().cast_mut(),
+            len: output.len(),
         })
     };
     ERR_OK
 }
 
-/// # Safety
-/// The buffer must have been returned by this library and not already freed.
+// Returned bytes are static; the caller must not modify them.
 #[no_mangle]
-pub unsafe extern "C" fn libap_harness_claude_free(buf: ApBuf) {
-    if !buf.ptr.is_null() {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
-    }
-}
+pub extern "C" fn libap_harness_claude_free(_buf: ApBuf) {}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_claude_close(_h: *mut c_void) {}
@@ -97,4 +85,32 @@ pub extern "C" fn libap_harness_claude_close(_h: *mut c_void) {}
 #[no_mangle]
 pub extern "C" fn libap_harness_claude_alloc_count() -> u64 {
     ap_mem::alloc_count()
+}
+
+#[cfg(test)]
+#[test]
+fn warm_calls_do_not_allocate() {
+    fn input(bytes: &'static [u8]) -> ApBuf {
+        ApBuf {
+            ptr: bytes.as_ptr().cast_mut(),
+            len: bytes.len(),
+        }
+    }
+    let handle = std::ptr::dangling_mut();
+    let mut out = input(b"");
+    for (op, args) in [
+        (1, &[][..]),
+        (2, &[input(b"console")]),
+        (3, &[input(b"session/fork")]),
+    ] {
+        let mut call = || unsafe {
+            libap_harness_claude_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        };
+        assert_eq!(call(), ERR_OK);
+        let before = ap_mem::alloc_bytes();
+        let status = std::hint::black_box(call());
+        let allocated = ap_mem::alloc_bytes() - before;
+        assert_eq!(status, ERR_OK);
+        assert_eq!(allocated, 0);
+    }
 }

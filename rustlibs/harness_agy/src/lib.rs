@@ -141,19 +141,43 @@ mod tests {
     fn repeated_calls_return_the_same_bytes_without_allocating() {
         let mut handle = ptr::null_mut();
         assert_eq!(unsafe { libap_harness_agy_open(&mut handle) }, ERR_OK);
-        for (op, expected) in [
-            (OP_ACP_ARGS, b"acp".as_slice()),
+        let mode = ApBuf {
+            ptr: b"yolo".as_ptr().cast_mut(),
+            len: 4,
+        };
+        let quota = "⚠ Individual quota reached".as_bytes();
+        let message = ApBuf {
+            ptr: quota.as_ptr().cast_mut(),
+            len: quota.len(),
+        };
+        for (op, input, expected) in [
+            (OP_ACP_ARGS, &[][..], b"acp".as_slice()),
             (
                 OP_CODE_MODE_ACP_ARGS,
+                &[],
                 b"acp\0--agent\0agentpack-code-mode".as_slice(),
             ),
+            (
+                3,
+                &[],
+                b"agentpack-agy-login-\0Select login method\0\r\0url".as_slice(),
+            ),
+            (4, &[mode][..], b"1\x001".as_slice()),
+            (5, &[message][..], b"1".as_slice()),
         ] {
             let mut out = ApBuf {
                 ptr: ptr::null_mut(),
                 len: 0,
             };
             let mut call = || unsafe {
-                libap_harness_agy_call(handle, black_box(op), ptr::null(), 0, &mut out, 1)
+                libap_harness_agy_call(
+                    handle,
+                    black_box(op),
+                    input.as_ptr(),
+                    input.len(),
+                    &mut out,
+                    1,
+                )
             };
             assert_eq!(call(), ERR_OK);
             let before = ap_mem::alloc_bytes();

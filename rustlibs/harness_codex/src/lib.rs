@@ -54,7 +54,7 @@ pub unsafe extern "C" fn libap_harness_codex_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    let output: Vec<u8> = match (op, input) {
+    let output: &[u8] = match (op, input) {
         (1, argv) => {
             if argv.iter().any(|arg| {
                 matches!(
@@ -62,57 +62,47 @@ pub unsafe extern "C" fn libap_harness_codex_call(
                     b"--dangerously-bypass-approvals-and-sandbox" | b"--yolo"
                 )
             }) {
-                b"none".to_vec()
+                b"none"
             } else if argv
                 .first()
                 .is_none_or(|arg| unsafe { input_bytes(arg) }.starts_with(b"-"))
             {
-                b"before".to_vec()
+                b"before"
             } else {
-                b"after".to_vec()
+                b"after"
             }
         }
-        (2, []) => b"login\0--device-auth".to_vec(),
+        (2, []) => b"login\0--device-auth",
         (3, [name, capacity]) => {
             let name = unsafe { input_bytes(name) };
             if (unsafe { input_bytes(capacity) }) == b"capacity" {
-                b"Model at capacity".to_vec()
+                b"Model at capacity"
             } else {
                 match name {
-                    b"serverOverloaded" => b"Model at capacity".to_vec(),
-                    b"rateLimitExceeded" => b"Rate limited".to_vec(),
-                    b"internalServerError" => b"Model service error".to_vec(),
+                    b"serverOverloaded" => b"Model at capacity",
+                    b"rateLimitExceeded" => b"Rate limited",
+                    b"internalServerError" => b"Model service error",
                     b"httpConnectionFailed"
                     | b"responseStreamConnectionFailed"
-                    | b"responseStreamDisconnected" => b"Connection lost".to_vec(),
-                    _ => b"Model request failed".to_vec(),
+                    | b"responseStreamDisconnected" => b"Connection lost",
+                    _ => b"Model request failed",
                 }
             }
         }
         _ => return ERR_UNSUPPORTED,
     };
-    let bytes = Box::leak(output.into_boxed_slice());
     unsafe {
         out.write(ApBuf {
-            ptr: bytes.as_mut_ptr(),
-            len: bytes.len(),
+            ptr: output.as_ptr().cast_mut(),
+            len: output.len(),
         })
     };
     ERR_OK
 }
 
-/// # Safety
-/// The buffer must have been returned by this library and not already freed.
+// Returned bytes are static; the caller must not modify them.
 #[no_mangle]
-pub unsafe extern "C" fn libap_harness_codex_free(buf: ApBuf) {
-    if !buf.ptr.is_null() {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
-    }
-}
+pub extern "C" fn libap_harness_codex_free(_buf: ApBuf) {}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_codex_close(_h: *mut c_void) {}
@@ -120,4 +110,32 @@ pub extern "C" fn libap_harness_codex_close(_h: *mut c_void) {}
 #[no_mangle]
 pub extern "C" fn libap_harness_codex_alloc_count() -> u64 {
     ap_mem::alloc_count()
+}
+
+#[cfg(test)]
+#[test]
+fn warm_calls_do_not_allocate() {
+    fn input(bytes: &'static [u8]) -> ApBuf {
+        ApBuf {
+            ptr: bytes.as_ptr().cast_mut(),
+            len: bytes.len(),
+        }
+    }
+    let handle = std::ptr::dangling_mut();
+    let mut out = input(b"");
+    for (op, args) in [
+        (1, &[input(b"exec")][..]),
+        (2, &[]),
+        (3, &[input(b"rateLimitExceeded"), input(b"")]),
+    ] {
+        let mut call = || unsafe {
+            libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        };
+        assert_eq!(call(), ERR_OK);
+        let before = ap_mem::alloc_bytes();
+        let status = std::hint::black_box(call());
+        let allocated = ap_mem::alloc_bytes() - before;
+        assert_eq!(status, ERR_OK);
+        assert_eq!(allocated, 0);
+    }
 }

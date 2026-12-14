@@ -54,39 +54,29 @@ pub unsafe extern "C" fn libap_harness_grok_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    let output: Vec<u8> = match (op, input) {
-        (1, []) => b"--cwd\0--always-approve".to_vec(),
-        (2, []) => b"login\0--device-auth".to_vec(),
-        (3, []) => b"agent\0stdio\0grok.com".to_vec(),
-        (4, [method]) => classify(unsafe { input_bytes(method) }).to_vec(),
+    let output: &[u8] = match (op, input) {
+        (1, []) => b"--cwd\0--always-approve",
+        (2, []) => b"login\0--device-auth",
+        (3, []) => b"agent\0stdio\0grok.com",
+        (4, [method]) => classify(unsafe { input_bytes(method) }),
         (5, [method]) => match unsafe { input_bytes(method) } {
-            b"session/new" | b"session/load" | b"session/resume" => b"profile".to_vec(),
-            _ => b"unchanged".to_vec(),
+            b"session/new" | b"session/load" | b"session/resume" => b"profile",
+            _ => b"unchanged",
         },
         _ => return ERR_UNSUPPORTED,
     };
-    let bytes = Box::leak(output.into_boxed_slice());
     unsafe {
         out.write(ApBuf {
-            ptr: bytes.as_mut_ptr(),
-            len: bytes.len(),
+            ptr: output.as_ptr().cast_mut(),
+            len: output.len(),
         })
     };
     ERR_OK
 }
 
-/// # Safety
-/// The buffer must have been returned by this library and not already freed.
+// Returned bytes are static; the caller must not modify them.
 #[no_mangle]
-pub unsafe extern "C" fn libap_harness_grok_free(buf: ApBuf) {
-    if !buf.ptr.is_null() {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
-    }
-}
+pub extern "C" fn libap_harness_grok_free(_buf: ApBuf) {}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_grok_close(_h: *mut c_void) {}
@@ -112,4 +102,34 @@ fn classify(method: &[u8]) -> &'static [u8] {
         return b"update";
     }
     b"drop"
+}
+
+#[cfg(test)]
+#[test]
+fn warm_calls_do_not_allocate() {
+    fn input(bytes: &'static [u8]) -> ApBuf {
+        ApBuf {
+            ptr: bytes.as_ptr().cast_mut(),
+            len: bytes.len(),
+        }
+    }
+    let handle = std::ptr::dangling_mut();
+    let mut out = input(b"");
+    for (op, args) in [
+        (1, &[][..]),
+        (2, &[]),
+        (3, &[]),
+        (4, &[input(b"x.ai/session/update")]),
+        (5, &[input(b"session/new")]),
+    ] {
+        let mut call = || unsafe {
+            libap_harness_grok_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        };
+        assert_eq!(call(), ERR_OK);
+        let before = ap_mem::alloc_bytes();
+        let status = std::hint::black_box(call());
+        let allocated = ap_mem::alloc_bytes() - before;
+        assert_eq!(status, ERR_OK);
+        assert_eq!(allocated, 0);
+    }
 }

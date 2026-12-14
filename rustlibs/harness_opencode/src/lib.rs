@@ -54,41 +54,30 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    let output: Vec<u8> = match (op, input) {
-        (1, []) => b"OPENCODE_CONFIG_DIR=\0OPENCODE_CONFIG_CONTENT=".to_vec(),
-        (2, [major]) if (unsafe { input_bytes(major) }) == b"2" => b"auth\0login".to_vec(),
-        (2, [_]) => b"auth\0login\0--provider".to_vec(),
-        (3, []) => b"acp\0opencode/child-session-updates".to_vec(),
-        (4, [group, grouped, grouped_call, call]) => [group, grouped, grouped_call, call]
-            .into_iter()
-            .map(|arg| unsafe { input_bytes(arg) })
-            .find(|arg| !arg.is_empty())
-            .unwrap_or_default()
-            .to_vec(),
+    let output: &[u8] = match (op, input) {
+        (1, []) => b"OPENCODE_CONFIG_DIR=\0OPENCODE_CONFIG_CONTENT=",
+        (2, [major]) if (unsafe { input_bytes(major) }) == b"2" => b"auth\0login",
+        (2, [_]) => b"auth\0login\0--provider",
+        (3, []) => b"acp\0opencode/child-session-updates",
+        (4, [first, second, third, fourth]) => [first, second, third, fourth]
+            .iter()
+            .zip([b"0", b"1", b"2", b"3"])
+            .find_map(|(arg, index)| (arg.len != 0).then_some(index))
+            .unwrap_or(b"-"),
         _ => return ERR_UNSUPPORTED,
     };
-    let bytes = Box::leak(output.into_boxed_slice());
     unsafe {
         out.write(ApBuf {
-            ptr: bytes.as_mut_ptr(),
-            len: bytes.len(),
+            ptr: output.as_ptr().cast_mut(),
+            len: output.len(),
         })
     };
     ERR_OK
 }
 
-/// # Safety
-/// The buffer must have been returned by this library and not already freed.
+// Returned bytes are static; the caller must not modify them.
 #[no_mangle]
-pub unsafe extern "C" fn libap_harness_opencode_free(buf: ApBuf) {
-    if !buf.ptr.is_null() {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
-    }
-}
+pub extern "C" fn libap_harness_opencode_free(_buf: ApBuf) {}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_opencode_close(_h: *mut c_void) {}
@@ -96,4 +85,33 @@ pub extern "C" fn libap_harness_opencode_close(_h: *mut c_void) {}
 #[no_mangle]
 pub extern "C" fn libap_harness_opencode_alloc_count() -> u64 {
     ap_mem::alloc_count()
+}
+
+#[cfg(test)]
+#[test]
+fn warm_calls_do_not_allocate() {
+    fn input(bytes: &'static [u8]) -> ApBuf {
+        ApBuf {
+            ptr: bytes.as_ptr().cast_mut(),
+            len: bytes.len(),
+        }
+    }
+    let handle = std::ptr::dangling_mut();
+    let mut out = input(b"");
+    for (op, args) in [
+        (1, &[][..]),
+        (2, &[input(b"2")]),
+        (3, &[]),
+        (4, &[input(b""), input(b""), input(b"id"), input(b"other")]),
+    ] {
+        let mut call = || unsafe {
+            libap_harness_opencode_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        };
+        assert_eq!(call(), ERR_OK);
+        let before = ap_mem::alloc_bytes();
+        let status = std::hint::black_box(call());
+        let allocated = ap_mem::alloc_bytes() - before;
+        assert_eq!(status, ERR_OK);
+        assert_eq!(allocated, 0);
+    }
 }

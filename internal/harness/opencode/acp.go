@@ -86,8 +86,14 @@ func groupedToolID(row map[string]any) string {
 	for i, key := range []string{"groupId", "groupedId", "groupedToolCallId", "toolCallId"} {
 		ids[i], _ = row[key].(string)
 	}
-	if result := nativePlan(4, ids...); len(result) == 1 {
-		return result[0]
+	if result := nativePlan(4, ids...); len(result) == 1 && len(result[0]) == 1 {
+		index := result[0][0]
+		if index == '-' {
+			return ""
+		}
+		if index >= '0' && index <= '3' {
+			return ids[index-'0']
+		}
 	}
 	for _, id := range ids {
 		if id != "" {
