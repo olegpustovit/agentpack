@@ -14,7 +14,6 @@ const vaultSealFormat = 1
 var errVaultWriteFence = errors.New("sealed credential write requires a mesh write fence")
 
 type vaultStorage struct {
-	codec      native.SecretCodec
 	writeFence func(context.Context, native.SecretCapability, func() error) error
 }
 
@@ -65,7 +64,7 @@ func (g *Gateway) withVaultReader(read func(vaultCodec) error) error {
 		return err
 	}
 	defer clear(key[:])
-	return read(vaultCodec{codec: g.vault.codec, key: key})
+	return read(vaultCodec{codec: native.InstalledSecretCodec(), key: key})
 }
 
 // withVaultWriter keeps the sealed writer inactive until a distributed fence
