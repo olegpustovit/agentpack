@@ -197,16 +197,30 @@ func vaultRosterFingerprint(sorted []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (a *VaultAuthority) ExchangeMCPLogin(ctx context.Context, capability native.SecretCapability, loginID string, exchange func() error, publish func(vaultfence.OAuthExchangeReceipt) error) error {
-	if !a.allows(capability) {
+func (a *VaultAuthority) ExchangeMCPLogin(ctx context.Context, capability native.SecretCapability, loginID string, exchange func() error, publish func(state.MCPLoginReceipt) error) error {
+	if !a.allows(capability) || publish == nil {
 		return vaultfence.ErrDenied
 	}
-	return a.client.ExchangeOAuthCode(ctx, loginID, exchange, publish)
+	return a.client.ExchangeOAuthCode(ctx, loginID, exchange, func(receipt vaultfence.OAuthExchangeReceipt) error {
+		return publish(state.MCPLoginReceipt{LoginID: loginID, Actor: receipt.Actor, Operation: receipt.Operation, Epoch: receipt.Epoch})
+	})
 }
 
-func (a *VaultAuthority) RecoverMCPLogin(ctx context.Context, capability native.SecretCapability, loginID string, load func() (vaultfence.OAuthExchangeReceipt, error)) error {
-	if !a.allows(capability) {
-		return vaultfence.ErrDenied
+func (a *VaultAuthority) RecoverMCPLogin(ctx context.Context, capability native.SecretCapability, account, loginID string, verify func(state.MCPCredential) error) (string, error) {
+	if !a.allows(capability) || verify == nil {
+		return "", vaultfence.ErrDenied
 	}
-	return a.client.RecoverOAuthExchange(ctx, loginID, load)
+	var credentialID string
+	err := a.client.RecoverOAuthExchange(ctx, loginID, func() (vaultfence.OAuthExchangeReceipt, error) {
+		row, receipt, err := a.store.Credentials().CommittedMCPLogin(ctx, account, loginID)
+		if err != nil {
+			return vaultfence.OAuthExchangeReceipt{}, err
+		}
+		if err := verify(row); err != nil {
+			return vaultfence.OAuthExchangeReceipt{}, err
+		}
+		credentialID = row.ID
+		return vaultfence.OAuthExchangeReceipt{Actor: receipt.Actor, Operation: receipt.Operation, Epoch: receipt.Epoch}, nil
+	})
+	return credentialID, err
 }

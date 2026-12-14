@@ -17,7 +17,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
-	"github.com/olegpustovit/agentpack/internal/vaultfence"
 )
 
 const mcpFinishLoginRoute = "POST /api/mcp/logins/{login}/finish"
@@ -69,7 +68,7 @@ func (g *Gateway) commitStagedMCPLogin(ctx context.Context, authority *mesh.Vaul
 			return state.ErrMCPLoginChanged
 		}
 		if !g.accountEnabled(ctx, login.account) {
-			return vaultfence.ErrDenied
+			return errors.New("the owning account is disabled")
 		}
 		return nil
 	}
@@ -114,9 +113,8 @@ func (g *Gateway) commitStagedMCPLogin(ctx context.Context, authority *mesh.Vaul
 			body, err := json.Marshal(cell)
 			row.State = string(body)
 			return err
-		}, func(receipt vaultfence.OAuthExchangeReceipt) error {
-			local := state.MCPLoginReceipt{LoginID: login.id, Actor: receipt.Actor, Operation: receipt.Operation, Epoch: receipt.Epoch}
-			if err := creds.CommitMCPLogin(ctx, previous, row, modules, local); err != nil {
+		}, func(receipt state.MCPLoginReceipt) error {
+			if err := creds.CommitMCPLogin(ctx, previous, row, modules, receipt); err != nil {
 				return err
 			}
 			login.credentialID = row.ID
@@ -145,23 +143,17 @@ func (g *Gateway) finishCommittedMCPLogin(w http.ResponseWriter, r *http.Request
 	loginID := r.PathValue("login")
 	var credentialID string
 	err = g.withVaultReader(func(codec vaultCodec) error {
-		return authority.RecoverMCPLogin(ctx, native.MeshSecretCapability(codec.key, true), loginID, func() (vaultfence.OAuthExchangeReceipt, error) {
-			row, receipt, err := g.store.Credentials().CommittedMCPLogin(ctx, account, loginID)
-			if err != nil {
-				return vaultfence.OAuthExchangeReceipt{}, err
-			}
+		var err error
+		credentialID, err = authority.RecoverMCPLogin(ctx, native.MeshSecretCapability(codec.key, true), account, loginID, func(row state.MCPCredential) error {
 			cell, err := readMCPSealedCell(row)
 			if err != nil {
-				return vaultfence.OAuthExchangeReceipt{}, err
+				return err
 			}
 			record := mcpSealRecord(row)
 			record.Revision = cell.Revision
-			if err := codec.codec.VerifySealedOAuthLogin(record, codec.key, cell.Payload, cell.Generation); err != nil {
-				return vaultfence.OAuthExchangeReceipt{}, err
-			}
-			credentialID = row.ID
-			return vaultfence.OAuthExchangeReceipt{Actor: receipt.Actor, Operation: receipt.Operation, Epoch: receipt.Epoch}, nil
+			return codec.codec.VerifySealedOAuthLogin(record, codec.key, cell.Payload, cell.Generation)
 		})
+		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "no recoverable local MCP login commit", http.StatusNotFound)
