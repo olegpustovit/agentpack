@@ -198,28 +198,22 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 					return lockfile.PackLock{}, err
 				}
 				current := merged[child]
-				floating := current.Exact == ""
+				wasExact := current.Exact != ""
 				if err := current.Merge(incoming); err != nil {
 					return lockfile.PackLock{}, fmt.Errorf("%s (required by %s): %w", child, module, err)
 				}
 				merged[child] = current
-				if pinned, done := resolved[child]; done {
-					if current.Exact != "" && current.Exact != pinned.Commit {
-						if !floating {
-							return lockfile.PackLock{}, fmt.Errorf("transitive dependency %q must be at commit %s (required by %s), but is already pinned at %s", child, current.Exact, module, pinned.Commit)
-						}
-						// The module was resolved from a floating ref before this
-						// exact pin was seen; the merged constraint now names the
-						// commit, so resolve it again there.
-						if options.Progress != nil {
-							options.Progress(fmt.Sprintf("Pinning %s at %s required by %s", child, shortCommit(current.Exact), module))
-						}
-						delete(resolved, child)
-						queue = append(queue, child)
+				pinned, done := resolved[child]
+				switch resolveEdge(queued[child], done, wasExact, current.Exact, pinned.Commit) {
+				case native.ResolveConflict:
+					return lockfile.PackLock{}, fmt.Errorf("transitive dependency %q must be at commit %s (required by %s), but is already pinned at %s", child, current.Exact, module, pinned.Commit)
+				case native.ResolveRepin:
+					if options.Progress != nil {
+						options.Progress(fmt.Sprintf("Pinning %s at %s required by %s", child, shortCommit(current.Exact), module))
 					}
-					continue
-				}
-				if !queued[child] {
+					delete(resolved, child)
+					queue = append(queue, child)
+				case native.ResolveEnqueue:
 					queued[child] = true
 					queue = append(queue, child)
 				}
@@ -232,6 +226,35 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 	}
 	sort.Slice(lock.Packages, func(i, j int) bool { return lock.Packages[i].Module < lock.Packages[j].Module })
 	return lock, nil
+}
+
+func resolveEdge(queued, resolved, wasExact bool, exact, commit string) native.ResolveEdgeAction {
+	var flags byte
+	if queued {
+		flags |= native.ResolveWasQueued
+	}
+	if resolved {
+		flags |= native.ResolveWasResolved
+	}
+	if wasExact {
+		flags |= native.ResolveWasExact
+	}
+	if action, ok := native.ResolveEdge(flags, exact, commit); ok {
+		return action
+	}
+	if resolved {
+		if exact == "" || exact == commit {
+			return native.ResolveKeep
+		}
+		if wasExact {
+			return native.ResolveConflict
+		}
+		return native.ResolveRepin
+	}
+	if !queued {
+		return native.ResolveEnqueue
+	}
+	return native.ResolveKeep
 }
 
 func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) []ModuleID {

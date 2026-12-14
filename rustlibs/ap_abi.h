@@ -23,7 +23,10 @@ typedef struct {
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
            4 stage_files (in[0] directory, out[0] NUL-terminated relative paths),
            5 archive_link (in[0] clean relative parent, in[1] target; 3 reject),
-           6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs).
+           6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs),
+           7 resolve_edge (in[0] flags byte then merged exact commit, in[1] resolved commit;
+             flags: 1 queued, 2 resolved, 4 previously exact; out[0] action byte:
+             0 keep, 1 enqueue, 2 repin, 3 conflict).
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

@@ -23,6 +23,7 @@ const (
 	pmOpStageFiles  = 4
 	pmOpArchiveLink = 5
 	pmOpResolveWave = 6
+	pmOpResolveEdge = 7
 	pmOK            = 0
 	pmUnsupported   = 1
 	pmMismatch      = 3
@@ -142,6 +143,27 @@ func ResolveWave(pending string) ([]string, bool) {
 		return nil, false
 	}
 	return pm.list(pmOpResolveWave, pending)
+}
+
+func ResolveEdge(flags byte, exact, current string) (ResolveEdgeAction, bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return 0, false
+	}
+	action, ok := pm.decision(pmOpResolveEdge, append([]byte{flags}, exact...), []byte(current))
+	return ResolveEdgeAction(action), ok && action <= byte(ResolveConflict)
+}
+
+func (pm *pmLibrary) decision(op uint32, inputs ...[]byte) (byte, bool) {
+	var output apBuf
+	status, err := pm.invoke(op, &output, inputs...)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != 1 {
+		return 0, false
+	}
+	return *output.ptr, true
 }
 
 func (pm *pmLibrary) list(op uint32, input string) ([]string, bool) {
