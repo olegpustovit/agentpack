@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 func tarball(t *testing.T, files map[string]string) []byte {
@@ -75,12 +73,12 @@ func TestParseNPMLockRefusesARootWithAnotherIntegrity(t *testing.T) {
 }
 
 func TestTreeDigestIgnoresOrderAndChangesWithAnyVersion(t *testing.T) {
-	a := []lockfile.NPMTreeEntry{{Path: "node_modules/a", Version: "1", Integrity: "x"}, {Path: "node_modules/b", Version: "1", Integrity: "y"}}
-	b := []lockfile.NPMTreeEntry{a[1], a[0]}
+	a := []NPMTreeEntry{{Path: "node_modules/a", Version: "1", Integrity: "x"}, {Path: "node_modules/b", Version: "1", Integrity: "y"}}
+	b := []NPMTreeEntry{a[1], a[0]}
 	if TreeDigest(a) != TreeDigest(b) {
 		t.Fatal("digest depends on order")
 	}
-	c := []lockfile.NPMTreeEntry{a[0], {Path: "node_modules/b", Version: "2", Integrity: "y"}}
+	c := []NPMTreeEntry{a[0], {Path: "node_modules/b", Version: "2", Integrity: "y"}}
 	if TreeDigest(a) == TreeDigest(c) {
 		t.Fatal("digest ignores a changed version")
 	}
@@ -113,7 +111,7 @@ func registryWith(t *testing.T, packages map[string][]byte) *httptest.Server {
 	return server
 }
 
-func specFor(registry string, entries []lockfile.NPMTreeEntry) TreeSpec {
+func specFor(registry string, entries []NPMTreeEntry) TreeSpec {
 	return TreeSpec{Server: "s", Package: "srv", Version: "1.0.0", Registry: registry, Bin: "cli.js", TreeDigest: TreeDigest(entries), Tree: entries}
 }
 
@@ -121,7 +119,7 @@ func TestInstallTreeUnpacksTheLockedTreeAndReusesIt(t *testing.T) {
 	root := tarball(t, map[string]string{"package/cli.js": "console.log('hi')", "package/package.json": "{}"})
 	dep := tarball(t, map[string]string{"package/index.js": "module.exports=1"})
 	server := registryWith(t, map[string][]byte{"/srv/-/srv-1.0.0.tgz": root, "/dep/-/dep-2.0.0.tgz": dep})
-	entries := []lockfile.NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: sri(root)},
+	entries := []NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: sri(root)},
 		{Path: "node_modules/dep", Version: "2.0.0", Integrity: sri(dep)},
 		{Path: "node_modules/fsevents", Version: "2.3.3", Integrity: "sha512-unused", Optional: true, OS: []string{"plan9-never"}}}
 	cache := t.TempDir()
@@ -145,7 +143,7 @@ func TestInstallTreeRefusesATamperedTarballAndPublishesNoTree(t *testing.T) {
 	good := tarball(t, map[string]string{"package/cli.js": "good"})
 	bad := tarball(t, map[string]string{"package/cli.js": "evil"})
 	server := registryWith(t, map[string][]byte{"/srv/-/srv-1.0.0.tgz": bad})
-	entries := []lockfile.NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: sri(good)}}
+	entries := []NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: sri(good)}}
 	cache := t.TempDir()
 	_, err := InstallTree(context.Background(), server.Client(), cache, specFor(server.URL, entries))
 	if err == nil || !strings.Contains(err.Error(), "pack.lock records") {
@@ -163,9 +161,9 @@ func TestInstallTreeRefusesATamperedTarballAndPublishesNoTree(t *testing.T) {
 }
 
 func TestInstallTreeRefusesASpecWhoseTreeWasEdited(t *testing.T) {
-	entries := []lockfile.NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: "sha512-a"}}
+	entries := []NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: "sha512-a"}}
 	spec := specFor("http://unused", entries)
-	spec.Tree = []lockfile.NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.1", Integrity: "sha512-a"}}
+	spec.Tree = []NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.1", Integrity: "sha512-a"}}
 	if _, err := InstallTree(context.Background(), nil, t.TempDir(), spec); err == nil || !strings.Contains(err.Error(), "digest") {
 		t.Fatalf("err = %v", err)
 	}
@@ -182,12 +180,12 @@ func TestApplyTreesStartsALockedServerThroughMCPExec(t *testing.T) {
 	command := "npx"
 	server := Server{Command: &command, Args: []string{"-y", "@playwright/mcp@latest", "--headless"}}
 	entries := Entries{"playwright": {Server: server}}
-	record := lockfile.MCPServer{Name: "playwright", Launcher: LauncherNPM, Status: lockfile.MCPPinned, Definition: server.Definition(),
+	record := LockedServer{Name: "playwright", Launcher: LauncherNPM, Status: Pinned, Definition: server.Definition(),
 		Requested: "@playwright/mcp@latest", Package: "@playwright/mcp", Version: "0.0.83", Bin: "cli.js",
-		Tree: []lockfile.NPMTreeEntry{{Path: "node_modules/@playwright/mcp", Version: "0.0.83", Integrity: "sha512-x"}}}
+		Tree: []NPMTreeEntry{{Path: "node_modules/@playwright/mcp", Version: "0.0.83", Integrity: "sha512-x"}}}
 	record.TreeDigest = TreeDigest(record.Tree)
 	dir := t.TempDir()
-	out, err := ApplyTrees(entries, []lockfile.MCPServer{record}, "/bin/agentpack", dir)
+	out, err := ApplyTrees(entries, []LockedServer{record}, "/bin/agentpack", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +204,7 @@ func TestApplyTreesStartsALockedServerThroughMCPExec(t *testing.T) {
 func TestInstallTreeReinstallsATreeEditedInTheCache(t *testing.T) {
 	root := tarball(t, map[string]string{"package/cli.js": "good"})
 	server := registryWith(t, map[string][]byte{"/srv/-/srv-1.0.0.tgz": root})
-	entries := []lockfile.NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: sri(root)}}
+	entries := []NPMTreeEntry{{Path: "node_modules/srv", Version: "1.0.0", Integrity: sri(root)}}
 	cache := t.TempDir()
 	bin, err := InstallTree(context.Background(), server.Client(), cache, specFor(server.URL, entries))
 	if err != nil {

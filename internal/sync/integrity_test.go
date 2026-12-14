@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"io"
 	"net/http"
 	"os"
@@ -503,7 +504,7 @@ func TestUnreachableRegistryFailsTheLockUnlessUnpinnedIsAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, _ := lock.MCPServer("playwright")
-	if record.Status != lockfile.MCPUnpinned || !record.AllowUnpinned || record.Version != "" || !strings.Contains(fixture.lockText(), "allow_unpinned = true") {
+	if record.Status != mcp.Unpinned || !record.AllowUnpinned || record.Version != "" || !strings.Contains(fixture.lockText(), "allow_unpinned = true") {
 		t.Fatalf("record = %#v\n%s", record, fixture.lockText())
 	}
 	fixture.sync(SyncOptions{})
@@ -517,7 +518,7 @@ func TestUnreachableRegistryFailsTheLockUnlessUnpinnedIsAllowed(t *testing.T) {
 
 	fixture.upstream.registryDown = false
 	lock = fixture.lock()
-	if record, _ = lock.MCPServer("playwright"); record.Status != lockfile.MCPPinned || record.Version != "0.0.41" || record.AllowUnpinned {
+	if record, _ = lock.MCPServer("playwright"); record.Status != mcp.Pinned || record.Version != "0.0.41" || record.AllowUnpinned {
 		t.Fatalf("record after the registry returned = %#v", record)
 	}
 

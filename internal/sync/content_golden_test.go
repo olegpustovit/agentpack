@@ -88,7 +88,7 @@ env = { KEY = "value" }
 	lock := lockfile.PackLock{
 		Meta:     lockfile.Meta{Name: "golden", Version: "0.1.0"},
 		Packages: []lockfile.Package{pkg},
-		MCPServers: []lockfile.MCPServer{{
+		MCPServers: []mcp.LockedServer{{
 			Name: "files", Source: "manifest", Launcher: "npm", Status: "pinned", Definition: server.Definition(),
 			Requested: "@example/files", Package: "@example/files", Version: "1.2.3", Integrity: "sha512-AAAA", Registry: "https://registry.npmjs.org",
 		}},

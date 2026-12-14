@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -134,56 +135,12 @@ type Package struct {
 	Name        string `toml:"name,omitempty"`
 }
 
-const (
-	MCPPinned     = "pinned"
-	MCPUnpinnable = "unpinnable"
-	MCPUnpinned   = "unpinned"
-)
-
-// MCPServer records what one merged MCP server definition runs. Environment
-// values and arguments are never stored; Definition is a digest of them.
-type MCPServer struct {
-	Name          string `toml:"name"`
-	Source        string `toml:"source"`
-	Launcher      string `toml:"launcher"`
-	Status        string `toml:"status"`
-	Definition    string `toml:"definition"`
-	Requested     string `toml:"requested,omitempty"`
-	Package       string `toml:"package,omitempty"`
-	Version       string `toml:"version,omitempty"`
-	Integrity     string `toml:"integrity,omitempty"`
-	Registry      string `toml:"registry,omitempty"`
-	Host          string `toml:"host,omitempty"`
-	Command       string `toml:"command,omitempty"`
-	AllowUnpinned bool   `toml:"allow_unpinned,omitempty"`
-	Reason        string `toml:"reason,omitempty"`
-	// Bin is the package's executable that npx would run, relative to the
-	// package directory. TreeDigest and Tree lock every package npm installs
-	// for the server, so its dependencies cannot change between launches.
-	Bin        string         `toml:"bin,omitempty"`
-	TreeDigest string         `toml:"tree_digest,omitempty"`
-	Tree       []NPMTreeEntry `toml:"tree,omitempty"`
-}
-
-// NPMTreeEntry is one installed package of a locked npm tree: where npm puts
-// it (node_modules/...), the exact version and the registry tarball integrity.
-// OS and CPU hold npm's platform constraints of optional packages.
-type NPMTreeEntry struct {
-	Path      string   `toml:"path"`
-	Version   string   `toml:"version"`
-	Integrity string   `toml:"integrity"`
-	Resolved  string   `toml:"resolved,omitempty"`
-	Optional  bool     `toml:"optional,omitempty"`
-	OS        []string `toml:"os,omitempty"`
-	CPU       []string `toml:"cpu,omitempty"`
-}
-
 type PackLock struct {
-	LockfileVersion uint32      `toml:"lockfile_version"`
-	Meta            Meta        `toml:"meta"`
-	Config          Config      `toml:"config,omitempty"`
-	Packages        []Package   `toml:"packages,omitempty"`
-	MCPServers      []MCPServer `toml:"mcp_servers,omitempty"`
+	LockfileVersion uint32             `toml:"lockfile_version"`
+	Meta            Meta               `toml:"meta"`
+	Config          Config             `toml:"config,omitempty"`
+	Packages        []Package          `toml:"packages,omitempty"`
+	MCPServers      []mcp.LockedServer `toml:"mcp_servers,omitempty"`
 	// LegacyContentHashes counts sha256-tree-v1 hashes Load treated as absent.
 	LegacyContentHashes int `toml:"-"`
 }
@@ -191,12 +148,12 @@ type PackLock struct {
 // diskLock uses a pointer so the empty config table is omitted exactly as it
 // is by the canonical writer. PackLock keeps the friendlier concrete value in code.
 type diskLock struct {
-	LockfileVersion       uint32      `toml:"lockfile_version"`
-	LegacyLockfileVersion uint32      `toml:"lockfile-version,omitempty"`
-	Meta                  Meta        `toml:"meta"`
-	Config                *Config     `toml:"config,omitempty"`
-	Packages              []Package   `toml:"packages,omitempty"`
-	MCPServers            []MCPServer `toml:"mcp_servers,omitempty"`
+	LockfileVersion       uint32             `toml:"lockfile_version"`
+	LegacyLockfileVersion uint32             `toml:"lockfile-version,omitempty"`
+	Meta                  Meta               `toml:"meta"`
+	Config                *Config            `toml:"config,omitempty"`
+	Packages              []Package          `toml:"packages,omitempty"`
+	MCPServers            []mcp.LockedServer `toml:"mcp_servers,omitempty"`
 }
 
 func EmptyForProject(projectRoot string) PackLock {
@@ -315,13 +272,13 @@ func (lock PackLock) UnverifiedPackages() []string {
 	return modules
 }
 
-func (lock PackLock) MCPServer(name string) (MCPServer, bool) {
+func (lock PackLock) MCPServer(name string) (mcp.LockedServer, bool) {
 	for _, server := range lock.MCPServers {
 		if server.Name == name {
 			return server, true
 		}
 	}
-	return MCPServer{}, false
+	return mcp.LockedServer{}, false
 }
 
 func (lock PackLock) usesVersion3() bool {
@@ -371,7 +328,7 @@ func (lock PackLock) Encode() ([]byte, error) {
 	sort.Slice(snapshot.Packages, func(i, j int) bool {
 		return snapshot.Packages[i].Module < snapshot.Packages[j].Module
 	})
-	snapshot.MCPServers = append([]MCPServer(nil), lock.MCPServers...)
+	snapshot.MCPServers = append([]mcp.LockedServer(nil), lock.MCPServers...)
 	sort.Slice(snapshot.MCPServers, func(i, j int) bool {
 		return snapshot.MCPServers[i].Name < snapshot.MCPServers[j].Name
 	})

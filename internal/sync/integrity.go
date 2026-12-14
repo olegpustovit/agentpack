@@ -124,8 +124,8 @@ func sameLock(first, second lockfile.PackLock) bool {
 		}
 		return byModule
 	}
-	servers := func(lock lockfile.PackLock) map[string]lockfile.MCPServer {
-		byName := make(map[string]lockfile.MCPServer, len(lock.MCPServers))
+	servers := func(lock lockfile.PackLock) map[string]mcp.LockedServer {
+		byName := make(map[string]mcp.LockedServer, len(lock.MCPServers))
 		for _, server := range lock.MCPServers {
 			byName[server.Name] = server
 		}
@@ -133,7 +133,7 @@ func sameLock(first, second lockfile.PackLock) bool {
 	}
 	return first.Meta == second.Meta && slices.Equal(first.Config.DisabledPlugins, second.Config.DisabledPlugins) &&
 		len(first.Packages) == len(second.Packages) && maps.Equal(packages(first), packages(second)) &&
-		len(first.MCPServers) == len(second.MCPServers) && maps.EqualFunc(servers(first), servers(second), func(a, b lockfile.MCPServer) bool { return reflect.DeepEqual(a, b) })
+		len(first.MCPServers) == len(second.MCPServers) && maps.EqualFunc(servers(first), servers(second), func(a, b mcp.LockedServer) bool { return reflect.DeepEqual(a, b) })
 }
 
 // lockChanges describes, one line each, how a resolve changed the lock: pins
@@ -201,16 +201,16 @@ func (service Service) checkLockRecords(projectRoot string, project *manifest.Ma
 // settleMCPServers builds the lock records for every MCP server the project
 // stages, in any mode. A record is kept while the server's definition is
 // unchanged, so an unchanged lock never needs the network.
-func (service Service) settleMCPServers(ctx context.Context, projectRoot string, project *manifest.Manifest, lock lockfile.PackLock, previous []lockfile.MCPServer, pinMode mcpPinMode, allowUnpinned, soft bool) ([]lockfile.MCPServer, error) {
+func (service Service) settleMCPServers(ctx context.Context, projectRoot string, project *manifest.Manifest, lock lockfile.PackLock, previous []mcp.LockedServer, pinMode mcpPinMode, allowUnpinned, soft bool) ([]mcp.LockedServer, error) {
 	entries, err := staging.CollectMCP(projectRoot, lock, project, nil)
 	if err != nil {
 		return nil, err
 	}
-	var records []lockfile.MCPServer
+	var records []mcp.LockedServer
 	for _, name := range entries.Names() {
 		entry := entries[name]
 		record := mcp.Describe(name, entry)
-		var kept *lockfile.MCPServer
+		var kept *mcp.LockedServer
 		for index := range previous {
 			if previous[index].Name == name && previous[index].Definition == record.Definition {
 				kept = &previous[index]
@@ -220,12 +220,12 @@ func (service Service) settleMCPServers(ctx context.Context, projectRoot string,
 		// A kept record is asked again only where that can improve it: an
 		// unpinned one on any lock, a dist-tag pin when refreshing.
 		retry := needsRegistry && kept != nil && pinMode != mcpCarry &&
-			(kept.Status != lockfile.MCPPinned || pinMode == mcpRefresh && kept.Version != mcp.NPMSpec(record))
+			(kept.Status != mcp.Pinned || pinMode == mcpRefresh && kept.Version != mcp.NPMSpec(record))
 		if kept != nil && !retry {
 			carried := *kept
 			carried.Source = record.Source
 			// a pin made before trees were locked gets its tree at the version it already has
-			if pinMode != mcpCarry && carried.Status == lockfile.MCPPinned && carried.Launcher == mcp.LauncherNPM && len(carried.Tree) == 0 && mcp.StartsWithNPX(entry.Server) {
+			if pinMode != mcpCarry && carried.Status == mcp.Pinned && carried.Launcher == mcp.LauncherNPM && len(carried.Tree) == 0 && mcp.StartsWithNPX(entry.Server) {
 				service.lockNPMTree(ctx, &carried)
 			}
 			records = append(records, carried)
@@ -242,19 +242,19 @@ func (service Service) settleMCPServers(ctx context.Context, projectRoot string,
 		version, integrity, err := mcp.ResolveNPM(ctx, service.client(), record.Registry, record.Package, mcp.NPMSpec(record))
 		switch {
 		case err == nil:
-			if kept != nil && kept.Status == lockfile.MCPPinned && kept.Version == version && kept.Integrity != integrity {
+			if kept != nil && kept.Status == mcp.Pinned && kept.Version == version && kept.Integrity != integrity {
 				return nil, fmt.Errorf("MCP server %q: registry %s now reports integrity %s for %s@%s, but pack.lock recorded %s; nothing was written", name, record.Registry, integrity, record.Package, version, kept.Integrity)
 			}
-			record.Status, record.Version, record.Integrity = lockfile.MCPPinned, version, integrity
+			record.Status, record.Version, record.Integrity = mcp.Pinned, version, integrity
 			if mcp.StartsWithNPX(entry.Server) {
 				service.lockNPMTree(ctx, &record)
 			}
-		case kept != nil && (kept.Status == lockfile.MCPPinned || kept.AllowUnpinned):
+		case kept != nil && (kept.Status == mcp.Pinned || kept.AllowUnpinned):
 			service.notify("MCP server %q: kept its existing pack.lock record (%v)", name, err)
 			record = *kept
 			record.Source = string(entry.Source)
 		case allowUnpinned:
-			record.Status, record.AllowUnpinned = lockfile.MCPUnpinned, true
+			record.Status, record.AllowUnpinned = mcp.Unpinned, true
 			record.Reason = "the registry could not be asked at lock time"
 			service.notify("MCP server %q recorded as unpinned (%v)", name, err)
 		case soft:
@@ -271,7 +271,7 @@ func (service Service) settleMCPServers(ctx context.Context, projectRoot string,
 // lockNPMTree records every package npm installs for a pinned server. Without
 // npm, or when npm cannot resolve the tree, the server keeps its top-level pin
 // and the reason is reported; its dependencies then resolve at start-up.
-func (service Service) lockNPMTree(ctx context.Context, record *lockfile.MCPServer) {
+func (service Service) lockNPMTree(ctx context.Context, record *mcp.LockedServer) {
 	tree, bin, err := mcp.ResolveTree(ctx, record.Registry, record.Package, record.Version, record.Integrity)
 	if err != nil {
 		service.notify("MCP server %q: pinned to %s@%s, but its dependency tree is not locked (%v); its dependencies resolve when it starts", record.Name, record.Package, record.Version, err)
@@ -283,7 +283,7 @@ func (service Service) lockNPMTree(ctx context.Context, record *lockfile.MCPServ
 func (service Service) reportMCPServers(lock lockfile.PackLock) {
 	var unpinned []string
 	for _, server := range lock.MCPServers {
-		if server.Status == lockfile.MCPUnpinned {
+		if server.Status == mcp.Unpinned {
 			unpinned = append(unpinned, server.Name)
 		}
 	}

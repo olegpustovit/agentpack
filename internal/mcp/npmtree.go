@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -41,8 +40,8 @@ var ErrNoNPM = errors.New("npm is not on PATH")
 // TreeDigest is a digest of every package a tree installs: path, version and
 // integrity, in path order. Resolved URLs and platform constraints describe
 // where and when a package is fetched, not what it is, so they are not part of it.
-func TreeDigest(tree []lockfile.NPMTreeEntry) string {
-	entries := append([]lockfile.NPMTreeEntry(nil), tree...)
+func TreeDigest(tree []NPMTreeEntry) string {
+	entries := append([]NPMTreeEntry(nil), tree...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	hasher := sha256.New()
 	for _, entry := range entries {
@@ -59,7 +58,7 @@ var ResolveTree = ResolveNPMTree
 // without running any package script, and returns them with the executable
 // that npx would start. The root package must have the integrity the lock
 // already records.
-func ResolveNPMTree(ctx context.Context, registry, name, version, integrity string) ([]lockfile.NPMTreeEntry, string, error) {
+func ResolveNPMTree(ctx context.Context, registry, name, version, integrity string) ([]NPMTreeEntry, string, error) {
 	npm, err := exec.LookPath("npm")
 	if err != nil {
 		return nil, "", ErrNoNPM
@@ -100,7 +99,7 @@ type npmLockPackage struct {
 	Bin       json.RawMessage `json:"bin"`
 }
 
-func parseNPMLock(data []byte, name, version, integrity string) ([]lockfile.NPMTreeEntry, string, error) {
+func parseNPMLock(data []byte, name, version, integrity string) ([]NPMTreeEntry, string, error) {
 	var lock struct {
 		LockfileVersion int                       `json:"lockfileVersion"`
 		Packages        map[string]npmLockPackage `json:"packages"`
@@ -119,7 +118,7 @@ func parseNPMLock(data []byte, name, version, integrity string) ([]lockfile.NPMT
 	if integrity != "" && root.Integrity != integrity {
 		return nil, "", fmt.Errorf("npm reports integrity %s for %s@%s, but the lock records %s", root.Integrity, name, version, integrity)
 	}
-	var tree []lockfile.NPMTreeEntry
+	var tree []NPMTreeEntry
 	for key, pkg := range lock.Packages {
 		if key == "" || pkg.Dev {
 			continue
@@ -133,7 +132,7 @@ func parseNPMLock(data []byte, name, version, integrity string) ([]lockfile.NPMT
 		if pkg.Integrity == "" || pkg.Version == "" {
 			return nil, "", fmt.Errorf("%s has no version or integrity in the resolved tree", key)
 		}
-		tree = append(tree, lockfile.NPMTreeEntry{Path: key, Version: pkg.Version, Integrity: pkg.Integrity, Resolved: pkg.Resolved,
+		tree = append(tree, NPMTreeEntry{Path: key, Version: pkg.Version, Integrity: pkg.Integrity, Resolved: pkg.Resolved,
 			Optional: pkg.Optional, OS: pkg.OS, CPU: pkg.CPU})
 	}
 	sort.Slice(tree, func(i, j int) bool { return tree[i].Path < tree[j].Path })
@@ -183,19 +182,19 @@ func cleanBin(target string) (string, error) {
 
 // TreeSpec is what `agentpack mcp-exec` needs to start a locked server.
 type TreeSpec struct {
-	Server      string                  `json:"server"`
-	Package     string                  `json:"package"`
-	Version     string                  `json:"version"`
-	Registry    string                  `json:"registry"`
-	Bin         string                  `json:"bin"`
-	TreeDigest  string                  `json:"tree_digest"`
-	Tree        []lockfile.NPMTreeEntry `json:"tree"`
-	Incremental bool                    `json:"-"`
+	Server      string         `json:"server"`
+	Package     string         `json:"package"`
+	Version     string         `json:"version"`
+	Registry    string         `json:"registry"`
+	Bin         string         `json:"bin"`
+	TreeDigest  string         `json:"tree_digest"`
+	Tree        []NPMTreeEntry `json:"tree"`
+	Incremental bool           `json:"-"`
 }
 
 // SpecFor returns the spec of a pinned record whose tree is locked.
-func SpecFor(record lockfile.MCPServer) (TreeSpec, bool) {
-	if record.Status != lockfile.MCPPinned || record.Launcher != LauncherNPM || len(record.Tree) == 0 || record.Bin == "" {
+func SpecFor(record LockedServer) (TreeSpec, bool) {
+	if record.Status != Pinned || record.Launcher != LauncherNPM || len(record.Tree) == 0 || record.Bin == "" {
 		return TreeSpec{}, false
 	}
 	return TreeSpec{Server: record.Name, Package: record.Package, Version: record.Version, Registry: record.Registry,
@@ -351,7 +350,7 @@ func filesDigest(root string) (string, error) {
 	return "files-sha256:" + hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func platformMatches(entry lockfile.NPMTreeEntry) bool {
+func platformMatches(entry NPMTreeEntry) bool {
 	return matchesList(entry.OS, runtime.GOOS, map[string]string{"windows": "win32"}) &&
 		matchesList(entry.CPU, runtime.GOARCH, map[string]string{"amd64": "x64", "386": "ia32"})
 }
@@ -378,7 +377,7 @@ func matchesList(list []string, value string, rename map[string]string) bool {
 
 // tarballURL is the entry's resolved URL when it is on the server's registry,
 // otherwise the registry's standard tarball path.
-func tarballURL(registry string, entry lockfile.NPMTreeEntry) string {
+func tarballURL(registry string, entry NPMTreeEntry) string {
 	registry = strings.TrimRight(registry, "/")
 	if entry.Resolved != "" && strings.HasPrefix(entry.Resolved, registry+"/") {
 		return entry.Resolved
@@ -391,7 +390,7 @@ func tarballURL(registry string, entry lockfile.NPMTreeEntry) string {
 	return registry + "/" + name + "/-/" + base + "-" + entry.Version + ".tgz"
 }
 
-func fetchPackage(ctx context.Context, client *http.Client, registry string, entry lockfile.NPMTreeEntry, destination string) error {
+func fetchPackage(ctx context.Context, client *http.Client, registry string, entry NPMTreeEntry, destination string) error {
 	algorithm, expected, found := strings.Cut(entry.Integrity, "-")
 	var hasher hash.Hash
 	switch algorithm {
@@ -507,7 +506,7 @@ func lastLines(text string, n int) string {
 // tree and runs the package's executable with the server's own arguments. The
 // spec of each server is written under specDir. Servers without a tree are
 // left to ApplyPins.
-func ApplyTrees(entries Entries, records []lockfile.MCPServer, executable, specDir string) (Entries, error) {
+func ApplyTrees(entries Entries, records []LockedServer, executable, specDir string) (Entries, error) {
 	resolved, files, err := PlanTrees(entries, records, executable, specDir)
 	if err != nil {
 		return nil, err
@@ -529,7 +528,7 @@ type PlannedTreeFile struct {
 }
 
 // PlanTrees computes exact pinned-tree spec files without writing them.
-func PlanTrees(entries Entries, records []lockfile.MCPServer, executable, specDir string) (Entries, []PlannedTreeFile, error) {
+func PlanTrees(entries Entries, records []LockedServer, executable, specDir string) (Entries, []PlannedTreeFile, error) {
 	out := make(Entries, len(entries))
 	var files []PlannedTreeFile
 	for name, entry := range entries {

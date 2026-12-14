@@ -30,7 +30,7 @@ import (
 
 func TestProjectContentsOmitsMCPCommandsAndSecrets(t *testing.T) {
 	locked := lockfile.PackLock{
-		MCPServers: []lockfile.MCPServer{{
+		MCPServers: []mcp.LockedServer{{
 			Name:      "filesystem",
 			Source:    "manifest",
 			Launcher:  "npm",
@@ -59,7 +59,7 @@ func TestProjectContentsOmitsMCPCommandsAndSecrets(t *testing.T) {
 func TestProjectModesReportWhatEachModeTurnsOff(t *testing.T) {
 	locked := lockfile.PackLock{
 		Packages:   []lockfile.Package{{Module: "github.com/a/heavy"}, {Module: "github.com/a/light"}, {Module: "github.com/a/mixed"}},
-		MCPServers: []lockfile.MCPServer{{Name: "playwright"}, {Name: "docs"}},
+		MCPServers: []mcp.LockedServer{{Name: "playwright"}, {Name: "docs"}},
 	}
 	project := &manifest.Manifest{Modes: map[string]mode.Definition{
 		"design": {Base: mode.BaseAll, Disable: []string{"package:github.com/a/heavy", "package-path:github.com/a/mixed:commands/x.md", "mcp:playwright"}},
@@ -179,9 +179,9 @@ disable = ["mcp:docs"] # preserve this selector
 		t.Fatal(err)
 	}
 	pin := mcp.Describe("shell", mcp.Entry{Source: mcp.Manifest, Server: project.MCP.Servers["shell"]})
-	pin.Status, pin.Version, pin.Integrity = lockfile.MCPPinned, "1.2.3", "sha512-example"
+	pin.Status, pin.Version, pin.Integrity = mcp.Pinned, "1.2.3", "sha512-example"
 	lock := lockfile.EmptyForProject(root)
-	lock.MCPServers = []lockfile.MCPServer{pin}
+	lock.MCPServers = []mcp.LockedServer{pin}
 	if err := lock.Save(root); err != nil {
 		t.Fatal(err)
 	}
