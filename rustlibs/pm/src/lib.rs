@@ -50,6 +50,9 @@ pub unsafe extern "C" fn ap_pm_abi(out: *mut AbiInfo) -> i32 {
     ERR_OK
 }
 
+// PM calls keep scratch in the thread and return independently owned buffers.
+static HANDLE: u8 = 0;
+
 /// # Safety
 /// out must be null or writable for one handle pointer.
 #[no_mangle]
@@ -57,10 +60,7 @@ pub unsafe extern "C" fn ap_pm_open(out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    let h = Box::new(0u8);
-    unsafe {
-        out.write(Box::into_raw(h).cast());
-    }
+    unsafe { out.write(ptr::from_ref(&HANDLE).cast_mut().cast()) };
     ERR_OK
 }
 
@@ -87,7 +87,7 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_RESOLVE_EDGE | OP_PM_ARCHIVE_ENTRY | OP_PM_STAGE_CLASSIFY => (2, 1),
         _ => return ERR_UNSUPPORTED,
     };
-    if h.is_null()
+    if !ptr::eq(h.cast_const(), ptr::from_ref(&HANDLE).cast())
         || nin != need_in
         || nout != need_out
         || inn.is_null()
@@ -264,11 +264,7 @@ pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
 /// # Safety
 /// h must be null or an open handle with no concurrent or future callers.
 #[no_mangle]
-pub unsafe extern "C" fn ap_pm_close(h: *mut c_void) {
-    if !h.is_null() {
-        drop(unsafe { Box::from_raw(h.cast::<u8>()) });
-    }
-}
+pub unsafe extern "C" fn ap_pm_close(_h: *mut c_void) {}
 
 #[no_mangle]
 pub extern "C" fn ap_pm_alloc_count() -> u64 {
