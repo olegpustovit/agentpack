@@ -1,0 +1,88 @@
+//go:build (linux || darwin || windows) && (amd64 || arm64)
+
+package native
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+// LoadSecretCodec verifies the pinned library with the release manifest.
+// Load once per process; the native library retains thread-local scratch.
+func LoadSecretCodec(manifest, path, version string) (SecretCodec, error) {
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		return SecretCodec{}, fmt.Errorf("read native secrets release manifest: %w", err)
+	}
+	if err := verifyLibraryManifestData(data, manifest, path, "secrets", version, 1); err != nil {
+		return SecretCodec{}, err
+	}
+	return loadSecretCodec(path)
+}
+
+func loadSecretCodec(path string) (SecretCodec, error) {
+	lookup, unload, err := openLibrary(path)
+	if err != nil {
+		return SecretCodec{}, err
+	}
+	var abi func(*abiInfo) int32
+	var open func(*uintptr) int32
+	var call func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32
+	var free func(apBuf)
+	for _, symbol := range []struct {
+		name string
+		bind any
+	}{
+		{"abi", &abi}, {"open", &open}, {"call", &call}, {"free", &free},
+	} {
+		addr, err := lookup("libap_secrets_" + symbol.name)
+		if err != nil {
+			unload()
+			return SecretCodec{}, err
+		}
+		purego.RegisterFunc(symbol.bind, addr)
+	}
+	var info abiInfo
+	info.size = uint32(unsafe.Sizeof(info))
+	if abi(&info) != 0 || info.major != 1 || info.size != uint32(unsafe.Sizeof(info)) || info.caps&1 == 0 {
+		unload()
+		return SecretCodec{}, errors.New("incompatible libap_secrets ABI")
+	}
+	var handle uintptr
+	if status := open(&handle); status != 0 || handle == 0 {
+		unload()
+		return SecretCodec{}, fmt.Errorf("open libap_secrets: status %d", status)
+	}
+	codec := SecretCodec{call: func(op uint32, payload, key, nonce, aad []byte) ([]byte, error) {
+		inputs := [4][]byte{payload, key, aad}
+		count := 3
+		overhead := chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
+		expected := len(payload) - overhead
+		if op == secretPut {
+			inputs[2], inputs[3] = nonce, aad
+			count = 4
+			expected = len(payload) + overhead
+		}
+		var buffers [4]apBuf
+		for i, input := range inputs {
+			buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
+		}
+		var out apBuf
+		status := call(handle, op, &buffers[0], uintptr(count), &out, 1)
+		runtime.KeepAlive(inputs)
+		if out.ptr != nil {
+			defer free(out)
+		}
+		if status != 0 || out.len != uintptr(expected) || (out.ptr == nil) != (out.len == 0) {
+			return nil, errors.New("libap_secrets record operation failed")
+		}
+		return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), nil
+	}}
+	return codec, nil
+}

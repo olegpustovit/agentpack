@@ -21,6 +21,12 @@ typedef struct {
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] cache entry directory).
+   secrets ops (libap_secrets_ prefix):
+           1 seal (plaintext, key, nonce), 2 open (sealed, key),
+           3 record put (plaintext, key, nonce, aad),
+           4 record get (sealed, key, aad). Capability bit 0 advertises 3/4.
+           Key: 32 bytes. Nonce: 24 random bytes, unique per key.
+           Sealed: nonce || ciphertext || tag. Record AAD must be nonempty.
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

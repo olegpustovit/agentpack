@@ -33,6 +33,10 @@ func verifyLibraryManifest(manifestPath, libraryPath, name, version string, abiM
 	if err != nil {
 		return fmt.Errorf("read native release manifest %q: %w", manifestPath, err)
 	}
+	return verifyLibraryManifestData(data, manifestPath, libraryPath, name, version, abiMajor)
+}
+
+func verifyLibraryManifestData(data []byte, manifestPath, libraryPath, name, version string, abiMajor uint16) error {
 	var manifest releaseManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return fmt.Errorf("parse native release manifest %q: %w", manifestPath, err)
