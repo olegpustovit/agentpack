@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -113,6 +114,38 @@ func TestNativePlansMatchGo(t *testing.T) {
 				t.Fatalf("op %d parity mismatch: %#v vs %#v", fixture.op, got, want)
 			}
 		}
+	}
+
+	home := filepath.Join(t.TempDir(), "Grok login 雪")
+	workspace := filepath.Join(t.TempDir(), "checkout space")
+	for _, ctx := range []base.LaunchContext{
+		{WorkspaceRoot: workspace},
+		{WorkspaceRoot: workspace, Yolo: true, Arguments: []string{"agent", "stdio"}},
+		{WorkspaceRoot: workspace, Yolo: true, Arguments: []string{"--cwd", "elsewhere", "--always-approve", "--", ""}},
+		{WorkspaceRoot: workspace, Arguments: []string{"--cwd="}},
+		{WorkspaceRoot: workspace, Arguments: []string{"--cwd"}},
+		{WorkspaceRoot: workspace, Arguments: []string{"--", "--cwd", "elsewhere", "雪"}},
+	} {
+		want := launchCommandPlan(ctx, home, goPlan)
+		got, ok := readCommandPlan(call(8, append([]string{home, workspace, strconv.FormatBool(ctx.Yolo)}, ctx.Arguments...)...))
+		if !ok || !reflect.DeepEqual(got, want) {
+			t.Fatalf("native launch for %#v: %#v vs %#v", ctx.Arguments, got, want)
+		}
+		if got := launchCommandPlan(ctx, home, legacyPlan); !reflect.DeepEqual(got, want) {
+			t.Fatalf("legacy launch: %#v vs %#v", got, want)
+		}
+	}
+	if got, want := loginCommandPlan(home, call), loginCommandPlan(home, goPlan); !reflect.DeepEqual(got, want) {
+		t.Fatalf("native login: %#v vs %#v", got, want)
+	}
+	if _, ok := readCommandPlan(call(9, home)); !ok {
+		t.Fatal("native login plan unavailable")
+	}
+	if got := call(8, home, workspace, "false", "not\x00an argument"); got != nil {
+		t.Fatalf("native plan accepted a NUL in argv: %q", got)
+	}
+	if got := call(8, home, workspace, "false", string([]byte{0xff})); got != nil {
+		t.Fatalf("native plan accepted non-UTF-8 argv: %q", got)
 	}
 
 	t.Setenv("AGENTPACK_IMPL_HARNESS_GROK", "go")

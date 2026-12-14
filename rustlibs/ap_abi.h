@@ -46,6 +46,9 @@ typedef struct {
    Grok harness ops 6 and 7 take one ACP JSON frame and return unchanged,
    drop (op 6 only), or a rewritten JSON object. Earlier operations remain
    available. An unsupported frame follows the caller's Go fallback.
+   Grok op 8 takes home, workspace, yolo (true/false), then user argv.
+   Op 9 takes the isolated login home. Both return a JSON object with argv
+   and env (additions to the inherited environment).
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

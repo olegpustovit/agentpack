@@ -77,12 +77,9 @@ func Login(string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	args := nativePlan(2)
-	if len(args) != 2 {
-		args = []string{"login", "--device-auth"}
-	}
-	command := exec.Command(exe, args...)
-	command.Env = append(os.Environ(), "GROK_HOME="+home, "GROK_LOGIN_DEVICE_FLOW=true")
+	plan := loginCommandPlan(home, nativePlan)
+	command := exec.Command(exe, plan.Argv...)
+	command.Env = append(os.Environ(), plan.Env...)
 	return base.LoginFlow{
 		Command: command,
 		Finish: func() error {
@@ -108,4 +105,15 @@ func CredentialFile() string {
 		return ""
 	}
 	return filepath.Join(shared, "auth.json")
+}
+
+func loginCommandPlan(home string, plan func(uint32, ...string) []string) commandPlan {
+	if command, ok := readCommandPlan(plan(9, home)); ok {
+		return command
+	}
+	args := plan(2)
+	if len(args) != 2 {
+		args = []string{"login", "--device-auth"}
+	}
+	return commandPlan{Argv: args, Env: []string{"GROK_HOME=" + home, "GROK_LOGIN_DEVICE_FLOW=true"}}
 }
