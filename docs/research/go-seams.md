@@ -4,7 +4,7 @@ Measured on December 14, 2026 on Linux amd64 in the gateway worktree based on e1
 
 | Phase 0 measure | Baseline | Worktree | Exit target |
 | --- | ---: | ---: | ---: |
-| Direct internal gateway import groups | 23 | 22 | ≤12 |
+| Direct internal gateway import groups | 23 | 20 | ≤12 |
 | Test binaries transitively depending on lockfile | 33 | 33 | ≤15 |
 
 The gateway composes mesh cache serving and cache location scanning. The cache
@@ -14,12 +14,21 @@ its version lookup and deadline, which removes the gateway's direct GitHub
 import. OMP owns its settings cache, routes, and overlay writer. The gateway
 supplies the route registrar, database connections, and HTTP helpers.
 
-Project artifact handlers are the sole gateway-root consumers of staging and
-mode. The artifact move transaction uses folded-pack revision and reload
-operations and the shared Git runner. That boundary must preserve the definition
-lock, journal recovery, and Git index checks. Lockfile is also reachable through
-registry, cache, manifest, and harness registration, so moving handlers alone
-leaves the test binaries' transitive dependencies intact.
+The project artifact package owns inventory, install and saved-package routes,
+transaction journals, and Git index checks. It calls back to the gateway for
+account checks, the shared Git runner, and folded-pack revision publication
+and reloads. The gateway integration test drives the transaction over HTTP for
+both repository and folded packs. The gateway no longer imports staging or mode
+directly. The mesh also owns cache downloads and checks whether enrolled peers
+support saved packages. The environment package initializes missing definition
+files, removing the remaining direct gateway import of lockfile.
+
+The 33 test binaries still link lockfile. On this worktree, 12 production
+packages outside lockfile import it directly, including cache, environment,
+hooks, MCP, native, registry, resolve, staging, and sync. Reducing the fanout
+requires changing these transitive dependencies as well as splitting gateway
+handlers. These counts describe the gateway worktree before integration with
+separately merged changes.
 
 Run from the worktree root on Linux. Count each direct internal import of the
 gateway root once, and each Go test binary that links lockfile once.
