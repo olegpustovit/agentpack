@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -79,11 +80,15 @@ func copyTree(source, destination string) error {
 // targets and file bytes, following links and walking directories. A socket,
 // pipe or device is refused. Absolute paths stay out of the digest.
 func FingerprintFiles(inputs []string) (string, error) {
+	return fingerprintFiles(inputs, os.Lstat, runtime.GOOS == "linux")
+}
+
+func fingerprintFiles(inputs []string, lstat func(string) (os.FileInfo, error), groupMissing bool) (string, error) {
 	hash := sha256.New()
 	active := map[string]bool{}
 	var visit func(string, string) error
 	visit = func(path, relative string) error {
-		info, err := os.Lstat(path)
+		info, err := lstat(path)
 		if os.IsNotExist(err) {
 			fmt.Fprintf(hash, "%q absent\n", relative)
 			return nil
@@ -141,12 +146,52 @@ func FingerprintFiles(inputs []string) (string, error) {
 		hash.Write([]byte{0})
 		return err
 	}
-	for index, root := range inputs {
-		if err := visit(root, fmt.Sprintf("input-%d", index)); err != nil {
-			return "", err
+	var missing []string
+	for index := 0; index < len(inputs); {
+		end := index + 1
+		if groupMissing {
+			parent, count := configurationSiblings(inputs[index:])
+			if count >= 4 {
+				end = index + count
+				if _, err := lstat(parent); os.IsNotExist(err) {
+					missing = append(missing, parent)
+					for ; index < end; index++ {
+						fmt.Fprintf(hash, "\"input-%d\" absent\n", index)
+					}
+					continue
+				}
+			}
+		}
+		for ; index < end; index++ {
+			if err := visit(inputs[index], fmt.Sprintf("input-%d", index)); err != nil {
+				return "", err
+			}
+		}
+	}
+	// If a missing parent became reachable during collection, hash each input
+	// normally so a concurrent creation cannot hide configuration changes.
+	for _, parent := range missing {
+		if _, err := lstat(parent); !os.IsNotExist(err) {
+			return fingerprintFiles(inputs, lstat, false)
 		}
 	}
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// Only short, direct Linux paths can share a missing-parent observation.
+func configurationSiblings(inputs []string) (string, int) {
+	parent, _ := filepath.Split(inputs[0])
+	if parent == "" {
+		return "", 0
+	}
+	for i, path := range inputs {
+		dir, name := filepath.Split(path)
+		if dir != parent || name == "" || name == "." || name == ".." ||
+			len(path) >= 4096 || len(name) > 255 || strings.IndexByte(path, 0) >= 0 {
+			return parent, i
+		}
+	}
+	return parent, len(inputs)
 }
 
 // DigestFile writes label and the bytes of path, or a missing marker, to hash.

@@ -1,5 +1,43 @@
 # Home-workspace startup performance
 
+## Group missing configuration inputs on Linux (2026-12-14)
+
+Configuration fingerprinting now checks a missing parent once for groups of
+at least four consecutive sibling paths, then rechecks it before returning.
+If the parent appears or the recheck can no longer establish absence, the
+function retries with individual lookups. The digest format and the checks
+for present files, symlinks and nonregular inputs are unchanged. No absence
+observation survives the call. A deterministic test creates the directory
+and writes a config file between the two parent lookups.
+
+Linux ARM64 (`oracle-vm`), five alternating pairs of 40 iterations with
+`GOMAXPROCS=2` and `-test.cpu=2`. Each pair started after two consecutive
+one-second readings of at least 75% idle CPU. The last pre-pair readings were
+90–99%. Both Go binaries used the same pinned PM build and 32 MiB history
+fixture. The baseline uses `b0e58050`, and all budgeted medians passed after
+this change.
+
+| Benchmark | Before | After | Budget |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.080 ms | 0.819 ms | <1 ms |
+| `BenchmarkCodexSetup/cold` | 19.088 ms | 18.920 ms | <20 ms |
+| `BenchmarkCodexSetup/warm` | 0.507 ms | 0.463 ms | <1 ms |
+| `BenchmarkCodexSetup/warm-packages` | 18.366 ms | 18.543 ms | |
+
+For the 4,000-iteration materialization CPU profiles, the host began at
+96% idle. Total sampled CPU fell from 5.13 s to 3.89 s. Cumulative CPU in
+`os.Lstat` fell from 1.81 s to 0.86 s, and `Inputs.materialized` fell from
+1.76 s to 0.97 s. These cumulative samples overlap.
+
+Build the two `internal/sync` test binaries with
+`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c ./internal/sync`. On the
+reference host, alternate binaries with the same `AGENTPACK_LIB_PM` and
+`TMPDIR`. Run with `GOMAXPROCS=2`, `-test.cpu=2 -test.run='^$'`,
+`-test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'`, and
+`-test.benchtime=40x`. The CPU profiles use `^BenchmarkMaterializationHome$`,
+`-test.benchtime=4000x`, and distinct `-test.cpuprofile` outputs. The run
+reused the PM artifact and used 71 MiB of temporary ARM64 space.
+
 ## Native PM live verification on Linux (2026-12-14)
 
 On Linux amd64 and ARM64, the warm 128-file fixture with a symlink uses zero
