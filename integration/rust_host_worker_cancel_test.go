@@ -38,10 +38,10 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
-	goWorker := startCancelFixtureWorker(t, strings.Repeat("a", 64))
+	goWorker := startFixtureConversationWorker(t, strings.Repeat("a", 64), nil)
 	putFixtureWorker(t, goHome, cancelFixtureID, goWorker.record)
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
-	rustWorker := startCancelFixtureWorker(t, strings.Repeat("b", 64))
+	rustWorker := startFixtureConversationWorker(t, strings.Repeat("b", 64), nil)
 	putFixtureWorker(t, rustHome, cancelFixtureID, rustWorker.record)
 
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
@@ -155,7 +155,7 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	compare("POST", cancel, `{"subagent":"missing-child"}`, "owner", 400, "subagent cannot be cancelled\n")
 	compare("DELETE", queue+cancelQueueID+"?node=fixture-cancel-node", "ignored body", "cli", 200, "{\"accepted\":true}\n")
 	compare("DELETE", queue+cancelQueueID, "", "owner", 404, "prompt is not queued\n")
-	for _, fixture := range []*cancelFixtureWorker{goWorker, rustWorker} {
+	for _, fixture := range []*fixtureConversationWorker{goWorker, rustWorker} {
 		var removed int
 		for _, entry := range fixture.log.Snapshot() {
 			if entry.Kind == "dequeued_prompt" && string(entry.Payload) == `{"queueId":"fixture-cancel-queued","reason":"removed"}` {
@@ -167,7 +167,7 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 		}
 	}
 	compare("POST", cancel, "{}", "owner", 200, "{\"cancelled\":true}\n")
-	for _, fixture := range []*cancelFixtureWorker{goWorker, rustWorker} {
+	for _, fixture := range []*fixtureConversationWorker{goWorker, rustWorker} {
 		select {
 		case <-fixture.ended:
 		case <-time.After(2 * time.Second):
@@ -193,24 +193,31 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	}
 }
 
-type cancelFixtureWorker struct {
-	record   network.WorkerRecord
-	log      *acp.EventLog
-	ended    <-chan struct{}
-	requests atomic.Int32
-	cancels  atomic.Int32
+type fixtureConversationWorker struct {
+	record    network.WorkerRecord
+	log       *acp.EventLog
+	ended     <-chan struct{}
+	delivered chan acp.PromptInput
+	requests  atomic.Int32
+	cancels   atomic.Int32
 }
 
-func startCancelFixtureWorker(t *testing.T, secret string) *cancelFixtureWorker {
+func startFixtureConversationWorker(t *testing.T, secret string, beforePrompt func(*http.Request)) *fixtureConversationWorker {
 	t.Helper()
 	started, stop, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var stopOnce sync.Once
 	finish := func() { stopOnce.Do(func() { close(stop) }) }
 	t.Cleanup(finish)
-	fixture := &cancelFixtureWorker{log: acp.NewEventLog(0), ended: ended}
+	fixture := &fixtureConversationWorker{log: acp.NewEventLog(0), ended: ended, delivered: make(chan acp.PromptInput, 8)}
 	broker := acp.NewBroker(func(ctx context.Context, prompt acp.PromptInput) error {
 		if prompt.Text != "fixture active prompt" {
-			t.Errorf("unexpected worker prompt: %q", prompt.Text)
+			if prompt.QueueID == cancelQueueID {
+				t.Error("removed fixture prompt reached the broker")
+			}
+			select {
+			case fixture.delivered <- prompt:
+			case <-ctx.Done():
+			}
 			return nil
 		}
 		close(started)
@@ -250,8 +257,11 @@ func startCancelFixtureWorker(t *testing.T, secret string) *cancelFixtureWorker 
 			return
 		}
 		fixture.requests.Add(1)
-		if r.Method == http.MethodPost && r.Header.Get("Idempotency-Key") != "cancel-fixture-request" {
+		if r.URL.Path == "/conversation/cancel" && r.Header.Get("Idempotency-Key") != "cancel-fixture-request" {
 			t.Error("cancel lost its idempotency key")
+		}
+		if beforePrompt != nil && strings.HasPrefix(r.URL.Path, "/conversation/prompt") {
+			beforePrompt(r)
 		}
 		mux.ServeHTTP(w, r)
 	}))

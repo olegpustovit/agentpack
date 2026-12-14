@@ -13,7 +13,7 @@ pub(crate) mod service;
 #[path = "agent_defaults/scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
-mod worker_cancel;
+mod worker_conversation;
 
 use super::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -24,6 +24,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -114,6 +115,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         library: &library,
     };
     let mut login_limits = browser_auth::LoginLimits::default();
+    let active_prompts = Arc::new(AtomicUsize::new(0));
     let stopping = || {
         lifecycle
             .as_ref()
@@ -161,15 +163,17 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                 path if let Some(route) = crew_threads::Route::parse(path) => {
                     route.respond(&mut db, &mut request, lifecycle.as_ref(), same_origin)
                 }
-                path if let Some(route) = worker_cancel::Route::parse(path) => route
-                    .respond(
+                path if let Some(route) = worker_conversation::Route::parse(path) => {
+                    route.respond(
                         &mut db,
-                        &mut request,
+                        request,
                         lifecycle.as_ref(),
                         same_origin,
                         &home,
-                    )
-                    .unwrap_or_else(|(status, message)| error(status, message)),
+                        &active_prompts,
+                    );
+                    continue;
+                }
                 path if is_ui_path(path) => ui::respond(&request, &build, &host),
                 _ => route(
                     &mut request,
