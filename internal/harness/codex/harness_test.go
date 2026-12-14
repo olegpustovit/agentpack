@@ -696,10 +696,6 @@ func TestLaunchFinishesAgainstOriginalGenerationAfterSwitch(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(staging) })
 	t.Setenv("AGENTPACK_STAGING_ROOT", staging)
-	if runtime.GOOS == "windows" {
-		t.Setenv("TMP", staging)
-		t.Setenv("TEMP", staging)
-	}
 	project, userHome := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", userHome)
 	t.Setenv("USERPROFILE", userHome)

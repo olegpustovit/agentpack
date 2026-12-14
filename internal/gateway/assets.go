@@ -47,15 +47,19 @@ type webAssetHandler struct {
 }
 
 func uiFiles(exe string) fs.FS {
+	if build := selectUIBuild(exe); build != nil {
+		return build.FS()
+	}
 	embedded, _ := fs.Sub(webDist, "webdist")
+	return embedded
+}
+
+func selectUIBuild(exe string) *os.Root {
 	if dir := os.Getenv("AGENTPACK_UI"); dir != "" {
-		if build := openUIBuild(dir); build != nil {
-			return build.FS()
-		}
-		return embedded
+		return openUIBuild(dir)
 	}
 	if exe == "" {
-		return embedded
+		return nil
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
@@ -63,10 +67,10 @@ func uiFiles(exe string) fs.FS {
 	bin := filepath.Dir(exe)
 	for _, dir := range []string{bin, filepath.Dir(bin)} {
 		if build := findUIBuild(dir); build != nil {
-			return build.FS()
+			return build
 		}
 	}
-	return embedded
+	return nil
 }
 
 func findUIBuild(root string) *os.Root {
