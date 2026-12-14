@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -140,7 +141,12 @@ func readArtifactDefinition(root string) (result [2]artifactDefinitionFile, err 
 }
 
 func sameArtifactDefinition(a, b artifactDefinitionFile) bool {
-	return a.Mode == b.Mode && (a.Bytes == nil) == (b.Bytes == nil) && bytes.Equal(a.Bytes, b.Bytes)
+	mask := fs.FileMode(0o777)
+	if runtime.GOOS == "windows" {
+		// Windows chmod preserves only the owner-write bit as the read-only attribute.
+		mask = 0o200
+	}
+	return a.Mode&mask == b.Mode&mask && (a.Bytes == nil) == (b.Bytes == nil) && bytes.Equal(a.Bytes, b.Bytes)
 }
 
 func replaceArtifactDefinition(root string, before, after [2]artifactDefinitionFile) error {
