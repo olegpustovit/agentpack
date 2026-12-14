@@ -25,6 +25,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -285,7 +286,7 @@ func (g *Gateway) saveMCPCredential(ctx context.Context, credential mcpCredentia
 }
 
 func (g *Gateway) deleteMCPCredential(ctx context.Context, account, id string) error {
-	var revoke func()
+	var revoke native.OAuthRevocation
 	err := g.store.Credentials().DeleteMCP(ctx, account, id, func(row state.MCPCredential) error {
 		var err error
 		revoke, err = g.prepareMCPRemoval(ctx, row)
@@ -295,9 +296,7 @@ func (g *Gateway) deleteMCPCredential(ctx context.Context, account, id string) e
 		return err
 	}
 	g.credentialsChanged()
-	if revoke != nil {
-		revoke()
-	}
+	dispatchMCPRevocation(ctx, revoke)
 	return nil
 }
 
@@ -1006,7 +1005,8 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 				credentialFailure(w, r, err)
 				return
 			}
-			g.revokeMCPToken(r.Context(), credential)
+			token, client := credential.State.Token, credential.Client
+			dispatchMCPRevocation(r.Context(), native.PrepareOAuthRevocation(client.RevocationURL, client.ClientID, client.ClientSecret, token.AccessToken, token.RefreshToken))
 			revoked++
 		}
 		network.WriteJSON(w, map[string]int{"revoked": revoked})

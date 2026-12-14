@@ -488,3 +488,131 @@ func TestMCPSealedStaticRemovalNeedsNoKey(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPSealedOAuthDeletionRevokesReplicatedSnapshot(t *testing.T) {
+	ctx := t.Context()
+	source, sourceHome := startCredentialGateway(t)
+	peer, peerHome := startCredentialGateway(t)
+	for _, g := range []*Gateway{source, peer} {
+		provisionVaultFixture(t, g.options.Home, [32]byte{12, 49})
+		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error { return write() }
+	}
+
+	const oldToken = "fake-removed-refresh"
+	const newToken = "fake-replacement-refresh"
+	const secret = "fake-client/secret"
+	started, release, completed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) != 1 {
+			t.Error("provider received an extra revocation")
+			return
+		}
+		if err := r.ParseForm(); err != nil || r.Form.Get("token") != oldToken || r.Form.Get("token_type_hint") != "refresh_token" || r.Form.Has("client_id") {
+			t.Error("provider did not receive the removed credential's refresh token")
+		}
+		if id, password, ok := r.BasicAuth(); !ok || id != "fake+client" || password != "fake-client%2Fsecret" {
+			t.Error("provider did not receive the removed credential's client authentication")
+		}
+		rows, err := peer.store.Credentials().MCPForAccount(r.Context(), testBrowserEmail)
+		if err != nil || len(rows) != 0 {
+			t.Errorf("provider request preceded deletion commit: rows=%d err=%v", len(rows), err)
+		}
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusBadGateway)
+		close(completed)
+	}))
+	defer server.Close()
+	defer close(release)
+
+	credential := mcpCredential{Kind: mcp.CredentialOAuth, Label: "OAuth removal", Account: testBrowserEmail,
+		Client: mcpOAuthClient{ClientID: "fake client", ClientSecret: secret, RevocationURL: server.URL},
+		State:  mcpCredentialState{Generation: 1, Token: &mcpToken{RefreshToken: oldToken}}}
+	save := func(g *Gateway) string {
+		t.Helper()
+		id, err := g.saveMCPCredential(ctx, credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	relay := func(from, to *Gateway) {
+		t.Helper()
+		site, err := to.store.SiteID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, _, err := from.store.Replicator().Changes(ctx, 0, site, 4<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes = slices.DeleteFunc(changes, func(c state.Change) bool { return c.Table != "mcp_credentials" })
+		for _, c := range changes {
+			for _, value := range []string{oldToken, newToken, secret} {
+				if bytes.Contains(c.Value.Data, []byte(value)) {
+					t.Fatal("OAuth secret appeared in replication")
+				}
+			}
+		}
+		if err := to.store.Replicator().Apply(ctx, changes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := save(source)
+	relay(source, peer)
+	original, err := source.store.Credentials().MCP(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica, err := peer.store.Credentials().MCP(ctx, id)
+	if err != nil || !replica.Sealed || replica.Client != "" || replica.State != original.State {
+		t.Fatalf("peer did not receive the original ciphertext: %v", err)
+	}
+
+	const abortDelete = "CREATE TRIGGER test_oauth_delete_abort BEFORE DELETE ON mcp_credentials BEGIN SELECT RAISE(ABORT, 'fixture delete failure'); END"
+	if _, err := peer.store.DB.ExecContext(ctx, abortDelete); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.deleteMCPCredential(ctx, testBrowserEmail, id); err == nil || !strings.Contains(err.Error(), "fixture delete failure") {
+		t.Fatalf("expected injected deletion failure, got %v", err)
+	}
+	if got, err := peer.store.Credentials().MCP(ctx, id); err != nil || got.State != replica.State || attempts.Load() != 0 {
+		t.Fatalf("failed deletion changed the replica or contacted the provider: %v", err)
+	}
+	select {
+	case <-started:
+		t.Fatal("rolled-back deletion dispatched provider revocation")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := peer.store.DB.ExecContext(ctx, "DROP TRIGGER test_oauth_delete_abort"); err != nil {
+		t.Fatal(err)
+	}
+
+	localCall(t, peerHome, http.MethodDelete, "/api/mcp/credentials/"+id, nil, nil)
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("fake provider did not receive revocation")
+	}
+	credential.State.Token.RefreshToken = newToken
+	replacementID := save(peer)
+	if replacementID == id {
+		t.Fatal("replacement reused the removed row")
+	}
+	relay(peer, source)
+	if _, err := source.store.Credentials().MCP(ctx, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("removal did not replicate: %v", err)
+	}
+	select {
+	case release <- struct{}{}:
+	case <-time.After(4 * time.Second):
+		t.Fatal("fake provider did not finish revocation")
+	}
+	<-completed
+	var list struct{ Credentials []MCPCredentialInfo }
+	localCall(t, sourceHome, http.MethodGet, "/api/mcp/credentials", nil, &list)
+	if replacement, err := source.loadMCPCredential(ctx, replacementID); err != nil || !replacement.sealed || replacement.State.Token == nil || replacement.State.Token.RefreshToken != newToken || len(list.Credentials) != 1 || list.Credentials[0].ID != replacementID {
+		t.Fatalf("failed provider revocation disturbed the replacement: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -257,22 +259,32 @@ func revocationEndpoint(ctx context.Context, client *http.Client, tokenURL, auth
 	return meta.Issuer, meta.RevocationEndpoint
 }
 
-// prepareMCPRemoval keeps the OAuth payload inside the revocation operation.
-func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential) (func(), error) {
+// prepareMCPRemoval keeps the exact deleted row's token inside the Secrets operation.
+func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential) (native.OAuthRevocation, error) {
 	if err := g.requireUnstagedVaultProvider(ctx); err != nil {
 		return nil, err
 	}
-	credential, err := g.decodeMCPCredential(row)
-	if err != nil {
-		return nil, err
+	if !row.Sealed {
+		return native.PrepareLegacyOAuthRevocation(row.Client, row.State)
 	}
-	return func() { g.revokeMCPToken(ctx, credential) }, nil
+	var cell mcpSealedCell
+	if row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil || cell.Format != vaultSealFormat || cell.Revision == 0 {
+		return nil, errors.New("invalid sealed MCP credential for revocation")
+	}
+	record := mcpSealRecord(row)
+	record.Revision = cell.Revision
+	var revoke native.OAuthRevocation
+	err := g.withVaultReader(func(codec vaultCodec) error {
+		var err error
+		revoke, err = codec.codec.PrepareSealedOAuthRevocation(record, codec.key, cell.Payload, cell.Generation)
+		return err
+	})
+	return revoke, err
 }
 
-// revokeMCPToken tells the authorization server a removed login is gone, best effort, in the background.
-func (g *Gateway) revokeMCPToken(ctx context.Context, credential mcpCredential) {
-	token := credential.State.Token
-	if credential.Kind != mcp.CredentialOAuth || token == nil || credential.Client.RevocationURL == "" {
+// dispatchMCPRevocation tells the provider a removed login is gone, best effort.
+func dispatchMCPRevocation(ctx context.Context, revoke native.OAuthRevocation) {
+	if revoke == nil {
 		return
 	}
 	parent := context.WithoutCancel(ctx)
@@ -281,31 +293,10 @@ func (g *Gateway) revokeMCPToken(ctx context.Context, credential mcpCredential) 
 		defer cancel()
 		ctx, event := obs.Start(ctx, "mcp.credentials", "revoke token")
 		defer event.End()
-		value, hint := token.RefreshToken, "refresh_token"
-		if value == "" {
-			value, hint = token.AccessToken, "access_token"
-		}
-		form := url.Values{"token": {value}, "token_type_hint": {hint}}
-		if credential.Client.ClientSecret == "" {
-			form.Set("client_id", credential.Client.ClientID)
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, credential.Client.RevocationURL, strings.NewReader(form.Encode()))
-		if err != nil {
+		client := mcpOutboundClient()
+		defer client.CloseIdleConnections()
+		if err := revoke(ctx, client); err != nil {
 			event.Fail(err)
-			return
-		}
-		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		if credential.Client.ClientSecret != "" {
-			request.SetBasicAuth(url.QueryEscape(credential.Client.ClientID), url.QueryEscape(credential.Client.ClientSecret))
-		}
-		response, err := mcpOutboundClient().Do(request)
-		if err != nil {
-			event.Fail(errors.New("token revocation endpoint unreachable"))
-			return
-		}
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			event.Fail(fmt.Errorf("token revocation answered HTTP %d", response.StatusCode))
 		}
 	})
 }

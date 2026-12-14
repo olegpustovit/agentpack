@@ -46,15 +46,22 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials_oauth.go` receives the provider result. `mcp_credentials.go` still opens credentials for secret delivery and provider decisions, builds the local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections authorize by account in the database without opening the payload. OAuth removal prepares revocation from the row being deleted and starts provider work only after the delete commits. Granting access to all agents still validates the authenticated environment names. Sealed renewal passes through the distributed authority and the local rotation journal. |
+| MCP OAuth | `mcp_credentials_oauth.go` receives login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. Single OAuth removal uses the Secrets adapter described below. Sealed renewal passes through the distributed authority and the local rotation journal. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
 | Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
 
-Secret-bearing operations still run in the Go host. Finishing the handler
-boundary requires moving provider exchanges, authorized delivery and private
-key materialization behind operations that return metadata or perform writes
-at the intended consumer without giving generic handlers the payload.
+Single OAuth removal gives the Secrets Go adapter the exact row selected by
+the deletion transaction. The adapter opens an authenticated sealed row via
+`libap_secrets`, or via the Go codec during rollback, and prepares an opaque
+revocation operation. Legacy rows use the same provider operation. The gateway
+dispatches it only after the tombstone and approval removals commit. The Go
+adapter owns the plaintext revocation request and uses the gateway's outbound
+transport policy. It sends credentials only to the configured endpoint and
+rejects redirects. Provider failure leaves the committed deletion in place.
+The staged authority continues to refuse OAuth removal because this operation
+has no provider recovery protocol. Other provider exchanges, authorized
+delivery and private key materialization still handle plaintext in Go.
 
 ## MCP storage and peer integration
 
