@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "ap-host"
+version = "0.1.0"
+
+[[package]]
 name = "ap_abi"
 version = "0.1.0"
 

@@ -8,6 +8,7 @@ members = [
   "secrets",
   "harness_agy",
   "codemode",
+  "host",
   "tools/t",
   "tools/gate",
 ]
