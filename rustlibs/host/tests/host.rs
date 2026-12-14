@@ -28,3 +28,362 @@ fn reports_every_missing_library() {
         );
     }
 }
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("ap-host-{}-{nonce}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture(root: &Path) -> PathBuf {
+    let source = root.join("fixture.rs");
+    let library = root.join(format!("fixture{}", std::env::consts::DLL_SUFFIX));
+    fs::write(
+        &source,
+        r#"
+#[repr(C)]
+pub struct Abi { size: u32, major: u16, minor: u16, capabilities: u64 }
+#[no_mangle]
+pub extern "C" fn ap_pm_abi(info: &mut Abi) -> i32 {
+    *info = Abi { size: 16, major: 1, minor: 0, capabilities: 0 };
+    0
+}
+#[no_mangle] pub extern "C" fn ap_pm_open() {}
+#[no_mangle] pub extern "C" fn ap_pm_call() {}
+#[no_mangle] pub extern "C" fn ap_pm_free() {}
+#[no_mangle] pub extern "C" fn ap_pm_close() {}
+#[no_mangle]
+pub extern "C" fn ap_db_abi(info: &mut Abi) -> i32 {
+    ap_pm_abi(info);
+    info.major = 2;
+    0
+}
+#[no_mangle]
+pub extern "C" fn libap_harness_agy_abi(info: &mut Abi) -> i32 { ap_pm_abi(info) }
+#[no_mangle] pub extern "C" fn libap_harness_agy_open() {}
+#[no_mangle] pub extern "C" fn libap_harness_agy_call() {}
+#[no_mangle] pub extern "C" fn libap_harness_agy_free() {}
+#[no_mangle] pub extern "C" fn libap_harness_agy_close() {}
+#[no_mangle]
+pub extern "C" fn ap_secrets_abi(info: &mut Abi) -> i32 { ap_pm_abi(info) }
+"#,
+    )
+    .unwrap();
+    let status = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition=2021", "--crate-type=cdylib", "-o"])
+        .arg(&library)
+        .arg(source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    library
+}
+
+fn pin(source: &Path, root: &Path, name: &str, upgraded: bool) -> (Value, PathBuf) {
+    let digest: String = Sha256::digest(fs::read(source).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let version = "1.2.3";
+    let mut directory = root.join("agentpack-libs").join(name).join(version);
+    if upgraded {
+        directory.push(&digest);
+    }
+    fs::create_dir_all(&directory).unwrap();
+    let filename = if cfg!(windows) {
+        format!("ap_{name}.dll")
+    } else {
+        format!("libap_{name}{}", std::env::consts::DLL_SUFFIX)
+    };
+    let destination = directory.join(filename);
+    fs::copy(source, &destination).unwrap();
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
+    let target = format!("{os}/{arch}");
+    (
+        json!({"name":name,"version":version,"sha256":{target:digest}}),
+        destination,
+    )
+}
+
+fn assert_failure(output: std::process::Output, message: &str) {
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains(message),
+        "{error}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn verified_product_and_local_layouts() {
+    let root = Scratch::new();
+    let source = fixture(&root.0);
+    let bin = root.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let host = bin.join(format!("ap-host{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_ap-host"), &host).unwrap();
+    let verify = || {
+        Command::new(&host)
+            .arg("verify-installed")
+            .output()
+            .unwrap()
+    };
+    assert_failure(verify(), "missing release-manifest.json");
+
+    let (pm, installed_pm) = pin(&source, &root.0, "pm", false);
+    let (agy, _) = pin(&source, &root.0, "harness_agy", false);
+    let manifest = root.0.join("release-manifest.json");
+    let install = |libraries: Vec<Value>| {
+        fs::write(
+            &manifest,
+            json!({"abi_major":1,"libraries":libraries}).to_string(),
+        )
+        .unwrap()
+    };
+    install(vec![pm.clone(), agy]);
+    let output = verify();
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 2);
+    let adjacent = bin.join("release-manifest.json");
+    fs::write(&adjacent, "{}").unwrap();
+    assert_failure(verify(), "manifest ABI");
+    fs::remove_file(adjacent).unwrap();
+
+    fs::write(installed_pm, "changed").unwrap();
+    assert_failure(verify(), "SHA-256");
+    install(vec![pm.clone(), pm.clone()]);
+    assert_failure(verify(), "duplicate library pin");
+    let (db, _) = pin(&source, &root.0, "db", false);
+    install(vec![db]);
+    assert_failure(verify(), "incompatible ABI");
+    let (secrets, _) = pin(&source, &root.0, "secrets", false);
+    install(vec![secrets]);
+    assert_failure(verify(), "missing ap_secrets_open");
+    let mut escape = pm.clone();
+    escape["version"] = "../bin".into();
+    install(vec![escape]);
+    assert_failure(verify(), "invalid library version");
+
+    let (pm, _) = pin(&source, &root.0, "pm", true);
+    let (agy, _) = pin(&source, &root.0, "harness_agy", true);
+    let lock = root.0.join("libs.lock");
+    fs::write(&lock, json!({"abi_major":1,"libraries":[pm],"pins":{"harness_agy":{"abi_major":1,"libraries":[agy.clone()]}}}).to_string()).unwrap();
+    let upgraded = || {
+        Command::new(&host)
+            .arg("verify-upgrade")
+            .arg(&root.0)
+            .output()
+            .unwrap()
+    };
+    assert!(upgraded().status.success());
+    fs::write(&lock, json!({"abi_major":0,"libraries":null,"pins":{"harness_agy":{"abi_major":1,"libraries":[agy]}}}).to_string()).unwrap();
+    assert!(upgraded().status.success());
+}
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Stdio};
+use std::time::Duration;
+
+struct UiServer {
+    child: Child,
+    address: String,
+}
+
+impl UiServer {
+    fn start(host: &Path, override_dir: Option<&Path>) -> Self {
+        let mut command = Command::new(host);
+        command
+            .args(["serve-ui", "127.0.0.1:0"])
+            .stdout(Stdio::piped())
+            .env_remove("AGENTPACK_UI");
+        if let Some(path) = override_dir {
+            command.env("AGENTPACK_UI", path);
+        }
+        let child = command.spawn().unwrap();
+        let mut server = Self {
+            child,
+            address: String::new(),
+        };
+        let mut stdout = BufReader::new(server.child.stdout.take().unwrap());
+        stdout.read_line(&mut server.address).unwrap();
+        server.address = server
+            .address
+            .trim()
+            .strip_prefix("http://")
+            .expect("listening URL")
+            .into();
+        server
+    }
+
+    fn request(&self, method: &str, path: &str, headers: &str) -> (String, String) {
+        let mut socket = TcpStream::connect(&self.address).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(
+            socket,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n{headers}\r\n",
+            self.address
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        (headers.to_ascii_lowercase(), body.into())
+    }
+}
+
+impl Drop for UiServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn standalone_ui_selects_and_serves_the_installed_build() {
+    let root = Scratch::new();
+    let bin = root.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let host = bin.join(format!("ap-host{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_ap-host"), &host).unwrap();
+    assert_failure(
+        Command::new(&host)
+            .args(["serve-ui", "0.0.0.0:0"])
+            .output()
+            .unwrap(),
+        "only listens on loopback",
+    );
+    let digest = "a".repeat(64);
+    let build = bin.join("ui").join(&digest);
+    let index = r#"<script type="module" src="/assets/index-Entry_12.js"></script>"#;
+    fs::create_dir_all(build.join("assets")).unwrap();
+    fs::write(build.join("index.html"), index).unwrap();
+    fs::write(build.join("assets/index-Entry_12.js"), "console.log(1)").unwrap();
+    fs::write(build.join("assets/index-Entry_12.js.gz"), "gzip fixture").unwrap();
+    fs::write(build.join("assets/index-Entry_12.js.map"), "map").unwrap();
+    fs::create_dir_all(bin.join("ui/other")).unwrap();
+    fs::write(bin.join("ui/other/index.html"), "not selected").unwrap();
+    fs::write(bin.join("ui.current"), format!("{digest}\n")).unwrap();
+
+    #[cfg(unix)]
+    {
+        let outside = root.0.join("outside.txt");
+        fs::write(&outside, "outside build").unwrap();
+        std::os::unix::fs::symlink(outside, build.join("assets/outside.txt")).unwrap();
+    }
+    let server = UiServer::start(&host, None);
+    for path in [
+        "/",
+        "/sessions/local/chat?x=1",
+        "/library/package/github.com/a/b",
+        "/login",
+    ] {
+        let (header, body) = server.request("GET", path, "");
+        assert!(header.starts_with("http/1.1 200"), "{header}");
+        assert!(header.contains("cache-control: no-cache"), "{header}");
+        assert_eq!(body, index, "{path}");
+    }
+    let (header, body) = server.request("GET", "/api/config", "");
+    assert!(
+        header.contains("content-type: application/json"),
+        "{header}"
+    );
+    let config: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        config,
+        json!({"ui_build_id":"Entry_12","conversation_events":true,"conversation_config_log":true,"debug_chat_timings":true})
+    );
+    let (_, body) = server.request("GET", "/api/config", "X-Forwarded-Host: example.test\r\n");
+    assert!(serde_json::from_str::<Value>(&body)
+        .unwrap()
+        .get("debug_chat_timings")
+        .is_none());
+    let asset = "/assets/index-Entry_12.js";
+    let (header, body) = server.request("GET", asset, "Accept-Encoding: gzip, br\r\n");
+    for expected in [
+        "content-encoding: gzip",
+        "vary: accept-encoding",
+        "content-type: text/javascript; charset=utf-8",
+        "cache-control: public, max-age=31536000, immutable",
+    ] {
+        assert!(header.contains(expected), "{header}");
+    }
+    assert_eq!(body, "gzip fixture");
+    let (header, body) = server.request("HEAD", asset, "");
+    assert!(
+        header.starts_with("http/1.1 200") && header.contains("content-length: 14"),
+        "{header}"
+    );
+    assert!(body.is_empty());
+    for path in [
+        "/api/sessions",
+        "/assets/missing.js",
+        "/assets/outside.txt",
+        "/assets/index-Entry_12.js%2Emap",
+        "/missing.png",
+    ] {
+        assert!(
+            server
+                .request("GET", path, "")
+                .0
+                .starts_with("http/1.1 404"),
+            "{path}"
+        );
+    }
+    let (header, _) = server.request("POST", "/", "Content-Length: 0\r\n");
+    assert!(
+        header.starts_with("http/1.1 405") && header.contains("allow: get, head"),
+        "{header}"
+    );
+    drop(server);
+
+    let parent = root.0.join("ui/only");
+    fs::create_dir_all(&parent).unwrap();
+    fs::write(parent.join("index.html"), "parent build").unwrap();
+    fs::write(bin.join("ui.current"), "../escape\n").unwrap();
+    let server = UiServer::start(&host, None);
+    assert_eq!(server.request("GET", "/", "").1, "parent build");
+    drop(server);
+    let override_dir = root.0.join("override");
+    fs::create_dir(&override_dir).unwrap();
+    let server = UiServer::start(&host, Some(&override_dir));
+    assert!(server
+        .request("GET", "/", "")
+        .1
+        .contains("Agentpack UI was not built"));
+    drop(server);
+    fs::write(override_dir.join("index.html"), "override build").unwrap();
+    let server = UiServer::start(&host, Some(&override_dir));
+    assert_eq!(server.request("GET", "/", "").1, "override build");
+}

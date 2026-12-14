@@ -1,0 +1,329 @@
+use crate::platform::Library;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+pub fn probe(directory: &Path) -> ExitCode {
+    let directory = match std::path::absolute(directory) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("ap-host: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut status = ExitCode::SUCCESS;
+    for name in [
+        "libap_pm",
+        "libap_db",
+        "libap_secrets",
+        "libap_harness_agy",
+        "libap_codemode",
+    ] {
+        let path = directory.join(format!("{name}{}", std::env::consts::DLL_SUFFIX));
+        #[cfg(windows)]
+        let path = if path.exists() {
+            path
+        } else {
+            directory.join(format!("{}.dll", name.trim_start_matches("lib")))
+        };
+        match Library::open(&path).and_then(|lib| abi_major(&lib, name, &[])) {
+            Ok(major) => println!("{name} abi_major={major}"),
+            Err(error) => {
+                println!("{name} abi_major=- error={error:?}");
+                status = ExitCode::FAILURE;
+            }
+        }
+    }
+    status
+}
+fn abi_major(lib: &Library, name: &str, required: &[&str]) -> Result<u16, String> {
+    use std::ffi::CString;
+
+    for prefix in [name.trim_start_matches("lib"), name] {
+        let symbol = CString::new(format!("{prefix}_abi")).unwrap();
+        let address = lib.symbol(&symbol);
+        if !address.is_null() {
+            // Matches ap_abi_info in rustlibs/ap_abi.h.
+            let mut info = ap_abi::info();
+            info.abi_major = 0;
+            let abi: unsafe extern "C" fn(*mut ap_abi::AbiInfo) -> i32 =
+                unsafe { std::mem::transmute(address) };
+            let status = unsafe { abi(&mut info) };
+            if status != ap_abi::ERR_OK
+                || info.abi_major != ap_abi::ABI_MAJOR
+                || info.size != std::mem::size_of::<ap_abi::AbiInfo>() as u32
+            {
+                return Err(format!(
+                    "incompatible ABI: status {status}, major {}, size {}",
+                    info.abi_major, info.size
+                ));
+            }
+            for operation in required {
+                let symbol = CString::new(format!("{prefix}_{operation}")).unwrap();
+                if lib.symbol(&symbol).is_null() {
+                    return Err(format!("missing {}", symbol.to_string_lossy()));
+                }
+            }
+            return Ok(info.abi_major);
+        }
+    }
+    Err(format!("missing ABI symbol for {name}"))
+}
+
+const PRODUCT_MANIFEST: &str = "release-manifest.json";
+const MAX_MANIFEST: u64 = 256 << 10;
+
+pub fn verify_installed(root: Option<&Path>) -> Result<(), String> {
+    let roots = match root {
+        Some(root) => vec![root.to_owned()],
+        None => crate::install_roots().map_err(|error| error.to_string())?,
+    };
+    for root in roots {
+        let manifest = root.join(PRODUCT_MANIFEST);
+        match read_pins(&manifest) {
+            Ok(pins) => return load_pins(&root, pins, false),
+            Err(error) if root_missing(&manifest) && error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", manifest.display())),
+        }
+    }
+    Err(format!("missing {PRODUCT_MANIFEST} in the installation"))
+}
+
+fn root_missing(path: &Path) -> bool {
+    // A dangling manifest symlink is a broken installation, not an absent pin.
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+pub fn verify_upgrade(home: &Path) -> Result<(), String> {
+    let lock = home.join("libs.lock");
+    let read = || -> io::Result<Vec<Pin>> {
+        let manifest = read_manifest(&lock)?;
+        let mut pins = Vec::new();
+        if manifest["libraries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+            || manifest["abi_major"]
+                .as_u64()
+                .is_some_and(|major| major != 0)
+        {
+            pins.push(upgrade_pin(&manifest, "pm")?);
+        }
+        if let Some(entries) = manifest.get("pins").filter(|pins| !pins.is_null()) {
+            let entries = entries
+                .as_object()
+                .ok_or_else(|| invalid("pins must be an object"))?;
+            for (name, entry) in entries {
+                if name == "pm" {
+                    return Err(invalid("PM pin belongs at the top level"));
+                }
+                pins.push(upgrade_pin(entry, name)?);
+            }
+        }
+        if pins.is_empty() {
+            return Err(invalid("libs.lock has no active pins"));
+        }
+        Ok(pins)
+    };
+    load_pins(
+        home,
+        read().map_err(|error| format!("{}: {error}", lock.display()))?,
+        true,
+    )
+}
+
+fn upgrade_pin(manifest: &Value, name: &str) -> io::Result<Pin> {
+    let mut pins = manifest_pins(manifest)?;
+    if pins.len() != 1 || pins[0].name != name {
+        return Err(invalid(
+            "upgrade manifest must contain one pin matching its library name",
+        ));
+    }
+    Ok(pins.remove(0))
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+struct Pin {
+    name: String,
+    version: String,
+    sha256: String,
+}
+
+fn read_pins(path: &Path) -> io::Result<Vec<Pin>> {
+    manifest_pins(&read_manifest(path)?)
+}
+
+fn read_manifest(path: &Path) -> io::Result<Value> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(invalid("manifest must be a regular file"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_MANIFEST + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return Err(invalid("manifest exceeds 256 KiB"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
+    if manifest["abi_major"].as_u64() != Some(u64::from(ap_abi::ABI_MAJOR)) {
+        return Err(invalid("incompatible manifest ABI major"));
+    }
+    let libraries = manifest["libraries"]
+        .as_array()
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(|| invalid("manifest must pin at least one library"))?;
+    let target = release_target(std::env::consts::OS, std::env::consts::ARCH);
+    let mut seen = BTreeSet::new();
+    let mut pins = Vec::new();
+    for entry in libraries {
+        let name = entry["name"]
+            .as_str()
+            .filter(|name| {
+                matches!(
+                    *name,
+                    "pm" | "db"
+                        | "secrets"
+                        | "codemode"
+                        | "harness_agy"
+                        | "harness_omp"
+                        | "harness_grok"
+                        | "harness_cursor"
+                        | "harness_claude"
+                        | "harness_opencode"
+                        | "harness_codex"
+                )
+            })
+            .ok_or_else(|| invalid("unknown manifest library name"))?;
+        if !seen.insert(name) {
+            return Err(invalid("duplicate library pin"));
+        }
+        let version = entry["version"]
+            .as_str()
+            .filter(|version| {
+                version
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                    && !version.ends_with('.')
+                    && version
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b))
+            })
+            .ok_or_else(|| invalid("invalid library version directory"))?;
+        let sha256 = entry["sha256"][&target]
+            .as_str()
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("missing or invalid SHA-256 for {name} {version} on {target}"),
+                )
+            })?;
+        pins.push(Pin {
+            name: name.into(),
+            version: version.into(),
+            sha256: sha256.to_ascii_lowercase(),
+        });
+    }
+    Ok(pins)
+}
+
+fn load_pins(root: &Path, pins: Vec<Pin>, upgraded: bool) -> Result<(), String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut loaded = Vec::new();
+    for pin in pins {
+        let name = format!("libap_{}", pin.name);
+        let mut dir = root
+            .join("agentpack-libs")
+            .join(&pin.name)
+            .join(&pin.version);
+        if upgraded {
+            dir.push(&pin.sha256);
+        }
+        let path = library_path(&dir, &name);
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if !canonical.starts_with(&root) || !canonical.is_file() {
+            return Err(format!(
+                "{} is outside the installation or is not a regular file",
+                path.display()
+            ));
+        }
+        let mut file = File::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 32 * 1024];
+        loop {
+            let n = file
+                .read(&mut buffer)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buffer[..n]);
+        }
+        let actual: String = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != pin.sha256 {
+            return Err(format!(
+                "{}: SHA-256 {actual}, want {}",
+                path.display(),
+                pin.sha256
+            ));
+        }
+        let lib = Library::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
+        let major = abi_major(&lib, &name, &["open", "call", "free", "close"])
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        loaded.push((lib, name, pin, major));
+    }
+    for (_, name, pin, major) in loaded {
+        println!(
+            "{name} version={} sha256={} abi_major={major}",
+            pin.version, pin.sha256
+        );
+    }
+    Ok(())
+}
+
+fn library_path(directory: &Path, name: &str) -> PathBuf {
+    let path = directory.join(format!("{name}{}", std::env::consts::DLL_SUFFIX));
+    #[cfg(windows)]
+    if root_missing(&path) {
+        return directory.join(format!("{}.dll", name.trim_start_matches("lib")));
+    }
+    path
+}
+
+fn release_target(os: &str, arch: &str) -> String {
+    let os = if os == "macos" { "darwin" } else { os };
+    let arch = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}/{arch}")
+}
+
+#[cfg(test)]
+#[test]
+fn release_target_uses_manifest_keys() {
+    assert_eq!(release_target("macos", "aarch64"), "darwin/arm64");
+    assert_eq!(release_target("macos", "x86_64"), "darwin/amd64");
+    assert_eq!(release_target("windows", "x86_64"), "windows/amd64");
+    assert_eq!(release_target("linux", "aarch64"), "linux/arm64");
+}
