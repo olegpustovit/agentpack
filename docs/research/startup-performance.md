@@ -1,5 +1,38 @@
 # Home-workspace startup performance
 
+## Native PM Phase 1 qualification (2026-12-14)
+
+Linux amd64 (Core i9-12900K), Cargo 1.99.1. Wall times include Cargo startup.
+Run the commands from `rustlibs/`. Prime the check cache once and use a new
+empty `--target-dir` for each debug build.
+
+| Gate | Command | Median of five | Range | Budget |
+| --- | --- | ---: | ---: | ---: |
+| Warm check | `cargo check --locked --offline -q -p ap_pm` | 0.029 s | 0.027–0.031 s | < 1 s |
+| Clean debug build | `cargo build --locked --offline -q -p ap_pm --target-dir "$fresh_target"` | 0.710 s | 0.612–0.759 s | < 10 s |
+
+- `cargo run --locked --offline --manifest-path tools/gate/Cargo.toml -- deps`
+  passed. PM uses Rust std and the in-workspace `ap_abi` and `ap_mem` crates.
+- `cargo t -p ap_pm` passed. A temporary `pm_deadline_qualification` PM test
+  sleeping for 30 s was stopped at 5.000 s by
+  `cargo t -p ap_pm pm_deadline_qualification`. The runner reported
+  `deadline exceeded` and exited 1 after 5.19 s including build and discovery.
+- `warm_digest_of_cached_listing_allocates_nothing` verifies that the second
+  digest over an already sorted, in-memory listing returns the same digest
+  with zero Rust allocations and zero bytes allocated. The filesystem digest
+  separately re-walks the live tree and allocates path records on every call.
+  The zero-allocation result therefore applies only to the in-memory digest.
+- In a fresh Linux test process, a pinned, content-hashed Codex package staged
+  with `AGENTPACK_IMPL_PM=go`. With the override cleared and the fresh PM path
+  configured, the next launch reused the verified generation and
+  `/proc/self/maps` showed no PM mapping. An explicit tree digest in the same
+  process then mapped that exact library, confirming the probe could detect it.
+- With `AGENTPACK_LIB_PM` set to the absolute path of the freshly built
+  `target/debug/libap_pm.so`, `go test -count=1` passed for
+  `./internal/{native,cache,github,resolve,staging,sync,cli}`. The same command
+  for the five consumer packages passed with `AGENTPACK_IMPL_PM=go`. Both runs
+  covered `TestTreeDigestOfNormalizedPluginIsPinned` and sync integrity checks.
+
 ## Native PM staging snapshot (2026-12-14)
 
 Linux amd64 (Core i9-12900K), five paired runs with the order reversed on
