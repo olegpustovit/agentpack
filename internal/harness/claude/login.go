@@ -9,12 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 // LoginMethods are the ways the web UI signs Claude in.
@@ -111,23 +111,12 @@ func keychainService(dir string) string {
 	return "Claude Code-credentials-" + hex.EncodeToString(sum[:])[:8]
 }
 
-var keychainModified = regexp.MustCompile(`"mdat"<timedate>=0x[0-9A-F]+\s+"(\d{14})Z`)
-
 var keychainItemModified = func(service string) (time.Time, bool) {
 	out, err := exec.Command("/usr/bin/security", "find-generic-password", "-s", service).Output()
 	if err != nil {
 		return time.Time{}, false
 	}
-	return parseKeychainModified(out)
-}
-
-func parseKeychainModified(out []byte) (time.Time, bool) {
-	match := keychainModified.FindSubmatch(out)
-	if match == nil {
-		return time.Time{}, false
-	}
-	modified, err := time.Parse("20060102150405", string(match[1]))
-	return modified, err == nil
+	return native.InstalledSecretCodec().KeychainModified(out)
 }
 
 var deleteKeychainItem = func(service string) error {

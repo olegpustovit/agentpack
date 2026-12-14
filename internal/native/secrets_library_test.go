@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestSecretCodecNativeInterop(t *testing.T) {
@@ -44,6 +45,10 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("keychain metadata interop", func(t *testing.T) {
+		t.Logf("native keychain metadata = %t", native.keychainModified != nil)
+		checkKeychainMetadata(t, native)
+	})
 	if err := probeLibrary(lib, "secrets"); err != nil {
 		t.Fatalf("upgrade ABI probe: %v", err)
 	}
@@ -77,5 +82,35 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
+		checkKeychainMetadata(t, loaded)
+		checkKeychainMetadata(t, rollback)
 	})
+}
+
+func TestGoKeychainMetadata(t *testing.T) {
+	checkKeychainMetadata(t, SecretCodec{})
+}
+
+func checkKeychainMetadata(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	correct := time.Date(2026, 12, 8, 1, 8, 14, 0, time.UTC)
+	cases := []struct {
+		name, attrs string
+		want        time.Time
+	}{
+		{"attributes", `keychain: "/Users/example/Library/Keychains/login.keychain-db"
+  "cdat"<timedate>=0x00  "20260101000000Z\000"
+  "mdat"<timedate>=0x32303236313230383031303831345A00  "20261208010814Z\000"`, correct},
+		{"missing modification timestamp", `"cdat"<timedate>=0xFF  "20260101000000Z"`, time.Time{}},
+		{"malformed first attribute", `"mdat"<timedate>=0x01 "bad" "mdat"<timedate>=0xFF "20261208010814Z"`, correct},
+		{"invalid calendar date", `"mdat"<timedate>=0xAB "20260231010814Z"`, time.Time{}},
+		{"missing whitespace", `"mdat"<timedate>=0xAB"20261208010814Z"`, time.Time{}},
+		{"lowercase hex", `"mdat"<timedate>=0xAb "20261208010814Z"`, time.Time{}},
+	}
+	for _, tc := range cases {
+		got, ok := codec.KeychainModified([]byte(tc.attrs))
+		if !got.Equal(tc.want) || ok == tc.want.IsZero() {
+			t.Errorf("%s: timestamp=%v valid=%t", tc.name, got, ok)
+		}
+	}
 }

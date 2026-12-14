@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	secretPut           = 3
-	secretGet           = 4
-	secretFormatVersion = 1
-	secretHeaderSize    = 1 + 16
+	secretPut              = 3
+	secretGet              = 4
+	secretKeychainModified = 5
+	secretFormatVersion    = 1
+	secretHeaderSize       = 1 + 16
 )
 
 // SecretRecord identifies an immutable version of a replicated credential.
@@ -25,11 +26,12 @@ type SecretRecord struct {
 	Revision            uint64
 }
 
-// SecretCodec encodes only the sealed format. The zero value uses Go and can
-// read native writes during rollback. The caller supplies the mesh key for
-// each operation and dispatches legacy rows using their database format field.
+// SecretCodec binds the optional Secrets ABI. The zero value uses Go and can
+// read native sealed writes during rollback. The caller supplies the mesh key
+// for record operations and dispatches legacy rows using their format field.
 type SecretCodec struct {
-	call func(op uint32, payload, key, nonce, aad []byte) ([]byte, error)
+	call             func(op uint32, payload, key, nonce, aad []byte) ([]byte, error)
+	keychainModified func([]byte) ([]byte, bool)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.

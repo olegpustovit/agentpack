@@ -118,7 +118,40 @@ fn seals_and_authenticates_with_zero_allocations_after_warmup() {
     assert_eq!(status, ERR_OK);
     assert!(empty_opened.ptr.is_null());
     assert_eq!(empty_opened.len, 0);
-    assert_eq!(call(handle, 5, &[]).0, ERR_UNSUPPORTED);
+    assert_eq!(call(handle, 6, &[]).0, ERR_UNSUPPORTED);
     unsafe { libap_secrets_free(empty_sealed) };
+    libap_secrets_close(handle);
+    extracts_only_the_keychain_modification_timestamp();
+}
+
+fn extracts_only_the_keychain_modification_timestamp() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let attributes = br#"keychain: "/Users/example/Library/Keychains/login.keychain-db"
+        "cdat"<timedate>=0x00  "20260101000000Z\000"
+        "mdat"<timedate>=0x32303236313230383031303831345A00  "20261208010814Z\000""#;
+    for (input, expected) in [
+        (attributes.as_slice(), b"20261208010814".as_slice()),
+        (
+            br#""mdat"<timedate>=0xa1  "20261208010814Z""#.as_slice(),
+            b"",
+        ),
+        (br#""mdat"<timedate>=0x12"20261208010814Z""#.as_slice(), b""),
+        (
+            br#""mdat"<timedate>=0xABC  "20261208010814""#.as_slice(),
+            b"",
+        ),
+    ] {
+        let (status, out) = call(handle, 5, &[descriptor(input)]);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), expected);
+        unsafe { libap_secrets_free(out) };
+    }
+    let before = libap_secrets_alloc_count();
+    let (status, out) = call(handle, 5, &[descriptor(attributes)]);
+    assert_eq!(status, ERR_OK);
+    assert_eq!(libap_secrets_alloc_count(), before);
+    unsafe { libap_secrets_free(out) };
+    assert_eq!(call(handle, 5, &[]).0, ERR_FAILED);
     libap_secrets_close(handle);
 }

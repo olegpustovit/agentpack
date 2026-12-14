@@ -26,6 +26,36 @@ can be compared during staging without exposing key bytes. The codec accepts
 one key at a time. Rotation requires retaining the old key for reads until all
 of its ciphertext has been replaced and older replication entries are gone.
 
+## Keychain bridge and handler ownership
+
+Claude's macOS fallback reads the modification attribute of its separate
+synced-file Keychain item. The Go adapter owns the service name, attribute-only
+lookup and stale-item cleanup. Secrets ABI operation 5 takes only the attribute
+output and returns the timestamp digits. Neither the command nor the native
+operation requests the item's password. Go validates the calendar time and
+keeps the existing strict older-than comparison at second precision. A missing
+or invalid modification attribute leaves the item intact.
+
+The operation is optional under ABI v1. A v1 library without the metadata
+capability uses the Go parser, as does a missing library or
+`AGENTPACK_IMPL_SECRETS=go`. These paths share the same timestamp and cleanup
+rules. The operation adds no Keychain writes or mesh records. Claude's normal
+login remains in its harness. Cursor's fake-home Keychain links and Codex or
+Antigravity keychain-backed logins remain harness-owned. The bridge does not
+copy those Keychain entries into Vault.
+
+| Phase 3 boundary | Current token or payload owner |
+| --- | --- |
+| MCP OAuth | `mcp_credentials_oauth.go` receives the provider result. `mcp_credentials.go` still opens credentials for several ownership checks, builds the local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Sealed renewal passes through the distributed authority and the local rotation journal. |
+| Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
+| Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
+| Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
+
+Secret-bearing operations still run in the Go host. Finishing the handler
+boundary requires moving provider exchanges, authorized delivery and private
+key materialization behind operations that return metadata or perform writes
+at the intended consumer without giving generic handlers the payload.
+
 ## MCP storage and peer integration
 
 The gateway reads both legacy MCP rows and sealed MCP rows. A sealed row has

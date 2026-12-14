@@ -105,5 +105,23 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		}
 		return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), nil
 	}}
+	if info.caps&2 != 0 {
+		codec.keychainModified = func(input []byte) ([]byte, bool) {
+			buffer := apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretKeychainModified, &buffer, 1, &out, 1)
+			runtime.KeepAlive(input)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || (out.ptr == nil) != (out.len == 0) || (out.len != 0 && out.len != 14) {
+				return nil, false
+			}
+			return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), true
+		}
+	}
+
 	return codec, nil
 }
