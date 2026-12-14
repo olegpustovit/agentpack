@@ -12,6 +12,7 @@ members = [
   "harness_cursor",
   "harness_claude",
   "harness_opencode",
+  "harness_codex",
   "codemode",
   "host",
   "tools/t",

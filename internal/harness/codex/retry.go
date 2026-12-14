@@ -87,9 +87,7 @@ func adaptAgentLine(home string) func([]byte) base.AgentAdaptResult {
 // retryTitle names the failure from Codex's codexErrorInfo (a string or a one-key object). Codex
 // reports a capacity retry as responseStreamDisconnected, so its fixed capacity text decides first.
 func retryTitle(info json.RawMessage, details string) string {
-	if strings.Contains(details, "Selected model is at capacity") {
-		return "Model at capacity"
-	}
+	capacity := strings.Contains(details, "Selected model is at capacity")
 	var name string
 	if json.Unmarshal(info, &name) != nil {
 		var object map[string]struct {
@@ -104,6 +102,16 @@ func retryTitle(info json.RawMessage, details string) string {
 				name = "internalServerError"
 			}
 		}
+	}
+	condition := ""
+	if capacity {
+		condition = "capacity"
+	}
+	if result := nativePlan(3, name, condition); len(result) == 1 {
+		return result[0]
+	}
+	if capacity {
+		return "Model at capacity"
 	}
 	switch name {
 	case "serverOverloaded":

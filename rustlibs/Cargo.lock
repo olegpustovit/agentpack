@@ -48,6 +48,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ap_harness_codex"
+version = "0.1.0"
+dependencies = [
+ "ap_abi",
+ "ap_mem",
+]
+
+[[package]]
 name = "ap_harness_cursor"
 version = "0.1.0"
 dependencies = [
