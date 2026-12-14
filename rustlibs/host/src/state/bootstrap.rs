@@ -97,7 +97,7 @@ pub(super) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
     Ok(db)
 }
 
-fn require_bootstrap(library: &VerifiedLibrary) -> Result<(), String> {
+pub(super) fn require_bootstrap(library: &VerifiedLibrary) -> Result<(), String> {
     if library.info.caps & CAP_BOOTSTRAP == 0 {
         return Err(
             "state initialization requires a pinned libap_db with the fresh bootstrap capability"
@@ -143,7 +143,7 @@ fn prepare_fresh_file(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn ensure_private_home(home: &Path) -> Result<(), String> {
+pub(super) fn ensure_private_home(home: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
 
     let metadata = home.symlink_metadata().map_err(|error| error.to_string())?;

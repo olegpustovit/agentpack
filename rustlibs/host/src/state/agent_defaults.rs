@@ -1,5 +1,6 @@
 mod browser_auth;
 mod conversation;
+pub(crate) mod lifecycle;
 mod saved_sessions;
 
 use super::{
@@ -11,6 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
@@ -34,28 +36,58 @@ const LOGIN: Failure = (401, "login required");
 const OWNER: Failure = (403, "only the owner can change this");
 
 pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
+    serve_loopback(address, false)
+}
+
+pub(crate) fn serve_gateway(address: Option<&str>) -> Result<(), String> {
+    serve_loopback(Some(address.unwrap_or("127.0.0.1:7420")), true)
+}
+
+fn serve_loopback(address: Option<&str>, managed: bool) -> Result<(), String> {
     let address: SocketAddr = address
         .unwrap_or("127.0.0.1:0")
         .parse()
         .map_err(|_| "expected a loopback IP address and port")?;
+    if managed && address.ip() != std::net::Ipv4Addr::LOCALHOST {
+        return Err("gateway requires 127.0.0.1".into());
+    }
     if !address.ip().is_loopback() {
         return Err("agent-defaults listener requires loopback".into());
     }
     let home =
         libraries::agentpack_home().ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
     let library = libraries::load_pinned("db")?;
+    let mut lifecycle = managed
+        .then(|| lifecycle::Lifecycle::acquire(&home, &library))
+        .transpose()?;
     let mut db = super::bootstrap::open(&home, &library)?;
     let build = ui::Build::installed()?;
-    let server = Server::http(address).map_err(|error| error.to_string())?;
+    let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
+    if let Some(lifecycle) = lifecycle.as_mut() {
+        lifecycle.publish(&mut db, &host, &server)?;
+    }
     println!("{origin}");
     let archive = conversation::ArchiveSource {
         home: &home,
         library: &library,
     };
     let mut login_limits = browser_auth::LoginLimits::default();
-    for mut request in server.incoming_requests() {
+    let stopping = || {
+        lifecycle
+            .as_ref()
+            .is_some_and(lifecycle::Lifecycle::stopped)
+    };
+    while !stopping() {
+        let mut request = match server.recv() {
+            Ok(request) => request,
+            Err(_) if !managed || stopping() => break,
+            Err(error) => return Err(error.to_string()),
+        };
+        if stopping() {
+            break;
+        }
         let supplied_origin =
             unique_header(&request, "Origin").map(|value| value.filter(|value| !value.is_empty()));
         let same_origin = supplied_origin == Ok(Some(origin.as_str()));
@@ -73,6 +105,14 @@ pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
                     "application/json",
                 ),
                 "/healthz" => add(error(405, "Method Not Allowed"), "Allow", "GET, HEAD"),
+                path if lifecycle::Lifecycle::handles(path) => lifecycle.as_ref().map_or_else(
+                    || error(404, "not found"),
+                    |lifecycle| {
+                        lifecycle
+                            .respond(&mut db, &request, path, same_origin)
+                            .unwrap_or_else(|(status, message)| error(status, message))
+                    },
+                ),
                 "/api/config" => match browser_auth::claimed(&mut db) {
                     Ok(true) => ui::respond(&request, &build, &host),
                     Ok(false) => error(403, "unclaimed"),

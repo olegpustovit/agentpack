@@ -196,6 +196,23 @@ revocation on authenticated requests. The Go gateway owns live mesh join
 progress, auth event streaming, public TLS, CLI bearer authentication, and
 peer forwarding.
 
+## Run a managed loopback gateway
+
+`ap-host gateway serve [--listen ADDRESS]` defaults to `127.0.0.1:7420` and
+requires the IPv4 loopback host used by Go's local gateway clients. It holds the
+home's gateway lock, publishes a private node record after opening state, and
+cleans up the record on shutdown. The local bearer token rotates on restart.
+
+`ap-host gateway stop` uses the node record to request an owner-authorized
+stop, records the disabled marker through the gateway, and waits for the
+lock to be released. A same-origin browser owner can also stop the gateway.
+`GET /api/identity` reads the persistent node ID from state and requires a
+browser session or local bearer token.
+
+`serve-browser` remains the preview command for the same UI and browser APIs.
+Windows managed startup needs a private-home DACL. Tailnet identity binding,
+public access and service manager integration remain with the Go host.
+
 ## Manage local gateway users
 
 Use `ap-host gateway user list`, `gateway user add EMAIL`,

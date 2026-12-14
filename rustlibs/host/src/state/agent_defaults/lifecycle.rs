@@ -1,0 +1,404 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
+
+const STOP: &str = "/api/node/stop";
+const IDENTITY: &str = "/api/identity";
+const DISABLED: &[u8] = b"Run agentpack gateway start to enable sharing.\n";
+const STOPPING: &str = "{\"stopping\":true}\n";
+const LOCAL_ACCOUNT: Failure = (
+    403,
+    "local gateway account is unavailable; use gateway whoami to bind an enabled account",
+);
+// This number is the mesh wire version, independent of the SQLite schema.
+const REPLICATION_VERSION: u32 = 1355446320;
+
+#[derive(Deserialize, Serialize)]
+struct NodeRecord {
+    address: String,
+    secret: String,
+}
+
+pub(super) struct Lifecycle {
+    directory: PathBuf,
+    lock: File,
+    authorization: String,
+    node_id: String,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Lifecycle {
+    pub(super) fn acquire(
+        home: &Path,
+        library: &libraries::VerifiedLibrary,
+    ) -> Result<Self, String> {
+        if !regular(&home.join("state.db")).map_err(|error| error.to_string())? {
+            super::super::bootstrap::require_bootstrap(library)?;
+        }
+        let directory = private_network(home)?;
+        let lock = gateway_lock(&directory)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err("gateway already running".into()),
+            Err(TryLockError::Error(error)) => return Err(error.to_string()),
+        }
+        Ok(Self {
+            directory,
+            lock,
+            authorization: String::new(),
+            node_id: String::new(),
+            stopped: Arc::default(),
+        })
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        db: &mut Handle,
+        address: &str,
+        server: &Arc<Server>,
+    ) -> Result<(), String> {
+        let mut node_id = None;
+        super::super::statement_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT node_id FROM local_node WHERE id=1",
+            1,
+            |row| {
+                node_id = Some(db_string(row)?);
+                Ok(())
+            },
+        )?;
+        self.node_id = node_id
+            .filter(|id| {
+                !id.is_empty()
+                    && id != "local"
+                    && id.len() <= 256
+                    && !id.contains([' ', '/', '\\', '\t', '\r', '\n', '\0'])
+            })
+            .ok_or("state has no valid local node ID")?;
+        let mut random = [0; 32];
+        getrandom::fill(&mut random).map_err(|error| error.to_string())?;
+        let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let record = NodeRecord {
+            address: address.into(),
+            secret,
+        };
+        let stopped = Arc::clone(&self.stopped);
+        let listener = Arc::downgrade(server);
+        ctrlc::set_handler(move || {
+            stopped.store(true, Ordering::Relaxed);
+            if let Some(listener) = listener.upgrade() {
+                listener.unblock();
+            }
+        })
+        .map_err(|error| format!("install gateway shutdown handler: {error}"))?;
+        let data = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
+        publish_private(&self.directory.join("node.json"), &data)?;
+        self.authorization = format!("Bearer {}", record.secret);
+        Ok(())
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn handles(path: &str) -> bool {
+        matches!(path, STOP | IDENTITY)
+    }
+
+    pub(super) fn respond(
+        &self,
+        db: &mut Handle,
+        request: &Request,
+        path: &str,
+        same_origin: bool,
+    ) -> Result<Reply, Failure> {
+        if [
+            "Forwarded",
+            "X-Forwarded-For",
+            "X-Forwarded-Host",
+            "X-Forwarded-Proto",
+        ]
+        .into_iter()
+        .any(|name| {
+            !unique_header(request, name).is_ok_and(|value| value.is_none_or(str::is_empty))
+        }) {
+            return Err((403, "unrecognized gateway host"));
+        }
+        let query = request.url().split_once('?').map_or("", |(_, query)| query);
+        let query = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect::<Vec<_>>();
+        if query
+            .iter()
+            .any(|(key, value)| key == "node" && !value.is_empty())
+        {
+            return Err((403, "peer routing is unavailable"));
+        }
+        let cli = !same_origin
+            && unique_header(request, "Authorization")
+                .ok()
+                .flatten()
+                .is_some_and(|auth| {
+                    bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes()))
+                });
+        let stop = path == STOP;
+        let allow = if stop { "POST" } else { "GET, HEAD" };
+        if stop && request.method() != &Method::Post
+            || !stop && !matches!(request.method(), Method::Get | Method::Head)
+        {
+            return Ok(add(error(405, "Method Not Allowed"), "Allow", allow));
+        }
+        if !cli && !browser_auth::claimed(db)? {
+            return Err((403, "unclaimed"));
+        }
+        if stop && !cli && !same_origin {
+            return Err((403, "origin required"));
+        }
+        let hash = if cli {
+            None
+        } else {
+            let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
+            browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
+            Some(hash)
+        };
+        let body = transaction(db, false, |db| {
+            let (owner, email) = if let Some(hash) = hash {
+                let browser = browser_auth::authenticate(db, &hash, now_ms()?)
+                    .map_err(|_| LOGIN)?
+                    .ok_or(LOGIN)?;
+                (browser.owner, browser.email)
+            } else {
+                (local_owner(db)?, String::new())
+            };
+            if stop {
+                if !owner {
+                    return Err(OWNER);
+                }
+                return Ok(STOPPING.into());
+            }
+            self.identity(db, email)
+        })?;
+        if stop {
+            publish_private(&self.directory.join("disabled"), DISABLED).map_err(|_| UNAVAILABLE)?;
+            self.stopped.store(true, Ordering::Relaxed);
+        }
+        Ok(json_response(request, &query, body, stop))
+    }
+
+    fn identity(&self, db: &mut Handle, auth: String) -> Result<String, Failure> {
+        #[derive(Serialize)]
+        struct Identity<'a> {
+            saved_packages: bool,
+            node: Node<'a>,
+            auth: String,
+            tailscale_user: &'static str,
+        }
+        #[derive(Serialize)]
+        struct Node<'a> {
+            main: bool,
+            id: &'a str,
+            name: String,
+            os: &'static str,
+            version: &'static str,
+            schema_version: u32,
+        }
+        let main = integer_query(
+            db,
+            b"SELECT EXISTS(SELECT 1 FROM mesh_settings WHERE key='main_node' AND value=?)",
+            &[&text_param(&self.node_id)],
+        )
+        .map_err(|_| UNAVAILABLE)?
+            == Some(1);
+        let name = hostname::get()
+            .map_err(|_| UNAVAILABLE)?
+            .to_string_lossy()
+            .into_owned();
+        let identity = Identity {
+            saved_packages: false,
+            node: Node {
+                main,
+                id: &self.node_id,
+                name,
+                os: if cfg!(target_os = "macos") {
+                    "darwin"
+                } else {
+                    std::env::consts::OS
+                },
+                version: option_env!("AGENTPACK_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+                schema_version: REPLICATION_VERSION,
+            },
+            auth,
+            tailscale_user: "",
+        };
+        serde_json::to_string(&identity)
+            .map(|body| body + "\n")
+            .map_err(|_| UNAVAILABLE)
+    }
+}
+
+impl Drop for Lifecycle {
+    fn drop(&mut self) {
+        if !self.authorization.is_empty() {
+            if let Err(error) = fs::remove_file(self.directory.join("node.json")) {
+                eprintln!("ap-host: remove gateway record: {error}");
+            }
+        }
+        let _ = self.lock.unlock();
+    }
+}
+
+fn local_owner(db: &mut Handle) -> Result<bool, Failure> {
+    let owner = integer_query(db, b"SELECT CASE WHEN account_email<>'' THEN
+        coalesce((SELECT role='owner' FROM users WHERE email=local_node.account_email AND disabled=0),2)
+        WHEN EXISTS(SELECT 1 FROM users WHERE role='owner' AND disabled=0) OR NOT EXISTS(SELECT 1 FROM users) THEN 1
+        ELSE 2 END FROM local_node WHERE id=1", &[]).map_err(|_| UNAVAILABLE)?;
+    match owner {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        Some(2) => Err(LOCAL_ACCOUNT),
+        _ => Err(UNAVAILABLE),
+    }
+}
+
+pub(crate) fn stop() -> Result<(), String> {
+    let home =
+        libraries::agentpack_home().ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
+    let directory = private_network(&home)?;
+    let path = directory.join("node.json");
+    if !regular(&path).map_err(|error| error.to_string())? {
+        return Err("gateway is stopped".into());
+    }
+    let mut data = Vec::new();
+    File::open(&path)
+        .and_then(|file| file.take(4097).read_to_end(&mut data))
+        .map_err(|error| format!("read gateway record: {error}"))?;
+    if data.len() > 4096 {
+        return Err("invalid gateway record".into());
+    }
+    let node: NodeRecord = serde_json::from_slice(&data).map_err(|_| "invalid gateway record")?;
+    let address: SocketAddr = node.address.parse().map_err(|_| "invalid gateway record")?;
+    if address.ip() != std::net::Ipv4Addr::LOCALHOST
+        || address.port() == 0
+        || node.secret.len() != 64
+        || !node.secret.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("invalid gateway record".into());
+    }
+    let lock = gateway_lock(&directory)?;
+    match lock.try_lock() {
+        Ok(()) => return Err("gateway is stopped".into()),
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(error)) => return Err(error.to_string()),
+    }
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build(),
+    );
+    let mut response = agent
+        .post(format!("http://{address}{STOP}"))
+        .header("Authorization", format!("Bearer {}", node.secret))
+        .send_empty()
+        .map_err(|_| "could not reach the local gateway")?;
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(4096)
+        .read_to_string()
+        .map_err(|_| "invalid local gateway response")?;
+    if status != 200 {
+        return Err(format!("node: {}", body.trim()));
+    }
+    let response: Value =
+        serde_json::from_str(&body).map_err(|_| "invalid local gateway response")?;
+    if response["stopping"] != true {
+        return Err("invalid local gateway response".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err("gateway did not stop; sessions were left running".into());
+            }
+            Err(TryLockError::Error(error)) => return Err(error.to_string()),
+        }
+    }
+    print!("{STOPPING}");
+    Ok(())
+}
+
+fn gateway_lock(directory: &Path) -> Result<File, String> {
+    let path = directory.join("gateway.lock");
+    regular(&path).map_err(|error| error.to_string())?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(&path)
+        .map_err(|error| format!("open gateway lock: {error}"))
+}
+
+fn regular(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(io::Error::other(format!(
+            "{} must be a regular file",
+            path.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn publish_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    regular(path).map_err(|error| error.to_string())?;
+    let directory = path.parent().ok_or("missing gateway directory")?;
+    let mut pending =
+        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    pending
+        .write_all(data)
+        .and_then(|_| pending.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    pending.persist(path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn private_network(home: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700).recursive(true);
+    builder.create(home).map_err(|error| error.to_string())?;
+    super::super::bootstrap::ensure_private_home(home)?;
+    let directory = home.join("network");
+    builder
+        .create(&directory)
+        .map_err(|error| error.to_string())?;
+    super::super::bootstrap::ensure_private_home(&directory)?;
+    Ok(directory)
+}
+
+#[cfg(windows)]
+fn private_network(_: &Path) -> Result<PathBuf, String> {
+    Err("managed gateway requires a private Windows home DACL".into())
+}
