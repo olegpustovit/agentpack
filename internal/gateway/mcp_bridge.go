@@ -301,10 +301,7 @@ func runEnvBridge(ctx context.Context, credential *bridgeCredential, options MCP
 		return 1, err
 	}
 	command := exec.CommandContext(ctx, options.Command[0], options.Command[1:]...)
-	command.Env = os.Environ()
-	for key, value := range secret.Env {
-		command.Env = append(command.Env, key+"="+value)
-	}
+	command.Env = secret.Env.AppendProcessEnv(os.Environ(), nil)
 	command.Stdin, command.Stdout, command.Stderr = options.Stdin, options.Stdout, options.Stderr
 	if err := command.Run(); err != nil {
 		var exit *exec.ExitError

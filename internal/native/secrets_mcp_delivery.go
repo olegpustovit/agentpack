@@ -3,6 +3,8 @@ package native
 import (
 	"encoding/json"
 	"errors"
+	"iter"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +16,8 @@ type MCPBridgeHeaders struct{ values map[string]string }
 func NewMCPBridgeHeaders(values map[string]string) MCPBridgeHeaders {
 	return MCPBridgeHeaders{values: values}
 }
+
+func (h MCPBridgeHeaders) Names() iter.Seq[string] { return maps.Keys(h.values) }
 
 func (h MCPBridgeHeaders) IsZero() bool { return len(h.values) == 0 }
 
@@ -40,7 +44,7 @@ type OAuthDelivery struct {
 	Status     string            `json:"status"`
 	Renewer    string            `json:"renewer"`
 	Headers    MCPBridgeHeaders  `json:"headers"`
-	Env        map[string]string `json:"env"`
+	Env        MCPEnvironment    `json:"env"`
 	Token      *OAuthTokenTiming `json:"-"`
 
 	accessPresent bool

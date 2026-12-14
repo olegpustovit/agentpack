@@ -65,15 +65,15 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		return credential
 	}
 	expires := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
-	legacy := mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "Legacy", State: mcpCredentialState{Status: mcpStatusConnected, Env: map[string]string{"LEGACY_NAME": "fake-legacy-value"}}}
+	legacy := mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "Legacy", State: native.MCPCredentialState{Status: mcpStatusConnected, Env: native.NewMCPEnvironment(map[string]string{"LEGACY_NAME": "fake-legacy-value"})}}
 	legacyID := save(source, legacy)
 	if row, err := source.store.Credentials().MCP(ctx, legacyID); err != nil || row.Sealed {
 		t.Fatal("provisioning a key alone enabled writes", err)
 	}
 	credential := mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Match: "https://example.test/mcp", Label: "Sealed",
-		Client: mcpOAuthClient{ClientID: "fixture", ClientSecret: "fake-client-value", Issuer: "https://issuer.example.test"},
-		State: mcpCredentialState{Generation: 3, Status: mcpStatusConnected, Headers: map[string]string{"X-Test": "fake-header-value"},
-			Token: &mcpToken{AccessToken: "fake-access-value", RefreshToken: "fake-refresh-value", Expiry: expires}}}
+		Client: native.MCPOAuthClient{ClientID: "fixture", ClientSecret: "fake-client-value", Issuer: "https://issuer.example.test"},
+		State: native.MCPCredentialState{Generation: 3, Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"X-Test": "fake-header-value"}),
+			Token: &native.MCPToken{AccessToken: "fake-access-value", RefreshToken: "fake-refresh-value", Expiry: expires}}}
 	source.vault.writeFence = func(ctx context.Context, local native.SecretCapability, write func() error) error {
 		return native.CheckSecretWritePreflight(local, []string{"test-peer"}, nil)
 	}
@@ -205,7 +205,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	}
 	provision(peerHome)
 	opened := load(peer, id)
-	if opened.Client.ClientSecret != credential.Client.ClientSecret || opened.State.Token == nil || opened.State.Token.RefreshToken != credential.State.Token.RefreshToken || opened.State.Headers["X-Test"] != "fake-header-value" {
+	if opened.Client.ClientSecret != credential.Client.ClientSecret || opened.State.Token == nil || opened.State.Token.RefreshToken != credential.State.Token.RefreshToken || staticHeader(opened.State.Headers, "X-Test") != "fake-header-value" {
 		t.Fatal("sealed client and state did not round-trip")
 	}
 	if _, err := peer.saveMCPCredential(ctx, opened); err == nil {
@@ -275,7 +275,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	sealedRow, cell := checkRow(peer, 4, 5)
 	_, signedOut, err := openSealedMCP(vaultCodec{codec: native.SecretCodec{}, key: &key}, sealedRow)
 	if err != nil || cell.Status != mcpStatusNeedsLogin || !cell.ExpiresAt.IsZero() || signedOut.State.Token != nil ||
-		signedOut.State.Headers["X-Test"] != "fake-header-value" || signedOut.Client.ClientSecret != credential.Client.ClientSecret {
+		staticHeader(signedOut.State.Headers, "X-Test") != "fake-header-value" || signedOut.Client.ClientSecret != credential.Client.ClientSecret {
 		t.Fatalf("sealed sign-out did not replicate a compatible envelope: %v", err)
 	}
 	if err := source.deleteMCPCredential(ctx, testBrowserEmail, id); err != nil {
@@ -285,7 +285,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	if _, err := peer.store.Credentials().MCP(ctx, id); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("sealed credential tombstone did not converge", err)
 	}
-	if load(peer, legacyID).State.Env["LEGACY_NAME"] != "fake-legacy-value" {
+	if load(peer, legacyID).State.Env.Merge(nil)["LEGACY_NAME"] != "fake-legacy-value" {
 		t.Fatal("legacy credential was lost during sealed replication")
 	}
 
@@ -351,8 +351,8 @@ func TestVaultRefreshLostProviderResponseCannotBeRecoveredFromLocalState(t *test
 			provider.dropRefreshResponse = true
 			provider.mu.Unlock()
 			id, err := g.saveMCPCredential(ctx, mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Match: provider.URL + "/mcp", Label: "fake",
-				Client: mcpOAuthClient{ClientID: "fake", TokenURL: provider.URL + "/token", AuthStyle: int(tc.style)},
-				State:  mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Renewer: self, Token: &mcpToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now()}},
+				Client: native.MCPOAuthClient{ClientID: "fake", TokenURL: provider.URL + "/token", AuthStyle: int(tc.style)},
+				State:  native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Renewer: self, Token: &native.MCPToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now()}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -431,6 +431,21 @@ func TestMCPRotationReservationWithVaultCodec(t *testing.T) {
 	}
 }
 
+func staticHeader(headers native.MCPBridgeHeaders, name string) string {
+	target := make(http.Header)
+	headers.Apply(target)
+	return target.Get(name)
+}
+
+func TestMCPSealedStaticDelivery(t *testing.T) {
+	setup := func(g *Gateway) {
+		provisionVaultFixture(t, g.options.Home, [32]byte{37, 91})
+		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error { return write() }
+	}
+	t.Run("bridge", func(t *testing.T) { checkStaticMCPBridge(t, setup) })
+	t.Run("project", func(t *testing.T) { checkOwnersOnlyVaultMatch(t, setup) })
+}
+
 func TestMCPSealedStaticRemovalNeedsNoKey(t *testing.T) {
 	ctx := t.Context()
 	source, sourceHome := startCredentialGateway(t)
@@ -440,8 +455,8 @@ func TestMCPSealedStaticRemovalNeedsNoKey(t *testing.T) {
 	source.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error { return write() }
 	var ids []string
 	for _, credential := range []mcpCredential{
-		{Account: testBrowserEmail, Kind: mcp.CredentialHeader, Label: "Fixture header", State: mcpCredentialState{Headers: map[string]string{"X-Test": "fake header"}}},
-		{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "Fixture env", State: mcpCredentialState{Env: map[string]string{"FAKE_TOKEN": "fake env"}}},
+		{Account: testBrowserEmail, Kind: mcp.CredentialHeader, Label: "Fixture header", State: native.MCPCredentialState{Headers: native.NewMCPBridgeHeaders(map[string]string{"X-Test": "fake header"})}},
+		{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "Fixture env", State: native.MCPCredentialState{Env: native.NewMCPEnvironment(map[string]string{"FAKE_TOKEN": "fake env"})}},
 	} {
 		id, err := source.saveMCPCredential(ctx, credential)
 		if err != nil {
@@ -545,8 +560,8 @@ func TestMCPSealedOAuthDeletionRevokesReplicatedSnapshot(t *testing.T) {
 	defer close(release)
 
 	credential := mcpCredential{Kind: mcp.CredentialOAuth, Label: "OAuth removal", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "fake client", ClientSecret: secret, RevocationURL: server.URL},
-		State:  mcpCredentialState{Generation: 1, Token: &mcpToken{RefreshToken: oldToken}}}
+		Client: native.MCPOAuthClient{ClientID: "fake client", ClientSecret: secret, RevocationURL: server.URL},
+		State:  native.MCPCredentialState{Generation: 1, Token: &native.MCPToken{RefreshToken: oldToken}}}
 	save := func(g *Gateway) string {
 		t.Helper()
 		id, err := g.saveMCPCredential(ctx, credential)
@@ -657,9 +672,9 @@ func TestLegacyMCPRefreshProviderAndPeerParity(t *testing.T) {
 			const clientSecret = "fake-legacy-client-secret"
 			credential := mcpCredential{
 				Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake legacy parity",
-				Client: mcpOAuthClient{ClientID: "fixture", ClientSecret: clientSecret, TokenURL: provider.URL + "/token"},
-				State: mcpCredentialState{Generation: 3, Status: mcpStatusConnected,
-					Token: &mcpToken{RefreshToken: beforeToken, AccessToken: "old-access"}},
+				Client: native.MCPOAuthClient{ClientID: "fixture", ClientSecret: clientSecret, TokenURL: provider.URL + "/token"},
+				State: native.MCPCredentialState{Generation: 3, Status: mcpStatusConnected,
+					Token: &native.MCPToken{RefreshToken: beforeToken, AccessToken: "old-access"}},
 			}
 			id, err := g.saveMCPCredential(ctx, credential)
 			if err != nil {
@@ -674,7 +689,7 @@ func TestLegacyMCPRefreshProviderAndPeerParity(t *testing.T) {
 			if tc.replaced {
 				provider.onRefresh = func() {
 					replacement := credential
-					replacement.State.Token = &mcpToken{RefreshToken: replacementToken, AccessToken: "new-login-access"}
+					replacement.State.Token = &native.MCPToken{RefreshToken: replacementToken, AccessToken: "new-login-access"}
 					if got, err := g.saveMCPCredential(ctx, replacement); err != nil || got != id {
 						t.Errorf("replacement login did not update the row: %v", err)
 					}

@@ -2,9 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"math"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/native"
@@ -28,36 +26,6 @@ type vaultEnvelope struct {
 type vaultCodec struct {
 	codec native.SecretCodec
 	key   *[32]byte
-}
-
-func (v vaultCodec) open(record native.SecretRecord, cell vaultEnvelope, dst any) error {
-	if cell.Format != vaultSealFormat || cell.Revision == 0 {
-		return errors.New("invalid sealed credential format or revision")
-	}
-	record.Revision = cell.Revision
-	data, err := v.codec.Open(record, v.key, cell.Payload)
-	if err != nil {
-		return err
-	}
-	defer clear(data)
-	if json.Unmarshal(data, dst) != nil {
-		return errors.New("invalid sealed credential payload")
-	}
-	return nil
-}
-
-func (v vaultCodec) seal(record native.SecretRecord, previous uint64, payload any) (vaultEnvelope, error) {
-	if previous == math.MaxUint64 {
-		return vaultEnvelope{}, errors.New("sealed credential revision exhausted")
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return vaultEnvelope{}, err
-	}
-	defer clear(data)
-	record.Revision = previous + 1
-	body, err := v.codec.Seal(record, v.key, data)
-	return vaultEnvelope{Format: vaultSealFormat, Revision: record.Revision, Payload: body}, err
 }
 
 func (g *Gateway) withVaultReader(read func(vaultCodec) error) error {

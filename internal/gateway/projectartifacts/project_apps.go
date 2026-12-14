@@ -20,6 +20,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -423,11 +424,11 @@ func (g *Service) bindAppEnv(w http.ResponseWriter, r *http.Request, p appProjec
 	network.WriteJSON(w, appEnvView{Name: name, Secret: true, Bound: credential != nil})
 }
 
-func (g *Service) appSecrets(ctx context.Context, p appProject, account, accountID string) (map[string]string, []string, error) {
-	values := make(map[string]string)
+func (g *Service) appSecrets(ctx context.Context, p appProject, account, accountID string) (native.MCPEnvironment, []string, error) {
+	values := native.NewMCPEnvironment(make(map[string]string))
 	bindings, err := g.store.ProjectAppBindings(ctx, p.key, accountID)
 	if err != nil {
-		return nil, nil, err
+		return native.MCPEnvironment{}, nil, err
 	}
 	var missing []string
 	for name, entry := range p.config.Env {
@@ -435,7 +436,7 @@ func (g *Service) appSecrets(ctx context.Context, p appProject, account, account
 			continue
 		}
 		if value, ok := g.host.AppSecret(ctx, account, bindings[name], name); ok {
-			values[name] = value
+			values.Add(value, nil, true)
 		} else if !entry.Optional {
 			missing = append(missing, name)
 		}
@@ -825,10 +826,10 @@ func (g *Service) ServeOfflineApps(w http.ResponseWriter, r *http.Request, node 
 }
 
 // AgentEnvironment reads the declared Vault environment for an account's chat.
-func (g *Service) AgentEnvironment(ctx context.Context, info session.SessionInfo) (map[string]string, error) {
+func (g *Service) AgentEnvironment(ctx context.Context, info session.SessionInfo) (native.MCPEnvironment, error) {
 	project, err := g.loadAppProject(ctx, info.Directory)
 	if err != nil {
-		return nil, nil
+		return native.MCPEnvironment{}, nil
 	}
 	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
 	return values, err

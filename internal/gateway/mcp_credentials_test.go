@@ -487,11 +487,30 @@ func TestMCPCredentialOAuthLoginBridgeAndSingleRefresh(t *testing.T) {
 }
 
 func TestMCPCredentialSecretStaysLocal(t *testing.T) {
+	checkStaticMCPBridge(t, nil)
+}
+
+func checkStaticMCPBridge(t *testing.T, setup func(*Gateway)) {
+	t.Helper()
 	g, home := startCredentialGateway(t)
+	if setup != nil {
+		setup(g)
+	}
+	assertSealed := func(id, value string) {
+		t.Helper()
+		row, err := g.store.Credentials().MCP(t.Context(), id)
+		if err != nil || row.Sealed != (setup != nil) {
+			t.Fatalf("bridge fixture storage: sealed=%v err=%v", row.Sealed, err)
+		}
+		if row.Sealed && (row.Client != "" || strings.Contains(row.State, value)) {
+			t.Fatal("sealed bridge row contains fixture plaintext")
+		}
+	}
 	var created struct {
 		ID string `json:"id"`
 	}
 	localCall(t, home, http.MethodPost, "/api/mcp/credentials", map[string]any{"kind": "header", "url": "https://pat.example.com/mcp", "values": map[string]string{"Authorization": "Bearer ghp_secret"}}, &created)
+	assertSealed(created.ID, "ghp_secret")
 	var list struct {
 		Credentials []MCPCredentialInfo `json:"credentials"`
 	}
@@ -519,6 +538,23 @@ func TestMCPCredentialSecretStaysLocal(t *testing.T) {
 	localCall(t, home, http.MethodGet, "/api/mcp/credentials", nil, &list)
 	if len(list.Credentials) != 1 || list.Credentials[0].ID != created.ID {
 		t.Fatalf("replace created a second row: %+v", list.Credentials)
+	}
+	const envValue = "fixture-env-bridge"
+	localCall(t, home, http.MethodPost, "/api/mcp/credentials", map[string]any{"kind": "env", "label": "Fixture env", "values": map[string]string{"FIXTURE_ENV": envValue}}, &created)
+	assertSealed(created.ID, envValue)
+	var wire struct {
+		Headers map[string]string `json:"headers"`
+		Env     map[string]string `json:"env"`
+	}
+	path := "/api/mcp/credentials/" + created.ID + "/secret"
+	localCall(t, home, http.MethodGet, path, nil, &wire)
+	if len(wire.Env) != 1 || wire.Env["FIXTURE_ENV"] != envValue || len(wire.Headers) != 0 {
+		t.Fatal("bridge environment wire changed")
+	}
+	testBrowserSession(t, g.auth, testBrowserEmail, "fixture-owner-browser")
+	browser := browserRequest(t, g.Handler(), g.origin.String(), "fixture-owner-browser", http.MethodGet, path, nil)
+	if browser.Code != http.StatusForbidden || strings.Contains(browser.Body.String(), envValue) {
+		t.Fatal("browser received a bridge environment")
 	}
 }
 
@@ -632,10 +668,10 @@ func mcpDueCredential(t *testing.T, g *Gateway, renewer string) (string, *fakeMC
 	fake := newFakeMCPAuthServer(t)
 	fake.refresh = "rt"
 	issued := g.wallNow().Add(-49 * time.Minute)
-	expired := mcpToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: issued, Expiry: issued.Add(time.Hour)}
+	expired := native.MCPToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: issued, Expiry: issued.Add(time.Hour)}
 	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL + "/mcp", Label: "X", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
-		State:  mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &expired, Renewer: renewer}})
+		Client: native.MCPOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
+		State:  native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &expired, Renewer: renewer}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,13 +735,13 @@ func TestMCPCredentialHolderTakesOverWhenRenewerLate(t *testing.T) {
 	}
 }
 
-func (g *Gateway) writeMCPState(ctx context.Context, id string, next mcpCredentialState) error {
+func (g *Gateway) writeMCPState(ctx context.Context, id string, next native.MCPCredentialState) error {
 	return g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
 		return g.persistMCPState(ctx, id, next, seal)
 	})
 }
 
-func (g *Gateway) persistMCPState(ctx context.Context, id string, next mcpCredentialState, seal state.MCPSeal) error {
+func (g *Gateway) persistMCPState(ctx context.Context, id string, next native.MCPCredentialState, seal state.MCPSeal) error {
 	nodeID, err := g.store.NodeID(ctx)
 	if err != nil {
 		return err
@@ -757,19 +793,19 @@ func TestMCPCredentialRevokeAllNeedsReconnect(t *testing.T) {
 		got <- r.Form.Get("token_type_hint") + ":" + r.Form.Get("token")
 	}))
 	t.Cleanup(provider.Close)
-	save := func(account, kind, label string, token *mcpToken) string {
+	save := func(account, kind, label string, token *native.MCPToken) string {
 		t.Helper()
 		id, err := g.saveMCPCredential(ctx, mcpCredential{Kind: kind, Match: "https://fixture.example/mcp", Label: label, Account: account,
-			Client: mcpOAuthClient{RevocationURL: provider.URL}, State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: token}})
+			Client: native.MCPOAuthClient{RevocationURL: provider.URL}, State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Token: token}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
-	first := save(testBrowserEmail, mcp.CredentialOAuth, "first", &mcpToken{AccessToken: "fixture-access-unused", RefreshToken: "fixture-refresh"})
-	second := save(testBrowserEmail, mcp.CredentialOAuth, "second", &mcpToken{AccessToken: "fixture-access"})
+	first := save(testBrowserEmail, mcp.CredentialOAuth, "first", &native.MCPToken{AccessToken: "fixture-access-unused", RefreshToken: "fixture-refresh"})
+	second := save(testBrowserEmail, mcp.CredentialOAuth, "second", &native.MCPToken{AccessToken: "fixture-access"})
 	static := save(testBrowserEmail, mcp.CredentialHeader, "static", nil)
-	foreign := save("foreign@example.test", mcp.CredentialOAuth, "foreign", &mcpToken{RefreshToken: "fixture-foreign"})
+	foreign := save("foreign@example.test", mcp.CredentialOAuth, "foreign", &native.MCPToken{RefreshToken: "fixture-foreign"})
 	const module = "github.com/fixture/module"
 	if err := g.store.Credentials().SetMCPApproval(ctx, testBrowserEmail, first, module, true); err != nil {
 		t.Fatal(err)
@@ -938,7 +974,7 @@ func TestMCPRefreshLosesToNewerLogin(t *testing.T) {
 	login := func(generation int64, access string) string {
 		t.Helper()
 		id, err := g.saveMCPCredential(ctx, mcpCredential{Kind: mcp.CredentialOAuth, Match: "https://x.example/mcp", Label: "X", Account: testBrowserEmail,
-			State: mcpCredentialState{Generation: generation, Status: mcpStatusConnected, Token: &mcpToken{AccessToken: access, RefreshToken: "rt", IssuedAt: time.Now()}}})
+			State: native.MCPCredentialState{Generation: generation, Status: mcpStatusConnected, Token: &native.MCPToken{AccessToken: access, RefreshToken: "rt", IssuedAt: time.Now()}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -952,7 +988,7 @@ func TestMCPRefreshLosesToNewerLogin(t *testing.T) {
 	login(1, "new") // the user logs in again meanwhile; SaveMCP raises the generation
 	stale := loaded.State
 	stale.Generation++
-	stale.Token = &mcpToken{AccessToken: "refreshed-old", RefreshToken: "rt", IssuedAt: time.Now()}
+	stale.Token = &native.MCPToken{AccessToken: "refreshed-old", RefreshToken: "rt", IssuedAt: time.Now()}
 	if err := g.writeMCPState(ctx, id, stale); err != nil {
 		t.Fatal(err)
 	}
@@ -967,8 +1003,8 @@ func TestMCPCredentialRefreshSurvivesCancel(t *testing.T) {
 	fake.refresh = "rt"
 	g, _ := startCredentialGateway(t)
 	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL + "/mcp", Label: "X", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
-		State:  mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &mcpToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now()}}})
+		Client: native.MCPOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
+		State:  native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &native.MCPToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -987,7 +1023,7 @@ func TestMCPCredentialRefreshSurvivesCancel(t *testing.T) {
 func setEnvCredential(t *testing.T, g *Gateway, account, label string, values map[string]string, toAgents bool) string {
 	t.Helper()
 	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Kind: mcp.CredentialEnv, Label: label, Account: account,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Env: values}})
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Env: native.NewMCPEnvironment(values)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1392,7 +1428,7 @@ func TestListSecretsNamesOnly(t *testing.T) {
 	g := h.gateway
 	id := setEnvCredential(t, g, testBrowserEmail, "gh", map[string]string{"VAULT_TOKEN": "s3cret-env"}, true)
 	if _, err := g.saveMCPCredential(t.Context(), mcpCredential{Kind: mcp.CredentialHeader, Match: "https://x.example/mcp", Label: "X", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"Authorization": "Bearer s3cret-header"}}}); err != nil {
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer s3cret-header"})}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"},
@@ -1463,8 +1499,8 @@ func TestMCPCredentialDeleteRevokesOAuthAfterCommit(t *testing.T) {
 	defer server.Close()
 	id, err := g.saveMCPCredential(t.Context(), mcpCredential{
 		Kind: mcp.CredentialOAuth, Label: "Fake OAuth deletion", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "fake", RevocationURL: server.URL},
-		State:  mcpCredentialState{Generation: 1, Token: &mcpToken{RefreshToken: refresh}},
+		Client: native.MCPOAuthClient{ClientID: "fake", RevocationURL: server.URL},
+		State:  native.MCPCredentialState{Generation: 1, Token: &native.MCPToken{RefreshToken: refresh}},
 	})
 	if err != nil {
 		t.Fatal(err)

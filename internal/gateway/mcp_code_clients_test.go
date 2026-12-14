@@ -54,7 +54,7 @@ func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { g.closeCodeMCP(ctx, "", true) })
 	credential := mcpCredential{Kind: mcp.CredentialHeader, Match: server.URL, Label: "Moneybag", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"Authorization": "Bearer " + secret}}}
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer " + secret})}}
 	id, err := g.saveMCPCredential(ctx, credential)
 	if err != nil {
 		t.Fatal(err)
@@ -285,8 +285,8 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 	t.Cleanup(fake.Close)
 	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
 	credential := mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL, Label: "Upstream", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: auth.URL + "/token"},
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &mcpToken{
+		Client: native.MCPOAuthClient{ClientID: "dynamic-client", TokenURL: auth.URL + "/token"},
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &native.MCPToken{
 			AccessToken: original, RefreshToken: auth.refresh, IssuedAt: time.Now(),
 		}},
 	}
@@ -440,7 +440,7 @@ func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
 	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
 	credential, err := g.saveMCPCredential(t.Context(), mcpCredential{
 		Kind: mcp.CredentialHeader, Match: fake.URL, Label: "SSE", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"X-Connection": secret}},
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"X-Connection": secret})},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +511,7 @@ func TestCodeModeRunsLocalServers(t *testing.T) {
 	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
 	credential, err := g.saveMCPCredential(t.Context(), mcpCredential{
 		Kind: mcp.CredentialEnv, Label: "Env", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Env: map[string]string{"VAULT": "vault-value"}},
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Env: native.NewMCPEnvironment(map[string]string{"VAULT": "vault-value"})},
 	})
 	if err != nil {
 		t.Fatal(err)

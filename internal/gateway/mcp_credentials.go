@@ -55,45 +55,13 @@ var (
 	envNamePattern             = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-type mcpToken struct {
-	AccessToken  string    `json:"access_token"`
-	TokenType    string    `json:"token_type,omitempty"`
-	RefreshToken string    `json:"refresh_token,omitempty"`
-	IssuedAt     time.Time `json:"issued_at"`
-	Expiry       time.Time `json:"expiry,omitzero"`
-}
-
-type mcpCredentialState struct {
-	Generation int64             `json:"generation"`
-	Status     string            `json:"status"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Token      *mcpToken         `json:"token,omitempty"`
-	Renewer    string            `json:"renewer,omitempty"`
-	UpdatedAt  time.Time         `json:"updated_at"`
-	UpdatedBy  string            `json:"updated_by,omitempty"`
-}
-
-type mcpOAuthClient struct {
-	ClientID      string   `json:"client_id"`
-	ClientSecret  string   `json:"client_secret,omitempty"`
-	AuthURL       string   `json:"auth_url"`
-	TokenURL      string   `json:"token_url"`
-	AuthStyle     int      `json:"auth_style,omitempty"`
-	Scopes        []string `json:"scopes,omitempty"`
-	RedirectURL   string   `json:"redirect_url,omitempty"`
-	Issuer        string   `json:"issuer,omitempty"`
-	RevocationURL string   `json:"revocation_url,omitempty"`
-}
-
 type mcpCredential struct {
 	ID, Match, Kind, Label, Account, CreatedNode string
 	CreatedAt                                    time.Time
-	Client                                       mcpOAuthClient
-	State                                        mcpCredentialState
+	Client                                       native.MCPOAuthClient
+	State                                        native.MCPCredentialState
 	Plugins                                      []string
 	sealed                                       bool
-	bridgeHeaders                                native.MCPBridgeHeaders
 }
 
 // MCPCredentialInfo is what lists show: names of headers and variables, never values.
@@ -118,7 +86,7 @@ type mcpBridgeSecret struct {
 	Label      string                  `json:"label"`
 	Status     string                  `json:"status"`
 	Headers    native.MCPBridgeHeaders `json:"headers,omitzero"`
-	Env        map[string]string       `json:"env,omitempty"`
+	Env        native.MCPEnvironment   `json:"env,omitzero"`
 	Generation int64                   `json:"generation"`
 	ExpiresAt  time.Time               `json:"expires_at,omitzero"`
 	ConnectURL string                  `json:"connect_url"`
@@ -277,10 +245,10 @@ func (credential mcpCredential) info() MCPCredentialInfo {
 	if info.Plugins == nil {
 		info.Plugins = []string{}
 	}
-	for name := range credential.State.Headers {
+	for name := range credential.State.Headers.Names() {
 		info.Names = append(info.Names, name)
 	}
-	for name := range credential.State.Env {
+	for name := range credential.State.Env.Names() {
 		info.Names = append(info.Names, name)
 	}
 	slices.Sort(info.Names)
@@ -292,7 +260,7 @@ func (credential mcpCredential) info() MCPCredentialInfo {
 
 func (g *Gateway) bridgeSecret(credential mcpCredential) mcpBridgeSecret {
 	secret := mcpBridgeSecret{Kind: credential.Kind, Label: credential.Label, Status: credential.State.Status, Generation: credential.State.Generation, ConnectURL: g.connectURL(),
-		Headers: credential.bridgeHeaders, Env: credential.State.Env}
+		Headers: credential.State.Headers, Env: credential.State.Env}
 	if token := credential.State.Token; token != nil && credential.Kind == mcp.CredentialOAuth {
 		secret.ExpiresAt = token.Expiry
 	}
@@ -313,7 +281,7 @@ func (credential mcpCredential) mcpPublisher() string {
 }
 
 // mcpDue is when a token is renewed ahead of its expiry; zero for a token that never expires.
-func mcpDue(token *mcpToken) time.Time {
+func mcpDue(token *native.MCPToken) time.Time {
 	if token == nil || token.Expiry.IsZero() {
 		return time.Time{}
 	}
@@ -575,8 +543,8 @@ func agentEnvName(name string) bool {
 
 // reservedForAgents refuses an env credential that is given to agents, or is about to be, while it
 // holds a name agents never get. Other env credentials, which only local MCP servers read, may.
-func reservedForAgents(values map[string]string) error {
-	for name := range values {
+func reservedForAgents(values native.MCPEnvironment) error {
+	for name := range values.Names() {
 		if !agentEnvName(name) {
 			return fmt.Errorf("the variable %s is reserved and cannot be given to agents", name)
 		}
@@ -653,7 +621,7 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 			return length
 		}
 	}
-	for name := range credential.State.Env {
+	for name := range credential.State.Env.Names() {
 		if words[0] == strings.ToLower(name) && boundary(1) {
 			return 1
 		}
@@ -680,16 +648,7 @@ func (g *Gateway) addProjectSecrets(ctx context.Context, info session.SessionInf
 		event.End()
 		return
 	}
-	for name, value := range values {
-		if _, set := secrets.Env[name]; set || !agentEnvName(name) {
-			continue
-		}
-		if secrets.Env == nil {
-			secrets.Env = map[string]string{}
-		}
-		secrets.Env[name] = value
-		secrets.Masked = append(secrets.Masked, name)
-	}
+	secrets.AddVaultEnvironment(values, agentEnvName, false)
 }
 
 func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bool) (network.AgentSecrets, error) {
@@ -721,19 +680,7 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 		if credential.Kind != mcp.CredentialEnv || !given && !slices.Contains(named, credential.ID) {
 			continue
 		}
-		used := false
-		for name, value := range credential.State.Env {
-			// A NUL byte would stop the agent from starting at all.
-			if !agentEnvName(name) || strings.ContainsRune(value, 0) {
-				continue
-			}
-			if secrets.Env == nil {
-				secrets.Env = map[string]string{}
-			}
-			secrets.Env[name], used = value, true
-			secrets.Masked = append(secrets.Masked, name)
-		}
-		if used {
+		if secrets.AddVaultEnvironment(credential.State.Env, agentEnvName, true) {
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
 	}
@@ -873,10 +820,10 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			return
 		}
 		var input struct {
-			URL    string            `json:"url"`
-			Label  string            `json:"label"`
-			Kind   string            `json:"kind"`
-			Values map[string]string `json:"values"`
+			URL    string                `json:"url"`
+			Label  string                `json:"label"`
+			Kind   string                `json:"kind"`
+			Values native.MCPEnvironment `json:"values"`
 		}
 		if !network.ReadJSON(w, r, &input) {
 			return
@@ -1071,15 +1018,10 @@ func (g *Gateway) serveMCPApproval(w http.ResponseWriter, r *http.Request) {
 	network.WriteJSON(w, map[string]bool{"removed": true})
 }
 
-func newStaticMCPCredential(account, kind, rawURL, label string, values map[string]string) (mcpCredential, error) {
-	credential := mcpCredential{Kind: kind, Account: account, Label: strings.TrimSpace(label), State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected}}
-	if len(values) == 0 {
-		return credential, errors.New("at least one value is required")
-	}
-	for name, value := range values {
-		if value == "" || strings.ContainsAny(value, "\r\n") {
-			return credential, fmt.Errorf("value for %s is empty or spans lines", name)
-		}
+func newStaticMCPCredential(account, kind, rawURL, label string, values native.MCPEnvironment) (mcpCredential, error) {
+	credential := mcpCredential{Kind: kind, Account: account, Label: strings.TrimSpace(label), State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected}}
+	if err := values.ValidateStaticValues(); err != nil {
+		return credential, err
 	}
 	switch kind {
 	case mcp.CredentialHeader:
@@ -1087,12 +1029,12 @@ func newStaticMCPCredential(account, kind, rawURL, label string, values map[stri
 		if err != nil {
 			return credential, err
 		}
-		for name := range values {
+		for name := range values.Names() {
 			if !headerNamePattern.MatchString(name) {
 				return credential, fmt.Errorf("invalid header name %q", name)
 			}
 		}
-		credential.Match, credential.State.Headers = match, values
+		credential.Match, credential.State.Headers = match, values.Headers()
 		if credential.Label == "" {
 			parsed, _ := url.Parse(match)
 			credential.Label = parsed.Host
@@ -1101,7 +1043,7 @@ func newStaticMCPCredential(account, kind, rawURL, label string, values map[stri
 		if rawURL != "" {
 			return credential, errors.New("an env credential applies to local servers and takes no URL")
 		}
-		for name := range values {
+		for name := range values.Names() {
 			if !envNamePattern.MatchString(name) {
 				return credential, fmt.Errorf("invalid environment variable name %q", name)
 			}

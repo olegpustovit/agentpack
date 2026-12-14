@@ -14,6 +14,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
@@ -134,10 +135,10 @@ func TestMCPCredentialRenewalWaitsUntilCaughtUp(t *testing.T) {
 	fake.refresh = "rt"
 	g, _ := startCredentialGateway(t)
 	now := startCatchingUp(t, g)
-	expired := mcpToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now().Add(-2 * time.Hour), Expiry: time.Now().Add(-time.Hour)}
+	expired := native.MCPToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now().Add(-2 * time.Hour), Expiry: time.Now().Add(-time.Hour)}
 	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL + "/mcp", Label: "X", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
-		State:  mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &expired}})
+		Client: native.MCPOAuthClient{ClientID: "dynamic-client", TokenURL: fake.URL + "/token"},
+		State:  native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &expired}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,7 @@ func TestMCPCredentialRenewalWaitsUntilCaughtUp(t *testing.T) {
 	}
 	// Once a pull succeeds, the background renewal runs again.
 	expired.RefreshToken = "rt-1"
-	if err := g.writeMCPState(t.Context(), id, mcpCredentialState{Generation: 3, Status: mcpStatusConnected, Token: &expired}); err != nil {
+	if err := g.writeMCPState(t.Context(), id, native.MCPCredentialState{Generation: 3, Status: mcpStatusConnected, Token: &expired}); err != nil {
 		t.Fatal(err)
 	}
 	g.replicaStatus.Store("birch", replicaContact{LastSuccess: now.Add(time.Hour)})

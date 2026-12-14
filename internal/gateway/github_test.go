@@ -529,7 +529,7 @@ func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
 		}
 		return nil
 	}
-	credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialHeader, linear, "", map[string]string{"Authorization": "Bearer x"})
+	credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialHeader, linear, "", native.NewMCPEnvironment(map[string]string{"Authorization": "Bearer x"}))
 	if err != nil {
 		t.Fatal(err)
 	}
