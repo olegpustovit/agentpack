@@ -32,7 +32,13 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 			checkout := gitRepo(t)
 			home := t.TempDir()
 			t.Setenv("AGENTPACK_HOME", home)
-			t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+			stagingRoot := t.TempDir()
+			t.Setenv("AGENTPACK_STAGING_ROOT", stagingRoot)
+			t.Cleanup(func() {
+				if err := paths.ReleaseStagingSelections(stagingRoot); err != nil {
+					t.Error(err)
+				}
+			})
 			library, err := registry.New(home)
 			if err != nil {
 				t.Fatal(err)
