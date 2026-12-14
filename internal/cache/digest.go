@@ -18,6 +18,7 @@ import (
 
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -157,6 +158,9 @@ func TreeDigest(root string) (string, error) {
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("package tree %s is not a directory", root)
+	}
+	if digest, err := native.TreeDigest(root); digest != "" || err != nil {
+		return digest, err
 	}
 	type record struct {
 		relative string
