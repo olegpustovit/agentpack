@@ -2,11 +2,12 @@
 set -eu
 
 payload=.release-assets/payload
-if [ ! -f "$payload/release-manifest.json" ]; then
-    python3 scripts/release-pm.py stage "${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}" "$payload"
+if [ -n "${AGENTPACK_SMOKED_DIR:-}" ]; then
+    test -f "$payload/release-manifest.json"
+    test -f "$payload/ui.current"
+    exit 0
 fi
-if [ ! -f "$payload/ui.current" ]; then
-    bundle=$(bun ui/scripts/bundle.ts ui/dist "$payload")
-    printf '%s
-' "${bundle#ui/}" > "$payload/ui.current"
-fi
+rm -rf "$payload"
+python3 scripts/release-pm.py stage "${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}" "$payload"
+bundle=$(bun ui/scripts/bundle.ts ui/dist "$payload")
+printf '%s\n' "${bundle#ui/}" > "$payload/ui.current"

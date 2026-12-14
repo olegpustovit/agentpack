@@ -72,16 +72,27 @@ cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 "$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
 
 for arch in amd64 arm64; do
-    tar -xOf "$dist/agentpack_${version}_darwin_$arch.tar.gz" ap > "$work/ap-$arch"
+    python3 "$root/scripts/release-pm.py" extract "$dist" "$work/$arch" "darwin/$arch"
 done
-[[ $(xcrun lipo -archs "$work/ap-amd64") == x86_64 ]] || fail 'The darwin/amd64 archive must contain an x86_64 binary.'
-[[ $(xcrun lipo -archs "$work/ap-arm64") == arm64 ]] || fail 'The darwin/arm64 archive must contain an arm64 binary.'
-xcrun lipo -create "$work/ap-amd64" "$work/ap-arm64" -output "$app/Contents/MacOS/ap"
+[[ $(xcrun lipo -archs "$work/amd64/ap") == x86_64 ]] || fail 'The darwin/amd64 archive must contain an x86_64 binary.'
+[[ $(xcrun lipo -archs "$work/arm64/ap") == arm64 ]] || fail 'The darwin/arm64 archive must contain an arm64 binary.'
+xcrun lipo -create "$work/amd64/ap" "$work/arm64/ap" -output "$app/Contents/MacOS/ap"
 chmod 755 "$app/Contents/MacOS/ap"
+cmp "$work/amd64/release-manifest.json" "$work/arm64/release-manifest.json"
+cmp "$work/amd64/ui.current" "$work/arm64/ui.current"
+pm="agentpack-libs/pm/$(cat "$root/scripts/release-pm-version")/libap_pm.dylib"
+mkdir -p "$app/Contents/${pm%/*}"
+xcrun lipo -create "$work/amd64/$pm" "$work/arm64/$pm" -output "$app/Contents/$pm"
+cp "$work/arm64/release-manifest.json" "$work/arm64/ui.current" "$app/Contents/"
+cp -R "$work/arm64/ui" "$app/Contents/ui"
 ln -s /Applications "$work/image/Applications"
 
 if [[ $mode == --release ]]; then
     codesign "${signing[@]}" --force --options runtime "$app/Contents/MacOS/ap"
+    codesign "${signing[@]}" --force --options runtime "$app/Contents/$pm"
+fi
+python3 "$root/scripts/release-pm.py" pin-macos-bundle "$app/Contents"
+if [[ $mode == --release ]]; then
     sparkle_code=$framework/Versions/B
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/XPCServices/Installer.xpc"
     codesign "${signing[@]}" --force --options runtime --preserve-metadata=entitlements \
@@ -126,14 +137,21 @@ framework=$app/Contents/Frameworks/Sparkle.framework
 for arch in x86_64 arm64; do
     xcrun lipo "$app/Contents/MacOS/Agentpack" -verify_arch "$arch"
     xcrun lipo "$app/Contents/MacOS/ap" -verify_arch "$arch"
+    xcrun lipo "$app/Contents/$pm" -verify_arch "$arch"
     xcrun lipo "$framework/Versions/B/Sparkle" -verify_arch "$arch"
     linkage=$(xcrun otool -arch "$arch" -L "$app/Contents/MacOS/Agentpack")
     [[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
 done
 if [[ $mode == --release ]]; then
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/MacOS/ap"
+    codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/$pm"
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
 fi
+case $(uname -m) in
+    arm64) pm_arch=arm64 ;;
+    x86_64) pm_arch=amd64 ;;
+esac
+python3 "$root/scripts/release-pm.py" smoke "$app/Contents" "darwin/$pm_arch"
 [[ $("$app/Contents/MacOS/ap" state-selfcheck) == ok ]] || fail 'The bundled CLI failed its state smoke test.'
 export AGENTPACK_HOME="$work/gateway"
 unset AGENTPACK_PUBLIC_URL

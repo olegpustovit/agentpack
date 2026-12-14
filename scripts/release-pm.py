@@ -4,9 +4,12 @@ import ctypes
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
+import tarfile
 import tempfile
+import zipfile
 
 
 TARGETS = {
@@ -67,10 +70,18 @@ def stage(root, output):
     shutil.copyfile(root / MANIFEST, output / MANIFEST)
 
 
-def smoke(root, target):
+def verified_library(root, target):
     path = library_path(root, target)
     if digest(path) != checksums(root)[target]:
         raise ValueError(f"packaged PM hash mismatch: {target}")
+    return path
+
+
+def smoke(root, target):
+    smoke_library(verified_library(root, target), target)
+
+
+def smoke_library(path, target):
     pm = ctypes.CDLL(str(path.resolve()))
 
     class ABI(ctypes.Structure):
@@ -111,6 +122,47 @@ def smoke(root, target):
         pm.ap_pm_close(handle)
 
 
+def extract(dist, output, target):
+    extension = 'zip' if target.startswith('windows/') else 'tar.gz'
+    archive, = dist.glob(f"agentpack_*_{target.replace('/', '_')}.{extension}")
+    with (zipfile.ZipFile(archive) if extension == 'zip' else tarfile.open(archive)) as package:
+        if extension == 'zip':
+            package.extractall(output)
+        else:
+            package.extractall(output, filter='data')
+    verified_library(output, target)
+    verify_ui(output)
+
+
+def verify_ui(root):
+    expected = (root / 'ui.current').read_text(encoding='ascii').strip()
+    if not re.fullmatch('[0-9a-f]{64}', expected):
+        raise ValueError('invalid packaged UI pointer')
+    bundle = root / 'ui' / expected
+    if not (bundle / 'index.html').is_file():
+        raise ValueError('missing packaged UI index')
+    names = {path.relative_to(bundle).as_posix() for path in bundle.rglob('*') if path.is_file()}
+    compressed = {name + '.gz' for name in names if re.fullmatch(r'assets/.*[.](js|css|svg)', name)}
+    sha = hashlib.sha256()
+    for name in sorted(names - compressed, key=lambda value: value.encode('utf-16-be')):
+        if name.endswith(('.map', '.map.gz')):
+            raise ValueError(f'packaged UI contains a source map: {name}')
+        for entry in (name, name + '.gz') if name + '.gz' in compressed else (name,):
+            body = (bundle / entry).read_bytes()
+            sha.update(entry.encode() + bytes(1) + str(len(body)).encode() + bytes(1))
+            sha.update(body)
+    if sha.hexdigest() != expected:
+        raise ValueError('packaged UI content does not match ui.current')
+
+
+def pin_macos_bundle(root):
+    manifest_path = root / MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    signed_hash = digest(library_path(root, 'darwin/arm64'))
+    manifest['libraries'][0]['sha256'] = dict.fromkeys(('darwin/amd64', 'darwin/arm64'), signed_hash)
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding='utf-8')
+
+
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["pin", root]:
@@ -119,5 +171,13 @@ if __name__ == "__main__":
             stage(Path(root), Path(output))
         case ["smoke", root, target]:
             smoke(Path(root), target)
+        case ["extract" | "archive" as mode, dist, output, target]:
+            extract(Path(dist), Path(output), target)
+            if mode == "archive":
+                smoke(Path(output), target)
+        case ["smoke-asset", root, target]:
+            smoke_library(asset(Path(root), target), target)
+        case ["pin-macos-bundle", root]:
+            pin_macos_bundle(Path(root))
         case _:
-            sys.exit("usage: release-pm.py pin ASSETS | stage ASSETS OUTPUT | smoke ROOT TARGET")
+            sys.exit("usage: release-pm.py pin ASSETS | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET | pin-macos-bundle ROOT")
