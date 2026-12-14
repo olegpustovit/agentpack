@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"errors"

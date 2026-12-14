@@ -800,3 +800,33 @@ func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, 
 	row.Location = "agentpack"
 	return head, g.store.PutProjectPack(ctx, row)
 }
+
+func (g *Gateway) publishArtifactPack(ctx context.Context, row state.ProjectPack, root, checkout, parent string) error {
+	library := g.options.Library.Store
+	pack, head, err := packHead(library, row.AgentpackID)
+	if err != nil {
+		return err
+	}
+	if len(pack.Heads) > 1 {
+		return registry.ErrPreviewChanged
+	}
+	if head.ID != parent {
+		same, _, err := registry.ComparePack(root, head)
+		if err != nil || !same {
+			return registry.ErrPreviewChanged
+		}
+		parent = head.ID
+	}
+	revision, err := capturePack(ctx, library, row, root, checkout, parent)
+	if err != nil {
+		return err
+	}
+	if err := markPackMaterialized(library, root, revision); err != nil {
+		return err
+	}
+	row.Location = "agentpack"
+	if err := g.store.PutProjectPack(ctx, row); err != nil {
+		return err
+	}
+	return bindPackCheckout(g.options.Home, row.Key, checkout)
+}

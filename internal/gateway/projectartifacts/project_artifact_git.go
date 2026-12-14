@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"bytes"
@@ -22,7 +22,7 @@ var errArtifactGit = errors.New("selected files must be clean, ordinary tracked 
 // Artifact paths are file paths, so Git pathspec interpretation must be literal.
 var artifactGitEnv = []string{"GIT_LITERAL_PATHSPECS=1"}
 
-func artifactGitPaths(ctx context.Context, checkout string, files []string, args ...string) (string, error) {
+func (g *Service) artifactGitPaths(ctx context.Context, checkout string, files []string, args ...string) (string, error) {
 	var out strings.Builder
 	for len(files) > 0 {
 		count, size := 0, 0
@@ -32,7 +32,7 @@ func artifactGitPaths(ctx context.Context, checkout string, files []string, args
 		}
 		argv := append(append([]string{}, args...), "--")
 		argv = append(argv, files[:count]...)
-		text, err := runGitEnv(ctx, gitTimeout, checkout, artifactGitEnv, argv...)
+		text, err := g.host.Git(ctx, checkout, artifactGitEnv, nil, argv...)
 		if err != nil {
 			return "", err
 		}
@@ -42,8 +42,8 @@ func artifactGitPaths(ctx context.Context, checkout string, files []string, args
 	return out.String(), nil
 }
 
-func artifactGitIndex(ctx context.Context, checkout string, files []string) (string, error) {
-	return artifactGitPaths(ctx, checkout, files, "ls-files", "--stage", "-z")
+func (g *Service) artifactGitIndex(ctx context.Context, checkout string, files []string) (string, error) {
+	return g.artifactGitPaths(ctx, checkout, files, "ls-files", "--stage", "-z")
 }
 
 func artifactGitIdle(checkout string) error {
@@ -55,11 +55,11 @@ func artifactGitIdle(checkout string) error {
 	return nil
 }
 
-func cleanArtifactIndex(ctx context.Context, checkout string, files []string) (string, error) {
+func (g *Service) cleanArtifactIndex(ctx context.Context, checkout string, files []string) (string, error) {
 	if err := artifactGitIdle(checkout); err != nil {
 		return "", err
 	}
-	index, err := artifactGitIndex(ctx, checkout, files)
+	index, err := g.artifactGitIndex(ctx, checkout, files)
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +72,7 @@ func cleanArtifactIndex(ctx context.Context, checkout string, files []string) (s
 			return "", errArtifactGit
 		}
 	}
-	flags, err := artifactGitPaths(ctx, checkout, files, "ls-files", "-v", "-z")
+	flags, err := g.artifactGitPaths(ctx, checkout, files, "ls-files", "-v", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -82,7 +82,7 @@ func cleanArtifactIndex(ctx context.Context, checkout string, files []string) (s
 		}
 	}
 	for _, args := range [][]string{{"diff", "--cached", "--ita-visible-in-index", "--name-only", "--no-renames", "-z"}, {"diff", "--name-only", "--no-renames", "-z"}} {
-		changed, err := artifactGitPaths(ctx, checkout, files, args...)
+		changed, err := g.artifactGitPaths(ctx, checkout, files, args...)
 		if err != nil {
 			return "", err
 		}
@@ -109,8 +109,8 @@ func artifactIndexEntries(index string) (map[string]string, error) {
 	return entries, nil
 }
 
-func artifactHeadIndex(ctx context.Context, checkout string, files []string) (map[string]string, error) {
-	tree, err := artifactGitPaths(ctx, checkout, files, "ls-tree", "-r", "-z", "HEAD")
+func (g *Service) artifactHeadIndex(ctx context.Context, checkout string, files []string) (map[string]string, error) {
+	tree, err := g.artifactGitPaths(ctx, checkout, files, "ls-tree", "-r", "-z", "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +129,8 @@ func artifactHeadIndex(ctx context.Context, checkout string, files []string) (ma
 	return result, nil
 }
 
-func updateArtifactIndex(ctx context.Context, checkout, before, after string, files []string) error {
-	current, err := artifactGitIndex(ctx, checkout, files)
+func (g *Service) updateArtifactIndex(ctx context.Context, checkout, before, after string, files []string) error {
+	current, err := g.artifactGitIndex(ctx, checkout, files)
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func updateArtifactIndex(ctx context.Context, checkout, before, after string, fi
 			}
 		}
 	}
-	format, err := gitLine(ctx, checkout, "rev-parse", "--show-object-format")
+	format, err := g.gitLine(ctx, checkout, "rev-parse", "--show-object-format")
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func updateArtifactIndex(ctx context.Context, checkout, before, after string, fi
 		update.WriteString("0 " + zero + "\t" + name + "\x00")
 	}
 	update.WriteString(after)
-	_, err = runGitInput(ctx, gitTimeout, checkout, artifactGitEnv, strings.NewReader(update.String()), "update-index", "-z", "--index-info")
+	_, err = g.host.Git(ctx, checkout, artifactGitEnv, strings.NewReader(update.String()), "update-index", "-z", "--index-info")
 	return err
 }
 

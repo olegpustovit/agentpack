@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"context"
@@ -64,7 +64,7 @@ type artifactDestination struct {
 	Row                              state.ProjectPack
 }
 
-func (g *Gateway) artifactMoveDestination(ctx context.Context, directory string) (artifactDestination, error) {
+func (g *Service) artifactMoveDestination(ctx context.Context, directory string) (artifactDestination, error) {
 	checkout, repo, err := g.artifactCheckout(ctx, directory)
 	if err != nil {
 		return artifactDestination{}, err
@@ -72,28 +72,27 @@ func (g *Gateway) artifactMoveDestination(ctx context.Context, directory string)
 	return g.artifactDestination(ctx, checkout, repo)
 }
 
-func (g *Gateway) artifactDestination(ctx context.Context, checkout, repo string) (artifactDestination, error) {
+func (g *Service) artifactDestination(ctx context.Context, checkout, repo string) (artifactDestination, error) {
 	result := artifactDestination{Checkout: checkout, Root: repo, Folded: repo == ""}
-	if g.options.Library.Store == nil {
+	if g.library == nil {
 		return result, registry.ErrSavedUnavailable
 	}
 	git, err := os.Lstat(filepath.Join(checkout, ".git"))
 	if err != nil || !git.IsDir() || repo != "" && repo != checkout {
 		return result, errArtifactMoveUnavailable
 	}
-	worktrees, err := listWorktrees(ctx, checkout)
-	if err != nil || len(worktrees) != 1 || worktrees[0].bare {
+	if !g.host.StandaloneCheckout(ctx, checkout) {
 		return result, errArtifactMoveUnavailable
 	}
 	result.Identity, err = artifactCheckoutID(checkout)
 	if err != nil {
 		return result, err
 	}
-	key, _, _, err := packIdentity(ctx, g.store, checkout)
+	key, err := g.host.PackIdentity(ctx, checkout)
 	if err != nil {
 		return result, err
 	}
-	folded := paths.FoldedPackRoot(g.options.Home, key)
+	folded := paths.FoldedPackRoot(g.home, key)
 	binding, found, err := environment.LoadBinding(checkout)
 	if err != nil {
 		return result, err
@@ -104,7 +103,7 @@ func (g *Gateway) artifactDestination(ctx context.Context, checkout, repo string
 	if !result.Folded {
 		return result, nil
 	}
-	if key == "" || len(g.packCheckouts(ctx, key, checkout)) != 1 {
+	if key == "" || len(g.host.PackCheckouts(ctx, key, checkout)) != 1 {
 		return result, errArtifactMoveUnavailable
 	}
 	var elsewhere bool
@@ -125,25 +124,18 @@ func (g *Gateway) artifactDestination(ctx context.Context, checkout, repo string
 	if result.Row.AgentpackID == "" {
 		result.Row.AgentpackID, result.Row.Name = registry.KeyedProjectID(key), filepath.Base(checkout)
 	}
-	pack, head, err := packHead(g.options.Library.Store, result.Row.AgentpackID)
+	parent, clean, err := g.host.FoldedParent(folded, result.Row.AgentpackID)
 	if err != nil {
 		return result, err
 	}
-	if len(pack.Heads) > 1 {
-		return result, errArtifactMoveUnavailable
-	}
-	parent, clean, err := materializedPack(folded)
-	if err != nil {
-		return result, err
-	}
-	if !clean || head.ID != parent {
+	if !clean {
 		return result, errArtifactMoveUnavailable
 	}
 	result.Parent = parent
 	return result, nil
 }
 
-func (g *Gateway) lockArtifactDestination(ctx context.Context, dir artifactDestination) (context.Context, func(), error) {
+func (g *Service) lockArtifactDestination(ctx context.Context, dir artifactDestination) (context.Context, func(), error) {
 	root := dir.Root
 	if dir.Folded {
 		info, err := os.Lstat(root)
@@ -167,7 +159,7 @@ func (g *Gateway) lockArtifactDestination(ctx context.Context, dir artifactDesti
 	return held, func() { releaseCheckout(); release() }, nil
 }
 
-func (g *Gateway) serveExtractProjectArtifacts(w http.ResponseWriter, r *http.Request) {
+func (g *Service) serveExtractProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !g.allowProjectArtifacts(w, r) {
 		return
 	}
@@ -178,13 +170,13 @@ func (g *Gateway) serveExtractProjectArtifacts(w http.ResponseWriter, r *http.Re
 	}
 	result, err := g.extractProjectArtifacts(r.Context(), in)
 	if err != nil {
-		writeProjectArtifactError(w, r, err)
+		g.writeProjectArtifactError(w, r, err)
 		return
 	}
 	network.WriteJSON(w, result)
 }
 
-func (g *Gateway) servePutBackProjectArtifacts(w http.ResponseWriter, r *http.Request) {
+func (g *Service) servePutBackProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !g.allowProjectArtifacts(w, r) {
 		return
 	}
@@ -195,13 +187,13 @@ func (g *Gateway) servePutBackProjectArtifacts(w http.ResponseWriter, r *http.Re
 	}
 	result, err := g.putBackProjectArtifacts(r.Context(), in)
 	if err != nil {
-		writeProjectArtifactError(w, r, err)
+		g.writeProjectArtifactError(w, r, err)
 		return
 	}
 	network.WriteJSON(w, result)
 }
 
-func (g *Gateway) extractProjectArtifacts(ctx context.Context, in extractPackageRequest) (any, error) {
+func (g *Service) extractProjectArtifacts(ctx context.Context, in extractPackageRequest) (any, error) {
 	operation, valid := artifactOperationID(in.OperationID)
 	if !valid || len(in.Items) == 0 || len(in.Items) > cache.PortableTreeMaxFiles {
 		return nil, registry.ErrSavedInput
@@ -210,7 +202,7 @@ func (g *Gateway) extractProjectArtifacts(ctx context.Context, in extractPackage
 	if err != nil {
 		return nil, err
 	}
-	if g.options.Library.Store == nil {
+	if g.library == nil {
 		return nil, registry.ErrSavedUnavailable
 	}
 	slices.SortFunc(in.Items, func(a, b projectPackageSelection) int { return strings.Compare(a.ID, b.ID) })
@@ -259,11 +251,11 @@ func (g *Gateway) extractProjectArtifacts(ctx context.Context, in extractPackage
 	if err != nil {
 		return nil, err
 	}
-	plan.IndexBefore, err = cleanArtifactIndex(ctx, dir.Checkout, plan.filePaths())
+	plan.IndexBefore, err = g.cleanArtifactIndex(ctx, dir.Checkout, plan.filePaths())
 	if err != nil {
 		return nil, err
 	}
-	plan.Head, err = gitLine(ctx, dir.Checkout, "rev-parse", "HEAD")
+	plan.Head, err = g.gitLine(ctx, dir.Checkout, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, errArtifactGit
 	}
@@ -315,7 +307,7 @@ func (g *Gateway) extractProjectArtifacts(ctx context.Context, in extractPackage
 	if err := plan.validateFiles(false); err != nil {
 		return nil, err
 	}
-	if again, err := cleanArtifactIndex(ctx, dir.Checkout, plan.filePaths()); err != nil || again != plan.IndexBefore {
+	if again, err := g.cleanArtifactIndex(ctx, dir.Checkout, plan.filePaths()); err != nil || again != plan.IndexBefore {
 		return nil, registry.ErrPreviewChanged
 	}
 	if err := g.applyArtifactMove(ctx, &plan, modes); err != nil {
@@ -331,7 +323,7 @@ func projectModeNames(project *manifest.Manifest) []string {
 	return project.ListModeNames()
 }
 
-func (g *Gateway) artifactMoveName(input projectPackageRequest) (string, error) {
+func (g *Service) artifactMoveName(input projectPackageRequest) (string, error) {
 	if input.PackageID == "" {
 		if !registry.ValidSavedPackageName(input.Name) || input.ExpectedRevision != "" {
 			return "", registry.ErrSavedInput
@@ -341,7 +333,7 @@ func (g *Gateway) artifactMoveName(input projectPackageRequest) (string, error) 
 	if input.Name != "" {
 		return "", registry.ErrSavedInput
 	}
-	heads, err := g.options.Library.Store.SavedHeads()
+	heads, err := g.library.SavedHeads()
 	if err != nil {
 		return "", err
 	}
@@ -361,8 +353,8 @@ func competingArtifactProviders(lock lockfile.PackLock, items []staging.ProjectA
 	return nil
 }
 
-func (g *Gateway) cacheArtifactPin(pin lockfile.Package) error {
-	ready, err := cache.EnsureLockCached(pin, g.options.Library.Store.FillSavedPackage)
+func (g *Service) cacheArtifactPin(pin lockfile.Package) error {
+	ready, err := cache.EnsureLockCached(pin, g.library.FillSavedPackage)
 	if err != nil {
 		return err
 	}

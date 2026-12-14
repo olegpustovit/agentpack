@@ -419,6 +419,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerSettings(mux)
 	g.registerPush(mux)
 	g.registerLibrary(mux)
+	g.registerProjectArtifacts(mux)
 	g.registerRegistryReplication(mux)
 	g.registerStateSync(mux)
 	g.registerCacheTransfer(mux)
