@@ -3,6 +3,8 @@
 package native
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,6 +37,48 @@ func TestPMCargoLibrary(t *testing.T) {
 		name = strings.TrimPrefix(name, "lib") // Cargo emits ap_pm.dll.
 	}
 	path := filepath.Join(target, "debug", name)
+	t.Run("installed manifest", func(t *testing.T) {
+		root := t.TempDir()
+		const version = "1.0.0"
+		dir := filepath.Join(root, "agentpack-libs", "pm", version)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pmLibraryName()), data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name   string
+			digest [sha256.Size]byte
+			want   bool
+		}{
+			{name: "match", digest: sha256.Sum256(data), want: true},
+			{name: "mismatch"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				manifest, err := json.Marshal(releaseManifest{ABIMajor: pmABIMajor, Libraries: []releaseLibrary{{
+					Name: "pm", Version: version, SHA256: map[string]string{runtime.GOOS + "/" + runtime.GOARCH: fmt.Sprintf("%x", tc.digest)},
+				}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), manifest, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				pm := findInstalledPM(root)
+				if pm != nil {
+					pm.unload()
+				}
+				if (pm != nil) != tc.want {
+					t.Fatalf("installed PM loaded = %t, want %t", pm != nil, tc.want)
+				}
+			})
+		}
+	})
 	t.Setenv("AGENTPACK_LIB_PM", path)
 	pm := findPM()
 	if pm == nil {
