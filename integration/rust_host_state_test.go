@@ -73,7 +73,7 @@ func TestRustStateInspectionGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireFailure("no verified db pin")
-	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", rustParityLibraryName("db"))
 	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestRustStateSelfcheckGoParity(t *testing.T) {
 	if out, err := run(); err == nil || !bytes.Contains(out, []byte("no verified db pin")) {
 		t.Fatalf("missing pin: %q, %v", out, err)
 	}
-	libPath := filepath.Join(home, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	libPath := filepath.Join(home, "agentpack-libs", "db", "1.2.3", rustParityLibraryName("db"))
 	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	if got, code := runRust(); got != "" || code != 2 {
 		t.Fatalf("existing database accepted without a verified pin: %q, %d", got, code)
 	}
-	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", rustParityLibraryName("db"))
 	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
 		t.Fatal(err)
 	}

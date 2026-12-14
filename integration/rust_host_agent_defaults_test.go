@@ -645,8 +645,7 @@ func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library stri
 	t.Helper()
 	binary := filepath.Join(root, filepath.Base(host))
 	copyParityFile(t, host, binary, 0700)
-	libName := map[string]string{"linux": "libap_db.so", "darwin": "libap_db.dylib", "windows": "libap_db.dll"}[runtime.GOOS]
-	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", libName)
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", rustParityLibraryName("db"))
 	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
 		t.Fatal(err)
 	}

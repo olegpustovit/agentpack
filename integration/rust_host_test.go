@@ -25,6 +25,10 @@ import (
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
+func rustParityLibraryName(name string) string {
+	return "libap_" + name + map[string]string{"linux": ".so", "darwin": ".dylib", "windows": ".dll"}[runtime.GOOS]
+}
+
 func rustHost(t *testing.T) string {
 	t.Helper()
 	host := os.Getenv("AGENTPACK_RUST_HOST")
@@ -164,7 +168,7 @@ func TestRustPMGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyParityFile(t, host, binary, 0700)
-	libPath := filepath.Join(root, "agentpack-libs", "pm", "1.2.3", filepath.Base(library))
+	libPath := filepath.Join(root, "agentpack-libs", "pm", "1.2.3", rustParityLibraryName("pm"))
 	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +249,7 @@ func TestRustPMGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	lock["pins"] = map[string]any{}
-	pinned := filepath.Join(home, "agentpack-libs", "pm", "1.2.3", hash, filepath.Base(library))
+	pinned := filepath.Join(home, "agentpack-libs", "pm", "1.2.3", hash, rustParityLibraryName("pm"))
 	if err := os.MkdirAll(filepath.Dir(pinned), 0700); err != nil {
 		t.Fatal(err)
 	}
