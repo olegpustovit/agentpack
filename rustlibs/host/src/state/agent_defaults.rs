@@ -199,6 +199,14 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                     same_origin,
                     &home,
                 ),
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some(id) = claude_launch::session_id(path, "/conversation/permission")
+                    && claude_launches.handles_permission(&home, &id) =>
+                {
+                    claude_launches.permission(&mut db, &mut request, same_origin, &home, &id)
+                        .unwrap_or_else(|(status, message)| error(status, message))
+                }
                 path if let Some(route) = worker_conversation::Route::parse(path) => {
                     route.respond(
                         &mut db,

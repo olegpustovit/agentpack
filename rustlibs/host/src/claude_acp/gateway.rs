@@ -19,6 +19,11 @@ pub(crate) struct Adapter {
     pub(crate) native_id: String,
 }
 
+pub(crate) enum PromptEvent<'a> {
+    Text(&'a str),
+    Permission(&'a Value),
+}
+
 impl Adapter {
     pub(crate) fn start(
         claude: &Path,
@@ -55,14 +60,14 @@ impl Adapter {
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{}}),
             None,
-            |_| Ok(()),
+            |_| Ok(None),
         )?;
         if initialized["protocolVersion"].as_u64() != Some(1) {
             return Err("invalid Claude ACP protocol version".into());
         }
         let mut params = json!({"cwd":cwd,"mcpServers":[]});
         adapter.native_id = if resume.is_empty() {
-            let result = adapter.call("session/new", params, Some(&mut session), |_| Ok(()))?;
+            let result = adapter.call("session/new", params, Some(&mut session), |_| Ok(None))?;
             result["sessionId"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 4096)
@@ -73,7 +78,7 @@ impl Adapter {
                 return Err("Claude ACP adapter cannot load the saved session".into());
             }
             params["sessionId"] = json!(resume);
-            adapter.call("session/load", params, Some(&mut session), |_| Ok(()))?;
+            adapter.call("session/load", params, Some(&mut session), |_| Ok(None))?;
             resume.to_owned()
         };
         Ok(adapter)
@@ -101,18 +106,29 @@ impl Adapter {
     pub(crate) fn prompt(
         &mut self,
         text: &str,
-        mut emit: impl FnMut(&str) -> Result<(), String>,
+        mut emit: impl FnMut(PromptEvent<'_>) -> Result<Option<Value>, String>,
     ) -> Result<&'static str, String> {
         self.io.get_mut().deadline = Instant::now() + PROMPT_TIMEOUT;
         let session_id = self.native_id.clone();
         let mut bytes = 0;
         let mut chunks = 0;
+        let mut permissions = 0;
         let result = self.call(
             "session/prompt",
             json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
             None,
             |frame| {
                 let params = &frame["params"];
+                if frame.get("id").is_some() {
+                    if frame["method"] != "session/request_permission"
+                        || params["sessionId"].as_str() != Some(session_id.as_str())
+                        || permissions == 8
+                    {
+                        return Err("unexpected Claude ACP request".into());
+                    }
+                    permissions += 1;
+                    return emit(PromptEvent::Permission(params));
+                }
                 let update = &params["update"];
                 let content = &update["content"];
                 if frame["method"] == "session/update"
@@ -122,16 +138,16 @@ impl Adapter {
                 {
                     let chunk = content["text"].as_str().ok_or("invalid Claude ACP text")?;
                     if chunk.is_empty() {
-                        return Ok(());
+                        return Ok(None);
                     }
                     if chunk.len() > MAX_REPLY_TEXT - bytes || chunks == 1024 {
                         return Err("Claude ACP reply exceeds the text limit".into());
                     }
                     bytes += chunk.len();
                     chunks += 1;
-                    emit(chunk)?;
+                    emit(PromptEvent::Text(chunk))?;
                 }
-                Ok(())
+                Ok(None)
             },
         )?;
         let stop_reason = match result["stopReason"].as_str() {
@@ -150,7 +166,7 @@ impl Adapter {
         method: &str,
         params: Value,
         rewrite: Option<&mut Session>,
-        mut notify: impl FnMut(&Value) -> Result<(), String>,
+        mut notify: impl FnMut(&Value) -> Result<Option<Value>, String>,
     ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -161,13 +177,7 @@ impl Adapter {
             Some(session) => session.rewrite(&frame)?.unwrap_or(frame),
             None => frame,
         };
-        frame.push(b'\n');
-        let socket = self.io.get_mut();
-        socket
-            .stream
-            .set_write_timeout(Some(socket.remaining().map_err(|e| e.to_string())?))
-            .map_err(|e| e.to_string())?;
-        socket.stream.write_all(&frame).map_err(|e| e.to_string())?;
+        self.io.get_mut().write_frame(&mut frame)?;
         let mut line = Vec::new();
         let mut budget = MAX_TURN_WIRE;
         loop {
@@ -185,8 +195,24 @@ impl Adapter {
             if frame["jsonrpc"] != "2.0" {
                 return Err("invalid Claude ACP frame".into());
             }
-            if frame.get("method").is_some() && frame.get("id").is_none() {
-                notify(&frame)?;
+            if frame.get("method").is_some() {
+                if let Some(request_id) = frame.get("id") {
+                    if !(request_id.is_i64() || request_id.is_u64() || request_id.is_string()) {
+                        return Err("invalid Claude ACP request ID".into());
+                    }
+                    let waiting = Instant::now();
+                    let result = notify(&frame)?.ok_or("unexpected Claude ACP request")?;
+                    // Time waiting for the person does not spend the adapter's execution budget.
+                    let socket = self.io.get_mut();
+                    socket.deadline += waiting.elapsed();
+                    let mut reply = serde_json::to_vec(
+                        &json!({"jsonrpc":"2.0","id":request_id,"result":result}),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    socket.write_frame(&mut reply)?;
+                } else {
+                    notify(&frame)?;
+                }
                 continue;
             }
             if frame["id"].as_u64() == Some(id)
@@ -215,6 +241,14 @@ struct Socket {
 }
 
 impl Socket {
+    fn write_frame(&mut self, frame: &mut Vec<u8>) -> Result<(), String> {
+        frame.push(b'\n');
+        self.stream
+            .set_write_timeout(Some(self.remaining().map_err(|e| e.to_string())?))
+            .map_err(|e| e.to_string())?;
+        self.stream.write_all(frame).map_err(|e| e.to_string())
+    }
+
     fn remaining(&self) -> io::Result<Duration> {
         self.deadline
             .checked_duration_since(Instant::now())

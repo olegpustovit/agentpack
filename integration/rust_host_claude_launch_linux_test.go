@@ -95,12 +95,12 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	seedLifecycleState(t, home, "claude-launch-node")
 	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold"} {
+	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission"} {
 		info := session.SessionInfo{ID: "session-claude-" + suffix, Harness: "claude", Transport: "acp", Directory: project, DefinitionRoot: project, StartedBy: &owner, Tools: true, ReplaceShell: true}
 		if suffix == "load" {
 			info.AgentSessionID = "saved-fixture"
 		}
-		if suffix == "stall" || suffix == "drop" || suffix == "hold" {
+		if suffix == "stall" || suffix == "drop" || suffix == "hold" || suffix == "permission" {
 			info.AgentSessionID = suffix + "-fixture"
 		}
 		if suffix == "other" {
@@ -401,6 +401,78 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if err != nil || string(written) != "new-fixture\tsynthetic line\nsecond line\nsaved-fixture\tsynthetic line\nsecond line\nnew-fixture\tsynthetic line\nsecond line\n" {
 		t.Fatalf("unexpected wire prompt capture %q (%v)", written, err)
 	}
+	call("permission", "owner", "local", "", "", 200)
+	permissionStream, asks := openStream(request(http.MethodGet, conversation("permission"), "owner", "", ""))
+	clicked := func(actor, origin, id, option string, status int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"request_id": id, "option_id": option})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := check(request(http.MethodPost, conversation("permission")+"/permission", actor, origin, string(body)), status)
+		if status == 200 && strings.TrimSpace(response) != "{\"accepted\":true}" {
+			t.Fatalf("answer response: %q", response)
+		}
+	}
+	permissionDone := make(chan error, 1)
+	askPrompt := request(http.MethodPost, conversation("permission")+"/native-prompt", "owner", "local", text)
+	go func() {
+		resp, err := client.Do(askPrompt)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				err = fmt.Errorf("permission turn status %d", resp.StatusCode)
+			}
+		}
+		permissionDone <- err
+	}()
+	readRequest := func(seq int64) string {
+		t.Helper()
+		entry := readClaudeEvent(t, asks, seq, "permission_request")
+		var payload struct {
+			RequestID  string
+			ToolCallID string
+			Tool       string
+			Summary    string
+			Options    []struct{ ID, Label, Kind string }
+		}
+		if err := json.Unmarshal(entry.Payload, &payload); err != nil || !strings.HasPrefix(payload.RequestID, "permission-") ||
+			payload.ToolCallID != "synthetic-tool" || payload.Tool != "read" || payload.Summary != "Read synthetic input" ||
+			len(payload.Options) != 2 || payload.Options[0].ID != "allow-read" || payload.Options[1].Kind != "reject_once" {
+			t.Fatalf("invalid permission card payload: %s (%v)", entry.Payload, err)
+		}
+		return payload.RequestID
+	}
+	readAnswer := func(seq int64, id, option string) {
+		t.Helper()
+		entry := readClaudeEvent(t, asks, seq, "permission_result")
+		var payload struct{ RequestID, OptionID string }
+		if err := json.Unmarshal(entry.Payload, &payload); err != nil || payload.RequestID != id || payload.OptionID != option {
+			t.Fatalf("invalid permission result: %s (%v)", entry.Payload, err)
+		}
+	}
+	readClaudeEvent(t, asks, 1, "prompt")
+	firstRequest := readRequest(2)
+	clicked("", "local", firstRequest, "allow-read", 401)
+	clicked("owner", "https://elsewhere.invalid", firstRequest, "allow-read", 403)
+	clicked("member", "local", firstRequest, "allow-read", 403)
+	clicked("owner", "local", firstRequest, "invented", 400)
+	clicked("owner", "local", "stale-id", "allow-read", 409)
+	clicked("owner", "local", firstRequest, "allow-read", 200)
+	readAnswer(3, firstRequest, "allow-read")
+	secondRequest := readRequest(4)
+	if firstRequest == secondRequest {
+		t.Fatal("reused a browser permission ID")
+	}
+	clicked("owner", "local", firstRequest, "deny-read", 409)
+	clicked("owner", "local", secondRequest, "deny-read", 200)
+	readAnswer(5, secondRequest, "deny-read")
+	readClaudeEvent(t, asks, 6, "turn_end")
+	if err := <-permissionDone; err != nil {
+		t.Fatal(err)
+	}
+	clicked("owner", "local", secondRequest, "deny-read", 409)
+	_ = permissionStream.Body.Close()
 	call("drop", "owner", "local", "", "", 200)
 	prompt("drop", "owner", "local", "", text, 502)
 	prompt("drop", "owner", "local", "", text, 409)
@@ -429,6 +501,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		held <- err
 	}()
 	readClaudeEvent(t, heldEvents, 1, "prompt")
+	readClaudeEvent(t, heldEvents, 2, "permission_request")
 	timeout := time.Now().Add(4 * time.Second)
 	var adapterPID, descendant int
 	for {
@@ -495,6 +568,11 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if err != nil || last != 2 || len(drop) != 2 || drop[0].Kind != "prompt" || drop[1].Kind != "turn_end" || !strings.Contains(string(drop[1].Payload), "error") {
 		t.Fatalf("missing failure transcript: %+v (%v)", drop, err)
 	}
+	heldLog, _, _, err := network.StoredConversationTail(t.Context(), goStore.DB, "session-claude-hold", 0)
+	if err != nil || len(heldLog) != 4 || heldLog[2].Kind != "permission_result" ||
+		!strings.Contains(string(heldLog[2].Payload), "cancelled") || heldLog[3].Kind != "turn_end" || acp.ReduceLog(heldLog).NeedsYou {
+		t.Fatalf("shutdown did not withdraw the pending permission: %+v (%v)", heldLog, err)
+	}
 	for _, pid := range pids {
 		if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
 			t.Fatalf("adapter process was not reaped: %d (%v)", pid, err)
@@ -528,19 +606,38 @@ func installClaudeLaunchFixture(home string, write func(string, string)) string 
 	const bin = "index.cjs"
 	const script = `const fs = require('node:fs');
 let lastId = 0;
+let promptId, answered = 0;
+const send = (frame) => console.log(JSON.stringify({jsonrpc:'2.0',...frame}));
+const ask = (sessionId) => send({id:'reused-permission-id',method:'session/request_permission',params:{
+  sessionId, toolCall:{toolCallId:'synthetic-tool',kind:'read',title:'Read synthetic input'},
+  options:[{optionId:'allow-read',name:'Allow read',kind:'allow_once'},{optionId:'deny-read',name:'Deny read',kind:'reject_once'}],
+}});
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const req = JSON.parse(line);
+  if (req.id === 'reused-permission-id') {
+    const outcome = req.result?.outcome;
+    if (outcome?.outcome !== 'selected' || outcome.optionId !== ['allow-read','deny-read'][answered]) process.exit(4);
+    if (++answered === 1) ask('permission-fixture');
+    else send({id:promptId,result:{stopReason:'end_turn'}});
+    return;
+  }
   if (req.id !== ++lastId) process.exit(1);
   let result = {};
   if (req.method === 'initialize') result = {protocolVersion:1,agentCapabilities:{loadSession:true}};
   else if (req.method === 'session/prompt') {
     const {sessionId,prompt} = req.params;
-    if (!['new-fixture','saved-fixture','drop-fixture','hold-fixture'].includes(sessionId) || prompt.length !== 1 || prompt[0].type !== 'text') process.exit(1);
+    if (!['new-fixture','saved-fixture','drop-fixture','hold-fixture','permission-fixture'].includes(sessionId) || prompt.length !== 1 || prompt[0].type !== 'text') process.exit(1);
     fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.prompts',sessionId+'\t'+prompt[0].text+'\n');
     if (sessionId === 'drop-fixture') process.exit(2);
+    if (sessionId === 'permission-fixture') {
+      promptId = req.id;
+      ask(sessionId);
+      return;
+    }
     if (sessionId === 'hold-fixture') {
       const child = require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'});
       fs.writeFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.hold',process.pid+' '+child.pid);
+      ask(sessionId);
       return;
     }
     const chunk = (id,text) => console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:id,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}}));

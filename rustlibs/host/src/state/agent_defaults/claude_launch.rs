@@ -1,7 +1,8 @@
+mod permission;
 mod stream;
 
 use super::*;
-use crate::claude_acp::gateway::Adapter;
+use crate::claude_acp::gateway::{Adapter, PromptEvent};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -49,6 +50,7 @@ struct Running {
 }
 
 struct ActivePrompt {
+    permissions: Arc<permission::Broker>,
     finished: Receiver<Option<(Adapter, Admission)>>,
     thread: JoinHandle<()>,
 }
@@ -178,6 +180,38 @@ impl Launches {
         );
     }
 
+    pub(super) fn handles_permission(&self, home: &Path, id: &str) -> bool {
+        self.running.contains_key(id) && no_worker_record(home, id)
+    }
+
+    pub(super) fn permission(
+        &self,
+        db: &mut Handle,
+        request: &mut Request,
+        same_origin: bool,
+        home: &Path,
+        id: &str,
+    ) -> Result<Reply, Failure> {
+        if request.method() != &Method::Post {
+            return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
+        }
+        let access = Access::from_request(db, request, same_origin, id, home)?;
+        let entry = self.running.get(id).ok_or(PREPARE)?;
+        if transaction(db, false, |db| access.check(db))? != entry.admission {
+            return Err(PREPARE);
+        }
+        let answer = permission::Answer::read(request)?;
+        if transaction(db, false, |db| access.check(db))? != entry.admission {
+            return Err(PREPARE);
+        }
+        let prompt = entry
+            .prompt
+            .as_ref()
+            .ok_or((409, "This request is no longer waiting for an answer."))?;
+        prompt.permissions.answer(answer)?;
+        Ok(json_reply(json!({"accepted":true})))
+    }
+
     pub(super) fn prompt(
         &mut self,
         db: &mut Handle,
@@ -228,6 +262,8 @@ impl Launches {
         let events = Arc::clone(&entry.events);
         let browser_events = Arc::clone(&self.browser_events);
         let (completed, finished) = mpsc::sync_channel(1);
+        let permissions = Arc::new(permission::Broker::default());
+        let broker = Arc::clone(&permissions);
         entry.prompt = thread::Builder::new()
             .name("claude-prompt".into())
             .spawn(move || {
@@ -238,6 +274,7 @@ impl Launches {
                     &text,
                     &events,
                     &browser_events,
+                    &broker,
                 );
                 let (reply, keep) = match result {
                     Ok(stop_reason) => {
@@ -256,7 +293,11 @@ impl Launches {
                 let _ = completed.send(keep);
                 let _ = request.respond(secure_headers(reply, true));
             })
-            .map(|thread| ActivePrompt { finished, thread })
+            .map(|thread| ActivePrompt {
+                finished,
+                thread,
+                permissions,
+            })
             .map_err(|_| eprintln!("ap-host: could not start Claude ACP prompt delivery"))
             .ok();
     }
@@ -283,6 +324,7 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(prompt) = self.prompt.take() {
+            prompt.permissions.stop();
             let _ = prompt.thread.join();
         }
         self.events.close();
@@ -320,16 +362,16 @@ impl Access {
 
     fn check(&self, db: &mut Handle) -> Result<Admission, Failure> {
         let admitted = authorize(db, &self.hash, &self.id, self.node.as_deref())?;
-        let worker = self
-            .home
-            .join("network/sessions")
-            .join(&self.id)
-            .join("worker.json");
-        if !matches!(worker.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+        if !no_worker_record(&self.home, &self.id) {
             return Err(BUSY);
         }
         Ok(admitted)
     }
+}
+
+fn no_worker_record(home: &Path, id: &str) -> bool {
+    let worker = home.join("network/sessions").join(id).join("worker.json");
+    matches!(worker.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
 
 fn read_prompt(request: &mut Request) -> Result<String, Failure> {
@@ -362,6 +404,7 @@ fn deliver_prompt(
     text: &str,
     events: &stream::Events,
     browser_events: &stream::Events,
+    permissions: &permission::Broker,
 ) -> Result<&'static str, Failure> {
     let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
     let mut db = super::super::bootstrap::open(&access.home, &library)
@@ -381,10 +424,18 @@ fn deliver_prompt(
     append("prompt", json!({"text":{"text":text}}), "")?;
     let native_id = adapter.native_id.clone();
     let mut failed_write = None;
-    let turn = adapter.prompt(text, |text| {
-        append("agent_message_chunk", json!({"text":{"text":text}}), "").map_err(|failure| {
+    let turn = adapter.prompt(text, |event| {
+        let result = match event {
+            PromptEvent::Text(text) => {
+                append("agent_message_chunk", json!({"text":{"text":text}}), "").map(|_| None)
+            }
+            PromptEvent::Permission(params) => permissions
+                .ask(params, |kind, payload| append(kind, payload, ""))
+                .map(Some),
+        };
+        result.map_err(|failure| {
             failed_write = Some(failure);
-            "could not save Claude ACP text".into()
+            "could not process Claude ACP event".into()
         })
     });
     let (reason, native_id) = match &turn {
