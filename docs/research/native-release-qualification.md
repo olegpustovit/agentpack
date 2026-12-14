@@ -1,0 +1,54 @@
+# Native release qualification
+
+The library-tag job runs source parity against the tagged revision on Linux amd64. It uploads the test events and command log as `qualification-evidence`, including on failure. The separate five-target build matrix records each release artifact's SHA-256, ABI and capability bits after an actual native call. A missing required test, skipped required test or failed comparison fails qualification. Ordinary product releases run the packaged PM and UI smokes.
+
+## Reproduce locally
+
+Run from the checkout root with the repository's Go and Rust toolchains and jq. Use a fresh report directory for each run. The script's tag argument selects the suite. Check out the tag to test its source revision.
+
+    for library in pm db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
+      version=0.1.0
+      if [ "$library" = pm ]; then version=0.1.1; fi
+      report=$(echo "$library" | tr / _)
+      ./scripts/qualify-release-lib.sh "lib/$library/v$version" ".release-assets/reports/$report" || break
+    done
+
+With verified product downloads in `$dist`, use a scratch directory. The extraction and manifest checks can run on any host for all five targets. Run the ABI and UI smokes on a matching host. The last command adds glibc loader evidence on Linux amd64. It also accepts the absolute path to the executable from the installer.
+
+    (cd "$dist" && sha256sum -c checksums.txt)
+    work=$(mktemp -d)
+    for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+      python3 scripts/release-native.py extract "$dist" "$work/$target" "$target"
+    done
+    mkdir "$work/maps"
+    tar -xzf "$dist/ui-sourcemaps_0.14.33.tar.gz" -C "$work/maps"
+    for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+      python3 scripts/release-native.py ui-digests "$work/$target" "$work/maps/assets"
+    done
+    python3 scripts/release-native.py smoke "$work/linux/amd64" linux/amd64
+    python3 scripts/release-native.py smoke-external-ui "$work/linux/amd64" linux/amd64
+    AGENTPACK_RELEASE_AP="$work/linux/amd64/ap" AGENTPACK_TRACE_PM_LOADER=1 \
+      go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
+
+## December 14, 2026 measurements
+
+Linux amd64, source revision `3f8ffb210f40821038a54ffb701147a46ec8b4f5`. These are elapsed times with existing local dependency and build caches. The Go source tests were rerun with `-count=1`.
+
+| Library | Elapsed | Evidence |
+| --- | ---: | --- |
+| PM | 2.23 s | Native ABI and installed manifest checks, content mismatch, Go fallback, normalized package digest golden |
+| DB | 194.31 s | Native and Go suites, with required native pool, apply, capture, replication reads and conflict arbitration cases |
+| Secrets | 2.27 s | Native and Go envelope interoperability both ways, installed pin and Go rollback |
+| Agy, Claude, Codex | 0.78 s, 0.93 s, 0.90 s | Native harness plan fixtures |
+| Cursor, Grok, OMP, OpenCode | 0.58 s, 0.68 s, 1.14 s, 0.70 s | Native harness plan fixtures, including Cursor and OMP typed operations |
+
+The published v0.14.33 tag points to `c678bd5b4b30090c8aa2989be058fedc0d6d99e6`. Its Linux amd64 installer produced binary SHA-256 `00858dc16ecb41cf1f7734c4d904839a29b235f41facebbba0d69b41567c3544` in a scratch directory. The corresponding product archive is `ae1e41593ad3a1fd666243d753dcdb24efa42290f554478135660bcb0ce67c5a`. PM 0.1.1 is the sole library in the product release manifest. Its Linux amd64 SHA-256 is `054f0c4daf0caa0b99ce86385d702a1ee1ed6f89bc14464ad13aaaf31b53895f` (ABI 1.8, capabilities 0x7ff). The exact library reported a cache match and a cache mismatch through the ABI. The installed CLI test took 1.21 s. The loader trace showed PM in default mode, and both default and forced Go rejected the edited tree with the same expected and actual digests.
+
+The independently published DB, Secrets and seven harnesses passed Linux amd64 ABI calls against their pinned hashes. The separately published DB and Secrets also passed the focused Go host parity tests using those exact files. The released DB reported capabilities 0x3ff, which omit the later event-apply operation. Each released harness reported ABI 1.0, while the harness parity times above measure source builds from the integration checkout.
+
+All five product archives contained the same 272-file external UI tree, `7a45ae31b2d6d6d12589679beb56824add4719d2243848f90bc725d054c4fb26`. The associated source-map tree was `bb6409f9cd8051bf06967394521e519c9346c1f9f09a39e52261595519df2d62`. The installed Linux host returned the exact index at both root and SPA routes, plus byte-identical plain and gzip responses for the entry JS. A generated file present only in the external tree proved that lookup used the external bundle. The final served-asset check took 1.22 s.
+
+## Remaining cutover gates
+
+- Phase 5 still needs a product UI-only update that leaves the host hash unchanged. The UI-only workflow produces an independently pinned bundle. The host-snapshot workflow still copies those bytes into the Go embed tree, and the published release still carries the embed fallback. Signed DMG runtime and Windows and macOS installer probes need their native platforms.
+- Phase 7 still requires one clean product release for each library over the operations whose Go implementations would be deleted. Archive PM coverage is limited to the published capabilities and the exercised operations. DB, Secrets, harnesses and the prospective code-mode library still need product-release evidence.

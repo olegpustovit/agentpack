@@ -3,12 +3,17 @@
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
+import urllib.request
 import zipfile
 
 
@@ -152,6 +157,9 @@ def smoke_library(path, target, name):
                 expected = b"sha256-tree-v2:" + hashlib.sha256(b"").hexdigest().encode()
                 if result != expected:
                     raise ValueError(f"packaged PM returned an incorrect digest: {target}")
+                invoke(3, directory.encode(), expected, outputs=0)
+                (Path(directory) / 'changed').write_bytes(b'changed')
+                invoke(3, directory.encode(), expected, outputs=0, expected_status=3)
         elif name == "db":
             invoke(1, b":memory:")
             rows, error = invoke(2, b"SELECT 1", outputs=2)
@@ -174,6 +182,7 @@ def smoke_library(path, target, name):
                 raise ValueError(f"packaged {name} returned no harness data: {target}")
     finally:
         close(handle)
+    print(f'{target} {name} sha256={digest(path)} ABI={info.major}.{info.minor} caps={info.caps:#x}')
 
 
 def extract(dist, output, target):
@@ -213,6 +222,73 @@ def verify_ui(root, pin=None):
     if sha.hexdigest() != expected:
         raise ValueError('packaged UI content does not match ui.current')
     return bundle
+
+
+def smoke_external_ui(root, target):
+    root = root.resolve()
+    bundle = verify_ui(root)
+    index = (bundle / 'index.html').read_bytes()
+    entry = re.search(rb'src="(/assets/index-[A-Za-z0-9_-]+[.]js)"', index)
+    if not entry:
+        raise ValueError('packaged UI index does not reference a Vite entry')
+    asset = entry[1].decode('ascii')
+    binary = root / ('ap.exe' if target.startswith('windows/') else 'ap')
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('AGENTPACK_')}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as log:
+        home = Path(directory)
+        record = home / 'network' / 'node.json'
+        env['AGENTPACK_HOME'] = directory
+        subprocess.run([binary, 'gateway', 'sharing', 'off'], cwd=home, env=env,
+                       stdout=log, stderr=log, check=True, timeout=10)
+        with subprocess.Popen([binary, 'gateway', 'serve', '--listen', '127.0.0.1:0'],
+                              cwd=home, env=env,
+                              stdout=log, stderr=log) as gateway:
+            try:
+                deadline = time.monotonic() + 15
+                while gateway.poll() is None and time.monotonic() < deadline:
+                    try:
+                        address = json.loads(record.read_text(encoding='utf-8'))['address']
+                    except (FileNotFoundError, json.JSONDecodeError):
+                        time.sleep(0.05)
+                        continue
+                    if not re.fullmatch(r'127[.]0[.]0[.]1:[0-9]+', address):
+                        raise ValueError('packaged gateway did not bind to loopback')
+                    base = 'http://' + address
+                    try:
+                        with opener.open(base + '/healthz', timeout=1):
+                            break
+                    except urllib.error.URLError:
+                        time.sleep(0.05)
+                else:
+                    log.seek(0)
+                    raise ValueError(f'packaged gateway failed to start: {log.read(4096)!r}')
+                # The marker exists only on disk and is removed after the request.
+                with tempfile.NamedTemporaryFile(dir=bundle, suffix='.txt', delete=False) as probe:
+                    probe.write(b'Agentpack external UI smoke')
+                probe_path = Path(probe.name)
+                try:
+                    for path, body in (('/', index), ('/library/example', index),
+                                       (asset, (bundle / asset[1:]).read_bytes()),
+                                       ('/' + probe_path.name, probe_path.read_bytes())):
+                        with opener.open(base + path, timeout=5) as response:
+                            if response.read() != body:
+                                raise ValueError(f'served UI does not match the external bundle: {path}')
+                    request = urllib.request.Request(base + asset, headers={'Accept-Encoding': 'gzip'})
+                    with opener.open(request, timeout=5) as response:
+                        if (response.headers.get('Content-Encoding') != 'gzip'
+                                or response.read() != (bundle / (asset[1:] + '.gz')).read_bytes()):
+                            raise ValueError('served gzip entry does not match the external bundle')
+                finally:
+                    probe_path.unlink()
+            finally:
+                if gateway.poll() is None:
+                    gateway.terminate()
+                    try:
+                        gateway.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        gateway.kill()
+    print(f'{target} external UI {bundle.name} verified through the packaged host')
 
 
 def verify_source_maps(root, bundle, pin=None):
@@ -300,6 +376,8 @@ if __name__ == "__main__":
             stage(Path(root), Path(output))
         case ["smoke", root, target]:
             smoke(Path(root), target)
+        case ["smoke-external-ui", root, target]:
+            smoke_external_ui(Path(root), target)
         case ["extract" | "archive" as mode, dist, output, target]:
             extract(Path(dist), Path(output), target)
             if mode == "archive":
@@ -324,4 +402,4 @@ if __name__ == "__main__":
         case ["ui-copy", root, pin, output]:
             copy_pinned_ui(Path(root), pin, Path(output))
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")

@@ -128,13 +128,16 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	}
 
 	qualification := workflow.Jobs["native-qualification"].If
-	for _, required := range []string{"github.event_name == 'push'", "refs/tags/lib/db/v", "refs/tags/lib/harness/"} {
+	for _, required := range []string{"github.event_name == 'push'", "startsWith(github.ref, 'refs/tags/lib/')"} {
 		if !strings.Contains(qualification, required) {
 			t.Errorf("native qualification gate must include %q", required)
 		}
 	}
-	if !strings.Contains(workflow.Jobs["native-pin"].If, "needs.native-qualification.result == 'success'") {
-		t.Error("independent DB and harness releases require successful qualification")
+	pinGate := workflow.Jobs["native-pin"].If
+	if !strings.Contains(pinGate, "needs.native-qualification.result == 'success'") ||
+		!strings.Contains(pinGate, "needs.native-qualification.result == 'skipped' && github.event_name == 'pull_request'") ||
+		strings.Contains(pinGate, "refs/tags/lib/") {
+		t.Error("independent library releases require successful qualification; only pull requests can skip it")
 	}
 }
 

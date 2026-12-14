@@ -175,7 +175,7 @@ jobs:
           if-no-files-found: error
 
   native-qualification:
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/lib/db/v') || startsWith(github.ref, 'refs/tags/lib/harness/'))
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -186,11 +186,21 @@ jobs:
           cache: true
       - name: Qualify tagged native library
         shell: bash
-        run: ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG"
+        run: |
+          mkdir -p .release-assets/qualification
+          set -o pipefail
+          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification 2>&1 | tee .release-assets/qualification/run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qualification-evidence
+          path: .release-assets/qualification/
+          include-hidden-files: true
+          if-no-files-found: error
 
   native-pin:
     needs: [native-build, native-qualification]
-    if: always() && needs.native-build.result == 'success' && (needs.native-qualification.result == 'success' || (needs.native-qualification.result == 'skipped' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/pm/v') || startsWith(github.ref, 'refs/tags/lib/secrets/v'))))
+    if: always() && needs.native-build.result == 'success' && (needs.native-qualification.result == 'success' || (needs.native-qualification.result == 'skipped' && github.event_name == 'pull_request'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -390,6 +400,8 @@ jobs:
           path: dist
       - name: Verify the archived PM and UI bundle
         run: python3 scripts/release-native.py archive dist smoke ${{ matrix.goos }}/${{ matrix.goarch }}
+      - name: Serve the external UI bundle from the archived host
+        run: python3 scripts/release-native.py smoke-external-ui smoke ${{ matrix.goos }}/${{ matrix.goarch }}
       - name: Check WAL replication and system linkage
         run: |
           if [ '${{ matrix.goos }}' = darwin ]; then
@@ -404,6 +416,9 @@ jobs:
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         with:
           go-version-file: go.mod
+      - name: Compare packaged PM with the Go fallback
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
       - name: Check the Rust host state self-check candidate
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: |

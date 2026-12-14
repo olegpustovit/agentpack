@@ -16,12 +16,39 @@ esac
     toolchain=$(rustup show active-toolchain)
     toolchain=${toolchain%% *}
     rustup run "$toolchain" cargo t -p ap_db
-    rustup run "$toolchain" cargo build --locked -p ap_db
+    rustup run "$toolchain" cargo build --locked -p ap_db --target-dir target
 )
+
+reports=${1:-}
+test_backend() {
+    backend=$1
+    shift
+    if [ -z "$reports" ]; then
+        "$go" test -count=1 -timeout 10m "$@"
+        return
+    fi
+    report="$reports/db-$backend.jsonl"
+    if ! "$go" test -count=1 -timeout 10m -json "$@" > "$report"; then
+        tail -n 40 "$report"
+        return 1
+    fi
+    printf 'DB %s test events: %s\n' "$backend" "$report"
+}
 
 set -- ./internal/state ./internal/session ./internal/obs ./internal/gateway ./internal/gateway/crew \
     ./internal/gateway/mcp ./internal/gateway/mesh ./internal/network ./internal/registry ./internal/cli
 AGENTPACK_LIB_DB="$repo/rustlibs/target/debug/$library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 CGO_ENABLED=0 \
-    "$go" test -count=1 -timeout 10m "$@"
+    test_backend native "$@"
 AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
-    "$go" test -count=1 -timeout 10m "$@"
+    test_backend go "$@"
+
+if [ -n "$reports" ]; then
+    for test in TestStatePoolsUseSelectedBackend TestNativeReplicationReadsMatchGo TestNativeApplyPersistenceMatchesGo \
+        TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo \
+        TestReplicatedFieldMutationRollsBack/go-to-native TestReplicatedFieldMutationRollsBack/native-to-go; do
+        if ! jq -es --arg name "$test" 'any(.[]; .Test == $name and .Action == "pass")' "$reports/db-native.jsonl" >/dev/null; then
+            echo "Required native DB case did not pass: $test" >&2
+            exit 1
+        fi
+    done
+fi
