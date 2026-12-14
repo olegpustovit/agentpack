@@ -311,3 +311,145 @@ in the first pass did not reproduce. Production stays on the shipping image.
 A repeatable startup win, qualification on the remaining supported targets,
 and a pinned product release with no mismatch are still required before
 retiring the shipping path.
+
+## Compiled-module and cell setup follow-up
+
+CPU and allocation profiles measured the exact `codeCell.run` path for the
+same two synthetic workloads. The first cold return cell spent about 390 ms
+of 400 ms sampled in wazero compilation for the shipping image and 410 ms
+of 410 ms for QuickJS-NG (10 ms sampling resolution). The profiles began
+before benchmark setup, so those figures use only the cell runner subtree.
+The qjs binding already retains the compiled guest module and its wazero
+configuration across cells in a process. A per-cell rebuild of that module
+is absent from the warm path.
+
+The initial warm QuickJS-NG profile attributed 15.9% of CPU samples to hashing
+its 1.4 MB image on every cache lookup and 46.6% of allocated bytes to creating
+exported Wasm call handles. The shipping image spent 11.6% on the image hash
+and 48.4% of allocated bytes on call handles. Guest execution itself appears
+mostly as external code in these profiles.
+
+`reuse.patch` makes two changes in scratch copies of the pinned qjs module.
+It computes the embedded image's hash once while continuing to hash
+caller-supplied image bytes. It retains each export handle only inside its
+own cell instance. Reentrant calls get a separate handle while the original
+is active. The gateway still instantiates a fresh Wasm guest, filesystem
+configuration, QuickJS context, and tool proxy registry on every cell. Each
+instance keeps the 1,024-page hard limit and the existing context cancellation
+options. The patch also tests same-export reentry through a benign callback.
+
+From the repository root, pass the locally built candidate image from the
+previous qualification to the follow-up runner.
+
+```sh
+bash rustlibs/codemode/bench/reuse.sh /path/to/qualification/qjs/qjs.wasm
+```
+
+The runner tests four variants. Shipping and QuickJS-NG each run with and
+without the same binding changes. The first-cell tests use a fresh process
+with either an empty cache or a private disk cache previously seeded by one
+return-42 cell of the same variant. Warm tests prime that process's module
+cache before timing. Each condition takes five samples with alternating
+variant order. The disk-cache flag belongs to the test binary.
+
+To capture profiles from an output directory printed by the runner, set
+`binary` to that directory's absolute `shipping`, `candidate`, or
+`candidate-reuse` path and run these commands from `internal/gateway/mcp`.
+
+```sh
+profiles=$(mktemp -d)
+GOMAXPROCS=2 "$binary" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.cpuprofile="$profiles"/codemode-cold.cpu
+GOMAXPROCS=2 "$binary" -test.run='^TestCodeCellLinearMemoryLimit$' -test.bench='^BenchmarkCodeCell$' -test.benchtime=3s -test.cpuprofile="$profiles"/codemode-warm.cpu -test.memprofile="$profiles"/codemode-warm.mem
+```
+
+### Reuse measurements
+
+December 14, 2026 on Linux amd64 (WSL2, Core i9-12900K, Go 1.27.3,
+CGO disabled, GOMAXPROCS=2, CPU affinity 4,6). Five-sample medians in ms.
+
+| Cell | Shipping | QuickJS-NG | Shipping with reuse | QuickJS-NG with reuse |
+|---|---:|---:|---:|---:|
+| First return, empty cache | 458.130 | 447.196 | 407.766 | 421.387 |
+| First return, prepared disk cache | 53.686 | 51.221 | 51.180 | 52.638 |
+| Warm return | 5.561 | 5.478 | 4.240 | 3.859 |
+| Warm catalog and two echoes | 7.554 | 6.002 | 4.660 | 4.214 |
+
+QuickJS-NG with reuse had about 9% lower warm latency than the shipping image
+with the same changes, but a 3% slower median on an empty cache. It allocated
+1,744,885 bytes per warm return and 1,780,201 per parallel cell, down from
+3,111,552 and 3,913,062 for the same image without reuse. All four MCP
+suites and both reentry tests passed. The concurrent-cell test held two
+synthetic tool calls open at once, checked both actor identities and results,
+and verified a fresh cell had no marker from either guest.
+
+The disk cache lowers first-cell latency on both engines. Its seeding cost
+is outside those timings. Wazero keys the executable cache by module and CPU
+features under a version, OS, and architecture directory. A product path
+that seeds it must generate it in a trusted process for that machine or
+verify a pinned machine-compatible asset before use. The built-in cache
+checksum detects corruption and does not establish provenance.
+
+### Size-optimized Wasm candidates
+
+The cold profile pointed to the compiler, so the same CMake and wasm-opt
+pipeline was run with `-Os` and `-Oz`. Pass the flag as the optional third
+argument to `wasm.sh`, then run `reuse.sh` with the resulting image. Both
+images declare a maximum of 1,024 Wasm pages and have the same import set as
+each other. Both MCP suites passed with reuse enabled. The bench patch and
+image selection remain in scratch modules.
+
+Five-sample medians in ms on the same host, with the two size candidates and
+the two shipping controls alternated in one run.
+
+| Cell | Shipping | Shipping with reuse | QuickJS-NG `-Os` with reuse | QuickJS-NG `-Oz` with reuse |
+|---|---:|---:|---:|---:|
+| First return, empty cache | 412.047 | 433.876 | 280.510 | 242.704 |
+| First return, prepared disk cache | 51.048 | 56.617 | 34.902 | 30.787 |
+| Warm return | 5.590 | 4.433 | 4.563 | 4.907 |
+| Warm catalog and two echoes | 6.266 | 4.779 | 4.950 | 5.330 |
+
+`-Os` with reuse is the balanced candidate. It cut the empty-cache median
+by 32% and the warm medians by 18–21% against current shipping. It was 3–4%
+slower warm than shipping with the same binding changes. The `-Oz` build
+started faster but traded away more warm time. A separate five-pair `-Oz`
+run also showed a cold reduction (222.856 ms versus 404.658 ms for current
+shipping). The `-Os` empty-cache range was 252.597–496.716 ms, including one
+slow sample. The `-Oz` range was 214.792–258.062 ms in the four-variant run.
+
+| Measured QuickJS-NG image | Bytes | SHA-256 |
+|---|---:|---|
+| `-Os` | 1,021,250 | `d3add4be835086ee5a5164467bab23ae5daa70a71cca794622c9eb9e8772b98f` |
+| `-Oz` | 926,678 | `439d320a4482720dde58be340cab089f03086a9e771a66e2bede7e2a8b918591` |
+
+The `-Os` cold profile attributed 250 ms in the cell subtree to module
+compilation, compared with 390 ms for the original shipping image. In the
+warm `-Os` profile the embedded image hash dropped out of the CPU profile,
+call-handle creation fell to 14.8% of allocated bytes, and guest linear
+memory growth accounted for 42.5%. The next warm target is memory growth and
+initialization within a fresh guest, measuring both used pages and bytes
+allocated to avoid exchanging lower churn for a higher per-cell footprint.
+
+The candidate is local qualification evidence. Production uses the pinned
+shipping binding and image. Integration still needs the binding change in a
+pinned source revision, target qualification, and a verified product
+artifact. Two fresh `wasm.sh -Os` builds produced the same 1,020,797-byte
+image with SHA-256
+`e2dd9b41060f47705e4a65dfb3600135f67ea30d54d5b0e7a6fd29426fc704ae`.
+The earlier ad hoc build used a different relative layout and yielded the
+`d3add4…` image above. Use the script's layout for reproduction and pin the
+exact selected image. Cross-host byte reproduction remains unverified.
+
+The script-built image is the selected qualification candidate. A repeat with
+that exact image and reuse enabled produced these five-pair medians in ms.
+
+| Cell | Shipping | Shipping with reuse | Script-built QuickJS-NG `-Os` with reuse |
+|---|---:|---:|---:|
+| First return, empty cache | 432.730 | 416.540 | 251.086 |
+| First return, prepared disk cache | 50.190 | 50.559 | 33.566 |
+| Warm return | 5.258 | 4.054 | 4.383 |
+| Warm catalog and two echoes | 5.792 | 4.464 | 4.671 |
+
+The selected candidate passed the MCP suite, direct reentry test, and focused
+race checks for the memory cap, concurrent cell isolation, and cancellation.
+Its empty-cache samples ranged from 243.836 to 276.241 ms, versus 406.513 to
+578.199 ms for shipping and 392.366 to 447.964 ms for shipping with reuse.

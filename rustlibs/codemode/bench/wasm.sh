@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-    echo "Usage: $0 QUICKJS_NG_CHECKOUT WASI_SDK" >&2
+opt=${3:--O3}
+if [[ $# -lt 2 || $# -gt 3 || ( $opt != -O3 && $opt != -Os && $opt != -Oz ) ]]; then
+    echo "Usage: $0 QUICKJS_NG_CHECKOUT WASI_SDK [-O3|-Os|-Oz]" >&2
     exit 2
 fi
 
@@ -27,14 +28,19 @@ git -C "$engine" archive "$revision" | tar -xf - -C "$bridge/quickjs"
 sed -i 's/js_module_loader(ctx, module_name, opaque)/js_module_loader(ctx, module_name, opaque, JS_UNDEFINED)/' "$bridge/eval.c"
 sed -i 's/JS_IsError(ctx, val)/JS_IsError(val)/' "$bridge/helpers.c"
 
+if [[ $opt != -O3 ]]; then
+    sed -i "s/-O3/$opt/g" "$bridge/qjswasm.cmake"
+fi
+
 cmake -S "$bridge/quickjs" -B "$scratch/wasm-build" \
     -DCMAKE_TOOLCHAIN_FILE="$sdk/share/cmake/wasi-sdk.cmake" \
     -DCMAKE_PROJECT_INCLUDE="$bridge/qjswasm.cmake" \
     -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
+    -DCMAKE_C_FLAGS_RELEASE="$opt -DNDEBUG" \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,--max-memory=67108864 \
     -DQJS_BUILD_LIBC=ON -DQJS_BUILD_CLI_WITH_MIMALLOC=OFF
 cmake --build "$scratch/wasm-build" --target qjswasm --parallel 2
-wasm-opt -O3 "$scratch/wasm-build/qjswasm" -o "$scratch/qjs/qjs.wasm"
+wasm-opt "$opt" "$scratch/wasm-build/qjswasm" -o "$scratch/qjs/qjs.wasm"
 sha256sum "$shipping/qjs.wasm" "$scratch/qjs/qjs.wasm"
 
 cp go.mod "$scratch/candidate.mod"

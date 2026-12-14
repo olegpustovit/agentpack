@@ -792,6 +792,66 @@ func TestWaitCellOverMCP(t *testing.T) {
 	}
 }
 
+func TestConcurrentCodeCellsKeepGuestAndToolsSeparate(t *testing.T) {
+	m, _ := testCodeServer(t)
+	ctxA := withChatActor(t, m, "cell-a")
+	ctxB := withChatActor(t, m, "cell-b")
+	reached := make(chan string, 2)
+	release := make(chan struct{})
+	cat := newCatalog()
+	cat.add(toolCatalogEntry{name: "echo", call: func(ctx context.Context, data json.RawMessage) (json.RawMessage, error) {
+		actor, _ := session.ActorFrom(ctx)
+		reached <- actor.Chat
+		select {
+		case <-release:
+			return data, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}})
+	type result struct {
+		chat string
+		out  codeExecuteOut
+	}
+	results := make(chan result, 2)
+	for _, ctx := range []context.Context{ctxA, ctxB} {
+		actor, _ := session.ActorFrom(ctx)
+		go func() {
+			cell := &codeCell{e: m.codeMode, chat: actor.Chat, ctx: ctx}
+			script := fmt.Sprintf("globalThis.cellMarker = %q; const value = await tools.echo(cellMarker); return [cellMarker, value];", actor.Chat)
+			results <- result{actor.Chat, cell.run(cat, script)}
+		}()
+	}
+	seen := make(map[string]bool)
+	for range 2 {
+		select {
+		case chat := <-reached:
+			seen[chat] = true
+		case <-ctxA.Done():
+			t.Fatal("both cells did not reach their tool calls")
+		}
+	}
+	close(release)
+	if !seen["cell-a"] || !seen["cell-b"] {
+		t.Fatalf("tool actors = %v", seen)
+	}
+	for range 2 {
+		select {
+		case got := <-results:
+			values, ok := got.out.Result.([]any)
+			if got.out.Error != "" || !ok || !slices.Equal(values, []any{got.chat, got.chat}) {
+				t.Fatalf("cell %s: %+v", got.chat, got.out)
+			}
+		case <-ctxA.Done():
+			t.Fatal("cells did not finish")
+		}
+	}
+	fresh := &codeCell{e: m.codeMode, chat: "cell-a", ctx: ctxA}
+	if out := fresh.run(cat, "return typeof cellMarker;"); out.Error != "" || out.Result != "undefined" {
+		t.Fatalf("fresh cell inherited guest state: %+v", out)
+	}
+}
+
 func TestCodeCellHardMemoryLimit(t *testing.T) {
 	m, _ := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-memory")

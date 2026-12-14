@@ -1,0 +1,100 @@
+--- a/runtime.go
++++ b/runtime.go
+@@ -19,0 +20,2 @@
++var embeddedWasmHash = sync.OnceValue(func() uint64 { return hashBytes(wasmBytes) })
++
+@@ -35,9 +37,15 @@
+-	wrt      wazero.Runtime
+-	module   api.Module
+-	malloc   api.Function
+-	free     api.Function
+-	mem      *Mem
+-	option   Option
+-	handle   *Handle
+-	context  *Context
+-	registry *ProxyRegistry
++	wrt       wazero.Runtime
++	module    api.Module
++	malloc    api.Function
++	free      api.Function
++	mem       *Mem
++	option    Option
++	handle    *Handle
++	context   *Context
++	registry  *ProxyRegistry
++	functions map[string]*cellFunction
++}
++
++type cellFunction struct {
++	fn     api.Function
++	active bool
+@@ -59,0 +68 @@
++	var currentHash uint64
+@@ -61,0 +71 @@
++		currentHash = hashBytes(qjsBytes)
+@@ -63,0 +74 @@
++		currentHash = embeddedWasmHash()
+@@ -66,3 +76,0 @@
+-	// Calculate hash of the bytes to check if we need to recompile
+-	currentHash := hashBytes(qjsBytes)
+-
+@@ -184,3 +192,4 @@
+-		option:   option,
+-		context:  &Context{Context: option.Context},
+-		registry: proxyRegistry,
++		option:    option,
++		context:   &Context{Context: option.Context},
++		registry:  proxyRegistry,
++		functions: make(map[string]*cellFunction),
+@@ -311,0 +321 @@
++	r.functions = nil
+@@ -416,3 +426,16 @@
+-	fn := r.module.ExportedFunction(name)
+-	if fn == nil {
+-		panic(fmt.Errorf("WASM function %s not found", name))
++	cached := r.functions[name]
++	if cached == nil {
++		fn := r.module.ExportedFunction(name)
++		if fn == nil {
++			panic(fmt.Errorf("WASM function %s not found", name))
++		}
++		cached = &cellFunction{fn: fn}
++		r.functions[name] = cached
++	}
++	fn := cached.fn
++	if cached.active {
++		// A host callback can reenter this export with its first call still active.
++		fn = r.module.ExportedFunction(name)
++	} else {
++		cached.active = true
++		defer func() { cached.active = false }()
+--- /dev/null
++++ b/cell_reuse_test.go
+@@ -0,0 +1,27 @@
++package qjs
++
++import "testing"
++
++func TestCellFunctionReentry(t *testing.T) {
++	SetMaxMemoryPages(1024)
++	rt, err := New(Option{CloseOnContextDone: true, NoHostFS: true, NoHostModules: true, MemoryLimit: 64 << 20})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rt.Close()
++	vm := rt.Context()
++	vm.SetFunc("nested", func(*This) (*Value, error) {
++		return vm.Eval("nested", Code("40 + 2"))
++	})
++	for range 2 {
++		value, err := vm.Eval("outer", Code("nested()"))
++		if err != nil {
++			t.Fatal(err)
++		}
++		result := value.Int32()
++		value.Free()
++		if result != 42 {
++			t.Fatalf("nested result = %d", result)
++		}
++	}
++}

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"testing"
 
 	"github.com/FourCoreLabs/qjs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/tetratelabs/wazero/api"
 )
+
+var codeCellCacheHome = flag.String("code-cell-cache-home", "", "retain the Code Mode compilation cache across benchmark processes")
 
 func TestCodeCellLinearMemoryLimit(t *testing.T) {
 	configureCodeVM()
@@ -58,6 +61,9 @@ func TestCodeCellLinearMemoryLimit(t *testing.T) {
 
 func BenchmarkCodeCell(b *testing.B) {
 	m, _ := testCodeServer(b)
+	if *codeCellCacheHome != "" {
+		m.home = *codeCellCacheHome
+	}
 	const chat = "benchmark"
 	if _, err := m.store.DB.ExecContext(b.Context(), "INSERT INTO sessions(id, tools) VALUES (?, 1)", chat); err != nil {
 		b.Fatal(err)
