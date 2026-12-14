@@ -252,6 +252,19 @@ historical proof tied to the original wire key. Mixed Go and Rust fixtures
 inject a clock-write failure after a thread binding and verify the owner and
 origin cursor roll back. After retry, the relay emits the original bytes.
 
+## Phase 2 legacy account incarnation lookup (2026-12-14)
+
+DB ABI 1.14 capability bit 24 adds op 52. The typed statement looks up the
+stored creation stamp for an unassigned account whose email and creation
+time match the incoming legacy incarnation. The apply transaction uses
+that stamp for the reset tombstone check and the persisted field clock.
+It ranks and relays the original wire stamp. Older pins use the Go query.
+
+The strict fixture compares the typed result with the stored creation stamp,
+checks that a mismatched incarnation returns no row, and verifies mixed Go
+and Rust rollback and byte-exact relay on retry. The account reset fixture
+covers delayed legacy backfills in both delivery orders.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

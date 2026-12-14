@@ -693,7 +693,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	// Legacy backfills inherit the creation stamp so they cannot outlive a reset.
 	if c.Table == "users" && c.Column == "incarnation" {
 		if id, ok := c.value.(string); ok && strings.HasPrefix(id, "legacy:") {
-			err := tx.QueryRowContext(ctx, `SELECT creation.hlc,creation.node FROM users
+			err := tx.QueryRowContext(withApplyOp(ctx, dbReadLegacyStamp), `SELECT creation.hlc,creation.node FROM users
 			JOIN field_clock AS creation ON creation."table"='users' AND creation.pk=? AND creation."column"='-row'
 			WHERE email=? AND incarnation='' AND 'legacy:'||hex(json_array(email,created_at))=?`, c.PK, c.keys[0], id).Scan(&hlc, &node)
 			if errors.Is(err, sql.ErrNoRows) {

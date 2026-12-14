@@ -65,7 +65,7 @@ type dbLibrary struct {
 	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
 	pageTransaction, collectTombstones, typedArchiveJournal                 bool
 	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
-	typedCrewThreadOwner                                                    bool
+	typedCrewThreadOwner, legacyIncarnation                                 bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -147,6 +147,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.typedFieldConflict = info.minor >= 11 && info.caps&2097152 != 0
 	lib.typedSessionOwner = info.minor >= 12 && info.caps&(1<<22) != 0
 	lib.typedCrewThreadOwner = info.minor >= 13 && info.caps&(1<<23) != 0
+	lib.legacyIncarnation = info.minor >= 14 && info.caps&(1<<24) != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -221,6 +222,7 @@ const (
 	dbReadFieldConflict   = 49
 	dbReadSessionOwner    = 50
 	dbReadCrewThreadOwner = 51
+	dbReadLegacyStamp     = 52
 )
 
 type dbConnector struct {
@@ -283,6 +285,9 @@ func (c *dbConn) typedOp(ctx context.Context) (dbStatementOp, bool) {
 	op, ok := ctx.Value(dbStatementKey{}).(dbStatementOp)
 	if op == dbReadDeferredReplay {
 		return op, c.lib.deferredReplay
+	}
+	if op == dbReadLegacyStamp {
+		return op, c.lib.legacyIncarnation
 	}
 	if op >= dbApplyMode {
 		return op, ok && c.lib.typedApply

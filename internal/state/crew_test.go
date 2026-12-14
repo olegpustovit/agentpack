@@ -285,6 +285,94 @@ func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
 	}
 }
 
+func TestNativeLegacyIncarnationMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.legacyIncarnation {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_LEGACY_INCARNATION") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native legacy incarnation lookup")
+		}
+		t.Skip("native legacy incarnation lookup unavailable")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	for _, mode := range []struct{ name, sender, receiver string }{{"go-to-native", "go", ""}, {"native-to-go", "", "go"}} {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := t.Context()
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			home, old := openBeforeCrew(t)
+			const email = "owner@example.com"
+			executeSQL(t, old, "INSERT INTO users(email,created_at) VALUES (?,54)", email)
+			site, err := old.SiteID(ctx)
+			crewOK(t, err)
+			t.Setenv("AGENTPACK_IMPL_DB", mode.receiver)
+			receiver, err := Open(t.TempDir())
+			crewOK(t, err)
+			defer receiver.Close()
+			if rejected := pullLog(t, old, receiver, site); len(rejected) != 0 {
+				t.Fatalf("initial account rejected: %v", rejected)
+			}
+			crewOK(t, old.DB.Close())
+			before, err := receiver.Replicator().Position(ctx, site)
+			crewOK(t, err)
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			sender, err := Open(home)
+			crewOK(t, err)
+			defer sender.Close()
+			wire, next, err := sender.Replicator().LogPage(ctx, site, before, 1<<20)
+			crewOK(t, err)
+			var changes []Change
+			crewOK(t, json.Unmarshal(wire, &changes))
+			if len(changes) != 1 || changes[0].Table != "users" || changes[0].Column != "incarnation" {
+				t.Fatalf("expected just the legacy backfill, got %d changes", len(changes))
+			}
+			id, err := changes[0].Value.value()
+			crewOK(t, err)
+			var creationHLC int64
+			var creationNode string
+			crewOK(t, receiver.Reader.QueryRow(`SELECT hlc,node FROM field_clock WHERE "table"='users' AND pk=? AND "column"='-row'`, changes[0].PK).Scan(&creationHLC, &creationNode))
+			if mode.receiver == "" {
+				crewOK(t, receiver.WriteTransaction(ctx, func(tx *sql.Tx) error {
+					var hlc int64
+					var node string
+					op := withDBOp(ctx, dbReadLegacyStamp)
+					crewOK(t, tx.QueryRowContext(op, "", changes[0].PK, email, id).Scan(&hlc, &node))
+					if hlc != creationHLC || node != creationNode {
+						t.Fatalf("native lookup returned stamp %d/%q, want %d/%q", hlc, node, creationHLC, creationNode)
+					}
+					if err := tx.QueryRowContext(op, "", changes[0].PK, email, "legacy:wrong").Scan(&hlc, &node); !errors.Is(err, sql.ErrNoRows) {
+						t.Fatalf("wrong incarnation should produce no row: %v", err)
+					}
+					return nil
+				}))
+			}
+			executeSQL(t, receiver, `CREATE TRIGGER reject_incarnation_clock BEFORE INSERT ON field_clock
+				WHEN NEW."table"='users' AND NEW."column"='incarnation'
+				AND (SELECT incarnation FROM users WHERE email='owner@example.com')<>''
+				BEGIN SELECT RAISE(ABORT,'incarnation clock fault'); END`)
+			if rejected, err := receiver.Replicator().ApplyLog(ctx, changes, site, next); err == nil || !strings.Contains(err.Error(), "incarnation clock fault") {
+				t.Fatalf("expected clock failure to roll back the backfill: %v %v", rejected, err)
+			}
+			var incarnation string
+			crewOK(t, receiver.Reader.QueryRow("SELECT incarnation FROM users WHERE email=?", email).Scan(&incarnation))
+			if got, err := receiver.Replicator().Position(ctx, site); incarnation != "" || err != nil || got != before {
+				t.Fatalf("rollback incarnation=%q cursor=%d want empty/%d: %v", incarnation, got, before, err)
+			}
+			executeSQL(t, receiver, "DROP TRIGGER reject_incarnation_clock")
+			if rejected, err := receiver.Replicator().ApplyLog(ctx, changes, site, next); err != nil || len(rejected) != 0 {
+				t.Fatalf("retry backfill: %v %v", rejected, err)
+			}
+			var hlc int64
+			var node string
+			crewOK(t, receiver.Reader.QueryRow(`SELECT u.incarnation,f.hlc,f.node FROM users u JOIN field_clock f
+				ON f."table"='users' AND f.pk=? AND f."column"='incarnation' WHERE u.email=?`, changes[0].PK, email).Scan(&incarnation, &hlc, &node))
+			if incarnation != id || hlc != creationHLC || node != creationNode {
+				t.Fatalf("backfill incarnation=%q stamp=%d/%q, want %q at %d/%q", incarnation, hlc, node, id, creationHLC, creationNode)
+			}
+			if relayed, after, err := receiver.Replicator().LogPage(ctx, site, before, 1<<20); err != nil || after != next || !bytes.Equal(relayed, wire) {
+				t.Fatalf("backfill relay changed the wire, next=%d want=%d: %v", after, next, err)
+			}
+		})
+	}
+}
+
 func TestCrewOfflineUpgradeAfterAccountReset(t *testing.T) {
 	ctx := t.Context()
 	mainHome, oldMain := openBeforeCrew(t)

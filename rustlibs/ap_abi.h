@@ -223,6 +223,13 @@ typedef struct {
    owner, the originating site's binding, or a competing legacy adoption
    with historical proof. Return one byte (0 reject, 1 allow) and the
    standard error frame. The caller validates the wire and rolls back on error.
+   DB ABI 1.14 capability bit 24 advertises op 52 in the replication writer
+   transaction. Prepare it with one empty buffer, then bind the wire key
+   blob, decoded email key, and incoming legacy incarnation using op 5.
+   Step with op 6. The result is the creation HLC and node for the matching
+   unassigned account, or no rows. The caller uses the creation stamp for
+   the tombstone check and field clock while retaining the original wire
+   stamp for ranking and relay. Finalize the prepared statement as usual.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

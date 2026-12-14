@@ -41,6 +41,9 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
         31 => "UPDATE event_clock SET visibility=? WHERE pk=?",
         41 => "SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
                FROM sync_deferred d JOIN sync_batches b ON b.origin=d.peer AND b.seq=d.version ORDER BY d.id",
+        52 => r#"SELECT creation.hlc,creation.node FROM main.users
+               JOIN main.field_clock AS creation ON creation."table"='users' AND creation.pk=? AND creation."column"='-row'
+               WHERE email=? AND incarnation='' AND 'legacy:'||hex(json_array(email,created_at))=?"#,
         _ => return None,
     })
 }
