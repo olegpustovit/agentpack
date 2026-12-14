@@ -5,6 +5,55 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+const OP_LAUNCH: u32 = 5;
+const OP_LOGIN: u32 = 6;
+const OP_ACCOUNT: u32 = 7;
+const OP_CHILD_UPDATES: u32 = 8;
+const OP_CODE_MODE_TOOLS: u32 = 9;
+
+fn boolean(value: &[u8]) -> Option<bool> {
+    match value {
+        b"true" => Some(true),
+        b"false" => Some(false),
+        _ => None,
+    }
+}
+
+fn launch_policy(
+    major: &[u8],
+    alternate: bool,
+    yolo: bool,
+    code_mode: bool,
+) -> Option<&'static [u8]> {
+    let (config_dir, read_pack, merge_skills) = match major {
+        b"0" => (true, alternate, false),
+        b"1" => (false, true, false),
+        b"2" => (false, alternate, true),
+        _ => return None,
+    };
+    let inline = read_pack || yolo || code_mode;
+    let flags = (config_dir as usize)
+        | ((read_pack as usize) << 1)
+        | ((inline as usize) << 2)
+        | ((merge_skills as usize) << 3);
+    Some(&b"0123456789abcdef"[flags..=flags])
+}
+
+fn login_policy(major: &[u8], provider: &[u8]) -> Option<&'static [u8]> {
+    let output: &[u8] = match (major, provider) {
+        (b"2", b"openai") => b"url\0ogin method\0\0auth\0login",
+        (b"2", b"github-copilot") => b"device\0ogin method\0GitHub deployment type\0auth\0login",
+        (b"2", b"xai") => b"device\0ogin method\0\0auth\0login",
+        (b"0" | b"1" | b"-1", b"openai") => b"url\0ogin method\0\0auth\0login\0--provider",
+        (b"0" | b"1" | b"-1", b"github-copilot") => {
+            b"device\0ogin method\0GitHub deployment type\0auth\0login\0--provider"
+        }
+        (b"0" | b"1" | b"-1", b"xai") => b"device\0ogin method\0\0auth\0login\0--provider",
+        _ => return None,
+    };
+    Some(output)
+}
+
 /// # Safety
 /// `out` must be null or writable for one ABI record.
 #[no_mangle]
@@ -12,7 +61,10 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(ap_abi::info()) };
+    let mut info = ap_abi::info();
+    info.abi_minor = 1;
+    info.caps = 0b11111;
+    unsafe { out.write(info) };
     ERR_OK
 }
 
@@ -64,6 +116,35 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
             .zip([b"0", b"1", b"2", b"3"])
             .find_map(|(arg, index)| (arg.len != 0).then_some(index))
             .unwrap_or(b"-"),
+        (OP_LAUNCH, [major, alternate, yolo, code_mode]) => {
+            let [alternate, yolo, code_mode] =
+                [alternate, yolo, code_mode].map(|field| boolean(unsafe { input_bytes(field) }));
+            let [Some(alternate), Some(yolo), Some(code_mode)] = [alternate, yolo, code_mode]
+            else {
+                return ERR_UNSUPPORTED;
+            };
+            let Some(policy) =
+                launch_policy(unsafe { input_bytes(major) }, alternate, yolo, code_mode)
+            else {
+                return ERR_UNSUPPORTED;
+            };
+            policy
+        }
+        (OP_LOGIN, [major, provider]) => {
+            let Some(policy) = login_policy(unsafe { input_bytes(major) }, unsafe {
+                input_bytes(provider)
+            }) else {
+                return ERR_UNSUPPORTED;
+            };
+            policy
+        }
+        (OP_ACCOUNT, []) => b"15s\0auth\0list\0--format\0json",
+        (OP_CHILD_UPDATES, [array]) => match boolean(unsafe { input_bytes(array) }) {
+            Some(true) => b"collect",
+            Some(false) => b"drop",
+            None => return ERR_UNSUPPORTED,
+        },
+        (OP_CODE_MODE_TOOLS, []) => b"bash\0read\0glob\0grep\0list\0edit",
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -103,6 +184,14 @@ fn warm_calls_do_not_allocate() {
         (2, &[input(b"2")]),
         (3, &[]),
         (4, &[input(b""), input(b""), input(b"id"), input(b"other")]),
+        (
+            OP_LAUNCH,
+            &[input(b"2"), input(b"true"), input(b"false"), input(b"true")],
+        ),
+        (OP_LOGIN, &[input(b"1"), input(b"github-copilot")]),
+        (OP_ACCOUNT, &[]),
+        (OP_CHILD_UPDATES, &[input(b"true")]),
+        (OP_CODE_MODE_TOOLS, &[]),
     ] {
         let mut call = || unsafe {
             libap_harness_opencode_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +33,54 @@ func New() base.Harness {
 	}}
 }
 
+type planCall func(uint32, ...string) []string
+
 var nativePlan = base.NativePlanFor(base.OpenCode)
 
+const (
+	opLaunch        uint32 = 5
+	opLogin         uint32 = 6
+	opAccount       uint32 = 7
+	opChildUpdates  uint32 = 8
+	opCodeModeTools uint32 = 9
+)
+
+const (
+	setConfigDir = 1 << iota
+	readPackConfig
+	setInlineConfig
+	mergeInlineSkills
+)
+
+func launchPolicy(major int, alternate, yolo, codeMode bool, plan planCall) uint64 {
+	if fields := plan(opLaunch, strconv.Itoa(major), strconv.FormatBool(alternate), strconv.FormatBool(yolo), strconv.FormatBool(codeMode)); len(fields) == 1 {
+		if flags, err := strconv.ParseUint(fields[0], 16, 4); err == nil {
+			return flags
+		}
+	}
+	var flags uint64
+	if major != 1 && major != 2 {
+		flags |= setConfigDir
+	}
+	if major == 1 || alternate {
+		flags |= readPackConfig
+	}
+	if flags&readPackConfig != 0 || yolo || codeMode {
+		flags |= setInlineConfig
+	}
+	if major == 2 {
+		flags |= mergeInlineSkills
+	}
+	return flags
+}
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
-	if nativeMajor() < 0 {
+	return launchWithPlan(ctx, nativePlan)
+}
+
+func launchWithPlan(ctx base.LaunchContext, plan planCall) (*exec.Cmd, func() error, error) {
+	major := nativeMajor()
+	if major < 0 {
 		return nil, nil, fmt.Errorf("unsupported OpenCode major version; use a tested OpenCode 1 or 2 release")
 	}
 	root, err := StagingDir(ctx.ProjectRoot, ctx.Mode.Name())
@@ -47,19 +92,20 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 		return nil, nil, err
 	}
 	command := exec.Command(binary, ctx.Arguments...)
-	major := nativeMajor()
-	flags := nativePlan(1)
+	configPath := packConfigPathForMajor(root, major)
+	policy := launchPolicy(major, configPath != filepath.Join(root, "opencode.json"), ctx.Yolo, ctx.CodeMode, plan)
+	flags := plan(1)
 	if len(flags) != 2 {
 		flags = []string{"OPENCODE_CONFIG_DIR=", "OPENCODE_CONFIG_CONTENT="}
 	}
 	command.Env = os.Environ()
-	if major != 1 && major != 2 {
+	if policy&setConfigDir != 0 {
 		command.Env = append(command.Env, flags[0]+root)
 	}
-	if ctx.Yolo || ctx.CodeMode || major == 1 || packConfigPath(root) != filepath.Join(root, "opencode.json") {
+	if policy&setInlineConfig != 0 {
 		value := make(map[string]any)
-		if major == 1 || packConfigPath(root) != filepath.Join(root, "opencode.json") {
-			data, err := os.ReadFile(packConfigPath(root))
+		if policy&readPackConfig != 0 {
+			data, err := os.ReadFile(configPath)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -110,7 +156,7 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 			if user == nil {
 				return nil, nil, fmt.Errorf("OPENCODE_CONFIG_CONTENT must be an object")
 			}
-			if major == 2 {
+			if policy&mergeInlineSkills != 0 {
 				mergeSkills(value, user)
 			}
 			mergeInline(value, user)
@@ -126,7 +172,11 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			value["permission"] = codeModePermission(value["permission"], slices.Collect(maps.Keys(servers)))
+			tools := plan(opCodeModeTools)
+			if len(tools) == 0 {
+				tools = codeModeReplaced
+			}
+			value["permission"] = codeModePermission(value["permission"], slices.Collect(maps.Keys(servers)), tools)
 		}
 		content, err := json.Marshal(value)
 		if err != nil {
@@ -140,7 +190,7 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	}
 	// OpenCode gives its model the lsp tool only with this variable set;
 	// a package's language servers are staged so that the agent uses them.
-	if _, set := os.LookupEnv("OPENCODE_EXPERIMENTAL_LSP_TOOL"); !set && stagesLSP(packConfigPath(root)) {
+	if _, set := os.LookupEnv("OPENCODE_EXPERIMENTAL_LSP_TOOL"); !set && stagesLSP(configPath) {
 		command.Env = append(command.Env, "OPENCODE_EXPERIMENTAL_LSP_TOOL=true")
 	}
 	return command, base.Done, nil
@@ -420,10 +470,14 @@ func stagesLSP(path string) bool {
 }
 
 func packConfigPath(root string) string {
-	if nativeMajor() == 2 {
+	return packConfigPathForMajor(root, nativeMajor())
+}
+
+func packConfigPathForMajor(root string, major int) string {
+	if major == 2 {
 		return filepath.Join(root, "agentpack-config.json")
 	}
-	if nativeMajor() == 1 && os.Getenv("OPENCODE_CONFIG_DIR") != "" {
+	if major == 1 && os.Getenv("OPENCODE_CONFIG_DIR") != "" {
 		home, err := os.UserHomeDir()
 		if err == nil {
 			global, err := userConfigRoot(home, 1)
@@ -558,7 +612,7 @@ var openCodeMCPName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 // codeModePermission denies the replaced tools and the MCP servers scripts reach, on top of the
 // configured permission (a single action or an object of rules, where the last match wins).
-func codeModePermission(configured any, servers []string) map[string]any {
+func codeModePermission(configured any, servers, tools []string) map[string]any {
 	permission, ok := configured.(map[string]any)
 	if !ok {
 		permission = map[string]any{}
@@ -566,7 +620,7 @@ func codeModePermission(configured any, servers []string) map[string]any {
 			permission["*"] = action
 		}
 	}
-	for _, tool := range codeModeReplaced {
+	for _, tool := range tools {
 		permission[tool] = "deny"
 	}
 	for _, server := range servers {

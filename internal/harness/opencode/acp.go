@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"strconv"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
@@ -9,23 +10,27 @@ import (
 const childSessionUpdatesMeta = "opencode/child-session-updates"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	plan := nativePlan(3)
-	if len(plan) != 2 {
-		plan = []string{"acp", childSessionUpdatesMeta}
+	return acpLaunchWithPlan(ctx, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, plan planCall) (base.ACPLaunch, error) {
+	fields := plan(3)
+	if len(fields) != 2 {
+		fields = []string{"acp", childSessionUpdatesMeta}
 	}
-	ctx.Arguments = plan[:1]
-	command, finish, err := launch(ctx)
+	ctx.Arguments = fields[:1]
+	command, finish, err := launchWithPlan(ctx, plan)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: func(line []byte) base.AgentAdaptResult { return adaptAgentLineWithMeta(line, plan[1]) }}, nil
+	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: func(line []byte) base.AgentAdaptResult { return adaptAgentLineWithMeta(line, fields[1], plan) }}, nil
 }
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	return adaptAgentLineWithMeta(line, childSessionUpdatesMeta)
+	return adaptAgentLineWithMeta(line, childSessionUpdatesMeta, nativePlan)
 }
 
-func adaptAgentLineWithMeta(line []byte, metaKey string) base.AgentAdaptResult {
+func adaptAgentLineWithMeta(line []byte, metaKey string, plan planCall) base.AgentAdaptResult {
 	var envelope struct {
 		Method string         `json:"method"`
 		Params map[string]any `json:"params"`
@@ -41,8 +46,12 @@ func adaptAgentLineWithMeta(line []byte, metaKey string) base.AgentAdaptResult {
 	if !ok {
 		return base.AgentAdaptResult{}
 	}
-	items, ok := raw.([]any)
-	if !ok {
+	items, array := raw.([]any)
+	drop := !array
+	if decision := plan(opChildUpdates, strconv.FormatBool(array)); len(decision) == 1 {
+		drop = decision[0] == "drop"
+	}
+	if drop {
 		return base.AgentAdaptResult{Forward: []byte{}}
 	}
 	var log []base.LogKind
@@ -51,7 +60,7 @@ func adaptAgentLineWithMeta(line []byte, metaKey string) base.AgentAdaptResult {
 		if !ok {
 			continue
 		}
-		groupID := groupedToolID(row)
+		groupID := groupedToolID(row, plan)
 		if groupID == "" {
 			continue
 		}
@@ -81,12 +90,12 @@ func adaptAgentLineWithMeta(line []byte, metaKey string) base.AgentAdaptResult {
 	return base.AgentAdaptResult{Forward: forward, Log: log}
 }
 
-func groupedToolID(row map[string]any) string {
+func groupedToolID(row map[string]any, plan planCall) string {
 	ids := make([]string, 4)
 	for i, key := range []string{"groupId", "groupedId", "groupedToolCallId", "toolCallId"} {
 		ids[i], _ = row[key].(string)
 	}
-	if result := nativePlan(4, ids...); len(result) == 1 && len(result[0]) == 1 {
+	if result := plan(4, ids...); len(result) == 1 && len(result[0]) == 1 {
 		index := result[0][0]
 		if index == '-' {
 			return ""

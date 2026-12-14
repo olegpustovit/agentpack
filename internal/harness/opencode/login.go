@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,10 @@ var deviceCode = regexp.MustCompile(`\b[A-Z0-9]{4}-[A-Z0-9]{4}\b`)
 // Account lists the providers OpenCode holds credentials for: v2 reports them as JSON, v1 keeps
 // them as the keys of its auth.json.
 func Account(ctx context.Context) base.Account {
+	return accountWithPlan(ctx, nativePlan)
+}
+
+func accountWithPlan(ctx context.Context, plan planCall) base.Account {
 	account, exe := base.ProbeAccount(base.OpenCode)
 	if !account.Installed {
 		return account
@@ -39,7 +44,13 @@ func Account(ctx context.Context) base.Account {
 	var providers []string
 	switch nativeMajor() {
 	case 2:
-		result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: []string{"auth", "list", "--format", "json"}, Timeout: 15 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
+		probe := base.ProbePlan{Executable: exe, Argv: []string{"auth", "list", "--format", "json"}, Timeout: 15 * time.Second, Categories: []string{"auth"}, WriteScope: "none"}
+		if fields := plan(opAccount); len(fields) == 5 {
+			if timeout, err := time.ParseDuration(fields[0]); err == nil && timeout > 0 {
+				probe.Timeout, probe.Argv = timeout, fields[1:]
+			}
+		}
+		result, err := base.RunProbe(ctx, probe)
 		if err != nil {
 			account.Error = err.Error()
 			return account
@@ -82,6 +93,10 @@ func CredentialFile() string {
 // address is pasted (and replayed on the machine); Copilot and xAI (SuperGrok) are device codes.
 // Anthropic is absent: OpenCode 1.19 takes only an API key for it.
 func Login(method string) (base.LoginFlow, error) {
+	return loginWithPlan(method, nativePlan)
+}
+
+func loginWithPlan(method string, plan planCall) (base.LoginFlow, error) {
 	if !slices.ContainsFunc(LoginMethods, func(provider base.LoginMethod) bool { return provider.ID == method }) {
 		return base.LoginFlow{}, fmt.Errorf("choose a provider to sign OpenCode in to")
 	}
@@ -89,34 +104,46 @@ func Login(method string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	major := nativeMajor()
+	fields := loginPolicy(nativeMajor(), method, plan)
+	flow := base.LoginFlow{
+		Command: exec.Command(exe, append(fields[3:], method)...),
+		Answers: []base.LoginAnswer{{Screen: fields[1], Keys: "\r"}},
+	}
+	if fields[2] != "" {
+		flow.Answers = append(flow.Answers, base.LoginAnswer{Screen: fields[2], Keys: "\r"})
+	}
+	if fields[0] == "url" {
+		flow.Input = "url"
+	} else {
+		flow.Code = deviceCode
+	}
+	return flow, nil
+}
+
+func loginPolicy(major int, method string, plan planCall) []string {
+	if fields := plan(opLogin, strconv.Itoa(major), method); len(fields) >= 5 {
+		return fields
+	}
 	version := "1"
 	if major == 2 {
 		version = "2"
 	}
-	arguments := nativePlan(2, version)
+	arguments := plan(2, version)
 	if len(arguments) < 2 {
 		arguments = []string{"auth", "login"}
 		if major != 2 {
 			arguments = append(arguments, "--provider")
 		}
 	}
-	arguments = append(arguments, method)
-	flow := base.LoginFlow{
-		Command: exec.Command(exe, arguments...),
-		// v1 asks "Login method", v2 "Select login method".
-		Answers: []base.LoginAnswer{{Screen: "ogin method", Keys: "\r"}},
-	}
+	// v1 asks "Login method", v2 "Select login method".
+	fields := []string{"device", "ogin method", ""}
 	switch method {
 	case "openai":
-		flow.Input = "url"
+		fields[0] = "url"
 	case "github-copilot":
-		flow.Answers = append(flow.Answers, base.LoginAnswer{Screen: "GitHub deployment type", Keys: "\r"})
-		flow.Code = deviceCode
-	case "xai":
-		flow.Code = deviceCode
+		fields[2] = "GitHub deployment type"
 	}
-	return flow, nil
+	return append(fields, arguments...)
 }
 
 // oauthEntry is one OAuth provider in OpenCode's auth.json.
