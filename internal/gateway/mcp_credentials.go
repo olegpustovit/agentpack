@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -714,7 +713,8 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 		return secrets, nil
 	}
 	if gitOnly && len(named) == 0 && !masks {
-		return g.agentGitSecrets(ctx, info)
+		err := g.addAgentGitSecrets(ctx, info, &secrets)
+		return secrets, err
 	}
 	credentials, err := g.listMCPCredentials(ctx, owner.User)
 	if err != nil {
@@ -745,38 +745,26 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 	if !gitOnly || masks {
 		g.addProjectSecrets(ctx, info, &secrets)
 	}
-	git, err := g.agentGitSecrets(ctx, info)
-	if err != nil {
+	if err := g.addAgentGitSecrets(ctx, info, &secrets); err != nil {
 		_, event := obs.Start(ctx, "git_identity", "agent_env")
 		event.Set("session_id", id)
 		event.Fail(err)
 		event.End()
 	}
-	if len(git.Env) != 0 {
-		if secrets.Env == nil {
-			secrets.Env = make(map[string]string, len(git.Env))
-		}
-		for name := range secrets.Env {
-			if _, overridden := git.Env[strings.ToUpper(name)]; overridden {
-				delete(secrets.Env, name)
-			}
-		}
-		maps.Copy(secrets.Env, git.Env)
-		secrets.Credentials = append(secrets.Credentials, git.Credentials...)
-	}
 	return secrets, nil
 }
 
-func (g *Gateway) agentGitSecrets(ctx context.Context, info session.SessionInfo) (network.AgentSecrets, error) {
+func (g *Gateway) addAgentGitSecrets(ctx context.Context, info session.SessionInfo, secrets *network.AgentSecrets) error {
 	resolved, identity, err := g.resolveGitIdentity(ctx, info.StartedBy.User, info, false)
 	if err != nil || identity.ID == "" {
-		return network.AgentSecrets{}, err
+		return err
 	}
 	env, err := gitIdentityEnv(ctx, g.options.Home, info.Directory, resolved.Remote, identity)
 	if err != nil {
-		return network.AgentSecrets{}, err
+		return err
 	}
-	return network.AgentSecrets{Env: env, Credentials: []string{identity.ID}}, nil
+	secrets.SetGitEnvironment(identity.ID, env)
+	return nil
 }
 
 func credentialFailure(w http.ResponseWriter, r *http.Request, err error) {

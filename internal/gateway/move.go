@@ -849,7 +849,9 @@ func (g *Gateway) moveGitHubToken(ctx context.Context, from, account string, off
 	}
 	info.ProjectOrigin = network.ResolveProjectOrigin(ctx, offer.Origin)
 	_, identity, err := g.resolveGitIdentity(ctx, account, info, false)
-	return identity.Secret.GHToken, err
+	var token string
+	identity.Material.Token.Use(func(value string) { token = value })
+	return token, err
 }
 
 // moveProject reuses a checkout, clones with the account's credentials, or initializes a repository

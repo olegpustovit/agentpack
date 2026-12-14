@@ -22,6 +22,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -338,6 +339,18 @@ type AgentSecrets struct {
 	Credentials []string          `json:"credentials,omitempty"`
 	// Masked names the Vault variables whose values code mode commands redact from their output.
 	Masked []string `json:"masked,omitempty"`
+	git    native.GitProcessEnvironment
+}
+
+func (s *AgentSecrets) SetGitEnvironment(id string, env native.GitProcessEnvironment) {
+	s.git = env
+	s.Credentials = append(s.Credentials, id)
+}
+
+func (s AgentSecrets) MarshalJSON() ([]byte, error) {
+	type wire AgentSecrets
+	s.Env = s.git.Merge(s.Env)
+	return json.Marshal(wire(s))
 }
 
 // agentSecretEnvironment asks the local gateway for the shared secrets of the account that started

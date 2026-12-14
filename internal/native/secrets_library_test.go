@@ -58,6 +58,8 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
 	t.Run("native agent sign-in and Go delivery", func(t *testing.T) { checkAgentSignInDelivery(t, native, SecretCodec{}) })
 	t.Run("Go agent sign-in and native delivery", func(t *testing.T) { checkAgentSignInDelivery(t, SecretCodec{}, native) })
+	t.Run("native Git identity and Go delivery", func(t *testing.T) { checkGitIdentityDelivery(t, native, SecretCodec{}) })
+	t.Run("Go Git identity and native delivery", func(t *testing.T) { checkGitIdentityDelivery(t, SecretCodec{}, native) })
 	t.Run("installed pin and Go rollback", func(t *testing.T) {
 		home := filepath.Dir(manifest)
 		t.Setenv("AGENTPACK_HOME", home)

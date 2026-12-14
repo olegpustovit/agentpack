@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -105,10 +106,21 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 	}
 	_, selected, err := peer.resolveGitIdentity(ctx, account, session.SessionInfo{GitIdentity: &legacy.ID}, false)
 	check(err)
-	if selected.Secret.GHToken != "fake-legacy-github-token" {
+	if selected.Material.Token.Digest() != native.NewGitHubToken("fake-legacy-github-token").Digest() {
 		t.Fatal("an unrelated sealed row prevented explicit legacy selection")
 	}
 	provisionVaultFixture(t, peerHome, key)
+	actor := session.BrowserActor(account)
+	check(session.UpsertSession(ctx, peer.store.DB, session.SessionInfo{ID: "sealed-git-delivery", Transport: "acp", StartedBy: &actor, GitIdentity: &sealed.ID}))
+	checkPeerDelivery := func(want string) {
+		t.Helper()
+		var delivered network.AgentSecrets
+		localCall(t, peerHome, http.MethodGet, "/api/sessions/sealed-git-delivery/agent-env?git=1", nil, &delivered)
+		if delivered.Env["GH_TOKEN"] != want || delivered.Env["GIT_SSH_COMMAND"] == "" || !slices.Equal(delivered.Credentials, []string{sealed.ID}) {
+			t.Fatal("local worker did not receive the replicated Git identity")
+		}
+	}
+	checkPeerDelivery("fake-first-github-token")
 	read := func(g *Gateway) state.GitIdentity {
 		t.Helper()
 		row, err := g.gitCredentials().GitIdentity(ctx, account, sealed.ID)
@@ -147,6 +159,7 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 	}
 	relayVaultFixture(t, source, peer, &sourceCursor, "git_identities", inspect)
 	raw(peer, 3, 3, true)
+	checkPeerDelivery("fake-newer-github-token")
 	if read(peer).Secret.GHToken != "fake-newer-github-token" {
 		t.Fatal("stale Git generation won")
 	}

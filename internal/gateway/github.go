@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -164,7 +165,7 @@ func validGitBranch(branch string) bool {
 }
 
 func validGitHubToken(token string) bool {
-	return token != "" && !strings.ContainsAny(token, "\r\n\x00")
+	return native.NewGitHubToken(token).Valid()
 }
 
 func (g *Gateway) gitHubBaseURL() string {
@@ -228,37 +229,35 @@ func writeGitHubError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func redactToken(value, token string) string {
-	if token != "" {
-		value = strings.ReplaceAll(value, token, "[redacted]")
-		encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-		value = strings.ReplaceAll(value, encoded, "[redacted]")
-	}
-	return fmt.Sprint(obs.Redact(value))
+	return fmt.Sprint(obs.Redact(native.NewGitHubToken(token).Redact(value)))
 }
 
 func (g *Gateway) gitHubGet(ctx context.Context, token, path, operation string, out any) (http.Header, error) {
+	return g.gitHubGetAuthorized(ctx, native.NewGitHubToken(token), path, operation, out)
+}
+
+func (g *Gateway) gitHubGetAuthorized(ctx context.Context, token native.GitHubToken, path, operation string, out any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.gitHubBaseURL()+path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("GitHub could not %s: %w", operation, err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "agentpack")
 
-	resp, err := gitHubHTTPClient.Do(req)
+	resp, err := token.Do(gitHubHTTPClient, req)
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return nil, fmt.Errorf("GitHub could not %s: %s", operation, redactToken(err.Error(), token))
+		return nil, fmt.Errorf("GitHub could not %s: %s", operation, fmt.Sprint(obs.Redact(token.Redact(err.Error()))))
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, gitHubMaxBodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("GitHub could not %s: %s", operation, redactToken(err.Error(), token))
+		return nil, fmt.Errorf("GitHub could not %s: %s", operation, fmt.Sprint(obs.Redact(token.Redact(err.Error()))))
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		var payload struct {
@@ -269,7 +268,7 @@ func (g *Gateway) gitHubGet(ctx context.Context, token, path, operation string, 
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return nil, &gitHubAPIError{status: resp.StatusCode, operation: operation, message: redactToken(msg, token)}
+		return nil, &gitHubAPIError{status: resp.StatusCode, operation: operation, message: fmt.Sprint(obs.Redact(token.Redact(msg)))}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return nil, fmt.Errorf("GitHub returned invalid data when attempting to %s", operation)
@@ -298,17 +297,17 @@ func (g *Gateway) serveGitHubAccounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := g.gitCredentials().GitIdentities(r.Context(), account)
+	rows, err := g.store.Credentials().GitIdentitiesForDelivery(r.Context(), account, g.gitIdentityDeliveryReader(account))
 	if err != nil {
 		writeGitHubError(w, r, err)
 		return
 	}
 	accounts := make([]gitHubAccountInfo, 0, len(rows))
 	for _, row := range rows {
-		if !validGitHubToken(row.Secret.GHToken) {
+		if !row.Material.Token.Valid() {
 			continue
 		}
-		login, owners := g.gitHubOwners(r.Context(), row)
+		login, owners := g.gitHubOwners(r.Context(), row.ID, row.Material.Login, row.Material.Token)
 		accounts = append(accounts, gitHubAccountInfo{
 			ID:     row.ID,
 			Login:  login,
@@ -321,9 +320,8 @@ func (g *Gateway) serveGitHubAccounts(w http.ResponseWriter, r *http.Request) {
 	}{Accounts: accounts})
 }
 
-func (g *Gateway) gitHubOwners(ctx context.Context, identity state.GitIdentity) (string, []string) {
-	token := identity.Secret.GHToken
-	key := gitHubOwnerKey{identity: identity.ID, tokenHash: sha256.Sum256([]byte(token))}
+func (g *Gateway) gitHubOwners(ctx context.Context, id, login string, token native.GitHubToken) (string, []string) {
+	key := gitHubOwnerKey{identity: id, tokenHash: token.Digest()}
 	now := g.wallNow()
 
 	g.gitHubCache.mu.Lock()
@@ -333,12 +331,11 @@ func (g *Gateway) gitHubOwners(ctx context.Context, identity state.GitIdentity) 
 		return entry.login, slices.Clone(entry.owners)
 	}
 
-	login := identity.Secret.GHLogin
 	if login == "" {
 		var user struct {
 			Login string `json:"login"`
 		}
-		if _, err := g.gitHubGet(ctx, token, "/user", "read the GitHub user", &user); err == nil {
+		if _, err := g.gitHubGetAuthorized(ctx, token, "/user", "read the GitHub user", &user); err == nil {
 			login = user.Login
 		} else if ctx.Err() == nil {
 			if event := obs.From(ctx); event != nil {
@@ -367,7 +364,7 @@ func (g *Gateway) gitHubOwners(ctx context.Context, identity state.GitIdentity) 
 		var orgs []struct {
 			Login string `json:"login"`
 		}
-		header, err := g.gitHubGet(ctx, token, fmt.Sprintf("/user/orgs?per_page=100&page=%d", page), "list GitHub organizations", &orgs)
+		header, err := g.gitHubGetAuthorized(ctx, token, fmt.Sprintf("/user/orgs?per_page=100&page=%d", page), "list GitHub organizations", &orgs)
 		if err != nil {
 			fetchErr = err
 			if ctx.Err() == nil {

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 // GitIdentity is an account's Git author and sign-in. Its secret is one renewed replication cell.
@@ -94,6 +96,51 @@ func (c Credentials) GitIdentity(ctx context.Context, account, id string) (GitId
 
 func (c Credentials) GitIdentities(ctx context.Context, account string) ([]GitIdentity, error) {
 	return c.gitIdentities(ctx, account, false)
+}
+
+type GitIdentityDelivery struct {
+	ID, Label, Name, Email string
+	Material               native.GitIdentityDelivery
+}
+
+const gitDeliverySelect = "SELECT id,label,name,email,secret," + gitIdentitySealed + " FROM git_identities WHERE account=?"
+
+func scanGitIdentityDelivery(row interface{ Scan(...any) error }, open func(string, []byte) (native.GitIdentityDelivery, error)) (GitIdentityDelivery, error) {
+	var identity GitIdentityDelivery
+	var value []byte
+	var sealed bool
+	if err := row.Scan(&identity.ID, &identity.Label, &identity.Name, &identity.Email, &value, &sealed); err != nil {
+		return identity, err
+	}
+	var err error
+	if sealed {
+		identity.Material, err = open(identity.ID, value)
+	} else {
+		defer clear(value)
+		identity.Material, err = native.DecodeLegacyGitDelivery(value)
+	}
+	return identity, err
+}
+
+func (c Credentials) GitIdentityForDelivery(ctx context.Context, account, id string, open func(string, []byte) (native.GitIdentityDelivery, error)) (GitIdentityDelivery, error) {
+	return scanGitIdentityDelivery(c.s.Reader.QueryRowContext(ctx, gitDeliverySelect+" AND id=?", account, id), open)
+}
+
+func (c Credentials) GitIdentitiesForDelivery(ctx context.Context, account string, open func(string, []byte) (native.GitIdentityDelivery, error)) ([]GitIdentityDelivery, error) {
+	rows, err := c.s.Reader.QueryContext(ctx, gitDeliverySelect+" ORDER BY created_at,id", account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var identities []GitIdentityDelivery
+	for rows.Next() {
+		identity, err := scanGitIdentityDelivery(rows, open)
+		if err != nil {
+			return nil, err
+		}
+		identities = append(identities, identity)
+	}
+	return identities, rows.Err()
 }
 
 // GitIdentityMetadata and GitIdentitiesMetadata read public fields without needing the key.

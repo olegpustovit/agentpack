@@ -26,6 +26,27 @@ func gitIdentityRecord(account, id string) native.SecretRecord {
 	return native.SecretRecord{Table: "git_identities", Account: account, Row: id}
 }
 
+func (g *Gateway) gitIdentityDeliveryReader(account string) func(string, []byte) (native.GitIdentityDelivery, error) {
+	return func(id string, value []byte) (native.GitIdentityDelivery, error) {
+		var cell sealedGitIdentity
+		if json.Unmarshal(value, &cell) != nil {
+			return native.GitIdentityDelivery{}, errors.New("invalid sealed git identity")
+		}
+		if cell.Format != vaultSealFormat || cell.Revision == 0 {
+			return native.GitIdentityDelivery{}, errors.New("invalid sealed credential format or revision")
+		}
+		record := gitIdentityRecord(account, id)
+		record.Revision = cell.Revision
+		var delivery native.GitIdentityDelivery
+		err := g.withVaultReader(func(codec vaultCodec) error {
+			var err error
+			delivery, err = codec.codec.OpenGitIdentityDelivery(record, codec.key, cell.Payload, cell.Generation)
+			return err
+		})
+		return delivery, err
+	}
+}
+
 func openSealedGitIdentity(codec vaultCodec, account, id string, value []byte) (state.GitIdentitySecret, error) {
 	var cell sealedGitIdentity
 	var secret state.GitIdentitySecret

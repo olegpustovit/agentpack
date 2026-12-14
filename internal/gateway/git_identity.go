@@ -7,23 +7,20 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"net/mail"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"golang.org/x/crypto/ssh"
@@ -268,17 +265,17 @@ func (g *Gateway) gitIdentityRemote(ctx context.Context, account, dir string) (s
 }
 
 // Probe organization membership only after checking explicit bindings and personal owners.
-func (g *Gateway) gitIdentityForGitHubOwner(ctx context.Context, identities []state.GitIdentity, owner, alias string) state.GitIdentity {
+func (g *Gateway) gitIdentityForGitHubOwner(ctx context.Context, identities []state.GitIdentityDelivery, owner, alias string) state.GitIdentityDelivery {
 	for _, identity := range identities {
-		if strings.EqualFold(owner, identity.Secret.GHLogin) && validGitHubToken(identity.Secret.GHToken) {
+		if strings.EqualFold(owner, identity.Material.Login) && identity.Material.Token.Valid() {
 			return identity
 		}
 	}
-	var byAlias state.GitIdentity
+	var byAlias state.GitIdentityDelivery
 	for _, identity := range identities {
-		if slices.Contains(identity.Secret.GHSSHAliases, alias) && validGitHubToken(identity.Secret.GHToken) {
+		if slices.Contains(identity.Material.Aliases, alias) && identity.Material.Token.Valid() {
 			if byAlias.ID != "" {
-				byAlias = state.GitIdentity{}
+				byAlias = state.GitIdentityDelivery{}
 				break
 			}
 			byAlias = identity
@@ -293,20 +290,20 @@ func (g *Gateway) gitIdentityForGitHubOwner(ctx context.Context, identities []st
 	probes.SetLimit(4)
 	matches := make([]bool, len(identities))
 	for i, identity := range identities {
-		if validGitHubToken(identity.Secret.GHToken) && ctx.Err() == nil {
+		if identity.Material.Token.Valid() && ctx.Err() == nil {
 			probes.Go(func() error {
-				_, owners := g.gitHubOwners(ctx, identity)
+				_, owners := g.gitHubOwners(ctx, identity.ID, identity.Material.Login, identity.Material.Token)
 				matches[i] = slices.ContainsFunc(owners, func(login string) bool { return strings.EqualFold(login, owner) })
 				return nil
 			})
 		}
 	}
 	_ = probes.Wait()
-	var matched state.GitIdentity
+	var matched state.GitIdentityDelivery
 	for i, match := range matches {
 		if match {
 			if matched.ID != "" {
-				return state.GitIdentity{}
+				return state.GitIdentityDelivery{}
 			}
 			matched = identities[i]
 		}
@@ -366,7 +363,7 @@ func (g *Gateway) ResolveGitIdentity(ctx context.Context, account string, info s
 	resolved, identity, err := g.resolveGitIdentity(ctx, account, info, true)
 	if err == nil {
 		resolved.CanPush = g.gitHubPushPermission(ctx, resolved.Remote, identity)
-		if path, ok := strings.CutPrefix(resolved.Remote, "github.com/"); ok && (resolved.Via == "machine" || resolved.Identity != "" && !validGitHubToken(identity.Secret.GHToken)) {
+		if path, ok := strings.CutPrefix(resolved.Remote, "github.com/"); ok && (resolved.Via == "machine" || resolved.Identity != "" && !identity.Material.Token.Valid()) {
 			owner, _, _ := strings.Cut(path, "/")
 			resolved.GitHubSetup = "Connect a GitHub account with access to " + owner + " in Vault."
 		}
@@ -374,16 +371,17 @@ func (g *Gateway) ResolveGitIdentity(ctx context.Context, account string, info s
 	return resolved, err
 }
 
-func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info session.SessionInfo, details bool) (ResolvedGitIdentity, state.GitIdentity, error) {
+func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info session.SessionInfo, details bool) (ResolvedGitIdentity, state.GitIdentityDelivery, error) {
 	resolved := ResolvedGitIdentity{Via: "machine", Remote: info.ProjectOrigin}
-	var empty state.GitIdentity
+	var empty state.GitIdentityDelivery
 	if info.Transport == "shell" {
 		return resolved, empty, nil
 	}
 	if account == "" {
 		return resolved, empty, nil
 	}
-	creds := g.gitCredentials()
+	creds := g.store.Credentials()
+	read := g.gitIdentityDeliveryReader(account)
 	identities, err := creds.GitIdentitiesMetadata(ctx, account)
 	if err != nil {
 		return resolved, empty, err
@@ -428,7 +426,7 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 			resolved.Identity, resolved.Via, resolved.Target = b.IdentityID, b.Scope, b.Target
 		} else if path, github := strings.CutPrefix(resolved.Remote, "github.com/"); github {
 			owner, _, _ := strings.Cut(path, "/")
-			githubIdentities, err := creds.GitIdentities(ctx, account)
+			githubIdentities, err := creds.GitIdentitiesForDelivery(ctx, account, read)
 			if err != nil {
 				return resolved, empty, err
 			}
@@ -449,7 +447,7 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 	}
 	for _, identity := range identities {
 		if identity.ID == resolved.Identity {
-			loaded, err := creds.GitIdentity(ctx, account, identity.ID)
+			loaded, err := creds.GitIdentityForDelivery(ctx, account, identity.ID, read)
 			if !errors.Is(err, sql.ErrNoRows) {
 				return resolved, loaded, err
 			}
@@ -462,51 +460,20 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 	return resolved, empty, nil
 }
 
-func gitIdentityEnv(ctx context.Context, home, directory, remote string, identity state.GitIdentity) (map[string]string, error) {
-	if !validGitIdentityText(identity.Name) || !validGitIdentityEmail(identity.Email) || (identity.Secret.GHToken != "" && !validGitHubToken(identity.Secret.GHToken)) {
-		return nil, errors.New("invalid stored git identity")
+func gitIdentityEnv(ctx context.Context, home, directory, remote string, identity state.GitIdentityDelivery) (native.GitProcessEnvironment, error) {
+	if !validGitIdentityText(identity.Name) || !validGitIdentityEmail(identity.Email) {
+		return native.GitProcessEnvironment{}, errors.New("invalid stored git identity")
 	}
-	env := map[string]string{
-		"GIT_AUTHOR_NAME": identity.Name, "GIT_AUTHOR_EMAIL": identity.Email,
-		"GIT_COMMITTER_NAME": identity.Name, "GIT_COMMITTER_EMAIL": identity.Email,
-	}
-	var config [][2]string
-	if identity.Secret.SSHPrivate != "" {
-		if !filepath.IsLocal(identity.ID) || filepath.Base(identity.ID) != identity.ID || identity.ID == "." {
-			return nil, errors.New("invalid git identity ID")
-		}
-		digest := sha256.Sum256([]byte(identity.Secret.SSHPrivate))
-		root := filepath.Join(home, "git-identities")
-		dir := filepath.Join(root, identity.ID, hex.EncodeToString(digest[:]))
-		for _, path := range []string{root, filepath.Dir(dir), dir} {
-			if err := paths.EnsureOwnedPrivateDirectory(path); err != nil {
-				return nil, err
-			}
-		}
-		key := filepath.Join(dir, "id_ed25519")
-		if err := paths.WriteAtomic(key, []byte(identity.Secret.SSHPrivate), 0o600); err != nil {
-			return nil, err
-		}
-		if err := paths.WriteAtomic(key+".pub", []byte(identity.Secret.SSHPublic+"\n"), 0o644); err != nil {
-			return nil, err
-		}
-		quoted := "'" + strings.ReplaceAll(key, "'", "'\\''") + "'"
-		env["GIT_SSH_COMMAND"] = "ssh -i " + quoted + " -o IdentitiesOnly=yes -o IdentityAgent=none"
-		config = append(config, [2]string{"gpg.format", "ssh"}, [2]string{"user.signingkey", key + ".pub"},
-			[2]string{"commit.gpgsign", "true"}, [2]string{"tag.gpgsign", "true"})
-	}
-	if identity.Secret.GHToken != "" {
-		env["GH_TOKEN"] = identity.Secret.GHToken
-		env["GH_HOST"], env["GH_DEBUG"] = "github.com", ""
-		config = append(config, [2]string{"credential.https://github.com.helper", ""},
-			[2]string{"credential.https://github.com.helper", "!gh auth git-credential"})
-		prefixes := []string{"git@github.com:", "ssh://git@github.com/", "ssh://git@ssh.github.com:443/"}
-		for _, alias := range identity.Secret.GHSSHAliases {
+	var prefixes []string
+	if identity.Material.Token.Valid() {
+		prefixes = []string{"git@github.com:", "ssh://git@github.com/", "ssh://git@ssh.github.com:443/"}
+		for _, alias := range identity.Material.Aliases {
 			if gitHubSSHAlias.MatchString(alias) {
 				prefixes = append(prefixes, "git@"+alias+":", "ssh://git@"+alias+"/")
 			}
 		}
 		if filepath.IsAbs(directory) {
+			metadata := []state.GitIdentity{{Secret: state.GitIdentitySecret{GHSSHAliases: identity.Material.Aliases}}}
 			rawOrigin := gitIdentityOrigin(ctx, directory)
 			knownPrefix := ""
 			if strings.HasPrefix(remote, "github.com/") {
@@ -516,24 +483,13 @@ func gitIdentityEnv(ctx context.Context, home, directory, remote string, identit
 			for line := range strings.SplitSeq(out, "\x00") {
 				_, origin, _ := strings.Cut(line, "\n")
 				prefix := gitHubSSHPrefix.FindString(strings.TrimSpace(origin))
-				if prefix != "" && (prefix == knownPrefix || strings.HasPrefix(githubRemoteKey(ctx, origin, []state.GitIdentity{identity}), "github.com/")) {
+				if prefix != "" && (prefix == knownPrefix || strings.HasPrefix(githubRemoteKey(ctx, origin, metadata), "github.com/")) {
 					prefixes = append(prefixes, prefix)
 				}
 			}
 		}
-		slices.Sort(prefixes)
-		for _, prefix := range slices.Compact(prefixes) {
-			config = append(config, [2]string{"url.https://github.com/.insteadOf", prefix})
-		}
 	}
-	if len(config) != 0 {
-		env["GIT_CONFIG_COUNT"] = strconv.Itoa(len(config))
-		for i, entry := range config {
-			env[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)] = entry[0]
-			env[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)] = entry[1]
-		}
-	}
-	return env, nil
+	return identity.Material.PrepareEnvironment(home, identity.ID, identity.Name, identity.Email, prefixes)
 }
 
 func (g *Gateway) validateGitIdentityOverride(ctx context.Context, actor session.Actor, override *string) error {
@@ -610,14 +566,14 @@ type gitPushPermission struct {
 	expires time.Time
 }
 
-func (g *Gateway) gitHubPushPermission(ctx context.Context, remote string, identity state.GitIdentity) *bool {
+func (g *Gateway) gitHubPushPermission(ctx context.Context, remote string, identity state.GitIdentityDelivery) *bool {
 	cache := &g.gitPushPermissions
-	token := identity.Secret.GHToken
+	token := identity.Material.Token
 	repo, ok := strings.CutPrefix(strings.ToLower(remote), "github.com/")
-	if !ok || token == "" || strings.ContainsRune(token, 0) {
+	if !ok {
 		return nil
 	}
-	key := gitPushPermissionKey{identity.ID, repo, sha256.Sum256([]byte(token))}
+	key := gitPushPermissionKey{identity.ID, repo, token.Digest()}
 	now := time.Now()
 	cache.mu.Lock()
 	entry, cached := cache.entries[key]
@@ -628,7 +584,18 @@ func (g *Gateway) gitHubPushPermission(ctx context.Context, remote string, ident
 	var answer *bool
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	body, err := g.ghOutput(probeCtx, token, "", "check repository push permission", "api", "repos/"+repo, "--jq", ".permissions.push")
+	var body []byte
+	var err error
+	available := false
+	token.Use(func(value string) {
+		available = value != "" && !strings.ContainsRune(value, 0)
+		if available {
+			body, err = g.ghOutput(probeCtx, value, "", "check repository push permission", "api", "repos/"+repo, "--jq", ".permissions.push")
+		}
+	})
+	if !available {
+		return nil
+	}
 	if err == nil {
 		switch strings.TrimSpace(string(body)) {
 		case "true", "false":

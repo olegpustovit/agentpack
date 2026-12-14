@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -45,6 +46,7 @@ func TestGitIdentityRemoteKey(t *testing.T) {
 
 func TestGitIdentityResolution(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)
+	g.ghBinary = filepath.Join(t.TempDir(), "no-provider-cli")
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
 	g.gitHubAPIBase = github.URL
@@ -149,7 +151,7 @@ func TestGitIdentityResolution(t *testing.T) {
 }
 
 func TestGitIdentityAgentSecrets(t *testing.T) {
-	g, _ := identityGateway(t, t.TempDir(), nil)
+	g, home := startCredentialGateway(t)
 	ctx := t.Context()
 	identity, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, state.GitIdentitySecret{GHToken: "fixture-token"})
 	if err != nil {
@@ -173,6 +175,9 @@ func TestGitIdentityAgentSecrets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "disabled" {
+				if err := BindLocalAccount(ctx, g.store, other.User); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := g.store.DB.ExecContext(ctx, "UPDATE users SET disabled=1 WHERE email=?", owner.User); err != nil {
 					t.Fatal(err)
 				}
@@ -181,12 +186,18 @@ func TestGitIdentityAgentSecrets(t *testing.T) {
 			if err := session.UpsertSession(ctx, g.store.DB, session.SessionInfo{ID: id, Transport: tc.transport, StartedBy: tc.actor, GitIdentity: &identity.ID}); err != nil {
 				t.Fatal(err)
 			}
-			got, err := g.agentSecrets(ctx, id, false, true)
-			if err != nil || len(got.Env) != tc.envCount {
-				t.Fatalf("unexpected agent environment size %d, %v", len(got.Env), err)
+			prepared, err := g.agentSecrets(ctx, id, false, true)
+			if err != nil || prepared.Env["GH_TOKEN"] != "" {
+				t.Fatal("Git token reached the gateway environment map", err)
 			}
-			git, err := g.agentSecrets(ctx, id, true, true)
-			if err != nil || git.Env["APP_TOKEN"] != "" || (git.Env["GH_TOKEN"] != "") != (tc.envCount != 0) {
+			path := "/api/sessions/" + id + "/agent-env"
+			var got, git network.AgentSecrets
+			localCall(t, home, http.MethodGet, path+"?masked=1", nil, &got)
+			if len(got.Env) != tc.envCount {
+				t.Fatalf("unexpected agent environment size %d", len(got.Env))
+			}
+			localCall(t, home, http.MethodGet, path+"?git=1&masked=1", nil, &git)
+			if git.Env["APP_TOKEN"] != "" || (git.Env["GH_TOKEN"] != "") != (tc.envCount != 0) {
 				t.Fatal("Code mode did not receive only the Git identity of its owning agent session")
 			}
 			if tc.envCount != 0 && (got.Env["GIT_AUTHOR_NAME"] != "Work" || got.Env["GH_TOKEN"] != "fixture-token" ||
@@ -200,7 +211,7 @@ func TestGitIdentityAgentSecrets(t *testing.T) {
 }
 
 func TestGitHubIdentityOrganizationAndSSHRemotes(t *testing.T) {
-	g, _ := identityGateway(t, t.TempDir(), nil)
+	g, home := startCredentialGateway(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/user/orgs" {
 			http.NotFound(w, r)
@@ -240,9 +251,10 @@ func TestGitHubIdentityOrganizationAndSSHRemotes(t *testing.T) {
 	}
 	assertToken := func(want string) map[string]string {
 		t.Helper()
-		secrets, err := g.agentSecrets(ctx, info.ID, false, true)
-		if err != nil || secrets.Env["GH_TOKEN"] != want {
-			t.Fatalf("session got the wrong credential: %v", err)
+		var secrets network.AgentSecrets
+		localCall(t, home, http.MethodGet, "/api/sessions/"+info.ID+"/agent-env?git=1", nil, &secrets)
+		if secrets.Env["GH_TOKEN"] != want {
+			t.Fatal("session got the wrong credential")
 		}
 		return secrets.Env
 	}
@@ -311,7 +323,15 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := state.GitIdentity{ID: "identity", Name: "Agent Work", Email: "work@example.com", Secret: state.GitIdentitySecret{SSHPrivate: private, SSHPublic: public}}
+	body, err := json.Marshal(state.GitIdentitySecret{SSHPrivate: private, SSHPublic: public})
+	if err != nil {
+		t.Fatal(err)
+	}
+	material, err := native.DecodeLegacyGitDelivery(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := state.GitIdentityDelivery{ID: "identity", Name: "Agent Work", Email: "work@example.com", Material: material}
 	values, err := gitIdentityEnv(ctx, home, "", "", identity)
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +343,7 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 		}
 	}
 	env = append(env, "GIT_CONFIG_GLOBAL="+global, "GIT_CONFIG_NOSYSTEM=1")
-	for k, v := range values {
+	for k, v := range values.Merge(nil) {
 		env = append(env, k+"="+v)
 	}
 	run := func(args ...string) string {
