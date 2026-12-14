@@ -37,8 +37,9 @@ type Store struct {
 	served   int64
 	servedMu sync.Mutex
 
-	replicator       *Replicator
-	replicationReads *sql.DB
+	replicator          *Replicator
+	replicationReads    *sql.DB
+	nativeFieldConflict func(*dbFieldConflict) int32
 }
 
 func Open(home string) (*Store, error) {
@@ -117,6 +118,9 @@ func Open(home string) (*Store, error) {
 		return nil, errors.Join(err, replicationReads.Close(), reader.Close(), writer.Close())
 	}
 	store := &Store{DB: writer, Reader: reader, home: home, fields: fields, replicationReads: replicationReads}
+	if lib != nil {
+		store.nativeFieldConflict = lib.fieldConflict
+	}
 	store.replicator = newReplicator(store)
 	if err := store.catchUpServed(context.Background()); err != nil {
 		return nil, errors.Join(fmt.Errorf("check restored state database: %w", err), store.Close())

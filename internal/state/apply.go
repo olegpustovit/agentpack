@@ -647,10 +647,15 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	}
 	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
 
-	if row.deleted && !row.accepts(hlc, node, version) {
+	decision, err := r.resolveFieldConflict(ctx, current, row,
+		fieldStamp{hlc: c.ColVersion, node: c.Node, version: version, revision: revision}, hlc, node)
+	if err != nil {
+		return false, "", err
+	}
+	if decision == blockedByTombstone {
 		return false, "", nil
 	}
-	wins := revision > current.revision || revision == current.revision && current.accepts(c.ColVersion, c.Node, version)
+	wins := decision == fieldWins
 	if c.Table == "crew_memories" && c.Column == "state" {
 		wins, err = crewMemoryStateWins(ctx, tx, c, wins)
 		if err != nil {

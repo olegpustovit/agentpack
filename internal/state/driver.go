@@ -58,6 +58,7 @@ type dbABI struct {
 }
 
 type dbLibrary struct {
+	fieldConflict                                          func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall bool
 	open                                                   func(*uintptr) int32
 	call                                                   func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
@@ -123,6 +124,10 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.typedApply = info.caps&4 != 0
 	lib.migrationRange = info.caps&8 != 0
 	lib.captureInstall = info.caps&16 != 0
+	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
+		unload()
+		return nil
+	}
 	return lib
 }
 

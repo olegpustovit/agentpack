@@ -11,17 +11,22 @@ func originStores(t *testing.T, names ...string) []*Store {
 	t.Helper()
 	stores := make([]*Store, 0, len(names))
 	for _, name := range names {
-		s, err := Open(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = s.Close() })
-		if err := s.BindNode(t.Context(), name); err != nil {
-			t.Fatal(err)
-		}
-		stores = append(stores, s)
+		stores = append(stores, originStore(t, name))
 	}
 	return stores
+}
+
+func originStore(t *testing.T, name string) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.BindNode(t.Context(), name); err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func executeSQL(t *testing.T, store *Store, query string, args ...any) {
@@ -62,7 +67,11 @@ func pullLog(t *testing.T, from, to *Store, origin []byte) []RejectedChange {
 
 func TestOriginLogOwnershipFieldsAndHandoff(t *testing.T) {
 	stores := originStores(t, "a", "b", "c")
-	a, b, c := stores[0], stores[1], stores[2]
+	checkOriginOwnership(t, stores[0], stores[1], stores[2])
+}
+
+func checkOriginOwnership(t *testing.T, a, b, c *Store) {
+	t.Helper()
 	as, _ := a.SiteID(t.Context())
 	bs, _ := b.SiteID(t.Context())
 	executeSQL(t, a, "INSERT INTO sessions(id,node_id,title,state) VALUES ('chat','a','first','live')")
@@ -112,7 +121,11 @@ func TestOriginLogOwnershipFieldsAndHandoff(t *testing.T) {
 
 func TestOriginLogHLCAndRenewedFields(t *testing.T) {
 	stores := originStores(t, "a", "b")
-	a, b := stores[0], stores[1]
+	checkOriginRenewal(t, stores[0], stores[1])
+}
+
+func checkOriginRenewal(t *testing.T, a, b *Store) {
+	t.Helper()
 	as, _ := a.SiteID(t.Context())
 	bs, _ := b.SiteID(t.Context())
 	// Both nodes start at the same future HLC. Node ID breaks the tie, and
@@ -135,6 +148,16 @@ func TestOriginLogHLCAndRenewedFields(t *testing.T) {
 	if err := a.Reader.QueryRow(`SELECT value,(SELECT value FROM agent_credentials) FROM mesh_settings`).Scan(&setting, &credential); err != nil || setting != "b after observing a" || credential != `{"rev":4}` {
 		t.Fatalf("state=%q credential=%q err=%v", setting, credential, err)
 	}
+	// A losing field is still relayed through other peers with its original bytes.
+	want, wantNext, err := b.Replicator().LogPage(t.Context(), bs, 0, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gotNext, err := a.Replicator().LogPage(t.Context(), bs, 0, 1<<20)
+	if err != nil || gotNext != wantNext || !bytes.Equal(got, want) {
+		t.Fatalf("relay from peer B: cursor=%d want %d same bytes=%t err=%v", gotNext, wantNext, bytes.Equal(got, want), err)
+	}
+
 }
 
 func TestOriginTombstonesWaitForEveryPeer(t *testing.T) {

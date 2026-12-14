@@ -12,8 +12,10 @@
 //! Capability bit 2 adds typed replication writes (ops 19–31), inside a transaction.
 //! Capability bit 3 adds migration ranges (op 32) on the current transaction.
 //! Capability bit 4 adds capture installation (op 33) on the current transaction.
+//! Capability bit 5 adds the field conflict decision exported as ap_db_field_conflict.
 //! Handles are used serially except for the atomic cancellation flag.
 
+mod conflict;
 mod migrations;
 mod replication;
 
@@ -171,7 +173,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b1_1111;
+    (*out).caps = 0b11_1111;
     ERR_OK
 }
 
