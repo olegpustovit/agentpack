@@ -122,7 +122,7 @@ async def main(command, scratch):
         outcome, = await asyncio.gather(cancelled, return_exceptions=True)
         assert isinstance(outcome, asyncio.CancelledError), outcome
 
-    for fixture, failure in (("oversize", SizeLimit), ("cancel", TimeoutError)):
+    for fixture, failure in (("oversize", SizeLimit), ("cancel", asyncio.TimeoutError)):
         try:
             await run(command, scratch, fixture, timeout=0.25)
         except failure:

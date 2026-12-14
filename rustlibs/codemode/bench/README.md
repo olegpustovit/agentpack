@@ -92,7 +92,7 @@ Production continues to use wazero.
 The current driver also runs the tool-bridge fixtures described below. Reuse
 an existing checkout at the pinned QuickJS revision via the include and source
 paths, or use the checkout above. Run from the repository root with Python
-3.11 or later.
+3.10 or later.
 
 ```sh
 ulimit -c 0
@@ -143,10 +143,8 @@ protocol accepts only predefined workloads and the in-memory echo tool.
 
 The native bridge is benchmark-only. The Wasm production path keeps its 64 MiB
 linear-memory ceiling. The child retains a 64 MiB QuickJS heap cap and 96 MiB
-process address-space cap. This experiment measured Linux amd64. The new bridge
-was unverified on Linux ARM64, and macOS and Windows would need equivalent OS
-confinement and verified resource budgets. Production would also need the
-full actor-bound gateway catalog and its authorization and bridge semantics.
+process address-space cap. The platform qualification and remaining production
+gaps are listed below.
 
 On Linux amd64 (Core i9-12900K, GCC 13.3.0, Go 1.27.3), five samples of at
 least 250 ms each gave the following time per cell. The native timings include
@@ -158,3 +156,38 @@ harnesses differ in engine revision, host language and bridge implementation.
 |---|---:|---:|
 | Return 42 | 1.654 ms (1.557–1.681) | 7.784 ms (6.319–9.630) |
 | Catalog and two parallel echoes | 1.958 ms (1.887–2.149) | 7.687 ms (6.815–10.936) |
+
+## Linux ARM64 qualification
+
+On Linux aarch64 (Neoverse N1, kernel 6.8.0-1067-oracle, GCC 11.4.0,
+Python 3.10.12, Go 1.27.3), the tool-bridge driver passed the syscall and
+memory probes, catalog discovery, reverse-order replies, caller cancellation,
+deadline and oversized finish checks. The matching wazero gateway test binary
+passed its memory and sandbox tests. Both ran in scratch with synthetic tools
+only. The Go test binary was cross-compiled with CGO disabled and run directly
+on ARM64.
+
+| Cell | Native child median (range) | Wazero gateway median (range) |
+|---|---:|---:|
+| Return 42 | 2.392 ms (2.379–2.501) | 10.908 ms (10.791–11.303) |
+| Catalog and two parallel echoes | 2.828 ms (2.761–2.856) | 12.001 ms (11.793–12.365) |
+
+Five samples per workload, at least 250 ms each. The native parallel fixture
+was about 4.2× faster on this host.
+
+## Phase 6 gate audit
+
+| Boundary | Confined benchmark child | Production wazero cell |
+|---|---|---|
+| Address space | Dedicated native process. The C engine can access its own address space. The gateway is in the parent. | Guest memory accesses stay inside Wasm linear memory in the gateway process. Explicit host imports cross that boundary. |
+| Ambient access | Empty environment and scratch directory. The trusted prelude and runtime initialize before the architecture-checked seccomp filter. Afterward the kernel permits stream reads and writes, allocation syscalls, time, randomness, signal return and exit. Existing descriptors are the parent pipes and the discarded stderr stream. The probes check denial of file opens and socket creation. | No WASI filesystem mount or QuickJS native host modules. The module receives configured WASI imports and the explicit tool callback proxy. It has no native syscall interface. |
+| Memory | QuickJS accounts against a 64 MiB heap budget. A separate 96 MiB RLIMIT_AS covers all process virtual mappings, including executable, libraries, stack and native allocations. Neither number is an RSS limit. The 128 MiB allocation probe checks the OS ceiling, while typed arrays check the engine limit. | The QuickJS allocation limit and wazero's separate 1,024-page guest linear-memory ceiling are both 64 MiB. The latter covers the entire guest linear memory. Go runtime, tool handlers and compiler cache are outside it. |
+| Time and cancellation | A two-second parent deadline starts after process creation. The deadline and caller cancellation cancel the fixture callbacks and kill and reap the child. There is no independent CPU-time limit. The test stalls both echo callbacks. | The cell has a 30-minute context independent of the initiating request. Cell cancellation interrupts Wasm and propagates to pending tool calls. Yield and wait preserve a running cell across requests. |
+| Tool access and queues | Fixed scripts, one in-memory integer echo, two call IDs and 4 KiB total framing per direction. The test rejects an oversized finish frame. | Actor-scoped catalog and per-call chat tools check, real tool handlers, up to 1,024 pending calls and separate 8 MiB pending-input and pending-reply budgets. Source, output, images, timers and stored state have their own limits. |
+| Platform | Linux seccomp and RLIMIT_AS. macOS and Windows would need equivalent verified confinement and limits. | The same guest boundary and cap ship across supported platforms. |
+
+**Gate outcome:** The speed result and Linux process separation qualify this
+as a benchmark. The 96 MiB address-space cap and engine heap budget do not
+establish parity with the full 64 MiB guest memory ceiling. Platform coverage
+and actor-bound tool semantics are also incomplete. Production selection stays
+on wazero.
