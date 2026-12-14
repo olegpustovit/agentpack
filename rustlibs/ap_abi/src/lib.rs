@@ -24,6 +24,7 @@ pub const OP_PM_LOCK_PINS: u32 = 17;
 pub const OP_PM_PREPARE_TREE: u32 = 18;
 pub const OP_PM_PREPARE_PROJECT_TREE: u32 = 19;
 pub const OP_PM_MATERIALIZE_MARKETPLACE: u32 = 20;
+pub const OP_PM_MATERIALIZE_LINKED_MARKETPLACE: u32 = 21;
 
 #[repr(C)]
 pub struct ApBuf {

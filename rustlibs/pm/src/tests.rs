@@ -144,6 +144,43 @@ fn marketplace_copies_in_order_and_defers_links_before_writing() {
     assert_eq!(fs::read(catalogue.0.join("low/a")).unwrap(), b"lower");
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_marketplace_bounds_nested_aliases_and_keeps_source_links() {
+    use std::os::unix::fs::symlink;
+
+    let catalogue = Temp::new();
+    let output = Temp::new();
+    let provider = catalogue.0.join("demo");
+    let assets = catalogue.0.join("assets");
+    fs::create_dir(&provider).unwrap();
+    fs::create_dir(&assets).unwrap();
+    fs::write(assets.join("item"), b"kept").unwrap();
+    symlink("../assets", provider.join("alias")).unwrap();
+    symlink("../demo", assets.join("cycle")).unwrap();
+    for i in 0..8 {
+        let target = if i == 7 {
+            "item".to_owned()
+        } else {
+            format!("hop{}", i + 1)
+        };
+        symlink(target, assets.join(format!("hop{i}"))).unwrap();
+    }
+    let sources = &[Path::new("demo")];
+    assert!(matches!(
+        materialize_linked_marketplace(&catalogue.0, &output.0, sources),
+        Err(MarketplaceError::Unsupported)
+    ));
+    assert_eq!(fs::read_dir(&output.0).unwrap().count(), 0);
+    fs::remove_file(assets.join("hop0")).unwrap();
+    materialize_linked_marketplace(&catalogue.0, &output.0, sources).unwrap();
+    assert_eq!(fs::read(output.0.join("alias/hop1")).unwrap(), b"kept");
+    assert!(!output.0.join("alias/cycle").exists());
+    assert!(fs::symlink_metadata(provider.join("alias"))
+        .unwrap()
+        .is_symlink());
+}
+
 #[test]
 fn prepare_project_requests_metadata_and_reports_digest_mismatch() {
     let root = Temp::new();

@@ -437,3 +437,47 @@ targets and Windows GNU passed. The Linux releases used at most glibc 2.14
 on amd64 and 2.17 on ARM64. The warm allocation gate and native runtime
 qualification beyond Linux amd64 remain open, along with Rust host catalogue
 validation, raw TOML decoding, and linked-tree materialization.
+
+## Linked marketplace providers
+
+The candidate based on `57f5c0c8` adds Unix PM ABI op 21 in minor revision
+1.18. The `materialize_linked_marketplace` SDK uses the same exclusive source
+and destination contract as op 20. It follows contained relative links into
+regular files and directories, skips dangling targets, and skips ancestor
+directory cycles. It checks each component before opening it and defers
+absolute links, root crossings, and walks outside its supported budget before
+writing. Windows retains op 20 and the Go fallback for linked trees. The
+host continues to validate the catalogs and promote the prepared tree.
+
+```sh
+AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestMarketplace'
+AGENTPACK_TEST_PM_LINKED_MARKETPLACE=fallback AGENTPACK_LIB_PM="$abi_117_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestMarketplace'
+```
+
+The Linux amd64 fixture compared native and Go overlay and prepared tree
+digests. It covered executable file targets, two aliases of one directory,
+terminal directory separators, nested links, dangling targets, an ancestor
+cycle, and escape-and-return refusal. A Rust fixture checked the cumulative
+link budget and unchanged source links. The affected Go suites passed with
+candidate-native PM, official PM 0.1.2, and forced Go. ABI 1.17 passed the
+marketplace fixtures with Go fallback for linked inputs.
+
+Five local pairs of `BenchmarkMarketplaceMaterialization` used the same Go
+binary and alternating order on CPUs `4,6` with `GOMAXPROCS=2` and
+`-test.cpu 2 -test.benchtime 150ms -test.benchmem`. The linked case adds one
+directory alias to the 26-file fixture. Values are medians, with Go allocation
+bytes excluding the Rust allocator.
+
+| Fixture | ABI 1.17 ms | ABI 1.18 ms | Forced Go ms | ABI 1.17 B | ABI 1.18 B | Forced Go B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linked | 2.136 | 1.834 | 2.249 | 124,826 | 24,552 | 124,253 |
+| Ordinary | 1.386 | 1.311 | 1.856 | 24,953 | 24,940 | 91,203 |
+
+The linked case recorded 382 Rust allocations per warm op 21 call. The clean
+debug build took 1.59 s, a cached check 0.02 s, and the 21-case Rust suite 0.75 s.
+The dependency gate and local type checks for both macOS targets and Windows
+GNU passed. The Linux releases used at most glibc 2.14 on amd64 and 2.17 on
+ARM64. The warm allocation gate and native runtime checks outside Linux amd64
+remain open, along with Windows linked trees and host-side decoding.

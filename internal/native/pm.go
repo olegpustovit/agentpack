@@ -18,35 +18,36 @@ import (
 )
 
 const (
-	pmDigestPrefix             = "sha256-tree-v2:"
-	pmABIMajor                 = 1
-	pmOpDigest                 = 1
-	pmOpLockCheck              = 2
-	pmOpVerify                 = 3
-	pmOpStageFiles             = 4
-	pmOpArchiveLink            = 5
-	pmOpResolveWave            = 6
-	pmOpResolveEdge            = 7
-	pmOpArchiveEntry           = 8
-	pmOpStageClassify          = 9
-	pmOpStageSnapshot          = 10
-	pmOpResolveCandidate       = 11
-	pmOpArchivePackageRoot     = 12
-	pmOpArchiveHeader          = 13
-	pmOpManifestStubs          = 14
-	pmOpProjectManifestStubs   = 15
-	pmOpStageOverlay           = 16
-	pmOpLockPins               = 17
-	pmOpPrepareTree            = 18
-	pmOpPrepareProjectTree     = 19
-	pmOpMaterializeMarketplace = 20
-	pmOK                       = 0
-	pmUnsupported              = 1
-	pmMismatch                 = 3
-	pmPackageLayout            = 4
-	pmNeedsProjectManifest     = 5
-	pmWindowsExecutableStream  = 1 << 32
-	pmWindowsStageFiles        = 1 << 33
+	pmDigestPrefix                   = "sha256-tree-v2:"
+	pmABIMajor                       = 1
+	pmOpDigest                       = 1
+	pmOpLockCheck                    = 2
+	pmOpVerify                       = 3
+	pmOpStageFiles                   = 4
+	pmOpArchiveLink                  = 5
+	pmOpResolveWave                  = 6
+	pmOpResolveEdge                  = 7
+	pmOpArchiveEntry                 = 8
+	pmOpStageClassify                = 9
+	pmOpStageSnapshot                = 10
+	pmOpResolveCandidate             = 11
+	pmOpArchivePackageRoot           = 12
+	pmOpArchiveHeader                = 13
+	pmOpManifestStubs                = 14
+	pmOpProjectManifestStubs         = 15
+	pmOpStageOverlay                 = 16
+	pmOpLockPins                     = 17
+	pmOpPrepareTree                  = 18
+	pmOpPrepareProjectTree           = 19
+	pmOpMaterializeMarketplace       = 20
+	pmOpMaterializeLinkedMarketplace = 21
+	pmOK                             = 0
+	pmUnsupported                    = 1
+	pmMismatch                       = 3
+	pmPackageLayout                  = 4
+	pmNeedsProjectManifest           = 5
+	pmWindowsExecutableStream        = 1 << 32
+	pmWindowsStageFiles              = 1 << 33
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -146,8 +147,12 @@ func MaterializeMarketplace(root, destination string, sources []string) (bool, e
 	if pm == nil || pm.info.caps&(1<<(pmOpMaterializeMarketplace-1)) == 0 {
 		return false, nil
 	}
+	op := uint32(pmOpMaterializeMarketplace)
+	if pm.info.caps&(1<<(pmOpMaterializeLinkedMarketplace-1)) != 0 {
+		op = pmOpMaterializeLinkedMarketplace
+	}
 	var output apBuf
-	status, err := pm.invoke(pmOpMaterializeMarketplace, &output, []byte(root), []byte(destination), []byte(strings.Join(sources, "\x00")))
+	status, err := pm.invoke(op, &output, []byte(root), []byte(destination), []byte(strings.Join(sources, "\x00")))
 	if output.ptr != nil {
 		defer pm.free(output)
 	}

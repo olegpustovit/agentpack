@@ -109,30 +109,105 @@ func TestMarketplaceMergesProvidersInDeterministicPriority(t *testing.T) {
 	}
 }
 
-func TestMarketplaceLinkedAssetsUseFallback(t *testing.T) {
+func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX links")
 	}
-	root := t.TempDir()
-	provider := filepath.Join(root, "demo")
-	writePlugin(t, provider, "claude", "demo")
-	writeTestFile(t, filepath.Join(root, ".claude-plugin/marketplace.json"), `{"plugins":[{"name":"demo","source":"./demo"}]}`)
-	writeTestFile(t, filepath.Join(root, "shared.txt"), "shared bytes")
-	if err := os.Symlink("../shared.txt", filepath.Join(provider, "linked.txt")); err != nil {
-		t.Fatal(err)
+	seed := func(t *testing.T) string {
+		root := t.TempDir()
+		provider := filepath.Join(root, "demo")
+		writePlugin(t, provider, "claude", "demo")
+		writeTestFile(t, filepath.Join(root, ".claude-plugin/marketplace.json"), `{"plugins":[{"name":"demo","source":"./demo"}]}`)
+		script := filepath.Join(root, "assets", "script.sh")
+		writeTestFile(t, script, "#!/bin/sh\n")
+		if err := paths.PackageFileMode(script, 0o751); err != nil {
+			t.Fatal(err)
+		}
+		for link, target := range map[string]string{
+			"assets": "../assets/", "alias": "../assets/.", "script.sh": "assets/script.sh", "cycle": ".", "dangling": "../missing",
+		} {
+			if err := os.Symlink(target, filepath.Join(provider, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
 	}
+	root := seed(t)
 	destination := t.TempDir()
-	if handled, err := native.MaterializeMarketplace(root, destination, []string{"demo"}); handled || err != nil {
+	handled, err := native.MaterializeMarketplace(root, destination, []string{"demo"})
+	if mode := os.Getenv("AGENTPACK_TEST_PM_LINKED_MARKETPLACE"); err != nil || mode != "" && handled != (mode == "native") {
 		t.Fatalf("linked assets: handled=%v, error=%v", handled, err)
 	}
-	if entries, err := os.ReadDir(destination); err != nil || len(entries) != 0 {
+	digest := func(t *testing.T, path string) string {
+		value, err := TreeDigest(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	var expected, expectedOverlay string
+	t.Run("forced Go", func(t *testing.T) {
+		t.Setenv("AGENTPACK_IMPL_PM", "go")
+		baseline := seed(t)
+		if ok, err := materializeSinglePluginMarketplace(baseline); err != nil || !ok {
+			t.Fatalf("Go overlay = %v, %v", ok, err)
+		}
+		expectedOverlay = digest(t, baseline)
+		if err := NormalizePluginLayout(baseline); err != nil {
+			t.Fatal(err)
+		}
+		expected = digest(t, baseline)
+	})
+	if handled {
+		if got := digest(t, destination); got != expectedOverlay {
+			t.Fatalf("native overlay digest = %s, want %s", got, expectedOverlay)
+		}
+	} else if entries, err := os.ReadDir(destination); err != nil || len(entries) != 0 {
 		t.Fatalf("fallback scratch contains %v (error %v)", entries, err)
 	}
 	if err := NormalizePluginLayout(root); err != nil {
 		t.Fatal(err)
 	}
-	if body, err := os.ReadFile(filepath.Join(root, "linked.txt")); err != nil || string(body) != "shared bytes" {
-		t.Fatalf("fallback linked asset = %q (error %v)", body, err)
+	if got := digest(t, root); got != expected {
+		t.Fatalf("normalized marketplace digest = %s, want %s", got, expected)
+	}
+	for _, relative := range []string{"assets/script.sh", "alias/script.sh", "script.sh"} {
+		if info, err := os.Lstat(filepath.Join(root, relative)); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+			t.Fatalf("materialized %s = %v (error %v)", relative, info, err)
+		}
+	}
+	for _, name := range []string{"cycle", "dangling"} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s should be skipped, got %v", name, err)
+		}
+	}
+}
+
+func TestMarketplaceRefusesLinksLeavingCatalog(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX links")
+	}
+	parent := t.TempDir()
+	root := filepath.Join(parent, "catalog")
+	provider := filepath.Join(root, "demo")
+	writePlugin(t, provider, "claude", "demo")
+	writeTestFile(t, filepath.Join(root, ".claude-plugin/marketplace.json"), `{"plugins":[{"name":"demo","source":"./demo"}]}`)
+	writeTestFile(t, filepath.Join(provider, "kept.txt"), "in the catalog")
+	if err := os.Symlink("catalog/demo/kept.txt", filepath.Join(parent, "return-to-catalog")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../return-to-catalog", filepath.Join(provider, "link")); err != nil {
+		t.Fatal(err)
+	}
+	destination := t.TempDir()
+	if handled, err := native.MaterializeMarketplace(root, destination, []string{"demo"}); handled || err != nil {
+		t.Fatalf("escape: handled=%v, error=%v", handled, err)
+	}
+	if entries, err := os.ReadDir(destination); err != nil || len(entries) != 0 {
+		t.Fatalf("escape modified scratch: %v (error %v)", entries, err)
+	}
+	if ok, err := materializeSinglePluginMarketplace(root); ok || err == nil || !hasMarketplaceManifest(root) {
+		t.Fatalf("escape materialized or altered the catalog: %v, %v", ok, err)
 	}
 }
 
@@ -147,18 +222,29 @@ func BenchmarkMarketplaceMaterialization(b *testing.B) {
 		files[fmt.Sprintf("claude/skills/demo/ref%d.md", i)] = "claude"
 		files[fmt.Sprintf("cursor/skills/demo/ref%d.md", i)] = "cursor"
 	}
-	parent := b.TempDir()
-	root := filepath.Join(parent, "marketplace")
-	for b.Loop() {
-		b.StopTimer()
-		if err := os.RemoveAll(root); err != nil {
-			b.Fatal(err)
-		}
-		fillPrepareFixture(b, root, files)
-		b.StartTimer()
-		if ok, err := materializeSinglePluginMarketplace(root); err != nil || !ok {
-			b.Fatalf("materialize = %v, %v", ok, err)
-		}
+	for _, variant := range []string{"ordinary", "linked"} {
+		b.Run(variant, func(b *testing.B) {
+			if variant == "linked" && runtime.GOOS == "windows" {
+				b.Skip("requires POSIX links")
+			}
+			root := filepath.Join(b.TempDir(), "marketplace")
+			for b.Loop() {
+				b.StopTimer()
+				if err := os.RemoveAll(root); err != nil {
+					b.Fatal(err)
+				}
+				fillPrepareFixture(b, root, files)
+				if variant == "linked" {
+					if err := os.Symlink("skills/demo", filepath.Join(root, "claude", "manual")); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.StartTimer()
+				if ok, err := materializeSinglePluginMarketplace(root); err != nil || !ok {
+					b.Fatalf("materialize = %v, %v", ok, err)
+				}
+			}
+		})
 	}
 }
 
