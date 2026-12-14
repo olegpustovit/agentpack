@@ -795,7 +795,13 @@ func TestWaitCellOverMCP(t *testing.T) {
 func TestCodeCellHardMemoryLimit(t *testing.T) {
 	m, _ := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-memory")
-	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
+	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{
+		Code: `return new Uint8Array(60 * 1024 * 1024).byteLength;`,
+	})
+	if err != nil || out.Error != "" || out.Result != float64(60<<20) {
+		t.Fatalf("allocation below cap: %+v, %v", out, err)
+	}
+	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
 		const a = new Uint8Array(33 * 1024 * 1024);
 		const b = new Uint8Array(33 * 1024 * 1024);
 		return a.byteLength + b.byteLength;
