@@ -22,6 +22,8 @@ func StageFiles(string) ([]string, bool) { return nil, false }
 
 func ArchiveLink(string, string) (bool, bool) { return false, false }
 
+func ArchivePackageRoot([]string, []string) (int, bool) { return 0, false }
+
 func ResolveCandidate(int, iter.Seq[ResolveVersion]) (int, bool) { return -1, false }
 
 func ResolveWave(string) ([]string, bool) { return nil, false }

@@ -15,21 +15,30 @@ import (
 )
 
 func CollectRepoRelativePaths(archive io.Reader) (map[string]struct{}, error) {
-	reader, err := tarReader(archive)
+	paths := make(map[string]struct{})
+	err := ScanRepoRelativePaths(archive, func(relative string) { paths[relative] = struct{}{} })
 	if err != nil {
 		return nil, err
 	}
-	paths := make(map[string]struct{})
+	return paths, nil
+}
+
+// ScanRepoRelativePaths visits header names in archive order.
+func ScanRepoRelativePaths(archive io.Reader, visit func(string)) error {
+	reader, err := tarReader(archive)
+	if err != nil {
+		return err
+	}
 	for {
 		header, err := reader.Next()
 		if err == io.EOF {
-			return paths, nil
+			return nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read archive: %w", err)
+			return fmt.Errorf("read archive: %w", err)
 		}
 		if relative, ok := repoRelative(header.Name); ok {
-			paths[relative] = struct{}{}
+			visit(relative)
 		}
 	}
 }

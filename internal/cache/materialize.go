@@ -12,6 +12,7 @@ import (
 
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -51,17 +52,11 @@ func MaterializeGitHubTree(ctx context.Context, client *http.Client, source gith
 			if archive, release, err = githubsource.DownloadTarball(ctx, client, source.Owner, source.Repo, commit); err != nil {
 				return lockfile.Package{}, err
 			}
-			var index map[string]struct{}
 			if err := readArchive(archive, func(reader io.Reader) (err error) {
-				index, err = githubsource.CollectRepoRelativePaths(reader)
+				effective.Path, err = archivePackagePrefix(reader, source.Path)
 				return err
 			}); err != nil {
 				return lockfile.Package{}, err
-			}
-			if prefix, ok := githubsource.ChoosePackagePrefix(index, source.Path, RepoDirIsPackageRoot); ok {
-				effective.Path = prefix
-			} else {
-				effective.Path = githubsource.ParentDirInRepo(source.Path)
 			}
 		}
 	} else {
@@ -158,4 +153,53 @@ func extractArchive(archive, path, destination string) error {
 		}
 		return err
 	})
+}
+
+func archivePackagePrefix(reader io.Reader, blobPath string) (string, error) {
+	prefixes := BlobParentPrefixes(blobPath)
+	directories := make([]string, len(prefixes))
+	for i, prefix := range prefixes {
+		directories[i] = strings.Trim(strings.ReplaceAll(prefix, "\\", "/"), "/")
+	}
+	best := len(prefixes)
+	var batch [256]string
+	used, size := 0, 0
+	flush := func() {
+		if used == 0 {
+			return
+		}
+		if index, checked := native.ArchivePackageRoot(directories[:best], batch[:used]); checked {
+			best = index
+		} else {
+			paths := make(map[string]struct{}, used)
+			for _, name := range batch[:used] {
+				paths[name] = struct{}{}
+			}
+			for i, prefix := range prefixes[:best] {
+				if RepoDirIsPackageRoot(paths, prefix) {
+					best = i
+					break
+				}
+			}
+		}
+		clear(batch[:used])
+		used, size = 0, 0
+	}
+	if err := githubsource.ScanRepoRelativePaths(reader, func(name string) {
+		if best != 0 {
+			batch[used] = name
+			used++
+			size += len(name) + 1
+			if used == len(batch) || size >= 32*1024 {
+				flush()
+			}
+		}
+	}); err != nil {
+		return "", err
+	}
+	flush()
+	if best < len(prefixes) {
+		return prefixes[best], nil
+	}
+	return githubsource.ParentDirInRepo(blobPath), nil
 }

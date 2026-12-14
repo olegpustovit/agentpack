@@ -15,6 +15,7 @@ pub const OP_PM_ARCHIVE_ENTRY: u32 = 8;
 pub const OP_PM_STAGE_CLASSIFY: u32 = 9;
 pub const OP_PM_STAGE_SNAPSHOT: u32 = 10;
 pub const OP_PM_RESOLVE_CANDIDATE: u32 = 11;
+pub const OP_PM_ARCHIVE_PACKAGE_ROOT: u32 = 12;
 
 #[repr(C)]
 pub struct ApBuf {

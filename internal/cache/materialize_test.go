@@ -7,10 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,12 +84,13 @@ func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, 
 	return function(request)
 }
 
-func materializeTarball(t *testing.T, files map[string]string) []byte {
+func materializeTarball(t testing.TB, files map[string]string) []byte {
 	t.Helper()
 	var output bytes.Buffer
 	gzipWriter := gzip.NewWriter(&output)
 	tarWriter := tar.NewWriter(gzipWriter)
-	for name, body := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		body := files[name]
 		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}
 		if err := tarWriter.WriteHeader(header); err != nil {
 			t.Fatal(err)
@@ -168,4 +172,63 @@ func TestMaterializeTakesAMarketplaceEntryAsThePluginManifest(t *testing.T) {
 			t.Fatalf("cache kept the rejected entry %s", entry.Name())
 		}
 	}
+}
+
+func TestArchivePackagePrefixMatchesInventory(t *testing.T) {
+	for _, marker := range []string{
+		"SKILL.md", "agentpack.toml", ".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
+		".codex-plugin/plugin.json", ".omp-plugin/plugin.json", ".claude-plugin/marketplace.json",
+		".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json", ".omp-plugin/marketplace.json",
+	} {
+		t.Run(marker, func(t *testing.T) {
+			archive := materializeTarball(t, map[string]string{
+				"repo/SKILL.md": "", "repo/a/b/" + marker: "", "repo/a/b/c//SKILL.md": "",
+			})
+			got, err := archivePackagePrefix(bytes.NewReader(archive), "a/b/c/agent.md")
+			if err != nil || got != "a/b" {
+				t.Fatalf("archive package prefix = %q, %v, want a/b", got, err)
+			}
+		})
+	}
+}
+
+func TestArchivePackagePrefixAcrossBatches(t *testing.T) {
+	files := map[string]string{"repo/SKILL.md": "", "repo/z/y/.codex-plugin/plugin.json": ""}
+	for i := range 300 {
+		files[fmt.Sprintf("repo/docs/guide-%04d.md", i)] = "# Documentation"
+	}
+	archive := materializeTarball(t, files)
+	got, err := archivePackagePrefix(bytes.NewReader(archive), "z/y/skills/a/SKILL.md")
+	if err != nil || got != "z/y" {
+		t.Fatalf("archive package prefix = %q, %v, want z/y", got, err)
+	}
+}
+
+func BenchmarkArchivePackagePrefix(b *testing.B) {
+	files := make(map[string]string, 4001)
+	for i := range 4000 {
+		files[fmt.Sprintf("repo/project/docs/guide-%04d.md", i)] = "# Documentation"
+	}
+	files["repo/project/SKILL.md"] = "# Skill"
+	archive := materializeTarball(b, files)
+	const blob = "project/docs/guide-0000.md"
+	b.Run("inventory", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			paths, err := githubsource.CollectRepoRelativePaths(bytes.NewReader(archive))
+			got, ok := githubsource.ChoosePackagePrefix(paths, blob, RepoDirIsPackageRoot)
+			if err != nil || got != "project" || !ok {
+				b.Fatalf("inventory package prefix = %q, %t, %v", got, ok, err)
+			}
+		}
+	})
+	b.Run("stream", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			got, err := archivePackagePrefix(bytes.NewReader(archive), blob)
+			if err != nil || got != "project" {
+				b.Fatalf("stream package prefix = %q, %v", got, err)
+			}
+		}
+	})
 }

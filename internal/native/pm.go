@@ -30,6 +30,7 @@ const (
 	pmOpStageClassify         = 9
 	pmOpStageSnapshot         = 10
 	pmOpResolveCandidate      = 11
+	pmOpArchivePackageRoot    = 12
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
@@ -411,4 +412,42 @@ func loadPM(path string) (*pmLibrary, error) {
 		purego.RegisterFunc(symbol.bind, addr)
 	}
 	return pm, nil
+}
+
+// ArchivePackageRoot selects the first marked directory, or len(directories)
+// when the batch contains no package marker.
+func ArchivePackageRoot(directories, names []string) (int, bool) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpArchivePackageRoot-1)) == 0 {
+		return 0, false
+	}
+	encode := func(records []string) []byte {
+		size := 0
+		for _, record := range records {
+			if strings.IndexByte(record, 0) >= 0 {
+				return nil
+			}
+			size += len(record) + 1
+		}
+		packed := make([]byte, 0, size)
+		for _, record := range records {
+			packed = append(packed, record...)
+			packed = append(packed, 0)
+		}
+		return packed
+	}
+	roots, entries := encode(directories), encode(names)
+	if roots == nil || entries == nil {
+		return 0, false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpArchivePackageRoot, &output, roots, entries)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != 8 {
+		return 0, false
+	}
+	index := binary.LittleEndian.Uint64(unsafe.Slice(output.ptr, 8))
+	return int(index), index <= uint64(len(directories))
 }

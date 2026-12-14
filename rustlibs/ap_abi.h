@@ -19,8 +19,8 @@ typedef struct {
    uint64_t ap_<name>_alloc_count(void);
    abi_major is 1. Return 0 ok, 1 unsupported, 2 failed.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–11 introduced minor
-   revisions 1–8 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–12 introduced minor
+   revisions 1–9 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -40,7 +40,11 @@ typedef struct {
            11 resolve_candidate (in[0] zero or more eligible versions, each encoded as four
              little-endian uint64 values: input index, major, minor, patch; then a NUL-terminated
              prerelease string. out[0] little-endian uint64 selected index, or MAX for no eligible
-             candidate. Returns 1 for tied highest precedence to preserve host tie behavior).
+             candidate. Returns 1 for tied highest precedence to preserve host tie behavior),
+           12 archive_package_root (in[0] NUL-terminated candidate directory paths, deepest
+              first with empty record for repository root; in[1] NUL-terminated archive paths
+              relative to repository root. Out[0] little-endian uint64 first marked directory's
+              index, or the candidate count when no directory matches).
    PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
    This feature bit is independent of the operation capability bits.
    secrets ops (libap_secrets_ prefix):

@@ -1276,3 +1276,41 @@ On the same host and fixture, native PM recorded 0.879 ms for home
 materialization, 18.800 ms for cold setup, 0.346 ms for warm setup, and
 17.320 ms for warm setup with packages. The paired forced-Go medians were
 0.874 ms, 18.502 ms, 0.334 ms, and 17.180 ms.
+
+### Streaming GitHub blob package-root discovery
+
+Cold GitHub blob materialization now feeds batches of repository-relative tar
+header names to PM ABI op 12. It keeps scanning after a match to preserve tar
+read errors. Go still decodes gzip and tar, owns extraction and cache writes,
+and selects the same prefix when the capability is unavailable or
+`AGENTPACK_IMPL_PM=go` is set. Cached warm launches do not run this scan.
+
+Five alternating native/forced-Go runs on the Linux ARM64 reference host,
+with two scheduler threads and 300 ms per sample, used the same deterministic
+4,001-header archive. The inventory reference is the previous scan and
+selection, run in the native process for the comparison below.
+
+| Package-root scan | Median time | Median Go bytes/op |
+| --- | ---: | ---: |
+| Full inventory | 16.512 ms | 2,112,501 |
+| Bounded native scan | 16.002 ms | 1,789,790 |
+| Bounded forced-Go scan | 15.963 ms | 1,891,978 |
+
+Build the library in release mode and build `go test -c ./internal/cache`.
+Set `AGENTPACK_LIB_PM` to the absolute library path and alternate
+`AGENTPACK_IMPL_PM=native` and `AGENTPACK_IMPL_PM=go` with this command.
+
+```sh
+GOMAXPROCS=2 "$cache_test" -test.run '^$' -test.bench '^BenchmarkArchivePackagePrefix$' -test.cpu 2 -test.benchtime 300ms
+```
+
+The five-pair ARM64 startup check used 20 iterations per sample and the 32 MiB
+history fixture above. It reused the baseline executable from `fd1d9ec6`, which
+has the same startup and PM sources as the integrated base `d3b59da2`.
+
+| Benchmark | Baseline | Candidate | Budget |
+| --- | ---: | ---: | ---: |
+| MaterializationHome | 0.626 ms | 0.645 ms | <1 ms |
+| CodexSetup/cold | 19.709 ms | 18.941 ms | <20 ms |
+| CodexSetup/warm | 0.363 ms | 0.373 ms | <1 ms |
+| CodexSetup/warm-packages | 17.054 ms | 17.513 ms | — |

@@ -108,14 +108,14 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	caps := uint64(1<<pmOpResolveCandidate) - 1
+	caps := uint64(1<<pmOpArchivePackageRoot) - 1
 	if runtime.GOOS != "linux" {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
 	if runtime.GOOS == "windows" {
 		caps |= pmWindowsExecutableStream
 	}
-	if pm.info.minor != pmOpResolveCandidate-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmOpArchivePackageRoot-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -282,6 +282,16 @@ content_hash = "` + emptyTree + `"
 		}
 	})
 
+	t.Run("archive package root", func(t *testing.T) {
+		roots := []string{"a/b", "a", ""}
+		if index, checked := ArchivePackageRoot(roots, []string{"SKILL.md", "a/.agents/plugins/marketplace.json"}); !checked || index != 1 {
+			t.Fatalf("archive package root = %d, %t", index, checked)
+		}
+		if index, checked := ArchivePackageRoot(roots, []string{"/SKILL.md", "a/b//SKILL.md", "a/b/README.md"}); !checked || index != len(roots) {
+			t.Fatalf("archive package root with no marker = %d, %t", index, checked)
+		}
+	})
+
 	call := pm.call
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
@@ -313,6 +323,9 @@ content_hash = "` + emptyTree + `"
 			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
 		}
 		checkOptionalPMFallback(t, root)
+		if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
+			t.Fatal("archive package root was accepted without a capability bit")
+		}
 		if _, ok := ResolveCandidate(0, func(func(ResolveVersion) bool) {
 			t.Fatal("visited candidates without a capability bit")
 		}); ok {
@@ -329,6 +342,44 @@ content_hash = "` + emptyTree + `"
 		defer func() { processPM = func() *pmLibrary { return pm } }()
 		checkPMFallback(t, encode, root, emptyTree)
 	})
+}
+
+// TestPMRelease011 uses an unpacked PM 0.1.1 release library supplied by qualification.
+func TestPMRelease011(t *testing.T) {
+	path := os.Getenv("AGENTPACK_TEST_PM_011")
+	if path == "" {
+		t.Skip("set AGENTPACK_TEST_PM_011 to the absolute PM 0.1.1 library path")
+	}
+	pm, err := loadPM(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pm.unload()
+	caps := uint64(1<<pmOpResolveCandidate) - 1
+	if runtime.GOOS != "linux" {
+		caps &^= 1 << (pmOpStageSnapshot - 1)
+	}
+	if runtime.GOOS == "windows" {
+		caps |= pmWindowsExecutableStream
+	}
+	if pm.info.minor != 8 || pm.info.caps != caps {
+		t.Fatalf("PM 0.1.1 ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
+	}
+	savedPM := processPM
+	defer func() { processPM = savedPM }()
+	processPM = func() *pmLibrary { return pm }
+	t.Setenv("AGENTPACK_IMPL_PM", "")
+	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
+		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
+	}
+	root := t.TempDir()
+	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
+		t.Fatalf("PM 0.1.1 digest = %q, %v", digest, err)
+	}
+	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
+		t.Fatalf("PM 0.1.1 verification = %t, %t", checked, matched)
+	}
 }
 
 func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected string) {
