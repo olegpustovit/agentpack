@@ -558,3 +558,27 @@ func TestCodeModeRunsLocalServers(t *testing.T) {
 		t.Fatal("Code Mode did not suppress the echoed Vault environment value")
 	}
 }
+
+func TestMCPEnvBridgeProcess(t *testing.T) {
+	t.Setenv("AGENTPACK_TEST_MCP_ENV_CHILD", "1")
+	t.Setenv("AGENTPACK_TEST_MCP_ENV_VALUE", "replaced")
+	credential := &bridgeCredential{fetch: func(context.Context, int64) (mcpBridgeSecret, error) {
+		return mcpBridgeSecret{Env: native.NewMCPEnvironment(map[string]string{
+			"AGENTPACK_TEST_MCP_ENV_VALUE": "synthetic=value",
+		})}, nil
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if code, err := runEnvBridge(ctx, credential, MCPBridgeOptions{Command: []string{os.Args[0], "-test.run=^TestMCPEnvBridgeProcessChild$"}}); err != nil || code != 0 {
+		t.Fatalf("bridge process environment: exit=%d err=%v", code, err)
+	}
+}
+
+func TestMCPEnvBridgeProcessChild(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_MCP_ENV_CHILD") != "1" {
+		t.Skip("helper process")
+	}
+	if os.Getenv("AGENTPACK_TEST_MCP_ENV_VALUE") != "synthetic=value" {
+		t.Fatal("bridge did not deliver the authorized environment entry")
+	}
+}

@@ -124,29 +124,40 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		}
 	}
 
+	joinText := func(op uint32, left, right string, want int, failure string) (string, error) {
+		if len(right) >= math.MaxInt-want {
+			return "", errors.New(failure)
+		}
+		buffers := [2]apBuf{
+			{ptr: unsafe.StringData(left), len: uintptr(len(left))},
+			{ptr: unsafe.StringData(right), len: uintptr(len(right))},
+		}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var out apBuf
+		status := call(handle, op, &buffers[0], uintptr(len(buffers)), &out, 1)
+		runtime.KeepAlive(left)
+		runtime.KeepAlive(right)
+		if out.ptr != nil {
+			defer free(out)
+		}
+		if status != 0 || out.ptr == nil || out.len != uintptr(want+1+len(right)) {
+			return "", errors.New(failure)
+		}
+		return string(unsafe.Slice(out.ptr, out.len)), nil
+	}
 	if info.caps&4 != 0 {
 		codec.oauthAuthorization = func(kind, access string) (string, error) {
-			buffers := [2]apBuf{
-				{ptr: unsafe.StringData(kind), len: uintptr(len(kind))},
-				{ptr: unsafe.StringData(access), len: uintptr(len(access))},
-			}
 			want := len(kind)
 			if want == 0 {
 				want = len("Bearer")
 			}
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			var out apBuf
-			status := call(handle, secretOAuthAuthorization, &buffers[0], uintptr(len(buffers)), &out, 1)
-			runtime.KeepAlive(kind)
-			runtime.KeepAlive(access)
-			if out.ptr != nil {
-				defer free(out)
-			}
-			if status != 0 || out.ptr == nil || out.len != uintptr(want+1+len(access)) {
-				return "", errors.New("libap_secrets OAuth authorization operation failed")
-			}
-			return string(unsafe.Slice(out.ptr, out.len)), nil
+			return joinText(secretOAuthAuthorization, kind, access, want, "libap_secrets OAuth authorization operation failed")
+		}
+	}
+	if info.caps&16 != 0 {
+		codec.mcpEnvironment = func(name, value string) (string, error) {
+			return joinText(secretMCPEnvironment, name, value, len(name), "libap_secrets MCP environment operation failed")
 		}
 	}
 	if info.caps&8 != 0 {

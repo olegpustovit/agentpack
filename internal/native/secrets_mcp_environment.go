@@ -70,12 +70,31 @@ func (e MCPEnvironment) Merge(base map[string]string) map[string]string {
 	return merged
 }
 
-func (e MCPEnvironment) AppendProcessEnv(base []string, redactor *MCPRedactor) []string {
-	for key, value := range e.values {
-		base = append(base, key+"="+value)
-		if redactor != nil {
+func (e MCPEnvironment) AppendProcessEnv(base []string, redactor *MCPRedactor) ([]string, error) {
+	if e.IsZero() {
+		return base, nil
+	}
+	return InstalledSecretCodec().appendMCPEnvironment(base, e, redactor)
+}
+
+func (c SecretCodec) appendMCPEnvironment(base []string, env MCPEnvironment, redactor *MCPRedactor) ([]string, error) {
+	for name, value := range env.values {
+		var entry string
+		if c.mcpEnvironment == nil {
+			entry = name + "=" + value
+		} else {
+			var err error
+			entry, err = c.mcpEnvironment(name, value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		base = append(base, entry)
+	}
+	if redactor != nil {
+		for _, value := range env.values {
 			redactor.trackSent(value)
 		}
 	}
-	return base
+	return base, nil
 }

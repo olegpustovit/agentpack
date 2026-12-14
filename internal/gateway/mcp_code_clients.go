@@ -521,7 +521,10 @@ func (g *Gateway) connectCodeMCPCommand(ctx context.Context, binding mcp.CodeSer
 		if err != nil {
 			return nil
 		}
-		command.Env = secret.Env.AppendProcessEnv(command.Env, &c.redactor)
+		command.Env, err = secret.Env.AppendProcessEnv(command.Env, &c.redactor)
+		if err != nil {
+			return nil
+		}
 	}
 	sdkClient := sdk.NewClient(&sdk.Implementation{Name: "agentpack", Version: "1"}, &sdk.ClientOptions{Logger: slog.New(slog.DiscardHandler)})
 	conn, err := sdkClient.Connect(ctx, &sdk.CommandTransport{Command: command}, nil)

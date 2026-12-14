@@ -14,6 +14,7 @@
 //! the Authorization field value for an authorized MCP delivery.
 //! GitHub diagnostic redaction (op 7) takes text and a token, and returns only
 //! the text with the token and its Basic-auth form redacted.
+//! MCP environment encoding (op 8) joins an authorized name and value.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -43,7 +44,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0b1111; // Record put/get, Keychain metadata, OAuth authorization, and GitHub redaction.
+    info.caps = 0b1_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -74,7 +75,7 @@ pub unsafe extern "C" fn libap_secrets_call(
 ) -> i32 {
     let input_count = match op {
         1 => 3,
-        2 | 6 | 7 => 2,
+        2 | 6 | 7 | 8 => 2,
         3 => 4,
         4 => 3,
         5 => 1,
@@ -107,14 +108,14 @@ pub unsafe extern "C" fn libap_secrets_call(
         output.copy_from_slice(timestamp);
         return write_output(out, output);
     }
-    if op == 6 || op == 7 {
-        let Some(token) = (unsafe { bytes(&inputs[1]) }) else {
+    if matches!(op, 6..=8) {
+        let Some(value) = (unsafe { bytes(&inputs[1]) }) else {
             return ERR_FAILED;
         };
-        let output = if op == 6 {
-            oauth_authorization(payload, token)
-        } else {
-            redact::github(payload, token)
+        let output = match op {
+            6 => oauth_authorization(payload, value),
+            7 => redact::github(payload, value),
+            _ => join_entry(payload, b'=', value),
         };
         let Some(output) = output else {
             return ERR_FAILED;
@@ -167,11 +168,15 @@ fn oauth_authorization(kind: &[u8], access: &[u8]) -> Option<Box<[u8]>> {
     } else {
         kind
     };
-    let mut output = buffer(scheme.len().checked_add(1)?.checked_add(access.len())?)?;
-    let (scheme_out, token_out) = output.split_at_mut(scheme.len());
-    scheme_out.copy_from_slice(scheme);
-    token_out[0] = b' ';
-    token_out[1..].copy_from_slice(access);
+    join_entry(scheme, b' ', access)
+}
+
+fn join_entry(name: &[u8], separator: u8, value: &[u8]) -> Option<Box<[u8]>> {
+    let mut output = buffer(name.len().checked_add(1)?.checked_add(value.len())?)?;
+    let (left, right) = output.split_at_mut(name.len());
+    left.copy_from_slice(name);
+    right[0] = separator;
+    right[1..].copy_from_slice(value);
     Some(output)
 }
 

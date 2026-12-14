@@ -70,9 +70,18 @@ pins without op 7 and forced Go use the existing redactor. Git and HTTP
 execution still supply the authorized credential from Go. No storage,
 transport, or dependency changes are required.
 
-The Secrets source-build release gate requires ops 6 and 7. It checks both the
+MCP process environment encoding uses ABI v1 operation 8 (capability bit 4).
+After bridge or Code Mode authorization, Rust joins each static name and value
+into one process environment entry. Installed pins without op 8 and forced Go
+use the original concatenation. An advertised operation failure stops the
+launch. Legacy record JSON and bridge wire JSON stay in Go. Go still holds the
+selected values for wire delivery and Code Mode masking, and exec receives the
+encoded environment through Go.
+
+The Secrets source-build release gate requires ops 6 through 8. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1 and AGENTPACK_TEST_SECRETS_REQUIRE_OP7=1
+the AGENTPACK_TEST_SECRETS_REQUIRE_OP6, AGENTPACK_TEST_SECRETS_REQUIRE_OP7, and
+AGENTPACK_TEST_SECRETS_REQUIRE_OP8 variables to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 

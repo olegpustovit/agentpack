@@ -16,9 +16,10 @@ import (
 func TestSecretCodecNativeInterop(t *testing.T) {
 	requireOAuthAuthorization := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP6") == "1"
 	requireGitHubRedaction := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP7") == "1"
+	requireMCPEnvironment := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP8") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
-		if requireOAuthAuthorization || requireGitHubRedaction {
+		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment {
 			t.Fatal("strict qualification requires a candidate libap_secrets")
 		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
@@ -77,6 +78,13 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		checkGitHubRedaction(t, native)
 	})
+	t.Run("MCP process environment encoding", func(t *testing.T) {
+		t.Logf("native MCP process environment = %t", native.mcpEnvironment != nil)
+		if requireMCPEnvironment && native.mcpEnvironment == nil {
+			t.Fatal("candidate libap_secrets lacks MCP environment op 8")
+		}
+		checkMCPProcessEnvironment(t, native)
+	})
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
 	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
 	t.Run("native agent sign-in and Go delivery", func(t *testing.T) { checkAgentSignInDelivery(t, native, SecretCodec{}) })
@@ -109,7 +117,7 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.call != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil {
+		if rollback.call != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
@@ -122,6 +130,8 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		checkGitHubRedaction(t, loaded)
 		checkGitHubRedaction(t, rollback)
+		checkMCPProcessEnvironment(t, loaded)
+		checkMCPProcessEnvironment(t, rollback)
 	})
 }
 
