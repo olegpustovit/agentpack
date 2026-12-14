@@ -57,11 +57,12 @@ type dbABI struct {
 }
 
 type dbLibrary struct {
-	open   func(*uintptr) int32
-	call   func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
-	free   func(dbBuffer)
-	close  func(uintptr)
-	cancel func(uintptr, uint8)
+	typedReads bool
+	open       func(*uintptr) int32
+	call       func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
+	free       func(dbBuffer)
+	close      func(uintptr)
+	cancel     func(uintptr, uint8)
 }
 
 // Supported platforms install their loader at initialization. A validated
@@ -138,6 +139,7 @@ func bindDBLibrary(path string) *dbLibrary {
 		unload()
 		return nil
 	}
+	lib.typedReads = info.caps&2 != 0
 	return lib
 }
 
@@ -202,10 +204,39 @@ func (c *dbConn) Prepare(query string) (sqldriver.Stmt, error) {
 }
 
 func (c *dbConn) PrepareContext(ctx context.Context, query string) (sqldriver.Stmt, error) {
+	return c.prepare(ctx, dbPrepare, []byte(query))
+}
+
+// The caller supplies SQL for the Go rollback driver. Native libraries with
+// typed reads select the statement by operation ID instead.
+func (c *dbConn) QueryContext(ctx context.Context, _ string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
+	op, ok := ctx.Value(dbReadKey{}).(dbReadOp)
+	if !ok || !c.lib.typedReads {
+		return nil, sqldriver.ErrSkip
+	}
+	stmt, err := c.prepare(ctx, uint32(op), nil)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := stmt.QueryContext(ctx, args)
+	if err != nil {
+		return nil, errors.Join(err, stmt.Close())
+	}
+	return &dbReadRows{Rows: rows, stmt: stmt}, nil
+}
+
+type dbReadRows struct {
+	sqldriver.Rows
+	stmt *dbStmt
+}
+
+func (r *dbReadRows) Close() error { return errors.Join(r.Rows.Close(), r.stmt.Close()) }
+
+func (c *dbConn) prepare(ctx context.Context, op uint32, query []byte) (*dbStmt, error) {
 	if err := c.checkTx(); err != nil {
 		return nil, err
 	}
-	data, err := c.call(ctx, dbPrepare, [][]byte{[]byte(query)}, true)
+	data, err := c.call(ctx, op, [][]byte{query}, true)
 	if err != nil {
 		return nil, err
 	}
