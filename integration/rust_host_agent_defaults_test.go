@@ -10,16 +10,19 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -65,7 +68,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		{"stale", "member", false, 0, 0, now.Add(time.Hour)},
 	} {
 		email := user.token + "@example.com"
-		if _, err := fixture.DB.Exec("INSERT INTO users(email,role,disabled,sessions_valid_after,password_hash) VALUES(?,?,?,?,?)", email, user.role, user.disabled, user.epoch, string(passwordHash)); err != nil {
+		if _, err := fixture.DB.Exec("INSERT INTO users(email,role,disabled,sessions_valid_after,password_hash,incarnation) VALUES(?,?,?,?,?,?)", email, user.role, user.disabled, user.epoch, string(passwordHash), user.token+"-incarnation"); err != nil {
 			t.Fatal(err)
 		}
 		hash := sha256.Sum256([]byte(user.token))
@@ -73,6 +76,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	seedSavedSessions(t, fixture, now)
 	if err := fixture.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +190,54 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	compare(request{method: "GET", cookie: "__Host-agentpack_session=owner"}, 401)
 	member := "agentpack_session=member"
 	owner := "agentpack_session=owner"
+	const history = "/api/sessions?history=1"
+	compare(request{method: "GET", path: history}, 401)
+	compare(request{method: "GET", path: history, cookie: "agentpack_session=revoked"}, 401)
+	compare(request{method: "GET", path: history, cookie: owner, host: "rebind.example"}, 403)
+	compare(request{method: "GET", path: history, cookie: owner, origin: "https://other.example"}, 403)
+	compare(request{method: "GET", path: history + "&limit=0", cookie: owner}, 400)
+	compare(request{method: "GET", path: history + "&before=invalid", cookie: owner}, 400)
+	list := func(cookie, path string, ids ...string) result {
+		t.Helper()
+		page := compare(request{method: "GET", path: path, cookie: cookie}, 200)
+		var value struct {
+			Sessions []session.SessionInfo
+			Next     string
+		}
+		if err := json.Unmarshal([]byte(page.body), &value); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, row := range value.Sessions {
+			got = append(got, row.ID)
+		}
+		if !slices.Equal(got, ids) {
+			t.Fatalf("history %s: got %v, want %v", path, got, ids)
+		}
+		return page
+	}
+	list(owner, history, "public", "owner-private", "old-public")
+	list(owner, history+"&node=some-peer", "public", "owner-private", "old-public")
+	list(member, history, "public", "member-private", "old-public")
+	page := list(owner, history+"&limit=1", "public")
+	var cursor struct{ Next string }
+	if err := json.Unmarshal([]byte(page.body), &cursor); err != nil || cursor.Next == "" {
+		t.Fatalf("missing cursor: %s (%v)", page.body, err)
+	}
+	list(owner, history+"&before="+url.QueryEscape(cursor.Next), "owner-private", "old-public")
+	list(owner, history+"&before=0:no-more")
+	compare(request{method: "HEAD", path: history + "&limit=1", cookie: owner}, 200)
+	compare(request{method: "GET", path: history + "&limit=1", cookie: owner, etag: "W/" + page.etag}, 304)
+	for _, id := range []string{"member-private", "same-email-old-incarnation", "private-unbound", "hidden", "missing"} {
+		compare(request{method: "GET", path: "/api/sessions/" + id, cookie: owner}, 404)
+	}
+	for _, id := range []string{"owner-private", "crew-turn", "child", "public", "remote"} {
+		compare(request{method: "GET", path: "/api/sessions/" + id, cookie: owner}, 200)
+	}
+	compare(request{method: "GET", path: "/api/sessions/crew-turn", cookie: member}, 404)
+	compare(request{method: "GET", path: "/api/sessions/%70ublic", cookie: member}, 200)
+	compare(request{method: "GET", path: "/api/sessions/public?node=other", cookie: owner}, 400)
+	compare(request{method: "GET", path: "/api/sessions/remote?node=some-peer", cookie: owner}, 200)
 	compare(request{method: "GET", cookie: owner, host: "rebind.example"}, 403)
 	compare(request{method: "GET", cookie: owner, origin: "https://other.example"}, 403)
 	compare(request{method: "PUT", cookie: owner, body: `{"code_mode":false}`}, 403)
@@ -318,5 +370,45 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	}
 	if got := compare(disabled, 429).retry; got != "1" {
 		t.Fatalf("expected one second backoff, got %q", got)
+	}
+}
+
+func seedSavedSessions(t *testing.T, store *state.Store, now time.Time) {
+	t.Helper()
+	owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-incarnation"}
+	member := &session.Actor{Kind: "peer", Account: true, User: "member@example.com", Incarnation: "member-incarnation", StableNodeID: "private-tailnet-id"}
+	old := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "previous-incarnation"}
+	for _, spec := range []struct {
+		id       string
+		position int
+		actor    *session.Actor
+		private  bool
+	}{
+		{"public", 3, owner, false}, {"owner-private", 3, owner, true}, {"member-private", 2, member, true}, {"old-public", 1, nil, false},
+		{"hidden", 6, owner, false}, {"crew-turn", 7, owner, false}, {"child", 8, owner, false}, {"shell", 9, owner, false},
+		{"same-email-old-incarnation", 10, old, true}, {"private-unbound", 11, nil, true}, {"remote", 0, nil, false},
+	} {
+		info := session.SessionInfo{ID: spec.id, Directory: "/fixture", Harness: "codex", Mode: "dev", Transport: "acp", LastUsed: now.Add(time.Duration(spec.position) * time.Nanosecond), StartedAt: now.Add(-time.Hour), StartedBy: spec.actor, AccountPrivate: spec.private, Title: "Example <&>", State: session.TerminalState{Interactive: true, Running: true, Restarting: true, Columns: 80, Rows: 24}, AgentCapabilities: &session.AgentCapabilities{LoadSession: true, PromptCapabilities: &session.AgentPromptCapabilities{Image: true}}, CodeMode: true}
+		switch spec.id {
+		case "crew-turn":
+			info.CrewLink = &session.CrewLink{TurnChat: true, ThreadID: "thread", AgentID: "agent"}
+		case "child":
+			info.ParentID = "public"
+		case "shell":
+			info.Transport = "shell"
+		}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, statement := range []string{
+		"UPDATE sessions SET hidden=1 WHERE id='hidden'",
+		"UPDATE sessions SET transport='shell',node_id='some-peer' WHERE id='remote'",
+		"UPDATE sessions SET ended_at=last_used,archived_at=last_used,git_identity='' WHERE id='old-public'",
+		`UPDATE sessions SET goal='{"objective":"fixture","state":"paused","limits":{"minutes":1.5}}', waiting='[{"kind":"task","peer":"fixture","ignored":"private"}]', subagents='[{"id":"sub","state":"idle","started_at":42}]' WHERE id='public'`,
+	} {
+		if _, err := store.DB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

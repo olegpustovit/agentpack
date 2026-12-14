@@ -1,0 +1,471 @@
+use super::*;
+use crate::state::take_cell;
+use browser_auth::{db_string, text_param, BrowserSession};
+use serde::{Deserialize, Serialize};
+
+pub(super) const COLLECTION: &str = "/api/sessions";
+const ROW_PREFIX: &str = "/api/sessions/";
+const UNAVAILABLE: Failure = (500, "replicated state unavailable");
+const NOT_FOUND: Failure = (404, "session not found");
+const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
+const COLUMN_COUNT: u32 = 36;
+
+pub(super) fn detail_path(path: &str) -> Option<&str> {
+    path.strip_prefix(ROW_PREFIX)
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+pub(super) fn read(
+    db: &mut Handle,
+    hash: &[u8],
+    id: Option<&str>,
+    query: &[(String, String)],
+) -> Result<String, Failure> {
+    transaction(db, false, |db| {
+        let viewer = browser_auth::authenticate(db, hash, now_ms()?)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        let mut local = None;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT node_id FROM local_node WHERE id=1",
+            &[],
+            1,
+            |row| {
+                local = Some(db_string(row)?);
+                Ok(())
+            },
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        let local = local.ok_or(UNAVAILABLE)?;
+        let argument = |key| {
+            query
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+                .unwrap_or_default()
+        };
+        if let Some(id) = id {
+            let id = percent_encoding::percent_decode_str(id)
+                .decode_utf8()
+                .map_err(|_| NOT_FOUND)?;
+            let sql = format!("SELECT {COLUMNS} FROM sessions WHERE id=? AND hidden=0");
+            let mut result = None;
+            query_rows(db, &sql, &[&text_param(&id)], &local, |row, _| {
+                result = Some(row)
+            })?;
+            let row = result
+                .filter(|row| row.readable(&viewer))
+                .ok_or(NOT_FOUND)?;
+            let node = argument("node");
+            if !node.is_empty() && node != row.node_id {
+                return Err((400, "session belongs to another node"));
+            }
+            return render(&row);
+        }
+        if argument("history") != "1" {
+            return Err((404, "not found"));
+        }
+        let limit = match argument("limit") {
+            "" => 100,
+            value => value
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or((400, "limit must be a positive integer"))?
+                .min(200),
+        };
+        let mut sql = format!(
+            "SELECT {COLUMNS} FROM sessions WHERE hidden=0 AND transport='acp' AND parent_id=''
+             AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0
+             AND ((crew_link='' AND account_private=0) OR CASE WHEN json_valid(started_by)
+             THEN COALESCE(json_extract(started_by,'$.incarnation')=NULLIF(?,''),0) ELSE 0 END)"
+        );
+        let incarnation = text_param(&viewer.incarnation);
+        let count = integer(limit + 1);
+        let cursor = argument("before");
+        let mut parameters: Vec<&[u8]> = vec![&incarnation];
+        let (stamp, id);
+        if !cursor.is_empty() {
+            let (time, session) = cursor
+                .split_once(':')
+                .filter(|(_, id)| !id.is_empty())
+                .ok_or((400, "invalid history cursor"))?;
+            stamp = integer(time.parse().map_err(|_| (400, "invalid history cursor"))?);
+            id = text_param(session);
+            sql.push_str(" AND (last_used,id)<(?,?)");
+            parameters.extend([stamp.as_slice(), id.as_slice()]);
+        }
+        sql.push_str(" ORDER BY last_used DESC,id DESC LIMIT ?");
+        parameters.push(&count);
+        let mut entries = Vec::new();
+        query_rows(db, &sql, &parameters, &local, |row, stamp| {
+            entries.push((row, stamp))
+        })?;
+        let next = if entries.len() > limit as usize {
+            entries.pop();
+            let (row, stamp) = &entries[limit as usize - 1];
+            format!("{stamp}:{}", row.id)
+        } else {
+            String::new()
+        };
+        #[derive(Serialize)]
+        struct Page {
+            sessions: Vec<SessionRow>,
+            next: String,
+        }
+        render(&Page {
+            sessions: entries.into_iter().map(|(row, _)| row).collect(),
+            next,
+        })
+    })
+}
+
+fn query_rows(
+    db: &mut Handle,
+    sql: &str,
+    parameters: &[&[u8]],
+    local: &str,
+    mut emit: impl FnMut(SessionRow, i64),
+) -> Result<(), Failure> {
+    bound_rows(
+        db,
+        DB_PREPARE,
+        sql.as_bytes(),
+        parameters,
+        COLUMN_COUNT,
+        |row| {
+            let (mut value, stamp) = decode(row)?;
+            value.reachable = value.node_id == local;
+            if value.ended_at.is_some() {
+                value.state.running = false;
+                value.state.restarting = false;
+            }
+            if let Some(actor) = &mut value.started_by {
+                if actor.kind == "peer" {
+                    actor.stable_node_id.clear();
+                }
+            }
+            emit(value, stamp);
+            Ok(())
+        },
+    )
+    .map_err(|_| UNAVAILABLE)
+}
+
+fn decode(row: &mut &[u8]) -> Result<(SessionRow, i64), String> {
+    let last_used;
+    let raw = SessionRow {
+        crew_link: stored_json(row)?.unwrap_or_default(),
+        account_private: sqlite_bool(row)?,
+        node_id: db_string(row)?,
+        ended_at: timestamp(signed(row)?),
+        closed_at: timestamp(signed(row)?),
+        archived_at: timestamp(signed(row)?),
+        last_used: {
+            last_used = signed(row)?;
+            timestamp(last_used)
+        },
+        last_event_at: timestamp(signed(row)?),
+        project_origin: db_string(row)?,
+        project_key: db_string(row)?,
+        folder_id: db_string(row)?,
+        id: db_string(row)?,
+        name: db_string(row)?,
+        title: db_string(row)?,
+        directory: db_string(row)?,
+        definition_root: db_string(row)?,
+        harness: db_string(row)?,
+        mode: db_string(row)?,
+        transport: db_string(row)?,
+        agent_session_id: db_string(row)?,
+        agent_capabilities: stored_json(row)?.unwrap_or_default(),
+        conversation_state: db_string(row)?,
+        state: stored_json(row)?.unwrap_or_default(),
+        started_at: timestamp(signed(row)?),
+        started_by: stored_json(row)?.unwrap_or_default(),
+        goal: stored_json(row)?.unwrap_or_default(),
+        subagents: stored_json(row)?.unwrap_or_default(),
+        waiting: stored_json(row)?.unwrap_or_default(),
+        parent_id: db_string(row)?,
+        origin_id: db_string(row)?,
+        tools: sqlite_bool(row)?,
+        keep_native_subagents: sqlite_bool(row)?,
+        code_mode: sqlite_bool(row)?,
+        replace_shell: sqlite_bool(row)?,
+        worktree_of: db_string(row)?,
+        git_identity: if row.first() == Some(&5) {
+            take_cell::<0>(row, 5)?;
+            None
+        } else {
+            Some(db_string(row)?)
+        },
+        reachable: false,
+    };
+    Ok((raw, last_used))
+}
+
+fn stored_json<T: serde::de::DeserializeOwned>(row: &mut &[u8]) -> Result<Option<T>, String> {
+    let text = db_string(row)?;
+    if text.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&text).map_err(|_| "invalid saved session field".into())
+}
+
+fn signed(row: &mut &[u8]) -> Result<i64, String> {
+    Ok(i64::from_le_bytes(take_cell(row, 1)?))
+}
+
+fn timestamp(nanos: i64) -> Option<String> {
+    (nanos != 0).then(|| {
+        let date = chrono::DateTime::from_timestamp_nanos(nanos);
+        let head = date.format("%Y-%m-%dT%H:%M:%S");
+        let fraction = format!("{:09}", date.timestamp_subsec_nanos());
+        let fraction = fraction.trim_end_matches('0');
+        if fraction.is_empty() {
+            format!("{head}Z")
+        } else {
+            format!("{head}.{fraction}Z")
+        }
+    })
+}
+
+fn render(value: &impl Serialize) -> Result<String, Failure> {
+    let body = serde_json::to_string(value).map_err(|_| UNAVAILABLE)?;
+    // Go's encoder escapes HTML and the JavaScript line separators before hashing the response.
+    let body = body
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    Ok(body + "\n")
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Serialize)]
+struct SessionRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crew_link: Option<CrewLink>,
+    #[serde(skip_serializing_if = "is_false")]
+    account_private: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    node_id: String,
+    reachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archived_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_used: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_event_at: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    project_origin: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    project_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    folder_id: String,
+    id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    title: String,
+    directory: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    definition_root: String,
+    harness: String,
+    mode: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    transport: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    agent_session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_capabilities: Option<Capabilities>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    conversation_state: String,
+    state: Terminal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_by: Option<Owner>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goal: Option<Goal>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    subagents: Vec<Subagent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<WaitItem>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    parent_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    origin_id: String,
+    #[serde(skip_serializing_if = "is_false")]
+    tools: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    keep_native_subagents: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    code_mode: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    replace_shell: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    worktree_of: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_identity: Option<String>,
+}
+
+impl SessionRow {
+    fn readable(&self, viewer: &BrowserSession) -> bool {
+        if !self.account_private && self.crew_link.is_none() {
+            return true;
+        }
+        self.started_by.as_ref().is_some_and(|actor| {
+            (actor.account || matches!(actor.kind.as_str(), "browser" | "mcp"))
+                && !actor.user.is_empty()
+                && !actor.incarnation.is_empty()
+                && actor.user == viewer.email
+                && actor.incarnation == viewer.incarnation
+        })
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct CrewLink {
+    #[serde(skip_serializing_if = "is_false")]
+    turn_chat: bool,
+    thread_id: String,
+    agent_id: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Owner {
+    kind: String,
+    #[serde(skip_serializing_if = "is_false")]
+    account: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    incarnation: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    user: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    node: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    stable_node_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    agent: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Capabilities {
+    #[serde(skip_serializing_if = "is_false")]
+    load_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_capabilities: Option<Prompt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_capabilities: Option<SessionCapabilities>,
+    #[serde(skip_serializing_if = "is_false")]
+    steering: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Prompt {
+    #[serde(skip_serializing_if = "is_false")]
+    image: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct SessionCapabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume: Option<Empty>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fork: Option<Empty>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Empty {}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Terminal {
+    interactive: bool,
+    running: bool,
+    restarting: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    shell_command: String,
+    #[serde(skip_serializing_if = "is_false")]
+    shared_input: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    responder: u64,
+    rows: u16,
+    columns: u16,
+    exit_code: i64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Goal {
+    objective: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    checks: String,
+    state: String,
+    engine: String,
+    started_at: i64,
+    active_ms: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    resumed_at: i64,
+    turns: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    last_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limits: Option<GoalLimits>,
+    updated_at: i64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct GoalLimits {
+    #[serde(skip_serializing_if = "is_zero")]
+    minutes: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    cost_usd: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    tokens: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    turns: i64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Subagent {
+    id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    title: String,
+    state: String,
+    started_at: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    ended_at: i64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct WaitItem {
+    kind: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    until: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    peer: String,
+}

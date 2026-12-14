@@ -184,6 +184,19 @@ revocation on authenticated requests. Initial claim, live mesh join progress,
 auth event streaming, public TLS, CLI bearer authentication, and peer forwarding
 remain in the Go gateway.
 
+## Read saved sessions on loopback
+
+The same listener serves `GET /api/sessions?history=1` and
+`GET /api/sessions/{id}`, including HEAD and conditional reads. History uses
+the Go filters, order and cursor. Private sessions and Crew chats are scoped
+by the caller's browser account incarnation. An inaccessible detail returns
+404. Both endpoints read saved rows in the same snapshot as the cookie's
+account check.
+
+The preview reads this database's local and replicated rows. The recent live
+list, worker state, peer forwarding, runtime peer liveness, and pending resume
+state are still provided by the Go gateway.
+
 ## Next gateway read candidate
 
 The inventory branch of `GET /api/sync/log?schema=<wire-version>` uses the site

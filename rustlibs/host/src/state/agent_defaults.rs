@@ -1,4 +1,5 @@
 mod browser_auth;
+mod saved_sessions;
 
 use super::{
     bound_rows, execute, rows, take, take_integer, Handle, DB_EXEC, DB_OPEN, DB_PREPARE,
@@ -104,6 +105,8 @@ fn route(
         let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
         let endpoint = match path {
             ENDPOINT => ENDPOINT,
+            saved_sessions::COLLECTION => saved_sessions::COLLECTION,
+            path if saved_sessions::detail_path(path).is_some() => path,
             "/api/status" => "/api/status",
             "/api/login" => "/api/login",
             "/api/logout" => "/api/logout",
@@ -120,10 +123,14 @@ fn route(
     if !unique_header(request, "Host").is_ok_and(|value| value == Some(host)) {
         return Err((403, "unrecognized gateway host"));
     }
+    let detail = saved_sessions::detail_path(endpoint);
+    let saved = endpoint == saved_sessions::COLLECTION || detail.is_some();
     let write = matches!(request.method(), Method::Put | Method::Post);
     let read = matches!(request.method(), Method::Get | Method::Head);
     let allowed = match endpoint {
         ENDPOINT if read || request.method() == &Method::Put => None,
+        _ if saved && read => None,
+        _ if saved => Some("GET, HEAD"),
         "/api/status" if read => None,
         ENDPOINT => Some("GET, HEAD, PUT"),
         "/api/status" => Some("GET, HEAD"),
@@ -142,9 +149,10 @@ fn route(
     if write && supplied_origin.is_none() {
         return Err((403, "origin required"));
     }
-    if query
-        .iter()
-        .any(|(key, value)| key == "node" && !value.is_empty())
+    if !saved
+        && query
+            .iter()
+            .any(|(key, value)| key == "node" && !value.is_empty())
     {
         return Err((403, "peer routing is unavailable"));
     }
@@ -170,6 +178,10 @@ fn route(
     let update = write;
     let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
     let session = browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
+    if saved {
+        let body = saved_sessions::read(db, &hash, detail, &query)?;
+        return Ok(json_response(request, &query, body, false));
+    }
     let changes = if update {
         if !session.owner {
             return Err(OWNER);
@@ -194,6 +206,15 @@ fn route(
         }
         defaults(db)
     })?;
+    Ok(json_response(request, &query, body, update))
+}
+
+fn json_response(
+    request: &Request,
+    query: &[(String, String)],
+    body: String,
+    update: bool,
+) -> Reply {
     let mut reply = add(
         Response::from_data(body.as_bytes()),
         "Content-Type",
@@ -234,7 +255,7 @@ fn route(
             "no-cache, private",
         );
     }
-    Ok(reply)
+    reply
 }
 
 fn current_schema(db: &mut Handle) -> Result<(), String> {

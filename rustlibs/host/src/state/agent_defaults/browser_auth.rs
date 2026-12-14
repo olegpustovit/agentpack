@@ -13,7 +13,8 @@ const SESSION_FILTER: &str = "s.token_hash=? AND s.expires_at>? AND u.disabled=0
 
 pub(super) struct BrowserSession {
     pub(super) owner: bool,
-    email: String,
+    pub(super) email: String,
+    pub(super) incarnation: String,
     expires: i64,
 }
 
@@ -33,18 +34,19 @@ pub(super) fn authenticate(
     now: i64,
 ) -> Result<Option<BrowserSession>, String> {
     let mut session = None;
-    let sql = format!("SELECT u.role='owner',s.email,s.expires_at FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}");
+    let sql = format!("SELECT u.role='owner',s.email,s.expires_at,u.incarnation FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}");
     bound_rows(
         db,
         DB_PREPARE,
         sql.as_bytes(),
         &[hash, &integer(now)],
-        3,
+        4,
         |row| {
             session = Some(BrowserSession {
                 owner: take_integer(row)? == 1,
                 email: db_string(row)?,
                 expires: take_integer(row)?,
+                incarnation: db_string(row)?,
             });
             Ok(())
         },
@@ -349,7 +351,7 @@ fn normalize_email(email: &str) -> Option<String> {
     Some(parsed.email().to_lowercase())
 }
 
-fn db_string(row: &mut &[u8]) -> Result<String, String> {
+pub(super) fn db_string(row: &mut &[u8]) -> Result<String, String> {
     let [kind] = take::<1>(row)?;
     let length = u32::from_le_bytes(take(row)?) as usize;
     let (value, rest) = row
@@ -362,7 +364,7 @@ fn db_string(row: &mut &[u8]) -> Result<String, String> {
     String::from_utf8(value.to_vec()).map_err(|_| "non-UTF-8 SQLite string".into())
 }
 
-fn text_param(value: &str) -> Vec<u8> {
+pub(super) fn text_param(value: &str) -> Vec<u8> {
     let mut parameter = vec![3];
     parameter.extend_from_slice(value.as_bytes());
     parameter
