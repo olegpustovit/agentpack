@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -24,20 +25,20 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareMeshJoin(t.Context(), auth.store, "source"); err != nil {
+	if err := mesh.PrepareMeshJoin(t.Context(), auth.store, "source"); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareMeshJoin(t.Context(), auth.store, "source"); err != nil {
+	if err := mesh.PrepareMeshJoin(t.Context(), auth.store, "source"); err != nil {
 		t.Fatal("same join is not retryable", err)
 	}
-	if err := PrepareMeshJoin(t.Context(), auth.store, "other"); err == nil {
+	if err := mesh.PrepareMeshJoin(t.Context(), auth.store, "other"); err == nil {
 		t.Fatal("changed pending join without a reset")
 	}
 	if won, err := claimOwner(t.Context(), auth.store, "scanner@example.com", []byte(dummyPasswordHash)); err != nil || won {
 		t.Fatalf("pending join was claimable: %v %v", won, err)
 	}
 	origin, _ := url.Parse("http://joining.local")
-	joining := &Gateway{auth: auth, store: auth.store, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("j", 64)}, options: GatewayOptions{Home: home, Library: LibraryOptions{Store: replicaStore(t)}}}
+	joining := &Gateway{auth: auth, store: auth.store, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("j", 64)}, options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: replicaStore(t)}}}
 	if err := joining.options.Library.Store.EnrollPeer("source"); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestJoinPreparationAndOwnerClaimCannotBothWin(t *testing.T) {
 	start := make(chan struct{})
 	prepared := make(chan error, 1)
 	claimed := make(chan bool, 1)
-	go func() { <-start; prepared <- PrepareMeshJoin(t.Context(), a, "source") }()
+	go func() { <-start; prepared <- mesh.PrepareMeshJoin(t.Context(), a, "source") }()
 	go func() {
 		<-start
 		won, err := claimOwner(t.Context(), b, "owner@example.com", []byte(dummyPasswordHash))

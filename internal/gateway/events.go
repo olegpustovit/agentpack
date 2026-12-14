@@ -16,14 +16,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tmaxmax/go-sse"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/tmaxmax/go-sse"
 )
 
 // eventMessage is the JSON payload of one /api/events message. Node is empty for this machine.
@@ -402,7 +401,7 @@ func (g *Gateway) relayPeer(ctx context.Context, client *http.Client, node strin
 
 func (g *Gateway) readPeerEvents(ctx context.Context, client *http.Client, node string, target *url.URL) (bool, error) {
 	path := "/api/events"
-	if g.peer(node).Mesh {
+	if g.MeshPeer(node) {
 		path = "/api/sync/events"
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.JoinPath(path).String(), nil)
@@ -485,9 +484,9 @@ func (g *Gateway) serveEvents(w http.ResponseWriter, r *http.Request) {
 		peer, _ := r.Context().Value(replicaPeerKey{}).(string)
 		if peer != "" {
 			if r.URL.Path == "/api/sync/events" {
-				return g.peer(peer).Mesh
+				return g.MeshPeer(peer)
 			}
-			return g.peer(peer).Node != ""
+			return mesh.Enrolled(g.options.Library.Store, peer, false)
 		}
 		return private || g.auth.authenticated(r)
 	}

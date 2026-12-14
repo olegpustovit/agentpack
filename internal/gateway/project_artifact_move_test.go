@@ -38,7 +38,7 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer library.Close()
-			g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+			g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: library}}}
 			ctx := session.WithActor(t.Context(), session.LocalActor("local"))
 			node, err := g.nodeID(ctx)
 			if err != nil {

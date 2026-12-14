@@ -22,7 +22,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
@@ -92,12 +91,12 @@ func TestSaveNetworkProjectCommitsTheBatchOrRestoresTheDefinition(t *testing.T) 
 	input := gateway.ProjectSettingsInput{
 		Directory: root,
 		Add:       []string{source},
-		Servers:   []registry.MCPServerInput{{Name: "example", URL: url}},
+		Servers:   []mcp.ServerInput{{Name: "example", URL: url}},
 		Logins:    map[string]string{url: "login"},
 	}
 	runner := NewRunner()
 	invalid := input
-	invalid.Servers = append(slices.Clone(input.Servers), registry.MCPServerInput{Name: "invalid"})
+	invalid.Servers = append(slices.Clone(input.Servers), mcp.ServerInput{Name: "invalid"})
 	if err := runner.saveNetworkProject(t.Context(), invalid); err == nil {
 		t.Fatal("invalid MCP server was accepted")
 	}
@@ -235,7 +234,7 @@ disable = ["mcp:docs"] # preserve this selector
 	const nextURL = "https://example.org/mcp"
 	if err := runner.saveNetworkProject(t.Context(), gateway.ProjectSettingsInput{
 		Directory: root, RenameMCP: map[string]string{"handbook": "manual"},
-		Servers: []registry.MCPServerInput{{Name: "manual", URL: nextURL, Type: "http"}},
+		Servers: []mcp.ServerInput{{Name: "manual", URL: nextURL, Type: "http"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +466,7 @@ func TestProjectMCPCommandSettings(t *testing.T) {
 		t.Fatalf("read command settings: %+v, %v", read, err)
 	}
 	empty := ""
-	input := gateway.ProjectSettingsInput{Directory: root, Servers: []registry.MCPServerInput{{Name: "tools", Command: command, Args: []string{"new path", ""}, Cwd: &empty}}}
+	input := gateway.ProjectSettingsInput{Directory: root, Servers: []mcp.ServerInput{{Name: "tools", Command: command, Args: []string{"new path", ""}, Cwd: &empty}}}
 	if err := NewRunner().saveNetworkProject(t.Context(), input); err != nil {
 		t.Fatal(err)
 	}

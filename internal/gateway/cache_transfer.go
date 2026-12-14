@@ -19,7 +19,7 @@ func (g *Gateway) cacheTransfer() mesh.CacheTransfer {
 	return mesh.CacheTransfer{
 		Home: g.options.Home, Store: g.store, Library: g.options.Library.Store,
 		PeerID:    func(ctx context.Context) string { id, _ := ctx.Value(replicaPeerKey{}).(string); return id },
-		Enrolled:  func(id string) bool { return g.peer(id).Mesh },
+		Enrolled:  func(id string) bool { return g.MeshPeer(id) },
 		ReadError: meshReadError,
 	}
 }

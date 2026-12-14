@@ -111,7 +111,7 @@ func (g *Gateway) identity(w http.ResponseWriter, r *http.Request) {
 
 // An account assertion has authority only after both machines explicitly approved mesh membership.
 func (g *Gateway) forwardedAccount(ctx context.Context, actor session.Actor, email string) (session.Actor, error) {
-	if email == "" || !g.peer(actor.StableNodeID).Mesh {
+	if email == "" || !g.MeshPeer(actor.StableNodeID) {
 		actor.Incarnation = ""
 		return actor, nil
 	}

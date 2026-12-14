@@ -174,7 +174,7 @@ func (g *Gateway) stopForMove(ctx context.Context, id, to, account string) (*mov
 	if info.NodeID != local || info.Transport != "acp" || info.ParentID != "" || !info.ArchivedAt.IsZero() || !info.ClosedAt.IsZero() || info.Directory == "" || account == "" || !gitAvailable() {
 		return nil, errMoveNotMovable
 	}
-	if to == local || !g.peer(to).Mesh {
+	if to == local || !g.MeshPeer(to) {
 		return nil, errMoveOffline
 	}
 	if _, err := g.moveEndpoint(ctx, to); err != nil {
@@ -445,7 +445,7 @@ func (g *Gateway) nodeLabel(ctx context.Context, id string) string {
 func (g *Gateway) movePeer(w http.ResponseWriter, r *http.Request) (peer, account string, ok bool) {
 	peer, _ = r.Context().Value(replicaPeerKey{}).(string)
 	actor, _ := session.ActorFrom(r.Context())
-	if !g.peer(peer).Mesh || !actor.Account || actor.User == "" {
+	if !g.MeshPeer(peer) || !actor.Account || actor.User == "" {
 		http.Error(w, "moves need mesh enrollment on both machines and a forwarded account", http.StatusForbidden)
 		return "", "", false
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -219,7 +220,7 @@ func (runner Runner) runGatewayJoin(ctx context.Context, home string, args []str
 		return 1, err
 	}
 	defer store.Close()
-	if err := gateway.PrepareMeshJoin(ctx, store, peer); err != nil {
+	if err := mesh.PrepareMeshJoin(ctx, store, peer); err != nil {
 		return 1, err
 	}
 	library, err := registry.NewWithStore(store, filepath.Join(home, "registry"))

@@ -9,11 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +20,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -50,7 +47,7 @@ type stateChangePage struct {
 func (g *Gateway) peerOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		peer, _ := r.Context().Value(replicaPeerKey{}).(string)
-		if g.peer(peer).Node == "" {
+		if !mesh.Enrolled(g.options.Library.Store, peer, false) {
 			http.Error(w, "replication requires enrollment on both machines", http.StatusForbidden)
 			return
 		}
@@ -58,19 +55,10 @@ func (g *Gateway) peerOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// peer is the enrolled peer for id; Node is "" when it is not enrolled. Mesh peers also share state.
-func (g *Gateway) peer(id string) registry.PeerReplica {
-	if g.options.Library.Store == nil || id == "" {
-		return registry.PeerReplica{}
-	}
-	peer, _ := g.options.Library.Store.Peer(id)
-	return peer
-}
-
 func (g *Gateway) registerStateSync(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/sync/events", g.peerOnly(func(w http.ResponseWriter, r *http.Request) {
 		peer, _ := r.Context().Value(replicaPeerKey{}).(string)
-		if !g.peer(peer).Mesh {
+		if !g.MeshPeer(peer) {
 			http.Error(w, "mesh replication requires explicit enrollment on both machines", http.StatusForbidden)
 			return
 		}
@@ -79,7 +67,7 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 	// A new Main asks the old one to stop Main-only work before its switch replicates.
 	mux.HandleFunc("POST /api/sync/main/release", g.peerOnly(func(w http.ResponseWriter, r *http.Request) {
 		peer, _ := r.Context().Value(replicaPeerKey{}).(string)
-		if !g.peer(peer).Mesh {
+		if !g.MeshPeer(peer) {
 			http.Error(w, "mesh replication requires explicit enrollment on both machines", http.StatusForbidden)
 			return
 		}
@@ -106,7 +94,7 @@ func (g *Gateway) registerStateSync(mux routeRegistrar) {
 
 func (g *Gateway) serveOriginLog(w http.ResponseWriter, r *http.Request) {
 	peer, _ := r.Context().Value(replicaPeerKey{}).(string)
-	if !g.peer(peer).Mesh {
+	if !g.MeshPeer(peer) {
 		http.Error(w, "mesh replication requires explicit enrollment on both machines", http.StatusForbidden)
 		return
 	}
@@ -419,21 +407,7 @@ func (g *Gateway) replicationApplied(ctx context.Context, tables map[string]bool
 	if len(tables) == 0 {
 		return
 	}
-	if library := g.options.Library.Store; library != nil && slices.ContainsFunc(slices.Collect(maps.Keys(tables)), func(table string) bool { return strings.HasPrefix(table, "registry_") }) {
-		g.projectsService().ReconcileProjectPacks(ctx)
-		err := library.MergeHeads()
-		if err == nil {
-			_, err = library.CollectGarbage()
-		}
-		if err != nil {
-			_, event := obs.Start(ctx, "sync.pull", "merge library")
-			event.Fail(err)
-			event.End()
-		}
-	}
-	if tables["project_packs"] || tables["registry_heads"] || tables["registry_objects"] {
-		g.projectsService().ReconcileProjectPacks(ctx)
-	}
+	g.projectsService().ApplyLibraryChanges(ctx, tables)
 	g.credentialsChanged()
 	if tables["agent_credentials"] {
 		select {
@@ -679,7 +653,7 @@ func (g *Gateway) runStatePeer(ctx context.Context, peer string, wake <-chan str
 	// A peer failing the same way on every retry is recorded once; each record is a replicated write.
 	lastFailure := ""
 	for {
-		if !g.peer(peer).Mesh {
+		if !g.MeshPeer(peer) {
 			return
 		}
 		pullCtx, cancel := context.WithTimeout(ctx, time.Minute)

@@ -18,7 +18,7 @@ import (
 var _ mesh.Host = (*Gateway)(nil)
 
 func (g *Gateway) PeerRoute(method, path string) bool { return peerRoute(method, path) }
-func (g *Gateway) MeshPeer(id string) bool            { return g.peer(id).Mesh }
+func (g *Gateway) MeshPeer(id string) bool            { return mesh.Enrolled(g.options.Library.Store, id, true) }
 func (g *Gateway) Done() <-chan struct{}              { return g.done }
 
 func (g *Gateway) Authenticated(r *http.Request) func() bool {
@@ -52,7 +52,7 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	// unless the owner removed it.
 	peer := identity.Node.StableID
 	removed, err := g.options.Library.Store.PeerRemoved(peer)
-	if err == nil && !removed && !g.peer(peer).Mesh {
+	if err == nil && !removed && !g.MeshPeer(peer) {
 		err = g.enrollPeer(r.Context(), peer, false)
 	}
 	if err != nil || removed {
@@ -102,7 +102,7 @@ func (g *Gateway) autoEnroll(ctx context.Context, discovered []mesh.Node) {
 		return
 	}
 	for _, node := range discovered {
-		if g.peer(node.ID).Mesh {
+		if g.MeshPeer(node.ID) {
 			continue
 		}
 		removed, err := g.options.Library.Store.PeerRemoved(node.ID)

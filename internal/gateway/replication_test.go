@@ -88,7 +88,7 @@ func TestLibraryUsesStatePagesAndConcurrentConflictResolution(t *testing.T) {
 	if err := pullRegistry(t, b, aServer); err != nil {
 		t.Fatal(err)
 	}
-	if !a.peer("b").Mesh {
+	if !a.MeshPeer("b") {
 		t.Fatal("a verified peer was not paired on first contact")
 	}
 	got, revisions, err := b.options.Library.Store.Get(pack.ID)
@@ -249,7 +249,7 @@ func TestDiscoveredPeersEnrollAutomatically(t *testing.T) {
 	g, _ := registryGateway(t, "nSelf", "")
 	// An unclaimed gateway pairs with every discovered peer, not only the first one it joins.
 	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nPeer", Name: "gigacomp", Online: true}, {ID: "nOther"}})
-	if !g.peer("nPeer").Mesh || !g.peer("nOther").Mesh {
+	if !g.MeshPeer("nPeer") || !g.MeshPeer("nOther") {
 		t.Fatal("a discovered peer was not paired")
 	}
 	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nPeer"}})
@@ -261,7 +261,7 @@ func TestDiscoveredPeersEnrollAutomatically(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nPeer"}})
-	if g.peer("nPeer").Mesh {
+	if g.MeshPeer("nPeer") {
 		t.Fatal("a removed peer was paired again")
 	}
 	server := syncPeerServer(t, g, "nPeer")
@@ -270,7 +270,7 @@ func TestDiscoveredPeersEnrollAutomatically(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusForbidden || g.peer("nPeer").Mesh {
+	if response.StatusCode != http.StatusForbidden || g.MeshPeer("nPeer") {
 		t.Fatal("a removed peer was paired again on contact", response.StatusCode)
 	}
 }
@@ -290,12 +290,12 @@ func TestUnclaimedGatewayJoinsOnlyAPeerWithAccounts(t *testing.T) {
 	}
 	// Two fresh gateways must not wait on each other's accounts.
 	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nFresh"}})
-	if !g.peer("nFresh").Mesh || read() != "" {
-		t.Fatalf("fresh peer: mesh=%v join=%q", g.peer("nFresh").Mesh, joinPeer)
+	if !g.MeshPeer("nFresh") || read() != "" {
+		t.Fatalf("fresh peer: mesh=%v join=%q", g.MeshPeer("nFresh"), joinPeer)
 	}
 	g.autoEnroll(t.Context(), []mesh.Node{{ID: "nOwner", Claimed: true}})
-	if !g.peer("nOwner").Mesh || read() != "nOwner" {
-		t.Fatalf("claimed peer: mesh=%v join=%q", g.peer("nOwner").Mesh, joinPeer)
+	if !g.MeshPeer("nOwner") || read() != "nOwner" {
+		t.Fatalf("claimed peer: mesh=%v join=%q", g.MeshPeer("nOwner"), joinPeer)
 	}
 }
 

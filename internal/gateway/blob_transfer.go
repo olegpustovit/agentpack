@@ -84,7 +84,7 @@ func (g *Gateway) fetchBlob(ctx context.Context, id, sha, node string, targetFor
 	}
 	lastErr := error(os.ErrNotExist)
 	for _, item := range locations {
-		if !g.peer(item.Node).Mesh {
+		if !g.MeshPeer(item.Node) {
 			continue
 		}
 		if _, err := sessionBlobDir(g.options.Home, item.Session); err != nil {
@@ -186,7 +186,7 @@ func (g *Gateway) serveBlob(w http.ResponseWriter, r *http.Request) {
 	var data []byte
 	peer, _ := r.Context().Value(replicaPeerKey{}).(string)
 	if peer != "" {
-		if !g.peer(peer).Mesh {
+		if !g.MeshPeer(peer) {
 			http.Error(w, "blob transfer requires mesh enrollment", http.StatusForbidden)
 			return
 		}

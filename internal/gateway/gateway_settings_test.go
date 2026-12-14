@@ -12,10 +12,10 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
-
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -256,7 +256,7 @@ func TestRemovedPeerCannotMutate(t *testing.T) {
 	identity.Node.StableID, identity.Node.User = peer, 7
 	identity.Node.Addresses = []string{address + "/32"}
 	origin, _ := url.Parse("http://127.0.0.1:7420")
-	g := &Gateway{store: auth.store, auth: auth, origin: origin, options: GatewayOptions{Home: home, Library: LibraryOptions{Store: store}}}
+	g := &Gateway{store: auth.store, auth: auth, origin: origin, options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: store}}}
 	host := "100.64.0.2:7421"
 	// The tailnet layer has admitted this identity; the gateway must still refuse a removed peer.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

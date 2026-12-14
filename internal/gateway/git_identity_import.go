@@ -222,7 +222,7 @@ func localGitIdentityKey(path string) (string, error) {
 
 func (g *Gateway) serveGitIdentityScanKey(w http.ResponseWriter, r *http.Request, _ string) {
 	peer, _ := r.Context().Value(replicaPeerKey{}).(string)
-	if !g.peer(peer).Mesh {
+	if !g.MeshPeer(peer) {
 		http.Error(w, "mesh enrollment is required", http.StatusForbidden)
 		return
 	}
@@ -246,7 +246,7 @@ func (g *Gateway) fetchGitIdentityKey(ctx context.Context, account string, key g
 	if key.Node == "" || key.Path == "" {
 		return "", gitIdentityInputError("choose a machine and an SSH key")
 	}
-	if !g.peer(key.Node).Mesh {
+	if !g.MeshPeer(key.Node) {
 		return "", gitIdentityInputError("the SSH key's machine is not enrolled")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -63,7 +63,7 @@ func (runner Runner) installNetworkPackage(ctx context.Context, directory, spec 
 }
 
 // installNetworkMCP is `agentpack mcp add` for a recent folder, from POST /api/mcp/servers.
-func (runner Runner) installNetworkMCP(ctx context.Context, directory string, input registry.MCPServerInput, restart bool) error {
+func (runner Runner) installNetworkMCP(ctx context.Context, directory string, input mcp.ServerInput, restart bool) error {
 	server, err := mcpServerFrom(input)
 	if err != nil {
 		return err
@@ -196,21 +196,21 @@ func projectMode(name string, definition mode.Definition, contents network.Proje
 }
 
 // readProjectMCP returns the command fields the owner can edit.
-func readProjectMCP(directory, name string) (registry.MCPServerInput, error) {
+func readProjectMCP(directory, name string) (mcp.ServerInput, error) {
 	packContext, err := resolveInvocationContext(Invocation{Global: Global{WorkspaceRoot: directory}}, true)
 	if err != nil {
-		return registry.MCPServerInput{}, err
+		return mcp.ServerInput{}, err
 	}
 	project, err := manifest.Load(packContext.DefinitionRoot)
 	if err != nil {
-		return registry.MCPServerInput{}, err
+		return mcp.ServerInput{}, err
 	}
 	if project != nil {
 		if server, ok := project.MCP.Servers[name]; ok && server.Command != nil && server.URL == nil {
-			return registry.MCPServerInput{Name: name, Command: *server.Command, Args: server.Args, Cwd: server.Cwd}, nil
+			return mcp.ServerInput{Name: name, Command: *server.Command, Args: server.Args, Cwd: server.Cwd}, nil
 		}
 	}
-	return registry.MCPServerInput{}, os.ErrNotExist
+	return mcp.ServerInput{}, os.ErrNotExist
 }
 
 func (runner Runner) saveNetworkProject(ctx context.Context, input gateway.ProjectSettingsInput) error {

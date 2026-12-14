@@ -9,7 +9,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/staging"
 )
 
@@ -94,7 +93,7 @@ func (runner Runner) addMCPServer(ctx context.Context, root, name string, server
 }
 
 // mcpServerFrom applies parseMCPAdd's rules to the gateway's structured input.
-func mcpServerFrom(input registry.MCPServerInput) (mcp.Server, error) {
+func mcpServerFrom(input mcp.ServerInput) (mcp.Server, error) {
 	switch {
 	case (input.Command == "") == (input.URL == ""):
 		return mcp.Server{}, fmt.Errorf("an MCP server needs exactly one of a command or a URL")

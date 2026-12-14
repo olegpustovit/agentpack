@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/github"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
@@ -31,18 +32,18 @@ const (
 // Plugins carry an add Spec; MCP servers carry the Server that POST /api/mcp/servers
 // installs and the equivalent `agentpack mcp add` Command.
 type CatalogItem struct {
-	LibraryID   string          `json:"library_id,omitempty"`
-	Revision    string          `json:"revision,omitempty"`
-	Commit      string          `json:"commit,omitempty"`
-	Kind        string          `json:"kind"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Publisher   string          `json:"publisher,omitempty"`
-	Source      string          `json:"source"`
-	Spec        string          `json:"spec,omitempty"`
-	Command     string          `json:"command,omitempty"`
-	Server      *MCPServerInput `json:"server,omitempty"`
-	URL         string          `json:"url,omitempty"`
+	LibraryID   string           `json:"library_id,omitempty"`
+	Revision    string           `json:"revision,omitempty"`
+	Commit      string           `json:"commit,omitempty"`
+	Kind        string           `json:"kind"`
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Publisher   string           `json:"publisher,omitempty"`
+	Source      string           `json:"source"`
+	Spec        string           `json:"spec,omitempty"`
+	Command     string           `json:"command,omitempty"`
+	Server      *mcp.ServerInput `json:"server,omitempty"`
+	URL         string           `json:"url,omitempty"`
 }
 
 type CatalogSource struct {
@@ -321,11 +322,11 @@ func registryItem(server registryServer) (CatalogItem, bool) {
 		return CatalogItem{}, false
 	}
 	publisher, _, _ := strings.Cut(server.Name, "/")
-	var input *MCPServerInput
+	var input *mcp.ServerInput
 	for _, pkg := range server.Packages {
 		runner := map[string][]string{"npm": {"npx", "-y"}, "pypi": {"uvx"}}[pkg.RegistryType]
 		if runner != nil && pkg.Transport.Type == "stdio" && pkg.Identifier != "" {
-			input = &MCPServerInput{Name: short, Command: runner[0], Args: append(runner[1:], pkg.Identifier)}
+			input = &mcp.ServerInput{Name: short, Command: runner[0], Args: append(runner[1:], pkg.Identifier)}
 			break
 		}
 	}
@@ -333,7 +334,7 @@ func registryItem(server registryServer) (CatalogItem, bool) {
 		for _, remote := range server.Remotes {
 			kind := map[string]string{"streamable-http": "http", "sse": "sse"}[remote.Type]
 			if kind != "" && remote.URL != "" && !strings.Contains(remote.URL, "{") {
-				input = &MCPServerInput{Name: short, URL: remote.URL, Type: kind}
+				input = &mcp.ServerInput{Name: short, URL: remote.URL, Type: kind}
 				break
 			}
 		}
@@ -345,7 +346,7 @@ func registryItem(server registryServer) (CatalogItem, bool) {
 }
 
 // mcpAddCommand is the copyable equivalent of installing input.
-func mcpAddCommand(input MCPServerInput) string {
+func mcpAddCommand(input mcp.ServerInput) string {
 	words := []string{"agentpack", "mcp", "add", input.Name}
 	if input.URL != "" {
 		words = append(words, "--url", input.URL, "--type", input.Type)
@@ -366,14 +367,4 @@ func shellWord(value string) string {
 		return value
 	}
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
-// MCPServerInput is what `agentpack mcp add` takes: a Command with Args, or a URL with a Type.
-type MCPServerInput struct {
-	Name    string   `json:"name"`
-	Command string   `json:"command,omitempty"`
-	Args    []string `json:"args,omitempty"`
-	Cwd     *string  `json:"cwd,omitempty"`
-	URL     string   `json:"url,omitempty"`
-	Type    string   `json:"type,omitempty"`
 }

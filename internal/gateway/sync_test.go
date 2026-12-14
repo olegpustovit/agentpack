@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmaxmax/go-sse"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/tmaxmax/go-sse"
 )
 
 func TestStateSyncRequiresEnrollmentAndMatchingSchema(t *testing.T) {
@@ -31,7 +31,7 @@ func TestStateSyncRequiresEnrollmentAndMatchingSchema(t *testing.T) {
 	if err := library.EnrollPeer("trusted"); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
 	schema := strconv.Itoa(replicationVersion)
@@ -81,7 +81,7 @@ func TestStateSyncPagesCommitCompleteVersions(t *testing.T) {
 	if err := library.EnrollPeer("trusted"); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
 	if _, err := auth.store.DB.Exec("INSERT INTO sessions(id,node_id) VALUES ('large'," + state.LocalNodeSQL + ")"); err != nil {
@@ -145,7 +145,7 @@ func TestLegacyLibraryPeersCannotReadMeshState(t *testing.T) {
 	if err := library.EnrollOwnMachine("legacy"); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
 	request := func() int {
@@ -184,7 +184,7 @@ func TestMeshEnrollmentMutationsRequireOwner(t *testing.T) {
 	if err := library.EnrollPeer("peer"); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	// The route table enforces the owner policy; the caller kind only gets the request past the login check.
 	mux := routeMux{g, http.NewServeMux()}
 	g.registerRegistryReplication(mux)
@@ -223,7 +223,7 @@ func syncGateway(t *testing.T, id string) (*Gateway, *httptest.Server, *atomic.I
 	if err := library.EnrollPeer("trusted"); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	mux := http.NewServeMux()
 	g.registerStateSync(mux)
 	status := new(atomic.Int32)
