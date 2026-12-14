@@ -62,6 +62,12 @@ typedef struct {
    Op 13 takes the isolated login home. Their output is the NUL-delimited
    tag plan, one (op 12) or two (op 13) environment entries, then argv.
    Ops 1–5 remain available. Ops 6–9 return unsupported for Go fallback.
+   OMP ABI 1.1 op 6 takes a method and four true/false presence flags:
+   prompt, steering text, metadata text, metadata message. It returns
+   steering-prompt, steering-text, prompt-text, prompt-message, or unchanged.
+   Cursor ABI 1.1 op 5 takes a cursor/ method and true/false for a non-null
+   request ID. It returns drop, or a notice kind optionally followed by
+   NUL and the forwarded method. The caller retains JSON framing.
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif
