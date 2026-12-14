@@ -859,6 +859,7 @@ func (g *Gateway) validateProjectLogin(w http.ResponseWriter, r *http.Request, a
 
 func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	mux.HandleFunc(mcpFinishRotationRoute, g.finishCommittedMCP)
+	mux.HandleFunc(mcpFinishLoginRoute, g.finishCommittedMCPLogin)
 	mux.HandleFunc(mcpConvertRoute, g.serveConvertLegacyMCP)
 	mux.HandleFunc(mcpProofRoute, g.serveMCPConversionProof)
 	// shortcut: the pick is checked against the caller's account, not the account bound to the project's machine; when they differ the resolver falls back to the first login. Check the bound account if mixed-account meshes need it.

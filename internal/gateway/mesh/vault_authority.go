@@ -196,3 +196,17 @@ func vaultRosterFingerprint(sorted []string) string {
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
 }
+
+func (a *VaultAuthority) ExchangeMCPLogin(ctx context.Context, capability native.SecretCapability, loginID string, exchange func() error, publish func(vaultfence.OAuthExchangeReceipt) error) error {
+	if !a.allows(capability) {
+		return vaultfence.ErrDenied
+	}
+	return a.client.ExchangeOAuthCode(ctx, loginID, exchange, publish)
+}
+
+func (a *VaultAuthority) RecoverMCPLogin(ctx context.Context, capability native.SecretCapability, loginID string, load func() (vaultfence.OAuthExchangeReceipt, error)) error {
+	if !a.allows(capability) {
+		return vaultfence.ErrDenied
+	}
+	return a.client.RecoverOAuthExchange(ctx, loginID, load)
+}

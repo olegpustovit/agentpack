@@ -196,6 +196,9 @@ func stageFenceGateway(t *testing.T, f *fenceFixture, id string) (*Gateway, *vau
 	if err := g.store.Credentials().PrepareMCPRotations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if err := g.store.Credentials().PrepareMCPLogins(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	return g, client
 }
 

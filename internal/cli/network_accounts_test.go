@@ -243,7 +243,7 @@ func TestGatewayVaultMCPOperatorCommands(t *testing.T) {
 	secret := strings.Repeat("s", 64)
 	const receipt = `{"operation_id":"fake","reserved_generation":1}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || (r.URL.Path != "/api/mcp/credentials/mcpc-fake/finish-rotation" && r.URL.Path != "/api/mcp/credentials/mcpc-fake/seal") || r.Header.Get("Authorization") != "Bearer "+secret {
+		if r.Method != http.MethodPost || (r.URL.Path != "/api/mcp/credentials/mcpc-fake/finish-rotation" && r.URL.Path != "/api/mcp/credentials/mcpc-fake/seal" && r.URL.Path != "/api/mcp/logins/mcpc-fake/finish") || r.Header.Get("Authorization") != "Bearer "+secret {
 			http.Error(w, "unexpected recovery request", http.StatusBadRequest)
 			return
 		}
@@ -258,7 +258,7 @@ func TestGatewayVaultMCPOperatorCommands(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "node.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []string{"vault-finish-rotation", "vault-seal-mcp"} {
+	for _, action := range []string{"vault-finish-rotation", "vault-seal-mcp", "vault-finish-login"} {
 		var output strings.Builder
 		runner := Runner{Stdout: &output, Stderr: io.Discard, Stdin: strings.NewReader("")}
 		if code, err := runner.Execute(t.Context(), []string{"gateway", action, "mcpc-fake"}); code != 0 || err != nil || strings.TrimSpace(output.String()) != receipt {

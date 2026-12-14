@@ -42,6 +42,9 @@ type fakeMCPAuthServer struct {
 	refreshAttempts     atomic.Int32
 	onRefresh           func() // runs before the token endpoint answers a refresh
 	dropRefreshResponse bool
+	loginAttempts       atomic.Int32
+	dropLoginResponse   bool
+	onLogin             func(*http.Request)
 }
 
 func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
@@ -76,6 +79,10 @@ func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
 		defer fake.mu.Unlock()
 		switch r.Form.Get("grant_type") {
 		case "authorization_code":
+			fake.loginAttempts.Add(1)
+			if fake.onLogin != nil {
+				fake.onLogin(r)
+			}
 			if r.Form.Get("code") != "granted" || r.Form.Get("code_verifier") == "" {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 				return
@@ -95,7 +102,7 @@ func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
 		}
 		fake.serial++
 		fake.access, fake.refresh = fmt.Sprintf("at-%d", fake.serial), fmt.Sprintf("rt-%d", fake.serial)
-		if r.Form.Get("grant_type") == "refresh_token" && fake.dropRefreshResponse {
+		if (r.Form.Get("grant_type") == "refresh_token" && fake.dropRefreshResponse) || (r.Form.Get("grant_type") == "authorization_code" && fake.dropLoginResponse) {
 			panic(http.ErrAbortHandler)
 		}
 		network.WriteJSON(w, map[string]any{"access_token": fake.access, "refresh_token": fake.refresh, "token_type": "bearer", "expires_in": 3600})

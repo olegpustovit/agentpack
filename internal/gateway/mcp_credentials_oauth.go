@@ -94,7 +94,8 @@ func (b *mcpBroker) takeLoginByState(state string) *mcpLogin {
 }
 
 func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin, string, error) {
-	if err := g.requireUnstagedVaultProvider(context.Background()); err != nil {
+	authority, err := g.vaultAuthority(context.Background())
+	if err != nil {
 		return nil, "", err
 	}
 	match, err := mcp.CanonicalURL(input.URL)
@@ -168,6 +169,9 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 		scopes := input.Scopes
 		config.ScopeFilter = func([]string) []string { return scopes }
 	}
+	if authority != nil {
+		return g.startStagedMCPLogin(authority, login, input, match, label, *config)
+	}
 	handler, err := auth.NewAuthorizationCodeHandler(config)
 	if err != nil {
 		return nil, "", err
@@ -189,7 +193,7 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 					TokenURL: granted.config.Endpoint.TokenURL, AuthStyle: int(granted.config.Endpoint.AuthStyle), Scopes: granted.config.Scopes, RedirectURL: granted.config.RedirectURL},
 				State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &mcpToken{AccessToken: granted.token.AccessToken, TokenType: granted.token.TokenType,
 					RefreshToken: granted.token.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: granted.token.Expiry.UTC()}}}
-			credential.Client.Issuer, credential.Client.RevocationURL = revocationEndpoint(ctx, client, credential.Client.TokenURL, credential.Client.AuthURL)
+			credential.Client.Issuer, credential.Client.RevocationURL = native.OAuthRevocationEndpoint(ctx, client, credential.Client.TokenURL, credential.Client.AuthURL)
 			login.credentialID, login.err = g.saveMCPCredential(ctx, credential)
 			for _, module := range input.Modules {
 				if login.err == nil {
@@ -242,20 +246,6 @@ func authorizeMCP(ctx context.Context, handler *auth.AuthorizationCodeHandler, e
 		return fmt.Errorf("OAuth login failed: %s", obs.Redact(err.Error()))
 	}
 	return nil
-}
-
-// revocationEndpoint looks up RFC 7009 revocation on the authorization server, best effort.
-func revocationEndpoint(ctx context.Context, client *http.Client, tokenURL, authURL string) (string, string) {
-	parsed, err := url.Parse(authURL)
-	if err != nil {
-		return "", ""
-	}
-	issuer := parsed.Scheme + "://" + parsed.Host
-	meta, err := auth.GetAuthServerMetadata(ctx, issuer, client)
-	if err != nil || meta == nil || meta.TokenEndpoint != tokenURL {
-		return issuer, ""
-	}
-	return meta.Issuer, meta.RevocationEndpoint
 }
 
 // prepareMCPRemoval keeps the exact deleted row's token inside the Secrets operation.

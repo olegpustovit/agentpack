@@ -197,6 +197,7 @@ var routeTable = append([]route{
 	{pattern: "DELETE /api/mcp/credentials/{id}/approvals", timeout: timeoutMinute},
 	{pattern: "GET /api/mcp/credentials/{id}/secret", timeout: timeoutMinute},
 	{pattern: mcpFinishRotationRoute, timeout: timeoutMinute},
+	{pattern: mcpFinishLoginRoute, timeout: timeoutMinute},
 	{pattern: mcpConvertRoute, timeout: timeoutMinute},
 	{pattern: "POST /api/mcp/credentials/{id}/refresh", peer: peerRead, timeout: timeoutMinute},
 	{pattern: "PUT /api/projects/mcp-login", peer: peerWrite, timeout: timeoutMinute},

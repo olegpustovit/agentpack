@@ -124,6 +124,9 @@ func StartVaultProvision(ctx context.Context, home, path, node string, library *
 	if err := library.StateStore().Credentials().PrepareMCPRotations(ctx); err != nil {
 		return nil, errors.Join(err, closeAuthority())
 	}
+	if err := library.StateStore().Credentials().PrepareMCPLogins(ctx); err != nil {
+		return nil, errors.Join(err, closeAuthority())
+	}
 	if err := library.StageMeshAuthority(ctx, client); err != nil {
 		return nil, errors.Join(err, closeAuthority())
 	}

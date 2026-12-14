@@ -46,7 +46,7 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials_oauth.go` receives login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns single OAuth removal and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
+| MCP OAuth | `mcp_credentials_oauth.go` receives unstaged login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns staged login, single OAuth removal, and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
 | Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
@@ -84,9 +84,8 @@ response leaves the row as it was.
 The adapter tries another client authentication style only after explicit
 `invalid_client` rejection. Legacy storage has no durable dispatch journal,
 so a later independent refresh can reuse the last stored refresh token.
-OAuth login and bulk revocation still handle provider credentials in the
-gateway. The staged authority blocks interactive OAuth login until it has a
-recovery protocol for the provider exchange.
+Unstaged OAuth login and bulk revocation still handle provider credentials
+in the gateway.
 
 ## MCP storage and peer integration
 
@@ -228,10 +227,10 @@ Move all enrolled gateways together to a fence-aware binary. Use the supported
 Go database and codec fallbacks in that binary for rollback. The authority
 journal and unique TLS identity must stay on the fixed, current authority.
 After an ambiguous provider outcome, pause operation and reconcile the
-provider result and local journal. Interactive provider flows currently refuse while staged. Legacy OAuth
-conversion is an explicit operator action. The current operator command initializes a new roster.
-There is no online roster replacement. Recovery is limited to rotations with
-a local commit receipt.
+provider result and local journal. Staged MCP OAuth login uses the fenced
+exchange described below. Legacy OAuth conversion is an explicit operator
+action. The current operator command initializes a new roster. There is no
+online roster replacement. Automated recovery requires a local commit receipt.
 
 The log server checks the exact page or oversized batch snapshot for sealed
 records, including retained changes for deleted credentials and relayed origins.
@@ -363,7 +362,7 @@ commit remain unresolved. A fresh login or a provider-specific recovery
 procedure must establish the actual provider outcome before that grant can
 be released.
 
-### Staged authorization-code exchange prerequisite
+### Staged authorization-code exchange and recovery
 
 The fixed authority accepts a distinct OAuth exchange grant for the browser
 attempt's random login ID. The grant contains no authorization code, OAuth
@@ -375,20 +374,29 @@ commits may exchange the code. A disconnection, process restart, or lost
 response after start never reopens the attempt. An unresolved exchange holds
 the existing authority fence against other operations.
 
-A caller must publish the sealed credential and commit receipt atomically.
-Recovery requires a verified local receipt matching the sealed row, machine,
+The gateway publishes the sealed credential, package approvals, and local
+commit receipt in one transaction. Recovery verifies the receipt against the sealed row, machine,
 attempt and epoch. It sends no provider request and can be repeated after a
 lost finish response. A lost provider result without a commit remains pending
 for reconciliation. The grant uses the authority's existing operation table
 and leaves the replicated credential envelope and reader revision unchanged.
 An older authority refuses the exchange kind.
 
-The browser route remains gated on a staged gateway. Before enabling it, hand
-the validated callback and PKCE material to Secrets for one token request with
-an explicit client authentication style and no redirect or retry. Commit the
-sealed credential and local receipt in one transaction, account for existing
-legacy rows that need fenced conversion, and wire recovery to read that receipt
-and verify the stored ciphertext before releasing the grant.
+On an explicitly provisioned gateway, the browser uses the existing login
+flow. The MCP SDK validates the callback state and issuer and prepares the
+PKCE request inside Secrets. Secrets releases one token request after durable
+start, refuses redirects and additional requests, and seals the result before
+publication. Re-login to a sealed connection advances its generation and seal
+revision. Convert an eligible legacy connection before replacing it, or start
+a separate sealed connection with a different label.
+
+If the login committed but the finish was lost, run `ap gateway vault-finish-login
+LOGIN_ID` from the owning account on the gateway that exchanged the code. The
+browser returns that ID in the `oauth_login` query parameter. Recovery returns
+the credential ID. The owner can also call `POST /api/mcp/logins/{login}/finish`
+on that gateway. Receipts stay local and contain only identity and ciphertext
+digest metadata. An unknown provider result without a matching committed row
+requires provider reconciliation. Repeating consent cannot release that grant.
 
 ## RustCrypto dependency exception
 
