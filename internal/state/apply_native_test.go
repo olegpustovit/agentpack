@@ -185,6 +185,19 @@ func TestArchiveJournalAcknowledgementAndRollback(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := t.Context()
+	if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.typedArchiveJournal {
+		op := withDBOp(ctx, dbTypedArchiveJournal)
+		if _, err := s.DB.ExecContext(op, "", "id", "{}", ""); err == nil || !strings.Contains(err.Error(), "requires a transaction") {
+			t.Fatalf("journal accepted outside a transaction: %v", err)
+		}
+		err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(op, "", "id", "{}", []byte("not text"))
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "requires three text parameters") {
+			t.Fatalf("journal accepted a non-text body: %v", err)
+		}
+	}
 	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
 		ctx = context.WithValue(ctx, dbApplyKey{}, true)
 	}
@@ -231,6 +244,75 @@ func TestArchiveJournalAcknowledgementAndRollback(t *testing.T) {
 	apply("retained", false, nil)
 	if err := s.Reader.QueryRow("SELECT count(*) FROM archive_edits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("retained %d rolled-back or acknowledged journal entries: %v", count, err)
+	}
+}
+
+func TestArchiveJournalReplayWireAndRollback(t *testing.T) {
+	lib := stateDBLibrary()
+	if (lib == nil || !lib.typedArchiveJournal) && os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_ARCHIVE_JOURNAL") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		t.Fatal("qualification library lacks typed archive journal apply")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	ctx := t.Context()
+	local, origin := bytes.Repeat([]byte{1}, 16), bytes.Repeat([]byte{2}, 16)
+	pk := []byte(`["session",1]`)
+	body := `{"seq":1,"text":"edited ☃\u0000"}`
+	value, err := sqliteValue(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := []Change{{Table: "conversation_events", PK: pk, Column: "body", Value: value, ColVersion: 2,
+		DBVersion: 1, SiteID: origin, OriginSeq: 1, Node: "origin", Owner: "origin", Op: "insert"}}
+	test := func() []byte {
+		t.Helper()
+		s := originStore(t, "receiver")
+		r := s.Replicator()
+		executeSQL(t, s, "UPDATE sync_meta SET site=?,hlc=200000000000000000,applying=1", local)
+		executeSQL(t, s, "INSERT INTO sessions(id,node_id) VALUES ('session','origin')")
+		proof, err := json.Marshal(archiveClock{CL: 1, Version: 1, Site: origin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		executeSQL(t, s, "INSERT INTO archive_event_clocks(pk,clock) VALUES (?,?)", pk, string(proof))
+		executeSQL(t, s, "UPDATE sync_meta SET applying=0")
+		executeSQL(t, s, `CREATE TRIGGER reject_journal_restore BEFORE UPDATE OF applying ON sync_meta
+			WHEN OLD.applying=0 AND NEW.applying=1 AND EXISTS(SELECT 1 FROM archive_edits)
+			BEGIN SELECT abs(-9223372036854775808); END`)
+		if _, err := r.ApplyPage(ctx, page, origin, 1); err == nil || !strings.Contains(err.Error(), "integer overflow") {
+			t.Fatalf("expected failure restoring apply mode after journal capture: %v", err)
+		}
+		var dirty int
+		if err := s.Reader.QueryRow(`SELECT applying + (SELECT count(*) FROM archive_edits) + (SELECT count(*) FROM sync_batches)
+			+ (SELECT count(*) FROM sync_log) + (SELECT count(*) FROM field_clock) + (SELECT count(*) FROM peer_positions WHERE seq>0)
+			+ (SELECT count(*) FROM sync_source_cursors) FROM sync_meta`).Scan(&dirty); err != nil || dirty != 0 {
+			t.Fatalf("journal failure left %d writes after rollback: %v", dirty, err)
+		}
+		executeSQL(t, s, "DROP TRIGGER reject_journal_restore")
+		for i := 0; i < 2; i++ {
+			if rejected, err := r.ApplyPage(ctx, page, origin, 1); err != nil || len(rejected) != 0 {
+				t.Fatalf("archive edit apply %d: rejected=%v err=%v", i, rejected, err)
+			}
+		}
+		var entries, live, applying int
+		var savedBody string
+		if err := s.Reader.QueryRow(`SELECT (SELECT count(*) FROM archive_edits), (SELECT body FROM archive_edits),
+			(SELECT count(*) FROM conversation_events), applying FROM sync_meta`).Scan(&entries, &savedBody, &live, &applying); err != nil ||
+			entries != 1 || savedBody != body || live != 0 || applying != 0 {
+			t.Fatalf("journal state after retry entries=%d body=%q live=%d applying=%d: %v", entries, savedBody, live, applying, err)
+		}
+		if cursor, err := r.Cursor(ctx, origin); err != nil || cursor != 1 {
+			t.Fatalf("journal cursor after retry = %d: %v", cursor, err)
+		}
+		relay, cursor, err := r.ChangePage(ctx, 0, nil, 1<<20)
+		if err != nil || cursor != 2 || !bytes.Contains(relay, []byte(`"table":"archive_edits"`)) {
+			t.Fatalf("expected incoming and local journal batches: cursor=%d %s: %v", cursor, relay, err)
+		}
+		return relay
+	}
+	actual := test()
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	if want := test(); !bytes.Equal(actual, want) {
+		t.Fatalf("archive journal wire differs:\nselected: %s\nGo: %s", actual, want)
 	}
 }
 

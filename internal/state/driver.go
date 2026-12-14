@@ -63,7 +63,7 @@ type dbLibrary struct {
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
 	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
-	pageTransaction, collectTombstones                                      bool
+	pageTransaction, collectTombstones, typedArchiveJournal                 bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -140,6 +140,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.pageFinish = info.minor >= 6 && info.caps&65536 != 0
 	lib.pageTransaction = lib.pageFinish && info.minor >= 7 && info.caps&131072 != 0
 	lib.collectTombstones = info.minor >= 8 && info.caps&262144 != 0
+	lib.typedArchiveJournal = info.minor >= 9 && info.caps&524288 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -209,6 +210,7 @@ const (
 	dbApplyFinishPage     = 44
 	dbApplyPageTx         = 45
 	dbCollectTombstones   = 46
+	dbTypedArchiveJournal = 47
 )
 
 type dbConnector struct {
@@ -429,6 +431,14 @@ func (c *dbConn) callPageTx(ctx context.Context, action string) error {
 func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
 	if err := c.checkTx(); err != nil {
 		return nil, err
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbTypedArchiveJournal && c.lib.typedArchiveJournal {
+		input, err := dbParameters([][]byte{nil}, args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := c.call(ctx, dbTypedArchiveJournal, input, true)
+		return dbResultFrom(data, err)
 	}
 	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyArchiveJournal && c.lib.archiveJournal {
 		input := [][]byte{[]byte(archiveApplyModeSQL), []byte(query)}

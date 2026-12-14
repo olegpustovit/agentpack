@@ -53,6 +53,11 @@ use super::{
 };
 use std::ptr::null_mut;
 
+pub(crate) const ARCHIVE_JOURNAL_INSERT: &[u8] = br#"INSERT OR IGNORE INTO archive_edits(id,edit,body)
+ SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM field_clock WHERE "table"='archive_edits'
+ AND pk=CAST(json_array(?1) AS BLOB) AND "column"='-1' AND deleted)
+ AND NOT EXISTS(SELECT 1 FROM sync_log WHERE "table"='archive_edits' AND pk=CAST(json_array(?1) AS BLOB) AND op='delete')"#;
+
 pub(crate) unsafe fn complete_replay(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
     if sqlite3_get_autocommit(db) != 0 {
         return Err(b"replay completion requires a transaction".to_vec());

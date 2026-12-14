@@ -176,6 +176,12 @@ typedef struct {
    advances the acknowledgement when provided and collects acknowledged
    tombstone clocks and obsolete archive bodies. Immutable delete log entries
    are retained. It returns one error output. Roll back on any error.
+   DB ABI 1.9 capability bit 19 advertises op 47 in a writer transaction
+   with apply mode already set. Pass an empty buffer followed by the typed
+   text journal ID, edit JSON, and body. It enables capture for the local
+   insert, skips existing or acknowledged edits, then restores apply mode.
+   The outputs are the op 3 result (row ID and change count) and error frame.
+   Roll back the transaction on any error. Op 35 remains available.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

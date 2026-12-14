@@ -166,6 +166,19 @@ the two body sweeps, and the event clock sweep. Retry keeps the exact wire bytes
 of retained entries. An origin's own peer and removed peers do not delay
 collection, and standalone pruning retains both its prune record and proof.
 
+## Phase 2 archive journal apply (2026-12-14)
+
+DB ABI 1.9 capability bit 19 adds op 47. The caller authorizes the incoming
+change and computes the archive journal ID, metadata, and body. Inside the
+page transaction the library owns the guarded insert and capture mode changes.
+It captures new work as a local batch and skips duplicate or acknowledged
+entries, including after tombstone clock collection. Older pins use op 35 or
+the existing SQL path. Schema and mesh wire versions stay the same.
+
+The parity fixture fails capture restoration after the journal insert. Both
+backends roll back the journal, capture, and incoming cursor, then retry with
+identical relay bytes and one local journal entry.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

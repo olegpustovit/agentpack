@@ -105,8 +105,12 @@ const archiveEditInsertSQL = `INSERT OR IGNORE INTO archive_edits(id,edit,body)
 func (r *Replicator) recordArchiveEdit(ctx context.Context, tx *sql.Tx, key, metadata, body string) (bool, error) {
 	// The journal entry is local work even when its cause is a replicated mutation.
 	driver, native := r.s.DB.Driver().(dbConnector)
-	if native && driver.lib.archiveJournal && ctx.Value(dbApplyKey{}) == true {
-		result, err := tx.ExecContext(withDBOp(ctx, dbApplyArchiveJournal), archiveEditInsertSQL, key, metadata, body)
+	if native && (driver.lib.typedArchiveJournal || driver.lib.archiveJournal) && ctx.Value(dbApplyKey{}) == true {
+		op, query := dbStatementOp(dbApplyArchiveJournal), archiveEditInsertSQL
+		if driver.lib.typedArchiveJournal {
+			op, query = dbTypedArchiveJournal, ""
+		}
+		result, err := tx.ExecContext(withDBOp(ctx, op), query, key, metadata, body)
 		if err != nil {
 			return false, err
 		}
