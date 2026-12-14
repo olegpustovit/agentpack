@@ -426,9 +426,12 @@ jobs:
           esac
           test "$result" = ok
       - uses: actions/setup-go@v5
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         with:
           go-version-file: go.mod
+      - name: Compare packaged PM archive operations with Go
+        env:
+          AGENTPACK_TEST_PACKAGED_PM: ${{ github.workspace }}/smoke
+        run: go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
       - name: Compare packaged PM with the Go fallback
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'

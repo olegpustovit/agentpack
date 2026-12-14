@@ -32,8 +32,9 @@ func TestInstalledPM012ArchiveParity(t *testing.T) {
 		return
 	}
 	assets := os.Getenv("AGENTPACK_TEST_PM_012_ASSETS")
-	if assets == "" {
-		t.Skip("set AGENTPACK_TEST_PM_012_ASSETS to the published PM 0.1.2 asset directory")
+	packaged := os.Getenv("AGENTPACK_TEST_PACKAGED_PM")
+	if assets == "" && packaged == "" {
+		t.Skip("set AGENTPACK_TEST_PACKAGED_PM or AGENTPACK_TEST_PM_012_ASSETS")
 	}
 	ext := map[string]string{"linux": ".so", "darwin": ".dylib", "windows": ".dll"}[runtime.GOOS]
 	if ext == "" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") ||
@@ -50,11 +51,21 @@ func TestInstalledPM012ArchiveParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := filepath.Join(root, filepath.Base(exe))
-	for _, file := range [][2]string{
+	files := [][2]string{
 		{exe, child},
-		{filepath.Join(assets, "release-manifest.json"), filepath.Join(root, "release-manifest.json")},
-		{filepath.Join(assets, "libap_pm-"+runtime.GOOS+"_"+runtime.GOARCH+ext), library},
-	} {
+	}
+	if packaged != "" {
+		const libraryDir = "agentpack-libs"
+		if err := os.CopyFS(filepath.Join(root, libraryDir, "pm"), os.DirFS(filepath.Join(packaged, libraryDir, "pm"))); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, [2]string{filepath.Join(packaged, "release-manifest.json"), filepath.Join(root, "release-manifest.json")})
+	} else {
+		files = append(files,
+			[2]string{filepath.Join(assets, "release-manifest.json"), filepath.Join(root, "release-manifest.json")},
+			[2]string{filepath.Join(assets, "libap_pm-"+runtime.GOOS+"_"+runtime.GOARCH+ext), library})
+	}
+	for _, file := range files {
 		data, err := os.ReadFile(file[0])
 		if err != nil {
 			t.Fatal(err)
