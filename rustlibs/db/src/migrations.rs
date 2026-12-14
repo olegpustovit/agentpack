@@ -118,8 +118,7 @@ unsafe fn execute(db: *mut Db, phase: SchemaPhase, scripts: &[ApBuf]) -> Result<
 
 const BOOTSTRAP_MIGRATIONS: &[(&str, &[u8])] =
     include!(concat!(env!("OUT_DIR"), "/bootstrap_migrations.rs"));
-pub(super) const BOOTSTRAP_POLICY: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/bootstrap_policy.sql"));
+pub(super) const BOOTSTRAP_POLICY: &[u8] = include_bytes!("bootstrap.sql");
 
 pub(super) unsafe fn bootstrap(db: *mut Db, policy: &[u8]) -> Result<(), Vec<u8>> {
     if sqlite3_get_autocommit(db) == 0 {

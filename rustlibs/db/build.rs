@@ -1,13 +1,10 @@
 use std::fs;
-use std::io;
 use std::path::PathBuf;
 
 fn embed_bootstrap() {
     let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("../../internal/state/migrations");
-    let policy = "src/bootstrap.sql.gz";
     println!("cargo:rerun-if-changed={}", source.display());
-    println!("cargo:rerun-if-changed={policy}");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut files: Vec<_> = fs::read_dir(source)
         .unwrap()
@@ -23,9 +20,6 @@ fn embed_bootstrap() {
     }
     migrations.push(']');
     fs::write(output.join("bootstrap_migrations.rs"), migrations).unwrap();
-    let mut policy = flate2::read::GzDecoder::new(fs::File::open(policy).unwrap());
-    let mut sql = fs::File::create(output.join("bootstrap_policy.sql")).unwrap();
-    io::copy(&mut policy, &mut sql).unwrap();
 }
 
 fn main() {
