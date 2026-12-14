@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -107,7 +108,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []string{"UPDATE sessions SET archived_at=1 WHERE id='session-claude-archived'", "UPDATE sessions SET node_id='remote' WHERE id='session-claude-remote'", "UPDATE sessions SET last_seq=3 WHERE id='session-claude-load'"} {
+	for _, q := range []string{"UPDATE sessions SET archived_at=1 WHERE id='session-claude-archived'", "UPDATE sessions SET node_id='remote' WHERE id='session-claude-remote'", "UPDATE sessions SET last_seq=3,account_private=1 WHERE id='session-claude-load'"} {
 		if _, err := store.DB.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -265,12 +266,60 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if _, err := os.Stat(capture + ".prompts"); !os.IsNotExist(err) {
 		t.Fatalf("a denied request reached the adapter: %v", err)
 	}
-	for _, suffix := range []string{"new", "load"} {
-		body := prompt(suffix, "owner", "local", "", text, 200)
-		if strings.TrimSpace(body) != "{\"stopReason\":\"end_turn\"}" {
-			t.Fatalf("unexpected stop response: %q", body)
+	prompt("new", "owner", "local", "", text, 200)
+	check(request(http.MethodGet, conversation("load")+"?stream=1", "", "local", ""), 401)
+	check(request(http.MethodGet, conversation("load")+"?stream=1", "member", "local", ""), 404)
+	check(request(http.MethodGet, conversation("load")+"?stream=1", "owner", "https://elsewhere.invalid", ""), 403)
+	check(request(http.MethodGet, conversation("load")+"?stream=1&node=remote", "owner", "local", ""), 400)
+	openStream := func(req *http.Request) (*http.Response, *bufio.Reader) {
+		t.Helper()
+		req.Header.Set("Accept", "text/event-stream")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = res.Body.Close() })
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("invalid SSE response: %v %v", res.Status, res.Header)
+		}
+		return res, bufio.NewReader(res.Body)
 	}
+	original, live := openStream(request(http.MethodGet, conversation("load")+"?since=3", "owner", "local", ""))
+	pending := make(chan error, 1)
+	req := request(http.MethodPost, conversation("load")+"/native-prompt", "owner", "local", text)
+	go func() {
+		res, err := client.Do(req)
+		if err == nil {
+			defer res.Body.Close()
+			var reply struct{ StopReason string }
+			err = json.NewDecoder(res.Body).Decode(&reply)
+			if err == nil && (res.StatusCode != 200 || reply.StopReason != "end_turn") {
+				err = fmt.Errorf("loaded prompt status %d, stop reason %q", res.StatusCode, reply.StopReason)
+			}
+		}
+		pending <- err
+	}()
+	promptEvent := readClaudeEvent(t, live, 4, "prompt")
+	firstChunk := readClaudeEvent(t, live, 5, "agent_message_chunk")
+	if !strings.Contains(string(firstChunk.Payload), "fixture reply: ") {
+		t.Fatalf("first live chunk was %s", firstChunk.Payload)
+	}
+	select {
+	case err := <-pending:
+		t.Fatalf("prompt returned before release: %v", err)
+	default:
+	}
+	_ = original.Body.Close()
+	write(capture+".release", "")
+	if err := <-pending; err != nil {
+		t.Fatal(err)
+	}
+	reconnect := request(http.MethodGet, conversation("load")+"?stream=1&since=4", "owner", "local", "")
+	reconnect.Header.Set("Last-Event-ID", "5")
+	resumed, replay := openStream(reconnect)
+	secondChunk := readClaudeEvent(t, replay, 6, "agent_message_chunk")
+	stopEvent := readClaudeEvent(t, replay, 7, "turn_end")
+	_ = resumed.Body.Close()
 	prompt("new", "owner", "local", "", text, 200)
 	var stored []acp.LogEntry
 	saved := check(request(http.MethodGet, conversation("load"), "owner", "local", ""), 200)
@@ -282,11 +331,14 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		}
 		stored = append(stored, entry)
 	}
-	if len(stored) != 4 || stored[0].Seq != 3 || stored[1].Seq != 4 || stored[3].Seq != 6 ||
-		stored[0].Kind != "agent_message_chunk" || stored[1].Kind != "prompt" || stored[2].Kind != "agent_message_chunk" || stored[3].Kind != "turn_end" ||
-		!strings.Contains(string(stored[0].Payload), "prior Go history") || !strings.Contains(string(stored[1].Payload), "synthetic line\\nsecond line") ||
-		string(stored[2].Payload) != `{"text":{"text":"fixture reply: saved-fixture"}}` || !strings.Contains(string(stored[3].Payload), "end_turn") || acp.ReduceLog(stored).Working {
+	if len(stored) != 5 || stored[0].Seq != 3 || !strings.Contains(string(stored[0].Payload), "prior Go history") || acp.ReduceLog(stored).Working {
 		t.Fatalf("incompatible saved transcript: %s", saved)
+	}
+	for i, delivered := range []acp.LogEntry{promptEvent, firstChunk, secondChunk, stopEvent} {
+		durable := stored[i+1]
+		if durable.Seq != delivered.Seq || durable.TS != delivered.TS || durable.Kind != delivered.Kind || string(durable.Payload) != string(delivered.Payload) {
+			t.Fatalf("SSE and NDJSON disagree at sequence %d", delivered.Seq)
+		}
 	}
 	written, err := os.ReadFile(capture + ".prompts")
 	if err != nil || string(written) != "new-fixture\tsynthetic line\nsecond line\nsaved-fixture\tsynthetic line\nsecond line\nnew-fixture\tsynthetic line\nsecond line\n" {
@@ -306,6 +358,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		t.Fatalf("running adapter did not keep its generation lease: %v", err)
 	}
 	call("hold", "owner", "local", "", "", 200)
+	heldStream, heldEvents := openStream(request(http.MethodGet, conversation("hold"), "owner", "local", ""))
 	holdRequest := request(http.MethodPost, conversation("hold")+"/native-prompt", "owner", "local", text)
 	held := make(chan error, 1)
 	go func() {
@@ -318,6 +371,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		}
 		held <- err
 	}()
+	readClaudeEvent(t, heldEvents, 1, "prompt")
 	timeout := time.Now().Add(4 * time.Second)
 	var adapterPID, descendant int
 	for {
@@ -354,6 +408,11 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	// Shutdown closes the live connection even with a prompt still awaiting its adapter.
+	if _, err := io.ReadAll(heldEvents); err != nil && err != io.ErrUnexpectedEOF {
+		t.Fatalf("reading stream through shutdown: %v", err)
+	}
+	_ = heldStream.Body.Close()
 	if err := <-held; err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +422,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	goStore := openCrewThreadStore(t, home)
 	defer goStore.Close()
 	entries, last, truncated, err := network.StoredConversationTail(t.Context(), goStore.DB, "session-claude-load", 3)
-	if err != nil || last != 6 || truncated || len(entries) != 3 {
+	if err != nil || last != 7 || truncated || len(entries) != 4 {
 		t.Fatalf("Go saved-history reader returned %d entries at %d, truncated=%t (%v)", len(entries), last, truncated, err)
 	}
 	for i, entry := range entries {
@@ -387,6 +446,23 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if locked, err := lease.TryLock(); err != nil || !locked {
 		t.Fatalf("gateway did not release its generation lease: %v", err)
 	}
+}
+
+func readClaudeEvent(t *testing.T, stream *bufio.Reader, seq int64, kind string) acp.LogEntry {
+	t.Helper()
+	id, err := stream.ReadString('\n')
+	if err != nil || id != fmt.Sprintf("id: %d\n", seq) {
+		t.Fatalf("SSE wanted ID %d, got %q (%v)", seq, id, err)
+	}
+	payload, err := stream.ReadString('\n')
+	var entry acp.LogEntry
+	if err != nil || !strings.HasPrefix(payload, "data: ") || json.Unmarshal([]byte(strings.TrimPrefix(payload, "data: ")), &entry) != nil || entry.Seq != seq || entry.Kind != kind {
+		t.Fatalf("invalid SSE event %q (%v)", payload, err)
+	}
+	if line, err := stream.ReadString('\n'); err != nil || line != "\n" {
+		t.Fatalf("invalid SSE frame terminator %q (%v)", line, err)
+	}
+	return entry
 }
 
 func installClaudeLaunchFixture(home string, write func(string, string)) string {
@@ -413,6 +489,17 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const chunk = (id,text) => console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:id,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}}));
     chunk('unrelated-fixture','unrelated reply');
     chunk(sessionId,'fixture reply: ');
+    if (sessionId === 'saved-fixture') {
+      const deadline = Date.now()+6000;
+      const timer = setInterval(() => {
+        if (Date.now() > deadline) process.exit(3);
+        if (!fs.existsSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.release')) return;
+        clearInterval(timer);
+        chunk(sessionId,sessionId);
+        console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{stopReason:'end_turn'}}));
+      },10);
+      return;
+    }
     chunk(sessionId,sessionId);
     result = {stopReason:'end_turn'};
   }

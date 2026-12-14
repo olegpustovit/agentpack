@@ -19,11 +19,6 @@ pub(crate) struct Adapter {
     pub(crate) native_id: String,
 }
 
-pub(crate) struct Turn {
-    pub(crate) text: String,
-    pub(crate) stop_reason: &'static str,
-}
-
 impl Adapter {
     pub(crate) fn start(
         claude: &Path,
@@ -103,10 +98,15 @@ impl Adapter {
         self.io.get_ref().stream.try_clone()
     }
 
-    pub(crate) fn prompt(&mut self, text: &str) -> Result<Turn, String> {
+    pub(crate) fn prompt(
+        &mut self,
+        text: &str,
+        mut emit: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<&'static str, String> {
         self.io.get_mut().deadline = Instant::now() + PROMPT_TIMEOUT;
         let session_id = self.native_id.clone();
-        let mut reply = String::new();
+        let mut bytes = 0;
+        let mut chunks = 0;
         let result = self.call(
             "session/prompt",
             json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
@@ -121,10 +121,15 @@ impl Adapter {
                     && content["type"] == "text"
                 {
                     let chunk = content["text"].as_str().ok_or("invalid Claude ACP text")?;
-                    if chunk.len() > MAX_REPLY_TEXT - reply.len() {
+                    if chunk.is_empty() {
+                        return Ok(());
+                    }
+                    if chunk.len() > MAX_REPLY_TEXT - bytes || chunks == 1024 {
                         return Err("Claude ACP reply exceeds the text limit".into());
                     }
-                    reply.push_str(chunk);
+                    bytes += chunk.len();
+                    chunks += 1;
+                    emit(chunk)?;
                 }
                 Ok(())
             },
@@ -137,10 +142,7 @@ impl Adapter {
             Some("cancelled") => "cancelled",
             _ => return Err("invalid Claude ACP stop reason".into()),
         };
-        Ok(Turn {
-            text: reply,
-            stop_reason,
-        })
+        Ok(stop_reason)
     }
 
     fn call(

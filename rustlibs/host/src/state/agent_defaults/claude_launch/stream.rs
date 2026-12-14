@@ -1,0 +1,252 @@
+use super::*;
+use std::io::Write;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+const MAX_STREAMS: usize = 8;
+const HEARTBEAT: Duration = Duration::from_secs(10);
+const STREAM_UNAVAILABLE: Failure = (409, "prepared Claude stream unavailable");
+
+#[derive(Default)]
+pub(super) struct Events {
+    current: Mutex<(u64, bool)>,
+    changed: Condvar,
+}
+
+impl Events {
+    pub(super) fn publish(&self) {
+        let mut current = self.current.lock().unwrap();
+        current.0 = current.0.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    pub(super) fn close(&self) {
+        self.current.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+
+    fn snapshot(&self) -> (u64, bool) {
+        *self.current.lock().unwrap()
+    }
+
+    fn wait(&self, stamp: u64) -> bool {
+        let (_guard, timeout) = self
+            .changed
+            .wait_timeout_while(
+                self.current.lock().unwrap(),
+                HEARTBEAT,
+                |(current, closed)| *current == stamp && !*closed,
+            )
+            .unwrap();
+        timeout.timed_out()
+    }
+}
+
+pub(super) fn requested(request: &Request) -> bool {
+    request.method() == &Method::Get
+        && (unique_header(request, "Accept")
+            .ok()
+            .flatten()
+            .is_some_and(|accept| accept.contains("text/event-stream"))
+            || arguments(request).any(|(key, value)| key == "stream" && value == "1"))
+}
+
+fn arguments(request: &Request) -> url::form_urlencoded::Parse<'_> {
+    let query = request.url().split_once('?').map_or("", |(_, query)| query);
+    url::form_urlencoded::parse(query.as_bytes())
+}
+
+pub(super) fn respond(
+    db: &mut Handle,
+    request: Request,
+    home: &Path,
+    id: String,
+    events: Arc<Events>,
+    slots: &Arc<()>,
+) {
+    let prepared = (|| {
+        let hash = browser_auth::request_session(db, &request, None, false, false)?.ok_or(LOGIN)?;
+        let mut node = None;
+        let mut since = None;
+        for (key, value) in arguments(&request) {
+            match key.as_ref() {
+                "node" if node.is_none() => node = Some(value.into_owned()),
+                "since" if since.is_none() => since = Some(conversation::cursor(&value)),
+                _ => {}
+            }
+        }
+        let last =
+            unique_header(&request, "Last-Event-ID").map_err(|_| (400, "invalid Last-Event-ID"))?;
+        let since = since
+            .unwrap_or_default()
+            .max(conversation::cursor(last.unwrap_or_default()))
+            .min(i64::MAX - 1);
+        let access = Subscription {
+            hash,
+            node,
+            id,
+            home: home.into(),
+        };
+        transaction(db, false, |db| access.check(db))?;
+        if *request.http_version() <= (1, 0) {
+            return Err((505, "Claude streaming requires HTTP/1.1"));
+        }
+        if Arc::strong_count(slots) > MAX_STREAMS {
+            return Err((503, "too many Claude conversation streams"));
+        }
+        Ok((access, since))
+    })();
+    let (access, since) = match prepared {
+        Ok(value) => value,
+        Err((status, message)) => {
+            let _ = request.respond(secure_headers(error(status, message), true));
+            return;
+        }
+    };
+    // The listener is the only slot allocator. A stalled reader cannot block delivery or allocate a queue.
+    let slot = Arc::clone(slots);
+    if thread::Builder::new()
+        .name("claude-events".into())
+        .spawn(move || {
+            let _slot = slot;
+            follow(access, since, request, &events);
+        })
+        .is_err()
+    {
+        eprintln!("ap-host: could not start Claude conversation stream");
+    }
+}
+
+struct Subscription {
+    hash: [u8; 33],
+    node: Option<String>,
+    id: String,
+    home: PathBuf,
+}
+
+impl Subscription {
+    fn check(&self, db: &mut Handle) -> Result<(), Failure> {
+        let row = conversation::readable_session(db, &self.hash, &self.id)?;
+        if self
+            .node
+            .as_ref()
+            .is_some_and(|node| !node.is_empty() && *node != row.node_id)
+        {
+            return Err((400, "session belongs to another node"));
+        }
+        if row.harness != "claude"
+            || row.transport != "acp"
+            || row.archived_at.is_some()
+            || row.closed_at.is_some()
+            || row.ended_at.is_some()
+            || integer_query(
+                db,
+                b"SELECT node_id=? FROM local_node WHERE id=1",
+                &[&text_param(&row.node_id)],
+            )
+            .map_err(|_| UNAVAILABLE)?
+                != Some(1)
+        {
+            return Err(STREAM_UNAVAILABLE);
+        }
+        let worker = self
+            .home
+            .join("network/sessions")
+            .join(&self.id)
+            .join("worker.json");
+        if !matches!(worker.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+            return Err(STREAM_UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    fn page(&self, db: &mut Handle, since: i64) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
+        transaction(db, false, |db| {
+            self.check(db)?;
+            conversation::live_page(db, &self.id, since)
+        })
+    }
+}
+
+fn follow(access: Subscription, mut since: i64, request: Request, events: &Events) {
+    let initialized = (|| {
+        let library = libraries::load_pinned("db").map_err(|_| stream_failure())?;
+        let mut db = super::super::super::bootstrap::open(&access.home, &library)
+            .map_err(|_| stream_failure())?;
+        let seen = events.snapshot();
+        let page = access.page(&mut db, since)?;
+        Ok::<_, Failure>((db, seen, page))
+    })();
+    let (mut db, mut seen, mut page) = match initialized {
+        Ok(initialized) => initialized,
+        Err((status, message)) => {
+            let _ = request.respond(secure_headers(error(status, message), true));
+            return;
+        }
+    };
+    let mut reply = add(
+        Response::from_data(Vec::new()).with_chunked_threshold(0),
+        "Content-Type",
+        "text/event-stream",
+    );
+    if page.1 {
+        reply = add(reply, "X-Agentpack-Truncated", "true");
+    }
+    let version = request.http_version().clone();
+    let mut out = request.into_writer();
+    // tiny_http buffers ordinary bodies. Flush the headers and each chunk so the first token reaches idle clients.
+    if secure_headers(reply, true)
+        .raw_print(&mut out, version, &[], true, None)
+        .and_then(|_| out.flush())
+        .is_err()
+    {
+        return;
+    }
+    let mut truncated = false;
+    let mut ping = false;
+    loop {
+        let (data, loss, last, budget_cut) = page;
+        if since > 0 && budget_cut && chunk(&mut out, b"event: gap\n\n").is_err() {
+            return;
+        }
+        if !data.is_empty() && chunk(&mut out, &data).is_err() {
+            return;
+        }
+        if loss && !truncated && chunk(&mut out, b"event: truncated\n\n").is_err() {
+            return;
+        }
+        truncated |= loss;
+        since = last;
+        if seen.1 {
+            break;
+        }
+        if ping && chunk(&mut out, b": ping\n\n").is_err() {
+            return;
+        }
+        ping = events.wait(seen.0);
+        // Observe the signal before querying so appends during the query cannot be lost.
+        seen = events.snapshot();
+        match access.page(&mut db, since) {
+            Ok(next) => page = next,
+            Err((status, _)) => {
+                if status >= 500 {
+                    stream_failure();
+                }
+                break;
+            }
+        }
+    }
+    let _ = out.write_all(b"0\r\n\r\n").and_then(|_| out.flush());
+}
+
+fn chunk(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
+    write!(out, "{:x}\r\n", data.len())?;
+    out.write_all(data)?;
+    out.write_all(b"\r\n")?;
+    out.flush()
+}
+
+fn stream_failure() -> Failure {
+    eprintln!("ap-host: Claude conversation stream storage failed");
+    UNAVAILABLE
+}

@@ -179,6 +179,14 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                         .respond(&mut db, &mut request, same_origin, &home, &id)
                         .unwrap_or_else(|(status, message)| error(status, message))
                 }
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some(id) = claude_launch::session_id(path, "/conversation")
+                    && claude_launches.stream(&mut db, &id, &request) =>
+                {
+                    claude_launches.follow(&mut db, request, &home, id);
+                    continue;
+                }
                 path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
                     &mut db,
                     &mut request,

@@ -1,5 +1,7 @@
+mod stream;
+
 use super::*;
-use crate::claude_acp::gateway::{Adapter, Turn};
+use crate::claude_acp::gateway::Adapter;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -23,7 +25,7 @@ const MAX_PROMPT_BODY: u64 = 64 << 10;
 const MAX_ACTIVE_PROMPTS: usize = 8;
 
 #[derive(Default)]
-pub(super) struct Launches(HashMap<String, Running>);
+pub(super) struct Launches(HashMap<String, Running>, Arc<()>);
 
 struct Running {
     admission: Admission,
@@ -31,6 +33,7 @@ struct Running {
     socket: UnixStream,
     adapter: Option<Adapter>,
     prompt: Option<ActivePrompt>,
+    events: Arc<stream::Events>,
     _lease: File,
 }
 
@@ -126,10 +129,28 @@ impl Launches {
                 socket: adapter.socket().map_err(|_| START_FAILED)?,
                 adapter: Some(adapter),
                 prompt: None,
+                events: Arc::default(),
                 _lease: lease,
             },
         );
         Ok(reply)
+    }
+
+    pub(super) fn stream(&self, db: &mut Handle, id: &str, request: &Request) -> bool {
+        self.0.contains_key(id)
+            && stream::requested(request)
+            && integer_query(
+                db,
+                b"SELECT archived_at=0 AND closed_at=0 AND ended_at=0 FROM sessions WHERE id=?",
+                &[&text_param(id)],
+            )
+            .is_ok_and(|value| value == Some(1))
+    }
+
+    pub(super) fn follow(&self, db: &mut Handle, request: Request, home: &Path, id: String) {
+        let entry = &self.0[&id];
+        let events = Arc::clone(&entry.events);
+        stream::respond(db, request, home, id, events, &self.1);
     }
 
     pub(super) fn prompt(
@@ -179,11 +200,12 @@ impl Launches {
         };
         let entry = self.0.get_mut(id).unwrap();
         let mut adapter = entry.adapter.take().unwrap();
+        let events = Arc::clone(&entry.events);
         let (completed, finished) = mpsc::sync_channel(1);
         entry.prompt = thread::Builder::new()
             .name("claude-prompt".into())
             .spawn(move || {
-                let result = deliver_prompt(&access, &admitted, &mut adapter, &text);
+                let result = deliver_prompt(&access, &admitted, &mut adapter, &text, &events);
                 let (reply, keep) = match result {
                     Ok(stop_reason) => {
                         admitted.native_id.clone_from(&adapter.native_id);
@@ -230,6 +252,7 @@ impl Drop for Running {
         if let Some(prompt) = self.prompt.take() {
             let _ = prompt.thread.join();
         }
+        self.events.close();
     }
 }
 
@@ -304,77 +327,78 @@ fn deliver_prompt(
     admitted: &Admission,
     adapter: &mut Adapter,
     text: &str,
+    events: &stream::Events,
 ) -> Result<&'static str, Failure> {
     let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
     let mut db = super::super::bootstrap::open(&access.home, &library)
         .map_err(|_| prompt_store_failure())?;
     exec(&mut db, &[b"PRAGMA busy_timeout(1000)"]).map_err(|_| prompt_store_failure())?;
-    if transaction(&mut db, false, |db| access.check(db))? != *admitted {
-        return Err(PREPARE);
+    let mut append = |kind, payload, native_id| {
+        transaction(&mut db, true, |db| {
+            if access.check(db)? != *admitted {
+                return Err(PREPARE);
+            }
+            append_event(db, &access.id, native_id, kind, payload)
+        })?;
+        events.publish();
+        Ok::<(), Failure>(())
+    };
+    append("prompt", json!({"text":{"text":text}}), "")?;
+    let native_id = adapter.native_id.clone();
+    let mut failed_write = None;
+    let turn = adapter.prompt(text, |text| {
+        append("agent_message_chunk", json!({"text":{"text":text}}), "").map_err(|failure| {
+            failed_write = Some(failure);
+            "could not save Claude ACP text".into()
+        })
+    });
+    let (reason, native_id) = match &turn {
+        Ok(reason) => (*reason, native_id.as_str()),
+        Err(_) => ("error", ""),
+    };
+    append("turn_end", json!({"stopReason":reason}), native_id)?;
+    if let Some(failure) = failed_write {
+        return Err(failure);
     }
-    let started = now_ms()?;
-    let turn = adapter.prompt(text);
-    let ended = now_ms()?;
-    transaction(&mut db, true, |db| {
-        if access.check(db)? != *admitted {
-            return Err(PREPARE);
-        }
-        let (turn, native_id) = match &turn {
-            Ok(turn) => (Some(turn), adapter.native_id.as_str()),
-            Err(_) => (None, admitted.native_id.as_str()),
-        };
-        save_turn(db, &access.id, native_id, text, turn, (started, ended))
-    })?;
-    turn.map(|turn| turn.stop_reason).map_err(|_| {
+    turn.map_err(|_| {
         eprintln!("ap-host: Claude ACP prompt failed");
         PROMPT_FAILED
     })
 }
 
-fn save_turn(
+fn append_event(
     db: &mut Handle,
     id: &str,
     native_id: &str,
-    prompt: &str,
-    turn: Option<&Turn>,
-    (started, ended): (i64, i64),
+    kind: &str,
+    payload: Value,
 ) -> Result<(), Failure> {
-    let prompt = (started, "prompt", json!({"text":{"text":prompt}}));
-    let stop = (
-        ended,
-        "turn_end",
-        json!({"stopReason":turn.map_or("error", |turn| turn.stop_reason)}),
-    );
-    let message = turn.filter(|turn| !turn.text.is_empty()).map(|turn| {
-        (
-            ended,
-            "agent_message_chunk",
-            json!({"text":{"text":turn.text}}),
-        )
-    });
-    let count = 2 + i64::from(message.is_some());
+    let ts = now_ms()?;
     let id = text_param(id);
-    let last = integer_query(db,
-        b"UPDATE sessions SET last_seq=last_seq+?,last_event_at=max(last_event_at,?),agent_session_id=?
-          WHERE id=? AND last_seq<=? RETURNING last_seq",
-        &[&integer(count), &integer(ended.saturating_mul(1_000_000)), &text_param(native_id),
-          &id, &integer(i64::MAX - count)],
-    ).map_err(|_| prompt_store_failure())?.ok_or_else(prompt_store_failure)?;
-    let mut seq = last - count;
-    for (ts, kind, payload) in [prompt].into_iter().chain(message).chain([stop]) {
-        seq += 1;
-        let body = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
-        bound_rows(
-            db,
-            DB_PREPARE,
-            b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)",
-            &[&id, &integer(seq), &text_param(&body.to_string())],
-            0,
-            |_| Ok(()),
-        )
-        .map_err(|_| prompt_store_failure())?;
-    }
-    Ok(())
+    let seq = integer_query(
+        db,
+        b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=max(last_event_at,?),
+          agent_session_id=coalesce(nullif(?,''),agent_session_id)
+          WHERE id=? AND last_seq<? RETURNING last_seq",
+        &[
+            &integer(ts.saturating_mul(1_000_000)),
+            &text_param(native_id),
+            &id,
+            &integer(i64::MAX - 1),
+        ],
+    )
+    .map_err(|_| prompt_store_failure())?
+    .ok_or_else(prompt_store_failure)?;
+    let body = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)",
+        &[&id, &integer(seq), &text_param(&body.to_string())],
+        0,
+        |_| Ok(()),
+    )
+    .map_err(|_| prompt_store_failure())
 }
 
 fn prompt_store_failure() -> Failure {

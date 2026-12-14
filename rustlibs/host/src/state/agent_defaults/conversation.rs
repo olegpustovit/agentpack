@@ -35,16 +35,10 @@ pub(super) fn read(
     archive: &ArchiveSource,
 ) -> Result<Reply, Failure> {
     transaction(db, false, |db| {
-        let viewer = browser_auth::authenticate(db, hash, now_ms()?)
-            .map_err(|_| LOGIN)?
-            .ok_or(LOGIN)?;
         let id = percent_encoding::percent_decode_str(id)
             .decode_utf8()
             .map_err(|_| UNAVAILABLE)?;
-        let info = saved_sessions::lookup(db, &id, false, "")?.ok_or(UNAVAILABLE)?;
-        if !info.readable(&viewer) {
-            return Err((404, "session not found"));
-        }
+        let info = readable_session(db, hash, &id)?;
         let argument = |key| {
             query
                 .iter()
@@ -87,6 +81,21 @@ pub(super) fn read(
         let metadata = conversation_metadata(db, &id)?;
         page(db, &id, &span, metadata)
     })
+}
+
+pub(super) fn readable_session(
+    db: &mut Handle,
+    hash: &[u8],
+    id: &str,
+) -> Result<saved_sessions::SessionRow, Failure> {
+    let viewer = browser_auth::authenticate(db, hash, now_ms()?)
+        .map_err(|_| LOGIN)?
+        .ok_or(LOGIN)?;
+    let info = saved_sessions::lookup(db, id, false, "")?.ok_or(UNAVAILABLE)?;
+    if !info.readable(&viewer) {
+        return Err((404, "session not found"));
+    }
+    Ok(info)
 }
 
 fn archived_page(
@@ -156,7 +165,7 @@ fn read_local_archive(
     Ok(reply)
 }
 
-fn cursor(value: &str) -> i64 {
+pub(super) fn cursor(value: &str) -> i64 {
     // strconv.ParseInt returns the saturated value on decimal overflow.
     match value.parse::<i64>() {
         Ok(value) => value.max(0),
@@ -196,12 +205,55 @@ fn page(
     span: &Page,
     (last_seq, recorded_loss): (i64, bool),
 ) -> Result<Reply, Failure> {
+    let (mut output, truncated, _, _) = render_page(db, id, span, (last_seq, recorded_loss))?;
+    if span.stream && truncated {
+        output.extend(b"event: truncated\n\n");
+    }
+    let mime = if span.stream {
+        "text/event-stream"
+    } else {
+        "application/x-ndjson"
+    };
+    let mut reply = add(Response::from_data(output), "Content-Type", mime);
+    if truncated {
+        reply = add(reply, "X-Agentpack-Truncated", "true");
+    }
+    Ok(reply)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn live_page(
+    db: &mut Handle,
+    id: &str,
+    since: i64,
+) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
+    let id = text_param(id);
+    let metadata = conversation_metadata(db, &id)?;
+    render_page(
+        db,
+        &id,
+        &Page {
+            since,
+            before: 0,
+            stream: true,
+        },
+        metadata,
+    )
+}
+
+fn render_page(
+    db: &mut Handle,
+    id: &[u8],
+    span: &Page,
+    (last_seq, recorded_loss): (i64, bool),
+) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
     let Page {
         since,
         before,
         stream,
     } = *span;
-    let mut truncated = before == 0 && recorded_loss;
+    let mut budget_cut = false;
+    let truncated = before == 0 && recorded_loss;
     let budget = if before > 0 {
         PAGE_BYTES
     } else if since == 0 && !stream {
@@ -226,7 +278,7 @@ fn page(
             let size = size.saturating_add(1);
             // Go keeps a single large event readable so it can still act as a cursor.
             if size > budget.saturating_sub(used) && !(!stream && lines.is_empty() && size <= SNAPSHOT_BYTES) {
-                truncated = true;
+                budget_cut = true;
                 return Ok(false);
             }
             let body = db_string(row)?;
@@ -240,6 +292,7 @@ fn page(
             used += size;
             Ok(true)
         }).map_err(|_| HISTORY_ERROR)?;
+    let cursor = lines.first().map_or(since, |(seq, _)| *seq);
     let mut output = Vec::with_capacity(used);
     for (seq, line) in lines.into_iter().rev() {
         if stream {
@@ -251,19 +304,7 @@ fn page(
             output.push(b'\n');
         }
     }
-    if stream && truncated {
-        output.extend(b"event: truncated\n\n");
-    }
-    let mime = if stream {
-        "text/event-stream"
-    } else {
-        "application/x-ndjson"
-    };
-    let mut reply = add(Response::from_data(output), "Content-Type", mime);
-    if truncated {
-        reply = add(reply, "X-Agentpack-Truncated", "true");
-    }
-    Ok(reply)
+    Ok((output, truncated || budget_cut, cursor, budget_cut))
 }
 
 #[derive(Default, Deserialize, Serialize)]
