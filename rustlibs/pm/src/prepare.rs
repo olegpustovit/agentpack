@@ -1,4 +1,7 @@
-use crate::{normalize::manifest_stubs, tree, Digest};
+use crate::{
+    normalize::{manifest_stubs, project_manifest_stubs},
+    tree, Digest,
+};
 use std::{
     fs::{self, DirBuilder, File, Metadata, OpenOptions},
     io::{self, Write},
@@ -29,16 +32,38 @@ pub struct PreparedTree {
 #[derive(Debug)]
 pub enum PrepareTreeError {
     Unsupported,
+    NeedsProjectManifest,
     InvalidLayout,
     Mismatch(PreparedTree),
     Io(io::Error),
+}
+
+/// Metadata from authoritative validation of this tree's agentpack.toml.
+pub struct ProjectMetadata<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub description: &'a str,
 }
 
 /// Normalizes and verifies an extracted tree in an exclusively held temporary
 /// directory. Unsupported leaves the tree untouched. The caller must discard
 /// any other rejected tree and owns promotion of an accepted tree.
 pub fn prepare_tree(root: &Path, expected: &[u8]) -> Result<PreparedTree, PrepareTreeError> {
-    use PrepareTreeError::{InvalidLayout, Unsupported};
+    match prepare_tree_with_project(root, expected, None) {
+        Err(PrepareTreeError::NeedsProjectManifest) => Err(PrepareTreeError::Unsupported),
+        result => result,
+    }
+}
+
+/// Prepares a temporary tree with the same ownership contract as prepare_tree.
+/// NeedsProjectManifest leaves the tree untouched and requests validated
+/// metadata, including directory-derived defaults, for a second call.
+pub fn prepare_tree_with_project(
+    root: &Path,
+    expected: &[u8],
+    project: Option<ProjectMetadata<'_>>,
+) -> Result<PreparedTree, PrepareTreeError> {
+    use PrepareTreeError::{InvalidLayout, NeedsProjectManifest, Unsupported};
     if metadata(root, true)?.is_none() {
         return Err(Unsupported);
     }
@@ -51,15 +76,30 @@ pub fn prepare_tree(root: &Path, expected: &[u8]) -> Result<PreparedTree, Prepar
         present[i] = directories[i] && metadata(&manifests[i], false)?.is_some();
     }
 
-    let kind = if let Some(source) = present.iter().position(|&exists| exists) {
-        prepare_vendor(root, &parents, &manifests, directories, present, source)?;
+    let source = present.iter().position(|&exists| exists);
+    let kind = if source.is_some() || metadata(&root.join("agentpack.toml"), false)?.is_some() {
+        let stubs = match source {
+            Some(_) if present.iter().all(|&exists| exists) => None,
+            Some(source) => {
+                let path = &manifests[source];
+                let json = io_at("read JSON", path, fs::read(path))?;
+                Some(manifest_stubs(&json).ok_or(Unsupported)?)
+            }
+            None => {
+                let project = project.ok_or(NeedsProjectManifest)?;
+                Some(
+                    project_manifest_stubs(
+                        project.name.as_bytes(),
+                        project.version.as_bytes(),
+                        project.description.as_bytes(),
+                    )
+                    .ok_or(Unsupported)?,
+                )
+            }
+        };
+        apply_plugin_layout(root, &parents, &manifests, directories, present, stubs)?;
         PreparedKind::Plugin
     } else {
-        // Decoding and validating project metadata belongs to the host.
-        match fs::symlink_metadata(root.join("agentpack.toml")) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(Unsupported),
-        }
         let omp = root.join(".omp-plugin");
         if metadata(&omp, true)?.is_some() && metadata(&omp.join("plugin.json"), false)?.is_some() {
             PreparedKind::Plugin
@@ -84,22 +124,15 @@ pub fn prepare_tree(root: &Path, expected: &[u8]) -> Result<PreparedTree, Prepar
     Ok(tree)
 }
 
-fn prepare_vendor(
+fn apply_plugin_layout(
     root: &Path,
     parents: &[PathBuf; 3],
     manifests: &[PathBuf; 3],
     directories: [bool; 3],
     present: [bool; 3],
-    source: usize,
+    stubs: Option<Vec<u8>>,
 ) -> Result<(), PrepareTreeError> {
     // Work out all fallback cases before writing either manifests or MCP config.
-    let stubs = if present.iter().all(|&exists| exists) {
-        None
-    } else {
-        let path = &manifests[source];
-        let json = io_at("read JSON", path, fs::read(path))?;
-        Some(manifest_stubs(&json).ok_or(PrepareTreeError::Unsupported)?)
-    };
     let legacy_mcp = root.join(".mcp.json");
     let canonical_mcp = root.join("mcp.json");
     let copy_mcp = match metadata(&legacy_mcp, false)? {

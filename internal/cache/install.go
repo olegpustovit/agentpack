@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
-	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -95,7 +94,7 @@ func stage(pkg lockfile.Package, fill func(string) error) (temporary, digest str
 	if err = os.Chmod(directory, 0o755); err != nil {
 		return "", "", err
 	}
-	if prepared, checked, prepErr := native.PrepareCacheTree(directory, pkg.ContentHash); checked || prepErr != nil {
+	if prepared, checked, prepErr := prepareFetchedTree(directory, pkg.ContentHash); checked || prepErr != nil {
 		if prepErr != nil {
 			return "", "", prepErr
 		}

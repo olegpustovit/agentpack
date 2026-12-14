@@ -118,6 +118,37 @@ fn prepare_defers_linked_vendor_directories_before_writing() {
     assert_eq!(Handle::new().digest(&root.0), before);
 }
 
+#[test]
+fn prepare_project_requests_metadata_and_reports_digest_mismatch() {
+    let root = Temp::new();
+    fs::write(root.0.join("agentpack.toml"), b"name = 'demo'\n").unwrap();
+    fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    let handle = Handle::new();
+    let before = handle.digest(&root.0);
+    assert!(matches!(
+        prepare_tree(&root.0, b""),
+        Err(PrepareTreeError::Unsupported)
+    ));
+    assert!(matches!(
+        prepare_tree_with_project(&root.0, b"", None),
+        Err(PrepareTreeError::NeedsProjectManifest)
+    ));
+    assert_eq!(handle.digest(&root.0), before);
+    let project = ProjectMetadata {
+        name: "demo",
+        version: "0.0.1",
+        description: "",
+    };
+    let Err(PrepareTreeError::Mismatch(prepared)) =
+        prepare_tree_with_project(&root.0, &before, Some(project))
+    else {
+        panic!("the lock digest must be checked after project materialization");
+    };
+    assert_eq!(prepared.kind, PreparedKind::Plugin);
+    assert_eq!(handle.digest(&root.0), prepared.digest);
+    assert_eq!(fs::read(root.0.join("mcp.json")).unwrap(), b"{}");
+}
+
 #[cfg(unix)]
 #[test]
 fn digest_sorts_raw_paths_across_threads() {

@@ -14,7 +14,7 @@ func UpgradeLibrary(context.Context, string, string) error {
 
 func TreeDigest(string) (string, error) { return "", nil }
 
-func PrepareCacheTree(string, string) (PreparedCacheTree, bool, error) {
+func PrepareCacheTree(string, string, func() (string, string, string, error)) (PreparedCacheTree, bool, error) {
 	return PreparedCacheTree{}, false, nil
 }
 

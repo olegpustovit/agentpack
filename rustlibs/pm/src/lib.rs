@@ -9,15 +9,19 @@ mod staging;
 mod tree;
 
 pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
-pub use prepare::{prepare_tree, PrepareTreeError, PreparedKind, PreparedTree};
+pub use prepare::{
+    prepare_tree, prepare_tree_with_project, PrepareTreeError, PreparedKind, PreparedTree,
+    ProjectMetadata,
+};
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
-    OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS, OP_PM_MANIFEST_STUBS, OP_PM_PREPARE_TREE,
-    OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
-    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS, OP_PM_MANIFEST_STUBS, OP_PM_PREPARE_PROJECT_TREE,
+    OP_PM_PREPARE_TREE, OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE,
+    OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
+    OP_PM_STAGE_SNAPSHOT,
 };
 pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
 use std::{ffi::c_void, path::Path, ptr, slice};
@@ -27,11 +31,11 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_PREPARE_TREE - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_PREPARE_PROJECT_TREE - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_PREPARE_TREE) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_PREPARE_PROJECT_TREE) - 1)
     & !(if cfg!(target_os = "linux") {
         0
     } else {
@@ -46,6 +50,7 @@ const PM_CAPS: u64 = (((1 << OP_PM_PREPARE_TREE) - 1)
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
 pub const ERR_PACKAGE_LAYOUT: i32 = 4;
+pub const ERR_NEEDS_PROJECT_MANIFEST: i32 = 5;
 
 /// # Safety
 /// out must be null or writable for one AbiInfo.
@@ -101,11 +106,13 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS => (3, 1),
+        OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
         OP_PM_RESOLVE_EDGE
         | OP_PM_ARCHIVE_ENTRY
         | OP_PM_STAGE_CLASSIFY
         | OP_PM_STAGE_OVERLAY
         | OP_PM_PREPARE_TREE
+        | OP_PM_PREPARE_PROJECT_TREE
         | OP_PM_ARCHIVE_PACKAGE_ROOT => (2, 1),
         _ => return ERR_UNSUPPORTED,
     };
@@ -281,15 +288,40 @@ pub unsafe extern "C" fn ap_pm_call(
         Ok(path) => Path::new(path),
         Err(_) => return ERR_FAILED,
     };
-    if op == OP_PM_PREPARE_TREE {
+    if matches!(op, OP_PM_PREPARE_TREE | OP_PM_PREPARE_PROJECT_TREE) {
         let Some(expected) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
-        let (tree, status) = match prepare_tree(path, expected) {
+        let mut project = None;
+        if nin == 5 {
+            let mut fields = [""; 3];
+            for (field, buffer) in fields.iter_mut().zip(&input[2..]) {
+                let Some(raw) = (unsafe { bytes(buffer) }) else {
+                    return ERR_FAILED;
+                };
+                let Ok(value) = std::str::from_utf8(raw) else {
+                    return ERR_UNSUPPORTED;
+                };
+                *field = value;
+            }
+            let [name, version, description] = fields;
+            project = Some(ProjectMetadata {
+                name,
+                version,
+                description,
+            });
+        }
+        let prepared = if op == OP_PM_PREPARE_TREE {
+            prepare_tree(path, expected)
+        } else {
+            prepare_tree_with_project(path, expected, project)
+        };
+        let (tree, status) = match prepared {
             Ok(tree) => (tree, ERR_OK),
             Err(PrepareTreeError::Mismatch(tree)) => (tree, ERR_CACHE_MISMATCH),
             Err(PrepareTreeError::InvalidLayout) => return ERR_PACKAGE_LAYOUT,
             Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
+            Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
             Err(PrepareTreeError::Io(error)) => {
                 unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
                 return ERR_FAILED;

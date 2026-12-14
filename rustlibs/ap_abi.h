@@ -21,8 +21,8 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–18 introduced minor
-   revisions 1–15 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–19 introduced minor
+   revisions 1–16 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -83,8 +83,15 @@ typedef struct {
               Status 4 means invalid package layout. Status 1 leaves the directory untouched
               and defers unsupported layouts or parsing to the caller. Status 2 may return
               a UTF-8 I/O diagnostic and leave partial writes in the temporary directory.
-              Only status 0 authorizes the caller to consider cache promotion).
-   PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
+              Only status 0 authorizes the caller to consider cache promotion),
+           19 prepare_project_tree (same path, digest, output and statuses as op 18.
+              With two inputs, status 5 means the tree is untouched and the caller
+              must validate agentpack.toml, including all fields and host defaults.
+              Retry the same exclusive tree with three additional UTF-8 input buffers:
+              effective project name, version and description. The caller supplies
+              only metadata validated from this tree. Vendor manifests take precedence).
+   PM capability bit 32 advertises Windows executable streams for tree digest,
+   verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.
    DB ABI 1.1 capability bit 11 advertises op 38. Inside a writer transaction

@@ -22,6 +22,7 @@ pub const OP_PM_PROJECT_MANIFEST_STUBS: u32 = 15;
 pub const OP_PM_STAGE_OVERLAY: u32 = 16;
 pub const OP_PM_LOCK_PINS: u32 = 17;
 pub const OP_PM_PREPARE_TREE: u32 = 18;
+pub const OP_PM_PREPARE_PROJECT_TREE: u32 = 19;
 
 #[repr(C)]
 pub struct ApBuf {

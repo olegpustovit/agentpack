@@ -355,3 +355,44 @@ A cold-only recheck that alternated run order gave 36.579 ms for the base
 and 16.949 ms for the candidate, with individual runs from 13.516 to 84.081
 ms. The local cold measurement is too variable to qualify the ARM64 startup
 budget.
+
+## TOML-backed fetched package preparation
+
+The candidate based on `5696fd67` adds PM ABI 1.16, op 19. PM requests
+validated project metadata only when the temporary tree has a regular
+`agentpack.toml` and no vendor manifest. The request leaves the tree untouched.
+The host validates the complete TOML and applies its defaults, then retries
+with the effective name, version and description. Rust owns stub writes, legacy
+MCP copying and digest verification. The Rust SDK exposes this contract as
+`prepare_tree_with_project`. Older PM libraries keep their existing behavior.
+
+```sh
+AGENTPACK_TEST_PM_PROJECT_PREPARE=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestNormalizeProjectManifestParity$'
+AGENTPACK_TEST_PM_PROJECT_PREPARE=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/cache -run '^TestNormalizeProjectManifestParity$'
+```
+
+Linux amd64 parity covered implicit directory defaults, escaped metadata,
+invalid syntax and dependency diagnostics, non-UTF-8 basename fallback,
+vendor precedence, and a lock mismatch leaving the cache intact. Native PM,
+forced Go, and official PM 0.1.2 passed the affected Go suites. The fixtures
+also passed with ABI 1.15. A clean debug build took 1.76 s, a cached check 0.03 s,
+and the 18-case Rust suite 3.69 s. The dependency gate and local type checks
+for both macOS targets and Windows GNU passed. The Linux releases used at most
+glibc 2.14 on amd64 and 2.17 on ARM64.
+
+Five local pairs of `BenchmarkPrepareCacheTree` used the same Go test binary,
+alternating ABI 1.15 and ABI 1.16 on CPUs `4,6` with `GOMAXPROCS=2` and
+`-test.cpu 2 -test.benchtime 150ms -test.benchmem`. The table gives medians
+before cache promotion. The Go bytes exclude the Rust allocator.
+
+| Fixture | ABI 1.15 µs | ABI 1.16 µs | Forced Go µs | ABI 1.15 B | ABI 1.16 B | Forced Go B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Project | 681 | 657 | 768 | 16,137 | 5,962 | 70,046 |
+| Vendor | 653 | 638 | 724 | 4,589 | 4,586 | 62,160 |
+
+On a warm vendor-stub generation from TOML, the native request and retry
+recorded 14 and 20 Rust allocations respectively. The warm allocation gate
+remains open, along with raw TOML decoding in the Rust host, marketplace-only
+materialization, and runtime qualification beyond Linux amd64.

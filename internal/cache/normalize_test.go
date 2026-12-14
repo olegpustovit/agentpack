@@ -89,6 +89,7 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 	}{
 		{"directory defaults", "demo", "[dependencies]\n", true, true},
 		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true, true},
+		{"invalid syntax", "demo", "[dependencies", false, false},
 		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false},
 		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false},
 	} {
@@ -113,11 +114,28 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 					t.Fatalf("native project dispatch = %t, want %t", handled, want)
 				}
 			}
-			candidateErr := NormalizePluginLayout(candidate)
+			prepared, checked, candidateErr := prepareFetchedTree(candidate, "")
+			if backend := os.Getenv("AGENTPACK_TEST_PM_PROJECT_PREPARE"); backend != "" {
+				if want := backend == "native" && (tc.native || !tc.valid); checked != want {
+					t.Fatalf("native preparation = %t, want %t (error %v)", checked, want, candidateErr)
+				}
+			}
+			if !checked && candidateErr == nil {
+				candidateErr = NormalizePluginLayout(candidate)
+			}
 			t.Setenv("AGENTPACK_IMPL_PM", "go")
 			baselineErr := NormalizePluginLayout(baseline)
 			if (candidateErr == nil) != tc.valid || (baselineErr == nil) != tc.valid {
 				t.Fatalf("normalize candidate: %v; Go: %v", candidateErr, baselineErr)
+			}
+			if !tc.valid && candidateErr.Error() != baselineErr.Error() {
+				t.Fatalf("validation diagnostic: %v, want %v", candidateErr, baselineErr)
+			}
+			if tc.valid && checked {
+				want, err := TreeDigest(baseline)
+				if err != nil || prepared.Digest != want || prepared.InvalidLayout || prepared.Mismatch {
+					t.Fatalf("prepared = %+v, want %s (error %v)", prepared, want, err)
+				}
 			}
 			for _, relative := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", "mcp.json"} {
 				got, gotErr := os.ReadFile(filepath.Join(candidate, relative))

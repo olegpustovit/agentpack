@@ -38,10 +38,12 @@ const (
 	pmOpStageOverlay          = 16
 	pmOpLockPins              = 17
 	pmOpPrepareTree           = 18
+	pmOpPrepareProjectTree    = 19
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
 	pmPackageLayout           = 4
+	pmNeedsProjectManifest    = 5
 	pmWindowsExecutableStream = 1 << 32
 	pmWindowsStageFiles       = 1 << 33
 )
@@ -87,14 +89,27 @@ func TreeDigest(root string) (string, error) {
 }
 
 // PrepareCacheTree normalizes and hashes an exclusively owned temporary directory.
+// It loads validated project fields only when the native library requests them.
 // Only unsupported means the caller may fall back on the same input tree.
-func PrepareCacheTree(root, expected string) (PreparedCacheTree, bool, error) {
+func PrepareCacheTree(root, expected string, loadProject func() (name, version, description string, err error)) (PreparedCacheTree, bool, error) {
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpPrepareTree-1)) == 0 {
 		return PreparedCacheTree{}, false, nil
 	}
+	op := uint32(pmOpPrepareTree)
+	if loadProject != nil && pm.info.caps&(1<<(pmOpPrepareProjectTree-1)) != 0 {
+		op = pmOpPrepareProjectTree
+	}
 	var output apBuf
-	status, err := pm.invoke(pmOpPrepareTree, &output, []byte(root), []byte(expected))
+	path, pin := []byte(root), []byte(expected)
+	status, err := pm.invoke(op, &output, path, pin)
+	if op == pmOpPrepareProjectTree && status == pmNeedsProjectManifest && err == nil && output.ptr == nil && output.len == 0 {
+		name, version, description, loadErr := loadProject()
+		if loadErr != nil {
+			return PreparedCacheTree{}, true, loadErr
+		}
+		status, err = pm.invoke(op, &output, path, pin, []byte(name), []byte(version), []byte(description))
+	}
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
@@ -519,7 +534,11 @@ func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, 
 		return status, fmt.Errorf("open libap_pm: status %d", status)
 	}
 
-	var buffers [3]apBuf
+	var small [3]apBuf
+	buffers := small[:]
+	if len(inputs) > len(small) {
+		buffers = make([]apBuf, len(inputs))
+	}
 	for i, input := range inputs {
 		buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
 	}

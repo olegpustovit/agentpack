@@ -42,6 +42,7 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 		{name: "vendor", files: map[string]string{
 			".claude-plugin/plugin.json": `{"name":"demo","displayName":"Demo","description":"<test>"}`,
 			".codex-plugin/plugin.json":  "leave existing bytes", ".mcp.json": `{"mcpServers":{}}`,
+			"agentpack.toml": "[unused invalid TOML",
 		}},
 		{name: "all vendor manifests", files: map[string]string{
 			".claude-plugin/plugin.json": "unparsed", ".cursor-plugin/plugin.json": "keep", ".codex-plugin/plugin.json": "keep",
@@ -49,7 +50,10 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 		}},
 		{name: "skill", files: map[string]string{"SKILL.md": "# Skill", ".mcp.json": "leave legacy only"}},
 		{name: "OMP", files: map[string]string{".omp-plugin/plugin.json": "{}", ".mcp.json": "leave legacy only"}},
-		{name: "TOML", files: map[string]string{"agentpack.toml": "name = 'demo'"}, deferToGo: true},
+		{name: "TOML", files: map[string]string{
+			"agentpack.toml": "name = 'demo'\ndescription = '<demo>'", ".mcp.json": "{}",
+			".omp-plugin/plugin.json": "{}", ".claude-plugin/marketplace.json": "unparsed catalog",
+		}, deferToGo: true},
 		{name: "marketplace", files: map[string]string{
 			".claude-plugin/marketplace.json":         `{"plugins":[{"name":"demo","source":"./plugins/demo"}]}`,
 			"plugins/demo/.claude-plugin/plugin.json": `{"name":"demo"}`,
@@ -71,7 +75,7 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 				return value
 			}
 			before := digest(root)
-			probe, checked, err := native.PrepareCacheTree(root, "")
+			probe, checked, err := native.PrepareCacheTree(root, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +104,7 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 			}
 			pkg.ContentHash = lockfile.ContentHashPrefix + strings.Repeat("0", 64)
 			if checked {
-				mismatch, called, err := native.PrepareCacheTree(root, pkg.ContentHash)
+				mismatch, called, err := native.PrepareCacheTree(root, pkg.ContentHash, nil)
 				if err != nil || !called || !mismatch.Mismatch || mismatch.Digest != want {
 					t.Fatalf("mismatch: called=%v result=%+v err=%v", called, mismatch, err)
 				}
@@ -119,23 +123,30 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 }
 
 func BenchmarkPrepareCacheTree(b *testing.B) {
-	b.Setenv("AGENTPACK_HOME", b.TempDir())
-	pkg := lockfile.Package{Module: "fixture", CacheKey: ComputeKey("fixture")}
-	files := map[string]string{
-		".claude-plugin/plugin.json": `{"name":"demo","version":"1.0.0","description":"Demo"}`,
-		".mcp.json":                  `{"mcpServers":{}}`, "skills/demo/SKILL.md": "# Demo",
-	}
-	fill := func(root string) error { fillPrepareFixture(b, root, files); return nil }
-	for b.Loop() {
-		root, _, err := stage(pkg, fill)
-		if err != nil {
-			b.Fatal(err)
-		}
-		b.StopTimer()
-		if err := os.RemoveAll(root); err != nil {
-			b.Fatal(err)
-		}
-		b.StartTimer()
+	for _, fixture := range []struct{ name, manifest, body string }{
+		{"vendor", ".claude-plugin/plugin.json", `{"name":"demo","version":"1.0.0","description":"Demo"}`},
+		{"project", "agentpack.toml", "name = 'demo'\nversion = '1.0.0'\ndescription = 'Demo'\n[dependencies]"},
+	} {
+		b.Run(fixture.name, func(b *testing.B) {
+			b.Setenv("AGENTPACK_HOME", b.TempDir())
+			pkg := lockfile.Package{Module: "fixture", CacheKey: ComputeKey("fixture")}
+			files := map[string]string{
+				fixture.manifest: fixture.body,
+				".mcp.json":      `{"mcpServers":{}}`, "skills/demo/SKILL.md": "# Demo",
+			}
+			fill := func(root string) error { fillPrepareFixture(b, root, files); return nil }
+			for b.Loop() {
+				root, _, err := stage(pkg, fill)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				if err := os.RemoveAll(root); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+			}
+		})
 	}
 }
 
