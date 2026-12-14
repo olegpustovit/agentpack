@@ -216,3 +216,19 @@ func ResolveRef(ref string) (string, error) {
 	}
 	return dir, nil
 }
+
+// InitializeMissingDefinition creates the project files that are absent. The caller
+// holds the definition lock when initializing a shared root.
+func InitializeMissingDefinition(root, name, version string) error {
+	if !paths.IsRegularFile(paths.ManifestPath(root)) {
+		if err := manifest.WriteStub(root, name, version); err != nil {
+			return err
+		}
+	}
+	if !paths.IsRegularFile(paths.LockPath(root)) {
+		if err := lockfile.Init(root, name, version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
