@@ -179,9 +179,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                         .respond(&mut db, &mut request, same_origin, &home, &id)
                         .unwrap_or_else(|(status, message)| error(status, message))
                 }
-                path if let Some(route) = crew_threads::Route::parse(path) => {
-                    route.respond(&mut db, &mut request, lifecycle.as_ref(), same_origin)
-                }
+                path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
+                    &mut db,
+                    &mut request,
+                    lifecycle.as_ref(),
+                    same_origin,
+                    &home,
+                ),
                 path if let Some(route) = worker_conversation::Route::parse(path) => {
                     route.respond(
                         &mut db,

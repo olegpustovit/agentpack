@@ -65,6 +65,7 @@ impl Route {
         request: &mut Request,
         lifecycle: Option<&lifecycle::Lifecycle>,
         same_origin: bool,
+        home: &std::path::Path,
     ) -> Reply {
         let update = match (&self, request.method()) {
             (Self::Stop(_), Method::Post)
@@ -107,10 +108,10 @@ impl Route {
                         write::save(db, request, hash, Some(&id)).map(Some)
                     }
                     (Self::Thread(id), Method::Delete) => {
-                        write::stop(db, request, hash, &id, true).map(|()| None)
+                        write::stop(db, request, hash, home, &id, true).map(|()| None)
                     }
                     (Self::Stop(id), Method::Post) => {
-                        write::stop(db, request, hash, &id, false).map(|()| None)
+                        write::stop(db, request, hash, home, &id, false).map(|()| None)
                     }
                     (route, _) => route.read(db, hash, &query).map(Some),
                 }

@@ -216,11 +216,30 @@ pub(super) fn stop(
     db: &mut Handle,
     request: &mut Request,
     hash: Option<&[u8; 33]>,
+    home: &std::path::Path,
     id: &str,
     archive: bool,
 ) -> Result<(), Failure> {
     let (account, _) = write_body(db, request, hash)?;
     let id = text_param(id);
+    let target = transaction(db, false, |db| {
+        same_account(db, hash, &account)?;
+        let node = local_node(db)?;
+        let thread = local_thread(db, &account, &id, &node)?;
+        if thread.archived_ms != 0 {
+            return Ok(None);
+        }
+        stop_target(db, &account, &id, &text_param(&node))
+    })?;
+    if let Some(target) = &target {
+        worker_conversation::cancel_crew_attempt(
+            home,
+            &target.session,
+            &target.turn,
+            target.attempt,
+        )
+        .map_err(|_| CONFLICT)?;
+    }
     transaction(db, true, |db| {
         same_account(db, hash, &account)?;
         let node = local_node(db)?;
@@ -230,16 +249,15 @@ pub(super) fn stop(
         if thread.archived_ms != 0 {
             return Ok(());
         }
-        // A running claim may be launching its chat. A waiting turn can still
-        // be draining the prompt that asked its question.
-        if worker_required(db, &account, &id, &node)? {
+        let current = stop_target(db, &account, &id, &node)?;
+        if current.is_some() && current != target {
             return Err(CONFLICT);
         }
         let now = now_ms()?;
         mutate(db, &[
             b"UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,
                 '$.rev',json_extract(execution,'$.rev')+1) WHERE account=? AND thread_id=?
-                AND json_extract(execution,'$.status') IN ('queued','needs_you')",
+                AND json_extract(execution,'$.status') IN ('queued','running','needs_you')",
             &integer(now), &account, &id,
         ])?;
         stop_notice(db, &account, &id)?;
@@ -252,16 +270,51 @@ pub(super) fn stop(
     })
 }
 
-fn worker_required(
+#[derive(PartialEq, Eq)]
+struct StopTarget {
+    turn: String,
+    session: String,
+    attempt: i64,
+}
+
+fn stop_target(
+    db: &mut Handle,
+    account: &[u8],
+    id: &[u8],
+    node: &[u8],
+) -> Result<Option<StopTarget>, Failure> {
+    if waiting_worker_required(db, account, id, node)? {
+        return Err(CONFLICT);
+    }
+    let mut running = rows(db, "SELECT t.id,coalesce(json_extract(t.execution,'$.session_id'),''),
+        coalesce(json_extract(t.execution,'$.attempt'),0), EXISTS (
+            SELECT 1 FROM sessions s WHERE s.id=json_extract(t.execution,'$.session_id')
+            AND s.node_id=?3 AND s.ended_at=0 AND s.archived_at=0 AND s.transport='acp'
+            AND CASE WHEN json_valid(s.started_by) THEN json_extract(s.started_by,'$.incarnation')=?1 END
+            AND CASE WHEN json_valid(s.crew_link) THEN json_extract(s.crew_link,'$.turn_chat')=1
+                AND json_extract(s.crew_link,'$.thread_id')=?2
+                AND json_extract(s.crew_link,'$.agent_id')=t.agent_id END)
+        FROM crew_turns t WHERE t.account=?1 AND t.thread_id=?2
+        AND json_extract(t.execution,'$.status')='running' LIMIT 2",
+        &[account,id,node], 4, |row| Ok((StopTarget {
+            turn: db_string(row)?, session: db_string(row)?, attempt: take_integer(row)?,
+        }, sqlite_bool(row)?)))?;
+    match (running.len(), running.pop()) {
+        (0, _) => Ok(None),
+        (1, Some((target, true))) if target.attempt > 0 => Ok(Some(target)),
+        _ => Err(CONFLICT),
+    }
+}
+
+fn waiting_worker_required(
     db: &mut Handle,
     account: &[u8],
     id: &[u8],
     node: &[u8],
 ) -> Result<bool, Failure> {
     let active = integer_query(db, b"SELECT EXISTS(
-        SELECT 1 FROM crew_turns t WHERE t.account=?1 AND t.thread_id=?2 AND (
-            json_extract(t.execution,'$.status')='running'
-            OR (json_extract(t.execution,'$.status')='needs_you' AND (
+        SELECT 1 FROM crew_turns t WHERE t.account=?1 AND t.thread_id=?2
+            AND json_extract(t.execution,'$.status')='needs_you' AND (
                 EXISTS (SELECT 1 FROM sessions s WHERE s.node_id=?3 AND s.ended_at=0
                     AND CASE WHEN json_valid(s.crew_link) THEN
                         json_extract(s.crew_link,'$.turn_chat')=1 AND json_extract(s.crew_link,'$.thread_id')=?2 END)
@@ -272,8 +325,8 @@ fn worker_required(
                     AND CASE WHEN json_valid(s.crew_link) THEN
                         json_extract(s.crew_link,'$.turn_chat')=1 AND json_extract(s.crew_link,'$.thread_id')=?2
                         AND json_extract(s.crew_link,'$.agent_id')=t.agent_id END))
-            ))
-        ))", &[account, id, node]).map_err(|_| crew_failure())?;
+            )
+        )", &[account, id, node]).map_err(|_| crew_failure())?;
     Ok(active == Some(1))
 }
 

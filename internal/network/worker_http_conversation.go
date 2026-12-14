@@ -75,6 +75,7 @@ func (worker *WorkerHTTP) RegisterConversation(mux *http.ServeMux) {
 	mux.HandleFunc("POST /conversation/prompt", worker.receivePrompt)
 	mux.HandleFunc("POST /conversation/prompt/images", worker.receivePrompt)
 	worker.registerQueueAndGoal(mux)
+	mux.HandleFunc("DELETE /conversation/crew-attempts/{attempt}", worker.cancelCrewAttempt)
 	mux.HandleFunc("POST /conversation/permission", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			RequestID string `json:"request_id"`

@@ -265,6 +265,13 @@ struct WorkerRecord {
 
 impl WorkerRecord {
     fn load(home: &Path, id: &str) -> Result<Self, Failure> {
+        if !id.starts_with("session-")
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(MISSING);
+        }
         let mut directory = home.to_path_buf();
         for component in [None, Some("network"), Some("sessions"), Some(id)] {
             if let Some(component) = component {
@@ -360,6 +367,42 @@ impl WorkerRecord {
             }
         }
         Ok(reply)
+    }
+}
+
+pub(super) fn cancel_crew_attempt(
+    home: &Path,
+    session: &str,
+    turn: &str,
+    attempt: i64,
+) -> Result<(), Failure> {
+    use std::time::{Duration, Instant};
+    let record = WorkerRecord::load(home, session)?;
+    let digest: String = Sha256::digest(format!("{turn}:{attempt}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let url = format!(
+        "http://{}/conversation/crew-attempts/crew-{digest}",
+        record.address
+    );
+    let bearer = format!("Bearer {}", record.secret);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(WORKER_FAILED);
+        }
+        let response = lifecycle::local_client(remaining)
+            .delete(&url)
+            .header("Authorization", &bearer)
+            .call()
+            .map_err(|_| WORKER_FAILED)?;
+        match response.status().as_u16() {
+            204 => return Ok(()),
+            202 => std::thread::sleep(remaining.min(Duration::from_millis(100))),
+            _ => return Err(WORKER_FAILED),
+        }
     }
 }
 

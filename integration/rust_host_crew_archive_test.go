@@ -10,10 +10,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -260,6 +262,55 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 	replay("stop", "crew_turns")
 	compare("POST", base+"stop/stop", "", "owner", 204)
 	unchanged()
+	const secret = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	worker := func(thread string, answer func(http.ResponseWriter, *http.Request)) {
+		t.Helper()
+		want := "/conversation/crew-attempts/" + network.CrewAttemptID(thread+"-working", 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodDelete || r.URL.Path != want || r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Cookie") != "" {
+				t.Errorf("unexpected request to guarded worker for %s", thread)
+				http.Error(w, "unexpected worker request", 500)
+				return
+			}
+			answer(w, r)
+		}))
+		t.Cleanup(server.Close)
+		id := "session-" + thread
+		putFixtureWorker(t, rustHome, id, network.WorkerRecord{ID: id, Address: strings.TrimPrefix(server.URL, "http://"), Secret: secret, PID: os.Getpid()})
+	}
+	var activeRequests atomic.Int32
+	worker("active", func(w http.ResponseWriter, _ *http.Request) {
+		if activeRequests.Add(1) == 1 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	compare("POST", base+"active/stop", "", "member", 404)
+	if activeRequests.Load() != 0 {
+		t.Fatal("foreign account reached the active worker")
+	}
+	compare("POST", base+"active/stop", "", "owner", 204)
+	if got := checkSaved("active"); activeRequests.Load() != 2 || got.turns[0].Status != "canceled" {
+		t.Fatalf("guard was not polled to completion: %d calls, %+v", activeRequests.Load(), got.turns)
+	}
+	replay("active", "crew_turns")
+
+	worker("active-race", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := rustStore.DB.ExecContext(r.Context(), "UPDATE crew_turns SET execution=json_set(execution,'$.attempt',2,'$.rev',4) WHERE account=? AND id=?", owner, "active-race-working"); err != nil {
+			t.Errorf("advance the competing attempt: %v", err)
+			http.Error(w, "fixture could not advance attempt", 500)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if reply := call("DELETE", base+"active-race", "", "owner"); reply.status != 409 {
+		t.Fatalf("a stale worker reply did not fence the archive: %+v", reply)
+	}
+	raced := snapshot(rustStore, "active-race")
+	if raced.thread.ArchivedAt != 0 || len(raced.turns) != 1 || raced.turns[0].Status != "running" || raced.turns[0].Attempt != 2 || raced.turns[0].Rev != 4 {
+		t.Fatalf("a newer attempt was changed by the stale stop: %+v", raced)
+	}
 }
 
 func seedCrewArchive(t *testing.T, home, node string) {
@@ -274,6 +325,7 @@ func seedCrewArchive(t *testing.T, home, node string) {
 	}
 	for id, node := range map[string]string{
 		"archive": "", "stop": archiveFixtureNode, "remote": "other-machine",
+		"active": archiveFixtureNode, "active-race": archiveFixtureNode,
 		"busy": "", "waiting-live": archiveFixtureNode, "waiting-unresolved": archiveFixtureNode, "rollback": "",
 	} {
 		put("INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES(?,'owner-fixture',1700000000000,?,?)", id, node, `{"title":"Fixture","lead":"lead","summary":"keep summary","rev":7}`)
@@ -289,6 +341,12 @@ func seedCrewArchive(t *testing.T, home, node string) {
 	turn("archive", "finished", `{"status":"completed","ended_at":1700000000001,"rev":5}`, 3)
 	turn("stop", "waiting", `{"status":"needs_you","rev":3}`, 2)
 	turn("busy", "working", `{"status":"running","attempt":1,"rev":3}`, 2)
+	for _, id := range []string{"active", "active-race"} {
+		turn(id, "working", string(network.MustRawJSON(map[string]any{"status": "running", "attempt": 1, "rev": 3, "session_id": "session-" + id})), 1)
+		link := string(network.MustRawJSON(session.CrewLink{TurnChat: true, ThreadID: id, AgentID: "lead"}))
+		put("INSERT INTO sessions(id,node_id,transport,crew_link,started_by) VALUES(?,?,'acp',?,?)", "session-"+id, archiveFixtureNode, link, string(network.MustRawJSON(session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"})))
+	}
+
 	turn("waiting-live", "waiting", `{"status":"needs_you","rev":1}`, 1)
 	turn("waiting-unresolved", "waiting", `{"status":"needs_you","session_id":"missing-chat","rev":1}`, 1)
 	put("INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,execution) VALUES('foreign-turn','member-fixture','archive','lead',1,?)", `{"status":"running","rev":2}`)
