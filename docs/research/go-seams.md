@@ -51,3 +51,35 @@ GOMAXPROCS=2 go test ./internal/sync -run '^$' \
   -bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' \
   -cpu=2 -benchtime=20x -count=5
 ~~~
+
+## Lockfile fanout on the integrated branch
+
+Measured on December 14, 2026 on Linux amd64. The starting revision was
+88ed5ff6, which included the gateway artifact and mesh extraction and the
+separate Vault changes. The ending revision was e4efc1d0.
+
+| Phase 0 measure | Integrated baseline | After | Exit target |
+| --- | ---: | ---: | ---: |
+| Direct internal gateway import groups | 21 | 20 | ≤12 |
+| Test binaries transitively depending on lockfile | 34 | 15 | ≤15 |
+
+The native PM validates encoded lock bytes. MCP owns its pin record types and
+lockfile serializes them. Environment definition I/O lives apart from runtime
+metadata, and staging resolves the hook sources named by the lock. The tests
+for these operations still run in their owning packages. Gateway uses mesh's
+cache paths and the artifact package's Library install policy, removing its
+last direct cache import.
+
+Five alternating baseline and branch runs used the startup command above,
+building the test binaries first and running each with 20 iterations per sample
+on the same Linux amd64 host. Medians in milliseconds follow.
+
+| Benchmark | Integrated baseline | After | Budget |
+| --- | ---: | ---: | ---: |
+| Home materialization | 0.422 | 0.438 | 1 |
+| Codex cold setup | 14.067 | 14.009 | 20 |
+| Codex warm setup | 0.155 | 0.158 | 1 |
+
+The ARM64 reference host was outside this comparison. The gateway import count
+still includes the composition edges for agent launch, state, replication,
+project packs, and authenticated routes.
