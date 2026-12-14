@@ -74,7 +74,7 @@ func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) 
 	// codex-acp serializes session/prompt behind the turn, but its _session/steering joins it.
 	return base.ACPLaunch{
 		Cmd: command, AdaptAgent: adaptAgentLine(home, plan), Steers: true,
-		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id) },
+		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id, plan) },
 		HistoryFailure: oversizedHistoryFailure,
 		Release:        func() error { return finishLaunch(ctx, home, "", release, plan) },
 	}, nil

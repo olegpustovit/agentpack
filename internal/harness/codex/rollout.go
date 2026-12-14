@@ -28,7 +28,7 @@ func sqliteHome(home, native string) string {
 	return native
 }
 
-func repairThreadRollout(ctx context.Context, home, threadID string) (string, error) {
+func repairThreadRollout(ctx context.Context, home, threadID string, plan planCall) (string, error) {
 	native, ok := nativeHome()
 	if !ok || !codexThreadID.MatchString(threadID) {
 		return "", nil
@@ -44,7 +44,7 @@ func repairThreadRollout(ctx context.Context, home, threadID string) (string, er
 	if file == "" {
 		return "", nil
 	}
-	return repairRollout(ctx, file, home, native, indexHome, threadID)
+	return repairRollout(ctx, file, home, native, indexHome, threadID, plan)
 }
 
 func findThreadRollout(ctx context.Context, indexHome, native, threadID string) (string, error) {

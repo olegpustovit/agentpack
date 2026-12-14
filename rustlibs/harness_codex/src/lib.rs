@@ -13,7 +13,7 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
+    info.abi_minor = 3;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -98,6 +98,21 @@ pub unsafe extern "C" fn libap_harness_codex_call(
             | b"cloud" | b"exec-server" | b"features" | b"help" | b"tcp-tunnel" => b"restore",
             _ => b"logout",
         },
+        (10, [kind]) => rollout_field(unsafe { input_bytes(kind) }),
+        (10, [kind, length]) => {
+            let Ok(length) = std::str::from_utf8(unsafe { input_bytes(length) })
+                .unwrap_or("")
+                .parse::<usize>()
+            else {
+                return ERR_UNSUPPORTED;
+            };
+            if length <= 1 << 20 || rollout_field(unsafe { input_bytes(kind) }) == b"skip" {
+                b"skip"
+            } else {
+                let message = format!("plan\0Oversized tool input ({length} characters) was removed during recovery and was not applied by recovery. See the original tool output for execution status. Use smaller chunks or files.");
+                return unsafe { write_plan(message.into_bytes(), out) };
+            }
+        }
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -111,6 +126,14 @@ pub unsafe extern "C" fn libap_harness_codex_call(
 
 const MAX_PLAN: usize = 1 << 20;
 const YOLO: &[u8] = b"--dangerously-bypass-approvals-and-sandbox";
+
+fn rollout_field(kind: &[u8]) -> &'static [u8] {
+    match kind {
+        b"function_call" => b"/arguments",
+        b"custom_tool_call" => b"/input",
+        _ => b"skip",
+    }
+}
 
 unsafe fn approval_index(args: &[ApBuf]) -> Option<usize> {
     if args
@@ -305,6 +328,8 @@ fn warm_calls_do_not_allocate() {
         ),
         (8, &[]),
         (9, &[input(b"mcp"), input(b"logout")]),
+        (10, &[input(b"function_call")]),
+        (10, &[input(b"custom_tool_call"), input(b"1048576")]),
     ] {
         let mut call = || unsafe {
             libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)

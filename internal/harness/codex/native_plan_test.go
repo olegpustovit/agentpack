@@ -105,15 +105,26 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkCodexBoundary(t, plan)
 	})
-	if path := os.Getenv("AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY"); path != "" {
-		t.Run("abi_1_1_facade", func(t *testing.T) {
+	for _, previous := range []struct {
+		name, env    string
+		oldOp, newOp uint32
+		input        string
+	}{
+		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, "false"},
+		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, "function_call"},
+	} {
+		path := os.Getenv(previous.env)
+		if path == "" {
+			continue
+		}
+		t.Run(previous.name, func(t *testing.T) {
 			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
-			previous := base.NativePlanFor(base.Codex)
-			if previous(opTerminal, "false") == nil || previous(opAuthExit, "logout") != nil {
-				t.Fatal("previous ABI 1.1 did not load")
+			call := base.NativePlanFor(base.Codex)
+			if call(previous.oldOp, previous.input) == nil || call(previous.newOp, previous.input) != nil {
+				t.Fatal("older ABI did not load or accepted a newer operation")
 			}
-			checkCodexBoundary(t, previous)
+			checkCodexBoundary(t, call)
 		})
 	}
 }
@@ -309,5 +320,21 @@ func checkCodexBoundary(t *testing.T, plan planCall) {
 				t.Fatal(err)
 			}
 		})
+	}
+	oversized := strings.Repeat("x", codexToolInputLimit+1)
+	atLimit := strings.Repeat("é", codexToolInputLimit)
+	for _, test := range []struct {
+		line  string
+		count int
+	}{
+		{`{"type":"response_item","payload":{"type":"function_call","arguments":"` + oversized + `"}}`, 1},
+		{`{"type":"compacted","payload":{"replacement_history":[{"type":"custom_tool_call","input":"` + oversized + `"},{"type":"function_call_output","output":"` + oversized + `"}]}}`, 1},
+		{`{"type":"response_item","payload":{"type":"custom_tool_call","input":"` + atLimit + `"}}`, 0},
+	} {
+		before, after := []byte(test.line), []byte(test.line)
+		fallback, native := repairRolloutLine(before, goOnly), repairRolloutLine(after, plan)
+		if fallback != test.count || native != test.count || !bytes.Equal(before, after) || len(after) != len(test.line) {
+			t.Fatalf("rollout recovery differs at %d bytes: got %d replacements, Go %d, want %d", len(test.line), native, fallback, test.count)
+		}
 	}
 }
