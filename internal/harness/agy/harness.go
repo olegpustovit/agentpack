@@ -36,6 +36,18 @@ func New() base.Harness {
 	}}
 }
 
+// NewWithNative allows the registered harness to use the optional Rust ACP argument shaper.
+func NewWithNative() base.Harness {
+	harness := New()
+	harness.LaunchACP = func(ctx base.LaunchContext) (base.ACPLaunch, error) {
+		if args := nativeACPArguments(ctx.CodeMode); args != nil {
+			return launchACP(ctx, args)
+		}
+		return acpLaunch(ctx)
+	}
+	return harness
+}
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	arguments := append([]string(nil), ctx.Arguments...)
 	if !base.HasFlagValue(arguments, "--add-dir") {
