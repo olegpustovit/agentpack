@@ -12,7 +12,7 @@ const STOP: &str = "/api/node/stop";
 const IDENTITY: &str = "/api/identity";
 const DISABLED_FILE: &str = "disabled";
 const DISABLED: &[u8] = b"Run agentpack gateway start to enable sharing.\n";
-const STOPPING: &str = "{\"stopping\":true}\n";
+pub(super) const STOPPING: &str = "{\"stopping\":true}\n";
 const LOCAL_ACCOUNT: Failure = (
     403,
     "local gateway account is unavailable; use gateway whoami to bind an enabled account",
@@ -283,8 +283,15 @@ pub(super) fn enabled(home: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn desktop_enable() -> Result<(), String> {
-    let directory = private_network(&home()?)?;
-    match fs::remove_file(directory.join(DISABLED_FILE)) {
+    set_enabled(&home()?, true)
+}
+
+pub(super) fn set_enabled(home: &Path, enabled: bool) -> Result<(), String> {
+    let marker = private_network(home)?.join(DISABLED_FILE);
+    if !enabled {
+        return publish_private(&marker, DISABLED);
+    }
+    match fs::remove_file(marker) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("enable gateway: {error}")),
@@ -296,18 +303,23 @@ pub(crate) fn desktop_url() -> Result<bool, String> {
     if !enabled(&home)? {
         return Ok(false);
     }
+    let origin = healthy_origin(&home, Duration::from_secs(1))?;
+    writeln!(io::stdout().lock(), "{origin}").map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+pub(super) fn healthy_origin(home: &Path, timeout: Duration) -> Result<String, String> {
     let (_, address) = load_node(&home.join("network")).map_err(|_| "gateway is stopped")?;
     let origin = format!("http://{address}");
     // Health is public on loopback. A stale record must not disclose its token to a reused port.
-    let response = local_client(Duration::from_secs(1))
+    let response = local_client(timeout)
         .get(format!("{origin}/healthz"))
         .call()
         .map_err(|_| "gateway is stopped")?;
     if response.status().as_u16() != 200 {
         return Err("gateway is stopped".into());
     }
-    writeln!(io::stdout().lock(), "{origin}").map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok(origin)
 }
 
 fn load_node(directory: &Path) -> Result<(NodeRecord, SocketAddr), String> {
@@ -334,7 +346,7 @@ fn load_node(directory: &Path) -> Result<(NodeRecord, SocketAddr), String> {
     Ok((node, address))
 }
 
-fn local_client(timeout: Duration) -> ureq::Agent {
+pub(super) fn local_client(timeout: Duration) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .proxy(None)
@@ -345,8 +357,8 @@ fn local_client(timeout: Duration) -> ureq::Agent {
     )
 }
 
-pub(crate) fn stop() -> Result<(), String> {
-    let directory = private_network(&home()?)?;
+pub(super) fn stop(home: &Path) -> Result<(), String> {
+    let directory = private_network(home)?;
     let (node, address) = load_node(&directory)?;
     let lock = gateway_lock(&directory)?;
     match lock.try_lock() {
@@ -387,7 +399,6 @@ pub(crate) fn stop() -> Result<(), String> {
             Err(TryLockError::Error(error)) => return Err(error.to_string()),
         }
     }
-    print!("{STOPPING}");
     Ok(())
 }
 
@@ -418,7 +429,7 @@ fn regular(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn publish_private(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(super) fn publish_private(path: &Path, data: &[u8]) -> Result<(), String> {
     regular(path).map_err(|error| error.to_string())?;
     let directory = path.parent().ok_or("missing gateway directory")?;
     let mut pending =

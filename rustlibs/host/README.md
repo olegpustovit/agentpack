@@ -216,9 +216,15 @@ gateway is unavailable. The supervisor entry point `ap-host service run`
 opens an ephemeral loopback listener or exits successfully when disabled.
 `ap-host gateway desktop-enable` clears the disabled marker for the next run.
 
+`ap-host gateway install` registers and starts the Linux systemd user service.
+`gateway stop` disables a registered service and `gateway uninstall` removes its
+unit. Both leave independent workers running. The unit is bound to the home
+used at install time. Native registration leaves deployed public units under
+the shipping host's control.
+
 `serve-browser` remains the preview command for the same UI and browser APIs.
 Windows managed startup needs a private-home DACL. Tailnet identity binding,
-public access, and CLI service registration remain with the Go host.
+public access, and macOS and Windows service registration remain with the Go host.
 
 ## Manage local gateway users
 

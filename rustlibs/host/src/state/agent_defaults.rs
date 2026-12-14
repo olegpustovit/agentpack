@@ -2,6 +2,8 @@ mod browser_auth;
 mod conversation;
 pub(crate) mod lifecycle;
 mod saved_sessions;
+#[cfg(target_os = "linux")]
+pub(crate) mod service;
 
 use super::{
     DB_EXEC, DB_PREPARE, Handle, accounts, bound_rows, current_schema, db_string, execute, integer,
@@ -45,6 +47,17 @@ pub(crate) fn serve_gateway(address: Option<&str>) -> Result<(), String> {
 
 pub(crate) fn serve_service() -> Result<(), String> {
     serve_loopback("127.0.0.1:0", Listener::Service)
+}
+
+pub(crate) fn stop_gateway() -> Result<(), String> {
+    let home = lifecycle::home()?;
+    #[cfg(target_os = "linux")]
+    if service::stop_installed(&home)? {
+        return Ok(());
+    }
+    lifecycle::stop(&home)?;
+    print!("{}", lifecycle::STOPPING);
+    Ok(())
 }
 
 #[derive(PartialEq)]

@@ -44,6 +44,7 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	}
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	binary := installBrowserParity(t, root, host, library)
 	const nodeID = "fixture-stable-node"
