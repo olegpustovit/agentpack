@@ -132,7 +132,7 @@ func readIssues(ctx context.Context, home, status, fingerprint string) ([]Issue,
 			count.LastTrace = trace
 		}
 	}
-	db, err := openLogFile(filepath.Join(home, "state.db"), false)
+	db, err := state.OpenReadOnly(home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
