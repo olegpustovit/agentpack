@@ -296,14 +296,27 @@ def rollback_ui(root, pin):
     activate_ui(root, pin)
 
 
-def smoke_external_ui(root, target):
-    root = root.resolve()
-    bundle = verify_ui(root)
+def check_served_ui(base, bundle):
     index = (bundle / 'index.html').read_bytes()
     entry = re.search(rb'src="(/assets/index-[A-Za-z0-9_-]+[.]js)"', index)
     if not entry:
         raise ValueError('packaged UI index does not reference a Vite entry')
     asset = entry[1].decode('ascii')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for path, body in (('/', index), ('/library/example', index), (asset, (bundle / asset[1:]).read_bytes())):
+        with opener.open(base + path, timeout=5) as response:
+            if response.read() != body:
+                raise ValueError(f'served UI does not match the external bundle: {path}')
+    request = urllib.request.Request(base + asset, headers={'Accept-Encoding': 'gzip'})
+    with opener.open(request, timeout=5) as response:
+        if (response.headers.get('Content-Encoding') != 'gzip'
+                or response.read() != (bundle / (asset[1:] + '.gz')).read_bytes()):
+            raise ValueError('served gzip entry does not match the external bundle')
+
+
+def smoke_external_ui(root, target):
+    root = root.resolve()
+    bundle = verify_ui(root)
     binary = root / ('ap.exe' if target.startswith('windows/') else 'ap')
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('AGENTPACK_')}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -340,17 +353,10 @@ def smoke_external_ui(root, target):
                     probe.write(b'Agentpack external UI smoke')
                 probe_path = Path(probe.name)
                 try:
-                    for path, body in (('/', index), ('/library/example', index),
-                                       (asset, (bundle / asset[1:]).read_bytes()),
-                                       ('/' + probe_path.name, probe_path.read_bytes())):
-                        with opener.open(base + path, timeout=5) as response:
-                            if response.read() != body:
-                                raise ValueError(f'served UI does not match the external bundle: {path}')
-                    request = urllib.request.Request(base + asset, headers={'Accept-Encoding': 'gzip'})
-                    with opener.open(request, timeout=5) as response:
-                        if (response.headers.get('Content-Encoding') != 'gzip'
-                                or response.read() != (bundle / (asset[1:] + '.gz')).read_bytes()):
-                            raise ValueError('served gzip entry does not match the external bundle')
+                    check_served_ui(base, bundle)
+                    with opener.open(base + '/' + probe_path.name, timeout=5) as response:
+                        if response.read() != probe_path.read_bytes():
+                            raise ValueError('gateway did not serve the external UI marker')
                 finally:
                     probe_path.unlink()
             finally:
@@ -395,6 +401,16 @@ def verify_ui_run(run, repository):
             or run['repository']['full_name'] != repository
             or run['path'].split('@', 1)[0] != '.github/workflows/release.yml'):
         raise ValueError('UI artifact must come from a successful same-repository Release dispatch')
+
+
+def read_ui_release_pin(path):
+    pin = json.loads(path.read_text(encoding='utf-8'))
+    patterns = {'run_id': r'[1-9][0-9]*', 'ui_sha256': r'[0-9a-f]{64}', 'maps_sha256': r'[0-9a-f]{64}'}
+    if not isinstance(pin, dict) or pin.keys() != patterns.keys() or any(
+        not isinstance(pin[name], str) or not re.fullmatch(pattern, pin[name]) for name, pattern in patterns.items()
+    ):
+        raise ValueError('release UI pin requires a workflow run ID and two SHA-256 digests')
+    return tuple(pin[name] for name in patterns)
 
 
 def stage_pinned_ui(root, maps, ui_pin, maps_pin, external_only=False):
@@ -466,6 +482,12 @@ if __name__ == "__main__":
             pin_macos_bundle(Path(root))
         case ["verify-ui-run", repository]:
             verify_ui_run(json.load(sys.stdin), repository)
+        case ["ui-release-pin", pin]:
+            print(*read_ui_release_pin(Path(pin)))
+        case ["ui-smoke-served", root, address]:
+            bundle = verify_ui(Path(root))
+            check_served_ui(address.rstrip('/'), bundle)
+            print(f'gateway serves packaged UI {bundle.name}')
         case ["ui-digests", root, maps]:
             bundle = verify_ui(Path(root))
             print(f'ui_sha256={bundle.name}')
@@ -481,4 +503,4 @@ if __name__ == "__main__":
         case ["ui-rollback", install_dir, pin]:
             rollback_ui(Path(install_dir), pin)
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA [--external-only] | ui-copy ROOT UI_SHA OUTPUT | ui-install INSTALL_DIR SOURCE UI_SHA | ui-rollback INSTALL_DIR UI_SHA")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-release-pin PIN_FILE | ui-smoke-served ROOT URL | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA [--external-only] | ui-copy ROOT UI_SHA OUTPUT | ui-install INSTALL_DIR SOURCE UI_SHA | ui-rollback INSTALL_DIR UI_SHA")

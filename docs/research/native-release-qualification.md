@@ -67,7 +67,13 @@ Go's input list contained no `webdist/` files for the tagged build. The candidat
 passed the external UI and PM smokes with those exact assets. The release
 workflow selects this mode for `host-snapshot` dispatches.
 
+A local five-target GoReleaser build with the same pins passed in 138.97 s.
+A second run using the staged UI and map files and the approved archives took
+106.88 s. The publish verification hook matched all five executable hashes and
+the replayed Linux package served the pinned UI. The UI and source-map digests
+matched on replay. Both builds used snapshot mode with publishing skipped.
+
 ## Remaining cutover gates
 
-- The Phase 5 update and rollback work on the installed Linux product. The external-only host snapshot qualifies the eventual removal of the product fallback. Before switching ordinary product builds, complete the hosted snapshot matrix and verify the external-only signed DMG and platform installers on their native platforms.
+- Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
 - Phase 7 still requires one clean product release for each library over the operations whose Go implementations would be deleted. Archive PM coverage is limited to the published capabilities and the exercised operations. DB, Secrets, harnesses and the prospective code-mode library still need product-release evidence.

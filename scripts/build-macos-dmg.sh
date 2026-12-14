@@ -3,8 +3,8 @@ set -euo pipefail
 
 fail() { echo "$*" >&2; exit 1; }
 
-if [[ $# != 4 || ( $1 != --unsigned && $1 != --release ) ]]; then
-    fail "Usage: $0 --unsigned|--release VERSION GORELEASER_DIST OUTPUT_DIR"
+if [[ $# != 4 || ( $1 != --unsigned && $1 != --signed-snapshot && $1 != --release ) ]]; then
+    fail "Usage: $0 --unsigned|--signed-snapshot|--release VERSION GORELEASER_DIST OUTPUT_DIR"
 fi
 mode=$1
 version=${2#v}
@@ -14,7 +14,7 @@ output=$4
 bundle_version=${BASH_REMATCH[1]}
 [[ $(uname -s) == Darwin ]] || fail 'Building the macOS disk image requires macOS and Xcode command line tools.'
 
-if [[ $mode == --release ]]; then
+if [[ $mode != --unsigned ]]; then
     : "${MACOS_SIGNING_IDENTITY:?Set MACOS_SIGNING_IDENTITY to a Developer ID Application identity}"
     : "${MACOS_NOTARY_TEAM_ID:?Set MACOS_NOTARY_TEAM_ID to the Developer ID team}"
     [[ $MACOS_NOTARY_TEAM_ID =~ ^[A-Z0-9]{10}$ ]] || fail 'Invalid Developer ID team.'
@@ -60,8 +60,8 @@ cp "$root/macos/Info.plist" "$plist"
 plutil -replace CFBundleShortVersionString -string "$bundle_version" "$plist"
 plutil -replace CFBundleVersion -string "$bundle_version" "$plist"
 plutil -insert AgentpackReleaseVersion -string "$version" "$plist"
-if [[ $mode == --unsigned || $version != "$bundle_version" ]]; then
-    # Keep unsigned and prerelease apps off the production update channel.
+if [[ $mode != --release || $version != "$bundle_version" ]]; then
+    # Keep snapshots and prerelease apps off the production update channel.
     plutil -remove SUFeedURL "$plist"
 fi
 bundle_id=$(plutil -extract CFBundleIdentifier raw -o - "$plist")
@@ -91,12 +91,12 @@ cp "$work/arm64/release-manifest.json" "$work/arm64/ui.current" "$resources/"
 cp -R "$work/arm64/ui" "$resources/ui"
 ln -s /Applications "$work/image/Applications"
 
-if [[ $mode == --release ]]; then
+if [[ $mode != --unsigned ]]; then
     codesign "${signing[@]}" --force --options runtime "$app/Contents/MacOS/ap"
     codesign "${signing[@]}" --force --options runtime "$app/Contents/$pm"
 fi
 python3 "$root/scripts/release-native.py" pin-macos-bundle "$app/Contents"
-if [[ $mode == --release ]]; then
+if [[ $mode != --unsigned ]]; then
     sparkle_code=$framework/Versions/B
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/XPCServices/Installer.xpc"
     codesign "${signing[@]}" --force --options runtime --preserve-metadata=entitlements \
@@ -111,9 +111,11 @@ fi
 dmg=$work/agentpack_${version}_darwin_universal.dmg
 if [[ $mode == --unsigned ]]; then
     dmg=${dmg%.dmg}_unsigned.dmg
+elif [[ $mode == --signed-snapshot ]]; then
+    dmg=${dmg%.dmg}_signed_snapshot.dmg
 fi
 hdiutil create -fs HFS+ -format UDZO -volname Agentpack -srcfolder "$work/image" "$dmg"
-if [[ $mode == --release ]]; then
+if [[ $mode != --unsigned ]]; then
     codesign "${signing[@]}" --identifier "$bundle_id.dmg" "$dmg"
     codesign --verify --strict -R "$developer_id" "$dmg"
     receipt=$work/notarization.json
@@ -147,7 +149,7 @@ for arch in x86_64 arm64; do
     linkage=$(xcrun otool -arch "$arch" -L "$app/Contents/MacOS/Agentpack")
     [[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
 done
-if [[ $mode == --release ]]; then
+if [[ $mode != --unsigned ]]; then
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/MacOS/ap"
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/$pm"
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
@@ -159,7 +161,7 @@ esac
 python3 "$root/scripts/release-native.py" smoke-macos-bundle "$app/Contents" "darwin/$pm_arch"
 [[ $("$app/Contents/MacOS/ap" state-selfcheck) == ok ]] || fail 'The bundled CLI failed its state smoke test.'
 export AGENTPACK_HOME="$work/gateway"
-unset AGENTPACK_PUBLIC_URL
+unset AGENTPACK_PUBLIC_URL AGENTPACK_UI
 "$app/Contents/MacOS/ap" gateway sharing off >/dev/null
 "$app/Contents/MacOS/ap" service run >"$work/gateway.log" 2>&1 &
 gateway_pid=$!
@@ -169,8 +171,7 @@ for _ in {1..30}; do
     if ! kill -0 "$gateway_pid" 2>/dev/null; then break; fi
     sleep 0.5
 done
-if [[ -z $address ]] || ! curl --noproxy '*' -fsS --max-time 3 "$address/" -o "$work/index.html" ||
-    ! grep -Fq '<title>Agentpack</title>' "$work/index.html"; then
+if [[ -z $address ]] || ! python3 "$root/scripts/release-native.py" ui-smoke-served "$app/Contents/Resources" "$address"; then
     cat "$work/gateway.log" >&2
     fail 'The bundled service did not serve the Agentpack web UI.'
 fi

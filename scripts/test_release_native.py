@@ -12,6 +12,19 @@ NATIVE = runpy.run_path(str(Path(__file__).with_name('release-native.py')))
 
 
 class NativeReleaseTests(unittest.TestCase):
+    def test_release_ui_pin_contains_exact_artifact_identity(self):
+        read_pin = NATIVE['read_ui_release_pin']
+        valid = {'run_id': '49290003327', 'ui_sha256': 'a' * 64, 'maps_sha256': 'b' * 64}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release-ui-pin.json'
+            path.write_text(json.dumps(valid), encoding='utf-8')
+            self.assertEqual(read_pin(path), tuple(valid.values()))
+            for bad in ({'run_id': 1234}, {'run_id': '01'}, {'run_id': '1\nGOFLAGS=bad'},
+                        {'maps_sha256': 'c' * 63}, {'ui_sha256': 'A' * 64}, {'version': '1'}):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'run ID and two SHA-256 digests'):
+                    path.write_text(json.dumps(valid | bad), encoding='utf-8')
+                    read_pin(path)
+
     def test_selects_only_supported_release_tags(self):
         select = NATIVE['release_selection']
         self.assertEqual(select(''), ('pm', NATIVE['PM_VERSION']))

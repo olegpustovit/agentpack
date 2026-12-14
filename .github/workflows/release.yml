@@ -257,6 +257,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      ui_sha256: ${{ steps.ui.outputs.ui_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -288,10 +290,6 @@ jobs:
       - name: Fetch dependencies for offline native parity tests
         working-directory: rustlibs
         run: cargo fetch --locked
-      - uses: oven-sh/setup-bun@v2
-        if: github.event_name != 'workflow_dispatch'
-        with:
-          bun-version: '1.4.4'
       - uses: actions/download-artifact@v4
         if: github.event_name == 'pull_request'
         with:
@@ -302,48 +300,49 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download "lib/pm/v$(cat scripts/release-pm-version)" --pattern 'libap_pm-*' --pattern release-manifest.json --dir .release-assets/pm-input
-      - name: Snapshot release
-        if: github.event_name == 'pull_request'
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: '~> v2'
-          args: release --snapshot --clean --skip=publish
-      - name: Validate UI artifact inputs
-        if: github.event_name == 'workflow_dispatch'
+      - name: Select and validate the pinned UI
+        id: ui
+        if: github.event_name != 'pull_request'
         env:
           UI_RUN_ID: ${{ inputs.ui_run_id }}
           UI_SHA256: ${{ inputs.ui_sha256 }}
           MAPS_SHA256: ${{ inputs.maps_sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ $UI_RUN_ID =~ ^[0-9]+$ && $UI_SHA256 =~ ^[0-9a-f]{64}$ && $MAPS_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            [[ -f scripts/release-ui-pin.json ]] || exit 0
+            pin=$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
+            read -r UI_RUN_ID UI_SHA256 MAPS_SHA256 <<< "$pin"
+          fi
+          [[ $UI_RUN_ID =~ ^[1-9][0-9]*$ && $UI_SHA256 =~ ^[0-9a-f]{64}$ && $MAPS_SHA256 =~ ^[0-9a-f]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UI_RUN_ID" | python3 scripts/release-native.py verify-ui-run "$GITHUB_REPOSITORY"
+          printf 'run_id=%s\nui_sha256=%s\n' "$UI_RUN_ID" "$UI_SHA256" >> "$GITHUB_OUTPUT"
+          printf '%s\n' 'AGENTPACK_EXTERNAL_UI=1' 'GOFLAGS=-tags=agentpack_external_ui' \
+            'AGENTPACK_RELEASE_UI_ROOT=.release-assets/ui-input' \
+            'AGENTPACK_RELEASE_UI_MAPS=.release-assets/ui-maps' \
+            "AGENTPACK_RELEASE_UI_SHA256=$UI_SHA256" "AGENTPACK_RELEASE_UI_MAPS_SHA256=$MAPS_SHA256" >> "$GITHUB_ENV"
         shell: bash
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.ui.outputs.run_id != ''
         with:
           name: standalone-ui
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.ui_run_id }}
+          run-id: ${{ steps.ui.outputs.run_id }}
           path: .release-assets/ui-input
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.ui.outputs.run_id != ''
         with:
           name: standalone-ui-maps
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.ui_run_id }}
+          run-id: ${{ steps.ui.outputs.run_id }}
           path: .release-assets/ui-maps
-      - name: Build external-only snapshot with pinned UI
-        if: github.event_name == 'workflow_dispatch'
+      - uses: oven-sh/setup-bun@v2
+        if: steps.ui.outputs.run_id == ''
+        with:
+          bun-version: '1.4.4'
+      - name: Build release snapshot
+        if: github.event_name != 'push'
         uses: goreleaser/goreleaser-action@v7
-        env:
-          AGENTPACK_EXTERNAL_UI: '1'
-          GOFLAGS: -tags=agentpack_external_ui
-          AGENTPACK_RELEASE_UI_ROOT: .release-assets/ui-input
-          AGENTPACK_RELEASE_UI_MAPS: .release-assets/ui-maps
-          AGENTPACK_RELEASE_UI_SHA256: ${{ inputs.ui_sha256 }}
-          AGENTPACK_RELEASE_UI_MAPS_SHA256: ${{ inputs.maps_sha256 }}
         with:
           distribution: goreleaser
           version: '~> v2'
@@ -366,6 +365,9 @@ jobs:
         with:
           name: release-snapshot
           path: dist/
+      - name: Keep pinned maps with the verified publishing inputs
+        if: steps.ui.outputs.run_id != ''
+        run: cp -R .release-assets/ui-maps .release-assets/payload/ui-maps
       - uses: actions/upload-artifact@v4
         with:
           name: release-payload
@@ -402,6 +404,11 @@ jobs:
           path: dist
       - name: Verify the archived PM and UI bundle
         run: python3 scripts/release-native.py archive dist smoke ${{ matrix.goos }}/${{ matrix.goarch }}
+      - name: Check the archive UI against its release pin
+        if: needs.goreleaser.outputs.ui_sha256 != ''
+        env:
+          UI_SHA256: ${{ needs.goreleaser.outputs.ui_sha256 }}
+        run: test "$(cat smoke/ui.current)" = "$UI_SHA256"
       - name: Serve the external UI bundle from the archived host
         run: python3 scripts/release-native.py smoke-external-ui smoke ${{ matrix.goos }}/${{ matrix.goarch }}
       - name: Check WAL replication and system linkage
@@ -421,8 +428,8 @@ jobs:
       - name: Compare packaged PM with the Go fallback
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
-      - name: Check that the host snapshot excludes the embedded UI
-        if: github.event_name == 'workflow_dispatch' && matrix.goos == 'linux' && matrix.goarch == 'amd64'
+      - name: Check that the pinned host excludes the embedded UI
+        if: needs.goreleaser.outputs.ui_sha256 != '' && matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: go version -m smoke/ap | grep -F -- '-tags=agentpack_external_ui'
       - name: Check the Rust host state self-check candidate
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
@@ -529,6 +536,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - uses: oven-sh/setup-bun@v2
+        if: hashFiles('scripts/release-ui-pin.json') == ''
         with:
           bun-version: '1.4.4'
       - uses: actions/cache@v4
@@ -566,6 +574,16 @@ jobs:
       - name: Fetch dependencies for offline native parity tests
         working-directory: rustlibs
         run: cargo fetch --locked
+      - name: Restage the pinned UI from the verified publishing inputs
+        if: hashFiles('scripts/release-ui-pin.json') != ''
+        shell: bash
+        run: |
+          pin=$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
+          read -r _ ui_sha maps_sha <<< "$pin"
+          printf '%s\n' 'AGENTPACK_EXTERNAL_UI=1' 'GOFLAGS=-tags=agentpack_external_ui' \
+            'AGENTPACK_RELEASE_UI_ROOT=.release-assets/payload' \
+            'AGENTPACK_RELEASE_UI_MAPS=.release-assets/payload/ui-maps' \
+            "AGENTPACK_RELEASE_UI_SHA256=$ui_sha" "AGENTPACK_RELEASE_UI_MAPS_SHA256=$maps_sha" >> "$GITHUB_ENV"
       - name: Publish the verified release assets
         uses: goreleaser/goreleaser-action@v7
         with:

@@ -146,7 +146,38 @@ values. It fetches the published PM pin and checks both UI digests before stagin
 the bundle. This qualification snapshot builds with `agentpack_external_ui`
 and serves the pinned tree without rebuilding Vite. If the external bundle is
 unavailable, browser routes return HTTP 503 while the gateway API stays active.
-Ordinary tagged releases still include the embedded fallback during qualification.
+A product tag with no `scripts/release-ui-pin.json` keeps the embedded fallback.
+To stage a host-only product release after qualifying the platform matrix, commit
+that file with the same successful UI-only run and digests used by the snapshot.
+All three fields are strings.
+
+```json
+{
+  "run_id": "<UI-only workflow run ID>",
+  "ui_sha256": "<UI tree SHA-256>",
+  "maps_sha256": "<source-map tree SHA-256>"
+}
+```
+
+The product tag fetches the pinned artifacts and builds the host with
+`agentpack_external_ui`. The archive smoke checks the active pointer against
+the pin. The publish job reuses the already-staged UI and map files and
+verifies them against the same committed pin. Keep the upstream artifacts
+available until staging completes.
+
+The hosted snapshot uses an unsigned DMG. An authorized signer can qualify an
+external-only snapshot using both verified Darwin archives on a signing Mac.
+Run the following with the existing Developer ID and Apple notarization
+configuration. Use the GoReleaser version string from `dist/metadata.json`.
+
+```sh
+./scripts/build-macos-dmg.sh --signed-snapshot VERSION dist .release-assets/macos
+```
+
+This produces a separate notarized snapshot with the production feed removed.
+The builder mounts the result read-only and compares the gateway's index and
+entry assets with the sealed resource tree. The ordinary signed release keeps
+the same hardened runtime, Team ID checks, notarization and Sparkle policy.
 
 ## Optional native library upgrades
 

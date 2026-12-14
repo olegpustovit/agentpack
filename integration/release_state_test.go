@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"debug/buildinfo"
 	"debug/elf"
 	"debug/macho"
 	"fmt"
@@ -85,6 +86,22 @@ func TestReleaseBinaryDependencies(t *testing.T) {
 			matches, err := filepath.Glob(filepath.Join(dist, "agentpack_"+target+"*", binary))
 			if err != nil || len(matches) != 1 {
 				t.Fatalf("missing unique binary for %s: %v %v", target, matches, err)
+			}
+			if os.Getenv("AGENTPACK_EXTERNAL_UI") == "1" {
+				info, err := buildinfo.ReadFile(matches[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				external := false
+				for _, setting := range info.Settings {
+					if setting.Key == "-tags" {
+						external = slices.Contains(strings.Split(setting.Value, ","), "agentpack_external_ui")
+						break
+					}
+				}
+				if !external {
+					t.Fatal("pinned product host must exclude the embedded UI")
+				}
 			}
 			var libraries []string
 			switch {
