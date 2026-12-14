@@ -278,11 +278,6 @@ func TestPushMigrationKeepsSubscriptionsWithTheirKey(t *testing.T) {
 }
 
 func TestBrokenMigrationRollsBack(t *testing.T) {
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
 	source := fstest.MapFS{}
 	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
 	if err != nil {
@@ -296,24 +291,40 @@ func TestBrokenMigrationRollsBack(t *testing.T) {
 		source[name] = &fstest.MapFile{Data: data}
 	}
 	broken := fmt.Sprintf("migrations/%04d_broken.sql", SchemaVersion()+1)
-	source[broken] = &fstest.MapFile{Data: []byte("CREATE TABLE partial(body TEXT); INSERT INTO missing VALUES ('fail');")}
-	if err := migrate(context.Background(), store.DB, source); err == nil {
-		t.Fatal("broken migration succeeded")
+	check := func(t *testing.T, sql string) {
+		t.Helper()
+		store, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		source[broken] = &fstest.MapFile{Data: []byte(sql)}
+		if err := migrate(t.Context(), store.DB, source); err == nil || !strings.Contains(err.Error(), broken) {
+			t.Fatalf("broken migration error = %v", err)
+		}
+		var count int
+		if err := store.Reader.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='partial'").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("partial migration survived: %d %v", count, err)
+		}
+		var version int
+		if err := store.Reader.QueryRow("SELECT version FROM schema_meta").Scan(&version); err != nil || version != SchemaVersion() {
+			t.Fatalf("failed migration advanced schema: %d %v", version, err)
+		}
+		source[broken] = &fstest.MapFile{Data: []byte("CREATE TABLE recovered(body TEXT);")}
+		if err := migrate(context.Background(), store.DB, source); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Reader.QueryRow("SELECT version FROM schema_meta").Scan(&version); err != nil || version != SchemaVersion()+1 {
+			t.Fatalf("retry failed: %d %v", version, err)
+		}
 	}
-	var count int
-	if err := store.Reader.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='partial'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("partial migration survived: %d %v", count, err)
-	}
-	var version int
-	if err := store.Reader.QueryRow("SELECT version FROM schema_meta").Scan(&version); err != nil || version != SchemaVersion() {
-		t.Fatalf("failed migration advanced schema: %d %v", version, err)
-	}
-	source[broken] = &fstest.MapFile{Data: []byte("CREATE TABLE recovered(body TEXT);")}
-	if err := migrate(context.Background(), store.DB, source); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Reader.QueryRow("SELECT version FROM schema_meta").Scan(&version); err != nil || version != SchemaVersion()+1 {
-		t.Fatalf("retry failed: %d %v", version, err)
+	t.Run("statement error", func(t *testing.T) {
+		check(t, "CREATE TABLE partial(body TEXT); INSERT INTO missing VALUES ('fail');")
+	})
+	if lib := stateDBLibrary(); lib != nil && lib.migrationRange {
+		t.Run("transaction escape", func(t *testing.T) {
+			check(t, "CREATE TABLE partial(body TEXT); COMMIT;")
+		})
 	}
 }
 

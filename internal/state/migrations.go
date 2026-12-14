@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,13 +39,13 @@ func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 	if conn.QueryRowContext(withDBOp(ctx, dbReadSchema), "SELECT CASE WHEN count(*)=1 THEN max(version) END FROM schema_meta").Scan(&current) == nil && current == len(files) {
 		return nil
 	}
-	contents := make([]string, len(files))
+	contents := make([][]byte, len(files))
 	for i, name := range files {
 		data, err := fs.ReadFile(source, name)
 		if err != nil {
 			return err
 		}
-		contents[i] = string(data)
+		contents[i] = data
 	}
 	if err := migratePending(ctx, conn, files, contents); err != nil {
 		return err
@@ -55,7 +56,7 @@ func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 // migratePending applies every missing migration in one transaction: one sync instead of one per
 // migration, so a fresh database opens several times faster, and a failed upgrade leaves the last
 // committed version.
-func migratePending(ctx context.Context, conn *sql.Conn, files, contents []string) (err error) {
+func migratePending(ctx context.Context, conn *sql.Conn, files []string, contents [][]byte) (err error) {
 	// Serialise version checks with other gateways/workers before reading the version.
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
@@ -92,10 +93,8 @@ func migratePending(ctx context.Context, conn *sql.Conn, files, contents []strin
 	if err := dropLegacyTriggers(ctx, conn); err != nil {
 		return err
 	}
-	for version := current + 1; version <= latest; version++ {
-		if _, err := conn.ExecContext(ctx, contents[version-1]); err != nil {
-			return fmt.Errorf("state migration %s: %w", files[version-1], err)
-		}
+	if err := runMigrationScripts(ctx, conn, current, files[current:], contents[current:]); err != nil {
+		return err
 	}
 	if latest >= originLogSchema {
 		fields, err := loadFields(ctx, conn, latest)
@@ -135,6 +134,35 @@ func migratePending(ctx context.Context, conn *sql.Conn, files, contents []strin
 		return err
 	}
 	committed = true
+	return nil
+}
+
+// Keep one SQL source for both implementations. Rust runs the scripts on the
+// leased connection, leaving the enclosing transaction and policy with the caller.
+func runMigrationScripts(ctx context.Context, conn *sql.Conn, current int, files []string, contents [][]byte) error {
+	native := false
+	err := conn.Raw(func(driverConn any) error {
+		db, ok := driverConn.(*dbConn)
+		if !ok || !db.lib.migrationRange {
+			return nil
+		}
+		native = true
+		input := make([][]byte, 1, 1+2*len(files))
+		input[0] = binary.LittleEndian.AppendUint32(nil, uint32(current))
+		for i, name := range files {
+			input = append(input, []byte(name), contents[i])
+		}
+		_, err := db.call(ctx, dbMigrate, input, false)
+		return err
+	})
+	if err != nil || native {
+		return err
+	}
+	for i, sql := range contents {
+		if _, err := conn.ExecContext(ctx, string(sql)); err != nil {
+			return fmt.Errorf("state migration %s: %w", files[i], err)
+		}
+	}
 	return nil
 }
 
