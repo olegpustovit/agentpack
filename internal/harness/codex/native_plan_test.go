@@ -3,41 +3,51 @@
 package codex
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestNativePlansMatchGo(t *testing.T) {
-	cargo, err := exec.LookPath("cargo")
-	if err != nil {
-		t.Skip("cargo is unavailable")
+	path := os.Getenv("AGENTPACK_TEST_CODEX_LIBRARY")
+	if path == "" {
+		cargo, err := exec.LookPath("cargo")
+		if err != nil {
+			t.Skip("cargo is unavailable")
+		}
+		versionCmd := exec.Command(cargo, "--version")
+		versionCmd.Dir = "../../../rustlibs"
+		version, err := versionCmd.Output()
+		var major, minor int
+		if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
+			t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
+		}
+		target := t.TempDir()
+		build := exec.Command(cargo, "build", "-p", "ap_harness_codex", "--release", "--locked", "--offline", "--target-dir", target)
+		build.Dir = versionCmd.Dir
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build Codex dylib: %v\n%s", err, output)
+		}
+		path = filepath.Join(target, "release", native.CargoLibraryFilename("harness_"+string(base.Codex)))
 	}
-	version, err := exec.Command(cargo, "--version").Output()
-	var major, minor int
-	if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
-		t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
-	}
-	target := t.TempDir()
-	build := exec.Command(cargo, "build", "--manifest-path", "../../../rustlibs/Cargo.toml", "-p", "ap_harness_codex", "--locked", "--offline", "--target-dir", target)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Codex dylib: %v\n%s", err, output)
-	}
-	path := filepath.Join(target, "debug", native.CargoLibraryFilename("harness_"+string(base.Codex)))
 	call, unload := base.LoadNativePlan(base.Codex, path)
 	if call == nil {
 		t.Fatalf("could not load Codex dylib at %s", path)
 	}
 	t.Cleanup(unload)
-	t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "go")
-	t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+	goOnly := func(uint32, ...string) []string { return nil }
 	for _, argv := range [][]string{nil, {"--profile", "local"}, {"exec", "task"}, {"exec", "--yolo"}, {"--dangerously-bypass-approvals-and-sandbox"}} {
-		if got, want := call(1, argv...), approvalFlagPosition(argv); !slices.Equal(got, []string{want}) {
+		if got, want := call(1, argv...), approvalFlagPosition(argv, goOnly); !slices.Equal(got, []string{want}) {
 			t.Fatalf("approval flag %q = %q, want %s", argv, got, want)
 		}
 	}
@@ -45,11 +55,199 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("login = %q", got)
 	}
 	for _, name := range []string{"serverOverloaded", "rateLimitExceeded", "internalServerError", "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "unknown"} {
-		if got, want := call(3, name, ""), retryTitle([]byte(`"`+name+`"`), ""); !slices.Equal(got, []string{want}) {
+		if got, want := call(3, name, ""), retryTitle(name, false); !slices.Equal(got, []string{want}) {
 			t.Fatalf("retry %s = %q, want %s", name, got, want)
 		}
 	}
-	if got, want := call(3, "responseStreamDisconnected", "capacity"), retryTitle(nil, "Selected model is at capacity"); !slices.Equal(got, []string{want}) {
+	if got, want := call(3, "responseStreamDisconnected", "capacity"), retryTitle("", true); !slices.Equal(got, []string{want}) {
 		t.Fatalf("capacity retry = %q, want %s", got, want)
+	}
+	for _, input := range [][]string{nil, {"maybe"}, {"true", "nul\x00byte"}, {"true", strings.Repeat("a", 1<<20)}} {
+		if call(opTerminal, input...) != nil {
+			t.Fatal("terminal planner accepted invalid input")
+		}
+	}
+	t.Run("release_facade", func(t *testing.T) {
+		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
+		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+		plan := base.NativePlanFor(base.Codex)
+		checkCodexBoundary(t, func(op uint32, args ...string) []string {
+			result := plan(op, args...)
+			if result == nil {
+				t.Fatalf("release library did not implement op %d", op)
+			}
+			return result
+		})
+	})
+	t.Run("legacy_facade", func(t *testing.T) {
+		legacy := func(op uint32, args ...string) []string {
+			if op >= opTerminal {
+				return nil
+			}
+			return call(op, args...)
+		}
+		if path := os.Getenv("AGENTPACK_TEST_CODEX_LEGACY_LIBRARY"); path != "" {
+			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
+			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+			legacy = base.NativePlanFor(base.Codex)
+			if legacy(1) == nil || legacy(opTerminal, "false") != nil {
+				t.Fatal("published ABI 1.0 did not load")
+			}
+		}
+		checkCodexBoundary(t, legacy)
+	})
+	t.Run("go_rollback", func(t *testing.T) {
+		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "go")
+		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+		plan := base.NativePlanFor(base.Codex)
+		if got := plan(1); got != nil {
+			t.Fatalf("Go rollback returned %q", got)
+		}
+		checkCodexBoundary(t, plan)
+	})
+}
+
+func checkCodexBoundary(t *testing.T, plan planCall) {
+	t.Helper()
+	goOnly := func(uint32, ...string) []string { return nil }
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	t.Setenv("USERPROFILE", user)
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	t.Setenv("CODEX_CONFIG", `{"model":"fixture","agents.enabled":true,"mcp_servers.tool.enabled":true}`)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_PATH", binary)
+	ctx := base.LaunchContext{ProjectRoot: t.TempDir(), SessionID: "fixture-state"}
+	set, err := generations(ctx.ProjectRoot, ctx.Mode.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(set.Directory) })
+	generation, err := set.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer generation.Abort()
+	home := generation.Root()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model = \"fixture\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog := []byte(`{"models":[{"slug":"fixture","tool_mode":"old","unrelated":1}],"extra":true}`)
+	if err := os.WriteFile(filepath.Join(home, codeModeCatalogFile), catalog, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(plugins, paths.StagedAgentpackBundleName)
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, mcp.CodeServersFile), []byte(`{"codex":{"tool":{"command":"fixture"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {"exec", "--", "", "雪"}, {"exec", "--yolo"}, {"-c", "login", "--", "login"}, {"--profile", "test", "login", "--device-auth"}, {"login", "--profile", "test", "status"}, {"--config"}} {
+		for _, yolo := range []bool{false, true} {
+			ctx.Yolo, ctx.Arguments = yolo, args
+			wantArgs, wantLogin, wantEnv := terminalPlan(ctx, goOnly)
+			if got, login, env := terminalPlan(ctx, plan); !slices.Equal(got, wantArgs) || login != wantLogin || env != wantEnv {
+				t.Fatalf("terminal policy %q yolo=%v gave %q/%v/%q, Go gave %q/%v/%q", args, yolo, got, login, env, wantArgs, wantLogin, wantEnv)
+			}
+			want, finishGo, err := launchWithPlan(ctx, goOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, finishNative, err := launchWithPlan(ctx, plan)
+			if err != nil {
+				_ = finishGo()
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.Args, want.Args) || (!wantLogin && !slices.Equal(got.Env, want.Env)) {
+				t.Errorf("terminal command differs for %q yolo=%v", args, yolo)
+			}
+			if wantLogin {
+				for _, cmd := range []*exec.Cmd{want, got} {
+					loginHome := strings.TrimPrefix(cmd.Env[len(cmd.Env)-1], "CODEX_HOME=")
+					if loginHome == home || !strings.HasPrefix(filepath.Base(loginHome), ".codex-login-") {
+						t.Errorf("expected isolated terminal login home, got %q", loginHome)
+					}
+				}
+			}
+			if e1, e2 := finishGo(), finishNative(); e1 != nil || e2 != nil {
+				t.Fatalf("finish terminal: %v / %v", e1, e2)
+			}
+		}
+	}
+	wantLogin, err := loginWithPlan(goOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wantLogin.Cleanup()
+	gotLogin, err := loginWithPlan(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gotLogin.Cleanup()
+	if !slices.Equal(gotLogin.Command.Args, wantLogin.Command.Args) || gotLogin.Code.String() != wantLogin.Code.String() || gotLogin.Finish() == nil {
+		t.Fatal("device login flow differs")
+	}
+	config := func(flow base.LoginFlow) []byte {
+		t.Helper()
+		env := flow.Command.Env
+		home, found := strings.CutPrefix(env[len(env)-1], "CODEX_HOME=")
+		if !found {
+			t.Fatal("missing isolated device login environment")
+		}
+		data, err := os.ReadFile(filepath.Join(home, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if !bytes.Equal(config(gotLogin), config(wantLogin)) {
+		t.Fatal("device login config differs")
+	}
+	for flags := range 4 {
+		ctx.Arguments = nil
+		ctx.ReplaceSubagents, ctx.CodeMode = flags&1 != 0, flags&2 != 0
+		want, err := acpLaunchWithAdapter(ctx, binary, goOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := acpLaunchWithAdapter(ctx, binary, plan)
+		if err != nil {
+			_ = want.Release()
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Cmd.Args, want.Cmd.Args) || !slices.Equal(got.Cmd.Env, want.Cmd.Env) || !got.Steers || got.RepairSession == nil || got.HistoryFailure == nil {
+			t.Errorf("ACP launch differs for flags %d", flags)
+		}
+		for _, line := range []string{capacityRetryLine, strings.ReplaceAll(capacityRetryLine, "1/5", "1/x 2/5"), strings.ReplaceAll(capacityRetryLine, "1/5", "１/５"), strings.ReplaceAll(capacityRetryLine, "1/5", "999999999999999999999/2"), strings.ReplaceAll(capacityRetryLine, "1/5", "no retry count"), strings.Replace(capacityRetryLine, "session/update", "unknown", 1), `{"method":`} {
+			native, fallback := got.AdaptAgent([]byte(line)), want.AdaptAgent([]byte(line))
+			if len(native.Log) != len(fallback.Log) || (native.Later == nil) != (fallback.Later == nil) {
+				t.Errorf("ACP retry behavior differs for %s", line)
+			} else if len(native.Log) != 0 && !bytes.Equal(native.Log[0].Payload, fallback.Log[0].Payload) {
+				t.Errorf("ACP retry payload %s, Go payload %s", native.Log[0].Payload, fallback.Log[0].Payload)
+			}
+		}
+		if e1, e2 := want.Release(), got.Release(); e1 != nil || e2 != nil {
+			t.Fatalf("finish ACP: %v / %v", e1, e2)
+		}
+	}
+	wantCatalog, wantErr := withoutNativeTools(catalog, goOnly)
+	gotCatalog, err := withoutNativeTools(catalog, plan)
+	if err != nil || wantErr != nil || !bytes.Equal(wantCatalog, gotCatalog) {
+		t.Fatalf("catalog differs: %v / %v", err, wantErr)
+	}
+	if got := plan(opLogin, "status"); got != nil && !slices.Equal(got, []string{"login", "status"}) {
+		t.Fatalf("account probe argv = %q", got)
 	}
 }

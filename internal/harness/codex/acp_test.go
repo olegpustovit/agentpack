@@ -34,7 +34,7 @@ func TestCodeModeCatalogReusesAGenerationsCopy(t *testing.T) {
 	}
 	check := func(wantRun bool) {
 		t.Helper()
-		path, err := codeModeCatalog(exec.Command("node"), home)
+		path, err := codeModeCatalog(exec.Command("node"), home, nativePlan)
 		data, _ := os.ReadFile(path)
 		if _, ran := os.Stat(marker); err != nil || path != filepath.Join(home, codeModeCatalogFile) || string(data) != `{"models":[]}` || (ran == nil) != wantRun {
 			t.Fatalf("path %s, data %s, ran %v, %v", path, data, ran == nil, err)
@@ -50,7 +50,7 @@ func TestCodeModeCatalogReusesAGenerationsCopy(t *testing.T) {
 	if err := os.Remove(source); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codeModeCatalog(exec.Command("node"), home); err == nil || !strings.Contains(err.Error(), "not signed in") {
+	if _, err := codeModeCatalog(exec.Command("node"), home, nativePlan); err == nil || !strings.Contains(err.Error(), "not signed in") {
 		t.Fatalf("no catalog anywhere: %v", err)
 	}
 }
@@ -63,10 +63,13 @@ func TestSessionConfigKeepsExistingConfig(t *testing.T) {
 	if _, err := sessionConfig("nope", nil); err == nil {
 		t.Fatal("invalid CODEX_CONFIG accepted")
 	}
+	if _, err := sessionConfig("null", map[string]any{"agents.enabled": false}); err == nil {
+		t.Fatal("null CODEX_CONFIG accepted")
+	}
 }
 
 func TestWithoutNativeToolsRemovesShellPatchAndCodeMode(t *testing.T) {
-	data, err := withoutNativeTools([]byte(`{"models":[{"slug":"gpt-6","shell_type":"unified_exec","apply_patch_tool_type":"freeform","tool_mode":"code_mode_only","extra":1}],"etag":"x"}`))
+	data, err := withoutNativeTools([]byte(`{"models":[{"slug":"gpt-6","shell_type":"unified_exec","apply_patch_tool_type":"freeform","tool_mode":"code_mode_only","extra":1}],"etag":"x"}`), nativePlan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +84,7 @@ func TestWithoutNativeToolsRemovesShellPatchAndCodeMode(t *testing.T) {
 	if model["shell_type"] != "disabled" || model["apply_patch_tool_type"] != nil || model["tool_mode"] != "direct" || model["use_responses_lite"] != false || model["extra"] != float64(1) || got.Etag != "x" {
 		t.Fatalf("catalog = %s", data)
 	}
-	if _, err := withoutNativeTools([]byte(`{"models":[]}`)); err == nil {
+	if _, err := withoutNativeTools([]byte(`{"models":[]}`), nativePlan); err == nil {
 		t.Fatal("empty catalog accepted")
 	}
 }

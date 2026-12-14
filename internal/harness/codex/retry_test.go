@@ -42,7 +42,7 @@ func TestAdaptAgentLineReportsCodexRetryWithLoggedWait(t *testing.T) {
 		}
 	}
 
-	result := adaptAgentLine(t.TempDir())([]byte(capacityRetryLine))
+	result := adaptAgentLine(t.TempDir(), nativePlan)([]byte(capacityRetryLine))
 	if result.Forward != nil || len(result.Log) != 1 || result.Log[0].Kind != "retry_status" || result.Later == nil {
 		t.Fatalf("result = %+v", result)
 	}
@@ -72,7 +72,7 @@ func TestAdaptAgentLineLeavesUnloggedWaitUnknown(t *testing.T) {
 	user := t.TempDir()
 	t.Setenv("HOME", user)
 	t.Setenv("USERPROFILE", user)
-	result := adaptAgentLine(t.TempDir())([]byte(capacityRetryLine))
+	result := adaptAgentLine(t.TempDir(), nativePlan)([]byte(capacityRetryLine))
 	if result.Later == nil || result.Later() != nil {
 		t.Fatal("a missing log database must add no wait")
 	}
@@ -83,14 +83,14 @@ func TestAdaptAgentLineIgnoresOtherLines(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\"willRetry\":true"}}}}`,
 		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"message":"boom","willRetry":false}}}}}}`,
 	} {
-		if result := adaptAgentLine("")([]byte(line)); result.Log != nil || result.Later != nil || result.Forward != nil {
+		if result := adaptAgentLine("", nativePlan)([]byte(line)); result.Log != nil || result.Later != nil || result.Forward != nil {
 			t.Fatalf("%s adapted to %+v", line, result)
 		}
 	}
 }
 
 func TestRetryTitle(t *testing.T) {
-	if got := retryTitle(json.RawMessage(`{"responseStreamDisconnected":{"httpStatusCode":null}}`), "Selected model is at capacity. Please try a different model."); got != "Model at capacity" {
+	if got, _, _, _ := retryPolicy(json.RawMessage(`{"responseStreamDisconnected":{"httpStatusCode":null}}`), "Selected model is at capacity. Please try a different model.", "", nativePlan); got != "Model at capacity" {
 		t.Errorf("capacity text titled %q", got)
 	}
 	for info, want := range map[string]string{
@@ -100,7 +100,7 @@ func TestRetryTitle(t *testing.T) {
 		`{"responseStreamDisconnected":{"httpStatusCode":null}}`:    "Connection lost",
 		`null`: "Model request failed",
 	} {
-		if got := retryTitle(json.RawMessage(info), "stream disconnected before completion"); got != want {
+		if got, _, _, _ := retryPolicy(json.RawMessage(info), "stream disconnected before completion", "", nativePlan); got != want {
 			t.Errorf("retryTitle(%s) = %q, want %q", info, got, want)
 		}
 	}
