@@ -1,6 +1,6 @@
 # ap-host
 
-From `rustlibs/`, build the dynamic libraries and run the Unix probe against their output directory.
+From `rustlibs/`, build the dynamic libraries and run the probe against their output directory on Linux, macOS, or Windows.
 
 ```sh
 cargo build -p ap_pm -p ap_db -p ap_secrets -p ap_harness_agy -p ap_codemode
