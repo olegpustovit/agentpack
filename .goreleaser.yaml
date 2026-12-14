@@ -5,6 +5,7 @@ project_name: agentpack
 before:
   hooks:
     - make ui-stage
+    - ./scripts/stage-release-payload.sh
     - ./scripts/verify-release-dmg.sh {{ .IsSnapshot }} {{ .Version }} {{ .Tag }}
     - go mod verify
     - go test ./...
@@ -53,6 +54,14 @@ archives:
     files:
       - LICENSE
       - README.md
+      - src: .release-assets/payload/release-manifest.json
+        strip_parent: true
+      - src: .release-assets/payload/{{ .Os }}_{{ .Arch }}/agentpack-libs
+        dst: agentpack-libs
+      - src: .release-assets/payload/ui.current
+        strip_parent: true
+      - src: .release-assets/payload/ui
+        dst: ui
   - id: ui-sourcemaps
     meta: true
     formats:

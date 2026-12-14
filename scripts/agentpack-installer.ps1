@@ -60,7 +60,53 @@ try {
     Expand-Archive -Path $ArchivePath -DestinationPath $Unpacked
     $Binary = Join-Path $Unpacked 'ap.exe'
     if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "ap.exe is missing from $Archive" }
-    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    $ManifestPath = Join-Path $Unpacked 'release-manifest.json'
+    $Manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+    $Libraries = @($Manifest.libraries)
+    if ($Manifest.abi_major -ne 1 -or $Libraries.Count -ne 1 -or $Libraries[0].name -ne 'pm') {
+        throw 'Invalid PM release manifest'
+    }
+    $PM = $Libraries[0]
+    if ($PM.version -cnotmatch '^[0-9][0-9A-Za-z.+-]*$') { throw 'Invalid PM version in release manifest' }
+    $Relative = "agentpack-libs/pm/$($PM.version)/libap_pm.dll"
+    $Library = Join-Path $Unpacked $Relative
+    $Expected = $PM.sha256.'windows/amd64'
+    if ($Expected -cnotmatch '^[0-9a-f]{64}$' -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $Library).Hash -ne $Expected) {
+        throw "checksum mismatch for $Relative"
+    }
+
+    $UIPointer = Join-Path $Unpacked 'ui.current'
+    $UIHash = (Get-Content -Raw -LiteralPath $UIPointer).TrimEnd("`r", "`n")
+    if ($UIHash -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid UI bundle hash' }
+    $UIBundle = Join-Path $Unpacked "ui/$UIHash"
+    if (-not (Test-Path -LiteralPath (Join-Path $UIBundle 'index.html') -PathType Leaf)) {
+        throw "UI bundle is missing from $Archive"
+    }
+    $InstalledUI = Join-Path $InstallDir 'ui'
+    New-Item -ItemType Directory -Force -Path $InstalledUI | Out-Null
+    $InstalledBundle = Join-Path $InstalledUI $UIHash
+    if (-not (Test-Path -LiteralPath (Join-Path $InstalledBundle 'index.html') -PathType Leaf)) {
+        Move-Item -LiteralPath $UIBundle -Destination $InstalledBundle
+    }
+    $InstalledPointer = Join-Path $InstallDir 'ui.current'
+    Move-Item -LiteralPath $UIPointer -Destination "$InstalledPointer.new" -Force
+    if (Test-Path -LiteralPath $InstalledPointer) {
+        [IO.File]::Replace("$InstalledPointer.new", $InstalledPointer, $null)
+    } else {
+        Move-Item -LiteralPath "$InstalledPointer.new" -Destination $InstalledPointer
+    }
+
+    $InstalledLibrary = Join-Path $InstallDir $Relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $InstalledLibrary) | Out-Null
+    if (-not (Test-Path -LiteralPath $InstalledLibrary) -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $InstalledLibrary).Hash -ne $Expected) {
+        Move-Item -LiteralPath $Library -Destination "$InstalledLibrary.new" -Force
+        Move-Item -LiteralPath "$InstalledLibrary.new" -Destination $InstalledLibrary -Force
+    }
+    $InstalledManifest = Join-Path $InstallDir 'release-manifest.json'
+    Move-Item -LiteralPath $ManifestPath -Destination "$InstalledManifest.new" -Force
+    Move-Item -LiteralPath "$InstalledManifest.new" -Destination $InstalledManifest -Force
     $Destination = Join-Path $InstallDir 'ap.exe'
     $Pending = "$Destination.new"
     Copy-Item -Force $Binary $Pending
