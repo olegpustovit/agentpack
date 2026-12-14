@@ -8,6 +8,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/registry"
 )
 
 type replicaPeerKey struct{}
@@ -26,21 +27,12 @@ type replicaContact struct {
 	Lag         int64     `json:"lag,omitempty"`
 }
 
-// enrollPeer pairs an allowed peer. With join, an unclaimed gateway first closes its claim window to
-// join the peer's accounts; only a peer known to hold accounts is joined, so two fresh gateways never wait on each other.
-func (g *Gateway) enrollPeer(ctx context.Context, peer string, join bool) error {
-	var claimed bool
-	err := g.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users) OR (SELECT join_peer<>'' FROM local_node WHERE id=1)").Scan(&claimed)
-	if err == nil && join && !claimed {
-		err = PrepareMeshJoin(ctx, g.store, peer)
+func (g *Gateway) enrollPeer(ctx context.Context, peer string, mode registry.MeshEnrollment) error {
+	if err := g.options.Library.Store.EnrollMeshPeer(ctx, peer, mode); err != nil {
+		return err
 	}
-	if err == nil {
-		err = g.options.Library.Store.EnrollPeer(peer)
-	}
-	if err == nil {
-		g.emitEvent(eventMessage{Topic: "replication"})
-	}
-	return err
+	g.emitEvent(eventMessage{Topic: "replication"})
+	return nil
 }
 
 func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
@@ -86,7 +78,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 			http.Error(w, "choose an allowed Tailscale peer", http.StatusBadRequest)
 			return
 		}
-		err = g.enrollPeer(r.Context(), input.Peer, true)
+		err = g.enrollPeer(r.Context(), input.Peer, registry.EnrollOwnerAdd)
 		libraryResponse(w, map[string]bool{"enrolled": err == nil}, err)
 	})
 	mux.HandleFunc("DELETE "+replicationPrefix+"peers/{peer}", func(w http.ResponseWriter, r *http.Request) {

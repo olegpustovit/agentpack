@@ -219,14 +219,11 @@ func (runner Runner) runGatewayJoin(ctx context.Context, home string, args []str
 		return 1, err
 	}
 	defer store.Close()
-	if err := gateway.PrepareMeshJoin(ctx, store, peer); err != nil {
-		return 1, err
-	}
 	library, err := registry.NewWithStore(store, filepath.Join(home, "registry"))
 	if err != nil {
 		return 1, err
 	}
-	if err := library.EnrollPeer(peer); err != nil {
+	if err := library.EnrollMeshPeer(ctx, peer, registry.EnrollAccountJoin); err != nil {
 		return 1, err
 	}
 	_, err = fmt.Fprintf(runner.Stdout, "Joining %s. Owner claiming is disabled while accounts sync.\nRun agentpack gateway start, then approve this machine in the existing gateway's Replication settings.\n", peer)

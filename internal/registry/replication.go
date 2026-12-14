@@ -43,13 +43,69 @@ func ValidatePeer(node string) error {
 	return nil
 }
 
+type MeshEnrollment uint8
+
+const (
+	enrollApproved MeshEnrollment = iota
+	EnrollOnContact
+	EnrollDiscoveredOwner
+	EnrollOwnerAdd
+	EnrollAccountJoin
+)
+
+var ErrPeerRemoved = errors.New("peer was removed by the owner")
+
+// EnrollPeer records an explicit approval without changing local account setup.
 func (s *Store) EnrollPeer(node string) error {
+	return s.EnrollMeshPeer(context.Background(), node, enrollApproved)
+}
+
+// EnrollMeshPeer commits local enrollment and any pending account join together.
+// This transaction orders changes on this database only.
+func (s *Store) EnrollMeshPeer(ctx context.Context, node string, mode MeshEnrollment) error {
 	if err := ValidatePeer(node); err != nil {
 		return err
 	}
-	_, err := s.sql.DB.Exec(`INSERT INTO registry_peers(node_id,mesh,removed) VALUES (?,1,0)
- ON CONFLICT(node_id) DO UPDATE SET mesh=1,removed=0`, node)
-	return err
+	if mode > EnrollAccountJoin {
+		return errors.New("invalid mesh enrollment mode")
+	}
+	automatic := mode == EnrollOnContact || mode == EnrollDiscoveredOwner
+	return state.Transaction(ctx, s.sql.DB, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO registry_peers(node_id,mesh,removed) VALUES (?,1,0)
+ ON CONFLICT(node_id) DO UPDATE SET mesh=1,removed=0 WHERE NOT ? OR registry_peers.removed=0`, node, automatic)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return ErrPeerRemoved
+		}
+		if mode == EnrollOnContact || mode == enrollApproved {
+			return nil
+		}
+		var hasAccounts bool
+		var pending, local string
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users),join_peer,node_id FROM local_node WHERE id=1").Scan(&hasAccounts, &pending, &local); err != nil {
+			return err
+		}
+		if mode != EnrollAccountJoin && (hasAccounts || pending != "") {
+			return nil
+		}
+		if hasAccounts {
+			return errors.New("gateway already has accounts; enroll it through the owner's replication settings")
+		}
+		if node == local {
+			return errors.New("cannot join this machine to itself")
+		}
+		if pending != "" && pending != node {
+			return errors.New("a join to another peer is already pending")
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE local_node SET join_peer=? WHERE id=1", node)
+		return err
+	})
 }
 
 func (s *Store) EnrollOwnMachine(node string) error {
@@ -94,13 +150,6 @@ func (s *Store) RemovePeer(node string) error {
 	_, err := s.sql.DB.Exec(`INSERT INTO registry_peers(node_id,removed) VALUES (?,1)
  ON CONFLICT(node_id) DO UPDATE SET removed=1,mesh=0`, node)
 	return err
-}
-
-// PeerRemoved reports whether the owner removed this peer, which automatic pairing must respect.
-func (s *Store) PeerRemoved(node string) (bool, error) {
-	var removed bool
-	err := s.sql.Reader.QueryRow("SELECT EXISTS(SELECT 1 FROM registry_peers WHERE node_id=? AND removed=1)", node).Scan(&removed)
-	return removed, err
 }
 
 type importedObject struct {

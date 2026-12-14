@@ -34,12 +34,14 @@ import (
 // fakeMCPAuthServer is an MCP server behind an OAuth server that rotates refresh tokens and rejects reuse.
 type fakeMCPAuthServer struct {
 	*httptest.Server
-	mu        sync.Mutex
-	access    string
-	refresh   string
-	serial    int
-	refreshes atomic.Int32
-	onRefresh func() // runs before the token endpoint answers a refresh
+	mu                  sync.Mutex
+	access              string
+	refresh             string
+	serial              int
+	refreshes           atomic.Int32
+	refreshAttempts     atomic.Int32
+	onRefresh           func() // runs before the token endpoint answers a refresh
+	dropRefreshResponse bool
 }
 
 func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
@@ -79,6 +81,7 @@ func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
 				return
 			}
 		case "refresh_token":
+			fake.refreshAttempts.Add(1)
 			if r.Form.Get("refresh_token") != fake.refresh {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
@@ -92,6 +95,9 @@ func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
 		}
 		fake.serial++
 		fake.access, fake.refresh = fmt.Sprintf("at-%d", fake.serial), fmt.Sprintf("rt-%d", fake.serial)
+		if r.Form.Get("grant_type") == "refresh_token" && fake.dropRefreshResponse {
+			panic(http.ErrAbortHandler)
+		}
 		network.WriteJSON(w, map[string]any{"access_token": fake.access, "refresh_token": fake.refresh, "token_type": "bearer", "expires_in": 3600})
 	})
 	mux.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) {

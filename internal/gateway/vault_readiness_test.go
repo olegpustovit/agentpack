@@ -16,6 +16,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/registry"
 )
 
 func TestStagedVaultReadinessDoesNotEnableWrites(t *testing.T) {
@@ -104,5 +105,38 @@ func TestStagedVaultReadinessDoesNotEnableWrites(t *testing.T) {
 	}
 	if row, err := g.store.Credentials().MCP(t.Context(), id); err != nil || row.Sealed {
 		t.Fatal("reader staging enabled sealed writes", err)
+	}
+}
+
+// A can reach B, but only B can see C. A's readiness remains advisory when B
+// admits C while A is checking its original membership.
+func TestVaultReadinessCannotSeeEnrollmentBeyondAPartition(t *testing.T) {
+	ctx := t.Context()
+	a, home := startCredentialGateway(t)
+	a.options.StageVaultReadiness = true
+	a.options.Library.Store = replicaStore(t)
+	b := replicaStore(t)
+	key := [32]byte{89, 15}
+	provisionVaultFixture(t, home, key)
+	if err := a.options.Library.Store.EnrollMeshPeer(ctx, "b", registry.EnrollOnContact); err != nil {
+		t.Fatal(err)
+	}
+	err := a.checkVaultReadiness(ctx, func(ctx context.Context, _ mesh.SharingConfig, peers []string, _ int) (map[string]native.SecretCapability, error) {
+		if !slices.Equal(peers, []string{"b"}) {
+			t.Fatal("unexpected local membership")
+		}
+		if err := b.EnrollMeshPeer(ctx, "c", registry.EnrollOnContact); err != nil {
+			return nil, err
+		}
+		return map[string]native.SecretCapability{"b": native.MeshSecretCapability(&key, true)}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := b.Peer("c"); err != nil || !c.Mesh || a.peer("c").Mesh {
+		t.Fatalf("fixture did not create an enrollment visible only to B: %v", err)
+	}
+	if a.vault.writeFence != nil {
+		t.Fatal("advisory local readiness enabled a writer")
 	}
 }

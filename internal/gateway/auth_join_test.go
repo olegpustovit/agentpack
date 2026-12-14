@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -24,23 +26,24 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareMeshJoin(t.Context(), auth.store, "source"); err != nil {
+	library, err := registry.NewWithStore(auth.store, filepath.Join(home, "registry"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareMeshJoin(t.Context(), auth.store, "source"); err != nil {
+	if err := library.EnrollMeshPeer(t.Context(), "source", registry.EnrollAccountJoin); err != nil {
+		t.Fatal(err)
+	}
+	if err := library.EnrollMeshPeer(t.Context(), "source", registry.EnrollAccountJoin); err != nil {
 		t.Fatal("same join is not retryable", err)
 	}
-	if err := PrepareMeshJoin(t.Context(), auth.store, "other"); err == nil {
+	if err := library.EnrollMeshPeer(t.Context(), "other", registry.EnrollAccountJoin); err == nil {
 		t.Fatal("changed pending join without a reset")
 	}
 	if won, err := claimOwner(t.Context(), auth.store, "scanner@example.com", []byte(dummyPasswordHash)); err != nil || won {
 		t.Fatalf("pending join was claimable: %v %v", won, err)
 	}
 	origin, _ := url.Parse("http://joining.local")
-	joining := &Gateway{auth: auth, store: auth.store, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("j", 64)}, options: GatewayOptions{Home: home, Library: LibraryOptions{Store: replicaStore(t)}}}
-	if err := joining.options.Library.Store.EnrollPeer("source"); err != nil {
-		t.Fatal(err)
-	}
+	joining := &Gateway{auth: auth, store: auth.store, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("j", 64)}, options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
 	handler := joining.Handler()
 	request := func(path string, peer bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", origin.String()+path, nil)
@@ -169,7 +172,7 @@ func TestLocalAccountBindingPreservesOwnershipAndRevocation(t *testing.T) {
 	}
 }
 
-func TestJoinPreparationAndOwnerClaimCannotBothWin(t *testing.T) {
+func TestMeshEnrollmentAndOwnerClaimCannotBothWin(t *testing.T) {
 	home := t.TempDir()
 	a, err := state.Open(home)
 	if err != nil {
@@ -181,10 +184,14 @@ func TestJoinPreparationAndOwnerClaimCannotBothWin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
+	library, err := registry.NewWithStore(a, filepath.Join(home, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	start := make(chan struct{})
 	prepared := make(chan error, 1)
 	claimed := make(chan bool, 1)
-	go func() { <-start; prepared <- PrepareMeshJoin(t.Context(), a, "source") }()
+	go func() { <-start; prepared <- library.EnrollMeshPeer(t.Context(), "source", registry.EnrollAccountJoin) }()
 	go func() {
 		<-start
 		won, err := claimOwner(t.Context(), b, "owner@example.com", []byte(dummyPasswordHash))
@@ -205,6 +212,10 @@ func TestJoinPreparationAndOwnerClaimCannotBothWin(t *testing.T) {
 	}
 	if err := a.Reader.QueryRow("SELECT count(*) FROM users").Scan(&count); err != nil {
 		t.Fatal(err)
+	}
+	enrolled, err := library.Peer("source")
+	if err != nil || enrolled.Mesh == won {
+		t.Fatalf("membership and claim diverged: enrolled=%t claim=%t error=%v", enrolled.Mesh, won, err)
 	}
 	if peer != "" && count != 0 || peer == "" && count != 1 {
 		t.Fatalf("inconsistent race outcome: peer=%q users=%d", peer, count)

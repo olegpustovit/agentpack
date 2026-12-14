@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -51,22 +53,18 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	// The tailnet listener admitted only a verified, allowed identity: pair it on first contact
 	// unless the owner removed it.
 	peer := identity.Node.StableID
-	removed, err := g.options.Library.Store.PeerRemoved(peer)
-	if err == nil && !removed && !g.peer(peer).Mesh {
-		err = g.enrollPeer(r.Context(), peer, false)
-	}
-	if err != nil || removed {
-		if err != nil {
-			if event := obs.From(r.Context()); event != nil {
+	if !g.peer(peer).Mesh {
+		if err := g.enrollPeer(r.Context(), peer, registry.EnrollOnContact); err != nil {
+			if event := obs.From(r.Context()); event != nil && !errors.Is(err, registry.ErrPeerRemoved) {
 				event.Fail(err)
 			}
+			http.Error(w, "peer is not enrolled", http.StatusForbidden)
+			return
 		}
-		http.Error(w, "peer is not enrolled", http.StatusForbidden)
-		return
 	}
 	actor := session.Actor{Kind: "peer", User: identity.UserProfile.LoginName, Node: identity.Node.ComputedName, StableNodeID: identity.Node.StableID}
 	actor.Incarnation = r.Header.Get("X-Agentpack-Incarnation")
-	actor, err = g.forwardedAccount(r.Context(), actor, r.Header.Get("X-Agentpack-User"))
+	actor, err := g.forwardedAccount(r.Context(), actor, r.Header.Get("X-Agentpack-User"))
 	if err != nil {
 		if event := obs.From(r.Context()); event != nil {
 			event.Fail(err)
@@ -105,14 +103,11 @@ func (g *Gateway) autoEnroll(ctx context.Context, discovered []mesh.Node) {
 		if g.peer(node.ID).Mesh {
 			continue
 		}
-		removed, err := g.options.Library.Store.PeerRemoved(node.ID)
-		if err == nil && removed {
-			continue
+		mode := registry.EnrollOnContact
+		if node.Claimed {
+			mode = registry.EnrollDiscoveredOwner
 		}
-		if err == nil {
-			err = g.enrollPeer(ctx, node.ID, node.Claimed)
-		}
-		if err != nil {
+		if err := g.enrollPeer(ctx, node.ID, mode); err != nil && !errors.Is(err, registry.ErrPeerRemoved) {
 			_, event := obs.Start(ctx, "mesh", "auto_enroll")
 			event.Fail(err)
 			event.End()
