@@ -14,8 +14,12 @@ import (
 )
 
 func TestSecretCodecNativeInterop(t *testing.T) {
+	requireOAuthAuthorization := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP6") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
+		if requireOAuthAuthorization {
+			t.Fatal("op 6 qualification requires a candidate libap_secrets")
+		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
 	}
 	manifest := filepath.Join(t.TempDir(), "release-manifest.json")
@@ -56,6 +60,9 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	t.Run("Go write native read", func(t *testing.T) { checkSecretCodec(t, SecretCodec{}, native) })
 	t.Run("OAuth authorization delivery", func(t *testing.T) {
 		t.Logf("native OAuth authorization = %t", native.oauthAuthorization != nil)
+		if requireOAuthAuthorization && native.oauthAuthorization == nil {
+			t.Fatal("candidate libap_secrets lacks OAuth authorization op 6")
+		}
 		checkOAuthDelivery(t, native)
 	})
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
@@ -90,12 +97,14 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.call != nil {
+		if rollback.call != nil || rollback.oauthAuthorization != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
 		checkKeychainMetadata(t, loaded)
 		checkKeychainMetadata(t, rollback)
+		checkOAuthDelivery(t, loaded)
+		checkOAuthDelivery(t, rollback)
 	})
 }
 

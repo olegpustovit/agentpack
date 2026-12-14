@@ -62,6 +62,12 @@ forced Go use the identical Go formatting rule. A failure from a library that
 advertises the operation fails delivery. The dependency gate and replicated
 record formats stay the same.
 
+The Secrets source-build release gate requires op 6 and checks delivery through
+both the installed library and forced Go. For an explicit candidate artifact,
+set AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1 when passing it to
+scripts/qualify-release-lib.sh. Without that setting, an explicitly supplied
+older ABI v1 pin must pass the same fixture through Go authorization formatting.
+
 Single OAuth removal gives the Secrets Go adapter the exact row selected by
 the deletion transaction. The adapter opens an authenticated sealed row via
 `libap_secrets`, or via the Go codec during rollback, and prepares an opaque
