@@ -659,6 +659,41 @@ func clockFor(ctx context.Context, tx *sql.Tx, table string, pk []byte, column s
 	return stamp, err
 }
 
+func (r *Replicator) resolveStoredFieldConflict(ctx context.Context, tx *sql.Tx, c receivedChange, incoming fieldStamp, effectiveHLC int64, effectiveNode string) (fieldDecision, error) {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.typedFieldConflict && ctx.Value(dbApplyKey{}) == true {
+		result, err := tx.ExecContext(withDBOp(ctx, dbReadFieldConflict), "", c.Table, c.PK, c.Column,
+			incoming.hlc, incoming.node, incoming.version, incoming.revision, effectiveHLC, effectiveNode)
+		if err != nil {
+			return 0, err
+		}
+		decision, err := result.RowsAffected()
+		return fieldDecision(decision), err
+	}
+	current, err := clockFor(ctx, tx, c.Table, c.PK, c.Column)
+	if err != nil {
+		return 0, err
+	}
+	row := current
+	if c.Column != "-1" {
+		row, err = clockFor(ctx, tx, c.Table, c.PK, "-1")
+		if err != nil {
+			return 0, err
+		}
+	}
+	if row.hlc == 0 {
+		// Collected clocks still have their immutable delete in the log so a
+		// previously disconnected replica cannot resurrect older rows.
+		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log WHERE "table"=? AND pk=? AND op IN ('delete','seed_delete')
+		ORDER BY hlc DESC,node DESC LIMIT 1`, c.Table, c.PK).Scan(&row.hlc, &row.node)
+		if err == nil {
+			row.deleted = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
+	return r.resolveFieldConflict(ctx, current, row, incoming, effectiveHLC, effectiveNode)
+}
+
 func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, c receivedChange) (bool, string, error) {
 	f := r.s.fields[c.Table]
 	ok, reason, err := r.authorize(ctx, tx, f, c)
@@ -670,28 +705,6 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 		return r.applyEvent(ctx, tx, version, c)
 	}
 
-	current, err := clockFor(ctx, tx, c.Table, c.PK, c.Column)
-	if err != nil {
-		return false, "", err
-	}
-	row := current
-	if c.Column != "-1" {
-		row, err = clockFor(ctx, tx, c.Table, c.PK, "-1")
-		if err != nil {
-			return false, "", err
-		}
-	}
-	if row.hlc == 0 {
-		// Collected clocks still have their immutable delete in the log so a
-		// previously disconnected replica cannot resurrect older rows.
-		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log WHERE "table"=? AND pk=? AND op IN ('delete','seed_delete')
-		ORDER BY hlc DESC,node DESC LIMIT 1`, c.Table, c.PK).Scan(&row.hlc, &row.node)
-		if err == nil {
-			row.deleted = true
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return false, "", err
-		}
-	}
 	hlc, node := c.ColVersion, c.Node
 	// Legacy backfills inherit the creation stamp so they cannot outlive a reset.
 	if c.Table == "users" && c.Column == "incarnation" {
@@ -720,7 +733,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	}
 	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
 
-	decision, err := r.resolveFieldConflict(ctx, current, row,
+	decision, err := r.resolveStoredFieldConflict(ctx, tx, c,
 		fieldStamp{hlc: c.ColVersion, node: c.Node, version: version, revision: revision}, hlc, node)
 	if err != nil {
 		return false, "", err

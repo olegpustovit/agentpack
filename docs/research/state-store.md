@@ -199,6 +199,24 @@ with the ABI 1.9 debug library and 669 ms with ABI 1.10. Reproduce with
 library selected via `AGENTPACK_LIB_DB`, using
 `go test ./internal/state -run '^$' -bench '^BenchmarkReplicatedFieldPage$' -benchtime=3x -count=5`.
 
+## Phase 2 stored field conflict arbitration (2026-12-14)
+
+DB ABI 1.11 capability bit 21 adds op 49. It reads the field and row clocks
+on the apply transaction, consults the retained delete log when the row
+clock is absent, and runs the comparator shared with the existing conflict
+ABI. The host still resolves authorization, credential revisions, legacy
+incarnation stamps, and Crew memory policy. Older pins use their existing
+clock reads and comparator. Wire and schema versions stay the same.
+
+The parity fixture covers credential revisions, bytewise node ties, exact
+batch replay, and collected tombstones. An invalid stored clock aborts the
+transaction and rolls back earlier writes. The mixed-apply fixture verifies
+that retry emits the original relay bytes.
+
+Five alternating pairs of `BenchmarkReplicatedFieldPage` runs on Linux
+AMD64 measured a 655 ms median for ABI 1.10 and 523 ms for ABI 1.11 with
+debug libraries. Each run applied three 2,400-change pages.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

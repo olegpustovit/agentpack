@@ -201,6 +201,14 @@ typedef struct {
    column. Use -row for a row marker and -1 for a delete. The operation reads
    keys and defaults from the captured main table. Data and error outputs
    follow op 38. Roll back on any error. Op 38 remains available.
+   DB ABI 1.11 capability bit 21 advertises op 49 in the replication writer
+   transaction. Pass an empty buffer, then typed table, wire key blob, column,
+   incoming HLC, node, ingestion batch ID, credential revision, effective HLC
+   and effective node. The effective stamp gates the row tombstone. The
+   incoming stamp and revision rank the field. Read live clocks and any
+   retained immutable delete on this transaction. Return one byte (0 blocked
+   by tombstone, 1 loses, 2 wins) and the standard error frame. The caller
+   applies authorization and domain policy and rolls back on error.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

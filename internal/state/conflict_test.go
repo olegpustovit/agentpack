@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +53,75 @@ func TestNativeFieldConflictMatchesGo(t *testing.T) {
 				t.Fatalf("native=%d Go=%d want=%d err=%v", native, fallback, tc.want, err)
 			}
 		})
+	}
+}
+
+func TestNativeStoredFieldConflictMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.typedFieldConflict {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_STORED_FIELD_CONFLICT") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks stored field conflict arbitration")
+		}
+		t.Skip("native stored field conflict arbitration unavailable")
+	}
+	s := originStore(t, "receiver")
+	ctx := t.Context()
+	native := context.WithValue(ctx, dbApplyKey{}, true)
+	pk := []byte(`["field"]`)
+	change := receivedChange{Change: Change{Table: "mesh_settings", PK: pk, Column: "value"}}
+	executeSQL(t, s, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
+		VALUES ('mesh_settings',?,'value',10,'n',zeroblob(16),4,3)`, pk)
+	err := s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		check := func(incoming fieldStamp, effective int64, effectiveNode string, want fieldDecision) {
+			t.Helper()
+			goDecision, goErr := s.Replicator().resolveStoredFieldConflict(ctx, tx, change, incoming, effective, effectiveNode)
+			rustDecision, rustErr := s.Replicator().resolveStoredFieldConflict(native, tx, change, incoming, effective, effectiveNode)
+			if goErr != nil || rustErr != nil || goDecision != want || rustDecision != want {
+				t.Fatalf("incoming=%+v effective=%d/%q Go=%d %v native=%d %v want=%d", incoming, effective, effectiveNode, goDecision, goErr, rustDecision, rustErr, want)
+			}
+		}
+		check(fieldStamp{hlc: 10, node: "n", version: 4, revision: 3}, 10, "n", fieldWins)
+		check(fieldStamp{hlc: 10, node: "n", version: 5, revision: 3}, 10, "n", fieldLoses)
+		check(fieldStamp{hlc: 9, node: "n", version: 5, revision: 4}, 9, "n", fieldWins)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,deleted)
+			VALUES ('mesh_settings',?,'-1',20,CAST(X'6E00FF' AS TEXT),zeroblob(16),7,1)`, pk); err != nil {
+			return err
+		}
+		binaryNode := string([]byte{'n', 0, 255})
+		newer := fieldStamp{hlc: 22, node: "n", version: 7, revision: 4}
+		check(newer, 20, "n", blockedByTombstone)
+		check(newer, 20, binaryNode, fieldWins)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM field_clock WHERE "column"='-1'`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_log(batch,"table",pk,"column",hlc,node,op)
+			VALUES (1,'mesh_settings',?,'-1',20,'a','delete'),(1,'mesh_settings',?,'-1',20,'n','seed_delete')`, pk, pk); err != nil {
+			return err
+		}
+		check(newer, 20, "b", blockedByTombstone)
+		check(newer, 20, "n", blockedByTombstone)
+		check(newer, 20, binaryNode, fieldWins)
+		change.Column = "-1"
+		check(newer, 20, "n", blockedByTombstone)
+		check(newer, 21, "n", fieldWins)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Column = "value"
+	err = s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE field_clock SET revision='invalid' WHERE pk=?", pk); err != nil {
+			return err
+		}
+		_, err := s.Replicator().resolveStoredFieldConflict(native, tx, change, fieldStamp{hlc: 25, node: "n", version: 8}, 25, "n")
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid stored field clock") {
+		t.Fatalf("expected the invalid clock to fail the transaction: %v", err)
+	}
+	var revision int64
+	if err := s.Reader.QueryRow("SELECT revision FROM field_clock WHERE pk=?", pk).Scan(&revision); err != nil || revision != 3 {
+		t.Fatalf("stored revision after rollback = %d: %v", revision, err)
 	}
 }
 

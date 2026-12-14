@@ -47,9 +47,9 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
 
 use super::{
     bind, buf_bytes, run, sqlite3_column_bytes, sqlite3_column_int64, sqlite3_column_text,
-    sqlite3_extended_errcode, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_reset,
-    sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_BLOB, SQLITE_DONE, SQLITE_INTEGER,
-    SQLITE_NULL, SQLITE_ROW, SQLITE_TEXT,
+    sqlite3_column_type, sqlite3_extended_errcode, sqlite3_get_autocommit, sqlite3_prepare_v2,
+    sqlite3_reset, sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_BLOB, SQLITE_DONE,
+    SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW, SQLITE_TEXT,
 };
 use std::collections::{hash_map::Entry, HashMap};
 use std::ptr::null_mut;
@@ -515,6 +515,111 @@ const FIELD_CLOCK: &[u8] = br#"INSERT INTO field_clock("table",pk,"column",hlc,n
     hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted"#;
 const REGISTRY_VERSION: &[u8] = br#"INSERT INTO sync_table_versions("table",version) VALUES (?,?)
     ON CONFLICT("table") DO UPDATE SET version=version+1"#;
+
+pub(super) unsafe fn resolve_field_conflict(
+    db: *mut Db,
+    input: &[ApBuf],
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    use super::conflict::{decide_field, Stamp};
+
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"field conflict requires a transaction".to_vec());
+    }
+    let [table, pk, column, hlc, node, version, revision, effective_hlc, effective_node] = input
+    else {
+        return Err(b"invalid field conflict arguments".to_vec());
+    };
+    if !matches!(buf_bytes(pk), Some([SQLITE_BLOB, _, ..]))
+        || ![table, column]
+            .iter()
+            .all(|arg| matches!(buf_bytes(arg), Some([SQLITE_TEXT, _, ..])))
+    {
+        return Err(b"invalid field conflict key".to_vec());
+    }
+    let numeric = |arg| integer(arg).ok_or_else(|| b"invalid field conflict stamp".to_vec());
+    let node_bytes = |arg| match buf_bytes(arg) {
+        Some([SQLITE_TEXT, bytes @ ..]) => Ok(bytes),
+        _ => Err(b"invalid field conflict node".to_vec()),
+    };
+    let incoming = Stamp {
+        hlc: numeric(hlc)?,
+        node: node_bytes(node)?,
+        version: numeric(version)?,
+    };
+    let incoming_revision = numeric(revision)?;
+    let effective = (numeric(effective_hlc)?, node_bytes(effective_node)?);
+    let clocks = prepare_query(
+        db,
+        br#"SELECT c.hlc,c.node,c.version,c.revision,c.deleted,t.hlc,t.node,t.version,t.deleted
+            FROM (SELECT 1) LEFT JOIN main.field_clock c ON c."table"=?1 AND c.pk=?2 AND c."column"=?3
+            LEFT JOIN main.field_clock t ON t."table"=?1 AND t.pk=?2 AND t."column"='-1'"#,
+        &input[..3],
+    )?;
+    if sqlite3_step(clocks.0) != SQLITE_ROW {
+        return Err(sqlite_error(db));
+    }
+    for column in [0, 2, 3, 4, 5, 7, 8] {
+        if !matches!(
+            sqlite3_column_type(clocks.0, column) as u8,
+            SQLITE_INTEGER | SQLITE_NULL
+        ) {
+            return Err(b"invalid stored field clock".to_vec());
+        }
+    }
+    let stamp = |offset| Stamp {
+        hlc: sqlite3_column_int64(clocks.0, offset),
+        node: conflict_node(&clocks, offset + 1),
+        version: sqlite3_column_int64(clocks.0, offset + 2),
+    };
+    let current = stamp(0);
+    let row = stamp(5);
+    let was_deleted = sqlite3_column_int64(clocks.0, 8);
+    if !matches!(was_deleted, 0 | 1) || !matches!(sqlite3_column_int64(clocks.0, 4), 0 | 1) {
+        return Err(b"invalid stored field deletion flag".to_vec());
+    }
+    let immutable;
+    let tombstone = if row.hlc == 0 {
+        // A collected clock still has its immutable delete in the relay log.
+        immutable = prepare_query(
+            db,
+            br#"SELECT hlc,node FROM main.sync_log WHERE "table"=? AND pk=? AND op IN ('delete','seed_delete')
+                ORDER BY hlc DESC,node DESC LIMIT 1"#,
+            &input[..2],
+        )?;
+        match sqlite3_step(immutable.0) {
+            SQLITE_ROW if sqlite3_column_type(immutable.0, 0) as u8 == SQLITE_INTEGER => {
+                Some(Stamp {
+                    hlc: sqlite3_column_int64(immutable.0, 0),
+                    node: conflict_node(&immutable, 1),
+                    version: row.version,
+                })
+            }
+            SQLITE_ROW => return Err(b"invalid immutable field clock".to_vec()),
+            SQLITE_DONE => (was_deleted == 1).then_some(row),
+            _ => return Err(sqlite_error(db)),
+        }
+    } else {
+        (was_deleted == 1).then_some(row)
+    };
+    result.push(decide_field(
+        current,
+        sqlite3_column_int64(clocks.0, 3),
+        tombstone,
+        incoming,
+        incoming_revision,
+        effective,
+    ));
+    Ok(())
+}
+
+unsafe fn conflict_node(stmt: &Statement, column: i32) -> &[u8] {
+    let text = sqlite3_column_text(stmt.0, column);
+    if text.is_null() {
+        return &[];
+    }
+    std::slice::from_raw_parts(text, sqlite3_column_bytes(stmt.0, column) as usize)
+}
 
 // The caller rolls back its page if clock or registry bookkeeping fails.
 // A rejected row statement made no changes, so it can be quarantined instead.
