@@ -9,6 +9,7 @@ pub const OP_PM_LOCK_CHECK: u32 = 2;
 pub const OP_PM_CACHE_VERIFY: u32 = 3;
 pub const OP_PM_STAGE_FILES: u32 = 4;
 pub const OP_PM_ARCHIVE_LINK: u32 = 5;
+pub const OP_PM_RESOLVE_WAVE: u32 = 6;
 
 #[repr(C)]
 pub struct ApBuf {

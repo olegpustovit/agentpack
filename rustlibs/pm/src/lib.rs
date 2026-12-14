@@ -9,7 +9,7 @@ pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_LINK, OP_PM_CACHE_VERIFY,
-    OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_STAGE_FILES,
+    OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_FILES,
 };
 use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
 use tree::TreeScratch;
@@ -60,7 +60,7 @@ pub unsafe extern "C" fn ap_pm_call(
     nout: usize,
 ) -> i32 {
     let (need_in, need_out) = match op {
-        OP_PM_DIGEST | OP_PM_STAGE_FILES => (1, 1),
+        OP_PM_DIGEST | OP_PM_STAGE_FILES | OP_PM_RESOLVE_WAVE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         _ => return ERR_UNSUPPORTED,
@@ -101,6 +101,24 @@ pub unsafe extern "C" fn ap_pm_call(
         } else {
             ERR_CACHE_MISMATCH
         };
+    }
+    if op == OP_PM_RESOLVE_WAVE {
+        let Some(pending) = first.strip_suffix(b"\0") else {
+            return ERR_FAILED;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut wave = Vec::new();
+        for module in pending.split(|&byte| byte == 0) {
+            if module.is_empty() {
+                return ERR_FAILED;
+            }
+            if seen.insert(module) {
+                wave.extend_from_slice(module);
+                wave.push(0);
+            }
+        }
+        unsafe { write_output(out, wave.into_boxed_slice()) };
+        return ERR_OK;
     }
     if first.is_empty() || first.contains(&0) {
         return ERR_FAILED;

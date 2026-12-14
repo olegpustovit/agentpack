@@ -22,6 +22,7 @@ const (
 	pmOpVerify      = 3
 	pmOpStageFiles  = 4
 	pmOpArchiveLink = 5
+	pmOpResolveWave = 6
 	pmOK            = 0
 	pmUnsupported   = 1
 	pmMismatch      = 3
@@ -122,8 +123,30 @@ func StageFiles(root string) ([]string, bool) {
 	if pm == nil || runtime.GOOS == "windows" {
 		return nil, false
 	}
+	files, ok := pm.list(pmOpStageFiles, root)
+	if !ok {
+		return nil, false
+	}
+	for _, file := range files {
+		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
+			return nil, false
+		}
+	}
+	return files, true
+}
+
+// ResolveWave removes duplicate pending modules in first-seen order.
+func ResolveWave(pending string) ([]string, bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return nil, false
+	}
+	return pm.list(pmOpResolveWave, pending)
+}
+
+func (pm *pmLibrary) list(op uint32, input string) ([]string, bool) {
 	var output apBuf
-	status, err := pm.invoke(pmOpStageFiles, &output, []byte(root))
+	status, err := pm.invoke(op, &output, []byte(input))
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
@@ -137,13 +160,7 @@ func StageFiles(root string) ([]string, bool) {
 	if listing[len(listing)-1] != 0 {
 		return nil, false
 	}
-	files := strings.Split(listing[:len(listing)-1], "\x00")
-	for _, file := range files {
-		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
-			return nil, false
-		}
-	}
-	return files, true
+	return strings.Split(listing[:len(listing)-1], "\x00"), true
 }
 
 func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, error) {

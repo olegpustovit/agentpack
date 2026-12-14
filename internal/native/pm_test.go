@@ -140,6 +140,10 @@ func TestPMCargoLibrary(t *testing.T) {
 		}
 	}
 
+	if wave, ok := ResolveWave("b\x00a\x00b\x00c\x00"); !ok || strings.Join(wave, ",") != "b,a,c" {
+		t.Fatalf("ResolveWave = %q, %t; want [b a c], true", wave, ok)
+	}
+
 	lock.Packages[0].Commit = "123456"
 	if CheckLockEntries(lock) {
 		t.Fatal("libap_pm accepted a changed commit with the old cache key")
@@ -171,6 +175,9 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	}
 	if CheckLockEntries(lock) {
 		t.Fatal("CheckLockEntries accepted the lock without falling back")
+	}
+	if _, ok := ResolveWave("a\x00"); ok {
+		t.Fatal("ResolveWave succeeded without falling back")
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")
