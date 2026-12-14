@@ -4,12 +4,10 @@ package codex
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -69,21 +67,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatal("terminal planner accepted invalid input")
 		}
 	}
-	for _, response := range []string{
-		`{"RATELIMITS":{"PRIMARY":{"USEDPERCENT":5}}}`,
-		`{"rateLimits":{"primary":{"usedPercent":7}},"rateLimits":{"secondary":{"usedPercent":9}}}`,
-		`{"rateLimits":{"Primary":7},"rateLimitsByLimitId":{"codex":{"primary":{}}}}`,
-		`{"rateLimits":{"primary":{"usedPercent":"bad"}}}`,
-	} {
-		if got := call(opLimits, response); got != nil {
-			t.Fatalf("limits decoder skipped compatibility fallback for %s: %q", response, got)
-		}
-		goWindows, goPlan, goErr := parseLimitWindows([]byte(response), goOnly)
-		windows, plan, err := parseLimitWindows([]byte(response), call)
-		if !reflect.DeepEqual(windows, goWindows) || plan != goPlan || (err == nil) != (goErr == nil) {
-			t.Fatalf("limits fallback differs for %s: %v / %v", response, err, goErr)
-		}
-	}
 	t.Run("release_facade", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
@@ -123,13 +106,12 @@ func TestNativePlansMatchGo(t *testing.T) {
 		checkCodexBoundary(t, plan)
 	})
 	for _, previous := range []struct {
-		name, env          string
-		oldOp, newOp       uint32
-		oldInput, newInput string
+		name, env    string
+		oldOp, newOp uint32
+		input        string
 	}{
-		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, "false", "logout"},
-		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, "logout", "function_call"},
-		{"abi_1_3_facade", "AGENTPACK_TEST_CODEX_ABI_1_3_LIBRARY", opRolloutRepair, opLimits, "function_call", "null"},
+		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, "false"},
+		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, "function_call"},
 	} {
 		path := os.Getenv(previous.env)
 		if path == "" {
@@ -139,7 +121,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			call := base.NativePlanFor(base.Codex)
-			if call(previous.oldOp, previous.oldInput) == nil || call(previous.newOp, previous.newInput) != nil {
+			if call(previous.oldOp, previous.input) == nil || call(previous.newOp, previous.input) != nil {
 				t.Fatal("older ABI did not load or accepted a newer operation")
 			}
 			checkCodexBoundary(t, call)
@@ -150,27 +132,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 func checkCodexBoundary(t *testing.T, plan planCall) {
 	t.Helper()
 	goOnly := func(uint32, ...string) []string { return nil }
-	if got, want := limitsRequest(plan), limitsRequest(goOnly); !slices.Equal(got, want) {
-		t.Fatalf("limits request = %q, want %q", got, want)
-	}
-	for _, response := range []string{
-		`null`,
-		`{"rateLimits":{"limitId":"unused","primary":{"usedPercent":150}}}`,
-		`{"rateLimitsByLimitId":{"z":{"limitName":"利用量","planType":"team","primary":{"usedPercent":62.12345678901234,"windowDurationMins":60,"resetsAt":0}},"a":{"planType":"plus","secondary":{"usedPercent":-5,"windowDurationMins":10080,"resetsAt":1793500000}},"null-bucket":null,"b":{"primary":{"usedPercent":null,"windowDurationMins":null,"resetsAt":null},"other":{"ignored":true}}},"extra":true}`,
-		`{"rateLimitsByLimitId":{"empty":{"planType":"free"}},"rateLimits":{"primary":{"usedPercent":100}}}`,
-		`{"rateLimitsByLimitId":{},"rateLimits":{"primary":{"usedPercent":-0.0,"windowDurationMins":9223372036854775807,"resetsAt":-1}}}`,
-	} {
-		want, wantPlan, wantErr := parseLimitWindows([]byte(response), goOnly)
-		got, gotPlan, err := parseLimitWindows([]byte(response), plan)
-		if err != nil || wantErr != nil || gotPlan != wantPlan || !reflect.DeepEqual(got, want) {
-			t.Fatalf("limits projection disagrees for %s: %v, %v", response, err, wantErr)
-		}
-	}
-	t.Run("usage_probe", func(t *testing.T) {
-		checkLimitsProbe(t, func(ctx context.Context, home string) base.LimitSnapshot {
-			return readLimitsWithPlan(ctx, home, plan)
-		})
-	})
 	user := t.TempDir()
 	t.Setenv("HOME", user)
 	t.Setenv("USERPROFILE", user)
