@@ -1117,3 +1117,9 @@ baseline and fixture. All three reference medians remained within budget.
 | `BenchmarkCodexSetup/cold` | 18.457 ms | 18.720 ms |
 | `BenchmarkCodexSetup/warm` | 0.359 ms | 0.341 ms |
 | `BenchmarkCodexSetup/warm-packages` | 17.182 ms | 17.483 ms |
+
+A fourth five-pair run included live-digest scratch reuse at `9b919b53`.
+On the same host and fixture, native PM recorded 0.879 ms for home
+materialization, 18.800 ms for cold setup, 0.346 ms for warm setup, and
+17.320 ms for warm setup with packages. The paired forced-Go medians were
+0.874 ms, 18.502 ms, 0.334 ms, and 17.180 ms.
