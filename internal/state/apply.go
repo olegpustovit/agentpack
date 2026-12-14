@@ -609,14 +609,7 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 	if c.Table == "sessions" && c.Op == "insert" && c.Column == "node_id" && c.value != c.Owner {
 		return false, "session creator is not its owner", nil
 	}
-	var owner string
-	var hlc int64
-	err := tx.QueryRowContext(ctx, `SELECT s.node_id,coalesce(f.hlc,0) FROM sessions s LEFT JOIN field_clock f
-	ON f."table"='sessions' AND f.pk=CAST(json_array(s.id) AS BLOB) AND f."column"='node_id' WHERE s.id=?`, c.keys[0]).Scan(&owner, &hlc)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, "", err
-	}
-	decision, err := r.resolveSessionOwner(ctx, owner, hlc, c)
+	decision, err := r.resolveStoredSessionOwner(ctx, tx, c)
 	if err != nil {
 		return false, "", err
 	}
@@ -625,18 +618,9 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 		return true, "", nil
 	case sessionOwnerPending:
 		return false, "", errOwnerPending
-	case sessionOwnerNeedsProof:
-		// Old owners can fill history written before the handoff if the log
-		// proves which generation they observed.
-		var wasOwner bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_log WHERE "table"='sessions'
-		 AND pk=CAST(json_array(?) AS BLOB) AND "column"='node_id' AND hlc=? AND value=?)`,
-			c.keys[0], c.OwnerHLC, c.Owner).Scan(&wasOwner)
-		if err != nil || wasOwner {
-			return wasOwner, "", err
-		}
+	default:
+		return false, "owned field conflicts with the session owner", nil
 	}
-	return false, "owned field conflicts with the session owner", nil
 }
 
 type fieldStamp struct {

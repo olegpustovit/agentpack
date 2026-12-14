@@ -217,6 +217,28 @@ Five alternating pairs of `BenchmarkReplicatedFieldPage` runs on Linux
 AMD64 measured a 655 ms median for ABI 1.10 and 523 ms for ABI 1.11 with
 debug libraries. Each run applied three 2,400-change pages.
 
+## Phase 2 stored session ownership (2026-12-14)
+
+DB ABI 1.12 capability bit 22 adds op 50. It reads the current session owner
+and generation and verifies historical ownership against the relay log in
+the replication writer transaction. The database returns allow, reject, or
+await handoff using the same arbitration as the earlier owner ABI. Go still
+validates wire changes and handles archive prune proofs, Crew ownership, and
+the deferred replay queue. Older pins keep the existing queries and owner
+decision path. Wire and schema versions stay the same.
+
+The native parity fixture covers missing, matching, future, and historical
+owners, including a proof for a different key encoding or author. A malformed
+stored owner clock rolls back the transaction. Mixed Go and Rust replay also
+checks byte-for-byte relay of a late event after handoff.
+
+Five alternating pairs on Linux AMD64 measured median apply times of 344 ms
+with the ABI 1.11 debug library and 314 ms with ABI 1.12, an 8.7% reduction.
+Each run applied three pages of 1,200 historical events with the session
+handoff already present. Reproduce with the library selected via
+`AGENTPACK_LIB_DB`, `AGENTPACK_IMPL_DB_APPLY=rust`, and `AGENTPACK_IMPL_DB_CAPTURE=rust`,
+using `go test ./internal/state -run '^$' -bench '^BenchmarkReplicatedHistoricalPage$' -benchtime=3x -count=5`.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

@@ -46,7 +46,7 @@ test_backend() {
 
 set -- ./internal/state ./internal/session ./internal/obs ./internal/gateway ./internal/gateway/crew \
     ./internal/gateway/mcp ./internal/gateway/mesh ./internal/network ./internal/registry ./internal/cli
-AGENTPACK_REQUIRE_DB_TOMBSTONE_COLLECTION=1 AGENTPACK_REQUIRE_DB_TYPED_ARCHIVE_JOURNAL=1 AGENTPACK_REQUIRE_DB_TYPED_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_STORED_FIELD_CONFLICT=1 \
+AGENTPACK_REQUIRE_DB_TOMBSTONE_COLLECTION=1 AGENTPACK_REQUIRE_DB_TYPED_ARCHIVE_JOURNAL=1 AGENTPACK_REQUIRE_DB_TYPED_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_STORED_FIELD_CONFLICT=1 AGENTPACK_REQUIRE_DB_STORED_SESSION_OWNER=1 \
 AGENTPACK_LIB_DB="$db_library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_BOOTSTRAP=1 AGENTPACK_REQUIRE_DB_TYPED_EVENT=1 AGENTPACK_REQUIRE_DB_DEFERRED_REPLAY=1 AGENTPACK_REQUIRE_DB_BATCH_PERSIST=1 AGENTPACK_REQUIRE_DB_PAGE_FINISH=1 AGENTPACK_REQUIRE_DB_PAGE_TX=1 CGO_ENABLED=0 \
     test_backend native "$@"
 AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
@@ -54,7 +54,7 @@ AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
 
 if [ -n "$reports" ]; then
     for test in TestStatePoolsUseSelectedBackend TestStateRollbackReopensNativeDatabase TestNativeReplicationReadsMatchGo TestNativeApplyPersistenceMatchesGo \
-        TestNativeBootstrapMatchesGo TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeStoredFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo \
+        TestNativeBootstrapMatchesGo TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeStoredFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo TestNativeStoredSessionOwnerMatchesGo \
         TestNativeTypedEventReplayWireMatchesGo TestConversationEventApplyArbitrationAndRollback TestCompleteReplayVisibilityRollback \
         TestApplyPageRollsBackBeforeCursorAndSignal TestFinishApplyPageCursorModes TestApplyPageTransactionRequiresFinalization TestStateCanceledBusyWriterReleasesConnection \
         TestTombstoneCollectionRollsBack TestStandaloneArchivePruneCollectsTombstones \

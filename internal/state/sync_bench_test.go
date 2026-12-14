@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -126,11 +127,73 @@ func BenchmarkReplicatedFieldPage(b *testing.B) {
 	if err := json.Unmarshal(wire, &page); err != nil || len(page) == 0 {
 		b.Fatalf("page length %d: %v", len(page), err)
 	}
+	benchmarkReplicatedPage(b, site, cursor, page, nil)
+}
+
+func BenchmarkReplicatedHistoricalPage(b *testing.B) {
+	const events = 1200
+	ctx := b.Context()
+	source, err := Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer source.Close()
+	if err := source.BindNode(ctx, "old"); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := source.DB.ExecContext(ctx, "INSERT INTO sessions(id,node_id) VALUES ('chat','old')"); err != nil {
+		b.Fatal(err)
+	}
+	if err := Transaction(ctx, source.DB, func(tx *sql.Tx) error {
+		for i := 1; i <= events; i++ {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',?,'event')", i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := source.DB.ExecContext(ctx, "UPDATE sessions SET node_id='new' WHERE id='chat'"); err != nil {
+		b.Fatal(err)
+	}
+	site, err := source.SiteID(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var pages [3][]Change
+	for i := range pages {
+		var wire bytes.Buffer
+		if err := source.Replicator().WriteLogBatch(ctx, site, int64(i+1), &wire); err != nil {
+			b.Fatal(err)
+		}
+		if err := json.Unmarshal(wire.Bytes(), &pages[i]); err != nil || len(pages[i]) == 0 {
+			b.Fatalf("page %d length %d: %v", i+1, len(pages[i]), err)
+		}
+	}
+	if len(pages[1]) != events {
+		b.Fatalf("historical page has %d events, want %d", len(pages[1]), events)
+	}
+	benchmarkReplicatedPage(b, site, 2, pages[1], func(receiver *Store) {
+		for _, i := range []int{0, 2} {
+			if rejected, err := receiver.Replicator().ApplyLog(ctx, pages[i], site, int64(i+1)); err != nil || len(rejected) != 0 {
+				b.Fatalf("prepare receiver: %v %v", rejected, err)
+			}
+		}
+	})
+}
+
+func benchmarkReplicatedPage(b *testing.B, site []byte, cursor int64, page []Change, setup func(*Store)) {
+	b.Helper()
+	ctx := b.Context()
 	for b.Loop() {
 		b.StopTimer()
 		receiver, err := Open(b.TempDir())
 		if err != nil {
 			b.Fatal(err)
+		}
+		if setup != nil {
+			setup(receiver)
 		}
 		b.StartTimer()
 		rejected, err := receiver.Replicator().ApplyLog(ctx, page, site, cursor)

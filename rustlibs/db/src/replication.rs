@@ -621,6 +621,74 @@ unsafe fn conflict_node(stmt: &Statement, column: i32) -> &[u8] {
     std::slice::from_raw_parts(text, sqlite3_column_bytes(stmt.0, column) as usize)
 }
 
+pub(super) unsafe fn resolve_session_owner(
+    db: *mut Db,
+    input: &[ApBuf],
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"session ownership requires a transaction".to_vec());
+    }
+    let [id, owner, seen, change, insert] = input else {
+        return Err(b"invalid session ownership arguments".to_vec());
+    };
+    let Some([SQLITE_TEXT, claimed_owner @ ..]) = buf_bytes(owner) else {
+        return Err(b"invalid claimed session owner".to_vec());
+    };
+    if id.len > i32::MAX as usize
+        || owner.len > i32::MAX as usize
+        || (!matches!(buf_bytes(id), Some([SQLITE_TEXT, ..])) && integer(id).is_none())
+    {
+        return Err(b"invalid session ownership key".to_vec());
+    }
+    let (Some(seen_hlc), Some(change_hlc), Some(insert @ (0 | 1))) =
+        (integer(seen), integer(change), integer(insert))
+    else {
+        return Err(b"invalid session ownership facts".to_vec());
+    };
+    let current = prepare_query(
+        db,
+        br#"SELECT s.node_id,coalesce(f.hlc,0) FROM main.sessions s LEFT JOIN main.field_clock f
+            ON f."table"='sessions' AND f.pk=CAST(json_array(s.id) AS BLOB) AND f."column"='node_id' WHERE s.id=?"#,
+        &input[..1],
+    )?;
+    let (recorded_owner, owner_hlc): (&[u8], i64) = match sqlite3_step(current.0) {
+        SQLITE_DONE => (&[], 0),
+        SQLITE_ROW => {
+            if sqlite3_column_type(current.0, 1) as u8 != SQLITE_INTEGER {
+                return Err(b"invalid stored session owner clock".to_vec());
+            }
+            let text = sqlite3_column_text(current.0, 0);
+            if text.is_null() {
+                return Err(sqlite_error(db));
+            }
+            (
+                std::slice::from_raw_parts(text, sqlite3_column_bytes(current.0, 0) as usize),
+                sqlite3_column_int64(current.0, 1),
+            )
+        }
+        _ => return Err(sqlite_error(db)),
+    };
+    let flags = u32::from(recorded_owner == claimed_owner)
+        | u32::from(recorded_owner.is_empty()) << 1
+        | (insert as u32) << 2;
+    let decision = super::conflict::ap_db_session_owner(flags, owner_hlc, seen_hlc, change_hlc);
+    drop(current);
+    let decision = if decision == 3 {
+        // The wire key uses the incoming value, including legacy numeric IDs.
+        query_integer(
+            db,
+            br#"SELECT EXISTS(SELECT 1 FROM main.sync_log WHERE "table"='sessions'
+                AND pk=CAST(json_array(?) AS BLOB) AND "column"='node_id' AND hlc=? AND value=?)"#,
+            &[arg_ref(id), arg_ref(seen), arg_ref(owner)],
+        )? as u8
+    } else {
+        decision as u8
+    };
+    result.push(decision);
+    Ok(())
+}
+
 // The caller rolls back its page if clock or registry bookkeeping fails.
 // A rejected row statement made no changes, so it can be quarantined instead.
 pub(crate) unsafe fn apply_field(

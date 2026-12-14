@@ -209,6 +209,13 @@ typedef struct {
    retained immutable delete on this transaction. Return one byte (0 blocked
    by tombstone, 1 loses, 2 wins) and the standard error frame. The caller
    applies authorization and domain policy and rolls back on error.
+   DB ABI 1.12 capability bit 22 advertises op 50 in the replication writer
+   transaction. Pass an empty buffer, typed session ID (text or integer),
+   claimed owner text, observed owner HLC, change HLC, and session-insert
+   flag (0 or 1). The operation reads the current owner and generation and
+   verifies historical ownership against the relay log when required.
+   Return one byte (0 reject, 1 allow, 2 await handoff) and the standard
+   error frame. The caller validates the wire and rolls back on error.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),
