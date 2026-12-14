@@ -260,7 +260,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	if load(peer, id).Client.ClientSecret != credential.Client.ClientSecret || fenced < 5 {
 		t.Fatal("newer generation or write fence was bypassed")
 	}
-	if err := source.deleteMCPCredential(ctx, id); err != nil {
+	if err := source.deleteMCPCredential(ctx, testBrowserEmail, id); err != nil {
 		t.Fatal(err)
 	}
 	relay(source, peer, &sourceCursor)
@@ -410,5 +410,81 @@ func TestMCPRotationReservationWithVaultCodec(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMCPSealedStaticRemovalNeedsNoKey(t *testing.T) {
+	ctx := t.Context()
+	source, sourceHome := startCredentialGateway(t)
+	peer, peerHome := startCredentialGateway(t)
+	key := [32]byte{51, 94}
+	provisionVaultFixture(t, sourceHome, key)
+	source.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error { return write() }
+	var ids []string
+	for _, credential := range []mcpCredential{
+		{Account: testBrowserEmail, Kind: mcp.CredentialHeader, Label: "Fixture header", State: mcpCredentialState{Headers: map[string]string{"X-Test": "fake header"}}},
+		{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "Fixture env", State: mcpCredentialState{Env: map[string]string{"FAKE_TOKEN": "fake env"}}},
+	} {
+		id, err := source.saveMCPCredential(ctx, credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		if err := source.store.Credentials().SetMCPApproval(ctx, testBrowserEmail, id, "github.com/test/fixture", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay := func(from, to *Gateway) {
+		t.Helper()
+		exclude, err := to.store.SiteID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, _, err := from.store.Replicator().Changes(ctx, 0, exclude, 4<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes = slices.DeleteFunc(changes, func(change state.Change) bool {
+			return change.Table != "mcp_credentials" && change.Table != "mcp_credential_approvals"
+		})
+		if err := to.store.Replicator().Apply(ctx, changes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay(source, peer)
+	testBrowserSession(t, peer.auth, "other@example.test", "fixture-other-account")
+	for _, id := range ids {
+		row, err := peer.store.Credentials().MCP(ctx, id)
+		if err != nil || !row.Sealed {
+			t.Fatalf("fixture is not sealed: %v", err)
+		}
+		if _, err := peer.loadMCPCredential(ctx, id); err == nil {
+			t.Fatal("fixture opened without a key")
+		}
+		path := "/api/mcp/credentials/" + id
+		request := httptest.NewRequest(http.MethodDelete, peer.origin.String()+path, nil)
+		request.Header.Set("Origin", peer.origin.String())
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "fixture-other-account"})
+		response := httptest.NewRecorder()
+		peer.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("cross-account delete status: %d", response.Code)
+		}
+		localCall(t, peerHome, http.MethodDelete, path, nil, nil)
+		if _, err := peer.store.Credentials().MCP(ctx, id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("keyless delete left the row: %v", err)
+		}
+	}
+	relay(peer, source)
+	for _, id := range ids {
+		if _, err := source.store.Credentials().MCP(ctx, id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("missing replicated tombstone: %v", err)
+		}
+		for _, node := range []*Gateway{source, peer} {
+			var count int
+			if err := node.store.Reader.QueryRowContext(ctx, "SELECT count(*) FROM mcp_credential_approvals WHERE credential_id=?", id).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("deletion left approvals: %d %v", count, err)
+			}
+		}
 	}
 }

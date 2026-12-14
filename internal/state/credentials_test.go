@@ -48,7 +48,7 @@ func TestMCPCredentialGenerationRules(t *testing.T) {
 	if err != nil || len(listed) != 1 || len(listed[0].Plugins) != 1 {
 		t.Fatal(listed, err)
 	}
-	if err := creds.DeleteMCP(ctx, "mcpc-1"); err != nil {
+	if err := creds.DeleteMCP(ctx, "a@x", "mcpc-1", func(MCPCredential) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := creds.MCP(ctx, "mcpc-1"); !errors.Is(err, sql.ErrNoRows) {

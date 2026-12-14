@@ -284,11 +284,20 @@ func (g *Gateway) saveMCPCredential(ctx context.Context, credential mcpCredentia
 	return id, nil
 }
 
-func (g *Gateway) deleteMCPCredential(ctx context.Context, id string) error {
-	if err := g.store.Credentials().DeleteMCP(ctx, id); err != nil {
+func (g *Gateway) deleteMCPCredential(ctx context.Context, account, id string) error {
+	var revoke func()
+	err := g.store.Credentials().DeleteMCP(ctx, account, id, func(row state.MCPCredential) error {
+		var err error
+		revoke, err = g.prepareMCPRemoval(ctx, row)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	g.credentialsChanged()
+	if revoke != nil {
+		revoke()
+	}
 	return nil
 }
 
@@ -1003,21 +1012,19 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 		network.WriteJSON(w, map[string]int{"revoked": revoked})
 	})
 	mux.HandleFunc("DELETE /api/mcp/credentials/{id}", func(w http.ResponseWriter, r *http.Request) {
-		credential, _, ok := g.ownedMCPCredential(w, r)
+		_, account, ok := credentialAccount(r)
 		if !ok {
+			http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
 			return
 		}
-		if credential.Kind == mcp.CredentialOAuth {
-			if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
-				credentialFailure(w, r, err)
-				return
-			}
+		err := g.deleteMCPCredential(r.Context(), account, r.PathValue("id"))
+		if errors.Is(err, sql.ErrNoRows) {
+			err = errMCPCredentialNotFound
 		}
-		if err := g.deleteMCPCredential(r.Context(), credential.ID); err != nil {
+		if err != nil {
 			credentialFailure(w, r, err)
 			return
 		}
-		g.revokeMCPToken(r.Context(), credential)
 		network.WriteJSON(w, map[string]bool{"removed": true})
 	})
 	mux.HandleFunc("POST /api/mcp/credentials/{id}/approvals", g.serveMCPApproval)

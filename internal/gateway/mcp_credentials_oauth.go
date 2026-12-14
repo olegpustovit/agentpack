@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // An OAuth login runs on the gateway the browser talks to: the SDK discovers
@@ -254,6 +255,18 @@ func revocationEndpoint(ctx context.Context, client *http.Client, tokenURL, auth
 		return issuer, ""
 	}
 	return meta.Issuer, meta.RevocationEndpoint
+}
+
+// prepareMCPRemoval keeps the OAuth payload inside the revocation operation.
+func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential) (func(), error) {
+	if err := g.requireUnstagedVaultProvider(ctx); err != nil {
+		return nil, err
+	}
+	credential, err := g.decodeMCPCredential(row)
+	if err != nil {
+		return nil, err
+	}
+	return func() { g.revokeMCPToken(ctx, credential) }, nil
 }
 
 // revokeMCPToken tells the authorization server a removed login is gone, best effort, in the background.

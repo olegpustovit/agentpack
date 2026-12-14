@@ -154,7 +154,7 @@ func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
 	check(turn, false)
 	check(build, false)
 	patch([]string{id}, http.StatusOK)
-	if err := g.deleteMCPCredential(ctx, id); err != nil {
+	if err := g.deleteMCPCredential(ctx, testBrowserEmail, id); err != nil {
 		t.Fatal(err)
 	}
 	check(turn, false)

@@ -1121,3 +1121,33 @@ func TestListSecretsNamesOnly(t *testing.T) {
 		t.Fatalf("secret route: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestMCPCredentialDeleteRevokesOAuthAfterCommit(t *testing.T) {
+	g, home := startCredentialGateway(t)
+	const refresh = "fake-revoke-on-delete"
+	revoked := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := r.ParseForm()
+		rows, readErr := g.store.Credentials().MCPForAccount(r.Context(), testBrowserEmail)
+		if err != nil || r.Form.Get("token") != refresh || r.Form.Get("token_type_hint") != "refresh_token" || readErr != nil || len(rows) != 0 {
+			t.Errorf("revocation was malformed or started before deletion committed: parse=%v rows=%d read=%v", err, len(rows), readErr)
+		}
+		w.WriteHeader(http.StatusOK)
+		revoked <- struct{}{}
+	}))
+	defer server.Close()
+	id, err := g.saveMCPCredential(t.Context(), mcpCredential{
+		Kind: mcp.CredentialOAuth, Label: "Fake OAuth deletion", Account: testBrowserEmail,
+		Client: mcpOAuthClient{ClientID: "fake", RevocationURL: server.URL},
+		State:  mcpCredentialState{Generation: 1, Token: &mcpToken{RefreshToken: refresh}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localCall(t, home, http.MethodDelete, "/api/mcp/credentials/"+id, nil, nil)
+	select {
+	case <-revoked:
+	case <-time.After(4 * time.Second):
+		t.Fatal("fake authorization server did not receive revocation")
+	}
+}

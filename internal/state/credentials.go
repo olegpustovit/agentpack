@@ -194,14 +194,32 @@ func (c Credentials) SaveMCP(ctx context.Context, credential MCPCredential, newI
 	return credential.ID, err
 }
 
-// DeleteMCP removes a connection and its approvals.
-func (c Credentials) DeleteMCP(ctx context.Context, id string) error {
+// DeleteMCP removes an owned connection and its approvals. Static removal reads
+// only the kind. The OAuth callback can prepare revocation for the exact row
+// being deleted, but must defer provider calls until after commit.
+func (c Credentials) DeleteMCP(ctx context.Context, account, id string, beforeOAuthDelete func(MCPCredential) error) error {
 	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
+		var kind string
+		if err := tx.QueryRowContext(ctx, "SELECT kind FROM mcp_credentials WHERE id=? AND account=?", id, account).Scan(&kind); err != nil {
+			return err
+		}
+		if kind == "oauth" {
+			if beforeOAuthDelete == nil {
+				return errors.New("OAuth credential deletion requires a revocation decision")
+			}
+			credential, err := scanMCP(tx.QueryRowContext(ctx, "SELECT "+mcpCredentialSelect+" FROM mcp_credentials WHERE id=? AND account=?", id, account))
+			if err != nil {
+				return err
+			}
+			if err := beforeOAuthDelete(credential); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_credential_approvals WHERE credential_id=?", id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "DELETE FROM mcp_credentials WHERE id=?", id)
-		return err
+		var removed string
+		return tx.QueryRowContext(ctx, "DELETE FROM mcp_credentials WHERE id=? AND account=? RETURNING id", id, account).Scan(&removed)
 	})
 }
 
