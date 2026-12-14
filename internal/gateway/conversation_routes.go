@@ -10,7 +10,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -55,7 +54,7 @@ func (g *Gateway) ServeConversation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	g.writeStoredConversation(w, r, id, err)
+	network.WriteStoredConversation(w, r, g.store.Reader, id, err)
 }
 
 func (g *Gateway) serveStoredSessionConversation(w http.ResponseWriter, r *http.Request, info session.SessionInfo, localOwner bool) {
@@ -72,33 +71,7 @@ func (g *Gateway) serveStoredSessionConversation(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	g.writeStoredConversation(w, r, info.ID, nil)
-}
-
-func (g *Gateway) writeStoredConversation(w http.ResponseWriter, r *http.Request, id string, err error) {
-	if r.Context().Err() != nil {
-		return
-	}
-	if errors.Is(err, session.ErrSessionNotFound) {
-		http.Error(w, "conversation unavailable", http.StatusNotFound)
-		return
-	}
-	var entries []acp.LogEntry
-	var truncated bool
-	if err == nil {
-		entries, _, truncated, err = network.StoredConversationRange(r.Context(), g.store.Reader, id, network.ConversationPage(r))
-	}
-	if err != nil {
-		if r.Context().Err() != nil {
-			return
-		}
-		if event := obs.From(r.Context()); event != nil {
-			event.Fail(err)
-		}
-		http.Error(w, "conversation history unavailable", http.StatusInternalServerError)
-		return
-	}
-	network.WriteConversationEntries(w, r, entries, truncated)
+	network.WriteStoredConversation(w, r, g.store.Reader, info.ID, nil)
 }
 
 func (g *Gateway) terminal(w http.ResponseWriter, r *http.Request) {

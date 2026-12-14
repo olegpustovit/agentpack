@@ -16,7 +16,6 @@ import (
 
 	"github.com/SherClockHolmes/webpush-go"
 
-	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -324,7 +323,7 @@ func (g *Gateway) pushPass(ctx context.Context) (int, error) {
 	var failures []error
 	now := time.Now().UnixMilli()
 	for _, s := range sessions {
-		if s.state == "idle" && waitingOpen(s.waiting, now) {
+		if s.state == "idle" && network.WaitingOpen(s.waiting, now) {
 			s.state = "waiting"
 		}
 		g.push.seen[s.id] = s.state
@@ -491,21 +490,4 @@ func pendingPermission(ctx context.Context, db *sql.DB, session string) (pending
 		return request, err
 	}
 	return request, json.Unmarshal([]byte(payload), &request)
-}
-
-// waitingOpen reports whether a session's waiting column holds an item that has not expired.
-func waitingOpen(raw string, now int64) bool {
-	if raw == "" {
-		return false
-	}
-	var items []acp.WaitItem
-	if json.Unmarshal([]byte(raw), &items) != nil {
-		return false
-	}
-	for _, item := range items {
-		if item.Until == 0 || item.Until > now {
-			return true
-		}
-	}
-	return false
 }

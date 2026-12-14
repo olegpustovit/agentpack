@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
@@ -442,7 +441,7 @@ type chatStartRequest struct {
 	Packages   []string                  `json:"packages,omitempty"`
 	MCPServers []registry.MCPServerInput `json:"mcp_servers,omitempty"`
 	// FirstImages travel with the first message; omitempty keeps older claim fingerprints.
-	FirstImages []firstImage `json:"first_images,omitempty"`
+	FirstImages []network.FirstPromptImage `json:"first_images,omitempty"`
 
 	crewLink                *session.CrewLink
 	crewProjectKey          string
@@ -460,13 +459,6 @@ var errStartInstallOwner = errors.New("only the owner can add MCP servers or Lib
 type startPlan struct {
 	chatStartRequest
 	Fork string `json:"fork,omitempty"`
-}
-
-type firstImage struct {
-	Name   string `json:"name"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Data   []byte `json:"data"`
 }
 
 // checkFirstImages refuses a request before it claims anything.
@@ -641,14 +633,13 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 	if err != nil {
 		return session.SessionInfo{}, err
 	}
-	// Hashed outside the write transaction; the bytes are stored after it commits.
-	var images []acp.PromptImage
-	for _, image := range input.FirstImages {
-		sum := sha256.Sum256(image.Data)
-		images = append(images, acp.PromptImage{Sha: hex.EncodeToString(sum[:]),
-			Name: network.SanitizePromptImageName(image.Name), Width: image.Width, Height: image.Height})
-	}
+	// Hash images outside the write transaction; their bytes are stored after it commits.
 	mentions := crew.PromptMentions(ctx, g.store, actor, info, input.FirstMessage)
+	var promptSource session.Actor
+	if input.ParentID == "" {
+		promptSource = actor
+	}
+	first := network.FirstQueuedPrompt(strings.TrimSpace(input.FirstMessage), token, input.FirstImages, mentions, promptSource)
 	claim := fingerprint[:]
 	if input.GitHub != nil || input.Worktree != "" || input.forkSessionID != "" {
 		// The transcript owns the prompt and blobs. Keep the workspace and fork source for retries.
@@ -683,12 +674,8 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		if err := network.SaveChatStartOptions(ctx, tx, info.ID, input.ChatStartOptions, input.Config); err != nil {
 			return err
 		}
-		if prompt := strings.TrimSpace(input.FirstMessage); prompt != "" || len(images) > 0 {
-			message := acp.PromptInput{Text: prompt, Images: images, QueueID: token, Mentions: mentions}
-			if actor.Chat != "" && input.ParentID == "" {
-				message.From = &acp.PromptFrom{Session: actor.Chat, Agent: actor.Agent, Kind: "start"}
-			}
-			return appendStartingPrompt(ctx, tx, info.ID, network.QueuedPrompt{ID: token, Input: message})
+		if first.Input.Text != "" || len(input.FirstImages) > 0 {
+			return network.AppendStartingPrompt(ctx, tx, info.ID, first)
 		}
 		return nil
 	})
@@ -718,7 +705,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 
 // storeFirstImages writes a new chat's images to its blob store. A failed advertisement only costs
 // peers their hint of where the bytes are, so it does not fail the start.
-func (g *Gateway) storeFirstImages(ctx context.Context, id string, images []firstImage) error {
+func (g *Gateway) storeFirstImages(ctx context.Context, id string, images []network.FirstPromptImage) error {
 	if len(images) == 0 {
 		return nil
 	}
@@ -1177,7 +1164,7 @@ func (g *Gateway) claimResume(ctx context.Context, id, prompt, queueID string, a
 			if queueID == "" {
 				queueID = rand.Text()
 			}
-			return appendStartingPrompt(ctx, tx, id, network.QueuedPrompt{ID: queueID, Input: acp.PromptInput{Text: prompt, QueueID: queueID}})
+			return network.AppendStartingPrompt(ctx, tx, id, network.FirstQueuedPrompt(prompt, queueID, nil, nil, session.Actor{}))
 		}
 		return nil
 	})
@@ -1256,7 +1243,7 @@ func (g *Gateway) failStart(ctx context.Context, info session.SessionInfo, cause
 		if network.NeedsSignIn(cause) {
 			notice["code"], notice["harness"], notice["methods"] = "auth_required", info.Harness, network.LoginMethods(info.Harness)
 		}
-		if err := recordStop(ctx, g.store, info.ID, notice); err != nil {
+		if err := network.RecordConversationStop(ctx, g.store, info.ID, notice); err != nil {
 			return err
 		}
 		// A worker that failed early already ended the row, and hid it for having no prompt yet.
@@ -1284,36 +1271,6 @@ func (g *Gateway) failInterruptedStart(ctx context.Context, info session.Session
 	event.Set("session_id", info.ID)
 	event.Fail(cause)
 	g.failStart(failedCtx, info, cause, code)
-}
-
-// recordStop ends a chat's transcript with why it stopped. Only call it while no worker writes the log.
-// It appends the two rows directly instead of restoring the replay tail into a log.
-func recordStop(ctx context.Context, store *state.Store, id string, notice map[string]any) error {
-	return state.Transaction(ctx, store.DB, func(tx *sql.Tx) error { return recordStopTx(ctx, tx, id, notice) })
-}
-
-// recordStopTx is recordStop inside a caller's transaction. A notice that names its own severity keeps it;
-// a nil notice records only the exit.
-func recordStopTx(ctx context.Context, tx *sql.Tx, id string, notice map[string]any) error {
-	now := time.Now()
-	entries := []acp.LogEntry{{TS: now.UnixMilli(), Kind: "agent_exit", Payload: json.RawMessage(`{}`)}}
-	if notice != nil {
-		notice["sessionUpdate"] = "notice"
-		if _, set := notice["severity"]; !set {
-			notice["severity"] = "error"
-		}
-		entries = append([]acp.LogEntry{{TS: now.UnixMilli(), Kind: "notice", Payload: network.MustRawJSON(notice)}}, entries...)
-	}
-	for _, entry := range entries {
-		if err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?
-			WHERE id=? AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`, now.UnixNano(), id).Scan(&entry.Seq); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", id, entry.Seq, string(network.MustRawJSON(entry))); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // reapStoppedChats ends rows whose worker died without ending them, then settles ended chats that
@@ -1366,7 +1323,7 @@ func (g *Gateway) reapStoppedChatsExcept(ctx context.Context, manual string) {
 			resume = append(resume, info.ID)
 		}
 		// No notice: a dead worker is not the person's concern, and their next message resumes the chat.
-		err = errors.Join(err, recordStop(ctx, g.store, info.ID, nil))
+		err = errors.Join(err, network.RecordConversationStop(ctx, g.store, info.ID, nil))
 		info.State.Running, info.State.Restarting = false, false
 		body, marshalErr := json.Marshal(info.State)
 		if marshalErr == nil {
@@ -1409,7 +1366,7 @@ func (g *Gateway) retireDeadAgents(ctx context.Context, manual string) {
 		event.Set("session_id", info.ID)
 		stopped, stopErr := g.stopAndWait(ctx, info)
 		if stopErr == nil && !stopped.EndedAt.IsZero() {
-			stopErr = recordStop(ctx, g.store, info.ID, map[string]any{"title": "The agent stopped unexpectedly", "description": "Send a message to resume the chat."})
+			stopErr = network.RecordConversationStop(ctx, g.store, info.ID, map[string]any{"title": "The agent stopped unexpectedly", "description": "Send a message to resume the chat."})
 		}
 		event.Fail(stopErr)
 		event.End()

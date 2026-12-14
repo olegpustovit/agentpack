@@ -3,6 +3,7 @@ package network
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -566,4 +567,44 @@ func (writer conversationFlushWriter) Write(data []byte) (int, error) {
 		writer.Flusher.Flush()
 	}
 	return n, err
+}
+
+// ReadForwardablePrompt validates a prompt but restores its body for worker forwarding.
+func ReadForwardablePrompt(w http.ResponseWriter, r *http.Request) (QueuedPrompt, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return QueuedPrompt{}, false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	prompt, steer, ok := ReadPromptRequest(w, r)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return QueuedPrompt{ID: prompt.QueueID, Input: prompt, Steer: steer}, ok
+}
+
+// WriteStoredConversation serves a page of persisted entries after gateway authorization.
+func WriteStoredConversation(w http.ResponseWriter, r *http.Request, reader *sql.DB, id string, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, session.ErrSessionNotFound) {
+		http.Error(w, "conversation unavailable", http.StatusNotFound)
+		return
+	}
+	var entries []acp.LogEntry
+	var truncated bool
+	if err == nil {
+		entries, _, truncated, err = StoredConversationRange(r.Context(), reader, id, ConversationPage(r))
+	}
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if event := obs.From(r.Context()); event != nil {
+			event.Fail(err)
+		}
+		http.Error(w, "conversation history unavailable", http.StatusInternalServerError)
+		return
+	}
+	WriteConversationEntries(w, r, entries, truncated)
 }

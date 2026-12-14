@@ -705,8 +705,8 @@ func TestSessionStartFirstImages(t *testing.T) {
 	}
 	// The first image alone is past the 1 MiB that other routes read.
 	big, small := png(1, 1<<20), png(2, 1)
-	two := []firstImage{{Name: "dir/a.png", Width: 3, Height: 4, Data: big}, {Name: "b.png", Data: small}}
-	start := func(id, transport, message string, images []firstImage) *httptest.ResponseRecorder {
+	two := []network.FirstPromptImage{{Name: "dir/a.png", Width: 3, Height: 4, Data: big}, {Name: "b.png", Data: small}}
+	start := func(id, transport, message string, images []network.FirstPromptImage) *httptest.ResponseRecorder {
 		t.Helper()
 		body := network.MustRawJSON(chatStartRequest{ID: id, Directory: dir, Harness: "claude", Mode: "default",
 			Transport: transport, FirstMessage: message, FirstImages: images})
@@ -766,7 +766,7 @@ func TestSessionStartFirstImages(t *testing.T) {
 		t.Fatal("images are not in the session's blob store")
 	}
 
-	two[1] = firstImage{Name: "report.pdf", Data: []byte("%PDF-1.7\n")}
+	two[1] = network.FirstPromptImage{Name: "report.pdf", Data: []byte("%PDF-1.7\n")}
 	const imagesOnly = "session-22222222222222222222222222222222"
 	if w := start(imagesOnly, "acp", "", two[1:]); w.Code != http.StatusOK {
 		t.Fatalf("images only = %d %s", w.Code, w.Body.String())
@@ -777,20 +777,20 @@ func TestSessionStartFirstImages(t *testing.T) {
 
 	// A taken ID is refused before any byte is written.
 	other := png(3, 1)
-	if w := start(withText, "acp", "look", []firstImage{{Data: other}}); w.Code != http.StatusConflict || stored(withText, other) {
+	if w := start(withText, "acp", "look", []network.FirstPromptImage{{Data: other}}); w.Code != http.StatusConflict || stored(withText, other) {
 		t.Fatalf("taken ID = %d %s", w.Code, w.Body.String())
 	}
 
 	const refused = "session-33333333333333333333333333333333"
 	for name, tc := range map[string]struct {
 		transport string
-		images    []firstImage
+		images    []network.FirstPromptImage
 	}{
 		"terminal":    {"terminal", two[1:]},
-		"empty file":  {"acp", []firstImage{{}}},
-		"negative":    {"acp", []firstImage{{Width: -1, Data: small}}},
+		"empty file":  {"acp", []network.FirstPromptImage{{}}},
+		"negative":    {"acp", []network.FirstPromptImage{{Width: -1, Data: small}}},
 		"33 images":   {"acp", slices.Repeat(two[1:], network.MaxPromptImages+1)},
-		"over 20 MiB": {"acp", []firstImage{{Data: png(4, network.MaxBlobBytes)}}},
+		"over 20 MiB": {"acp", []network.FirstPromptImage{{Data: png(4, network.MaxBlobBytes)}}},
 	} {
 		// "invalid request" would read as an older gateway in the web UI.
 		if w := start(refused, tc.transport, "look", tc.images); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "invalid request") {

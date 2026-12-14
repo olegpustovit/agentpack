@@ -209,7 +209,7 @@ func (g *Gateway) stopForMove(ctx context.Context, id, to, account string) (*mov
 	}
 	err = state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
 		notice := map[string]any{"code": "moving", "severity": "info", "title": "Moving to " + st.toName + "…"}
-		if err := recordStopTx(ctx, tx, id, notice); err != nil {
+		if err := network.RecordConversationStopTx(ctx, tx, id, notice); err != nil {
 			return err
 		}
 		return tx.QueryRowContext(ctx, "SELECT last_seq FROM sessions WHERE id=?", id).Scan(&st.seq)
@@ -363,7 +363,7 @@ func (g *Gateway) failMove(ctx context.Context, st *moveOut, cause error) {
 		if err := tx.QueryRowContext(ctx, "SELECT ended_at FROM sessions WHERE id=? AND archived_at=0 AND node_id="+state.LocalNodeSQL, st.id).Scan(&ended); err != nil || ended == 0 {
 			return err
 		}
-		return recordStopTx(ctx, tx, st.id, map[string]any{"code": "move_failed", "severity": "error", "title": "Couldn't move to " + st.toName,
+		return network.RecordConversationStopTx(ctx, tx, st.id, map[string]any{"code": "move_failed", "severity": "error", "title": "Couldn't move to " + st.toName,
 			"description": fmt.Sprint(obs.Redact(cause.Error()))})
 	})
 	event.Fail(err)
@@ -399,7 +399,7 @@ func (g *Gateway) handoverMove(ctx context.Context, st *moveOut, ready moveReady
 		if seq != st.seq || ended == 0 {
 			return errMoveChanged
 		}
-		if err := recordStopTx(ctx, tx, st.id, notice); err != nil {
+		if err := network.RecordConversationStopTx(ctx, tx, st.id, notice); err != nil {
 			return err
 		}
 		// shortcut: the new agent gets the transcript (handoffContext, plus read_conversation with agentpack
