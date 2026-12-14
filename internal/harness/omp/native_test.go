@@ -3,6 +3,7 @@
 package omp
 
 import (
+	"bytes"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +13,8 @@ import (
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
-func TestNativePlansMatchGo(t *testing.T) {
+func loadTestOMPPlan(t testing.TB) (func(uint32, ...string) []string, string) {
+	t.Helper()
 	cargo, err := exec.LookPath("cargo")
 	if err != nil {
 		t.Skip("cargo is unavailable")
@@ -33,6 +35,11 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("could not load OMP dylib at %s", path)
 	}
 	t.Cleanup(unload)
+	return call, path
+}
+
+func TestNativePlansMatchGo(t *testing.T) {
+	call, path := loadTestOMPPlan(t)
 	if got := call(1); !slices.Equal(got, []string{"--plugin-dir", "--config", "--yolo"}) {
 		t.Fatalf("launch flags = %q", got)
 	}
@@ -57,5 +64,54 @@ func TestNativePlansMatchGo(t *testing.T) {
 	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", path)
 	if got := base.NativePlanFor(base.OMP)(1); got != nil {
 		t.Fatalf("Go rollback returned %q", got)
+	}
+}
+
+func TestNativeSteeringMetaRewriteMatchesGo(t *testing.T) {
+	call, path := loadTestOMPPlan(t)
+	for _, tc := range []struct{ text, message, want string }{
+		{"true", "true", "text"}, {"true", "false", "text"},
+		{"false", "true", "message"}, {"false", "false", "none"},
+	} {
+		if got := call(opSteeringMetaSource, tc.text, tc.message); !slices.Equal(got, []string{tc.want}) {
+			t.Fatalf("source for %s/%s = %q, want %q", tc.text, tc.message, got, tc.want)
+		}
+	}
+	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", path)
+	t.Setenv("AGENTPACK_IMPL_HARNESS_OMP", "go")
+	rollback := base.NativePlanFor(base.OMP)
+	oldLibrary := func(op uint32, args ...string) []string {
+		if op == opSteeringMetaSource {
+			return nil
+		}
+		return call(op, args...)
+	}
+	for _, steering := range []string{
+		`{"text":"preferred","message":"fallback"}`,
+		`{"text":"preferred"}`,
+		`{"text":"","message":"fallback"}`,
+		`{"text":null,"message":"fallback"}`,
+		`{"text":42,"message":true}`,
+		`{}`,
+		`null`,
+	} {
+		line := fmt.Appendf(nil, `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"original"}],"_meta":{"keep":true,"steering":%s}}}`, steering)
+		want := rewriteClientLineWithPlan(line, rollback)
+		if got := rewriteClientLineWithPlan(line, call); !bytes.Equal(got, want) {
+			t.Errorf("native rewrite for %s = %s, want %s", steering, got, want)
+		}
+		if got := rewriteClientLineWithPlan(line, oldLibrary); !bytes.Equal(got, want) {
+			t.Errorf("older library rewrite for %s = %s, want %s", steering, got, want)
+		}
+	}
+}
+
+func BenchmarkNativeSteeringMetaSource(b *testing.B) {
+	call, _ := loadTestOMPPlan(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := call(opSteeringMetaSource, "false", "true"); len(got) != 1 || got[0] != "message" {
+			b.Fatalf("source = %q", got)
+		}
 	}
 }

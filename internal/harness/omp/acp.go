@@ -2,12 +2,15 @@ package omp
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 const sessionSteeringMethod = "_session/steering"
+
+const opSteeringMetaSource uint32 = 5
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	plan := nativePlan(3)
@@ -34,6 +37,10 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 }
 
 func rewriteClientLine(line []byte) []byte {
+	return rewriteClientLineWithPlan(line, nativePlan)
+}
+
+func rewriteClientLineWithPlan(line []byte, plan func(uint32, ...string) []string) []byte {
 	var envelope map[string]any
 	if err := json.Unmarshal(line, &envelope); err != nil {
 		return line
@@ -44,7 +51,7 @@ func rewriteClientLine(line []byte) []byte {
 		return line
 	}
 	decision := ""
-	if result := nativePlan(4, method); len(result) == 1 {
+	if result := plan(4, method); len(result) == 1 {
 		decision = result[0]
 	} else {
 		switch method {
@@ -60,7 +67,7 @@ func rewriteClientLine(line []byte) []byte {
 			return rewritten
 		}
 	case "prompt":
-		if rewritten, ok := mergeSteeringMetaPrompt(envelope, params); ok {
+		if rewritten, ok := mergeSteeringMetaPrompt(envelope, params, plan); ok {
 			return rewritten
 		}
 	}
@@ -107,7 +114,7 @@ func rewriteSteeringToPrompt(envelope, params map[string]any) []byte {
 	return encoded
 }
 
-func mergeSteeringMetaPrompt(envelope, params map[string]any) ([]byte, bool) {
+func mergeSteeringMetaPrompt(envelope, params map[string]any, plan func(uint32, ...string) []string) ([]byte, bool) {
 	meta, _ := params["_meta"].(map[string]any)
 	if meta == nil {
 		return nil, false
@@ -117,8 +124,21 @@ func mergeSteeringMetaPrompt(envelope, params map[string]any) ([]byte, bool) {
 		return nil, false
 	}
 	text, _ := steering["text"].(string)
-	if text == "" {
-		if message, ok := steering["message"].(string); ok {
+	message, _ := steering["message"].(string)
+	// Only field presence crosses the ABI; Go retains the original prompt text.
+	source := plan(opSteeringMetaSource, strconv.FormatBool(text != ""), strconv.FormatBool(message != ""))
+	decision := ""
+	if len(source) == 1 {
+		decision = source[0]
+	}
+	switch decision {
+	case "text":
+	case "message":
+		text = message
+	case "none":
+		return nil, false
+	default:
+		if text == "" {
 			text = message
 		}
 	}

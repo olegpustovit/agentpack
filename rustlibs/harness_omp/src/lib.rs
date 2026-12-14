@@ -5,6 +5,8 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+const OP_STEERING_META_SOURCE: u32 = 5;
+
 /// # Safety
 /// `out` must be null or writable for one ABI record.
 #[no_mangle]
@@ -66,6 +68,16 @@ pub unsafe extern "C" fn libap_harness_omp_call(
             b"session/prompt" => b"prompt",
             _ => b"unchanged",
         },
+        (OP_STEERING_META_SOURCE, [text, message]) => {
+            match (unsafe { input_bytes(text) }, unsafe {
+                input_bytes(message)
+            }) {
+                (b"true", b"true" | b"false") => b"text",
+                (b"false", b"true") => b"message",
+                (b"false", b"false") => b"none",
+                _ => return ERR_FAILED,
+            }
+        }
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -105,6 +117,10 @@ fn warm_calls_do_not_allocate() {
         (2, &[input(b"anthropic")]),
         (3, &[]),
         (4, &[input(b"session/prompt")]),
+        (OP_STEERING_META_SOURCE, &[input(b"true"), input(b"true")]),
+        (OP_STEERING_META_SOURCE, &[input(b"true"), input(b"false")]),
+        (OP_STEERING_META_SOURCE, &[input(b"false"), input(b"true")]),
+        (OP_STEERING_META_SOURCE, &[input(b"false"), input(b"false")]),
     ] {
         let mut call = || unsafe {
             libap_harness_omp_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
