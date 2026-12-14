@@ -52,6 +52,11 @@ func Open(home string) (*Store, error) {
 	if err := prepareStateFile(path); err != nil {
 		return nil, err
 	}
+	ctx := context.Background()
+	migrated, err := migrateNative(ctx, path)
+	if err != nil {
+		return nil, err
+	}
 	params := url.Values{"_pragma": {"busy_timeout(" + strconv.FormatInt(BusyTimeout.Milliseconds(), 10) + ")", "journal_mode(WAL)", "synchronous(FULL)"}}
 	dsn := "file:" + url.PathEscape(filepath.ToSlash(path)) + "?"
 	// Keep statement rollback journals in memory and give large event writes
@@ -72,8 +77,10 @@ func Open(home string) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("connect state writer: %w", err), writer.Close())
 	}
-	if err := migrate(context.Background(), writer, migrationFiles); err != nil {
-		return nil, errors.Join(err, writer.Close())
+	if !migrated {
+		if err := migrate(ctx, writer, migrationFiles); err != nil {
+			return nil, errors.Join(err, writer.Close())
+		}
 	}
 	if err := ensureCrewMemoryIndex(context.Background(), writer); err != nil {
 		return nil, errors.Join(fmt.Errorf("open crew memory index: %w", err), writer.Close())
