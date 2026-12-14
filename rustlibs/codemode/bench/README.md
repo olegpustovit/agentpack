@@ -80,10 +80,9 @@ stack and allocations made outside QuickJS. The wazero limit covers 64 MiB
 of guest linear memory. These are different ceilings. The parent gives each
 child a two-second benchmark deadline and waits for it to exit.
 
-Process separation protects the gateway's address space. The native child
-still runs with the launcher's OS identity. Clearing the environment and
-using a scratch working directory leaves filesystem and network permissions
-intact. Omitting QuickJS native modules limits the JS API surface. It leaves
+Process separation protected the gateway's address space in the original
+child experiment. Clearing the environment and using a scratch working
+directory alone left filesystem and network permissions intact. Omitting QuickJS native modules limits the JS API surface. It leaves
 OS resources accessible to native code in the child. Matching wazero would
 require OS confinement on every supported platform and a broker that retains
 the existing actor, authorization, cancellation, and bridge-budget rules.
@@ -114,6 +113,8 @@ with tempfile.TemporaryDirectory(dir=bench / '.phase6') as scratch:
         assert reply.stdout == expected and not reply.stderr, reply
 
     run(b'limit\n', b'ENOMEM\n')
+    run(b'confine\n', b'EPERM\n')
+    run(b'heap\n', b'heap capped\n')
     run(b'return\n', b'42\n')
     samples = []
     for _ in range(5):
@@ -133,3 +134,22 @@ GOMAXPROCS=2 go test ./internal/gateway/mcp \
   -run 'TestCodeCellHardMemoryLimit|TestCodeModeSandboxGlobals' \
   -bench '^BenchmarkCodeCell$/^return$' -benchtime=250ms -count=5
 ```
+
+## Linux syscall confinement follow-up
+
+The child now reads the trusted prelude, initializes an empty runtime, and
+installs an architecture-checked seccomp allowlist before reading any request. The
+benchmark parent passes only the standard streams. The kernel permits stream
+I/O, allocation, time, randomness and process exit. The probe verifies that
+opening even the prelude and creating an ordinary network socket both return
+`EPERM`. The native heap probe accepts a 60 MiB typed array and reports an
+out-of-memory exception for two live 33 MiB arrays. The separate 128 MiB C
+allocation still fails under the 96 MiB address-space cap.
+
+Five alternating Linux amd64 samples measured 1.291 ms per cell before
+confinement and 1.364 ms with the filter. A separate five-sample wazero return
+cell run measured 5.847 ms. The child timings include clean process startup
+and exit. All four probes also passed on Linux ARM64. The fixture binds only
+the finish callback. The native candidate
+still needs tool-bridge parity, a comparable full-memory ceiling, and
+confinement on macOS and Windows before production selection.
