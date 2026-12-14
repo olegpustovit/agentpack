@@ -106,3 +106,19 @@ Remaining direct dependencies include the app and project pack operations
 and harness administration (harness and OMP). Any further cuts have to move the
 relevant behavior and preserve those boundaries, including project definition
 mutations and account policy.
+
+## Phase 0 gateway exit measurement
+
+The final registry extraction was measured against integrated revision
+d88872ef on Linux amd64.
+
+| Phase 0 measure | Integrated baseline | After | Exit target |
+| --- | ---: | ---: | ---: |
+| Direct internal gateway import groups | 13 | 12 | ≤12 |
+| Test binaries transitively depending on lockfile | 15 | 15 | ≤15 |
+
+Project artifacts owns the Library routes, draft revalidation, and the ordering
+of pack materialization and Library conflict cleanup after replication. Mesh
+owns peer enrollment and membership policy. MCP owns the server input shared
+by catalog entries, CLI configuration, and project routes. The gateway route
+table applies the existing HTTP access policy.

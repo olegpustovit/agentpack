@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -52,7 +53,7 @@ func TestOversizedStateVersionTransfersAtomicallyInBoundedChunks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: auth.store, auth: auth, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	t.Cleanup(func() {
 		if err := g.cleanStateTransfers(time.Time{}); err != nil {
 			t.Error(err)

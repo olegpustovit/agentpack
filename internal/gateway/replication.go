@@ -1,14 +1,12 @@
 package gateway
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
-	"github.com/olegpustovit/agentpack/internal/registry"
 )
 
 type replicaPeerKey struct{}
@@ -27,12 +25,8 @@ type replicaContact struct {
 	Lag         int64     `json:"lag,omitempty"`
 }
 
-func (g *Gateway) enrollPeer(ctx context.Context, peer string, mode registry.MeshEnrollment) error {
-	if err := g.options.Library.Store.EnrollMeshPeer(ctx, peer, mode); err != nil {
-		return err
-	}
+func (g *Gateway) replicationChanged() {
 	g.emitEvent(eventMessage{Topic: "replication"})
-	return nil
 }
 
 func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
@@ -45,7 +39,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 		peers, err := store.ListPeers()
 		contacts := map[string]replicaContact{}
 		g.replicaStatus.Range(func(key, value any) bool { contacts[key.(string)] = value.(replicaContact); return true })
-		libraryResponse(w, struct {
+		projectartifacts.WriteLibraryResponse(w, struct {
 			Peers    any                       `json:"peers"`
 			Contacts map[string]replicaContact `json:"contacts"`
 		}{peers, contacts}, err)
@@ -57,29 +51,19 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
-		config, err := mesh.ReadSharingConfig(g.store)
-		if err != nil || !config.Enabled {
-			libraryResponse(w, nil, errors.New("tailnet sharing is disabled"))
-			return
-		}
-		status, err := mesh.Snapshot(r.Context())
-		if err != nil {
-			libraryResponse(w, nil, err)
-			return
-		}
-		allowed := false
-		for _, peer := range status.Peer {
-			if peer != nil && peer.ID == input.Peer && mesh.AllowedPeer(status.Self, peer, config) {
-				allowed = true
-				break
-			}
-		}
+		allowed, err := mesh.EnrollAllowedPeer(r.Context(), g.store, store, input.Peer)
 		if !allowed {
-			http.Error(w, "choose an allowed Tailscale peer", http.StatusBadRequest)
+			if err != nil {
+				projectartifacts.WriteLibraryResponse(w, nil, err)
+			} else {
+				http.Error(w, "choose an allowed Tailscale peer", http.StatusBadRequest)
+			}
 			return
 		}
-		err = g.enrollPeer(r.Context(), input.Peer, registry.EnrollOwnerAdd)
-		libraryResponse(w, map[string]bool{"enrolled": err == nil}, err)
+		if err == nil {
+			g.replicationChanged()
+		}
+		projectartifacts.WriteLibraryResponse(w, map[string]bool{"enrolled": err == nil}, err)
 	})
 	mux.HandleFunc("DELETE "+replicationPrefix+"peers/{peer}", func(w http.ResponseWriter, r *http.Request) {
 		err := store.RemovePeer(r.PathValue("peer"))
@@ -87,7 +71,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 			g.emitEvent(eventMessage{Topic: "replication"})
 		}
 		g.replicaStatus.Delete(r.PathValue("peer"))
-		libraryResponse(w, map[string]bool{"removed": err == nil}, err)
+		projectartifacts.WriteLibraryResponse(w, map[string]bool{"removed": err == nil}, err)
 	})
 	mux.HandleFunc("POST "+replicationPrefix+"sync", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -96,7 +80,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
-		if !g.peer(input.Peer).Mesh {
+		if !g.MeshPeer(input.Peer) {
 			http.Error(w, "state peer is not enrolled for mesh sync", http.StatusBadRequest)
 			return
 		}

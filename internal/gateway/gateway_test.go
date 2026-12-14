@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
-	"github.com/olegpustovit/agentpack/internal/state"
-
-	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/sqlite"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestNodeRequestForwardsBodyAndAuthorization(t *testing.T) {
@@ -232,10 +233,10 @@ func TestGatewayInstallsMCPServerIntoRecentFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	origin, _ := url.Parse("http://127.0.0.1:7420")
-	var got []registry.MCPServerInput
+	var got []mcp.ServerInput
 	g := &Gateway{store: auth.store, auth: auth, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("x", 64)}, options: GatewayOptions{
 		Home: home,
-		InstallMCP: func(_ context.Context, gotDirectory string, server registry.MCPServerInput, restart bool) error {
+		InstallMCP: func(_ context.Context, gotDirectory string, server mcp.ServerInput, restart bool) error {
 			if gotDirectory != directory || !restart {
 				t.Fatalf("unexpected install into %s restart=%v", gotDirectory, restart)
 			}
@@ -505,7 +506,7 @@ func TestGatewayServesSessionsAndStopsDuringWorkerWrite(t *testing.T) {
 	defer stop()
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeGateway(ctx, GatewayOptions{Home: home, Address: "127.0.0.1:0", Library: LibraryOptions{Store: library}})
+		done <- ServeGateway(ctx, GatewayOptions{Home: home, Address: "127.0.0.1:0", Library: projectartifacts.LibraryOptions{Store: library}})
 	}()
 
 	start, cancel := context.WithTimeout(t.Context(), time.Second)

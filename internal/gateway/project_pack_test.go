@@ -25,7 +25,7 @@ func TestProjectPackMoveAndRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer library.Close()
-	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: library}}}
 	write(t, paths.ManifestPath(checkout), "name='example'\n[dependencies]\n")
 	write(t, paths.LockPath(checkout), "lockfile_version=2\n")
 	git(t, checkout, "add", "agentpack.toml", "pack.lock")
@@ -147,7 +147,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer library.Close()
-	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: library}}}
 	key, _, _, err := projectartifacts.PackIdentity(t.Context(), g.store, checkout)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +249,7 @@ func TestPackFoldRecoveryPreservesDirtyEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer library.Close()
-	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: library}}}
 	write(t, paths.ManifestPath(checkout), "name='demo'\n")
 	write(t, paths.LockPath(checkout), "lockfile_version=2\n")
 	git(t, checkout, "add", paths.ManifestName, paths.LockfileName)
@@ -314,7 +314,7 @@ func TestAppsOnlyPackEjectAndFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer library.Close()
-	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: library}}}
 	ctx := t.Context()
 	key, _, _, err := projectartifacts.PackIdentity(ctx, g.store, checkout)
 	if err != nil {

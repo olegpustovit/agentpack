@@ -18,7 +18,6 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -283,7 +282,7 @@ func (g *Gateway) cleanupArchivedBlobs(ctx context.Context, targetFor func(conte
 				break
 			}
 			// A stale location alone is insufficient proof that Main still has the bytes.
-			if !g.peer(roles.MainNode).Mesh {
+			if !g.MeshPeer(roles.MainNode) {
 				return errors.New("archive Main is unavailable for attachment verification")
 			}
 			target, err := targetFor(ctx, roles.MainNode)

@@ -23,10 +23,10 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
+	mcpconfig "github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -438,8 +438,8 @@ type chatStartRequest struct {
 	WorktreeName string `json:"worktree_name,omitempty"`
 	Carry        bool   `json:"carry,omitempty"`
 	// Packages and MCPServers are added to a GitHub clone before its agent starts.
-	Packages   []string                  `json:"packages,omitempty"`
-	MCPServers []registry.MCPServerInput `json:"mcp_servers,omitempty"`
+	Packages   []string                `json:"packages,omitempty"`
+	MCPServers []mcpconfig.ServerInput `json:"mcp_servers,omitempty"`
 	// FirstImages travel with the first message; omitempty keeps older claim fingerprints.
 	FirstImages []network.FirstPromptImage `json:"first_images,omitempty"`
 

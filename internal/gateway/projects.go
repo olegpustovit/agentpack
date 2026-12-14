@@ -17,7 +17,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
@@ -112,7 +111,7 @@ func (g *Gateway) serveRemovePackage(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) serveInstallMCP(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		registry.MCPServerInput
+		mcp.ServerInput
 		Directory string `json:"directory"`
 		Restart   *bool  `json:"restart"`
 	}
@@ -123,7 +122,7 @@ func (g *Gateway) serveInstallMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "choose a recent folder and MCP server", 400)
 		return
 	}
-	err := g.options.InstallMCP(r.Context(), input.Directory, input.MCPServerInput, input.Restart == nil || *input.Restart)
+	err := g.options.InstallMCP(r.Context(), input.Directory, input.ServerInput, input.Restart == nil || *input.Restart)
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -667,7 +666,7 @@ type ProjectSettingsInput struct {
 	Directory    string                     `json:"directory"`
 	Add          []string                   `json:"add"`
 	RemoveModule string                     `json:"-"`
-	Servers      []registry.MCPServerInput  `json:"servers"`
+	Servers      []mcp.ServerInput          `json:"servers"`
 	RenameMCP    map[string]string          `json:"rename_mcp,omitempty"`
 	RemoveMCP    []string                   `json:"remove_mcp"`
 	Logins       map[string]string          `json:"logins"`

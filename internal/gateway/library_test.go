@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -44,14 +45,14 @@ func TestLibraryRoutesPreserveTrustAndPersistRename(t *testing.T) {
 		}
 		return registry.ErrPreviewChanged
 	}
-	g := &Gateway{store: auth.store, auth: auth, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("x", 64)}, options: GatewayOptions{Home: home, Library: LibraryOptions{
+	g := &Gateway{store: auth.store, auth: auth, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("x", 64)}, options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{
 		Store:     store,
 		Bootstrap: func() error { bootstrapped++; return nil },
-		Save: func(_ context.Context, input SaveAgentpackInput) (SavedAgentpack, error) {
+		Save: func(_ context.Context, input projectartifacts.SaveAgentpackInput) (projectartifacts.SavedAgentpack, error) {
 			called++
 			pack, revision, err := store.Capture(registry.CaptureInput{Project: input.Directory, Name: input.Name,
 				Manifest: []byte("name = 'fixture'\n[dependencies]\n"), Lock: []byte("lockfile_version = 2\n")})
-			return SavedAgentpack{Agentpack: pack, Revision: revision}, err
+			return projectartifacts.SavedAgentpack{Agentpack: pack, Revision: revision}, err
 		},
 		DraftState: func(_ context.Context, draft registry.Draft) (registry.DraftState, error) {
 			return registry.DraftState{Pins: map[string]registry.PackagePin{}, CurrentDiff: &registry.DiffResult{Add: []string{"github.com/example/skill"}, PreviewDigest: previewDigest}}, nil
@@ -80,18 +81,18 @@ func TestLibraryRoutesPreserveTrustAndPersistRename(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	input := SaveAgentpackInput{Directory: directory, Name: "Review"}
+	input := projectartifacts.SaveAgentpackInput{Directory: directory, Name: "Review"}
 	if w := request("POST", "/api/library/agentpacks", input, false); w.Code != http.StatusUnauthorized || called != 0 {
 		t.Fatalf("unauthenticated capture: %d %s", w.Code, w.Body.String())
 	}
-	if w := request("POST", "/api/library/agentpacks", SaveAgentpackInput{Directory: t.TempDir()}, true); w.Code != http.StatusBadRequest || called != 0 {
+	if w := request("POST", "/api/library/agentpacks", projectartifacts.SaveAgentpackInput{Directory: t.TempDir()}, true); w.Code != http.StatusBadRequest || called != 0 {
 		t.Fatalf("untrusted capture: %d %s", w.Code, w.Body.String())
 	}
 	w := request("POST", "/api/library/agentpacks", input, true)
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	var saved SavedAgentpack
+	var saved projectartifacts.SavedAgentpack
 	if err := json.Unmarshal(w.Body.Bytes(), &saved); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func TestLibraryAgentpacksIncludeRevisionsInOneCall(t *testing.T) {
 		revisions[pack.ID] = revision.ID
 	}
 	origin, _ := url.Parse("http://127.0.0.1:7420")
-	g := &Gateway{store: auth.store, auth: auth, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("x", 64)}, options: GatewayOptions{Home: home, Library: LibraryOptions{Store: store, Bootstrap: func() error { return nil }}}}
+	g := &Gateway{store: auth.store, auth: auth, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("x", 64)}, options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: store, Bootstrap: func() error { return nil }}}}
 	r := httptest.NewRequest("GET", origin.String()+"/api/library/agentpacks?include=revisions", nil)
 	r.Header.Set("Authorization", "Bearer "+g.local.Secret)
 	w := httptest.NewRecorder()
@@ -191,7 +192,10 @@ func TestLibraryAgentpacksIncludeRevisionsInOneCall(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	var rows []agentpackWithRevisions
+	var rows []struct {
+		Agentpack registry.Agentpack
+		Revisions []registry.Revision
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
 		t.Fatal(err)
 	}

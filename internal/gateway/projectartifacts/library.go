@@ -1,12 +1,14 @@
-package gateway
+package projectartifacts
 
 import (
 	"context"
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/registry"
 )
 
@@ -24,17 +26,22 @@ type SavedAgentpack struct {
 	Revision  registry.Revision  `json:"revision"`
 }
 
+type libraryRegistrar interface {
+	HandleFunc(string, func(http.ResponseWriter, *http.Request))
+}
+
+type draftInspector func(context.Context, registry.Draft) (registry.DraftState, error)
+
 type LibraryOptions struct {
 	Store      *registry.Store
 	Bootstrap  func() error
 	Save       func(context.Context, SaveAgentpackInput) (SavedAgentpack, error)
 	Preview    func(context.Context, string, string, string) (registry.DiffResult, error)
 	Restore    func(context.Context, string, string, string, bool, string) error
-	DraftState func(context.Context, registry.Draft) (registry.DraftState, error)
+	DraftState draftInspector
 }
 
-func (g *Gateway) registerLibrary(mux routeRegistrar) {
-	library := g.options.Library
+func (g *Service) RegisterLibrary(mux libraryRegistrar, library LibraryOptions) {
 	if library.Store == nil {
 		mux.HandleFunc("/api/library/", func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "library unavailable", http.StatusServiceUnavailable)
@@ -43,40 +50,40 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 	}
 	mux.HandleFunc("GET /api/library/packages", func(w http.ResponseWriter, r *http.Request) {
 		if err := bootstrapLibrary(library); err != nil {
-			libraryResponse(w, nil, err)
+			WriteLibraryResponse(w, nil, err)
 			return
 		}
 		value, err := library.Store.ListPackages()
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("GET /api/library/agentpacks", func(w http.ResponseWriter, r *http.Request) {
 		if err := bootstrapLibrary(library); err != nil {
-			libraryResponse(w, nil, err)
+			WriteLibraryResponse(w, nil, err)
 			return
 		}
 		if r.URL.Query().Get("include") == "revisions" {
 			value, err := agentpacksWithRevisions(library.Store)
-			libraryResponse(w, value, err)
+			WriteLibraryResponse(w, value, err)
 			return
 		}
 		value, err := library.Store.ListAgentpacks()
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("GET /api/library/agentpacks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		pack, revisions, err := library.Store.Get(r.PathValue("id"))
-		libraryResponse(w, agentpackWithRevisions{pack, revisions}, err)
+		WriteLibraryResponse(w, agentpackWithRevisions{pack, revisions}, err)
 	})
 	mux.HandleFunc("POST /api/library/agentpacks", func(w http.ResponseWriter, r *http.Request) {
 		var input SaveAgentpackInput
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
-		if !g.knownDirectory(r.Context(), input.Directory) {
+		if !g.host.KnownDirectory(r.Context(), input.Directory) {
 			http.Error(w, "choose a recent folder from this node", http.StatusBadRequest)
 			return
 		}
 		value, err := library.Save(r.Context(), input)
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("PATCH /api/library/agentpacks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -86,16 +93,16 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 			return
 		}
 		value, err := library.Store.Rename(r.PathValue("id"), input.Name)
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("DELETE /api/library/agentpacks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		value, err := library.Store.DeleteAgentpack(r.PathValue("id"))
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
-	g.registerLibraryDrafts(mux)
+	g.registerLibraryDrafts(mux, library.DraftState)
 	mux.HandleFunc("GET /api/library/agentpacks/{id}/conflict", func(w http.ResponseWriter, r *http.Request) {
 		value, err := library.Store.Conflict(r.PathValue("id"))
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("POST /api/library/agentpacks/{id}/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -107,7 +114,7 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 		}
 		node, _ := os.Hostname()
 		value, err := library.Store.Resolve(r.PathValue("id"), input.Heads, input.Choices, node)
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("POST /api/library/latest", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -121,19 +128,19 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 		}
 		value, err := registry.LatestPackageVersion(r.Context(), input.Owner, input.Repo, input.Path, input.Pins)
 		if err != nil {
-			fail(w, r, err)
+			g.host.Fail(w, r, err)
 			return
 		}
 		network.WriteJSON(w, value)
 	})
 	mux.HandleFunc("GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview", func(w http.ResponseWriter, r *http.Request) {
 		directory := r.URL.Query().Get("directory")
-		if !g.knownDirectory(r.Context(), directory) {
+		if !g.host.KnownDirectory(r.Context(), directory) {
 			http.Error(w, "choose a recent folder from this node", http.StatusBadRequest)
 			return
 		}
 		value, err := library.Preview(r.Context(), r.PathValue("id"), r.PathValue("revision"), directory)
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("POST /api/library/agentpacks/{id}/revisions/{revision}/restore", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -144,7 +151,7 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
-		if !g.knownDirectory(r.Context(), input.Directory) {
+		if !g.host.KnownDirectory(r.Context(), input.Directory) {
 			http.Error(w, "choose a recent folder from this node", http.StatusBadRequest)
 			return
 		}
@@ -153,7 +160,7 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		libraryResponse(w, map[string]bool{"restored": err == nil}, err)
+		WriteLibraryResponse(w, map[string]bool{"restored": err == nil}, err)
 	})
 }
 
@@ -186,14 +193,40 @@ func bootstrapLibrary(library LibraryOptions) error {
 	return nil
 }
 
-func libraryResponse(w http.ResponseWriter, value any, err error) {
+func WriteLibraryResponse(w http.ResponseWriter, value any, err error) {
 	if errors.Is(err, registry.ErrNotFound) {
 		http.Error(w, "library item not found", http.StatusNotFound)
 		return
 	}
 	if err != nil {
-		badRequest(w, err.Error())
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	network.WriteJSON(w, value)
+}
+
+// ApplyLibraryChanges materializes project packs before merging their replicated Library heads.
+func (g *Service) ApplyLibraryChanges(ctx context.Context, tables map[string]bool) {
+	if g.library == nil {
+		return
+	}
+	for table := range tables {
+		if !strings.HasPrefix(table, "registry_") {
+			continue
+		}
+		g.ReconcileProjectPacks(ctx)
+		err := g.library.MergeHeads()
+		if err == nil {
+			_, err = g.library.CollectGarbage()
+		}
+		if err != nil {
+			_, event := obs.Start(ctx, "sync.pull", "merge library")
+			event.Fail(err)
+			event.End()
+		}
+		break
+	}
+	if tables["project_packs"] || tables["registry_heads"] || tables["registry_objects"] {
+		g.ReconcileProjectPacks(ctx)
+	}
 }

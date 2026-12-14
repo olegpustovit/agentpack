@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"bytes"
@@ -17,11 +17,11 @@ import (
 
 const draftReviewLimit = 64 << 20
 
-func (g *Gateway) registerLibraryDrafts(mux routeRegistrar) {
-	store := g.options.Library.Store
+func (g *Service) registerLibraryDrafts(mux libraryRegistrar, inspect draftInspector) {
+	store := g.library
 	mux.HandleFunc("GET /api/library/drafts", func(w http.ResponseWriter, r *http.Request) {
 		value, err := store.ListDrafts()
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("POST /api/library/drafts", func(w http.ResponseWriter, r *http.Request) {
 		var input registry.DraftInput
@@ -29,39 +29,39 @@ func (g *Gateway) registerLibraryDrafts(mux routeRegistrar) {
 			return
 		}
 		value, err := store.SaveDraft(input)
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("DELETE /api/library/drafts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		err := store.DeleteDraft(r.PathValue("id"))
-		libraryResponse(w, map[string]bool{"discarded": err == nil}, err)
+		WriteLibraryResponse(w, map[string]bool{"discarded": err == nil}, err)
 	})
 	mux.HandleFunc("POST /api/library/drafts/{id}/review", func(w http.ResponseWriter, r *http.Request) {
 		draft, err := store.GetDraft(r.PathValue("id"))
 		if err != nil {
-			libraryResponse(w, nil, err)
+			WriteLibraryResponse(w, nil, err)
 			return
 		}
-		state, stateErr := g.currentDraftState(r.Context(), draft)
+		state, stateErr := g.currentDraftState(r.Context(), draft, inspect)
 		value, err := store.RevalidateDraft(draft.ID, state)
 		if stateErr != nil {
 			value.Ready = false
 			value.Reason = stateErr.Error()
 		}
-		libraryResponse(w, value, err)
+		WriteLibraryResponse(w, value, err)
 	})
 	mux.HandleFunc("POST /api/library/draft-state", func(w http.ResponseWriter, r *http.Request) {
 		var draft registry.Draft
 		if !network.ReadJSON(w, r, &draft) {
 			return
 		}
-		value, err := g.localDraftState(r.Context(), draft)
-		libraryResponse(w, value, err)
+		value, err := g.localDraftState(r.Context(), draft, inspect)
+		WriteLibraryResponse(w, value, err)
 	})
 }
 
-func (g *Gateway) localDraftState(ctx context.Context, draft registry.Draft) (registry.DraftState, error) {
+func (g *Service) localDraftState(ctx context.Context, draft registry.Draft, inspect draftInspector) (registry.DraftState, error) {
 	state := registry.DraftState{Reachable: true}
-	if !g.knownDirectory(ctx, draft.Directory) {
+	if !g.host.KnownDirectory(ctx, draft.Directory) {
 		return state, nil
 	}
 	identity, err := network.FolderIdentity(draft.Directory)
@@ -73,19 +73,19 @@ func (g *Gateway) localDraftState(ctx context.Context, draft registry.Draft) (re
 		return state, nil
 	}
 	identity = draft.FolderIdentity // the registry compares the recorded form exactly
-	if g.options.Library.DraftState == nil {
+	if inspect == nil {
 		return state, errors.New("draft review is unavailable on this node")
 	}
-	state, err = g.options.Library.DraftState(ctx, draft)
+	state, err = inspect(ctx, draft)
 	state.Reachable, state.FolderIdentity = true, identity
 	return state, err
 }
 
-func (g *Gateway) currentDraftState(ctx context.Context, draft registry.Draft) (registry.DraftState, error) {
+func (g *Service) currentDraftState(ctx context.Context, draft registry.Draft, inspect draftInspector) (registry.DraftState, error) {
 	if draft.Node == "local" {
-		return g.localDraftState(ctx, draft)
+		return g.localDraftState(ctx, draft, inspect)
 	}
-	target, err := g.tailnetTarget(ctx, draft.Node)
+	target, err := g.host.TailnetTarget(ctx, draft.Node)
 	if err != nil {
 		return registry.DraftState{}, nil
 	}

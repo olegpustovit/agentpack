@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -43,7 +44,7 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 		t.Fatalf("pending join was claimable: %v %v", won, err)
 	}
 	origin, _ := url.Parse("http://joining.local")
-	joining := &Gateway{auth: auth, store: auth.store, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("j", 64)}, options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
+	joining := &Gateway{auth: auth, store: auth.store, origin: origin, local: network.NodeRecord{Secret: strings.Repeat("j", 64)}, options: GatewayOptions{Home: home, Library: projectartifacts.LibraryOptions{Store: library}}}
 	handler := joining.Handler()
 	request := func(path string, peer bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", origin.String()+path, nil)

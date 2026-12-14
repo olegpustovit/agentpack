@@ -24,10 +24,11 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
+	mcpconfig "github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -48,10 +49,10 @@ type GatewayOptions struct {
 	Packages                 func(context.Context, string) (network.ProjectContents, error)
 	Install                  func(context.Context, string, string, bool, string) error
 	SaveProject              func(context.Context, ProjectSettingsInput) error
-	ReadProjectMCP           func(directory, name string) (registry.MCPServerInput, error)
-	InstallMCP               func(context.Context, string, registry.MCPServerInput, bool) error
+	ReadProjectMCP           func(directory, name string) (mcpconfig.ServerInput, error)
+	InstallMCP               func(context.Context, string, mcpconfig.ServerInput, bool) error
 	Update                   func(ctx context.Context, version string, progress func(UpdatePhase)) error
-	Library                  LibraryOptions
+	Library                  projectartifacts.LibraryOptions
 	Assets                   http.Handler
 	Version                  string
 	UIBuildID                string
@@ -393,7 +394,7 @@ func (g *Gateway) buildHandler() http.Handler {
 				authFailure(w, r, "account state unavailable", err)
 				return
 			}
-			if !hasAccounts && (!g.peer(peer).Mesh || !(r.Method == http.MethodGet && (r.URL.Path == "/api/sync/log" || r.URL.Path == "/api/sync/events" || r.URL.Path == "/api/events"))) {
+			if !hasAccounts && (!g.MeshPeer(peer) || !(r.Method == http.MethodGet && (r.URL.Path == "/api/sync/log" || r.URL.Path == "/api/sync/events" || r.URL.Path == "/api/events"))) {
 				http.Error(w, "waiting for mesh accounts", http.StatusForbidden)
 				return
 			}
@@ -433,7 +434,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerConfig(mux)
 	g.registerSettings(mux)
 	g.registerPush(mux)
-	g.registerLibrary(mux)
+	g.projectsService().RegisterLibrary(mux, g.options.Library)
 	g.projectsService().Register(mux)
 	g.registerRegistryReplication(mux)
 	g.registerStateSync(mux)
@@ -539,7 +540,7 @@ func (g *Gateway) serveRoute(row route, handler http.Handler) http.Handler {
 		}
 		if node := r.URL.Query().Get("node"); node != "" && strings.HasPrefix(r.URL.Path, "/api/") &&
 			row.pattern != "GET /api/sessions/{id}" && !strings.HasPrefix(r.URL.Path, "/api/crew/") &&
-			!(r.Method == http.MethodGet && meshListRoute(r.URL.Path) && (isSessionHistory(r) || g.peer(node).Mesh)) {
+			!(r.Method == http.MethodGet && meshListRoute(r.URL.Path) && (isSessionHistory(r) || g.MeshPeer(node))) {
 			w.Header().Del("Cache-Control") // the peer's Cache-Control passes through unchanged
 			g.tailnet.Proxy(w, r, g.store, g, node)
 			return

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -78,7 +79,7 @@ func TestVaultHistoryServing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return &Gateway{store: store, options: GatewayOptions{Library: LibraryOptions{Store: library}}}
+		return &Gateway{store: store, options: GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}}}
 	}
 	sourceGW := makeGateway(source)
 	relayGW := makeGateway(relay)

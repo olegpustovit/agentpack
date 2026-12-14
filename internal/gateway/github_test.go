@@ -21,7 +21,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -510,7 +509,7 @@ func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
 		steps = append(steps, fmt.Sprintf("install %s %s %v", spec, directory, restart))
 		return nil
 	}
-	g.options.InstallMCP = func(_ context.Context, directory string, server registry.MCPServerInput, restart bool) error {
+	g.options.InstallMCP = func(_ context.Context, directory string, server mcp.ServerInput, restart bool) error {
 		steps = append(steps, fmt.Sprintf("mcp %s %s %v", server.Name, directory, restart))
 		return nil
 	}

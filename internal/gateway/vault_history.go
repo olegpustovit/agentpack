@@ -81,7 +81,7 @@ func (g *Gateway) authorizeVaultHistory(ctx context.Context, peer string, requir
 	if required.Version == 0 {
 		return nil
 	}
-	if verified, _ := ctx.Value(replicaPeerKey{}).(string); verified != peer || !g.peer(peer).Mesh {
+	if verified, _ := ctx.Value(replicaPeerKey{}).(string); verified != peer || !g.MeshPeer(peer) {
 		return errVaultHistoryReader
 	}
 	config, err := mesh.ReadSharingConfig(g.store)
@@ -93,7 +93,7 @@ func (g *Gateway) authorizeVaultHistory(ctx context.Context, peer string, requir
 		probe = mesh.ProbeVaultReaders
 	}
 	readers, err := probe(ctx, config, []string{peer}, replicationVersion)
-	if err != nil || readers[peer] != required || !g.peer(peer).Mesh {
+	if err != nil || readers[peer] != required || !g.MeshPeer(peer) {
 		return errVaultHistoryReader
 	}
 	return nil

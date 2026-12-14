@@ -133,7 +133,7 @@ func TestVaultReadinessCannotSeeEnrollmentBeyondAPartition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := b.Peer("c"); err != nil || !c.Mesh || a.peer("c").Mesh {
+	if c, err := b.Peer("c"); err != nil || !c.Mesh || a.MeshPeer("c") {
 		t.Fatalf("fixture did not create an enrollment visible only to B: %v", err)
 	}
 	if a.vault.writeFence != nil {

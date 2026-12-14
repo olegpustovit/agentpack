@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -20,7 +18,7 @@ import (
 var _ mesh.Host = (*Gateway)(nil)
 
 func (g *Gateway) PeerRoute(method, path string) bool { return peerRoute(method, path) }
-func (g *Gateway) MeshPeer(id string) bool            { return g.peer(id).Mesh }
+func (g *Gateway) MeshPeer(id string) bool            { return mesh.Enrolled(g.options.Library.Store, id, true) }
 func (g *Gateway) Done() <-chan struct{}              { return g.done }
 
 func (g *Gateway) Authenticated(r *http.Request) func() bool {
@@ -53,15 +51,11 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	// The tailnet listener admitted only a verified, allowed identity: pair it on first contact
 	// unless the owner removed it.
 	peer := identity.Node.StableID
-	if !g.peer(peer).Mesh {
-		if err := g.enrollPeer(r.Context(), peer, registry.EnrollOnContact); err != nil {
-			if event := obs.From(r.Context()); event != nil && !errors.Is(err, registry.ErrPeerRemoved) {
-				event.Fail(err)
-			}
-			http.Error(w, "peer is not enrolled", http.StatusForbidden)
-			return
-		}
+	if !mesh.EnrollContact(r.Context(), g.options.Library.Store, peer, g.replicationChanged) {
+		http.Error(w, "peer is not enrolled", http.StatusForbidden)
+		return
 	}
+
 	actor := session.Actor{Kind: "peer", User: identity.UserProfile.LoginName, Node: identity.Node.ComputedName, StableNodeID: identity.Node.StableID}
 	actor.Incarnation = r.Header.Get("X-Agentpack-Incarnation")
 	actor, err := g.forwardedAccount(r.Context(), actor, r.Header.Get("X-Agentpack-User"))
@@ -94,27 +88,6 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	g.Handler().ServeHTTP(w, request)
 }
 
-// autoEnroll pairs every discovered peer the owner has not removed, so starting ap on an allowed tailnet machine is enough to be visible.
-func (g *Gateway) autoEnroll(ctx context.Context, discovered []mesh.Node) {
-	if g.options.Library.Store == nil {
-		return
-	}
-	for _, node := range discovered {
-		if g.peer(node.ID).Mesh {
-			continue
-		}
-		mode := registry.EnrollOnContact
-		if node.Claimed {
-			mode = registry.EnrollDiscoveredOwner
-		}
-		if err := g.enrollPeer(ctx, node.ID, mode); err != nil && !errors.Is(err, registry.ErrPeerRemoved) {
-			_, event := obs.Start(ctx, "mesh", "auto_enroll")
-			event.Fail(err)
-			event.End()
-		}
-	}
-}
-
 // tailnetNodes probes only allowed, online peers learned from the local daemon and pairs new ones.
 func (g *Gateway) tailnetNodes(ctx context.Context) ([]mesh.Node, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -124,7 +97,7 @@ func (g *Gateway) tailnetNodes(ctx context.Context) ([]mesh.Node, error) {
 		return nil, err
 	}
 	discovered, discoveryErr := mesh.Discover(ctx, config)
-	g.autoEnroll(ctx, discovered)
+	mesh.EnrollDiscovered(ctx, g.options.Library.Store, discovered, g.replicationChanged)
 	known, err := g.meshNodes(ctx, discovered)
 	if err != nil {
 		return nil, err
