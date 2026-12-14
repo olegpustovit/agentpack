@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -14,6 +15,16 @@ import (
 
 // Host supplies gateway account policy, checkout and folded-pack operations, and mesh routing.
 type Host struct {
+	AppLifecycle     *sync.Mutex
+	AppSecret        func(context.Context, string, string, string) (string, bool)
+	AppConfigChanged func()
+	IdentifyProject  func(context.Context, string) (key, checkout, definition string, err error)
+	IsLinkedCheckout func(context.Context, string) bool
+	IsMCP            func(context.Context) bool
+	KnownWorktree    func(context.Context, string) bool
+	PromotePack      func(context.Context, string, string) error
+	WithinCheckout   func(string, string) bool
+
 	KnownDirectory     func(context.Context, string) bool
 	Install            func(context.Context, string, string, bool, string) error
 	ReloadError        error
@@ -46,6 +57,7 @@ func New(home string, store *state.Store, library *registry.Store, host Host) *S
 func (g *Service) Register(mux interface {
 	HandleFunc(string, func(http.ResponseWriter, *http.Request))
 }) {
+	g.registerProjectApps(mux)
 	mux.HandleFunc("POST /api/packages", g.serveInstallPackage)
 	mux.HandleFunc("GET /api/projects/artifacts", g.serveProjectArtifacts)
 	mux.HandleFunc("POST /api/projects/artifacts/extract", g.serveExtractProjectArtifacts)

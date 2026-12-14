@@ -79,7 +79,7 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 				t.Fatalf("discovery = %+v, %v", items, err)
 			}
 			mux := http.NewServeMux()
-			g.registerProjectArtifacts(mux)
+			g.projectsService().Register(mux)
 			call := func(method, path string, input map[string]any, status int, out any) {
 				t.Helper()
 				body, err := json.Marshal(input)

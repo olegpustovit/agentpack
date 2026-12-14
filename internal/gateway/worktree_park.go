@@ -360,7 +360,7 @@ func (g *Gateway) park(ctx context.Context, root string) error {
 	}
 	g.appLifecycle.Lock()
 	defer g.appLifecycle.Unlock()
-	if err := g.stopAppsIn(ctx, root); err != nil {
+	if err := g.projectsService().StopAppsIn(ctx, root); err != nil {
 		event.Fail(err)
 		return err
 	}
@@ -647,7 +647,7 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 		branch := status.Branch
 		g.appLifecycle.Lock()
 		defer g.appLifecycle.Unlock()
-		if err := g.stopAppsIn(ctx, top); err != nil {
+		if err := g.projectsService().StopAppsIn(ctx, top); err != nil {
 			obs.From(ctx).Fail(err)
 			return
 		}

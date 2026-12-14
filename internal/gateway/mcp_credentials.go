@@ -708,11 +708,7 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 // matched to the owner's one connection providing the name), so a secret the owner added reaches
 // agents in the projects that ask for it. A folder that is no project simply has none.
 func (g *Gateway) addProjectSecrets(ctx context.Context, info session.SessionInfo, secrets *network.AgentSecrets) {
-	project, err := g.loadAppProject(ctx, info.Directory)
-	if err != nil {
-		return
-	}
-	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
+	values, err := g.projectsService().AgentEnvironment(ctx, info)
 	if err != nil {
 		_, event := obs.Start(ctx, "gateway", "project_agent_env")
 		event.Set("session_id", info.ID)

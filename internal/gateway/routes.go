@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/hex"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"net/http"
 	"net/url"
 	"strings"
@@ -231,14 +232,14 @@ var routeTable = append([]route{
 	{pattern: "POST /api/packages", peer: peerWrite},
 	{pattern: "DELETE /api/packages", peer: peerWrite},
 	{pattern: "GET /api/projects", peer: peerRead},
-	{pattern: "GET " + appRoutes, peer: peerRead},
-	{pattern: "PUT " + appRoutes + "/{name}", peer: peerWrite},
-	{pattern: "PUT " + appEnvRoutes + "/{name}", peer: peerWrite},
-	{pattern: "PUT " + appEnvRoutes + "/{name}/binding", peer: peerWrite},
-	{pattern: "POST " + appRoutes + "/{name}/start", peer: peerWrite, timeout: timeoutLong},
-	{pattern: "POST " + appRoutes + "/{name}/stop", peer: peerWrite, timeout: timeoutLong},
-	{pattern: "GET " + appRoutes + "/{name}/instance", peer: peerRead, noETag: true},
-	{pattern: "GET " + appRoutes + "/{name}/logs", peer: peerRead, noETag: true},
+	{pattern: "GET " + projectartifacts.AppsPath, peer: peerRead},
+	{pattern: "PUT " + projectartifacts.AppsPath + "/{name}", peer: peerWrite},
+	{pattern: "PUT " + projectartifacts.AppEnvPath + "/{name}", peer: peerWrite},
+	{pattern: "PUT " + projectartifacts.AppEnvPath + "/{name}/binding", peer: peerWrite},
+	{pattern: "POST " + projectartifacts.AppsPath + "/{name}/start", peer: peerWrite, timeout: timeoutLong},
+	{pattern: "POST " + projectartifacts.AppsPath + "/{name}/stop", peer: peerWrite, timeout: timeoutLong},
+	{pattern: "GET " + projectartifacts.AppsPath + "/{name}/instance", peer: peerRead, noETag: true},
+	{pattern: "GET " + projectartifacts.AppsPath + "/{name}/logs", peer: peerRead, noETag: true},
 	{pattern: "GET " + network.AppEnvironmentPath, policy: cli, noETag: true},
 	{pattern: "POST /api/projects/pack", policy: owner, peer: peerWrite, timeout: timeoutLong},
 	{pattern: "DELETE /api/projects/checkouts", policy: owner, peer: peerWrite, timeout: timeoutLong},

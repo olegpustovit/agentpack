@@ -3,13 +3,28 @@ package gateway
 import (
 	"context"
 	"io"
+	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 )
 
-func (g *Gateway) registerProjectArtifacts(mux routeRegistrar) {
-	projectartifacts.New(g.options.Home, g.store, g.options.Library.Store, projectartifacts.Host{
-		KnownDirectory: g.knownDirectory,
+func (g *Gateway) projectsService() *projectartifacts.Service {
+	return projectartifacts.New(g.options.Home, g.store, g.options.Library.Store, projectartifacts.Host{
+		KnownDirectory:   g.knownDirectory,
+		AppLifecycle:     &g.appLifecycle,
+		AppSecret:        g.appSecret,
+		AppConfigChanged: func() { g.emitEvent(eventMessage{Topic: "state", Tables: []string{"project_app_configs"}}) },
+		IdentifyProject: func(ctx context.Context, directory string) (string, string, string, error) {
+			return packIdentity(ctx, g.store, directory)
+		},
+		IsLinkedCheckout: func(ctx context.Context, checkout string) bool {
+			entries, err := listWorktrees(ctx, checkout)
+			return err == nil && len(entries) > 0 && filepath.Clean(entries[0].path) != checkout
+		},
+		IsMCP:          func(ctx context.Context) bool { return callerOf(ctx) == callerMCP },
+		KnownWorktree:  g.knownWorktree,
+		PromotePack:    g.promoteLocalPack,
+		WithinCheckout: withinCheckout,
 		Install: func(ctx context.Context, directory, spec string, restart bool, preview string) error {
 			return g.options.Install(ctx, directory, spec, restart, preview)
 		},
@@ -44,5 +59,5 @@ func (g *Gateway) registerProjectArtifacts(mux routeRegistrar) {
 			return runGitInput(ctx, gitTimeout, dir, env, input, args...)
 		},
 		Fail: fail,
-	}).Register(mux)
+	})
 }

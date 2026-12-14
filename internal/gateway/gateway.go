@@ -232,7 +232,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		return err
 	}
 	gateway.reapStoppedChats(ctx)
-	gateway.reapAppWorkers(ctx)
+	gateway.projectsService().ReapAppWorkers(ctx)
 	gateway.endLeftoverStarts(ctx)
 	gateway.mcp, err = mcp.New(store, options.Home, origin.String(), gateway)
 	if err != nil {
@@ -436,7 +436,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerSettings(mux)
 	g.registerPush(mux)
 	g.registerLibrary(mux)
-	g.registerProjectArtifacts(mux)
+	g.projectsService().Register(mux)
 	g.registerRegistryReplication(mux)
 	g.registerStateSync(mux)
 	g.registerCacheTransfer(mux)
@@ -463,7 +463,6 @@ func (g *Gateway) routes() routeMux {
 	g.registerSessionStreams(mux)
 	g.registerExec(mux)
 	g.registerProjects(mux)
-	g.registerProjectApps(mux)
 	g.registerGatewayLifecycle(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,18 +28,18 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	h := g.Handler()
 	checkout := gitRepo(t)
 	directory := "?directory=" + url.QueryEscape(checkout)
-	if r := browserRequest(t, h, origin.String(), other, http.MethodGet, appRoutes+directory, nil); r.Code != 404 {
+	if r := browserRequest(t, h, origin.String(), other, http.MethodGet, projectartifacts.AppsPath+directory, nil); r.Code != 404 {
 		t.Fatalf("non-owner app list status=%d", r.Code)
 	}
 	define := map[string]any{"directory": checkout, "app": map[string]any{"run": "echo demo"}}
-	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appRoutes+"/demo", define); r.Code != 200 {
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, projectartifacts.AppsPath+"/demo", define); r.Code != 200 {
 		t.Fatalf("define status=%d body=%s", r.Code, r.Body.String())
 	}
 	secret := map[string]any{"directory": checkout, "entry": map[string]any{"secret": true}}
-	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appEnvRoutes+"/TOKEN", secret); r.Code != 200 || !strings.Contains(r.Body.String(), "next") {
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, projectartifacts.AppEnvPath+"/TOKEN", secret); r.Code != 200 || !strings.Contains(r.Body.String(), "next") {
 		t.Fatalf("declare status=%d body=%s", r.Code, r.Body.String())
 	}
-	if r := browserRequest(t, h, origin.String(), owner, http.MethodPost, appRoutes+"/demo/start", map[string]any{"directory": checkout}); r.Code != 409 {
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPost, projectartifacts.AppsPath+"/demo/start", map[string]any{"directory": checkout}); r.Code != 409 {
 		t.Fatalf("unbound start status=%d", r.Code)
 	}
 	value := "fixture-vault-value"
@@ -50,10 +51,10 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appEnvRoutes+"/TOKEN/binding", map[string]any{"directory": checkout, "credential_id": id}); r.Code != 200 || strings.Contains(r.Body.String(), value) {
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, projectartifacts.AppEnvPath+"/TOKEN/binding", map[string]any{"directory": checkout, "credential_id": id}); r.Code != 200 || strings.Contains(r.Body.String(), value) {
 		t.Fatalf("bind status=%d", r.Code)
 	}
-	if r := browserRequest(t, h, origin.String(), owner, http.MethodGet, appRoutes+directory, nil); r.Code != 200 || !strings.Contains(r.Body.String(), "\"bound\":true") || strings.Contains(r.Body.String(), value) {
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodGet, projectartifacts.AppsPath+directory, nil); r.Code != 200 || !strings.Contains(r.Body.String(), "\"bound\":true") || strings.Contains(r.Body.String(), value) {
 		t.Fatalf("list status=%d", r.Code)
 	}
 	ctx := t.Context()
@@ -65,12 +66,12 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT incarnation FROM users WHERE email=?", testBrowserEmail).Scan(&accountID); err != nil {
 		t.Fatal(err)
 	}
-	project, err := g.resolveAppProject(ctx, checkout)
+	key, root, _, err := packIdentity(ctx, g.store, checkout)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run := network.NewSessionID()
-	row := state.AppInstance{NodeID: node, Directory: project.checkout, ProjectKey: project.key, RunID: run, Name: "demo", State: "starting", AccountID: accountID}
+	row := state.AppInstance{NodeID: node, Directory: root, ProjectKey: key, RunID: run, Name: "demo", State: "starting", AccountID: accountID}
 	if ok, err := g.store.ClaimApp(ctx, row, "", false); err != nil || !ok {
 		t.Fatalf("claim=%v err=%v", ok, err)
 	}
@@ -118,7 +119,7 @@ func TestLostAppWorkerKeepsLastSafeTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(dir, "tail.json"), "{\"text\":\"safe tail\",\"truncated\":false}")
-	g.reapAppWorkers(ctx)
+	g.projectsService().ReapAppWorkers(ctx)
 	a, err := g.store.LocalAppRun(ctx, row.RunID)
 	if err != nil || a.State != "failed" || a.ErrorCode != "worker_lost" {
 		t.Fatalf("lost app state=%s code=%s err=%v", a.State, a.ErrorCode, err)
@@ -158,7 +159,7 @@ func TestStopRecoversAppWhoseWorkerIsGone(t *testing.T) {
 	if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: row.RunID, PID: os.Getpid(), Address: address, Secret: network.RandomToken()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.stopAppsIn(ctx, row.Directory); err != nil {
+	if err := g.projectsService().StopAppsIn(ctx, row.Directory); err != nil {
 		t.Fatalf("worktree removal blocked by a dead worker: %v", err)
 	}
 	a, err := g.store.LocalAppRun(ctx, row.RunID)
