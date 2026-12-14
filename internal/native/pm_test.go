@@ -16,8 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 func TestPMCargoLibrary(t *testing.T) {
@@ -111,15 +109,25 @@ func TestPMCargoLibrary(t *testing.T) {
 
 	root := t.TempDir()
 	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	lock := lockfile.PackLock{Packages: []lockfile.Package{{
-		Module: "github.com/acme/demo/plugins/demo", Kind: lockfile.PackagePlugin,
-		URL: "https://github.com/acme/demo", Owner: "ACME", Repo: "Demo", Path: "plugins/demo", Commit: " ABCDEF ",
-		CacheKey: "eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865", ContentHash: emptyTree,
-	}}}
+	lock := []byte(`lockfile_version = 3
+
+[[packages]]
+module = "github.com/acme/demo/plugins/demo"
+kind = "plugin"
+url = "https://github.com/acme/demo"
+owner = "ACME"
+repo = "Demo"
+path = "plugins/demo"
+commit = " ABCDEF "
+cache_key = "eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865"
+content_hash = "` + emptyTree + `"
+`)
+	encode := func() ([]byte, error) { return lock, nil }
+
 	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
 		t.Fatalf("empty tree digest = %q, %v; want %q", digest, err, emptyTree)
 	}
-	if !CheckLockEntries(lock) {
+	if !CheckLock(encode) {
 		t.Fatal("libap_pm did not accept the valid lock")
 	}
 	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
@@ -171,17 +179,17 @@ func TestPMCargoLibrary(t *testing.T) {
 		t.Fatalf("ResolveEdge = %d, %t; want repin", action, ok)
 	}
 
-	lock.Packages[0].Commit = "123456"
-	if CheckLockEntries(lock) {
+	if CheckLock(func() ([]byte, error) {
+		return []byte(strings.Replace(string(lock), " ABCDEF ", "123456", 1)), nil
+	}) {
 		t.Fatal("libap_pm accepted a changed commit with the old cache key")
 	}
-	lock.Packages[0].Commit = " ABCDEF "
 
 	call := pm.call
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
 		defer func() { pm.call = call }()
-		checkPMFallback(t, lock, root, emptyTree)
+		checkPMFallback(t, encode, root, emptyTree)
 	})
 	t.Run("legacy capability mask", func(t *testing.T) {
 		info := pm.info
@@ -197,7 +205,7 @@ func TestPMCargoLibrary(t *testing.T) {
 		if digest, err := TreeDigest(emptyRoot); err != nil || digest != emptyTree {
 			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
 		}
-		if !CheckLockEntries(lock) {
+		if !CheckLock(encode) {
 			t.Fatal("legacy lock check was skipped")
 		}
 		if checked, matched := VerifyPackage(emptyRoot, emptyTree); !checked || !matched {
@@ -207,23 +215,23 @@ func TestPMCargoLibrary(t *testing.T) {
 	})
 	t.Run("forced Go", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_PM", "go")
-		checkPMFallback(t, lock, root, emptyTree)
+		checkPMFallback(t, encode, root, emptyTree)
 	})
 	t.Run("missing library", func(t *testing.T) {
 		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
 		processPM = findPM
 		defer func() { processPM = func() *pmLibrary { return pm } }()
-		checkPMFallback(t, lock, root, emptyTree)
+		checkPMFallback(t, encode, root, emptyTree)
 	})
 }
 
-func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string) {
+func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected string) {
 	t.Helper()
 	if got, err := TreeDigest(root); err != nil || got != "" {
 		t.Fatalf("TreeDigest = %q, %v; want fallback", got, err)
 	}
-	if CheckLockEntries(lock) {
-		t.Fatal("CheckLockEntries accepted the lock without falling back")
+	if CheckLock(encode) {
+		t.Fatal("CheckLock accepted the lock without falling back")
 	}
 	checkOptionalPMFallback(t, root)
 	if checked, matched := VerifyPackage(root, expected); checked || matched {

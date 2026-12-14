@@ -103,7 +103,17 @@ func (err *LockEntryError) Summary() string {
 // A plugin entry with a URL but no pins was written by the Rust-era tool;
 // it is refused rather than pinned again behind the user's back.
 func CheckLockEntries(lock lockfile.PackLock) error {
-	if native.CheckLockEntries(lock) {
+	if len(lock.Packages) != 0 && native.CheckLock(func() ([]byte, error) {
+		for _, pkg := range lock.Packages {
+			// Go and Rust lowercase non-ASCII cache identities differently.
+			for _, field := range [...]string{pkg.Owner, pkg.Repo, pkg.Commit} {
+				if strings.IndexFunc(field, func(r rune) bool { return r > 127 }) >= 0 {
+					return nil, errors.New("non-ASCII lock identity requires Go validation")
+				}
+			}
+		}
+		return lock.Encode()
+	}) {
 		return nil
 	}
 	return CheckLockEntriesGo(lock)

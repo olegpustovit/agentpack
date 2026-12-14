@@ -13,10 +13,10 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 const (
+	pmDigestPrefix    = "sha256-tree-v2:"
 	pmABIMajor        = 1
 	pmOpDigest        = 1
 	pmOpLockCheck     = 2
@@ -72,25 +72,13 @@ func TreeDigest(root string) (string, error) {
 	return pm.digest(root)
 }
 
-// CheckLockEntries reports whether the library accepted the encoded lock.
-// Go handles other results because op 2 cannot identify the offending entry.
-func CheckLockEntries(lock lockfile.PackLock) bool {
-	if len(lock.Packages) == 0 {
-		return false
-	}
+// CheckLock checks an encoded lock. Encode runs only when the native PM is available.
+func CheckLock(encode func() ([]byte, error)) bool {
 	pm := enabledPM()
 	if pm == nil {
 		return false
 	}
-	for _, pkg := range lock.Packages {
-		// Go and Rust lowercase non-ASCII cache identities differently.
-		for _, field := range [...]string{pkg.Owner, pkg.Repo, pkg.Commit} {
-			if strings.IndexFunc(field, func(r rune) bool { return r > 127 }) >= 0 {
-				return false
-			}
-		}
-	}
-	data, err := lock.Encode()
+	data, err := encode()
 	if err != nil {
 		return false
 	}
@@ -292,9 +280,9 @@ func (pm *pmLibrary) digest(root string) (string, error) {
 	case pmUnsupported:
 		return "", nil
 	case pmOK:
-		if output.ptr != nil && output.len == uintptr(len(lockfile.ContentHashPrefix)+64) {
+		if output.ptr != nil && output.len == uintptr(len(pmDigestPrefix)+64) {
 			digest := string(unsafe.Slice(output.ptr, output.len))
-			if strings.HasPrefix(digest, lockfile.ContentHashPrefix) && lockfile.ValidContentHash(digest) {
+			if strings.HasPrefix(digest, pmDigestPrefix) && strings.IndexFunc(digest[len(pmDigestPrefix):], func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }) < 0 {
 				return digest, nil
 			}
 		}
