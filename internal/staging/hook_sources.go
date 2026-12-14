@@ -1,4 +1,4 @@
-package hooks
+package staging
 
 import (
 	"crypto/sha256"
@@ -12,43 +12,44 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-type Seed struct {
+type HookSeed struct {
 	Target harness.Target
 	Path   string
 }
 
-func Collect(projectRoot string, lock lockfile.PackLock, seeds []Seed, effective mode.Effective) (Bundle, error) {
-	var bundle Bundle
+func CollectHooks(projectRoot string, lock lockfile.PackLock, seeds []HookSeed, effective mode.Effective) (hooks.Bundle, error) {
+	var bundle hooks.Bundle
 	for _, seed := range seeds {
 		if !paths.IsRegularFile(seed.Path) {
 			continue
 		}
-		parsed, err := parseSource(SeededNative, "seeded-"+string(seed.Target)+"-user", "", filepath.Dir(seed.Path), seed.Path, filepath.Base(seed.Path))
+		parsed, err := parseSource(hooks.SeededNative, "seeded-"+string(seed.Target)+"-user", "", filepath.Dir(seed.Path), seed.Path, filepath.Base(seed.Path))
 		if err != nil {
-			return Bundle{}, err
+			return hooks.Bundle{}, err
 		}
 		for i := range parsed.Hooks {
-			parsed.Hooks[i].Origin.seedTarget = seed.Target
+			parsed.Hooks[i].Origin.SeedTarget = seed.Target
 		}
 		bundle.Hooks = append(bundle.Hooks, parsed.Hooks...)
 		bundle.Skipped = append(bundle.Skipped, parsed.Skipped...)
 	}
 	plugins := packagesByKind(lock, lockfile.PackagePlugin)
-	if err := collectPackages(plugins, PackPlugin, effective, &bundle); err != nil {
-		return Bundle{}, err
+	if err := collectPackages(plugins, hooks.PackPlugin, effective, &bundle); err != nil {
+		return hooks.Bundle{}, err
 	}
 	skills := packagesByKind(lock, lockfile.PackageSkill)
 	for _, skill := range skills {
 		if skillShadowed(skill, plugins) {
 			continue
 		}
-		if err := collectPackages([]lockfile.Package{skill}, BareSkill, effective, &bundle); err != nil {
-			return Bundle{}, err
+		if err := collectPackages([]lockfile.Package{skill}, hooks.BareSkill, effective, &bundle); err != nil {
+			return hooks.Bundle{}, err
 		}
 	}
 	dotAgents := paths.ProjectDotAgentsDir(projectRoot)
@@ -56,12 +57,12 @@ func Collect(projectRoot string, lock lockfile.PackLock, seeds []Seed, effective
 	if paths.IsRegularFile(dotHooks) {
 		allowed, err := effective.AllowsDotAgentsPath("hooks/hooks.json")
 		if err != nil {
-			return Bundle{}, err
+			return hooks.Bundle{}, err
 		}
 		if allowed {
-			parsed, err := parseSource(DotAgents, "dot-agents", "", dotAgents, dotHooks, "hooks/hooks.json")
+			parsed, err := parseSource(hooks.DotAgents, "dot-agents", "", dotAgents, dotHooks, "hooks/hooks.json")
 			if err != nil {
-				return Bundle{}, err
+				return hooks.Bundle{}, err
 			}
 			bundle.Hooks = append(bundle.Hooks, parsed.Hooks...)
 			bundle.Skipped = append(bundle.Skipped, parsed.Skipped...)
@@ -89,7 +90,7 @@ func Collect(projectRoot string, lock lockfile.PackLock, seeds []Seed, effective
 	return bundle, nil
 }
 
-func collectPackages(packages []lockfile.Package, layer Layer, effective mode.Effective, bundle *Bundle) error {
+func collectPackages(packages []lockfile.Package, layer hooks.Layer, effective mode.Effective, bundle *hooks.Bundle) error {
 	for _, pkg := range packages {
 		if pkg.CacheKey == "" {
 			continue
@@ -107,16 +108,16 @@ func collectPackages(packages []lockfile.Package, layer Layer, effective mode.Ef
 			if !allowed {
 				continue
 			}
-			origin := Origin{Layer: layer, Module: pkg.Module, CacheKey: pkg.CacheKey, SourceRelative: source.relative, SourceRoot: root, SourceFile: source.file, SourceDigest: source.digest, PackageKey: packageKey(pkg.CacheKey, pkg.Module, layer)}
-			var parsed Bundle
-			if source.dialect == CursorDialect {
-				parsed, err = ParseCursor(source.file, source.value, origin)
+			origin := hooks.Origin{Layer: layer, Module: pkg.Module, CacheKey: pkg.CacheKey, SourceRelative: source.relative, SourceRoot: root, SourceFile: source.file, SourceDigest: source.digest, PackageKey: packageKey(pkg.CacheKey, pkg.Module, layer)}
+			var parsed hooks.Bundle
+			if source.dialect == hooks.CursorDialect {
+				parsed, err = hooks.ParseCursor(source.file, source.value, origin)
 			} else {
-				parsed, err = ParseNested(source.file, source.value, origin)
+				parsed, err = hooks.ParseNested(source.file, source.value, origin)
 			}
 			if err != nil {
 				// One unreadable hook file does not take the package down.
-				bundle.skip(origin, source.file, "skipping this hook file: %v", err)
+				bundle.Skip(origin, source.file, "skipping this hook file: %v", err)
 				continue
 			}
 			highest := eventOffset
@@ -141,7 +142,7 @@ func collectPackages(packages []lockfile.Package, layer Layer, effective mode.Ef
 // hookSource is one place a package defines hooks: a file, or an object
 // written inline in a plugin manifest.
 type hookSource struct {
-	dialect  Dialect
+	dialect  hooks.Dialect
 	relative string
 	gate     string
 	file     string
@@ -154,11 +155,11 @@ type hookSource struct {
 // Cursor's and as Claude Code's otherwise, then what each plugin.json declares
 // under hooks, as a path, inline, or an array of them. A file two manifests
 // share is read once, for the first of them.
-func packageSources(root string, pkg lockfile.Package, layer Layer, bundle *Bundle) []hookSource {
+func packageSources(root string, pkg lockfile.Package, layer hooks.Layer, bundle *hooks.Bundle) []hookSource {
 	var sources []hookSource
 	read := make(map[string]bool)
-	origin := Origin{Layer: layer, Module: pkg.Module}
-	file := func(path, relative string, dialect Dialect) {
+	origin := hooks.Origin{Layer: layer, Module: pkg.Module}
+	file := func(path, relative string, dialect hooks.Dialect) {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil || read[resolved] || !paths.IsRegularFile(resolved) {
 			return
@@ -170,20 +171,20 @@ func packageSources(root string, pkg lockfile.Package, layer Layer, bundle *Bund
 			err = json.Unmarshal(data, &value)
 		}
 		if err != nil {
-			bundle.skip(origin, resolved, "skipping this hook file: %v", err)
+			bundle.Skip(origin, resolved, "skipping this hook file: %v", err)
 			return
 		}
 		if dialect == "" {
-			dialect = ClaudeDialect
-			if LooksLikeCursor(value) {
-				dialect = CursorDialect
+			dialect = hooks.ClaudeDialect
+			if hooks.LooksLikeCursor(value) {
+				dialect = hooks.CursorDialect
 			}
 		}
 		digest := sha256.Sum256(data)
 		sources = append(sources, hookSource{dialect: dialect, relative: relative, gate: relative, file: resolved, value: value, digest: hex.EncodeToString(digest[:])})
 	}
 	file(filepath.Join(root, "hooks", "hooks.json"), "hooks/hooks.json", "")
-	dialects := map[string]Dialect{"omp": ClaudeDialect, "claude": ClaudeDialect, "cursor": CursorDialect, "codex": CodexDialect}
+	dialects := map[string]hooks.Dialect{"omp": hooks.ClaudeDialect, "claude": hooks.ClaudeDialect, "cursor": hooks.CursorDialect, "codex": hooks.CodexDialect}
 	for _, manifest := range cache.ReadPluginManifests(root) {
 		dialect := dialects[manifest.Vendor]
 		paths, inline := manifest.Declared("hooks")
@@ -195,7 +196,7 @@ func packageSources(root string, pkg lockfile.Package, layer Layer, bundle *Bund
 		for _, declared := range paths {
 			resolved, err := cache.ResolveInside(root, declared)
 			if err != nil {
-				bundle.skip(origin, manifest.Relative, "skipping its hooks: %v", err)
+				bundle.Skip(origin, manifest.Relative, "skipping its hooks: %v", err)
 				continue
 			}
 			file(resolved, strings.TrimPrefix(filepath.ToSlash(declared), "./"), dialect)
@@ -206,15 +207,15 @@ func packageSources(root string, pkg lockfile.Package, layer Layer, bundle *Bund
 				continue
 			}
 			// An inline value is the event map itself, without the wrapper a file has.
-			if object, ok := asObject(events); ok {
-				if _, wrapped := asObject(object["hooks"]); !wrapped {
+			if object, ok := events.(map[string]any); ok {
+				if _, wrapped := object["hooks"].(map[string]any); !wrapped {
 					events = map[string]any{"hooks": object}
 				}
 			}
 			manifestPath := filepath.Join(root, filepath.FromSlash(manifest.Relative))
 			data, err := os.ReadFile(manifestPath)
 			if err != nil {
-				bundle.skip(origin, manifestPath, "skipping its hooks: %v", err)
+				bundle.Skip(origin, manifestPath, "skipping its hooks: %v", err)
 				continue
 			}
 			digest := sha256.Sum256(data)
@@ -224,28 +225,28 @@ func packageSources(root string, pkg lockfile.Package, layer Layer, bundle *Bund
 	return sources
 }
 
-func parseSource(layer Layer, module, cacheKey, sourceRoot, sourceFile, sourceRelative string) (Bundle, error) {
+func parseSource(layer hooks.Layer, module, cacheKey, sourceRoot, sourceFile, sourceRelative string) (hooks.Bundle, error) {
 	data, err := os.ReadFile(sourceFile)
 	if err != nil {
-		return Bundle{}, err
+		return hooks.Bundle{}, err
 	}
 	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
-		return Bundle{}, fmt.Errorf("parse %s: %w", sourceFile, err)
+		return hooks.Bundle{}, fmt.Errorf("parse %s: %w", sourceFile, err)
 	}
 	digest := sha256.Sum256(data)
-	origin := Origin{Layer: layer, Module: module, CacheKey: cacheKey, SourceRelative: sourceRelative, SourceRoot: sourceRoot, SourceFile: sourceFile, SourceDigest: hex.EncodeToString(digest[:]), PackageKey: packageKey(cacheKey, module, layer)}
-	if layer == SeededNative {
-		return ParseCodex(sourceFile, value, origin)
+	origin := hooks.Origin{Layer: layer, Module: module, CacheKey: cacheKey, SourceRelative: sourceRelative, SourceRoot: sourceRoot, SourceFile: sourceFile, SourceDigest: hex.EncodeToString(digest[:]), PackageKey: packageKey(cacheKey, module, layer)}
+	if layer == hooks.SeededNative {
+		return hooks.ParseCodex(sourceFile, value, origin)
 	}
-	return ParseNested(sourceFile, value, origin)
+	return hooks.ParseNested(sourceFile, value, origin)
 }
 
-func packageKey(cacheKey, module string, layer Layer) string {
+func packageKey(cacheKey, module string, layer hooks.Layer) string {
 	if cacheKey != "" {
 		return cacheKey
 	}
-	prefix := map[Layer]string{SeededNative: "seeded", PackPlugin: "plugin", BareSkill: "skill", DotAgents: "dot-agents"}[layer]
+	prefix := map[hooks.Layer]string{hooks.SeededNative: "seeded", hooks.PackPlugin: "plugin", hooks.BareSkill: "skill", hooks.DotAgents: "dot-agents"}[layer]
 	return prefix + "-" + paths.Dashed(module)
 }
 

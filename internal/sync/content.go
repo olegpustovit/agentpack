@@ -18,7 +18,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
-	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
@@ -192,7 +191,7 @@ func selectedContent(definitionRoot, workspace string, project *manifest.Manifes
 	if err != nil {
 		return "", nil, err
 	}
-	bundle, err := hooks.Collect(workspace, lock, nil, effective)
+	bundle, err := staging.CollectHooks(workspace, lock, nil, effective)
 	if err != nil {
 		return "", nil, err
 	}

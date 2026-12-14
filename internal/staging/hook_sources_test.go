@@ -1,4 +1,4 @@
-package hooks
+package staging
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mode"
 )
@@ -25,14 +26,14 @@ func TestCollectOrdersLayersAndShadowsSkills(t *testing.T) {
 	skillRoot, _ := cache.EntryDir(skill.CacheKey)
 	writeHookFile(t, filepath.Join(skillRoot, "hooks", "hooks.json"), nestedCommand("shadowed"))
 	writeHookFile(t, filepath.Join(project, ".agents", "hooks", "hooks.json"), nestedCommand("dot"))
-	bundle, err := Collect(project, lockfile.PackLock{Packages: []lockfile.Package{skill, plugin}}, []Seed{{harness.Codex, seed}}, mode.ImplicitEffective())
+	bundle, err := CollectHooks(project, lockfile.PackLock{Packages: []lockfile.Package{skill, plugin}}, []HookSeed{{harness.Codex, seed}}, mode.ImplicitEffective())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bundle.Hooks) != 3 {
 		t.Fatalf("hooks = %#v", bundle.Hooks)
 	}
-	want := []Layer{SeededNative, PackPlugin, DotAgents}
+	want := []hooks.Layer{hooks.SeededNative, hooks.PackPlugin, hooks.DotAgents}
 	for index, layer := range want {
 		if bundle.Hooks[index].Origin.Layer != layer {
 			t.Fatalf("layers = %#v", bundle.Hooks)
@@ -53,41 +54,9 @@ func TestCollectHonorsSpecificModeSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := Collect(project, lockfile.PackLock{Packages: []lockfile.Package{pkg}}, nil, effective)
+	bundle, err := CollectHooks(project, lockfile.PackLock{Packages: []lockfile.Package{pkg}}, nil, effective)
 	if err != nil || len(bundle.Hooks) != 1 {
 		t.Fatalf("bundle = %#v, %v", bundle, err)
-	}
-}
-
-func TestStageOriginPackagesFiltersAssetsWithoutFollowingSymlinks(t *testing.T) {
-	source, target := t.TempDir(), t.TempDir()
-	writeHookFile(t, filepath.Join(source, "hooks", "hooks.json"), nestedCommand("run"))
-	writeHookFile(t, filepath.Join(source, "scripts", "run.sh"), "echo run")
-	if err := os.Symlink(filepath.Join(source, "scripts", "run.sh"), filepath.Join(source, "link.sh")); err != nil {
-		t.Fatal(err)
-	}
-	effective, err := mode.NewEffective("minimal", mode.Definition{Base: mode.BaseNone, Enable: []string{"package-path:github.com/acme/repo:hooks/hooks.json"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := Origin{Layer: PackPlugin, Module: "github.com/acme/repo", PackageKey: "pkg", SourceRoot: source, SourceRelative: "hooks/hooks.json"}
-	bundle := Bundle{Hooks: []Hook{{Origin: origin}}}
-	roots, files, err := PlanOriginPackages(bundle, harness.Cursor, target, effective)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ApplyTargetPlan(TargetPlan{Files: files}); err != nil {
-		t.Fatal(err)
-	}
-	root := roots["pkg"]
-	if _, err := os.Stat(filepath.Join(root, "hooks", "hooks.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "scripts", "run.sh")); !os.IsNotExist(err) {
-		t.Fatalf("script should be filtered: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, "link.sh")); !os.IsNotExist(err) {
-		t.Fatalf("symlink should not be copied: %v", err)
 	}
 }
 
@@ -120,7 +89,7 @@ func TestCollectReadsEveryHookLocationAndSurvivesABrokenOne(t *testing.T) {
 	brokenRoot, _ := cache.EntryDir(broken.CacheKey)
 	writeHookFile(t, filepath.Join(brokenRoot, "hooks", "hooks.json"), `{"hooks":{"Stop":"not a list"}}`)
 
-	bundle, err := Collect(t.TempDir(), lockfile.PackLock{Packages: []lockfile.Package{pkg, broken}}, nil, mode.ImplicitEffective())
+	bundle, err := CollectHooks(t.TempDir(), lockfile.PackLock{Packages: []lockfile.Package{pkg, broken}}, nil, mode.ImplicitEffective())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +110,7 @@ func TestCollectReadsEveryHookLocationAndSurvivesABrokenOne(t *testing.T) {
 	}
 	specs := make(map[string]bool)
 	for _, hook := range bundle.Hooks {
-		path := SpecPath(harness.Claude, "/staged", hook)
+		path := hooks.SpecPath(harness.Claude, "/staged", hook)
 		if specs[path] {
 			t.Fatalf("two hooks of one package share the spec file %s", path)
 		}
@@ -167,7 +136,7 @@ func TestCollectReadsACodexPluginsRootHooksFile(t *testing.T) {
 	root, _ := cache.EntryDir(pkg.CacheKey)
 	writeHookFile(t, filepath.Join(root, ".codex-plugin", "plugin.json"), `{"name":"figma","skills":"./skills/"}`)
 	writeHookFile(t, filepath.Join(root, "hooks.json"), nestedCommand("figma"))
-	bundle, err := Collect(t.TempDir(), lockfile.PackLock{Packages: []lockfile.Package{pkg}}, nil, mode.ImplicitEffective())
+	bundle, err := CollectHooks(t.TempDir(), lockfile.PackLock{Packages: []lockfile.Package{pkg}}, nil, mode.ImplicitEffective())
 	if err != nil {
 		t.Fatal(err)
 	}
