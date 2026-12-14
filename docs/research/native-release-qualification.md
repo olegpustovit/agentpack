@@ -141,7 +141,7 @@ bytes cover the operations below. The ABI column describes the candidates at
 | Secrets | 1.0, `0x3` | Authenticated records, Keychain metadata op 5, OAuth refresh and revocation, agent sign-in and Git identity delivery, native and Go envelope interoperability, and installed Go rollback. The baseline reports `0x1` and lacks metadata. |
 | Antigravity | 1.1 | Terminal and ACP launch, login, account and steering plans, published ABI 1.0 and forced Go. |
 | Claude | 1.3 | Launch, login, account and adapter decisions, terminal session lifecycle (op 10), ACP bootstrap (op 11), published ABI 1.0 and forced Go. |
-| Codex | 1.4 | Terminal/ACP plans, auth exit, rollout repair and typed usage, published ABI 1.0 and forced Go. Existing ABI 1.1–1.3 rollback fixture inputs can be supplied for intermediate checks. |
+| Codex | 1.5 | Terminal/ACP plans, auth exit, rollout repair, typed usage and ACP bootstrap (op 12), published ABI 1.0, rebuilt ABI 1.1–1.4 and forced Go. |
 | Cursor | 1.2 | Launch and login, typed extension frame rewriting, published ABI 1.0 and forced Go. |
 | Grok | 1.2 | Launch/login/adapt and strict ACP launch and tool-policy dispatch, published ABI 1.0 and forced Go. Supply the ABI 1.1 fixture for the intermediate rollback check. |
 | OMP | 1.2 | Launch/login/adapt and both steering parity tests, published ABI 1.0 and forced Go. |
@@ -198,6 +198,16 @@ forced-Go stdio subtests must report a pass. The packaged-host discovery test
 invokes op 1 in the Go test process. Claude's op 10 and 11 evidence also comes
 from test processes built from the same product revision. The archived product
 itself installs the pin.
+
+### Codex ABI 1.5 snapshot coverage
+
+Codex uses the same Node 24 setup and verified ancestor builds as Claude.
+It builds the ABI 1.1–1.4 libraries from `b69bde60`, `ff11d6b6`, `e6cbcd28`,
+and `ab51af16`. The candidate fixture requires ACP bootstrap op 12 without
+falling back to op 6. The installed-pin report requires seven `acp_stdio`
+passes from the candidate, four rebuilt libraries, published ABI 1.0 and
+forced Go. Each subprocess checks its staged home and Code Mode settings
+and sends a retry frame through the host adapter.
 
 ## Remaining cutover gates
 

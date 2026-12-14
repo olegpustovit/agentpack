@@ -405,19 +405,19 @@ func TestReleaseQualifiesInstalledPinsOnProductSmokeMatrix(t *testing.T) {
 	}) {
 		t.Fatal("the five installed-pin reports must be retained, including on failure")
 	}
-	const claude = "startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/claude/')"
+	const strictHarness = "(startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/claude/') || startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/codex/'))"
 	checkout := slices.ContainsFunc(smoke.Steps, func(s step) bool {
 		return strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["persist-credentials"] == "false" &&
-			s.With["fetch-depth"] == "${{ "+claude+" && '0' || '1' }}"
+			s.With["fetch-depth"] == "${{ "+strictHarness+" && '0' || '1' }}"
 	})
 	node := slices.IndexFunc(smoke.Steps, func(s step) bool {
-		return strings.HasPrefix(s.Uses, "actions/setup-node@") && s.If == snapshot+" && "+claude && s.With["node-version"] == "24"
+		return strings.HasPrefix(s.Uses, "actions/setup-node@") && s.If == snapshot+" && "+strictHarness && s.With["node-version"] == "24"
 	})
 	qualify := slices.IndexFunc(smoke.Steps, func(s step) bool {
 		return strings.Contains(s.Run, "qualify-product-native.sh --upgrade")
 	})
 	if !checkout || node < 0 || node >= qualify {
-		t.Fatal("Claude snapshot parity needs rollback history and Node before the installed-pin fixture")
+		t.Fatal("Claude and Codex snapshot parity need rollback history and Node before the installed-pin fixture")
 	}
 	if !strings.Contains(workflow.Jobs["publish"].If, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')") ||
 		strings.Contains(workflow.Jobs["native-pin"].If, "workflow_dispatch") {
