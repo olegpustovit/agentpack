@@ -14,8 +14,7 @@ use ap_abi::{
     OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
     OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_SNAPSHOT,
 };
-use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
-use tree::TreeScratch;
+use std::{ffi::c_void, path::Path, ptr, slice};
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -57,7 +56,7 @@ pub unsafe extern "C" fn ap_pm_open(out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    let h = Box::new(Mutex::new(TreeScratch::default()));
+    let h = Box::new(0u8);
     unsafe {
         out.write(Box::into_raw(h).cast());
     }
@@ -199,12 +198,8 @@ pub unsafe extern "C" fn ap_pm_call(
     } else {
         None
     };
-    let scratch = unsafe { &*h.cast::<Mutex<TreeScratch>>() };
-    let Ok(mut scratch) = scratch.lock() else {
-        return ERR_FAILED;
-    };
     if op == OP_PM_STAGE_FILES {
-        return match scratch.stage_files(path) {
+        return match tree::with_scratch(|scratch| scratch.stage_files(path)) {
             Ok(files) => {
                 unsafe { write_output(out, files.into_boxed_slice()) };
                 ERR_OK
@@ -212,7 +207,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Err(_) => ERR_UNSUPPORTED,
         };
     }
-    let Ok(digest) = scratch.digest(path) else {
+    let Ok(digest) = tree::with_scratch(|scratch| scratch.digest(path)) else {
         return ERR_FAILED;
     };
     if let Some(expected) = expected {
@@ -256,7 +251,7 @@ pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_close(h: *mut c_void) {
     if !h.is_null() {
-        drop(unsafe { Box::from_raw(h.cast::<Mutex<TreeScratch>>()) });
+        drop(unsafe { Box::from_raw(h.cast::<u8>()) });
     }
 }
 

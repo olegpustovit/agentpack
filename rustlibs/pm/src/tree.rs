@@ -1,7 +1,9 @@
 use crate::sha256::Sha256;
 use std::{
+    cell::RefCell,
     fs,
     io::{self, Read},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -29,14 +31,41 @@ pub fn tree_files_digest(files: &[TreeFile<'_>]) -> Digest {
     finish(hash)
 }
 
+// Keep capacity per calling thread across short-lived ABI handles.
+thread_local! {
+    static SCRATCH: RefCell<TreeScratch> = RefCell::new(TreeScratch::default());
+}
+
+pub(crate) fn with_scratch<T>(
+    run: impl FnOnce(&mut TreeScratch) -> io::Result<T>,
+) -> io::Result<T> {
+    SCRATCH
+        .try_with(|scratch| {
+            let mut scratch = scratch.try_borrow_mut().map_err(io::Error::other)?;
+            let result = run(&mut scratch);
+            scratch.records.clear();
+            scratch.paths.clear();
+            const RETAIN_BYTES: usize = 128 * 1024;
+            if scratch.records.capacity() > RETAIN_BYTES / std::mem::size_of::<Record>() {
+                scratch.records = Vec::new();
+            }
+            if scratch.paths.capacity() > RETAIN_BYTES {
+                scratch.paths = Vec::new();
+            }
+            result
+        })
+        .map_err(io::Error::other)?
+}
+
 #[derive(Default)]
 pub(crate) struct TreeScratch {
     records: Vec<Record>,
+    paths: Vec<u8>,
     read: Vec<u8>,
 }
 
 struct Record {
-    relative: Vec<u8>,
+    relative: Range<usize>,
     path: PathBuf,
     kind: u8,
     len: u64,
@@ -47,13 +76,20 @@ impl TreeScratch {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.records.clear();
-        walk(root, root, &mut |record, _| {
-            self.records.push(record);
+        walk(root, &mut |path, meta, kind| {
+            let start = self.paths.len();
+            append_relative(&mut self.paths, root, &path);
+            self.records.push(Record {
+                relative: start..self.paths.len(),
+                path,
+                kind,
+                len: meta.len(),
+            });
             Ok(())
         })?;
-        self.records
-            .sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
+        self.records.sort_unstable_by(|a, b| {
+            self.paths[a.relative.clone()].cmp(&self.paths[b.relative.clone()])
+        });
         Ok(())
     }
 
@@ -64,7 +100,7 @@ impl TreeScratch {
             if record.kind == b'l' {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            files.extend_from_slice(&record.relative);
+            files.extend_from_slice(&self.paths[record.relative.clone()]);
             files.push(0);
         }
         Ok(files)
@@ -75,15 +111,16 @@ impl TreeScratch {
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
         for record in &self.records {
+            let relative = &self.paths[record.relative.clone()];
             if record.kind == b'l' {
                 let target = fs::read_link(&record.path)?;
                 let target = target.as_os_str().as_encoded_bytes();
-                header(&mut hash, b'l', &record.relative, target.len() as u64);
+                header(&mut hash, b'l', relative, target.len() as u64);
                 hash.update(target);
                 continue;
             }
             let mut file = fs::File::open(&record.path)?;
-            header(&mut hash, record.kind, &record.relative, record.len);
+            header(&mut hash, record.kind, relative, record.len);
             let mut remaining = record.len;
             while remaining != 0 {
                 let count = remaining.min(self.read.len() as u64) as usize;
@@ -100,16 +137,15 @@ impl TreeScratch {
 }
 
 fn walk(
-    root: &Path,
     dir: &Path,
-    visit: &mut impl FnMut(Record, fs::Metadata) -> io::Result<()>,
+    visit: &mut impl FnMut(PathBuf, fs::Metadata, u8) -> io::Result<()>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
         let path = entry.path();
         if meta.is_dir() {
-            walk(root, &path, visit)?;
+            walk(&path, visit)?;
             continue;
         }
         let kind = if meta.file_type().is_symlink() {
@@ -126,24 +162,19 @@ fn walk(
         } else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        let mut relative = Vec::new();
-        for component in path.strip_prefix(root).unwrap().components() {
-            if !relative.is_empty() {
-                relative.push(b'/');
-            }
-            relative.extend_from_slice(component.as_os_str().as_encoded_bytes());
-        }
-        visit(
-            Record {
-                relative,
-                path,
-                kind,
-                len: meta.len(),
-            },
-            meta,
-        )?;
+        visit(path, meta, kind)?;
     }
     Ok(())
+}
+
+fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
+    let start = output.len();
+    for component in path.strip_prefix(root).unwrap().components() {
+        if output.len() != start {
+            output.push(b'/');
+        }
+        output.extend_from_slice(component.as_os_str().as_encoded_bytes());
+    }
 }
 
 // Mirrors paths.TreeMetadata on Linux. Symlinks and special files use the
@@ -156,11 +187,13 @@ pub(crate) fn stage_snapshot(root: &Path) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut records = Vec::new();
-    walk(root, root, &mut |record, meta| {
+    walk(root, &mut |path, meta, _| {
         if !meta.is_file() {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        records.push((record.relative, meta));
+        let mut relative = Vec::new();
+        append_relative(&mut relative, root, &path);
+        records.push((relative, meta));
         Ok(())
     })?;
     // WalkDir orders siblings by component, then visits each directory's subtree.

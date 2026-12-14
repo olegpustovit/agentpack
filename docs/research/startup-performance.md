@@ -1,5 +1,47 @@
 # Home-workspace startup performance
 
+## Native PM live-digest scratch (2026-12-14)
+
+Linux amd64, Core i9-12900K. The second ABI digest of a 128-file live tree
+used a fresh handle on the same thread. Baseline `8ae0a1eb` allocated 656 times
+and 91,906 bytes. Reusing the record array, relative-path arena and read buffer
+on the calling thread reduced that to 393 allocations and 28,418 bytes. The
+separate in-memory digest still allocates zero bytes.
+
+A counting probe over the same directory shape attributed 258 allocations to
+`DirEntry::path`, 129 to advancing `ReadDir`, and four to creating the two
+iterators. It observed zero in entry metadata and opening the files. The ABI
+also allocates its caller-owned digest result. A zero-allocation live digest
+would need a different directory and path layer. The scratch path drops all
+per-file paths after each operation, retains up to 128 KiB each for records
+and relative-path bytes plus a 32 KiB read buffer, and reopens and reads every
+file on each digest. The allocation test exercises a same-size mutation and
+checks that the earlier digest remains valid across calls and handle closure.
+
+Five samples per arm with alternating order. Times below are medians in ms.
+The digest benchmark hashes 128 regular 4 KiB files across 128 directories.
+The launch timing used release libraries, and the forced Go digest used the
+same cache benchmark binary. The runs show lower allocation volume with no
+throughput gain. The startup samples are local amd64 results.
+
+| Benchmark | Before | After | Forced Go |
+| --- | ---: | ---: | ---: |
+| `BenchmarkTreeDigest`, debug library | 2.309 | 2.421 | 1.078 |
+| `BenchmarkTreeDigest`, release library | 2.061 | 2.101 | 1.078 |
+| `BenchmarkMaterializationHome` | 0.416 | 0.447 | |
+| `BenchmarkCodexSetup/warm` | 0.167 | 0.146 | |
+| `BenchmarkCodexSetup/cold` | 14.939 | 15.279 | |
+| `BenchmarkCodexSetup/warm-packages` | 6.816 | 7.146 | |
+
+Build both revisions with `cargo build --locked --offline -p ap_pm`, adding
+`--release` for release libraries. Build `go test -c ./internal/cache` and
+`go test -c ./internal/sync` once. Alternate absolute library paths through
+`AGENTPACK_LIB_PM`, running each benchmark with `GOMAXPROCS=2` and
+`-test.run='^$'`. Use `-test.bench='^BenchmarkTreeDigest$'` with
+`-test.benchtime=300ms` for debug and `400ms` for release. Use
+`-test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'` with
+`-test.benchtime=20x` for startup. Run `RUST_TEST_NOCAPTURE=1 cargo t -p ap_pm warm_live_digest_rewalks_and_bounds_allocations` for Rust allocation counts.
+
 ## Native PM Phase 1 qualification (2026-12-14)
 
 Linux amd64 (Core i9-12900K), Cargo 1.99.1. Wall times include Cargo startup.

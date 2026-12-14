@@ -98,6 +98,50 @@ fn digest_of_normalized_plugin_is_pinned() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn digest_sorts_raw_paths_across_threads() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, thread};
+
+    let parent = Temp::new();
+    let root = parent.0.join(OsStr::from_bytes(&[255]));
+    let nested = root.join("a");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join(OsStr::from_bytes(&[254])), b"nested").unwrap();
+    fs::write(root.join("a.txt"), b"sibling").unwrap();
+    let expected = tree_files_digest(&[
+        TreeFile {
+            path: b"a.txt",
+            data: b"sibling",
+            executable: false,
+        },
+        TreeFile {
+            path: &[b'a', b'/', 254],
+            data: b"nested",
+            executable: false,
+        },
+    ]);
+    let handle = Handle::new();
+    let address = handle.0 as usize;
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            let root = &root;
+            scope.spawn(move || {
+                let root = buf(root.as_os_str().as_encoded_bytes());
+                let mut out = buf(&[]);
+                unsafe {
+                    assert_eq!(
+                        ap_pm_call(address as *mut c_void, OP_PM_DIGEST, &root, 1, &mut out, 1),
+                        ERR_OK
+                    );
+                    assert_eq!(bytes(&out).unwrap(), expected);
+                    ap_pm_free(out);
+                }
+            });
+        }
+    });
+}
+
 const LOCK: &str = "lockfile_version = 3\n\
 [[packages]]\n\
 kind = 'plugin'\n\
