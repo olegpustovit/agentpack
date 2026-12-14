@@ -85,6 +85,10 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		write(filepath.Join(source, "agents", agentFile), frontmatter+" top level", 0755)
 		write(filepath.Join(source, "agents", name+"-a", "README.md"), "verbatim agent documentation", 0600)
 		write(filepath.Join(source, "agents", name+"-check.md"), "---\ndescription: Check the package\n---\n", 0600)
+		rule := "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+		write(filepath.Join(source, "rules", name+"-a", name+".mdc"), rule, 0755)
+		write(filepath.Join(source, "rules", name+"-z", name+".mdc"), rule+" later", 0600)
+		write(filepath.Join(source, "rules", name+"-check.md"), "---\ndescription: Check the rule\n---\n", 0600)
 		write(filepath.Join(source, "utils", name), "#!/bin/sh\nexit 0\n", 0755)
 		entry := seed(t, source, name, lockfile.PackagePlugin, name == "restore")
 		if name == "restore" {
@@ -129,7 +133,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		StageDigest                                string
 		StagedSkills, StagedPlugins, LocalRestores int
 	}
-	if err := json.Unmarshal(out, &receipt); err != nil || receipt.StagedSkills != 2 || receipt.StagedPlugins != 2 || receipt.LocalRestores != 1 {
+	if err := json.Unmarshal(out, &receipt); err != nil || receipt.StagedSkills != 8 || receipt.StagedPlugins != 2 || receipt.LocalRestores != 1 {
 		t.Fatalf("native plugin receipt = %+v (%v): %s", receipt, err, out)
 	}
 	treeDigest := func(root string) string {
@@ -140,7 +144,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 		return digest
 	}
-	for _, directory := range []string{"skills", "utils", "commands", "agents"} {
+	for _, directory := range []string{"skills", "utils", "commands", "agents", "rules"} {
 		if got, want := treeDigest(filepath.Join(destination, directory)), treeDigest(filepath.Join(goBundle, directory)); got != want {
 			t.Fatalf("%s digest = %s, Go = %s", directory, got, want)
 		}
@@ -151,6 +155,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			filepath.Join("utils", name), filepath.Join("skills", name, "SKILL.md"),
 			filepath.Join("commands", name, "review.MDC"), filepath.Join("commands", name, "README.md"),
 			filepath.Join("agents", agent), filepath.Join("agents", name+"-a", agent), filepath.Join("agents", name+"-z", agent),
+			filepath.Join("rules", name+"-a", name+".mdc"), filepath.Join("skills", name+"-rule", "SKILL.md"), filepath.Join("skills", name+"-rule-2", "SKILL.md"),
 		} {
 			got, err := os.Stat(filepath.Join(destination, relative))
 			want, goErr := os.Stat(filepath.Join(goBundle, relative))
@@ -242,6 +247,20 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "frontmatter in review.md")
 	})
+	t.Run("rule glob array fallback", func(t *testing.T) {
+		source := t.TempDir()
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-rule"}`, 0600)
+		write(filepath.Join(source, "rules", "review.mdc"), "---\ndescription: Check the package\nglobs: [a, b]\n---\nBody", 0600)
+		entry := seed(t, source, "rich-rule", lockfile.PackagePlugin, false)
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		rich := lock
+		rich.Packages = []lockfile.Package{entry}
+		if err := rich.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+		assertFailure(t, 2, "rule frontmatter in review.mdc")
+	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock
 		conflict.Packages = append([]lockfile.Package(nil), lock.Packages...)
@@ -255,6 +274,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 	for _, conflict := range []struct{ name, path string }{
 		{"command subtree ownership conflict", "commands/warm/other.md"},
 		{"flattened agent ownership conflict", "agents/other-team/review-warm.md"},
+		{"converted rule ownership conflict", "rules/other-team/warm-rule.md"},
 	} {
 		t.Run(conflict.name, func(t *testing.T) {
 			source := t.TempDir()

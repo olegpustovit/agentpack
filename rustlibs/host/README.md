@@ -131,10 +131,14 @@ copies retain their nested paths. Plugins also contribute verbatim contents from
 package decisions apply. Each output skill directory and first-level command or
 agent file or subtree has a single package owner.
 
+Canonical `rules/` files remain verbatim and also become Claude skills. The Rust
+profile accepts plain descriptions and names, boolean scope fields, and one
+unquoted glob. Converted skills use Go's collision suffixes within a package.
+
 Exit 2 tells a caller to use Go for older libraries, overlapping output ownership,
 or inputs outside the profile, including linked trees, remote misses, local Git
 ignore rules, declared or harness-prefixed plugin components, hooks,
-rules, MCP, LSP, and workspace `.agents`. Exit 1 is a refusal or operational error.
+rich rule frontmatter, MCP, LSP, and workspace `.agents`. Exit 1 is a refusal or operational error.
 Go still owns the product commands and publication of active harness generations.
 
 The parity command above includes the frozen skill and plugin fixtures. Set

@@ -1,3 +1,5 @@
+mod rules;
+
 use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle, MarkdownKind,
@@ -27,7 +29,8 @@ pub(super) fn stage(
     let mut members = BTreeSet::new();
     let mut artifacts = Vec::new();
     let mut agents = Vec::new();
-    let mut skills = 0;
+    let mut skills = BTreeSet::new();
+    let mut rule_files = Vec::new();
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
@@ -39,12 +42,13 @@ pub(super) fn stage(
         let second = parts.next();
         match (first, second) {
             (
-                "skills" | "commands" | "agents" | "core" | "examples" | "utils" | "matchers",
+                "skills" | "commands" | "agents" | "rules" | "core" | "examples" | "utils"
+                | "matchers",
                 Some(member),
             ) => {
                 members.insert(PathBuf::from(first).join(member));
                 if first == "skills" && parts.next() == Some("SKILL.md") && parts.next().is_none() {
-                    skills += 1;
+                    skills.insert(member.to_owned());
                     artifacts.push((path, MarkdownKind::Skill));
                 }
                 if first == "commands"
@@ -56,8 +60,11 @@ pub(super) fn stage(
                 {
                     agents.push(path.as_path());
                 }
+                if first == "rules" && named_artifact(path.file_name().unwrap().to_str().unwrap()) {
+                    rule_files.push(path.as_path());
+                }
             }
-            ("hooks" | "rules", Some(_))
+            ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
                 ".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp",
@@ -77,10 +84,11 @@ pub(super) fn stage(
     if !agents.is_empty() {
         render_agents(snapshot, module, agents, &mut members)?;
     }
+    rules::project(snapshot, module, rule_files, &mut skills, &mut members)?;
     for member in members {
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
-    Ok(skills)
+    Ok(skills.len())
 }
 
 fn render_agents(

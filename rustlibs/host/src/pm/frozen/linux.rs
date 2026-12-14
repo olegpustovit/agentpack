@@ -727,6 +727,10 @@ fn render_markdown_file(
     let filename = source.file_name().unwrap().to_str().unwrap();
     let rendered = render_markdown(&data, kind, filename)
         .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
+    write_rendered(target, rendered)
+}
+
+fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
     fs::write(target, rendered).map_err(|error| io_error(target, error))?;
     fs::set_permissions(target, fs::Permissions::from_mode(0o644))
         .map_err(|error| io_error(target, error))
