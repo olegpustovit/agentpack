@@ -173,6 +173,99 @@ func TestNativeApplyPersistenceMatchesGo(t *testing.T) {
 	}
 }
 
+func TestNativeArchiveReadsAndPruneRollback(t *testing.T) {
+	lib := stateDBLibrary()
+	if (lib == nil || !lib.archiveReads) && os.Getenv("AGENTPACK_REQUIRE_DB_ARCHIVE_READS") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		t.Fatal("qualification library lacks native archive replication reads")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	origin, worker := bytes.Repeat([]byte{2}, 16), bytes.Repeat([]byte{3}, 16)
+	pk := []byte(`["chat",1]`)
+	const body = `{"seq":1,"text":"newer body ☃"}`
+	prune := Change{Table: "conversation_events", PK: pk, Column: "-1", Value: SQLiteValue{Type: "null", Data: json.RawMessage("null")},
+		ColVersion: 4, DBVersion: 1, SiteID: origin, OriginSeq: 1, Node: "main", Op: "prune"}
+	marker := Change{Table: "sessions", PK: []byte(`["chat"]`), Column: "archived_at", Value: SQLiteValue{Type: "integer", Data: json.RawMessage("10")},
+		ColVersion: 5, DBVersion: 1, SiteID: origin, OriginSeq: 1, Node: "main", Op: "update"}
+	page := []Change{prune, marker}
+	var expected bytes.Buffer
+	enc := json.NewEncoder(&expected)
+	expected.WriteByte('[')
+	for i, change := range page {
+		if i != 0 {
+			expected.WriteByte(',')
+		}
+		crewOK(t, enc.Encode(change))
+	}
+	expected.WriteByte(']')
+	modes := []struct{ name, before, after string }{{"go", "go", "go"}}
+	if lib != nil {
+		modes = []struct{ name, before, after string }{{"native-to-go", "", "go"}, {"go-to-native", "go", ""}}
+	}
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := t.Context()
+			t.Setenv("AGENTPACK_IMPL_DB", mode.before)
+			s := originStore(t, "worker")
+			executeSQL(t, s, "UPDATE sync_meta SET applying=1")
+			executeSQL(t, s, "INSERT INTO sessions(id,node_id,conversation_state) VALUES ('chat','worker','working')")
+			executeSQL(t, s, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,?)", body)
+			executeSQL(t, s, "INSERT INTO event_clock(pk,hlc,node,origin,version) VALUES (?,6,'worker',?,1)", pk, worker)
+			proof, err := json.Marshal(archiveClock{CL: 1, Version: 1, Site: worker, PrunedBy: origin})
+			crewOK(t, err)
+			executeSQL(t, s, "INSERT INTO archive_event_clocks(pk,clock) VALUES (?,?)", pk, string(proof))
+			executeSQL(t, s, "UPDATE sync_meta SET applying=0")
+			if err := s.Replicator().Apply(ctx, page); !errors.Is(err, ErrArchivePending) {
+				t.Fatalf("active local turn must hold the batch: %v", err)
+			}
+			checkRollback := func() {
+				t.Helper()
+				var live, archived, edits, logs, capture int
+				crewOK(t, s.Reader.QueryRow(`SELECT (SELECT count(*) FROM conversation_events),
+					(SELECT archived_at FROM sessions WHERE id='chat'), (SELECT count(*) FROM archive_edits),
+					(SELECT count(*) FROM sync_log), applying FROM sync_meta`).Scan(&live, &archived, &edits, &logs, &capture))
+				cursor, err := s.Replicator().Cursor(ctx, origin)
+				crewOK(t, err)
+				position, err := s.Replicator().Position(ctx, origin)
+				crewOK(t, err)
+				if live != 1 || archived != 0 || edits != 0 || logs != 0 || capture != 0 || cursor != 0 || position != 0 {
+					t.Fatalf("rollback live=%d marker=%d journal=%d log=%d applying=%d cursor=%d position=%d", live, archived, edits, logs, capture, cursor, position)
+				}
+			}
+			checkRollback()
+			executeSQL(t, s, `UPDATE sync_meta SET applying=1; UPDATE sessions SET conversation_state='idle'; UPDATE sync_meta SET applying=0`)
+			executeSQL(t, s, `CREATE TRIGGER reject_prune_cursor BEFORE INSERT ON sync_source_cursors
+				WHEN EXISTS(SELECT 1 FROM archive_edits) AND NOT EXISTS(SELECT 1 FROM conversation_events)
+				BEGIN SELECT RAISE(ABORT,'prune cursor fault'); END`)
+			if rejected, err := s.Replicator().ApplyPage(ctx, page, origin, 1); err == nil || !strings.Contains(err.Error(), "prune cursor fault") {
+				t.Fatalf("expected failure after journal and prune: %v %v", rejected, err)
+			}
+			checkRollback()
+			executeSQL(t, s, "DROP TRIGGER reject_prune_cursor")
+			home := s.home
+			crewOK(t, s.Close())
+			t.Setenv("AGENTPACK_IMPL_DB", mode.after)
+			retry, err := Open(home)
+			crewOK(t, err)
+			defer retry.Close()
+			if rejected, err := retry.Replicator().ApplyPage(ctx, page, origin, 1); err != nil || len(rejected) != 0 {
+				t.Fatalf("retry prune: %v %v", rejected, err)
+			}
+			var live, archived int
+			var preserved, metadata string
+			crewOK(t, retry.Reader.QueryRow(`SELECT (SELECT count(*) FROM conversation_events),
+				(SELECT archived_at FROM sessions WHERE id='chat'),(SELECT body FROM archive_edits),(SELECT edit FROM archive_edits)`).Scan(&live, &archived, &preserved, &metadata))
+			var edit archiveEdit
+			crewOK(t, json.Unmarshal([]byte(metadata), &edit))
+			if live != 0 || archived != 10 || preserved != body || !bytes.Equal(edit.Site, worker) {
+				t.Fatalf("retry live=%d archived=%d preserved=%q edit origin=%x", live, archived, preserved, edit.Site)
+			}
+			if relayed, next, err := retry.Replicator().LogPage(ctx, origin, 0, 1<<20); err != nil || next != 1 || !bytes.Equal(relayed, expected.Bytes()) {
+				t.Fatalf("prune relay changed the wire, next=%d: %v\nreceived %q\nrelayed %q", next, err, expected.Bytes(), relayed)
+			}
+		})
+	}
+}
+
 func TestArchiveJournalAcknowledgementAndRollback(t *testing.T) {
 	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" && os.Getenv("AGENTPACK_LIB_DB") != "" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
 		if lib := stateDBLibrary(); lib == nil || !lib.archiveJournal {

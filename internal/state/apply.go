@@ -522,7 +522,7 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 		if c.Table == "sessions" && c.Column == "archived_at" {
 			if n, ok := c.value.(int64); ok && n > 0 {
 				var active bool
-				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND node_id=`+LocalNodeSQL+` AND ended_at=0 AND conversation_state IN ('working','needs_you'))`, c.keys[0]).Scan(&active)
+				err := tx.QueryRowContext(withApplyOp(ctx, dbReadArchiveGuard), `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND node_id=`+LocalNodeSQL+` AND ended_at=0 AND conversation_state IN ('working','needs_you'))`, c.keys[0]).Scan(&active)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -583,7 +583,7 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 			return true, "", nil
 		}
 		var proof string
-		err := tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", c.PK).Scan(&proof)
+		err := tx.QueryRowContext(withApplyOp(ctx, dbReadArchiveClock), archiveClockReadSQL, c.PK).Scan(&proof)
 		var clock archiveClock
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, "archive prune is missing its proof", nil

@@ -265,6 +265,22 @@ checks that a mismatched incarnation returns no row, and verifies mixed Go
 and Rust rollback and byte-exact relay on retry. The account reset fixture
 covers delayed legacy backfills in both delivery orders.
 
+## Phase 2 archive replication reads (2026-12-14)
+
+DB ABI 1.15 capability bit 25 adds ops 53–55. Within the page transaction,
+the native library reads stored archive proofs, the live body and clock
+needed before a prune, and the active local session guard. The host still
+validates the proof, compares body stamps and hashes, and journals newer
+edits through the existing native write. Older libraries use the Go queries.
+Wire and schema versions stay the same.
+
+The strict fixture verifies that an active local turn blocks the page and
+that a cursor failure after the journal insert and prune rolls back the live
+row, journal, marker, relay log and cursors. It reopens with the other
+backend, retries the prune, and compares the relay with the incoming bytes.
+The live event's origin uses a separate scan buffer so a driver cannot
+overwrite the incoming origin when it reuses destination storage.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

@@ -230,6 +230,15 @@ typedef struct {
    unassigned account, or no rows. The caller uses the creation stamp for
    the tombstone check and field clock while retaining the original wire
    stamp for ranking and relay. Finalize the prepared statement as usual.
+   DB ABI 1.15 capability bit 25 advertises archive reads in the replication
+   writer transaction. Prepare ops 53–55 with an empty buffer, then bind
+   with op 5 and step with op 6. Op 53 accepts the wire key blob and returns
+   its stored archive clock text, if present. Op 54 takes the wire key,
+   decoded session ID and sequence, and returns the live body, HLC, node and
+   origin for a live event with a clock. Op 55 takes a decoded session ID
+   and returns whether a locally owned, unfinished turn blocks archiving.
+   The caller validates archive proof JSON and preserves newer live edits
+   before pruning. Finalize the prepared statements as usual.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

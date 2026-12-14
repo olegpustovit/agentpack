@@ -44,6 +44,12 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
         52 => r#"SELECT creation.hlc,creation.node FROM main.users
                JOIN main.field_clock AS creation ON creation."table"='users' AND creation.pk=? AND creation."column"='-row'
                WHERE email=? AND incarnation='' AND 'legacy:'||hex(json_array(email,created_at))=?"#,
+        53 => "SELECT clock FROM main.archive_event_clocks WHERE pk=?",
+        54 => "SELECT e.body,f.hlc,f.node,f.origin FROM main.conversation_events e
+               JOIN main.event_clock f ON f.pk=? AND NOT f.deleted WHERE e.session_id=? AND e.seq=?",
+        55 => "SELECT EXISTS(SELECT 1 FROM main.sessions WHERE id=?
+               AND node_id=(SELECT node_id FROM main.local_node WHERE id=1) AND ended_at=0
+               AND conversation_state IN ('working','needs_you'))",
         _ => return None,
     })
 }
