@@ -1,4 +1,4 @@
-package state
+package indexdb
 
 import (
 	"os"
@@ -9,7 +9,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-func TestOpenCacheIndexDropsLegacyAndUsesPrivatePlainSQLite(t *testing.T) {
+func TestOpenUsesPrivatePlainSQLite(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	path, err := paths.CacheDBPath()
@@ -19,10 +19,10 @@ func TestOpenCacheIndexDropsLegacyAndUsesPrivatePlainSQLite(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if db, err := OpenCacheIndex(true); err != nil || db != nil {
+	if db, err := Open(true); err != nil || db != nil {
 		t.Fatalf("missing read-only index: %v %v", db, err)
 	}
-	db, err := OpenCacheIndex(false)
+	db, err := Open(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestOpenCacheIndexDropsLegacyAndUsesPrivatePlainSQLite(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("index permissions: %v %v", info, err)
 	}
-	db, err = OpenCacheIndex(true)
+	db, err = Open(true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestOpenCacheIndexDropsLegacyAndUsesPrivatePlainSQLite(t *testing.T) {
 	}
 }
 
-func TestOpenCacheIndexRejectsNonregularDatabase(t *testing.T) {
+func TestOpenRejectsNonregularDatabase(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	path, err := paths.CacheDBPath()
 	if err != nil {
@@ -59,7 +59,7 @@ func TestOpenCacheIndexRejectsNonregularDatabase(t *testing.T) {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenCacheIndex(false); err == nil {
+	if _, err := Open(false); err == nil {
 		t.Fatal("directory accepted as index")
 	}
 	if err := os.Remove(path); err != nil {
@@ -72,7 +72,7 @@ func TestOpenCacheIndexRejectsNonregularDatabase(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Skip(err)
 	}
-	if _, err := OpenCacheIndex(false); err == nil {
+	if _, err := Open(false); err == nil {
 		t.Fatal("symlink accepted as index")
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "untouched" {

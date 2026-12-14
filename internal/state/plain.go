@@ -13,7 +13,7 @@ type PlainOptions struct {
 	Durable bool
 }
 
-// OpenPlain opens a plain SQLite database (archive, cache index, diagnostics) on one
+// OpenPlain opens a plain SQLite database (archive, diagnostics) on one
 // connection. Callers validate the file first.
 func OpenPlain(path string, opts PlainOptions) (*sql.DB, error) {
 	path, err := filepath.Abs(path)

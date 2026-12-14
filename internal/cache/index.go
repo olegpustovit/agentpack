@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
-	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 type EntryRecord struct {
@@ -26,7 +26,7 @@ func UpsertEntry(cacheKey string, record EntryRecord, aliases []string) error {
 	if err != nil {
 		return fmt.Errorf("serialize cache entry: %w", err)
 	}
-	database, err := state.OpenCacheIndex(false)
+	database, err := indexdb.Open(false)
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func AliasesForGitHubEntry(owner, repo, inRepoPath, packageName string) []string
 }
 
 func viewDatabase(view func(*sql.DB) error) error {
-	database, err := state.OpenCacheIndex(true)
+	database, err := indexdb.Open(true)
 	if err != nil {
 		return err
 	}

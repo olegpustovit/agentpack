@@ -1,17 +1,19 @@
-package state
+package indexdb
 
 import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 
+	_ "github.com/ncruces/go-sqlite3/driver"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-// OpenCacheIndex opens the disposable plain SQLite index; package trees and lockfiles remain authoritative.
-func OpenCacheIndex(readOnly bool) (_ *sql.DB, result error) {
+// Open opens the disposable plain SQLite index; package trees and lockfiles remain authoritative.
+func Open(readOnly bool) (_ *sql.DB, result error) {
 	path, err := paths.CacheDBPath()
 	if err != nil {
 		return nil, err
@@ -37,10 +39,24 @@ func OpenCacheIndex(readOnly bool) (_ *sql.DB, result error) {
 	} else if !info.Mode().IsRegular() {
 		return nil, errors.New("cache database must be a regular file")
 	}
-	db, err := OpenPlain(path, PlainOptions{ReadOnly: readOnly})
+	path, err = filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
+	params := url.Values{"_pragma": {"busy_timeout(5000)"}, "_txlock": {"deferred"}}
+	if readOnly {
+		params.Set("mode", "ro")
+		params.Add("_pragma", "query_only(1)")
+	} else {
+		params.Set("mode", "rw")
+		params.Add("_pragma", "journal_mode(WAL)")
+		params.Add("_pragma", "synchronous(NORMAL)")
+	}
+	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path))+"?"+params.Encode())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
 	defer func() {
 		if result != nil {
 			result = errors.Join(result, db.Close())
@@ -50,9 +66,7 @@ func OpenCacheIndex(readOnly bool) (_ *sql.DB, result error) {
 		return nil, fmt.Errorf("open cache index: %w", err)
 	}
 	if !readOnly {
-		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));`)
+		_, err = db.Exec(schema)
 		if err != nil {
 			return nil, fmt.Errorf("initialize cache index: %w", err)
 		}
