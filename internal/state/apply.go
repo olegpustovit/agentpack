@@ -84,6 +84,18 @@ func (r *Replicator) Apply(ctx context.Context, changes []Change) error {
 	return err
 }
 
+type preparedPage struct {
+	changes       []receivedChange
+	source, local []byte
+	next          int64
+	originPage    bool
+}
+
+type appliedPage struct {
+	rejected []RejectedChange
+	visible  []Change
+}
+
 func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []byte, next int64, originPage bool) ([]RejectedChange, error) {
 	if (source != nil && len(source) != 16) || next < 0 {
 		return nil, errors.New("invalid peer cursor")
@@ -125,100 +137,107 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	if err != nil {
 		return nil, err
 	}
-	var applied []Change
-	err = Transaction(ctx, s.DB, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET applying=1 WHERE id=1"); err != nil {
-			return err
+	page := preparedPage{changes: valid, source: source, local: local, next: next, originPage: originPage}
+	result := appliedPage{rejected: rejected}
+	if err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+		return r.applyPreparedPage(ctx, tx, page, &result)
+	}); err != nil {
+		return nil, err
+	}
+	r.signal(result.visible)
+	return result.rejected, nil
+}
+
+// applyPreparedPage owns the database effects of applying a page. Validation
+// hooks run before the transaction, and observers are notified after commit.
+func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page preparedPage, result *appliedPage) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET applying=1 WHERE id=1"); err != nil {
+		return err
+	}
+	blocked, err := r.replayDeferred(ctx, tx, &result.visible)
+	if err != nil {
+		return err
+	}
+	valid := page.changes
+	for len(valid) > 0 {
+		first := valid[0]
+		end := 1
+		for end < len(valid) && valid[end].DBVersion == first.DBVersion {
+			end++
 		}
-		blocked, err := r.replayDeferred(ctx, tx, &applied)
+		batch := valid[:end]
+		valid = valid[end:]
+		if bytes.Equal(first.SiteID, page.local) {
+			continue
+		}
+		for _, c := range batch {
+			if !bytes.Equal(c.SiteID, first.SiteID) || c.OriginSeq != first.OriginSeq {
+				return errors.New("mixed origins in a log batch")
+			}
+		}
+		var id int64
+		err := tx.QueryRowContext(ctx, `INSERT INTO sync_batches(origin,seq) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM sync_batches WHERE origin=?1 AND seq=?2) RETURNING id`, first.SiteID, first.OriginSeq).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		for len(valid) > 0 {
-			first := valid[0]
-			end := 1
-			for end < len(valid) && valid[end].DBVersion == first.DBVersion {
-				end++
-			}
-			batch := valid[:end]
-			valid = valid[end:]
-			if bytes.Equal(first.SiteID, local) {
-				continue
-			}
-			for _, c := range batch {
-				if !bytes.Equal(c.SiteID, first.SiteID) || c.OriginSeq != first.OriginSeq {
-					return errors.New("mixed origins in a log batch")
-				}
-			}
-			var id int64
-			err := tx.QueryRowContext(ctx, `INSERT INTO sync_batches(origin,seq) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM sync_batches WHERE origin=?1 AND seq=?2) RETURNING id`, first.SiteID, first.OriginSeq).Scan(&id)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			sessions := batchSessions(batch)
-			hold := slices.ContainsFunc(sessions, func(id string) bool { return blocked[string(first.SiteID)+"\x00"+id] })
-			var visible, relay []receivedChange
-			if !hold {
-				visible, relay, err = r.applyBatch(ctx, tx, id, batch, &rejected)
-				hold = errors.Is(err, ErrArchivePending) || errors.Is(err, errOwnerPending)
-				if err != nil && !hold {
-					return err
-				}
-			}
-			if hold {
-				if source == nil {
-					return ErrArchivePending
-				}
-				for _, session := range sessions {
-					blocked[string(first.SiteID)+"\x00"+session] = true
-				}
-				if err := saveDeferred(ctx, tx, batch, sessions); err != nil {
-					return err
-				}
-				relay = batch
-			}
-			if err := appendLog(ctx, tx, id, relay); err != nil {
-				return err
-			}
-			for _, c := range visible {
-				applied = append(applied, c.Change)
-			}
-			if err := setPosition(ctx, tx, first.SiteID, first.OriginSeq); err != nil {
+		sessions := batchSessions(batch)
+		hold := slices.ContainsFunc(sessions, func(id string) bool { return blocked[string(first.SiteID)+"\x00"+id] })
+		var visible, relay []receivedChange
+		if !hold {
+			visible, relay, err = r.applyBatch(ctx, tx, id, batch, &result.rejected)
+			hold = errors.Is(err, ErrArchivePending) || errors.Is(err, errOwnerPending)
+			if err != nil && !hold {
 				return err
 			}
 		}
-
-		// A move received from another origin can unblock a batch immediately.
-		if len(blocked) > 0 {
-			if _, err := r.replayDeferred(ctx, tx, &applied); err != nil {
+		if hold {
+			if page.source == nil {
+				return ErrArchivePending
+			}
+			for _, session := range sessions {
+				blocked[string(first.SiteID)+"\x00"+session] = true
+			}
+			if err := saveDeferred(ctx, tx, batch, sessions); err != nil {
 				return err
 			}
+			relay = batch
 		}
-		for _, c := range rejected {
-			if err := quarantine(ctx, tx, source, c); err != nil {
-				return err
-			}
+		if err := appendLog(ctx, tx, id, relay); err != nil {
+			return err
 		}
-		if originPage && !bytes.Equal(source, local) {
-			if err := setPosition(ctx, tx, source, next); err != nil {
-				return err
-			}
-		} else if source != nil {
-			if err := setCursor(ctx, tx, source, next); err != nil {
-				return err
-			}
+		for _, c := range visible {
+			result.visible = append(result.visible, c.Change)
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET applying=0 WHERE id=1")
-		return err
-	})
-	if err != nil {
-		return nil, err
+		if err := setPosition(ctx, tx, first.SiteID, first.OriginSeq); err != nil {
+			return err
+		}
 	}
-	r.signal(applied)
-	return rejected, nil
+
+	// A move received from another origin can unblock a batch immediately.
+	if len(blocked) > 0 {
+		if _, err := r.replayDeferred(ctx, tx, &result.visible); err != nil {
+			return err
+		}
+	}
+	for _, c := range result.rejected {
+		if err := quarantine(ctx, tx, page.source, c); err != nil {
+			return err
+		}
+	}
+	if page.originPage && !bytes.Equal(page.source, page.local) {
+		if err := setPosition(ctx, tx, page.source, page.next); err != nil {
+			return err
+		}
+	} else if page.source != nil {
+		if err := setCursor(ctx, tx, page.source, page.next); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET applying=0 WHERE id=1")
+	return err
 }
 
 func quarantine(ctx context.Context, tx *sql.Tx, source []byte, c RejectedChange) error {
