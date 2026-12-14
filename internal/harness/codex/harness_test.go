@@ -689,10 +689,6 @@ func TestLaunchDoesNotForceEmbeddedServer(t *testing.T) {
 }
 
 func TestLaunchFinishesAgainstOriginalGenerationAfterSwitch(t *testing.T) {
-	project, userHome := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", userHome)
-	t.Setenv("USERPROFILE", userHome)
-	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	// Go’s test-name prefix can exceed the Windows Codex socket budget.
 	staging, err := os.MkdirTemp("", "ap-")
 	if err != nil {
@@ -700,6 +696,14 @@ func TestLaunchFinishesAgainstOriginalGenerationAfterSwitch(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(staging) })
 	t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", staging)
+		t.Setenv("TEMP", staging)
+	}
+	project, userHome := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	stub := filepath.Join(t.TempDir(), "codex")
 	if runtime.GOOS == "windows" {
 		stub += ".cmd"
