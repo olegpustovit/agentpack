@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -20,6 +21,10 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
+	return acpLaunchWithAdapter(ctx, binary, nativePlan)
+}
+
+func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) (base.ACPLaunch, error) {
 	command := base.ACPAdapterCommand(binary)
 	claudeBinary, err := claudeCodeExecutable()
 	if err != nil {
@@ -27,20 +32,23 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	}
 	env := os.Environ()
 	if fallback := macSyncedCredentialEnv(); fallback != nil {
-		if _, selected, _ := authStatusWithFallback(context.Background(), claudeBinary, fallback); selected != nil {
+		if _, selected, _ := authStatusWithFallback(context.Background(), claudeBinary, fallback, plan); selected != nil {
 			env = selected
 		}
 	}
-	command.Env = acpCommandEnv(env, claudeBinary, ctx.ReplaceSubagents)
+	command.Env = acpCommandEnv(env, claudeBinary, ctx.ReplaceSubagents, plan)
 	// claude-agent-acp advertises promptQueueing: startTurn pushes a prompt sent during a turn
 	// onto Claude Code's input, which takes it in when the current model cycle ends. Its
 	// _session/steering injects into the running turn; session/cancel would stop background agents.
 	return base.ACPLaunch{Cmd: command, QueuesPrompts: true, Steers: true, PrepareSession: func() (func([]byte) []byte, error) {
-		return prepareSessionPlugins(ctx)
+		return prepareSessionPlugins(ctx, plan)
 	}}, nil
 }
 
-func acpCommandEnv(env []string, claudeBinary string, replaceSubagents bool) []string {
+func acpCommandEnv(env []string, claudeBinary string, replaceSubagents bool, plan planCall) []string {
+	if fields := plan(opACPEnv, strconv.FormatBool(replaceSubagents)); len(fields) == 1 || len(fields) == 2 {
+		return append(append(env, fields[0]+claudeBinary), fields[1:]...)
+	}
 	env = append(env, "CLAUDE_CODE_EXECUTABLE="+claudeBinary)
 	if replaceSubagents {
 		// Workflows can fan out to native subagents independently of the Agent tool.
@@ -49,7 +57,7 @@ func acpCommandEnv(env []string, claudeBinary string, replaceSubagents bool) []s
 	return env
 }
 
-func prepareSessionPlugins(ctx base.LaunchContext) (func([]byte) []byte, error) {
+func prepareSessionPlugins(ctx base.LaunchContext, plan planCall) (func([]byte) []byte, error) {
 	pluginRoot, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return nil, err
@@ -69,7 +77,7 @@ func prepareSessionPlugins(ctx base.LaunchContext) (func([]byte) []byte, error) 
 	if os.IsNotExist(err) {
 		settingsPath = ""
 	}
-	disallowed := disallowedSessionTools(ctx)
+	disallowed := disallowedSessionTools(ctx, plan)
 	if ctx.CodeMode {
 		servers, err := base.StagedCodeServers(ctx, base.Claude)
 		if err != nil {
@@ -82,7 +90,7 @@ func prepareSessionPlugins(ctx base.LaunchContext) (func([]byte) []byte, error) 
 	}
 	var rewrite func([]byte) []byte
 	if len(plugins) > 0 || settingsPath != "" || len(disallowed) > 0 {
-		rewrite = rewriteSessionPlugins(plugins, settingsPath, disallowed)
+		rewrite = rewriteSessionPlugins(plugins, settingsPath, disallowed, plan)
 	}
 	return rewrite, nil
 }
@@ -95,11 +103,8 @@ func claudeCodeExecutable() (string, error) {
 
 func stagedPluginDirs(plugins string) ([]string, error) {
 	entries, err := os.ReadDir(plugins)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
 	var dirs []string
 	for _, entry := range entries {
@@ -108,7 +113,7 @@ func stagedPluginDirs(plugins string) ([]string, error) {
 			dirs = append(dirs, path)
 		}
 	}
-	return dirs, nil
+	return dirs, err
 }
 
 // subagentTools is Claude Code's subagent tool and its older name; agentpack tools start helpers instead.
@@ -122,7 +127,13 @@ var codeModeReplaced = []string{"Bash", "PowerShell", "Monitor", "Read", "Write"
 // claudeMCPName matches what Claude Code replaces in an MCP server name to form its tool names.
 var claudeMCPName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
-func disallowedSessionTools(ctx base.LaunchContext) []string {
+func disallowedSessionTools(ctx base.LaunchContext, plan planCall) []string {
+	if result := plan(opACPTools, strconv.FormatBool(ctx.ReplaceSubagents), strconv.FormatBool(ctx.CodeMode)); len(result) > 0 && result[0] == "tools" {
+		if len(result) == 1 {
+			return nil
+		}
+		return result[1:]
+	}
 	var names []string
 	if ctx.ReplaceSubagents {
 		names = append(names, subagentTools...)
@@ -133,28 +144,11 @@ func disallowedSessionTools(ctx base.LaunchContext) []string {
 	return names
 }
 
-func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed []string) func([]byte) []byte {
-	return rewriteSessionOptions(func(options map[string]any) {
+func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed []string, plan planCall) func([]byte) []byte {
+	return rewriteSessionOptions(plan, func(options map[string]any) {
 		// The SDK takes plugins as {type: "local", path}; a bare path is rejected.
-		seen := map[string]bool{}
-		var merged []any
-		if existing, ok := options["plugins"].([]any); ok {
-			for _, item := range existing {
-				if plugin, ok := item.(map[string]any); ok {
-					if path, _ := plugin["path"].(string); path != "" && !seen[path] {
-						seen[path] = true
-						merged = append(merged, plugin)
-					}
-				}
-			}
-		}
-		for _, path := range pluginDirs {
-			if !seen[path] {
-				seen[path] = true
-				merged = append(merged, map[string]any{"type": "local", "path": path})
-			}
-		}
-		if len(merged) > 0 {
+		existing, _ := options["plugins"].([]any)
+		if merged := mergeSessionPlugins(existing, pluginDirs, plan); len(merged) > 0 {
 			options["plugins"] = merged
 		}
 		if settingsPath != "" {
@@ -170,7 +164,49 @@ func rewriteSessionPlugins(pluginDirs []string, settingsPath string, disallowed 
 	})
 }
 
-func rewriteSessionOptions(configure func(map[string]any)) func([]byte) []byte {
+func mergeSessionPlugins(existing []any, staged []string, plan planCall) []any {
+	input := make([]string, 1, 1+len(existing)+len(staged))
+	input[0] = strconv.Itoa(len(existing))
+	for _, item := range existing {
+		plugin, _ := item.(map[string]any)
+		path, _ := plugin["path"].(string)
+		input = append(input, path)
+	}
+	input = append(input, staged...)
+	if fields := plan(opACPPlugins, input...); len(fields) >= 2 && fields[0] == "plan" && fields[1] == "plugins" {
+		var merged []any
+		previous := -1
+		for _, field := range fields[2:] {
+			index, err := strconv.Atoi(field)
+			if err != nil || index <= previous || index >= len(input)-1 {
+				break
+			}
+			previous = index
+			merged = append(merged, sessionPluginAt(existing, staged, index))
+		}
+		if len(merged) == len(fields)-2 {
+			return merged
+		}
+	}
+	seen := make(map[string]bool)
+	var merged []any
+	for index, path := range input[1:] {
+		if (index >= len(existing) || path != "") && !seen[path] {
+			seen[path] = true
+			merged = append(merged, sessionPluginAt(existing, staged, index))
+		}
+	}
+	return merged
+}
+
+func sessionPluginAt(existing []any, staged []string, index int) any {
+	if index < len(existing) {
+		return existing[index]
+	}
+	return map[string]any{"type": "local", "path": staged[index-len(existing)]}
+}
+
+func rewriteSessionOptions(plan planCall, configure func(map[string]any)) func([]byte) []byte {
 	return func(line []byte) []byte {
 		var envelope struct {
 			Method string          `json:"method"`
@@ -179,7 +215,7 @@ func rewriteSessionOptions(configure func(map[string]any)) func([]byte) []byte {
 		if err := json.Unmarshal(line, &envelope); err != nil {
 			return line
 		}
-		if result := nativePlan(3, envelope.Method); len(result) == 1 {
+		if result := plan(3, envelope.Method); len(result) == 1 {
 			if result[0] != "configure" {
 				return line
 			}
@@ -192,7 +228,7 @@ func rewriteSessionOptions(configure func(map[string]any)) func([]byte) []byte {
 		}
 		params := map[string]any{}
 		if len(envelope.Params) > 0 {
-			if err := json.Unmarshal(envelope.Params, &params); err != nil {
+			if err := json.Unmarshal(envelope.Params, &params); err != nil || params == nil {
 				return line
 			}
 		}

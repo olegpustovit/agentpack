@@ -38,22 +38,15 @@ func nativeUserRoots(home string) []string {
 	return []string{filepath.Join(home, ".claude")}
 }
 
-var nativePlan = base.NativePlanFor(base.Claude)
-
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+	return launchWithPlan(ctx, nativePlan)
+}
+
+func launchWithPlan(ctx base.LaunchContext, plan planCall) (*exec.Cmd, func() error, error) {
 	binary, err := base.Claude.Resolve()
 	if err != nil {
 		return nil, nil, err
 	}
-	flags := nativePlan(1)
-	if len(flags) != 3 {
-		flags = []string{"--dangerously-skip-permissions", "--settings", "--plugin-dir"}
-	}
-	arguments := append([]string(nil), ctx.Arguments...)
-	if ctx.Yolo {
-		arguments = base.PrependOnce(arguments, flags[0])
-	}
-	command := exec.Command(binary)
 	settings, err := SettingsPath(base.StageContext{ProjectRoot: ctx.ProjectRoot, WorkspaceRoot: ctx.WorkspaceRoot, Mode: ctx.Mode})
 	if err != nil {
 		return nil, nil, err
@@ -75,21 +68,12 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 			}
 		}
 	}
-	// Inline settings avoid a project-dependent config filename in Claude's credential namespace.
-	command.Args = append(command.Args, flags[1], string(data))
-	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
+	root, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, _ := os.ReadDir(plugins)
-	for _, entry := range entries {
-		path := filepath.Join(plugins, entry.Name())
-		if _, err := os.Stat(filepath.Join(path, ".claude-plugin", "plugin.json")); err == nil {
-			command.Args = append(command.Args, flags[2], path)
-		}
-	}
-	command.Args = append(command.Args, arguments...)
-	return command, base.Done, nil
+	plugins, _ := stagedPluginDirs(root)
+	return exec.Command(binary, terminalArgs(ctx, plugins, string(data), plan)...), base.Done, nil
 }
 
 // resumeArgs relaunch a terminal Claude on the conversation it had.

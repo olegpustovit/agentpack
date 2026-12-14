@@ -31,7 +31,7 @@ func TestACPDelegationControls(t *testing.T) {
 			if tc.inherited != "" {
 				env = append(env, tc.inherited)
 			}
-			cmd := exec.Cmd{Env: acpCommandEnv(env, "/bin/claude", tc.ctx.ReplaceSubagents)}
+			cmd := exec.Cmd{Env: acpCommandEnv(env, "/bin/claude", tc.ctx.ReplaceSubagents, nativePlan)}
 			wantEnv := []string{"CLAUDE_CODE_EXECUTABLE=/bin/claude"}
 			if tc.want != "" {
 				wantEnv = append(wantEnv, tc.want)
@@ -49,7 +49,7 @@ func TestACPDelegationControls(t *testing.T) {
 			if tc.ctx.ReplaceSubagents {
 				wantTools = []string{"Agent", "Task"}
 			}
-			if got := disallowedSessionTools(tc.ctx); !slices.Equal(got, wantTools) {
+			if got := disallowedSessionTools(tc.ctx, nativePlan); !slices.Equal(got, wantTools) {
 				t.Fatalf("disallowed tools = %v, want %v", got, wantTools)
 			}
 		})
@@ -57,7 +57,7 @@ func TestACPDelegationControls(t *testing.T) {
 }
 
 func TestRewriteSessionPlugins(t *testing.T) {
-	rewrite := rewriteSessionPlugins([]string{"/plugins/agentpack"}, "/plugins/agentpack-bundle/agentpack-settings.json", subagentTools)
+	rewrite := rewriteSessionPlugins([]string{"/plugins/agentpack"}, "/plugins/agentpack-bundle/agentpack-settings.json", subagentTools, nativePlan)
 	line := []byte(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp","_meta":{"claudeCode":{"options":{"disallowedTools":["WebSearch"]}}}}}`)
 	out := rewrite(line)
 	var envelope struct {
@@ -102,7 +102,7 @@ func TestRewriteSessionPlugins(t *testing.T) {
 }
 
 func TestRewriteSessionPluginsHidesToolsCodeModeReplaces(t *testing.T) {
-	rewrite := rewriteSessionPlugins(nil, "", disallowedSessionTools(base.LaunchContext{CodeMode: true}))
+	rewrite := rewriteSessionPlugins(nil, "", disallowedSessionTools(base.LaunchContext{CodeMode: true}, nativePlan), nativePlan)
 	line := []byte(`{"method":"session/new","params":{"cwd":"/tmp"}}`)
 	var envelope struct {
 		Params struct {
@@ -153,7 +153,7 @@ func TestPrepareSessionHidesServersScriptsReach(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundle, mcp.CodeServersFile), []byte(staged), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rewrite, err := prepareSessionPlugins(ctx)
+	rewrite, err := prepareSessionPlugins(ctx, nativePlan)
 	if err != nil {
 		t.Fatal(err)
 	}
