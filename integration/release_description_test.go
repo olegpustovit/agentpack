@@ -173,6 +173,77 @@ func TestReleaseSignsDarwinLibrariesBeforePinning(t *testing.T) {
 	}
 }
 
+func TestReleaseIsolatesSignedMacOSSnapshot(t *testing.T) {
+	contents, err := os.ReadFile("../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		ID, If, Run string
+		With        map[string]string
+	}
+	var workflow struct {
+		On struct {
+			Dispatch struct {
+				Inputs map[string]struct {
+					Type    string
+					Default *bool
+				}
+			} `yaml:"workflow_dispatch"`
+		}
+		Jobs map[string]struct {
+			If    string
+			Steps []step
+		}
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	option := workflow.On.Dispatch.Inputs["sign_snapshot"]
+	if option.Type != "boolean" || option.Default == nil || *option.Default {
+		t.Fatal("snapshot signing must default to off")
+	}
+	dmgSteps := workflow.Jobs["macos-dmg"].Steps
+	const dispatch = "github.event_name == 'workflow_dispatch'"
+	const authorized = "steps.snapshot-signing.outputs.enabled == 'true'"
+	const push = "github.event_name == 'push'"
+	if len(dmgSteps) == 0 || dmgSteps[0].ID != "snapshot-signing" ||
+		dmgSteps[0].If != dispatch+" && inputs.mode == 'host-snapshot' && inputs.sign_snapshot" {
+		t.Fatal("the DMG job must authorize explicit host-snapshot signing on every attempt before checkout")
+	}
+	for _, required := range []string{`$GITHUB_REF_TYPE != branch`, `$GITHUB_ACTOR != "$REPOSITORY_OWNER"`, `$TRIGGERING_ACTOR != "$REPOSITORY_OWNER"`} {
+		if !strings.Contains(dmgSteps[0].Run, required) {
+			t.Errorf("snapshot signing authorization is missing %q", required)
+		}
+	}
+	var unsigned, signed, appcast, snapshot, release step
+	for _, s := range dmgSteps {
+		switch {
+		case strings.Contains(s.Run, "build-macos-dmg.sh --unsigned"):
+			unsigned = s
+		case s.ID == "signed":
+			signed = s
+		case s.ID == "appcast":
+			appcast = s
+		case s.With["name"] == "signed-macos-snapshot":
+			snapshot = s
+		case s.With["name"] == "notarized-macos-dmg":
+			release = s
+		}
+	}
+	if unsigned.If != "github.event_name != 'push' && steps.snapshot-signing.outputs.enabled != 'true'" ||
+		signed.If != push+" || ("+dispatch+" && "+authorized+")" ||
+		!strings.Contains(signed.Run, `./scripts/build-macos-dmg.sh --signed-snapshot "$version" dist .release-assets/macos`) ||
+		!strings.Contains(signed.Run, `./scripts/build-macos-dmg.sh --release "$GITHUB_REF_NAME" dist .release-assets/macos`) {
+		t.Fatal("DMG smoke must sign only a product tag or an authorized snapshot")
+	}
+	if snapshot.If != dispatch+" && "+authorized || snapshot.With["path"] != ".release-assets/macos/*_signed_snapshot.dmg" ||
+		release.If != push || appcast.If != push+" && steps.signed.outputs.stable == 'true'" ||
+		!strings.Contains(workflow.Jobs["publish"].If, "&& "+push+" && startsWith(github.ref, 'refs/tags/v')") {
+		t.Fatal("signed snapshots must stay separate from the product DMG, appcast and publication")
+	}
+}
+
 func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {
 	contents, err := os.ReadFile("../.goreleaser.yaml")
 	if err != nil {

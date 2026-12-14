@@ -165,10 +165,16 @@ the pin. The publish job reuses the already-staged UI and map files and
 verifies them against the same committed pin. Keep the upstream artifacts
 available until staging completes.
 
-The hosted snapshot uses an unsigned DMG. An authorized signer can qualify an
-external-only snapshot using both verified Darwin archives on a signing Mac.
-Run the following with the existing Developer ID and Apple notarization
-configuration. Use the GoReleaser version string from `dist/metadata.json`.
+The hosted snapshot uses an unsigned DMG by default. The repository owner can
+dispatch `host-snapshot` on a trusted branch with `sign_snapshot` enabled to
+download a notarized DMG from the run's `signed-macos-snapshot` artifact. The
+owner also initiates any reruns. This dispatch skips GitHub release publication
+and Sparkle appcast generation.
+
+An authorized signer can also qualify an external-only snapshot using both
+verified Darwin archives on a signing Mac. Run the following with the existing
+Developer ID and Apple notarization configuration. Use the GoReleaser version
+string from `dist/metadata.json`.
 
 ```sh
 ./scripts/build-macos-dmg.sh --signed-snapshot VERSION dist .release-assets/macos

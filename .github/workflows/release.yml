@@ -18,6 +18,10 @@ on:
       maps_sha256:
         description: Expected source-map tree SHA-256 for a host snapshot
         type: string
+      sign_snapshot:
+        description: Sign and notarize the host snapshot DMG (repository owner only)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - Makefile
@@ -451,6 +455,19 @@ jobs:
       sha256: ${{ steps.signed.outputs.sha256 }}
       appcast-sha256: ${{ steps.appcast.outputs.sha256 }}
     steps:
+      - name: Authorize snapshot signing
+        id: snapshot-signing
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && inputs.sign_snapshot
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          shopt -s nocasematch
+          if [[ $GITHUB_REF_TYPE != branch || $GITHUB_ACTOR != "$REPOSITORY_OWNER" || $TRIGGERING_ACTOR != "$REPOSITORY_OWNER" ]]; then
+            echo 'Signed host snapshots require a branch dispatch and reruns by the repository owner.' >&2
+            exit 1
+          fi
+          echo 'enabled=true' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -464,13 +481,13 @@ jobs:
       - name: Check native shell and loopback origin policy
         run: ./macos/check.sh
       - name: Smoke-test an unsigned macOS disk image
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && steps.snapshot-signing.outputs.enabled != 'true'
         run: |
           version=$(jq -er .version dist/metadata.json)
           ./scripts/build-macos-dmg.sh --unsigned "$version" dist .release-assets/macos
-      - name: Sign, notarize and smoke-test the release disk image
+      - name: Sign, notarize and smoke-test the macOS disk image
         id: signed
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && steps.snapshot-signing.outputs.enabled == 'true')
         env:
           MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
@@ -486,6 +503,11 @@ jobs:
           xcrun notarytool store-credentials "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_NOTARY_KEYCHAIN" \
             --apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_PASSWORD" --team-id "$MACOS_NOTARY_TEAM_ID"
           unset MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            version=$(jq -er .version dist/metadata.json)
+            ./scripts/build-macos-dmg.sh --signed-snapshot "$version" dist .release-assets/macos
+            exit 0
+          fi
           version=${GITHUB_REF_NAME#v}
           test "$(jq -er .version dist/metadata.json)" = "$version"
           ./scripts/build-macos-dmg.sh --release "$GITHUB_REF_NAME" dist .release-assets/macos
@@ -496,7 +518,7 @@ jobs:
           fi
       - name: Generate and verify the signed Sparkle appcast
         id: appcast
-        if: steps.signed.outputs.stable == 'true'
+        if: github.event_name == 'push' && steps.signed.outputs.stable == 'true'
         env:
           MACOS_SPARKLE_PRIVATE_KEY: ${{ secrets.MACOS_SPARKLE_PRIVATE_KEY }}
         run: |
@@ -515,6 +537,12 @@ jobs:
             .release-assets/macos/appcast.xml
           if-no-files-found: error
           include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && steps.snapshot-signing.outputs.enabled == 'true'
+        with:
+          name: signed-macos-snapshot
+          path: .release-assets/macos/*_signed_snapshot.dmg
+          if-no-files-found: error
   publish:
     needs: [smoke, codex-windows, macos-dmg]
     if: >-
