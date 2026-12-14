@@ -59,6 +59,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 		{opLogin, []string{"console"}, []string{"auth", "login", "--console", "code", "BROWSER=true"}},
 		{opAuth, []string{"status"}, []string{"auth", "status", "--json"}},
 		{opAuth, []string{"logout"}, []string{"auth", "logout"}},
+		{opTerminalSession, nil, goTerminalSession[:]},
 	} {
 		if got := call(op.id, op.input...); !slices.Equal(got, op.want) {
 			t.Fatalf("op %d %q = %q, want %q", op.id, op.input, got, op.want)
@@ -68,6 +69,9 @@ func TestNativePlansMatchGo(t *testing.T) {
 		if call(opTerminal, input...) != nil {
 			t.Fatal("terminal planner accepted invalid input")
 		}
+	}
+	if call(opTerminalSession, "opaque host session ID") != nil {
+		t.Fatal("terminal session policy accepted an input")
 	}
 	t.Run("release_facade", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
@@ -98,6 +102,17 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkClaudeBoundary(t, legacy)
 	})
+	if path := os.Getenv("AGENTPACK_TEST_CLAUDE_ABI_1_1_LIBRARY"); path != "" {
+		t.Run("abi_1_1_facade", func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
+			t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
+			previous := base.NativePlanFor(base.Claude)
+			if previous(opTerminal, "false", "0") == nil || previous(opTerminalSession) != nil {
+				t.Fatal("ABI 1.1 did not load at the expected boundary")
+			}
+			checkClaudeBoundary(t, previous)
+		})
+	}
 	t.Run("go_rollback", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
@@ -112,6 +127,9 @@ func TestNativePlansMatchGo(t *testing.T) {
 func checkClaudeBoundary(t *testing.T, plan planCall) {
 	t.Helper()
 	goOnly := func(uint32, ...string) []string { return nil }
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "") // Suppress macOS Keychain fallback in the fixture.
@@ -123,8 +141,17 @@ func checkClaudeBoundary(t *testing.T, plan planCall) {
 	t.Setenv("CLAUDE_CODE_PATH", exe)
 	t.Setenv("CLAUDE_CODE_EXECUTABLE", exe)
 	ctx := base.LaunchContext{ProjectRoot: t.TempDir(), SessionID: "fixture-state"}
+	checkSessionStateHooks(t, plan)
 	stage := base.StageContext{ProjectRoot: ctx.ProjectRoot, Mode: ctx.Mode}
 	if err := prepare(stage); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := SettingsPath(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeSettings, err := os.ReadFile(settings)
+	if err != nil {
 		t.Fatal(err)
 	}
 	root, err := stagedRoot(stage)
@@ -141,7 +168,12 @@ func checkClaudeBoundary(t *testing.T, plan planCall) {
 	if err := os.WriteFile(filepath.Join(other, "plugin.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, arguments := range [][]string{nil, {"--", "", "雪"}, {"--", "--dangerously-skip-permissions", ""}} {
+	const nativeID = "Claude's resumed session 雪"
+	resume := resumeArgsWithPlan(nativeID, plan)
+	if !slices.Equal(resume, []string{"--resume", nativeID}) {
+		t.Fatalf("terminal resume argv = %q", resume)
+	}
+	for _, arguments := range [][]string{nil, resume, {"--", "", "雪"}, {"--", "--dangerously-skip-permissions", ""}} {
 		for _, yolo := range []bool{false, true} {
 			ctx.Yolo, ctx.Arguments = yolo, arguments
 			want, _, wantErr := launchWithPlan(ctx, goOnly)
@@ -150,6 +182,9 @@ func checkClaudeBoundary(t *testing.T, plan planCall) {
 				t.Fatalf("terminal command differs for yolo %v and argv %q: %v, %v", yolo, arguments, err, wantErr)
 			}
 		}
+	}
+	if after, err := os.ReadFile(settings); err != nil || !bytes.Equal(after, beforeSettings) {
+		t.Fatalf("terminal session hooks changed staged settings: %v", err)
 	}
 	for _, method := range []string{"claudeai", "console", "unrecognized", ""} {
 		want, wantErr := loginWithPlan(method, goOnly)

@@ -6,6 +6,8 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+const OP_TERMINAL_SESSION: u32 = 10;
+
 /// # Safety
 /// `out` must be null or writable for one ABI record.
 #[no_mangle]
@@ -14,7 +16,8 @@ pub unsafe extern "C" fn libap_harness_claude_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
+    info.abi_minor = 2;
+    info.caps = 1 << (OP_TERMINAL_SESSION - 1);
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -94,6 +97,15 @@ pub unsafe extern "C" fn libap_harness_claude_call(
             b"logout" => b"auth\0logout",
             _ => return ERR_UNSUPPORTED,
         },
+        (OP_TERMINAL_SESSION, []) => concat!(
+            "--resume\0",
+            "5\0",
+            "UserPromptSubmit\0\0working\0",
+            "PostToolUse\0*\0working\0",
+            "Notification\0permission_prompt\0needs_you\0",
+            "Stop\0\0idle",
+        )
+        .as_bytes(),
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -247,6 +259,7 @@ fn warm_calls_do_not_allocate() {
         (6, &[input(b"true"), input(b"true")]),
         (7, &[input(b"true")]),
         (8, &[input(b"status")]),
+        (OP_TERMINAL_SESSION, &[]),
     ] {
         let mut call = || unsafe {
             libap_harness_claude_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)

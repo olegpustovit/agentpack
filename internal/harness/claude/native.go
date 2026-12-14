@@ -17,7 +17,26 @@ const (
 	opACPEnv
 	opAuth
 	opACPPlugins
+	opTerminalSession
 )
+
+var goTerminalSession = [...]string{
+	"--resume", "5",
+	"UserPromptSubmit", "", "working",
+	"PostToolUse", "*", "working",
+	"Notification", "permission_prompt", "needs_you",
+	"Stop", "", "idle",
+}
+
+func terminalSessionPlan(plan planCall) ([]string, int) {
+	fields := plan(opTerminalSession)
+	if len(fields) == len(goTerminalSession) && fields[0] != "" {
+		if timeout, err := strconv.Atoi(fields[1]); err == nil && timeout > 0 {
+			return fields, timeout
+		}
+	}
+	return goTerminalSession[:], 5
+}
 
 func terminalArgs(ctx base.LaunchContext, plugins []string, settings string, plan planCall) []string {
 	input := []string{strconv.FormatBool(ctx.Yolo), strconv.Itoa(len(plugins))}
