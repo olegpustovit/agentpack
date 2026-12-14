@@ -81,7 +81,7 @@ func TestNativeSteeringMetaRewriteMatchesGo(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_HARNESS_OMP", "go")
 	rollback := base.NativePlanFor(base.OMP)
 	oldLibrary := func(op uint32, args ...string) []string {
-		if op == opSteeringMetaSource {
+		if op >= opSteeringMetaSource {
 			return nil
 		}
 		return call(op, args...)
@@ -102,6 +102,37 @@ func TestNativeSteeringMetaRewriteMatchesGo(t *testing.T) {
 		}
 		if got := rewriteClientLineWithPlan(line, oldLibrary); !bytes.Equal(got, want) {
 			t.Errorf("older library rewrite for %s = %s, want %s", steering, got, want)
+		}
+	}
+}
+
+func TestNativeTypedSteeringParity(t *testing.T) {
+	call, _ := loadTestOMPPlan(t)
+	old := func(op uint32, args ...string) []string {
+		if op >= 6 {
+			return nil
+		}
+		return call(op, args...)
+	}
+	goOnly := func(uint32, ...string) []string { return nil }
+	if got := call(6, "_session/steering", "false", "true", "false", "false"); !slices.Equal(got, []string{"steering-text"}) {
+		t.Fatalf("typed operation: %q", got)
+	}
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":"s","method":"_session/steering","params":{"text":"hi","mode":"m","model":"X","_meta":{"steering":true,"keep":4},"extra":true}}`,
+		`{"method":"_session/steering","params":{"prompt":[],"_meta":{"steering":true}}}`,
+		`{"method":"_session/steering","params":{"prompt":false,"_meta":false}}`,
+		`{"method":"session/prompt","params":{"prompt":true,"_meta":{"steering":{"message":"x"}}}}`,
+		` {"method":"_session/steering","params":{"text":""}} `,
+		` {"method":"session/prompt","params":{"_meta":{}}} `,
+		`{"method":`,
+	} {
+		frame := []byte(line)
+		want := rewriteClientLineWithPlan(frame, goOnly)
+		for _, plan := range []func(uint32, ...string) []string{call, old} {
+			if got := rewriteClientLineWithPlan(frame, plan); !bytes.Equal(got, want) {
+				t.Fatalf("%s: %s vs %s", frame, got, want)
+			}
 		}
 	}
 }

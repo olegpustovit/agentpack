@@ -50,6 +50,25 @@ func rewriteClientLineWithPlan(line []byte, plan func(uint32, ...string) []strin
 	if params == nil {
 		return line
 	}
+	steeringText, _ := params["text"].(string)
+	meta, _ := params["_meta"].(map[string]any)
+	steering, _ := meta["steering"].(map[string]any)
+	text, _ := steering["text"].(string)
+	message, _ := steering["message"].(string)
+	if result := plan(6, method, strconv.FormatBool(params["prompt"] != nil), strconv.FormatBool(steeringText != ""), strconv.FormatBool(text != ""), strconv.FormatBool(message != "")); len(result) == 1 {
+		switch result[0] {
+		case "steering-prompt", "steering-text":
+			if rewritten := rewriteSteeringToPrompt(envelope, params); rewritten != nil {
+				return rewritten
+			}
+		case "prompt-text":
+			return mergeSteeringMetaPrompt(envelope, params, meta, text)
+		case "prompt-message":
+			return mergeSteeringMetaPrompt(envelope, params, meta, message)
+		case "unchanged":
+			return line
+		}
+	}
 	decision := ""
 	if result := plan(4, method); len(result) == 1 {
 		decision = result[0]
@@ -67,8 +86,20 @@ func rewriteClientLineWithPlan(line []byte, plan func(uint32, ...string) []strin
 			return rewritten
 		}
 	case "prompt":
-		if rewritten, ok := mergeSteeringMetaPrompt(envelope, params, plan); ok {
-			return rewritten
+		// Legacy ABI chooses the source using only presence. Go retains all prompt text.
+		source := plan(opSteeringMetaSource, strconv.FormatBool(text != ""), strconv.FormatBool(message != ""))
+		if len(source) == 1 {
+			switch source[0] {
+			case "message":
+				text = message
+			case "none":
+				return line
+			}
+		} else if text == "" {
+			text = message
+		}
+		if text != "" {
+			return mergeSteeringMetaPrompt(envelope, params, meta, text)
 		}
 	}
 	return line
@@ -114,37 +145,7 @@ func rewriteSteeringToPrompt(envelope, params map[string]any) []byte {
 	return encoded
 }
 
-func mergeSteeringMetaPrompt(envelope, params map[string]any, plan func(uint32, ...string) []string) ([]byte, bool) {
-	meta, _ := params["_meta"].(map[string]any)
-	if meta == nil {
-		return nil, false
-	}
-	steering, _ := meta["steering"].(map[string]any)
-	if steering == nil {
-		return nil, false
-	}
-	text, _ := steering["text"].(string)
-	message, _ := steering["message"].(string)
-	// Only field presence crosses the ABI; Go retains the original prompt text.
-	source := plan(opSteeringMetaSource, strconv.FormatBool(text != ""), strconv.FormatBool(message != ""))
-	decision := ""
-	if len(source) == 1 {
-		decision = source[0]
-	}
-	switch decision {
-	case "text":
-	case "message":
-		text = message
-	case "none":
-		return nil, false
-	default:
-		if text == "" {
-			text = message
-		}
-	}
-	if text == "" {
-		return nil, false
-	}
+func mergeSteeringMetaPrompt(envelope, params, meta map[string]any, text string) []byte {
 	prompt, _ := params["prompt"].([]any)
 	merged := append([]any{map[string]any{"type": "text", "text": text}}, prompt...)
 	outParams := map[string]any{}
@@ -164,11 +165,8 @@ func mergeSteeringMetaPrompt(envelope, params map[string]any, plan func(uint32, 
 	if id, ok := envelope["id"]; ok {
 		out["id"] = id
 	}
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return nil, false
-	}
-	return encoded, true
+	encoded, _ := json.Marshal(out)
+	return encoded
 }
 
 // codeModeTools are the OMP built-ins a code mode chat keeps: those that do not act on the machine.

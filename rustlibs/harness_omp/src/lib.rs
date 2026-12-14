@@ -14,7 +14,9 @@ pub unsafe extern "C" fn libap_harness_omp_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(ap_abi::info()) };
+    let mut info = ap_abi::info();
+    info.abi_minor = 1;
+    unsafe { out.write(info) };
     ERR_OK
 }
 
@@ -76,6 +78,23 @@ pub unsafe extern "C" fn libap_harness_omp_call(
                 (b"false", b"true") => b"message",
                 (b"false", b"false") => b"none",
                 _ => return ERR_FAILED,
+            }
+        }
+        (6, [method, prompt, steering_text, meta_text, meta_message]) => {
+            let fields = [prompt, steering_text, meta_text, meta_message]
+                .map(|field| unsafe { input_bytes(field) });
+            if fields
+                .iter()
+                .any(|field| !matches!(*field, b"true" | b"false"))
+            {
+                return ERR_UNSUPPORTED;
+            }
+            match (unsafe { input_bytes(method) }, fields) {
+                (b"_session/steering", [b"true", ..]) => b"steering-prompt",
+                (b"_session/steering", [_, b"true", ..]) => b"steering-text",
+                (b"session/prompt", [_, _, b"true", _]) => b"prompt-text",
+                (b"session/prompt", [_, _, _, b"true"]) => b"prompt-message",
+                _ => b"unchanged",
             }
         }
         _ => return ERR_UNSUPPORTED,
