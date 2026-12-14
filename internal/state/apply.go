@@ -738,13 +738,29 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if !wins {
 		return false, "", nil
 	}
-	rowSQL, rowArgs := fieldRowMutation(f, c, deleted)
-	clock := []any{c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision, deleted}
-	if driver, ok := r.s.DB.Driver().(dbConnector); ok && driver.lib.fieldWrite && ctx.Value(dbApplyKey{}) == true {
-		if deleted {
-			rowArgs = deleteRowArgs(f, c)
+	clock := []any{c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision}
+	if driver, ok := r.s.DB.Driver().(dbConnector); ok && (driver.lib.typedFieldWrite || driver.lib.fieldWrite) && ctx.Value(dbApplyKey{}) == true {
+		var op dbStatementOp
+		var query string
+		var args []any
+		if driver.lib.typedFieldWrite {
+			op, query = dbTypedFieldWrite, "put"
+			args = append(clock, c.keys...)
+			if deleted {
+				query = "delete"
+			} else if c.Column != "-row" {
+				args = append(args, c.value)
+			}
+		} else {
+			op = dbApplyField
+			var rowArgs []any
+			query, rowArgs = fieldRowMutation(f, c, deleted)
+			if deleted {
+				rowArgs = deleteRowArgs(f, c)
+			}
+			args = append(append(clock, deleted), rowArgs...)
 		}
-		result, err := tx.ExecContext(withDBOp(ctx, dbApplyField), rowSQL, append(clock, rowArgs...)...)
+		result, err := tx.ExecContext(withDBOp(ctx, op), query, args...)
 		if err != nil {
 			return false, "", err
 		}
@@ -754,6 +770,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 		}
 		return err == nil, "", err
 	}
+	rowSQL, rowArgs := fieldRowMutation(f, c, deleted)
 	if deleted {
 		err = applyDelete(ctx, tx, f, c, rowSQL)
 	} else {
@@ -766,7 +783,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if err != nil {
 		return false, "", err
 	}
-	if _, err := tx.ExecContext(ctx, fieldClockWrite, clock...); err != nil {
+	if _, err := tx.ExecContext(ctx, fieldClockWrite, append(clock, deleted)...); err != nil {
 		return false, "", err
 	}
 	if strings.HasPrefix(c.Table, "registry_") {

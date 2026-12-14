@@ -192,6 +192,15 @@ typedef struct {
    insert, skips existing or acknowledged edits, then restores apply mode.
    The outputs are the op 3 result (row ID and change count) and error frame.
    Roll back the transaction on any error. Op 35 remains available.
+   DB ABI 1.10 capability bit 20 advertises op 48 in a replication writer
+   transaction with capture paused. The caller authorizes the change and
+   decides that its clock won. Pass put or delete, then typed table, wire
+   key blob, column, HLC,
+   node, origin blob, ingestion batch ID, credential revision, and decoded
+   primary key values in schema order. Put appends the value for a concrete
+   column. Use -row for a row marker and -1 for a delete. The operation reads
+   keys and defaults from the captured main table. Data and error outputs
+   follow op 38. Roll back on any error. Op 38 remains available.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

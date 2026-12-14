@@ -2,6 +2,7 @@ package state
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -93,4 +94,54 @@ func BenchmarkInsertEvents(b *testing.B) {
 		}
 	}
 	b.ReportMetric(count, "events/op")
+}
+
+func BenchmarkReplicatedFieldPage(b *testing.B) {
+	const rows = 1200
+	source, err := Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer source.Close()
+	ctx := b.Context()
+	if err := Transaction(ctx, source.DB, func(tx *sql.Tx) error {
+		for i := range rows {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO mesh_settings VALUES (?,?)", fmt.Sprint(i), "setting"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		b.Fatal(err)
+	}
+	site, err := source.SiteID(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	wire, cursor, err := source.Replicator().LogPage(ctx, site, 0, 4<<20)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var page []Change
+	if err := json.Unmarshal(wire, &page); err != nil || len(page) == 0 {
+		b.Fatalf("page length %d: %v", len(page), err)
+	}
+	for b.Loop() {
+		b.StopTimer()
+		receiver, err := Open(b.TempDir())
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		rejected, err := receiver.Replicator().ApplyLog(ctx, page, site, cursor)
+		b.StopTimer()
+		if closeErr := receiver.Close(); closeErr != nil {
+			b.Fatal(closeErr)
+		}
+		if err != nil || len(rejected) != 0 {
+			b.Fatalf("apply: %v %v", rejected, err)
+		}
+		b.StartTimer()
+	}
+	b.ReportMetric(float64(len(page)), "changes/page")
 }

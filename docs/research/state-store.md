@@ -179,6 +179,26 @@ The parity fixture fails capture restoration after the journal insert. Both
 backends roll back the journal, capture, and incoming cursor, then retry with
 identical relay bytes and one local journal entry.
 
+## Phase 2 typed replicated field writes (2026-12-14)
+
+DB ABI 1.10 capability bit 20 adds op 48. The host hands over an authorized
+winning field and its typed primary key values. The DB builds the upsert or
+delete from the captured main-table schema, including the defaults for fields
+ordered before a delete. The library reuses the schema within the page and
+writes the row, field clock, and registry version in that transaction. Older
+pins use op 38 or the Go write path.
+Wire and schema versions stay the same.
+
+Qualification checks composite and blob keys, rejects targets outside the
+captured schema, and verifies rollback of row, clock, and cursor before a
+retry relays the original bytes.
+
+On Linux AMD64, five runs of three 2,400-change pages had medians of 647 ms
+with the ABI 1.9 debug library and 669 ms with ABI 1.10. Reproduce with
+`AGENTPACK_IMPL_DB_APPLY=rust`, `AGENTPACK_IMPL_DB_CAPTURE=rust` and each
+library selected via `AGENTPACK_LIB_DB`, using
+`go test ./internal/state -run '^$' -bench '^BenchmarkReplicatedFieldPage$' -benchtime=3x -count=5`.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

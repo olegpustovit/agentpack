@@ -27,6 +27,7 @@
 //! Capability bit 17 adds replication page transaction control (op 45).
 //! Capability bit 18 adds peer acknowledgement and tombstone collection (op 46).
 //! Capability bit 19 adds SQL-free archive journal apply (op 47).
+//! Capability bit 20 adds SQL-free replicated field mutations (op 48).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -189,8 +190,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 9;
-    (*out).caps = 0xfffff;
+    (*out).abi_minor = 10;
+    (*out).caps = 0x1fffff;
     ERR_OK
 }
 
@@ -221,7 +222,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=47) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=48) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -311,6 +312,14 @@ pub unsafe extern "C" fn ap_db_call(
                 Err(b"archive journal requires three text parameters".to_vec())
             }
         }
+        (48, Some(mode)) if !db.is_null() && nout == 2 => replication::apply_typed_field(
+            db,
+            mode,
+            &input[1..],
+            &mut (*handle).page,
+            &mut (*handle).field_reset_sql,
+            &mut result,
+        ),
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())

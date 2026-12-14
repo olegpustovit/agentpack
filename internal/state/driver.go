@@ -64,6 +64,7 @@ type dbLibrary struct {
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
 	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
 	pageTransaction, collectTombstones, typedArchiveJournal                 bool
+	typedFieldWrite                                                         bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -141,6 +142,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.pageTransaction = lib.pageFinish && info.minor >= 7 && info.caps&131072 != 0
 	lib.collectTombstones = info.minor >= 8 && info.caps&262144 != 0
 	lib.typedArchiveJournal = info.minor >= 9 && info.caps&524288 != 0
+	lib.typedFieldWrite = info.minor >= 10 && info.caps&1048576 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -211,6 +213,7 @@ const (
 	dbApplyPageTx         = 45
 	dbCollectTombstones   = 46
 	dbTypedArchiveJournal = 47
+	dbTypedFieldWrite     = 48
 )
 
 type dbConnector struct {
@@ -480,12 +483,12 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		}
 		return dbResult{changes: int64(data[0])}, nil
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyField && c.lib.fieldWrite {
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbTypedFieldWrite && c.lib.typedFieldWrite || op == dbApplyField && c.lib.fieldWrite {
 		input, err := dbParameters([][]byte{[]byte(query)}, args)
 		if err != nil {
 			return nil, err
 		}
-		data, err := c.call(ctx, dbApplyField, input, true)
+		data, err := c.call(ctx, uint32(op), input, true)
 		if err != nil {
 			return nil, err
 		}

@@ -721,6 +721,9 @@ func TestReplicatedFieldMutationRollsBack(t *testing.T) {
 				t.Fatalf("retry: rejected=%v err=%v", rejected, err)
 			}
 			check("", "", 1, 2, 1, after)
+			if relayed, next, err := syncer.LogPage(ctx, site, before, 1<<20); err != nil || next != after || !bytes.Equal(relayed, wire) {
+				t.Fatalf("delete retry changed relay bytes: next=%d want=%d err=%v\nrelayed %s\noriginal %s", next, after, err, relayed, wire)
+			}
 			if rejected, err := syncer.ApplyLog(ctx, deletes, site, after); err != nil || len(rejected) != 0 {
 				t.Fatalf("replay: rejected=%v err=%v", rejected, err)
 			}
@@ -787,5 +790,75 @@ func TestReplicatedFieldMutationRollsBack(t *testing.T) {
 				t.Fatalf("registry after rejection: %q, version=%d, clock=%d", got, v, h)
 			}
 		})
+	}
+}
+
+func TestTypedReplicatedFieldSchema(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.typedFieldWrite {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_FIELD_WRITE") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks typed field mutations")
+		}
+		t.Skip("typed field mutations unavailable")
+	}
+	s := originStore(t, "receiver")
+	ctx := t.Context()
+	op := withDBOp(ctx, dbTypedFieldWrite)
+	if _, err := s.DB.ExecContext(op, "put"); err == nil || !strings.Contains(err.Error(), "field mutation requires a transaction") {
+		t.Fatalf("typed field mutation outside writer transaction: %v", err)
+	}
+	origin := bytes.Repeat([]byte{9}, 16)
+	hourKey := []byte(`[7200,"origin","codex","","model"]`)
+	args := func(table, column string, pk []byte, row ...any) []any {
+		return append([]any{table, pk, column, 10, "origin", origin, 1, 0}, row...)
+	}
+	apply := func(run func(*sql.Tx) error) error {
+		page := context.WithValue(ctx, dbPageTransactionKey{}, true)
+		return Transaction(page, s.DB, func(tx *sql.Tx) error {
+			if err := run(tx); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(withDBOp(ctx, dbApplyFinishPage), "", false, nil, 0)
+			return err
+		})
+	}
+	err := apply(func(tx *sql.Tx) error {
+		for _, tc := range []struct {
+			want string
+			args []any
+		}{
+			{"unknown replicated table", args("local_node", "node_id", []byte("[1]"), 1, "invalid")},
+			{"unknown replicated field", args("usage_hourly", "hour", hourKey, 7200, "origin", "codex", "", "model", 11)},
+			{"invalid replicated primary key value", args("archive_event_clocks", "clock", []byte(`["00FF"]`), "00FF", "{}")},
+		} {
+			if _, err := tx.ExecContext(op, "put", tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q: %v", tc.want, err)
+			}
+		}
+		if _, err := tx.ExecContext(op, "put", args("usage_hourly", "turns", hourKey, 7200, "origin", "codex", "", "model", 11)...); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(op, "put", args("archive_event_clocks", "clock", []byte(`["00FF"]`), []byte{0, 0xff}, "{}")...)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var turns, clocks int
+	var proof string
+	if err := s.Reader.QueryRow(`SELECT
+		(SELECT turns FROM usage_hourly WHERE hour=7200 AND node_id='origin' AND harness='codex' AND folder_id='' AND model='model'),
+		(SELECT clock FROM archive_event_clocks WHERE pk=X'00FF'), (SELECT count(*) FROM field_clock)`).Scan(&turns, &proof, &clocks); err != nil || turns != 11 || proof != "{}" || clocks != 2 {
+		t.Fatalf("typed field state turns=%d proof=%q clocks=%d: %v", turns, proof, clocks, err)
+	}
+	executeSQL(t, s, "ALTER TABLE usage_hourly ADD COLUMN extra TEXT DEFAULT ''")
+	if err := apply(func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(op, "put", args("usage_hourly", "extra", hourKey, 7200, "origin", "codex", "", "model", "fresh schema")...)
+		return err
+	}); err != nil {
+		t.Fatalf("typed field schema after a completed apply page: %v", err)
+	}
+	var extra string
+	if err := s.Reader.QueryRow("SELECT extra FROM usage_hourly").Scan(&extra); err != nil || extra != "fresh schema" {
+		t.Fatalf("typed field in updated schema = %q: %v", extra, err)
 	}
 }

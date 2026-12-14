@@ -51,6 +51,7 @@ use super::{
     sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_BLOB, SQLITE_DONE, SQLITE_INTEGER,
     SQLITE_NULL, SQLITE_ROW, SQLITE_TEXT,
 };
+use std::collections::{hash_map::Entry, HashMap};
 use std::ptr::null_mut;
 
 pub(crate) const ARCHIVE_JOURNAL_INSERT: &[u8] = br#"INSERT OR IGNORE INTO archive_edits(id,edit,body)
@@ -187,7 +188,7 @@ pub(crate) unsafe fn persist_batch(db: *mut Db, args: &[ApBuf]) -> Result<(), Ve
 
 pub(super) enum PageTransaction {
     Idle,
-    Applying,
+    Applying(HashMap<String, FieldSchema>),
     Finalized,
 }
 
@@ -198,7 +199,7 @@ impl PageTransaction {
             b"BEGIN" if !active => {
                 *self = Self::Idle;
                 run(db, b"BEGIN IMMEDIATE", &[], None)?;
-                *self = Self::Applying;
+                *self = Self::Applying(HashMap::new());
                 run(db, b"UPDATE sync_meta SET applying=1 WHERE id=1", &[], None)
             }
             b"BEGIN" => Err(b"replication page requires an idle connection".to_vec()),
@@ -268,7 +269,7 @@ pub(super) unsafe fn finish_page(
         run(db, statement(cursor).unwrap().as_bytes(), &params, None)?;
     }
     run(db, b"UPDATE sync_meta SET applying=0 WHERE id=1", &[], None)?;
-    if matches!(page, PageTransaction::Applying) {
+    if matches!(page, PageTransaction::Applying(_)) {
         *page = PageTransaction::Finalized;
     }
     Ok(())
@@ -532,9 +533,208 @@ pub(crate) unsafe fn apply_field(
         .ok_or_else(|| b"missing field clock arguments".to_vec())?;
     let written = match integer(&clock[8]) {
         Some(0) => write_row(db, row_sql, row)?,
-        Some(1) => apply_delete(db, row_sql, &clock[..2], row, reset_sql)?,
+        Some(1) => apply_legacy_delete(db, row_sql, &clock[..2], row, reset_sql)?,
         _ => return Err(b"invalid field deletion flag".to_vec()),
     };
+    finish_field(db, clock, written, result)
+}
+
+pub(crate) unsafe fn apply_typed_field(
+    db: *mut Db,
+    mode: &[u8],
+    input: &[ApBuf],
+    page: &mut PageTransaction,
+    reset_sql: &mut Vec<u8>,
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"field mutation requires a transaction".to_vec());
+    }
+    let [table, pk, column, hlc, node, origin, version, revision, row @ ..] = input else {
+        return Err(b"missing field clock arguments".to_vec());
+    };
+    let table_name = std::str::from_utf8(field_text(table)?)
+        .map_err(|_| b"invalid replicated table name".to_vec())?;
+    let field = field_text(column)?;
+    let deleted = match (mode, field) {
+        (b"delete", b"-1") => true,
+        (b"put", field) if field != b"-1" => false,
+        _ => return Err(b"invalid typed field mode or column".to_vec()),
+    };
+    if !matches!(buf_bytes(pk), Some([SQLITE_BLOB, _, ..]))
+        || !matches!(buf_bytes(origin), Some([SQLITE_BLOB, origin @ ..]) if origin.len() == 16)
+        || !matches!(buf_bytes(node), Some([SQLITE_TEXT, _, ..]))
+        || ![hlc, version, revision]
+            .into_iter()
+            .all(|arg| integer(arg).is_some())
+    {
+        return Err(b"invalid typed field clock arguments".to_vec());
+    }
+
+    // The writer lock keeps the schema stable for the lifetime of an apply page.
+    let uncached;
+    let schema = match page {
+        PageTransaction::Applying(cache) => match cache.entry(table_name.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(FieldSchema::read(db, table, table_name)?),
+        },
+        PageTransaction::Idle => {
+            if query_integer(db, b"SELECT applying FROM sync_meta WHERE id=1", &[])? != 1 {
+                return Err(b"field mutation requires paused capture".to_vec());
+            }
+            uncached = FieldSchema::read(db, table, table_name)?;
+            &uncached
+        }
+        PageTransaction::Finalized => {
+            return Err(b"field mutation after page finalization".to_vec())
+        }
+    };
+    let has_value = !deleted && field != b"-row";
+    if row.len() != schema.blob_keys.len() + usize::from(has_value) {
+        return Err(b"invalid replicated row arguments".to_vec());
+    }
+    if !schema.blob_keys.iter().zip(row).all(|(&blob, arg)| {
+        matches!(
+            (blob, buf_bytes(arg)),
+            (true, Some([SQLITE_BLOB, ..])) | (false, Some([SQLITE_TEXT | SQLITE_INTEGER, ..]))
+        )
+    }) {
+        return Err(b"invalid replicated primary key value".to_vec());
+    }
+    let written = if deleted {
+        let mutation = DeleteField {
+            sql: schema.delete.as_bytes(),
+            reset: schema.reset.as_bytes(),
+            predicate: schema.predicate.as_bytes(),
+            keys: row,
+            stamp: [table, pk, hlc, node].map(arg_ref),
+            prune: false,
+        };
+        delete_field(db, mutation, reset_sql, |column| {
+            Ok(schema.columns.get(column).map(|sql| sql.reset.as_bytes()))
+        })?
+    } else {
+        let sql = if has_value {
+            &schema
+                .columns
+                .get(field)
+                .ok_or_else(|| b"unknown replicated field".to_vec())?
+                .put
+        } else {
+            &schema.marker
+        };
+        write_row(db, sql.as_bytes(), row)?
+    };
+    let deleted = [SQLITE_INTEGER, u8::from(deleted), 0, 0, 0, 0, 0, 0, 0];
+    let deleted = ApBuf {
+        ptr: deleted.as_ptr().cast_mut(),
+        len: deleted.len(),
+    };
+    let clock = [
+        table, pk, column, hlc, node, origin, version, revision, &deleted,
+    ]
+    .map(arg_ref);
+    finish_field(db, &clock, written, result)
+}
+
+pub(super) struct FieldSchema {
+    blob_keys: Vec<bool>,
+    marker: String,
+    delete: String,
+    reset: String,
+    predicate: String,
+    columns: HashMap<Vec<u8>, FieldColumn>,
+}
+
+struct FieldColumn {
+    put: String,
+    reset: String,
+}
+
+impl FieldSchema {
+    unsafe fn read(db: *mut Db, table: &ApBuf, table_name: &str) -> Result<Self, Vec<u8>> {
+        let stmt = prepare_query(
+            db,
+            br#"SELECT name,pk,coalesce(dflt_value,'NULL'),upper(type)='BLOB' FROM pragma_table_info(?1,'main')
+               WHERE ?1<>'conversation_events' AND EXISTS(SELECT 1 FROM main.sqlite_schema
+               WHERE type='trigger' AND tbl_name=?1 AND name='sync_capture_'||?1||'_insert') ORDER BY pk,name"#,
+            std::slice::from_ref(table),
+        )?;
+        let mut keys = Vec::new();
+        let mut blob_keys = Vec::new();
+        let mut columns = Vec::new();
+        loop {
+            match sqlite3_step(stmt.0) {
+                SQLITE_DONE => break,
+                SQLITE_ROW => (),
+                _ => return Err(sqlite_error(db)),
+            }
+            let name = schema_text(stmt.0, 0)?;
+            if sqlite3_column_int64(stmt.0, 1) != 0 {
+                keys.push(field_ident(&name));
+                blob_keys.push(sqlite3_column_int64(stmt.0, 3) != 0);
+            } else {
+                columns.push((name, schema_text(stmt.0, 2)?));
+            }
+        }
+        if keys.is_empty() {
+            return Err(b"unknown replicated table or missing primary key".to_vec());
+        }
+        let table_sql = field_ident(table_name);
+        let predicate = keys
+            .iter()
+            .map(|name| format!("{name}=?"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let predicate = format!(" WHERE {predicate}");
+        let marks = "?,".repeat(keys.len() - 1);
+        let keys = keys.join(",");
+        let insert = format!("INSERT INTO main.{table_sql}");
+        let marker = format!("{insert}({keys}) VALUES ({marks}?) ON CONFLICT DO NOTHING");
+        let columns = columns.into_iter().map(|(name, default)| {
+            let ident = field_ident(&name);
+            let put = format!("{insert}({keys},{ident}) VALUES ({marks}?,?) ON CONFLICT DO UPDATE SET {ident}=excluded.{ident}");
+            (name.into_bytes(), FieldColumn { put, reset: format!("{ident}={default}") })
+        }).collect();
+        Ok(Self {
+            blob_keys,
+            marker,
+            delete: format!("DELETE FROM main.{table_sql}{predicate}"),
+            reset: format!("UPDATE main.{table_sql} SET "),
+            predicate,
+            columns,
+        })
+    }
+}
+
+fn arg_ref(arg: &ApBuf) -> ApBuf {
+    ApBuf {
+        ptr: arg.ptr,
+        len: arg.len,
+    }
+}
+
+unsafe fn schema_text(stmt: *mut super::Stmt, index: i32) -> Result<String, Vec<u8>> {
+    let text = sqlite3_column_text(stmt, index);
+    if text.is_null() {
+        return Err(b"missing replicated schema column".to_vec());
+    }
+    let bytes = std::slice::from_raw_parts(text, sqlite3_column_bytes(stmt, index) as usize);
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| b"invalid replicated schema text".to_vec())
+}
+
+fn field_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+unsafe fn finish_field(
+    db: *mut Db,
+    clock: &[ApBuf],
+    written: bool,
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
     if !written {
         result.push(1);
         return Ok(());
@@ -544,10 +744,7 @@ pub(crate) unsafe fn apply_field(
         run(
             db,
             REGISTRY_VERSION,
-            &[&clock[0], &clock[6]].map(|arg| ApBuf {
-                ptr: arg.ptr,
-                len: arg.len,
-            }),
+            &[&clock[0], &clock[6]].map(arg_ref),
             None,
         )?;
     }
@@ -574,9 +771,7 @@ macro_rules! delete_clocks {
     };
 }
 
-// SQL for the target table and its defaults comes from the host schema policy.
-// Stored column names select assignments without entering the SQL text.
-unsafe fn apply_delete(
+unsafe fn apply_legacy_delete(
     db: *mut Db,
     delete_row: &[u8],
     key: &[ApBuf],
@@ -586,10 +781,6 @@ unsafe fn apply_delete(
     let [reset, predicate, prune, key_count, hlc, node, rest @ ..] = input else {
         return Err(b"missing row deletion arguments".to_vec());
     };
-    let stamp = [&key[0], &key[1], hlc, node].map(|arg| ApBuf {
-        ptr: arg.ptr,
-        len: arg.len,
-    });
     let prune = match integer(prune) {
         Some(0) => false,
         Some(1) => true,
@@ -600,19 +791,60 @@ unsafe fn apply_delete(
         .filter(|&n| n > 0 && n <= rest.len() && (rest.len() - n) % 2 == 0)
         .ok_or_else(|| b"invalid row deletion keys or defaults".to_vec())?;
     let (keys, defaults) = rest.split_at(key_count);
+    let mutation = DeleteField {
+        sql: delete_row,
+        reset: field_text(reset)?,
+        predicate: field_text(predicate)?,
+        stamp: [&key[0], &key[1], hlc, node].map(arg_ref),
+        keys,
+        prune,
+    };
+    delete_field(db, mutation, update, |column| {
+        for pair in defaults.chunks_exact(2) {
+            if field_text(&pair[0])? == column {
+                return field_text(&pair[1]).map(Some);
+            }
+        }
+        Ok(None)
+    })
+}
+
+struct DeleteField<'a> {
+    sql: &'a [u8],
+    reset: &'a [u8],
+    predicate: &'a [u8],
+    keys: &'a [ApBuf],
+    stamp: [ApBuf; 4],
+    prune: bool,
+}
+
+// Stored clock names select assignments without entering the SQL text.
+unsafe fn delete_field<'a>(
+    db: *mut Db,
+    mutation: DeleteField<'_>,
+    update: &mut Vec<u8>,
+    assignment: impl Fn(&[u8]) -> Result<Option<&'a [u8]>, Vec<u8>>,
+) -> Result<bool, Vec<u8>> {
+    let DeleteField {
+        sql,
+        reset,
+        predicate,
+        keys,
+        stamp,
+        prune,
+    } = mutation;
+    let key = &stamp[..2];
     let has_newer = delete_clocks!(
         "SELECT EXISTS(SELECT 1 FROM field_clock",
         " AND (hlc,node)>(?,?))"
     );
     if prune || query_integer(db, has_newer, &stamp)? == 0 {
-        if !write_row(db, delete_row, keys)? {
+        if !write_row(db, sql, keys)? {
             return Ok(false);
         }
         run(db, delete_clocks!("DELETE FROM field_clock", ""), key, None)?;
         return Ok(true);
     }
-    let prefix = field_text(reset)?;
-    let predicate = field_text(predicate)?;
     let stmt = prepare_query(
         db,
         delete_clocks!(
@@ -633,12 +865,9 @@ unsafe fn apply_delete(
             return Err(b"missing row deletion field name".to_vec());
         }
         let column = std::slice::from_raw_parts(column, sqlite3_column_bytes(stmt.0, 0) as usize);
-        for pair in defaults.chunks_exact(2) {
-            if field_text(&pair[0])? == column {
-                update.extend(if update.is_empty() { prefix } else { b"," });
-                update.extend(field_text(&pair[1])?);
-                break;
-            }
+        if let Some(assignment) = assignment(column)? {
+            update.extend(if update.is_empty() { reset } else { b"," });
+            update.extend(assignment);
         }
     }
     drop(stmt);
