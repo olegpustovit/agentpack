@@ -53,17 +53,20 @@ func (c SecretCodec) SealGitIdentitySecret(record SecretRecord, key *[32]byte, s
 }
 
 func (c SecretCodec) OpenGitIdentitySecret(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (GitIdentitySecret, error) {
-	body, err := c.Open(record, key, envelope)
+	var secret GitIdentitySecret
+	_, err := c.openRecord(record, key, envelope, func(body []byte) error {
+		decoded, err := DecodeLegacyGitIdentitySecret(body)
+		if err != nil {
+			return errors.New("invalid sealed credential payload")
+		}
+		if decoded.Generation != generation {
+			return errors.New("invalid sealed git identity generation")
+		}
+		secret = decoded
+		return nil
+	})
 	if err != nil {
 		return GitIdentitySecret{}, err
-	}
-	defer clear(body)
-	secret, err := DecodeLegacyGitIdentitySecret(body)
-	if err != nil {
-		return GitIdentitySecret{}, errors.New("invalid sealed credential payload")
-	}
-	if secret.Generation != generation {
-		return GitIdentitySecret{}, errors.New("invalid sealed git identity generation")
 	}
 	return secret, nil
 }

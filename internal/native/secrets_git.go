@@ -169,17 +169,20 @@ func DecodeLegacyGitDelivery(body []byte) (GitIdentityDelivery, error) {
 }
 
 func (c SecretCodec) OpenGitIdentityDelivery(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (GitIdentityDelivery, error) {
-	body, err := c.Open(record, key, envelope)
+	var delivery GitIdentityDelivery
+	_, err := c.openRecord(record, key, envelope, func(body []byte) error {
+		decoded, storedGeneration, err := decodeGitIdentityDelivery(body)
+		if err != nil {
+			return err
+		}
+		if generation != storedGeneration {
+			return errors.New("invalid sealed git identity generation")
+		}
+		delivery = decoded
+		return nil
+	})
 	if err != nil {
 		return GitIdentityDelivery{}, err
-	}
-	defer clear(body)
-	delivery, storedGeneration, err := decodeGitIdentityDelivery(body)
-	if err != nil {
-		return GitIdentityDelivery{}, err
-	}
-	if generation != storedGeneration {
-		return GitIdentityDelivery{}, errors.New("invalid sealed git identity generation")
 	}
 	return delivery, nil
 }

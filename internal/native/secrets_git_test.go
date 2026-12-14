@@ -20,8 +20,8 @@ func checkGitIdentityDelivery(t *testing.T, writer, reader SecretCodec) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reader.OpenGitIdentityDelivery(record, &key, sealed, 4); err == nil {
-		t.Fatal("accepted the wrong credential generation")
+	if got, err := reader.OpenGitIdentityDelivery(record, &key, sealed, 4); err == nil || !reflect.DeepEqual(got, GitIdentityDelivery{}) {
+		t.Fatal("returned Git identity delivery for the wrong credential generation")
 	}
 	for _, wrong := range []SecretRecord{
 		{Table: record.Table, Account: "other@example.test", Row: record.Row, Revision: record.Revision},
@@ -75,8 +75,18 @@ func checkGitIdentitySecretWire(t *testing.T, writer, reader SecretCodec) {
 	if err != nil || string(oldPayload) != legacy {
 		t.Fatal("older reader received different credential bytes", err)
 	}
-	if _, err := reader.OpenGitIdentitySecret(record, &key, sealed, 4); err == nil {
-		t.Fatal("accepted the wrong credential generation")
+	if got, err := reader.OpenGitIdentitySecret(record, &key, sealed, 4); err == nil || !reflect.DeepEqual(got, GitIdentitySecret{}) {
+		t.Fatal("returned Git identity secret for the wrong credential generation")
+	}
+	malformed, err := writer.Seal(record, &key, []byte(`{"gh_token":"fake-token","generation":"invalid"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reader.OpenGitIdentitySecret(record, &key, malformed, 3); err == nil || !reflect.DeepEqual(got, GitIdentitySecret{}) {
+		t.Fatal("returned Git identity secret from an invalid payload")
+	}
+	if got, err := reader.OpenGitIdentityDelivery(record, &key, malformed, 3); err == nil || !reflect.DeepEqual(got, GitIdentityDelivery{}) {
+		t.Fatal("returned Git identity delivery from an invalid payload")
 	}
 	oldCiphertext, err := writer.Seal(record, &key, []byte(legacy))
 	if err != nil {
