@@ -3,9 +3,12 @@
 package native
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +42,7 @@ func TestPMCargoLibrary(t *testing.T) {
 		name = strings.TrimPrefix(name, "lib") // Cargo emits ap_pm.dll.
 	}
 	path := filepath.Join(target, "debug", name)
+	t.Run("release upgrade", func(t *testing.T) { testPMUpgrade(t, path) })
 	t.Run("installed manifest", func(t *testing.T) {
 		root := t.TempDir()
 		const version = "1.0.0"
@@ -188,4 +192,73 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	if checked, matched := VerifyPackage(root, expected); checked || matched {
 		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
 	}
+}
+
+func testPMUpgrade(t *testing.T, path string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(data)
+	target := runtime.GOOS + "/" + runtime.GOARCH
+	mux := http.NewServeMux()
+	for _, release := range []struct{ version, hash string }{
+		{"1.0.0", fmt.Sprintf("%x", digest)},
+		{"1.0.1", strings.Repeat("0", 64)},
+		{"1.0.2", fmt.Sprintf("%x", digest)},
+	} {
+		prefix := "/" + release.version + "/"
+		pin, err := json.Marshal(releaseManifest{ABIMajor: pmABIMajor, Libraries: []releaseLibrary{{
+			Name: "pm", Version: release.version, SHA256: map[string]string{target: release.hash},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.HandleFunc(prefix+"release-manifest.json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(pin) })
+		name := pmLibraryName()
+		suffix := filepath.Ext(name)
+		asset := strings.TrimSuffix(name, suffix) + "-" + strings.ReplaceAll(target, "/", "_") + suffix
+		mux.HandleFunc(prefix+asset, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) })
+	}
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	ctx := context.Background()
+	upgrade := func(version string) error {
+		return upgradePM(ctx, server.Client(), server.URL+"/"+version+"/", home, version)
+	}
+	for _, version := range []string{"1.0.0", "1.0.0"} {
+		if err := upgrade(version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := upgrade("1.0.1"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("tampered upgrade: %v", err)
+	}
+	pin, err := os.ReadFile(filepath.Join(home, "libs.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _, err := pmRelease(pin)
+	if err != nil || entry.Version != "1.0.0" {
+		t.Fatalf("active release = %q, %v", entry.Version, err)
+	}
+	first := findUpgradedPM()
+	if first == nil {
+		t.Fatal("could not load first PM release")
+	}
+	defer first.unload()
+	if err := upgrade("1.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(upgradedPMPath(home, "1.0.0", digest)); err != nil {
+		t.Fatal(err)
+	}
+	latest := findUpgradedPM()
+	if latest == nil {
+		t.Fatal("could not load upgraded PM release")
+	}
+	latest.unload()
 }

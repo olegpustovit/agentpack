@@ -221,6 +221,9 @@ func findPM() *pmLibrary {
 		pm, _ := loadPM(path)
 		return pm
 	}
+	if pm := findUpgradedPM(); pm != nil {
+		return pm
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil

@@ -54,6 +54,10 @@ func verifyLibraryManifest(manifestPath, libraryPath, name, version string, abiM
 		return fmt.Errorf("native release manifest %q: missing or invalid SHA-256 for %s %s on %s", manifestPath, name, version, target)
 	}
 
+	return verifyLibraryHash(libraryPath, want)
+}
+
+func verifyLibraryHash(libraryPath string, want []byte) error {
 	file, err := os.Open(libraryPath)
 	if err != nil {
 		return fmt.Errorf("open native library %q for verification: %w", libraryPath, err)
