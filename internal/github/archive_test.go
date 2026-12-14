@@ -63,6 +63,63 @@ func TestExtractTarballKeepsTheExecuteBit(t *testing.T) {
 	}
 }
 
+func TestArchiveEntryOrderAndExecutableFallback(t *testing.T) {
+	t.Parallel()
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	entries := []struct {
+		name, body, link string
+		mode             int64
+	}{
+		{"scripts/run.sh", "old", "", 0o644},
+		{"scripts/./run.sh", "new", "", 0o755},
+		{"scripts/fallback.sh", "", "/missing", 0o755},
+	}
+	expected := map[string]string{"run.sh": "new", "fallback.sh": ""}
+	if runtime.GOOS == "windows" {
+		volumeEntry := entries[len(entries)-1]
+		volumeEntry.name, volumeEntry.link = "scripts/volume.sh", "C:README.md"
+		entries = append(entries, volumeEntry)
+		expected["volume.sh"] = ""
+	}
+	for _, entry := range entries {
+		header := &tar.Header{Name: "repo/pkg/" + entry.name, Mode: entry.mode, Size: int64(len(entry.body))}
+		if entry.link != "" {
+			header.Typeflag, header.Linkname = tar.TypeSymlink, entry.link
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, entry.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	destination := t.TempDir()
+	if count, err := ExtractTarballWithPrefix(bytes.NewReader(archive.Bytes()), "pkg", destination); err != nil || count != len(entries) {
+		t.Fatalf("extract = %d, %v; want %d files", count, err, len(entries))
+	}
+	for name, want := range expected {
+		file := filepath.Join(destination, "scripts", name)
+		info, err := os.Lstat(file)
+		if err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s is not a regular file: %v, %v", name, info, err)
+		}
+		if data, err := os.ReadFile(file); err != nil || string(data) != want {
+			t.Fatalf("%s = %q, %v; want %q", name, data, err, want)
+		}
+		if exec, err := paths.PackageExecutable(file, info.Mode()); err != nil || !exec {
+			t.Fatalf("%s executable = %t, %v", name, exec, err)
+		}
+	}
+}
+
 func TestExtractTarballSkipsDirectoryEntryAtSelectedPrefix(t *testing.T) {
 	t.Parallel()
 	var compressed bytes.Buffer

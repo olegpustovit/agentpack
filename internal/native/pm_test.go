@@ -188,16 +188,14 @@ content_hash = "` + emptyTree + `"
 	if checked, matched := VerifyPackage(filepath.Join(root, "missing"), emptyTree); checked || matched {
 		t.Fatalf("VerifyPackage on missing tree = %v, %v; want Go diagnostics", checked, matched)
 	}
+	checkArchiveEntry(t)
+
 	if runtime.GOOS != "windows" {
 		if allowed, checked := ArchiveLink("scripts", "../README.md"); !allowed || !checked {
 			t.Fatalf("ArchiveLink for a sibling = %t, %t", allowed, checked)
 		}
 		if allowed, checked := ArchiveLink("", "/README.md"); allowed || !checked {
 			t.Fatalf("ArchiveLink for an absolute target = %t, %t", allowed, checked)
-		}
-
-		if action, ok := ArchiveEntry(ArchiveIsSymlink|ArchiveIsExecutable, "scripts", "../README.md"); !ok || action != ArchiveSymlink|ArchiveExecutable {
-			t.Fatalf("ArchiveEntry = %d, %t; want executable symlink", action, ok)
 		}
 
 		paths := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
@@ -369,6 +367,7 @@ func TestPMRelease011(t *testing.T) {
 	defer func() { processPM = savedPM }()
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
+	checkArchiveEntry(t)
 	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
 	}
@@ -379,6 +378,24 @@ func TestPMRelease011(t *testing.T) {
 	}
 	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
 		t.Fatalf("PM 0.1.1 verification = %t, %t", checked, matched)
+	}
+}
+
+func checkArchiveEntry(t *testing.T) {
+	t.Helper()
+	if action, ok := ArchiveEntry(ArchiveIsSymlink|ArchiveIsExecutable, "scripts", "../README.md"); !ok || action != ArchiveSymlink|ArchiveExecutable {
+		t.Fatalf("ArchiveEntry = %d, %t; want executable symlink", action, ok)
+	}
+	if action, ok := ArchiveEntry(ArchiveBelowLink|ArchiveIsSymlink, "scripts", "../README.md"); !ok || action != ArchiveSkip {
+		t.Fatalf("ArchiveEntry below a link = %d, %t; want skip", action, ok)
+	}
+	if runtime.GOOS == "windows" {
+		if _, ok := ArchiveEntry(ArchiveIsExecutable, "scripts", ""); ok {
+			t.Fatal("ArchiveEntry handled an ordinary Windows header instead of using Go")
+		}
+		if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "C:README.md"); ok {
+			t.Fatal("ArchiveEntry handled a Windows volume instead of using Go path policy")
+		}
 	}
 }
 

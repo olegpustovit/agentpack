@@ -119,7 +119,8 @@ func ArchiveLink(parent, target string) (allowed, checked bool) {
 
 // ArchiveEntry plans the action for a decoded entry with a validated output path.
 func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
-	if runtime.GOOS == "windows" {
+	// On Windows, cross the ABI only for symlink policy after Go checks volume syntax.
+	if runtime.GOOS == "windows" && (flags&ArchiveIsSymlink == 0 || filepath.VolumeName(target) != "") {
 		return 0, false
 	}
 	pm := enabledPM()
