@@ -158,6 +158,42 @@ a transfer descriptor, or an advancing cursor. Legacy-only pages require no
 Vault capability. The serving guard is active independently of staging. Sealed
 production writes remain disabled until the membership fence exists.
 
+## Staged MCP rotation reservation
+
+The state package exposes this primitive to tests and future activation code.
+Only an explicit PrepareMCPRotations call creates its local table. Ordinary
+startup and existing refresh paths never call it. Schema and mesh wire versions
+stay unchanged. Reservation rows contain a credential ID, operation ID,
+expected generation, membership epoch, and dispatch bit. They contain no token,
+provider response, or key bytes and stay outside capture and relay.
+
+1. Under a durable authority reservation, authenticate the current credential,
+   resolve the provider authentication style, and reserve its exact generation
+   locally. Another connection to the same database cannot reserve the same row.
+2. Before sending the provider request, commit the dispatch transition. A crash
+   before that transition permits compare-and-cancel. After the transition,
+   assume an unknown outcome even if the request might never have left the
+   process. Reopening the database or observing a newer epoch does not make the
+   operation safe to send again. No timeout or lease expiry clears this record.
+3. An authenticated response or verified recovery of that operation may publish
+   its next sealed generation. The repository checks the original generation,
+   operation ID, and epoch, then commits the sealed row and removes the journal
+   entry together. An unsuccessful write leaves the reservation intact. If the
+   commit acknowledgment is lost, inspect the row and journal before asking
+   the authority to reconcile. Never reissue the provider request because a
+   local commit returned an ambiguous error.
+4. If the provider cannot recover the result, the authority must quiesce the
+   prior operation and obtain a newly authenticated login that supersedes it.
+   SupersedeMCPRotation publishes that login at the next generation and clears
+   the dispatched reservation in the same transaction. The state API trusts
+   these recovery proofs from its caller. The local database cannot supply them.
+
+The epoch is a recorded value supplied by the authority. The local table
+serializes operations using the same database. A separate node can still admit
+peers or reach a provider during a partition. Restoration of an older database
+can also discard local reservations. Future activation must fence those paths
+and old binaries outside this primitive before allowing provider dispatch.
+
 ## RustCrypto dependency exception
 
 ap_gate allows exactly chacha20poly1305 0.11.0 with default features disabled

@@ -325,3 +325,51 @@ func TestVaultRefreshLostProviderResponseCannotBeRecoveredFromLocalState(t *test
 		})
 	}
 }
+
+func TestMCPRotationReservationWithVaultCodec(t *testing.T) {
+	ctx := t.Context()
+	g, home := startCredentialGateway(t)
+	provisionVaultFixture(t, home, [32]byte{89, 17})
+	c := g.store.Credentials()
+	if err := c.PrepareMCPRotations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := g.withVaultReader(func(codec vaultCodec) error {
+		seal := func(previous, next state.MCPCredential) (string, error) { return sealMCP(codec, previous, next) }
+		id, err := c.SaveMCP(ctx, state.MCPCredential{Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake rotation", Client: "{\"client_id\":\"fake-first\"}", State: "{\"generation\":1}"}, "fake-staged-rotation", seal)
+		if err != nil {
+			return err
+		}
+		r, err := c.ReserveMCPRotation(ctx, id, 1, 7)
+		if err != nil {
+			return err
+		}
+		if err := c.DispatchMCPRotation(ctx, r); err != nil {
+			return err
+		}
+		if err := c.CommitMCPRotation(ctx, r, "{\"generation\":2}", seal); err != nil {
+			return err
+		}
+		r, err = c.ReserveMCPRotation(ctx, id, 2, 7)
+		if err != nil {
+			return err
+		}
+		if err := c.DispatchMCPRotation(ctx, r); err != nil {
+			return err
+		}
+		if err := c.SupersedeMCPRotation(ctx, r, "{\"client_id\":\"fake-relogin\"}", "{\"generation\":1}", seal); err != nil {
+			return err
+		}
+		row, err := g.loadMCPCredential(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !row.sealed || row.State.Generation != 3 || row.Client.ClientID != "fake-relogin" || g.vault.writeFence != nil {
+			return errors.New("staging changed the wrong credential or enabled the writer")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
