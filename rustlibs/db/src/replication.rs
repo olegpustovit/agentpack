@@ -50,6 +50,8 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
         55 => "SELECT EXISTS(SELECT 1 FROM main.sessions WHERE id=?
                AND node_id=(SELECT node_id FROM main.local_node WHERE id=1) AND ended_at=0
                AND conversation_state IN ('working','needs_you'))",
+        56 => "SELECT CASE WHEN ?2=EXISTS(SELECT 1 FROM main.crew_memories
+               WHERE id=?1 AND json_extract(state,'$.status')='forgotten') THEN ?3 ELSE ?2 END",
         _ => return None,
     })
 }

@@ -281,6 +281,20 @@ backend, retries the prune, and compares the relay with the incoming bytes.
 The live event's origin uses a separate scan buffer so a driver cannot
 overwrite the incoming origin when it reuses destination storage.
 
+## Phase 2 Crew memory conflict arbitration (2026-12-14)
+
+DB ABI 1.16 capability bit 26 adds op 56. In the apply transaction, the typed
+statement compares the incoming forgotten flag with the stored memory state.
+Forgetting beats a non-forgotten state regardless of stamp order. When both
+agree, the statement uses the existing field decision. The host still
+decodes the wire state and handles row tombstones before calling it. Older
+pins use the same SQL through the Go fallback. Schema and wire stay the same.
+
+The mixed fixture gives a concurrent pin a higher HLC than the forget,
+injects a clock-write failure after the forget wins, and verifies that the
+pin, clock and position roll back together. The retry preserves the exact
+relay bytes, and later pin delivery cannot restore the forgotten memory.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

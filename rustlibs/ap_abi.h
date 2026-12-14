@@ -239,6 +239,14 @@ typedef struct {
    and returns whether a locally owned, unfinished turn blocks archiving.
    The caller validates archive proof JSON and preserves newer live edits
    before pruning. Finalize the prepared statements as usual.
+   DB ABI 1.16 capability bit 26 advertises op 56 in the replication writer
+   transaction. Prepare it with an empty buffer, then bind the decoded
+   Crew memory ID, whether the incoming state is forgotten, and whether
+   field arbitration favored the incoming state (two integers, 0 or 1).
+   Step for one boolean column. A forgotten state always beats a non-forgotten
+   state. If both agree, the result follows field arbitration. The caller
+   validates the incoming state and excludes blocked tombstones before lookup.
+   Finalize the prepared statement as usual.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

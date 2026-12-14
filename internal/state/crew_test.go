@@ -647,13 +647,50 @@ func TestNativeCrewThreadOwnerMatchesGo(t *testing.T) {
 
 func TestCrewForgetWinsOverConcurrentPin(t *testing.T) {
 	a, _, _ := crewFixture(t)
-	ctx := t.Context()
-	memory, err := a.AddCrewMemory(ctx, "owner-a", CrewMemory{Scope: "owner", Kind: "fact", Text: "a detail to forget", Author: "owner", CrewMemoryState: CrewMemoryState{Status: "active"}})
-	crewOK(t, err)
 	b, err := Open(t.TempDir())
 	crewOK(t, err)
 	defer b.Close()
-	fromA := replicateCrew(t, a, b, 0)
+	checkCrewMemoryForget(t, a, b)
+}
+
+func TestNativeCrewMemoryDecisionMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.crewMemoryDecision {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_CREW_MEMORY_DECISION") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native Crew memory arbitration")
+		}
+		t.Skip("native Crew memory arbitration unavailable")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	for _, mode := range []struct{ name, sender, receiver string }{{"go-to-native", "go", ""}, {"native-to-go", "", "go"}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			a, _, _ := crewFixture(t)
+			t.Setenv("AGENTPACK_IMPL_DB", mode.receiver)
+			b, err := Open(t.TempDir())
+			crewOK(t, err)
+			defer b.Close()
+			if mode.receiver == "" {
+				var wins bool
+				err := b.DB.QueryRowContext(withDBOp(t.Context(), dbReadCrewMemoryWin), "", "missing", false, false).Scan(&wins)
+				if err == nil || !strings.Contains(err.Error(), "requires a transaction") {
+					t.Fatalf("native Crew memory lookup outside a transaction: %v", err)
+				}
+			}
+			checkCrewMemoryForget(t, a, b)
+		})
+	}
+}
+
+func checkCrewMemoryForget(t *testing.T, a, b *Store) {
+	t.Helper()
+	ctx := t.Context()
+	memory, err := a.AddCrewMemory(ctx, "owner-a", CrewMemory{Scope: "owner", Kind: "fact", Text: "a detail to forget", Author: "owner", CrewMemoryState: CrewMemoryState{Status: "active"}})
+	crewOK(t, err)
+	replicateCrew(t, a, b, 0)
+	site, err := a.SiteID(ctx)
+	crewOK(t, err)
+	before, err := b.Replicator().Position(ctx, site)
+	crewOK(t, err)
 	_, err = a.ChangeCrewMemory(ctx, "owner-a", memory.ID, "forget", memory.Rev)
 	crewOK(t, err)
 	var forgetClock int64
@@ -662,8 +699,44 @@ func TestCrewForgetWinsOverConcurrentPin(t *testing.T) {
 	crewOK(t, err)
 	_, err = b.ChangeCrewMemory(ctx, "owner-a", memory.ID, "pin", memory.Rev)
 	crewOK(t, err)
+	wire, next, err := a.Replicator().LogPage(ctx, site, before, 1<<20)
+	crewOK(t, err)
+	var changes []Change
+	crewOK(t, json.Unmarshal(wire, &changes))
+	if len(changes) != 1 || changes[0].Table != "crew_memories" || changes[0].Column != "state" {
+		t.Fatalf("expected the forget state, got %d changes", len(changes))
+	}
+	key := changes[0].PK
+	current := func() (state string, clock int64) {
+		t.Helper()
+		crewOK(t, b.Reader.QueryRow(`SELECT m.state,f.hlc FROM crew_memories m JOIN field_clock f
+			ON f."table"='crew_memories' AND f.pk=? AND f."column"='state' WHERE m.id=?`, key, memory.ID).Scan(&state, &clock))
+		return
+	}
+	pinned, pinClock := current()
+	if pinClock <= changes[0].ColVersion {
+		t.Fatalf("pin did not rank above the forget stamp: %d <= %d", pinClock, changes[0].ColVersion)
+	}
+	executeSQL(t, b, `CREATE TRIGGER reject_forget_clock BEFORE INSERT ON field_clock
+		WHEN NEW."table"='crew_memories' AND NEW."column"='state'
+		AND EXISTS(SELECT 1 FROM crew_memories WHERE json_extract(state,'$.status')='forgotten')
+		BEGIN SELECT RAISE(ABORT,'forget clock fault'); END`)
+	if rejected, err := b.Replicator().ApplyLog(ctx, changes, site, next); err == nil || !strings.Contains(err.Error(), "forget clock fault") {
+		t.Fatalf("expected the forget to win then roll back: %v %v", rejected, err)
+	}
+	position, err := b.Replicator().Position(ctx, site)
+	crewOK(t, err)
+	if state, clock := current(); state != pinned || clock != pinClock || position != before {
+		t.Fatalf("failed forget left state=%q stamp=%d cursor=%d", state, clock, position)
+	}
+	executeSQL(t, b, "DROP TRIGGER reject_forget_clock")
+	if rejected, err := b.Replicator().ApplyLog(ctx, changes, site, next); err != nil || len(rejected) != 0 {
+		t.Fatalf("retry forget: %v %v", rejected, err)
+	}
+	if relayed, after, err := b.Replicator().LogPage(ctx, site, before, 1<<20); err != nil || next != after || !bytes.Equal(relayed, wire) {
+		t.Fatalf("retry changed relay bytes at %d, want %d: %v", after, next, err)
+	}
 	replicateCrew(t, b, a, 0)
-	replicateCrew(t, a, b, fromA)
 	for _, s := range []*Store{a, b} {
 		rows, err := s.SearchCrewMemories(ctx, "owner-a", "detail", []CrewMemoryScope{{Scope: "owner"}}, 5)
 		crewOK(t, err)

@@ -33,6 +33,7 @@
 //! Capability bit 23 adds stored Crew thread ownership arbitration (op 51).
 //! Capability bit 24 adds the legacy account incarnation lookup (op 52).
 //! Capability bit 25 adds archive replication reads (ops 53–55).
+//! Capability bit 26 adds Crew memory conflict arbitration (op 56).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -195,8 +196,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 15;
-    (*out).caps = 0x3ffffff;
+    (*out).abi_minor = 16;
+    (*out).caps = 0x7ffffff;
     ERR_OK
 }
 

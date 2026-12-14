@@ -537,15 +537,11 @@ func crewMemoryStateWins(ctx context.Context, tx *sql.Tx, c receivedChange, newe
 	if err := json.Unmarshal([]byte(text), &incoming); err != nil {
 		return false, nil
 	}
-	var forgotten bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crew_memories WHERE id=? AND json_extract(state,'$.status')='forgotten')`, c.keys[0]).Scan(&forgotten)
-	if err != nil {
-		return false, err
-	}
-	if forget := incoming.Status == "forgotten"; forget != forgotten {
-		return forget, nil
-	}
-	return newer, nil
+	var wins bool
+	err := tx.QueryRowContext(withApplyOp(ctx, dbReadCrewMemoryWin), `SELECT CASE
+		WHEN ?2=EXISTS(SELECT 1 FROM crew_memories WHERE id=?1 AND json_extract(state,'$.status')='forgotten')
+		THEN ?3 ELSE ?2 END`, c.keys[0], incoming.Status == "forgotten", newer).Scan(&wins)
+	return wins, err
 }
 
 func setCrewMemory(ctx context.Context, tx *sql.Tx, account string, m CrewMemory) error {
