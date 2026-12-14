@@ -37,6 +37,8 @@ typedef struct {
              out[0] one NUL-terminated result per path: empty skip, m markdown, s + copy path),
            10 stage_snapshot (in[0] directory, out[0] NUL-terminated metadata digest
              followed by NUL-terminated regular relative paths; links use fallback).
+   PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
+   This feature bit is independent of the operation capability bits.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),
