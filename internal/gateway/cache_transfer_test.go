@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -145,7 +146,7 @@ func TestLocalGatewayRelaysApprovedPeerCacheAndMissingGatewayFailsFast(t *testin
 	}
 	pkg := lockfile.Package{CacheKey: key, ContentHash: hash}
 	out := t.TempDir()
-	if err := FetchCache(t.Context(), home, pkg, out); err != nil {
+	if err := mesh.FetchCache(t.Context(), home, pkg, out, NodeRequestStream); err != nil {
 		t.Fatal(err)
 	}
 	if actual, err := cache.TreeDigest(out); err != nil || actual != hash {
@@ -154,7 +155,7 @@ func TestLocalGatewayRelaysApprovedPeerCacheAndMissingGatewayFailsFast(t *testin
 	if err := os.Remove(filepath.Join(home, "network", "node.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := FetchCache(t.Context(), home, pkg, t.TempDir()); err == nil {
+	if err := mesh.FetchCache(t.Context(), home, pkg, t.TempDir(), NodeRequestStream); err == nil {
 		t.Fatal("missing gateway produced a peer package")
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
@@ -21,7 +20,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/staging"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
-	"golang.org/x/sync/errgroup"
 )
 
 type projectPackageSelection struct {
@@ -41,7 +39,6 @@ type projectPackageRequest struct {
 var errUnknownArtifactFolder = errors.New("choose a known project checkout")
 var errArtifactBlocked = errors.New("a selected item cannot be packaged")
 var errArtifactReference = errors.New("a selected item has an outside reference")
-var errArtifactPeers = errors.New("all enrolled gateways must support saved Library packages")
 
 func (g *Service) allowProjectArtifacts(w http.ResponseWriter, r *http.Request) bool {
 	allowed, err := g.host.IsOwner(r.Context())
@@ -128,7 +125,7 @@ func (g *Service) saveProjectPackage(ctx context.Context, in projectPackageReque
 	if prior, ok, err := library.ReplaySavedPackage(request); ok || err != nil {
 		return prior, err
 	}
-	if err := g.checkSavedPackagePeers(ctx, library, node); err != nil {
+	if err := mesh.CheckSavedPackagePeers(ctx, library, node, g.host.TailnetTarget); err != nil {
 		return result, err
 	}
 	ctx, release, err := packSync.LockDefinition(ctx, checkout)
@@ -197,51 +194,6 @@ func selectProjectArtifacts(selection []projectPackageSelection, inventory []sta
 	return selected, nil
 }
 
-func (g *Service) checkSavedPackagePeers(ctx context.Context, library *registry.Store, node string) error {
-	peers, err := library.ListPeers()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(8)
-	client := &http.Client{Transport: mesh.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	for _, peer := range peers {
-		if !peer.Mesh || peer.Node == node {
-			continue
-		}
-		group.Go(func() error {
-			target, err := g.host.TailnetTarget(ctx, peer.Node)
-			if err != nil {
-				return nil
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.JoinPath("/api/identity").String(), nil)
-			if err != nil {
-				return errArtifactPeers
-			}
-			response, err := client.Do(req)
-			if refusesSavedPackages(response, err) {
-				return errArtifactPeers
-			}
-			return nil
-		})
-	}
-	return group.Wait()
-}
-
-// Only a peer that answers can be proven old; an unreachable one (a sleeping laptop) must not block saves.
-func refusesSavedPackages(response *http.Response, err error) bool {
-	if err != nil {
-		return false
-	}
-	defer response.Body.Close()
-	var identity struct {
-		SavedPackages bool `json:"saved_packages"`
-	}
-	return response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&identity) != nil || !identity.SavedPackages
-}
-
 func (g *Service) serveDeleteSavedPackage(w http.ResponseWriter, r *http.Request) {
 	if !g.allowProjectArtifacts(w, r) {
 		return
@@ -303,7 +255,7 @@ func (g *Service) writeProjectArtifactError(w http.ResponseWriter, r *http.Reque
 		artifactError(w, r, 413, "package_too_large", "The selected files exceed the Library package size limit.")
 	case errors.Is(err, registry.ErrSavedUnavailable):
 		artifactError(w, r, 503, "revision_unavailable", "The Library revision is not available here. Retry after replication.")
-	case errors.Is(err, errArtifactPeers):
+	case errors.Is(err, mesh.ErrSavedPackagePeers):
 		artifactError(w, r, 503, "needs_update", "Bring enrolled gateways online and update them before saving a package.")
 	default:
 		g.host.Fail(w, r, errors.New("apply project artifact operation"))

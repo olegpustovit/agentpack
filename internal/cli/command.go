@@ -12,6 +12,7 @@ import (
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/charmbracelet/fang"
 	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -21,7 +22,7 @@ import (
 // presentation, including help, completion, version, and error rendering.
 func (runner Runner) Execute(ctx context.Context, arguments []string) (int, error) {
 	ctx = obs.ProcessTrace(ctx)
-	ctx = gateway.WithPeerCache(ctx, "")
+	ctx = mesh.WithPeerCache(ctx, "", nil, gateway.NodeRequestStream)
 	if len(arguments) == 1 && arguments[0] == "-V" {
 		arguments = slices.Clone(arguments)
 		arguments[0] = "--version"
