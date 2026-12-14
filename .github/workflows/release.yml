@@ -120,6 +120,16 @@ jobs:
           LIBRARY: ${{ steps.release.outputs.library }}
           AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name == 'push' && '1' || '0' }}
         run: ./scripts/build-release-lib.sh "$LIBRARY" ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/native-input
+      - name: Sign independent macOS library
+        if: github.event_name == 'push' && matrix.goos == 'darwin'
+        env:
+          MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+        run: |
+          source scripts/setup-macos-signing.sh
+          scripts/sign-macos-library.sh .release-assets/native-input/libap_*-darwin_${{ matrix.goarch }}.dylib
       - name: Smoke the native ABI
         run: python3 scripts/release-native.py smoke-asset .release-assets/native-input ${{ matrix.goos }}/${{ matrix.goarch }} "$NATIVE_RELEASE_TAG"
       - uses: actions/upload-artifact@v4
@@ -386,35 +396,13 @@ jobs:
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
         run: |
-          : "${MACOS_SIGNING_CERTIFICATE:?Missing MACOS_SIGNING_CERTIFICATE secret}" "${MACOS_SIGNING_PASSWORD:?Missing MACOS_SIGNING_PASSWORD secret}" "${MACOS_SIGNING_IDENTITY:?Missing MACOS_SIGNING_IDENTITY secret}"
-          : "${MACOS_NOTARY_APPLE_ID:?Missing MACOS_NOTARY_APPLE_ID secret}" "${MACOS_NOTARY_PASSWORD:?Missing MACOS_NOTARY_PASSWORD secret}" "${MACOS_NOTARY_TEAM_ID:?Missing MACOS_NOTARY_TEAM_ID secret}"
-          umask 077
-          private=$(mktemp -d "$RUNNER_TEMP/agentpack-signing.XXXXXX")
-          export MACOS_SIGNING_KEYCHAIN="$private/signing.keychain-db"
+          source scripts/setup-macos-signing.sh
           export MACOS_NOTARY_KEYCHAIN="$MACOS_SIGNING_KEYCHAIN"
           export MACOS_NOTARY_PROFILE=agentpack-release
-          trap 'security delete-keychain "$MACOS_SIGNING_KEYCHAIN" 2>/dev/null || true; rm -rf "$private"' EXIT
-          printf '%s' "$MACOS_SIGNING_CERTIFICATE" | base64 --decode > "$private/signing.p12"
-          keychain_password=$(openssl rand -hex 32)
-          security create-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
-          security set-keychain-settings -l -u -t 2700 "$MACOS_SIGNING_KEYCHAIN"
-          security unlock-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
-          security import "$private/signing.p12" -f pkcs12 -k "$MACOS_SIGNING_KEYCHAIN" -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
-          # The Developer ID Application certificate chains to Apple's G2 intermediate.
-          curl --proto '=https' --tlsv1.2 -fsSLo "$private/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
-          printf '%s  %s\n' f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a "$private/DeveloperIDG2CA.cer" | shasum -a 256 -c -
-          if ! security find-certificate -a -Z "$MACOS_SIGNING_KEYCHAIN" | grep -F 'SHA-256 hash: F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A' >/dev/null; then
-            security import "$private/DeveloperIDG2CA.cer" -k "$MACOS_SIGNING_KEYCHAIN"
-          fi
-          security list-keychains -d user -s "$MACOS_SIGNING_KEYCHAIN"
-          identities=$(security find-identity -v -p codesigning "$MACOS_SIGNING_KEYCHAIN")
-          printf '%s\n' "$identities"
-          grep -Eq '^[[:space:]]*[1-9][0-9]*\)' <<< "$identities"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
+          : "${MACOS_NOTARY_APPLE_ID:?Missing MACOS_NOTARY_APPLE_ID secret}" "${MACOS_NOTARY_PASSWORD:?Missing MACOS_NOTARY_PASSWORD secret}" "${MACOS_NOTARY_TEAM_ID:?Missing MACOS_NOTARY_TEAM_ID secret}"
           xcrun notarytool store-credentials "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_NOTARY_KEYCHAIN" \
             --apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_PASSWORD" --team-id "$MACOS_NOTARY_TEAM_ID"
-          unset MACOS_SIGNING_CERTIFICATE MACOS_SIGNING_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID
-          umask 022
+          unset MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID
           version=${GITHUB_REF_NAME#v}
           test "$(jq -er .version dist/metadata.json)" = "$version"
           ./scripts/build-macos-dmg.sh --release "$GITHUB_REF_NAME" dist .release-assets/macos

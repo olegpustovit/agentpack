@@ -122,6 +122,38 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	}
 }
 
+func TestReleaseSignsDarwinLibrariesBeforePinning(t *testing.T) {
+	contents, err := os.ReadFile("../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs []string
+			Steps []struct {
+				If   string
+				Run  string
+				With map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	signed := false
+	for _, step := range workflow.Jobs["native-build"].Steps {
+		if strings.Contains(step.Run, "scripts/sign-macos-library.sh") {
+			signed = strings.Contains(step.If, "github.event_name == 'push'") && strings.Contains(step.If, "matrix.goos == 'darwin'")
+		}
+		if strings.HasPrefix(step.With["name"], "native-") && !signed {
+			t.Fatal("Darwin tag artifacts must be signed before upload")
+		}
+	}
+	if !signed || !slices.Contains(workflow.Jobs["native-pin"].Needs, "native-build") {
+		t.Fatal("native pinning must wait for signed Darwin tag artifacts")
+	}
+}
+
 func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {
 	contents, err := os.ReadFile("../.goreleaser.yaml")
 	if err != nil {
