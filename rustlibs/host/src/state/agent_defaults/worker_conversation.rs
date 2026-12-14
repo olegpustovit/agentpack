@@ -12,12 +12,21 @@ const READ_ONLY: Failure = (403, "read-only actor cannot modify this session");
 const MAX_CANCEL_BODY: u64 = 4 << 10;
 const MAX_WORKER_REPLY: u64 = 4 << 20;
 const MAX_ACTIVE_PROMPTS: usize = 8;
+const MAX_ACTIVE_ANSWERS: usize = 8;
+
+#[derive(Default)]
+pub(super) struct DispatchSlots {
+    prompts: Arc<AtomicUsize>,
+    answers: Arc<AtomicUsize>,
+}
 
 enum Action {
     Cancel,
     Dequeue(String),
     Prompt,
     PromptImages,
+    Permission,
+    Elicitation,
 }
 
 impl Action {
@@ -41,6 +50,8 @@ impl Route {
             "cancel" => Action::Cancel,
             "prompt" => Action::Prompt,
             "prompt/images" => Action::PromptImages,
+            "permission" => Action::Permission,
+            "elicitation" => Action::Elicitation,
             _ => {
                 let id = percent_decode_str(action.strip_prefix("queue/")?)
                     .decode_utf8()
@@ -66,7 +77,7 @@ impl Route {
         lifecycle: Option<&lifecycle::Lifecycle>,
         same_origin: bool,
         home: &Path,
-        active_prompts: &Arc<AtomicUsize>,
+        slots: &DispatchSlots,
     ) {
         let method = if matches!(self.action, Action::Dequeue(_)) {
             Method::Delete
@@ -88,22 +99,34 @@ impl Route {
                     return;
                 }
             };
-        if self.action.is_prompt() {
-            let Some(slot) = PromptSlot::take(active_prompts) else {
-                let _ =
-                    request.respond(secure_headers(error(503, "too many prompt requests"), true));
+        let lane = match self.action {
+            Action::Prompt | Action::PromptImages => Some((
+                &slots.prompts,
+                MAX_ACTIVE_PROMPTS,
+                "too many prompt requests",
+            )),
+            // An answer may unblock a prompt already using every prompt slot.
+            Action::Permission | Action::Elicitation => Some((
+                &slots.answers,
+                MAX_ACTIVE_ANSWERS,
+                "too many answer requests",
+            )),
+            _ => None,
+        };
+        if let Some((active, limit, busy)) = lane {
+            let Some(slot) = DispatchSlot::take(active, limit) else {
+                let _ = request.respond(secure_headers(error(503, busy), true));
                 return;
             };
-            // Prompt delivery can wait for the worker. Keep the listener free for reads and cancellation.
             if std::thread::Builder::new()
-                .name("worker-prompt".into())
+                .name("worker-conversation".into())
                 .spawn(move || {
                     let _slot = slot;
                     worker.forward(request, self.action, operation.as_deref(), &body);
                 })
                 .is_err()
             {
-                eprintln!("ap-host: could not start worker prompt forwarding");
+                eprintln!("ap-host: could not start worker conversation forwarding");
             }
         } else {
             worker.forward(request, self.action, operation.as_deref(), &body);
@@ -128,7 +151,9 @@ impl Route {
         let limit = match self.action {
             Action::Dequeue(_) => 0,
             Action::Cancel => MAX_CANCEL_BODY,
-            Action::Prompt | Action::PromptImages => BODY_LIMIT,
+            Action::Prompt | Action::PromptImages | Action::Permission | Action::Elicitation => {
+                BODY_LIMIT
+            }
         };
         if limit != 0 {
             request
@@ -143,7 +168,11 @@ impl Route {
             authorize(db, &self.id, node.as_deref(), hash.as_ref())
         })?;
         if body.len() as u64 > limit {
-            return Err((400, "invalid request"));
+            // Go's worker proxy reports oversized answers as failed forwards.
+            return Err(match self.action {
+                Action::Permission | Action::Elicitation => WORKER_FAILED,
+                _ => (400, "invalid request"),
+            });
         }
         // shortcut: prompts require a live worker until native resume and startup queueing land.
         let endpoint = WorkerRecord::load(home, &self.id)?;
@@ -156,20 +185,20 @@ impl Route {
     }
 }
 
-struct PromptSlot(Arc<AtomicUsize>);
+struct DispatchSlot(Arc<AtomicUsize>);
 
-impl PromptSlot {
-    fn take(active: &Arc<AtomicUsize>) -> Option<Self> {
+impl DispatchSlot {
+    fn take(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
         active
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < MAX_ACTIVE_PROMPTS).then_some(count + 1)
+                (count < limit).then_some(count + 1)
             })
             .ok()?;
         Some(Self(Arc::clone(active)))
     }
 }
 
-impl Drop for PromptSlot {
+impl Drop for DispatchSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
@@ -295,6 +324,8 @@ impl WorkerRecord {
                 Action::Cancel => "cancel",
                 Action::Prompt => "prompt",
                 Action::PromptImages => "prompt/images",
+                Action::Permission => "permission",
+                Action::Elicitation => "elicitation",
                 Action::Dequeue(_) => unreachable!(),
             };
             let mut request = client

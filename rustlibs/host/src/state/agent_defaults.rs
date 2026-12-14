@@ -26,7 +26,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -119,7 +118,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         library: &library,
     };
     let mut login_limits = browser_auth::LoginLimits::default();
-    let active_prompts = Arc::new(AtomicUsize::new(0));
+    let worker_slots = worker_conversation::DispatchSlots::default();
     let stopping = || {
         lifecycle
             .as_ref()
@@ -178,7 +177,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                         lifecycle.as_ref(),
                         same_origin,
                         &home,
-                        &active_prompts,
+                        &worker_slots,
                     );
                     continue;
                 }
