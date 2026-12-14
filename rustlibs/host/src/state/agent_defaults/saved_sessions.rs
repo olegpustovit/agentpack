@@ -278,7 +278,7 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) ended_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    closed_at: Option<String>,
+    pub(super) closed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) archived_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,15 +296,15 @@ pub(super) struct SessionRow {
     name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     title: String,
-    directory: String,
+    pub(super) directory: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    definition_root: String,
-    harness: String,
-    mode: String,
+    pub(super) definition_root: String,
+    pub(super) harness: String,
+    pub(super) mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) transport: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    agent_session_id: String,
+    pub(super) agent_session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_capabilities: Option<Capabilities>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -325,17 +325,17 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "String::is_empty")]
     origin_id: String,
     #[serde(skip_serializing_if = "is_false")]
-    tools: bool,
+    pub(super) tools: bool,
     #[serde(skip_serializing_if = "is_false")]
-    keep_native_subagents: bool,
+    pub(super) keep_native_subagents: bool,
     #[serde(skip_serializing_if = "is_false")]
     code_mode: bool,
     #[serde(skip_serializing_if = "is_false")]
-    replace_shell: bool,
+    pub(super) replace_shell: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     worktree_of: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    git_identity: Option<String>,
+    pub(super) git_identity: Option<String>,
 }
 
 impl SessionRow {

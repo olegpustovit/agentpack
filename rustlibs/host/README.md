@@ -358,3 +358,26 @@ the Rust release binary. The pinned Claude library had SHA-256
 371af23313b739eb08c4886bf8bfd633ff7d0d2063bf7a49d47f1ffcfee61770.
 Five runs took 37.72, 33.36, 27.52, 28.00 and 26.78 ms including Node startup.
 The median was 28.00 ms on this small fixture.
+
+### Launch a prepared Claude session from the managed Linux gateway
+
+The owner of a prepared local Claude ACP session can send an empty
+same-origin `POST /api/sessions/{id}/conversation/launch` with its browser
+session. The gateway takes the workspace, mode, native resume ID, and tool
+settings from the saved session. It leases the current prepared Claude
+staging generation and resolves the local Claude executable. The verified
+Claude ABI and Node adapter cache use the same path as `claude-acp`.
+
+The gateway performs ACP initialization and then opens a new native session
+or loads the saved one. It returns the live `agent_session_id` and reuses the
+running adapter for repeated requests. The gateway owns the child and releases
+the staging lease when the child is reaped. Startup replies have a five-second
+deadline. The launch route is Linux-only and uses prepared sessions without
+Git identity overrides. Initializing a child here creates no session row or
+worker record. Existing prompt and cancellation routes still use their private
+worker endpoints. Managed sign-in, MCP broker installation, and native prompt
+dispatch remain separate work.
+
+Set `AGENTPACK_RUST_HOST`, `AGENTPACK_RUST_DB`, and `AGENTPACK_RUST_CLAUDE` to
+run `go test ./integration -run '^TestRustGatewayClaudeLaunch$'` with a local
+Node fixture and Go-published staging generation.

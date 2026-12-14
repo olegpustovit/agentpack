@@ -1,4 +1,6 @@
 mod cache;
+#[cfg(target_os = "linux")]
+pub(crate) mod gateway;
 
 use crate::libraries::{self, Handle};
 use ap_abi::ERR_OK;
@@ -91,6 +93,25 @@ fn spawn_adapter(
     replace: bool,
     code_mode: bool,
 ) -> Result<(Child, ChildStdin, Session), String> {
+    let (mut command, cache_lock, session) = prepare_adapter(claude, plugins, replace, code_mode)?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("start Claude ACP adapter with Node: {error}"))?;
+    drop(cache_lock);
+    let stdin = child
+        .stdin
+        .take()
+        .expect("Claude adapter was started with piped stdin");
+    Ok((child, stdin, session))
+}
+
+fn prepare_adapter(
+    claude: &Path,
+    plugins: PathBuf,
+    replace: bool,
+    code_mode: bool,
+) -> Result<(Command, fs::File, Session), String> {
     let library = libraries::load_pinned("harness_claude")?;
     if library.info.abi_minor < 3 || library.info.caps & CAP_BOOTSTRAP == 0 {
         return Err(
@@ -116,24 +137,13 @@ fn spawn_adapter(
     let home = libraries::agentpack_home().ok_or("cannot locate Agentpack adapter cache")?;
     let (adapter, cache_lock) = cache::verified_adapter(&home, pin)?;
     let mut command = Command::new("node");
-    command
-        .arg(adapter)
-        .env("CLAUDE_CODE_EXECUTABLE", claude)
-        .stdin(Stdio::piped());
+    command.arg(adapter).env("CLAUDE_CODE_EXECUTABLE", claude);
     if !workflows.is_empty() {
         command.env("CLAUDE_CODE_DISABLE_WORKFLOWS", "1");
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("start Claude ACP adapter with Node: {error}"))?;
-    drop(cache_lock);
-    let stdin = child
-        .stdin
-        .take()
-        .expect("Claude adapter was started with piped stdin");
     Ok((
-        child,
-        stdin,
+        command,
+        cache_lock,
         Session {
             handle,
             plugins,
