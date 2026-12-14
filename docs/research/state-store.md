@@ -100,6 +100,21 @@ The existing clock-write, replay-visibility, and page-cursor rollback
 fixtures passed with opt-in native apply. The focused race run passed,
 and ABI 1.2 and published ABI 1.0 passed the fallback checks.
 
+## Phase 2 deferred replay storage (2026-12-14)
+
+DB ABI 1.4 capability bit 14 adds a typed queue query and batches the
+replacement relay writes and quarantine entries when replay rejects a
+change. The replay planner still determines ownership and source order.
+The DB owns queue ordering and reconciliation SQL within the same page
+transaction as replay completion and visibility. Older pins use their
+existing paths.
+
+The synthetic handoff fixture rejects the middle of three deferred events.
+The two retained events match their original wire bytes in source order.
+Faults during quarantine and visibility both roll back the handoff cursor,
+relay rows, queue, event rows, clocks, and visibility. Retrying completes
+the replay with the same filtered wire page and quarantine reason.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

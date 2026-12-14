@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -364,6 +365,109 @@ func TestNativeTypedEventReplayWireMatchesGo(t *testing.T) {
 			}
 			if page(t, receiver) != wire {
 				t.Fatal("replay changed the original wire bytes")
+			}
+		})
+	}
+}
+
+func TestDeferredReplayReconciliationRollsBack(t *testing.T) {
+	lib := stateDBLibrary()
+	if (lib == nil || !lib.deferredReplay) && os.Getenv("AGENTPACK_REQUIRE_DB_DEFERRED_REPLAY") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		t.Fatal("qualification library lacks native deferred replay")
+	}
+	modes := []struct{ name, backend string }{{"go", "go"}}
+	if lib != nil {
+		modes = append(modes, struct{ name, backend string }{"native", ""})
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	ctx := t.Context()
+	old, next := originStore(t, "old"), originStore(t, "new")
+	executeSQL(t, old, "INSERT INTO sessions(id,node_id) VALUES ('chat','old')")
+	executeSQL(t, old, "UPDATE sessions SET node_id='new' WHERE id='chat'")
+	read := func(t *testing.T, s *Store, site []byte) ([]byte, int64) {
+		t.Helper()
+		wire, version, err := s.Replicator().LogPage(ctx, site, 0, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire, version
+	}
+	site := func(s *Store) []byte {
+		t.Helper()
+		id, err := s.SiteID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	oldSite, newSite := site(old), site(next)
+	if rejected := pullLog(t, old, next, oldSite); len(rejected) != 0 {
+		t.Fatalf("handoff rejected: %v", rejected)
+	}
+	executeSQL(t, next, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,CAST('{\"seq\":1}' AS BLOB)),('chat',2,'{\"seq\":2}'),('chat',3,'{\"seq\":3}')")
+	handoffWire, handoffVersion := read(t, old, oldSite)
+	eventWire, eventVersion := read(t, next, newSite)
+	var handoff, events []Change
+	if err := json.Unmarshal(handoffWire, &handoff); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(eventWire, &events); err != nil || len(events) != 3 || string(events[1].PK) != `["chat",2]` {
+		t.Fatalf("unexpected synthetic event page %s: %v", eventWire, err)
+	}
+	parts := bytes.Split(eventWire, []byte("\n,"))
+	if len(parts) != 3 {
+		t.Fatalf("unexpected event encoding %s", eventWire)
+	}
+	want := bytes.Join([][]byte{parts[0], parts[2]}, []byte("\n,"))
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_DB", mode.backend)
+			receiver := originStore(t, "receiver")
+			r := receiver.Replicator()
+			if rejected, err := r.ApplyLog(ctx, events, newSite, eventVersion); err != nil || len(rejected) != 0 {
+				t.Fatalf("defer events: %v, %v", rejected, err)
+			}
+			executeSQL(t, receiver, "CREATE TRIGGER reject_event BEFORE INSERT ON conversation_events WHEN NEW.seq=2 BEGIN SELECT RAISE(ABORT,'invalid event'); END")
+			type snapshot struct {
+				deferred, events, clocks, quarantine, replayed int
+				position                                       int64
+				wire                                           string
+			}
+			state := func() snapshot {
+				t.Helper()
+				var s snapshot
+				wire, _ := read(t, receiver, newSite)
+				s.wire = string(wire)
+				if err := receiver.Reader.QueryRow("SELECT (SELECT count(*) FROM sync_deferred), (SELECT count(*) FROM conversation_events), (SELECT count(*) FROM event_clock), (SELECT count(*) FROM sync_quarantine), (SELECT count(*) FROM sync_replayed), coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)", oldSite).Scan(&s.deferred, &s.events, &s.clocks, &s.quarantine, &s.replayed, &s.position); err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			before := snapshot{deferred: 1, wire: string(eventWire)}
+			if got := state(); got != before {
+				t.Fatalf("before replay = %+v, want %+v", got, before)
+			}
+			for _, table := range []string{"sync_quarantine", "sync_replayed"} {
+				executeSQL(t, receiver, "CREATE TRIGGER replay_fault BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT,'replay fault'); END")
+				if _, err := r.ApplyLog(ctx, handoff, oldSite, handoffVersion); err == nil || !strings.Contains(err.Error(), "replay fault") {
+					t.Fatalf("expected %s rollback: %v", table, err)
+				}
+				if got := state(); got != before {
+					t.Fatalf("after %s failure = %+v, want %+v", table, got, before)
+				}
+				executeSQL(t, receiver, "DROP TRIGGER replay_fault")
+			}
+			if rejected, err := r.ApplyLog(ctx, handoff, oldSite, handoffVersion); err != nil || len(rejected) != 0 {
+				t.Fatalf("retry handoff: %v, %v", rejected, err)
+			}
+			after := snapshot{events: 2, clocks: 2, quarantine: 1, replayed: 1, position: handoffVersion, wire: string(want)}
+			if got := state(); got != after {
+				t.Fatalf("after replay = %+v, want %+v", got, after)
+			}
+			var reason string
+			if err := receiver.Reader.QueryRow("SELECT reason FROM sync_quarantine WHERE peer=? AND version=?", newSite, eventVersion).Scan(&reason); err != nil || reason != rejectedFieldValue {
+				t.Fatalf("quarantine reason %q: %v", reason, err)
 			}
 		})
 	}

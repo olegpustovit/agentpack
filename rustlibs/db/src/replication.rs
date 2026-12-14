@@ -39,15 +39,17 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
         29 => "UPDATE sqlite_sequence SET seq=seq+1 WHERE name='sync_batches' RETURNING seq",
         30 => r#"INSERT OR IGNORE INTO sync_replayed(batch,"table","column") VALUES (?,?,?)"#,
         31 => "UPDATE event_clock SET visibility=? WHERE pk=?",
+        41 => "SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
+               FROM sync_deferred d JOIN sync_batches b ON b.origin=d.peer AND b.seq=d.version ORDER BY d.id",
         _ => return None,
     })
 }
 
 use super::{
     bind, buf_bytes, run, sqlite3_column_bytes, sqlite3_column_int64, sqlite3_column_text,
-    sqlite3_extended_errcode, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_step,
-    sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW,
-    SQLITE_TEXT,
+    sqlite3_extended_errcode, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_reset,
+    sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL,
+    SQLITE_ROW, SQLITE_TEXT,
 };
 use std::ptr::null_mut;
 
@@ -99,12 +101,54 @@ pub(crate) unsafe fn complete_replay(db: *mut Db, args: &[ApBuf]) -> Result<(), 
     Ok(())
 }
 
+pub(crate) unsafe fn reconcile_replay(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"replay reconciliation requires a transaction".to_vec());
+    }
+    let [batch, origin, seq, rejected, rest @ ..] = args else {
+        return Err(b"missing replay reconciliation arguments".to_vec());
+    };
+    let Some(rejected) = integer(rejected)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0 && n <= rest.len() && (rest.len() - n).is_multiple_of(9))
+    else {
+        return Err(b"invalid replay reconciliation arguments".to_vec());
+    };
+    let (reasons, rows) = rest.split_at(rejected);
+    run(
+        db,
+        statement(28).unwrap().as_bytes(),
+        std::slice::from_ref(batch),
+        None,
+    )?;
+    if !rows.is_empty() {
+        let insert = prepare_statement(db, statement(21).unwrap().as_bytes())?;
+        bind(db, insert.0, 1, batch, false)?;
+        for row in rows.chunks_exact(9) {
+            for (i, arg) in row.iter().enumerate() {
+                bind(db, insert.0, i as i32 + 2, arg, false)?;
+            }
+            if sqlite3_step(insert.0) != SQLITE_DONE || sqlite3_reset(insert.0) != 0 {
+                return Err(sqlite_error(db));
+            }
+        }
+    }
+    for reason in reasons {
+        let params = [origin, seq, reason].map(|arg| ApBuf {
+            ptr: arg.ptr,
+            len: arg.len,
+        });
+        run(db, statement(24).unwrap().as_bytes(), &params, None)?;
+    }
+    Ok(())
+}
+
 unsafe fn next_replay_version(db: *mut Db) -> Result<i64, Vec<u8>> {
     let sql = statement(29).unwrap();
     query_integer(db, sql.as_bytes(), &[])
 }
 
-unsafe fn prepare_query(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<Statement, Vec<u8>> {
+unsafe fn prepare_statement(db: *mut Db, sql: &[u8]) -> Result<Statement, Vec<u8>> {
     let mut stmt = null_mut();
     if sqlite3_prepare_v2(
         db,
@@ -119,7 +163,11 @@ unsafe fn prepare_query(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<State
     if stmt.is_null() {
         return Err(b"missing replication query".to_vec());
     }
-    let stmt = Statement(stmt);
+    Ok(Statement(stmt))
+}
+
+unsafe fn prepare_query(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<Statement, Vec<u8>> {
+    let stmt = prepare_statement(db, sql)?;
     if args.len() != super::sqlite3_bind_parameter_count(stmt.0) as usize {
         return Err(b"incorrect replication query parameter count".to_vec());
     }

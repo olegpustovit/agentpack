@@ -95,6 +95,16 @@ typedef struct {
    The data output is byte 1 if accepted or 0 if its clock lost. The second
    output is the usual error frame. The caller verifies archive proofs and
    rolls back the transaction on error. Op 37 remains available.
+   DB ABI 1.4 capability bit 14 advertises ops 41 and 42 in a writer transaction.
+   Op 41 prepares the deferred queue in arrival order with one empty input.
+   Its columns are deferred ID, origin, sequence, session JSON, change JSON,
+   and ingestion batch ID. Bind and step through the prepared-statement ABI.
+   Op 42 takes an empty buffer, typed ingestion batch ID, origin, sequence,
+   rejection count, then the rejection reasons and retained relay rows in
+   source order. Each row has table, key, column, value, HLC, node, owner,
+   owner HLC, and operation. It replaces that batch's relay rows and records
+   its quarantine entries. It returns one error output. Roll back the page
+   on error. Op 36 completes the replay and records visibility.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

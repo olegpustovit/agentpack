@@ -62,7 +62,7 @@ type dbLibrary struct {
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
-	typedEventApply                                                         bool
+	typedEventApply, deferredReplay                                         bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -134,6 +134,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.fieldWrite = info.minor >= 1 && info.caps&2048 != 0
 	lib.freshBootstrap = info.minor >= 2 && info.caps&4096 != 0
 	lib.typedEventApply = info.minor >= 3 && info.caps&8192 != 0
+	lib.deferredReplay = info.minor >= 4 && info.caps&16384 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -197,6 +198,8 @@ const (
 	dbApplyField          = 38
 	dbBootstrap           = 39
 	dbApplyTypedEvent     = 40
+	dbReadDeferredReplay  = 41
+	dbReconcileReplay     = 42
 )
 
 type dbConnector struct {
@@ -257,6 +260,9 @@ func (c *dbConn) PrepareContext(ctx context.Context, query string) (sqldriver.St
 
 func (c *dbConn) typedOp(ctx context.Context) (dbStatementOp, bool) {
 	op, ok := ctx.Value(dbStatementKey{}).(dbStatementOp)
+	if op == dbReadDeferredReplay {
+		return op, c.lib.deferredReplay
+	}
 	if op >= dbApplyMode {
 		return op, ok && c.lib.typedApply
 	}
@@ -401,12 +407,12 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		data, err := c.call(ctx, dbApplyArchiveJournal, input, true)
 		return dbResultFrom(data, err)
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay {
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay || op == dbReconcileReplay && c.lib.deferredReplay {
 		input, err := dbParameters([][]byte{nil}, args)
 		if err != nil {
 			return nil, err
 		}
-		_, err = c.call(ctx, dbApplyCompleteReplay, input, false)
+		_, err = c.call(ctx, uint32(op), input, false)
 		return dbResult{}, err
 	}
 	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyTypedEvent && c.lib.typedEventApply || op == dbApplyEvent && c.lib.eventApply {

@@ -271,12 +271,18 @@ func appendLog(ctx context.Context, tx *sql.Tx, id int64, changes []receivedChan
 		return err
 	}
 	defer insert.Close()
+	var args [10]any
+	args[0] = id
 	for _, c := range changes {
-		if _, err := insert.ExecContext(ctx, id, c.Table, c.PK, c.Column, c.value, c.ColVersion, c.Node, c.Owner, c.OwnerHLC, c.Op); err != nil {
+		if _, err := insert.ExecContext(ctx, appendLogFields(args[:1], c)...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func appendLogFields(args []any, c receivedChange) []any {
+	return append(args, c.Table, c.PK, c.Column, c.value, c.ColVersion, c.Node, c.Owner, c.OwnerHLC, c.Op)
 }
 
 func batchSessions(batch []receivedChange) []string {
@@ -319,7 +325,7 @@ func saveDeferred(ctx context.Context, tx *sql.Tx, batch []receivedChange, sessi
 }
 
 func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]Change) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
+	rows, err := tx.QueryContext(withApplyOp(ctx, dbReadDeferredReplay), `SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
 	FROM sync_deferred d JOIN sync_batches b ON b.origin=d.peer AND b.seq=d.version ORDER BY d.id`)
 	if err != nil {
 		return nil, err
@@ -382,16 +388,7 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 			}
 			if !hold {
 				if len(rejected) > 0 {
-					if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteLog), "DELETE FROM sync_log WHERE batch=?", p.batch); err != nil {
-						return nil, err
-					}
-					if err := appendLog(ctx, tx, p.batch, relay); err != nil {
-						return nil, err
-					}
-				}
-				for _, c := range rejected {
-					c.Version = p.seq
-					if err := quarantine(ctx, tx, p.origin, c); err != nil {
+					if err := r.reconcileReplay(ctx, tx, p.batch, p.origin, p.seq, relay, rejected); err != nil {
 						return nil, err
 					}
 				}
@@ -411,6 +408,34 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 		}
 	}
 	return blocked, nil
+}
+
+func (r *Replicator) reconcileReplay(ctx context.Context, tx *sql.Tx, batch int64, origin []byte, seq int64, relay []receivedChange, rejected []RejectedChange) error {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.deferredReplay && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, 4+len(rejected)+9*len(relay))
+		args = append(args, batch, origin, seq, int64(len(rejected)))
+		for _, c := range rejected {
+			args = append(args, c.Reason)
+		}
+		for _, c := range relay {
+			args = appendLogFields(args, c)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbReconcileReplay), "", args...)
+		return err
+	}
+	if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteLog), "DELETE FROM sync_log WHERE batch=?", batch); err != nil {
+		return err
+	}
+	if err := appendLog(ctx, tx, batch, relay); err != nil {
+		return err
+	}
+	for _, c := range rejected {
+		c.Version = seq
+		if err := quarantine(ctx, tx, origin, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A savepoint lets a guarded batch remain in the durable relay log without
