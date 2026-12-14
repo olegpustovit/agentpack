@@ -62,6 +62,30 @@ The published ABI 1.0 pin reopened the database and refused a fresh start
 before creating a home. macOS and Windows fresh-host qualification remains
 open.
 
+### DB library platform qualification
+
+Platform builds used `4e02f141db16b172bbe7d2955d262253f1188a83` and
+the release targets. The candidate passed the release ABI smoke and the
+focused state suite on Linux ARM64, Darwin ARM64, and Windows amd64.
+The state suite exercised concurrent bootstrap, exact schema and FTS
+parity, bidirectional native/Go replication and rollback, and Go reopening
+the fresh database. Each platform also passed the published ABI 1.0 and
+forced Go fallback checks. The strict gate rejected the published library
+as expected.
+
+| Target | Bootstrap case | Candidate state suite |
+| --- | ---: | ---: |
+| Linux ARM64, glibc 2.17 | 0.74 s | 4.80 s |
+| Darwin ARM64 | 0.28 s | 2.61 s |
+| Windows amd64, MSVC | 1.49 s | 11.64 s |
+
+The four Rust DB cases also passed on Darwin ARM64 and Windows amd64.
+Windows builds and tests used scratch on D: and C: had 22.38 GiB free
+at handoff. Both Darwin assets built and passed ad hoc signature verification.
+The Mac mini lacks Rosetta, so Intel macOS execution and Developer ID
+signing remain release gates. The native release matrix requires an op 39
+bootstrap smoke on each DB artifact, including its hosted Intel runner.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

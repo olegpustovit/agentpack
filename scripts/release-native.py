@@ -167,6 +167,21 @@ def smoke_library(path, target, name):
             rows, error = invoke(2, b"SELECT 1", outputs=2)
             if not rows or error:
                 raise ValueError(f"packaged DB returned no rows: {target}")
+            bootstrap = info.caps & (1 << 12)
+            if bootstrap or os.environ.get("AGENTPACK_REQUIRE_DB_BOOTSTRAP") == "1":
+                if info.minor < 2 or not bootstrap:
+                    raise ValueError(f"packaged DB lacks the fresh bootstrap capability: {target}")
+                expected = invoke(2, b"SELECT 1 AS bootstrap", outputs=2)
+                for _ in range(2):
+                    invoke(39, b"")
+                    actual = invoke(2, b"""SELECT (length(site) = 16
+                        AND (SELECT count(*) FROM schema_meta) = 1
+                        AND (SELECT node_id FROM local_node WHERE id = 1) = 'site:' || lower(hex(site))
+                        AND (SELECT count(*) FROM sqlite_schema
+                             WHERE name IN ('crew_memory_fts', 'crew_items_fts')) = 2) AS bootstrap
+                        FROM sync_meta WHERE id = 1""", outputs=2)
+                    if actual != expected:
+                        raise ValueError(f"packaged DB returned invalid fresh state: {target}")
         elif name == "secrets":
             message = b"agentpack release ABI smoke"
             key = bytes(range(32))

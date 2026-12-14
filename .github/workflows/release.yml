@@ -170,6 +170,8 @@ jobs:
           source scripts/setup-macos-signing.sh
           scripts/sign-macos-library.sh .release-assets/native-input/libap_*-darwin_${{ matrix.goarch }}.dylib
       - name: Smoke the native ABI
+        env:
+          AGENTPACK_REQUIRE_DB_BOOTSTRAP: ${{ steps.release.outputs.library == 'db' && '1' || '0' }}
         run: python3 scripts/release-native.py smoke-asset .release-assets/native-input ${{ matrix.goos }}/${{ matrix.goarch }} "$NATIVE_RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
