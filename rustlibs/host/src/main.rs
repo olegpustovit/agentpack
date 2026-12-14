@@ -8,7 +8,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 
 #[cfg(any(unix, windows))]
 const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify> | verify-installed [root]
-diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status";
+diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
 
 #[cfg(any(unix, windows))]
 fn main() -> ExitCode {
@@ -47,6 +47,7 @@ fn main() -> ExitCode {
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
+        [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
         [command, root] if command == "verify-installed" => {
             libraries::verify_installed(Some(Path::new(root)))
@@ -112,6 +113,9 @@ mod platform;
 
 #[cfg(any(unix, windows))]
 mod libraries;
+
+#[cfg(any(unix, windows))]
+mod claude_acp;
 
 #[cfg(any(unix, windows))]
 fn install_roots() -> std::io::Result<Vec<std::path::PathBuf>> {

@@ -294,3 +294,47 @@ and validation of any forwarded account before reading state. A browser or
 local CLI bearer cannot supply a peer identity. Exercise those checks and the
 response contract against Go before adding a Rust HTTP route. The standalone
 UI listener returns 404 for this path.
+
+## Dispatch a prepared Claude ACP session
+
+From the desired workspace, run the standalone dispatcher with the Claude
+executable and the staged generation's plugins directory.
+
+```sh
+ap-host claude-acp /path/to/claude /path/to/staged/plugins --code-mode --replace-subagents
+```
+
+The dispatcher loads Claude ABI 1.3 through the ordinary verified library
+pins. It reads the exact npm package pin from operation 11, checks the warm
+Go-compatible adapter cache under the per-tree install lock, and starts the
+adapter with Node on PATH. It verifies the installed file digest, including
+executable bits, before spawning. A missing or changed cache is an error.
+Use the Go launcher to prepare the staged generation and adapter cache.
+Keep the staged generation available for the life of the session.
+
+The dispatcher accepts ACP frames on stdin and returns the adapter's output
+on stdout. It applies the native method, plugin, and tool plans to session
+new, load, resume, and fork frames. The existing settings in the client frame
+are preserved where the staged configuration does not override them. The
+child inherits the invoking process's account environment. Gateway worker
+launch, managed sign-in selection, adapter installation, and generation leases
+remain separate from this standalone path. Published Claude ABI 1.0 remains
+usable through the existing Go launcher.
+
+Set `AGENTPACK_RUST_CLAUDE` to an exact ABI 1.3 build and
+`AGENTPACK_RUST_CLAUDE_LEGACY` to an older verified library to exercise the Linux
+Node fixture. The fixture checks pinned library selection, both launch flag
+settings, resume-frame settings and plugin merge, unchanged steering frames,
+child exit with idle input, cache tampering, and older ABI rejection.
+
+```sh
+cd rustlibs
+cargo test --locked --offline -p ap-host --test host claude_acp_dispatches_pinned_library_and_verified_adapter
+```
+
+On Linux AMD64, the full host suite and dependency gate passed. An independent
+smoke built the synthetic cache with Go's npm installer and dispatched through
+the Rust release binary. The pinned Claude library had SHA-256
+371af23313b739eb08c4886bf8bfd633ff7d0d2063bf7a49d47f1ffcfee61770.
+Five runs took 37.72, 33.36, 27.52, 28.00 and 26.78 ms including Node startup.
+The median was 28.00 ms on this small fixture.
