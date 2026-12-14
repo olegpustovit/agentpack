@@ -120,6 +120,13 @@ To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT`. This creates
 the executable, atomically replace `ui.current`, and restart the gateway to
 select it. To revert, restore the previous bundle's hash in `ui.current`.
 
+To qualify a pinned host snapshot in GitHub Actions, dispatch the Release workflow in
+UI-only mode on the intended source ref. Wait for the standalone browser and unit
+checks and record the successful run ID, `ui_sha256`, and `maps_sha256` from its
+summary. Dispatch the same workflow in `host-snapshot` mode with those three
+values. It fetches the published PM pin and checks both UI digests before staging
+the bundle. The host snapshot and asset checks run without rebuilding Vite.
+
 ## Optional native library upgrades
 
 Use `ap lib upgrade LIBRARY VERSION` when that version has an independent
@@ -129,11 +136,26 @@ checks the library's SHA-256 and ABI before pinning it in
 `$AGENTPACK_HOME/libs.lock`. New processes use the pin. Upgrade each library
 with the current host binary to preserve all pins in that file.
 
-## Independent DB and harness libraries
+## Independent native library releases
 
-Tags such as `lib/db/v0.1.0` and `lib/harness/agy/v0.1.0` run the selected crate's tests and build its library on the same five targets. Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
+For the first independent release, use `lib/pm/v0.1.0`, `lib/db/v0.1.0`,
+`lib/secrets/v0.1.0`, and `lib/harness/<agent>/v0.1.0` for each of `agy`,
+`claude`, `codex`, `cursor`, `grok`, `omp`, and `opencode`. Each tag runs the
+selected crate's tests on the five targets. DB and harness tags also run their
+scoped qualification. The Darwin jobs sign and verify each library before CI
+records its hash.
+
+Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
 
 For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY GOOS GOARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
+
+Before tagging the product, verify that the PM release exists with its five target
+assets and manifest. The product tag builds the five CLI archives and source-map
+archive, runs the platform smoke and Windows suite, and builds the notarized
+universal macOS DMG. Stable tags also need the signed Sparkle appcast. Confirm
+that every gate passed and the release has both version-pinned installers and
+`checksums.txt`. Repository Actions needs the Developer ID, Apple notarization,
+Sparkle signing, and Homebrew tap credentials.
 
 ## Verify
 
