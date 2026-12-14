@@ -4,11 +4,14 @@ package native
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 func TestPMCargoLibrary(t *testing.T) {
@@ -42,35 +45,69 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
+	savedPM := processPM
+	t.Cleanup(func() { processPM = savedPM })
+	processPM = func() *pmLibrary { return pm }
+	t.Setenv("AGENTPACK_IMPL_PM", "")
 
 	root := t.TempDir()
-	call := pm.call
-	var status int32
-	pm.call = func(h uintptr, op uint32, in *apBuf, nin uintptr, out *apBuf, nout uintptr) int32 {
-		status = call(h, op, in, nin, out, nout)
-		return status
+	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	lock := lockfile.PackLock{Packages: []lockfile.Package{{
+		Module: "github.com/acme/demo/plugins/demo", Kind: lockfile.PackagePlugin,
+		URL: "https://github.com/acme/demo", Owner: "ACME", Repo: "Demo", Path: "plugins/demo", Commit: " ABCDEF ",
+		CacheKey: "eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865", ContentHash: emptyTree,
+	}}}
+	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
+		t.Fatalf("empty tree digest = %q, %v; want %q", digest, err, emptyTree)
 	}
-	digest, err := pm.digest(root)
-	if err != nil {
+	if !CheckLockEntries(lock) {
+		t.Fatal("libap_pm did not accept the valid lock")
+	}
+	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
+		t.Fatalf("VerifyPackage on empty tree = %v, %v; want match", checked, matched)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("edited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("libap_pm ABI major %d, digest op status %d", pm.info.major, status)
-	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	switch status {
-	case 1:
-		if digest != "" {
-			t.Fatalf("unsupported digest = %q, want fallback", digest)
-		}
-	case 0: // Once the Rust workspace implements op 1.
-		if digest != emptyTree {
-			t.Fatalf("empty tree digest = %q, want %q", digest, emptyTree)
-		}
-	default:
-		t.Fatalf("digest status = %d, want unsupported or success", status)
+	if checked, matched := VerifyPackage(root, emptyTree); !checked || matched {
+		t.Fatalf("VerifyPackage on edited tree = %v, %v; want mismatch", checked, matched)
 	}
+	if checked, matched := VerifyPackage(filepath.Join(root, "missing"), emptyTree); checked || matched {
+		t.Fatalf("VerifyPackage on missing tree = %v, %v; want Go diagnostics", checked, matched)
+	}
+	lock.Packages[0].Commit = "123456"
+	if CheckLockEntries(lock) {
+		t.Fatal("libap_pm accepted a changed commit with the old cache key")
+	}
+	lock.Packages[0].Commit = " ABCDEF "
 
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	call := pm.call
+	t.Run("unsupported", func(t *testing.T) {
+		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
+		defer func() { pm.call = call }()
+		checkPMFallback(t, lock, root, emptyTree)
+	})
+	t.Run("forced Go", func(t *testing.T) {
+		t.Setenv("AGENTPACK_IMPL_PM", "go")
+		checkPMFallback(t, lock, root, emptyTree)
+	})
+	t.Run("missing library", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
+		processPM = findPM
+		defer func() { processPM = func() *pmLibrary { return pm } }()
+		checkPMFallback(t, lock, root, emptyTree)
+	})
+}
+
+func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string) {
+	t.Helper()
 	if got, err := TreeDigest(root); err != nil || got != "" {
-		t.Fatalf("TreeDigest with Go forced = %q, %v; want fallback", got, err)
+		t.Fatalf("TreeDigest = %q, %v; want fallback", got, err)
+	}
+	if CheckLockEntries(lock) {
+		t.Fatal("CheckLockEntries accepted the lock without falling back")
+	}
+	if checked, matched := VerifyPackage(root, expected); checked || matched {
+		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
 	}
 }

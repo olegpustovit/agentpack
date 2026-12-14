@@ -103,6 +103,9 @@ func (err *LockEntryError) Summary() string {
 // A plugin entry with a URL but no pins was written by the Rust-era tool;
 // it is refused rather than pinned again behind the user's back.
 func CheckLockEntries(lock lockfile.PackLock) error {
+	if native.CheckLockEntries(lock) {
+		return nil
+	}
 	for _, pkg := range lock.Packages {
 		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
 			if err := checkLibraryEntry(pkg); err != nil {
@@ -371,12 +374,19 @@ func VerifyPackage(pkg lockfile.Package) error {
 		return err
 	}
 	checkedAt := time.Now()
-	actual, err := TreeDigest(out)
-	if err != nil {
-		return fmt.Errorf("verify %s: %w", pkg.Module, err)
-	}
-	if actual != pkg.ContentHash {
-		return &IntegrityError{Package: pkg, Path: out, Expected: pkg.ContentHash, Actual: actual}
+	checked, matched := native.VerifyPackage(out, pkg.ContentHash)
+	if !matched {
+		// Op 3 reports a mismatch without the actual digest needed for the error.
+		actual, err := TreeDigest(out)
+		if err != nil {
+			return fmt.Errorf("verify %s: %w", pkg.Module, err)
+		}
+		if actual != pkg.ContentHash {
+			return &IntegrityError{Package: pkg, Path: out, Expected: pkg.ContentHash, Actual: actual}
+		}
+		if checked {
+			return fmt.Errorf("verify %s: cache entry %s changed during verification", pkg.Module, out)
+		}
 	}
 	recordVerified(pkg, out, checkedAt)
 	return nil

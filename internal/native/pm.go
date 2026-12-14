@@ -18,8 +18,11 @@ import (
 const (
 	pmABIMajor    = 1
 	pmOpDigest    = 1
+	pmOpLockCheck = 2
+	pmOpVerify    = 3
 	pmOK          = 0
 	pmUnsupported = 1
+	pmMismatch    = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -46,34 +49,88 @@ type pmLibrary struct {
 // Discover the library on first use and keep it loaded for the process lifetime.
 var processPM = sync.OnceValue(findPM)
 
+func enabledPM() *pmLibrary {
+	if os.Getenv("AGENTPACK_IMPL_PM") == "go" {
+		return nil
+	}
+	return processPM()
+}
+
 // TreeDigest returns an empty digest and nil error when Go should hash the tree.
 func TreeDigest(root string) (string, error) {
-	if os.Getenv("AGENTPACK_IMPL_PM") == "go" {
-		return "", nil
-	}
-	pm := processPM()
+	pm := enabledPM()
 	if pm == nil {
 		return "", nil
 	}
 	return pm.digest(root)
 }
 
-func (pm *pmLibrary) digest(root string) (string, error) {
+// CheckLockEntries reports whether the library accepted the encoded lock.
+// Go handles other results because op 2 cannot identify the offending entry.
+func CheckLockEntries(lock lockfile.PackLock) bool {
+	pm := enabledPM()
+	if pm == nil || len(lock.Packages) == 0 {
+		return false
+	}
+	for _, pkg := range lock.Packages {
+		// Go and Rust lowercase non-ASCII cache identities differently.
+		for _, field := range [...]string{pkg.Owner, pkg.Repo, pkg.Commit} {
+			if strings.IndexFunc(field, func(r rune) bool { return r > 127 }) >= 0 {
+				return false
+			}
+		}
+	}
+	data, err := lock.Encode()
+	if err != nil {
+		return false
+	}
+	status, err := pm.invoke(pmOpLockCheck, nil, data)
+	return err == nil && status == pmOK
+}
+
+// VerifyPackage reports whether the library reached a match or mismatch.
+func VerifyPackage(root, expected string) (checked, matched bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return false, false
+	}
+	status, err := pm.invoke(pmOpVerify, nil, []byte(root), []byte(expected))
+	if err != nil {
+		return false, false
+	}
+	return status == pmOK || status == pmMismatch, status == pmOK
+}
+
+func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, error) {
 	var handle uintptr
 	switch status := pm.open(&handle); status {
 	case pmUnsupported:
-		return "", nil
+		return status, nil
 	case pmOK:
 		defer pm.close(handle)
 	default:
-		return "", fmt.Errorf("open libap_pm: status %d", status)
+		return status, fmt.Errorf("open libap_pm: status %d", status)
 	}
 
-	path := []byte(root)
-	input := apBuf{ptr: unsafe.SliceData(path), len: uintptr(len(path))}
+	var buffers [2]apBuf
+	for i, input := range inputs {
+		buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
+	}
+	var nout uintptr
+	if output != nil {
+		nout = 1
+	}
+	status := pm.call(handle, op, &buffers[0], uintptr(len(inputs)), output, nout)
+	runtime.KeepAlive(inputs)
+	return status, nil
+}
+
+func (pm *pmLibrary) digest(root string) (string, error) {
 	var output apBuf
-	status := pm.call(handle, pmOpDigest, &input, 1, &output, 1)
-	runtime.KeepAlive(path)
+	status, err := pm.invoke(pmOpDigest, &output, []byte(root))
+	if err != nil {
+		return "", err
+	}
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
