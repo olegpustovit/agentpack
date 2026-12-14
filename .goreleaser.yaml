@@ -2,6 +2,10 @@ version: 2
 
 project_name: agentpack
 
+git:
+  ignore_tags:
+    - 'lib/*'
+
 before:
   hooks:
     - make ui-stage
@@ -111,7 +115,7 @@ release:
     powershell -ExecutionPolicy ByPass -c "irm https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/agentpack-installer.ps1 | iex"
     ```
 
-    The installers detect the host architecture, verify the archive against `checksums.txt`, and write only to `$HOME/.local/bin`. They do not modify shell profiles or `PATH`.
+    The installers detect the host architecture, verify the archive against `checksums.txt` and the PM library against `release-manifest.json`, and write only to `$HOME/.local/bin`. They do not modify shell profiles or `PATH`.
 
     [Download Agentpack for macOS (Intel and Apple silicon)](https://github.com/olegpustovit/agentpack/releases/download/{{ .Tag }}/agentpack_{{ .Version }}_darwin_universal.dmg)
   extra_files:

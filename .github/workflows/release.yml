@@ -172,6 +172,7 @@ jobs:
         uses: goreleaser/goreleaser-action@v7
         env:
           AGENTPACK_STAGE_ONLY: '1'
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
         with:
           distribution: goreleaser
           version: '~> v2'
@@ -391,3 +392,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
