@@ -203,6 +203,48 @@ func TestReplicationIdentityCannotBeSuppliedInHeaders(t *testing.T) {
 	}
 }
 
+func TestStateSyncInventoryRequiresVerifiedPeer(t *testing.T) {
+	g, server := registryGateway(t, "local-node", "mesh-peer")
+	if err := g.options.Library.Store.EnrollPeer("mesh-peer"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/sync/log?schema=" + strconv.Itoa(replicationVersion)
+	request := httptest.NewRequest(http.MethodGet, g.origin.String()+path, nil)
+	request.Header.Set("Authorization", "Bearer "+g.local.Secret)
+	request.Header.Set("X-Agentpack-Peer", "mesh-peer")
+	response := httptest.NewRecorder()
+	g.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("local bearer with a claimed peer ID: got %d", response.Code)
+	}
+	for _, tc := range []struct {
+		name    string
+		account string
+		status  int
+	}{
+		{"verified mesh peer", "", http.StatusOK},
+		{"unknown forwarded account", "absent@example.com", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.account != "" {
+				request.Header.Set("X-Agentpack-User", tc.account)
+			}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != tc.status {
+				t.Fatalf("got %d, want %d", response.StatusCode, tc.status)
+			}
+		})
+	}
+}
+
 func TestDiscoveredPeersEnrollAutomatically(t *testing.T) {
 	g, _ := registryGateway(t, "nSelf", "")
 	// An unclaimed gateway pairs with every discovered peer, not only the first one it joins.

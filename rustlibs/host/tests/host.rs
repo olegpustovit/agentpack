@@ -348,6 +348,7 @@ fn standalone_ui_selects_and_serves_the_installed_build() {
     assert!(body.is_empty());
     for path in [
         "/api/sessions",
+        "/api/sync/log",
         "/assets/missing.js",
         "/assets/outside.txt",
         "/assets/index-Entry_12.js%2Emap",

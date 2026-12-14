@@ -115,3 +115,18 @@ snapshot. The Windows SQLite interface requires a Unicode path.
 Build `ap_db` alongside the host and set `AGENTPACK_RUST_DB` to the full path of
 the target dynamic library to include the state comparison in the integration
 command above.
+
+## Next gateway read candidate
+
+The inventory branch of `GET /api/sync/log?schema=<wire-version>` uses the site
+ID and origin positions from state inspection. Match Go's wire schema check,
+HTTP statuses, JSON field names, base64 IDs, and omission of empty positions.
+The wire version is separate from the SQLite migration version. Origin replay
+and transfer continuations remain on the Go gateway.
+
+Serve the inventory only through the verified tailnet peer listener. Apply
+allowed-peer checks, the existing first-contact enrollment policy, revocation,
+and validation of any forwarded account before reading state. A browser or
+local CLI bearer cannot supply a peer identity. Exercise those checks and the
+response contract against Go before adding a Rust HTTP route. The standalone
+UI listener returns 404 for this path.
