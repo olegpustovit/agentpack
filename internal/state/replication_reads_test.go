@@ -22,7 +22,7 @@ func TestNativeReplicationReadsMatchGo(t *testing.T) {
 	ctx := t.Context()
 	// The Go SQL here is deliberately invalid to prove the native ID selects the statement.
 	var site []byte
-	if err := native.Reader.QueryRowContext(readOp(ctx, dbReadSite), "invalid fallback SQL").Scan(&site); err != nil {
+	if err := native.Reader.QueryRowContext(withDBOp(ctx, dbReadSite), "invalid fallback SQL").Scan(&site); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := native.DB.Exec("INSERT INTO sessions(id,name) VALUES ('s','session')"); err != nil {

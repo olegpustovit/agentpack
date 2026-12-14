@@ -99,33 +99,12 @@ type Change struct {
 	Op         string      `json:"op"`
 }
 
-type dbReadOp uint32
-
-// Keep these in sync with libap_db's typed read ABI.
-const (
-	dbReadSchema dbReadOp = 10 + iota
-	dbReadSite
-	dbReadVersion
-	dbReadPositions
-	dbReadPosition
-	dbReadOriginPage
-	dbReadIngestionPage
-	dbReadOriginBatch
-	dbReadIngestionBatch
-)
-
-type dbReadKey struct{}
-
-func readOp(ctx context.Context, op dbReadOp) context.Context {
-	return context.WithValue(ctx, dbReadKey{}, op)
-}
-
 func (s *Store) SiteID(ctx context.Context) ([]byte, error) {
 	if site := s.site.Load(); site != nil {
 		return bytes.Clone(*site), nil
 	}
 	var site []byte
-	if err := s.Reader.QueryRowContext(readOp(ctx, dbReadSite), "SELECT site FROM sync_meta WHERE id=1").Scan(&site); err != nil {
+	if err := s.Reader.QueryRowContext(withDBOp(ctx, dbReadSite), "SELECT site FROM sync_meta WHERE id=1").Scan(&site); err != nil {
 		return nil, err
 	}
 	s.site.Store(&site)
@@ -136,7 +115,7 @@ const ingestionVersion = "coalesce((SELECT seq FROM sqlite_sequence WHERE name='
 
 func (s *Store) DBVersion(ctx context.Context) (int64, error) {
 	var version int64
-	err := s.Reader.QueryRowContext(readOp(ctx, dbReadVersion), "SELECT "+ingestionVersion).Scan(&version)
+	err := s.Reader.QueryRowContext(withDBOp(ctx, dbReadVersion), "SELECT "+ingestionVersion).Scan(&version)
 	return version, err
 }
 
@@ -161,7 +140,7 @@ type OriginPosition struct {
 }
 
 func (r *Replicator) Positions(ctx context.Context) ([]OriginPosition, error) {
-	rows, err := r.s.replicationReads.QueryContext(readOp(ctx, dbReadPositions), `SELECT p.origin,p.seq FROM peer_positions p
+	rows, err := r.s.replicationReads.QueryContext(withDBOp(ctx, dbReadPositions), `SELECT p.origin,p.seq FROM peer_positions p
 		ORDER BY (SELECT id FROM sync_batches WHERE origin=p.origin ORDER BY seq LIMIT 1),p.origin`)
 	if err != nil {
 		return nil, err
@@ -182,7 +161,7 @@ func originPosition(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, origin []byte) (int64, error) {
 	var seq int64
-	err := db.QueryRowContext(readOp(ctx, dbReadPosition), "SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)", origin).Scan(&seq)
+	err := db.QueryRowContext(withDBOp(ctx, dbReadPosition), "SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)", origin).Scan(&seq)
 	return seq, err
 }
 
@@ -240,7 +219,7 @@ func (r *Replicator) page(ctx context.Context, origin []byte, after int64, exclu
 		high, err = originPosition(ctx, tx, origin)
 		args = append(args, origin)
 	} else {
-		err = tx.QueryRowContext(readOp(ctx, dbReadVersion), "SELECT "+ingestionVersion).Scan(&high)
+		err = tx.QueryRowContext(withDBOp(ctx, dbReadVersion), "SELECT "+ingestionVersion).Scan(&high)
 	}
 	if err != nil {
 		return nil, after, err
@@ -248,7 +227,7 @@ func (r *Replicator) page(ctx context.Context, origin []byte, after int64, exclu
 	if after > high {
 		return nil, after, ErrCursorAhead
 	}
-	rows, err := tx.QueryContext(readOp(ctx, op), changesQuery(origin, ">? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, after, exclude, exclude)...)
+	rows, err := tx.QueryContext(withDBOp(ctx, op), changesQuery(origin, ">? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, after, exclude, exclude)...)
 	if err != nil {
 		return nil, after, err
 	}
@@ -304,7 +283,7 @@ func (r *Replicator) writeBatch(ctx context.Context, origin []byte, version int6
 		op = dbReadOriginBatch
 		args = append(args, origin)
 	}
-	rows, err := r.s.replicationReads.QueryContext(readOp(ctx, op), changesQuery(origin, "=? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, version, exclude, exclude)...)
+	rows, err := r.s.replicationReads.QueryContext(withDBOp(ctx, op), changesQuery(origin, "=? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, version, exclude, exclude)...)
 	if err != nil {
 		return err
 	}
@@ -390,7 +369,7 @@ func (s *Store) catchUpServed(ctx context.Context) error {
 }
 
 func setPosition(ctx context.Context, tx *sql.Tx, origin []byte, seq int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO peer_positions(origin,seq) VALUES (?,?)
+	_, err := tx.ExecContext(withApplyOp(ctx, dbApplySetPosition), `INSERT INTO peer_positions(origin,seq) VALUES (?,?)
 		ON CONFLICT(origin) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq`, origin, seq)
 	return err
 }
@@ -413,7 +392,7 @@ func setCursor(ctx context.Context, tx *sql.Tx, site []byte, seq int64) error {
 	if len(site) != 16 || seq < 0 {
 		return errors.New("invalid source cursor")
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO sync_source_cursors(site,seq) VALUES (?,?)
+	_, err := tx.ExecContext(withApplyOp(ctx, dbApplySetCursor), `INSERT INTO sync_source_cursors(site,seq) VALUES (?,?)
 		ON CONFLICT(site) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq`, site, seq)
 	return err
 }

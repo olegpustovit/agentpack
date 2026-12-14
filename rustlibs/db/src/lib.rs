@@ -9,6 +9,7 @@
 //! op 5 bind (and optionally execute), op 6 step, op 7 reset, op 8 finalize,
 //! op 9 autocommit. Runtime errors prefix the SQLite extended code as i32.
 //! Capability bit 1 adds typed state and replication read statements (ops 10–18).
+//! Capability bit 2 adds typed replication writes (ops 19–31), inside a transaction.
 //! Handles are used serially except for the atomic cancellation flag.
 
 mod replication;
@@ -167,7 +168,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b11;
+    (*out).caps = 0b111;
     ERR_OK
 }
 
@@ -195,7 +196,8 @@ pub unsafe extern "C" fn ap_db_call(
     output: *mut ApBuf,
     nout: usize,
 ) -> i32 {
-    if !(1..=9).contains(&op) && replication::query(op).is_none() {
+    let typed_sql = replication::statement(op);
+    if !(1..=9).contains(&op) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -231,13 +233,13 @@ pub unsafe extern "C" fn ap_db_call(
         (4..=9, Some(payload)) if !db.is_null() => {
             statement_op(handle, op, payload, &input[1..], &mut result)
         }
-        (_, Some([])) if !db.is_null() && replication::query(op).is_some() => statement_op(
-            handle,
-            4,
-            replication::query(op).unwrap().as_bytes(),
-            &[],
-            &mut result,
-        ),
+        (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
+            if op >= 19 && sqlite3_get_autocommit(db) != 0 {
+                Err(b"typed apply requires a transaction".to_vec())
+            } else {
+                statement_op(handle, 4, typed_sql.unwrap().as_bytes(), &[], &mut result)
+            }
+        }
         _ => Err(b"invalid database call".to_vec()),
     };
     let ok = status.is_ok();
