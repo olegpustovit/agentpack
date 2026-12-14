@@ -47,8 +47,11 @@ The differential test uses a local TLS proxy and built PM and DB libraries to
 exercise both clients, including redirects and concurrent activation. Set
 `AGENTPACK_RUST_AGY` to include the harness-release tag and ABI case. A fresh
 Linux x64 offline debug build of `ap-host` took 10.15 s with this feature.
-The Rust transport uses the platform trust store and ureq's environment proxy
-selection, which does not implement Go's `NO_PROXY` matching.
+The Rust transport uses system TLS roots and Go's `HTTPS_PROXY` and `NO_PROXY`
+selection rules on each redirect. The 45-second per-asset deadline includes
+redirects and the response body. The 64 KiB manifest and 32 MiB library caps
+apply to the decoded bytes. Release requests require HTTPS and reject redirect
+URLs containing user information.
 
 ## Serve a standalone UI build locally
 

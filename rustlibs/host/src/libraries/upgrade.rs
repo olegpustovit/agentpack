@@ -6,9 +6,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
-use std::time::{Duration, Instant};
+
+mod transport;
+use transport::ReleaseClient;
 
 const RELEASES: &str = "https://github.com/olegpustovit/agentpack/releases/download/";
 const MANIFEST_LIMIT: u64 = 64 << 10;
@@ -52,8 +54,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     );
     // Go escapes the slash-separated release tag as one path segment.
     let release = format!("{RELEASES}lib%2F{component}%2Fv{version}/");
-    let client = ureq::AgentBuilder::new().redirects(0).build();
-    let data = fetch_asset(&client, &release, PRODUCT_MANIFEST, MANIFEST_LIMIT)?;
+    let client = ReleaseClient::new()?;
+    let data = client.fetch(&release, PRODUCT_MANIFEST, MANIFEST_LIMIT)?;
     let manifest: Value = serde_json::from_slice(&data)
         .map_err(|error| format!("parse native release manifest: {error}"))?;
     let pin = upgrade_pin(&manifest, name).map_err(|error| error.to_string())?;
@@ -68,75 +70,10 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         &filename,
         &pin,
         &manifest,
-        &fetch_asset(&client, &release, &asset, LIBRARY_LIMIT)?,
+        &client.fetch(&release, &asset, LIBRARY_LIMIT)?,
     )?;
     println!("Installed libap_{name} {version} for new processes");
     Ok(())
-}
-
-fn fetch_asset(
-    client: &ureq::Agent,
-    release: &str,
-    name: &str,
-    limit: u64,
-) -> Result<Vec<u8>, String> {
-    use url::Url;
-    let mut url = Url::parse(&format!("{release}{name}")).map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(45);
-    for _ in 0..10 {
-        if url.scheme() != "https" {
-            return Err(format!("native release asset {name} requires HTTPS"));
-        }
-        let timeout = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|time| !time.is_zero())
-            .ok_or("native release download timed out")?;
-        let response =
-            client
-                .get(url.as_str())
-                .timeout(timeout)
-                .call()
-                .map_err(|error| match error {
-                    ureq::Error::Status(status, _) => {
-                        format!("download native release asset {name}: HTTP {status}")
-                    }
-                    // Avoid returning redirected URLs, which can carry signed query parameters.
-                    ureq::Error::Transport(error) => {
-                        format!("download native release asset {name}: {:?}", error.kind())
-                    }
-                })?;
-        match response.status() {
-            200 => return bounded(response.into_reader(), limit),
-            301 | 302 | 303 | 307 | 308 => {
-                let location = response
-                    .header("Location")
-                    .ok_or("missing native release redirect location")?;
-                url = url
-                    .join(location)
-                    .map_err(|_| "invalid native release redirect location")?;
-            }
-            status => {
-                return Err(format!(
-                    "download native release asset {name}: HTTP {status}"
-                ))
-            }
-        }
-    }
-    Err(format!(
-        "native release asset {name} exceeded the redirect limit"
-    ))
-}
-
-fn bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    reader
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("read native release asset: {error}"))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("native release asset exceeds {limit} bytes"));
-    }
-    Ok(bytes)
 }
 
 fn install(

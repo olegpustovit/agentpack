@@ -13,5 +13,8 @@ sha2 = "0.11"
 tiny_http = "0.12"
 semver = "1"
 tempfile = "3"
-ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "proxy-from-env"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "socks-proxy"] }
 url = "2.5"
+ipnet = "2.12"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"

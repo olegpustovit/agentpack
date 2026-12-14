@@ -3,6 +3,7 @@ package integration
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"golang.org/x/net/http/httpproxy"
 )
 
 func TestRustLibraryUpgradeGoParity(t *testing.T) {
@@ -77,6 +79,9 @@ func TestRustLibraryUpgradeGoParity(t *testing.T) {
 	publishFixture("db", "1.2.4", bad, sha256.Sum256(dbBytes), "1.2.4")
 	publishFixture("db", "1.2.5", bad, sha256.Sum256(bad), "1.2.5")
 	publishFixture("db", "1.2.6", dbBytes, sha256.Sum256(dbBytes), "1.2.7")
+	oversized := make([]byte, (32<<20)+1)
+	publishFixture("db", "1.2.10", oversized, sha256.Sum256(oversized), "1.2.10")
+	publishFixture("db", "1.2.11", dbBytes, sha256.Sum256(dbBytes), "1.2.11")
 	publishFixture("db", version, dbBytes, sha256.Sum256(dbBytes), version)
 	assets["/olegpustovit/agentpack/releases/download/lib%2Fdb%2Fv1.2.9/release-manifest.json"] = make([]byte, (64<<10)+1)
 	agy := os.Getenv("AGENTPACK_RUST_AGY")
@@ -87,8 +92,11 @@ func TestRustLibraryUpgradeGoParity(t *testing.T) {
 		}
 		publishFixture("harness_agy", version, data, sha256.Sum256(data), version)
 	}
-	proxy, roots, caFile := rustReleaseProxy(t, assets)
-	transport := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	proxy, bypass, roots, caFile := rustReleaseProxy(t, assets)
+	selectProxy := (&httpproxy.Config{HTTPSProxy: proxy.String(), NoProxy: bypass}).ProxyFunc()
+	transport := &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
+		return selectProxy(r.URL)
+	}, TLSClientConfig: &tls.Config{RootCAs: roots}}
 	previous := http.DefaultTransport
 	http.DefaultTransport = transport
 	t.Cleanup(func() {
@@ -100,8 +108,8 @@ func TestRustLibraryUpgradeGoParity(t *testing.T) {
 	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
 		t.Setenv(key, proxy.String())
 	}
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
+	t.Setenv("NO_PROXY", bypass)
+	t.Setenv("no_proxy", "*") // Uppercase, when nonempty, takes precedence.
 	runRust := func(args ...string) *exec.Cmd {
 		command := exec.CommandContext(t.Context(), binary, args...)
 		command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustHome)
@@ -146,12 +154,18 @@ func TestRustLibraryUpgradeGoParity(t *testing.T) {
 	}
 	for _, tc := range []struct{ version, failure string }{
 		{"1.2.4", "SHA-256 mismatch"}, {"1.2.5", "ABI"}, {"1.2.6", "manifest pins"},
-		{"1.2.8", "404"}, {"1.2.9", "exceeds 65536 bytes"}, {"../bad", "invalid db release version"},
+		{"1.2.8", "404"}, {"1.2.9", "exceeds 65536 bytes"}, {"1.2.10", "exceeds 33554432 bytes"}, {"../bad", "invalid db release version"},
 	} {
 		compare("db", tc.version, tc.failure)
 		if after := readLibraryParityLock(t, rustHome); !reflect.DeepEqual(before, after) {
 			t.Fatalf("failed %s upgrade changed the active lock", tc.version)
 		}
+	}
+	if out, err := runRust("lib", "upgrade", "db", "1.2.11").CombinedOutput(); err == nil || !bytes.Contains(out, []byte("URL contains credentials")) || bytes.Contains(out, []byte("fixture-password")) {
+		t.Fatalf("Rust accepted redirect credentials or exposed them: %q, %v", out, err)
+	}
+	if after := readLibraryParityLock(t, rustHome); !reflect.DeepEqual(before, after) {
+		t.Fatal("credential-bearing redirect changed the active lock")
 	}
 	// Race one Go and one Rust activation against the same guard and lock.
 	t.Setenv("AGENTPACK_HOME", rustHome)
@@ -189,7 +203,7 @@ func readLibraryParityLock(t *testing.T, home string) map[string]any {
 }
 
 // Both production clients fetch their normal release URL through this local TLS proxy.
-func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, *x509.CertPool, string) {
+func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, string, *x509.CertPool, string) {
 	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -213,7 +227,7 @@ func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, *x509.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, DNSNames: []string{"github.com"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, DNSNames: []string{"github.com", "localhost"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	certificate := tls.Certificate{Certificate: [][]byte{create(leaf, issuer, serverKey, caKey)}, PrivateKey: serverKey}
 	roots := x509.NewCertPool()
 	roots.AddCert(issuer)
@@ -221,8 +235,37 @@ func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, *x509.C
 	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0600); err != nil {
 		t.Fatal(err)
 	}
+	direct := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("redirected asset received proxy or account credentials")
+			http.Error(w, "unexpected credentials", http.StatusBadRequest)
+			return
+		}
+		body, ok := assets[r.URL.EscapedPath()]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			t.Error("release client did not request gzip")
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		compressed := gzip.NewWriter(w)
+		_, _ = compressed.Write(body)
+		_ = compressed.Close()
+	}))
+	direct.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}}
+	direct.StartTLS()
+	t.Cleanup(direct.Close)
+	directURL, err := url.Parse(direct.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bypass := "localhost.:" + directURL.Port()
+	directURL.Host = bypass
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "github.com:443" {
+		if r.Method != http.MethodConnect || r.Host != "github.com:443" ||
+			!strings.EqualFold(r.Header.Get("Proxy-Authorization"), "Basic cGFyaXR5OnNjcmF0Y2g=") {
 			http.Error(w, "unexpected proxy request", http.StatusBadRequest)
 			return
 		}
@@ -247,17 +290,16 @@ func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, *x509.C
 		defer request.Body.Close()
 		path := request.URL.EscapedPath()
 		location := ""
-		// GitHub uses redirects for the binary assets. Keep the fixture on the same origin.
-		if strings.HasPrefix(path, "/fixture/") {
-			path = strings.TrimPrefix(path, "/fixture")
-		} else if !strings.HasSuffix(path, "release-manifest.json") {
-			location = "/fixture" + path
-		}
 		body, ok := assets[path]
 		status := http.StatusOK
 		if !ok {
 			status = http.StatusNotFound
-		} else if location != "" {
+		} else if !strings.HasSuffix(path, "release-manifest.json") {
+			redirect := *directURL
+			if strings.Contains(path, "%2Fv1.2.11/") {
+				redirect.User = url.UserPassword("fixture-user", "fixture-password")
+			}
+			location = redirect.String() + path
 			status, body = http.StatusFound, nil
 		}
 		response := &http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Close: true}
@@ -273,5 +315,6 @@ func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, *x509.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	return proxy, roots, caFile
+	proxy.User = url.UserPassword("parity", "scratch")
+	return proxy, bypass, roots, caFile
 }
