@@ -244,6 +244,7 @@ def verify_source_maps(root, bundle, pin=None):
 
 def verify_ui_run(run, repository):
     if (run['event'] != 'workflow_dispatch' or run['conclusion'] != 'success'
+            or run.get('display_title') != 'ui-only'
             or run['head_repository']['full_name'] != repository
             or run['repository']['full_name'] != repository
             or run['path'].split('@', 1)[0] != '.github/workflows/release.yml'):

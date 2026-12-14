@@ -74,14 +74,14 @@ class NativeReleaseTests(unittest.TestCase):
     def test_ui_runs_must_be_successful_dispatches_from_same_repository(self):
         repo = 'example/agentpack'
         run = {
-            'event': 'workflow_dispatch', 'conclusion': 'success',
+            'event': 'workflow_dispatch', 'conclusion': 'success', 'display_title': 'ui-only',
             'head_repository': {'full_name': repo}, 'repository': {'full_name': repo},
             'path': '.github/workflows/release.yml@main',
         }
         NATIVE['verify_ui_run'](run, repo)
         for change in ({'head_repository': {'full_name': 'fork/agentpack'}},
                        {'repository': {'full_name': 'other/agentpack'}},
-                       {'event': 'pull_request'}, {'conclusion': 'failure'},
+                       {'event': 'pull_request'}, {'conclusion': 'failure'}, {'display_title': 'host-snapshot'},
                        {'path': '.github/workflows/other.yml'}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'same-repository'):
                 NATIVE['verify_ui_run'](run | change, repo)
