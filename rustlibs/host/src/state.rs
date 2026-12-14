@@ -9,6 +9,7 @@ const CAP_OPEN_MODES: u64 = 1;
 const CAP_TYPED_READS: u64 = 2;
 const DB_OPEN: u32 = 1;
 const DB_EXEC: u32 = 3;
+const DB_PREPARE: u32 = 4;
 const DB_STEP: u32 = 6;
 const DB_FINALIZE: u32 = 8;
 const READ_SCHEMA: u32 = 10;
@@ -29,8 +30,59 @@ pub(crate) fn inspect(home: Option<&Path>) -> Result<(), String> {
     let metadata = path
         .symlink_metadata()
         .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    let mut db = open_read_only(&path, metadata, CAP_TYPED_READS)?;
+    let snapshot =
+        snapshot(&mut db).map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    println!("{snapshot}");
+    Ok(())
+}
+
+pub(crate) fn cutover_status() -> Result<(), String> {
+    let home =
+        libraries::agentpack_home().ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
+    let path = std::path::absolute(home.join("state.db")).map_err(|error| error.to_string())?;
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("current");
+            return Ok(());
+        }
+        Err(error) => return Err(format!("inspect {}: {error}", path.display())),
+    };
+    let mut db = open_read_only(&path, metadata, 0)?;
+    let mut legacy = None;
+    statement_rows(
+        &mut db,
+        DB_PREPARE,
+        b"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='crsql_site_id')",
+        1,
+        |row| {
+            legacy = Some(take_integer(row)? != 0);
+            Ok(())
+        },
+    )
+    .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    println!(
+        "{}",
+        if legacy.ok_or("missing state cutover result")? {
+            "legacy"
+        } else {
+            "current"
+        }
+    );
+    Ok(())
+}
+
+fn open_read_only(
+    path: &Path,
+    metadata: std::fs::Metadata,
+    capabilities: u64,
+) -> Result<Handle, String> {
     if !metadata.is_file() {
-        return Err(format!("{} must be a regular file", path.display()));
+        return Err(format!(
+            "state database must be a regular file: {}",
+            path.display()
+        ));
     }
     #[cfg(windows)]
     if path.to_str().is_none() {
@@ -40,7 +92,7 @@ pub(crate) fn inspect(home: Option<&Path>) -> Result<(), String> {
     if library.info.caps & CAP_OPEN_MODES == 0 {
         return Err("installed libap_db lacks read-only open mode".into());
     }
-    if library.info.caps & CAP_TYPED_READS == 0 {
+    if library.info.caps & capabilities != capabilities {
         return Err("installed libap_db lacks the typed state reads capability".into());
     }
     let mut db = library.allocate()?;
@@ -50,18 +102,16 @@ pub(crate) fn inspect(home: Option<&Path>) -> Result<(), String> {
         &[path.as_os_str().as_encoded_bytes(), &[READ_ONLY]],
     )
     .map_err(|error| format!("open {} read-only: {error}", path.display()))?;
-    let snapshot =
-        snapshot(&mut db).map_err(|error| format!("inspect {}: {error}", path.display()))?;
-    println!("{snapshot}");
-    Ok(())
+    execute(
+        &mut db,
+        DB_EXEC,
+        &[b"PRAGMA busy_timeout(5000); PRAGMA query_only(1)"],
+    )?;
+    Ok(db)
 }
 
 fn snapshot(db: &mut Handle) -> Result<Value, String> {
-    execute(
-        db,
-        DB_EXEC,
-        &[b"PRAGMA busy_timeout(5000); PRAGMA query_only(1); BEGIN"],
-    )?;
+    execute(db, DB_EXEC, &[b"BEGIN"])?;
     let mut schema = None;
     rows(db, READ_SCHEMA, 1, |row| {
         schema = Some(take_integer(row)?);

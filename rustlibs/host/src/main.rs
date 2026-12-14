@@ -18,11 +18,19 @@ fn main() -> ExitCode {
         [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
         [command, operation, directory, expected] if command == "pm" && operation == "verify" => pm::run(Path::new(directory), Some(expected)),
         [command] if command == "state-selfcheck" => state::selfcheck::run(),
+        [command] if command == "state-cutover-status" => state::cutover_status(),
+        [command, rest @ ..] if command == "state-cutover-status" => {
+            if rest.len() == 1 && rest[0] == "--" {
+                state::cutover_status()
+            } else {
+                Err("state-cutover-status accepts no arguments".into())
+            }
+        }
         [command, operation] if command == "state" && operation == "inspect" => state::inspect(None),
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
                 .into(),
         ),
     };
@@ -30,7 +38,14 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ap-host: {error}");
-            ExitCode::FAILURE
+            if args
+                .first()
+                .is_some_and(|command| command == "state-cutover-status")
+            {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

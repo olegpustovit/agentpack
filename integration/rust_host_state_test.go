@@ -229,3 +229,111 @@ func TestRustStateSelfcheckGoParity(t *testing.T) {
 		t.Fatalf("scratch directory was not cleaned: %v, %v", files, err)
 	}
 }
+
+func TestRustStateCutoverStatusGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "state é")
+	binary := filepath.Join(root, filepath.Base(host))
+	copyParityFile(t, host, binary, 0700)
+	t.Setenv("AGENTPACK_HOME", home)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	path := filepath.Join(home, "state.db")
+	runRust := func(args ...string) (string, int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		command := exec.CommandContext(t.Context(), binary, append([]string{"state-cutover-status"}, args...)...)
+		command.Stdout, command.Stderr = &stdout, &stderr
+		if err := command.Run(); err != nil {
+			var failure *exec.ExitError
+			if !errors.As(err, &failure) || stderr.Len() == 0 {
+				t.Fatalf("Rust command failed: %v, %q", err, stderr.String())
+			}
+			return stdout.String(), failure.ExitCode()
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("unexpected Rust stderr: %q", stderr.String())
+		}
+		return stdout.String(), 0
+	}
+	compare := func(want string, wantCode int, args ...string) {
+		t.Helper()
+		var stdout bytes.Buffer
+		runner := cli.Runner{Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: io.Discard}
+		code, err := runner.Execute(t.Context(), append([]string{"state-cutover-status"}, args...))
+		got, gotCode := runRust(args...)
+		if (err != nil) != (wantCode != 0) || stdout.String() != want || code != wantCode || got != want || gotCode != wantCode {
+			t.Fatalf("want stdout=%q exit=%d, Go stdout=%q exit=%d err=%v, Rust stdout=%q exit=%d", want, wantCode, stdout.String(), code, err, got, gotCode)
+		}
+	}
+	compare("current\n", 0)
+	compare("current\n", 0, "--")
+	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing-state check created a home: %v", err)
+	}
+	compare("", 2, "unexpected")
+	store, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if got, code := runRust(); got != "" || code != 2 {
+		t.Fatalf("existing database accepted without a verified pin: %q, %d", got, code)
+	}
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(copyParityFile(t, library, libPath, 0700))
+	pin := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	compare("current\n", 0)
+	if _, err := store.DB.Exec("CREATE VIEW crsql_site_id AS SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	compare("current\n", 0)
+	if _, err := store.DB.Exec("DROP VIEW crsql_site_id"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := store.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("CREATE TABLE crsql_site_id(site_id BLOB); UPDATE schema_meta SET version=1"); err != nil {
+		t.Fatal(err)
+	}
+	compare("current\n", 0)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	compare("legacy\n", 0)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compare("legacy\n", 0)
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("status check changed the database: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("not a database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	compare("", 2)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	compare("", 2)
+}

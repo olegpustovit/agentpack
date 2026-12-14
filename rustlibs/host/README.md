@@ -116,6 +116,22 @@ Build `ap_db` alongside the host and set `AGENTPACK_RUST_DB` to the full path of
 the target dynamic library to include the state comparison in the integration
 command above.
 
+## Check for legacy state
+
+Run `ap-host state-cutover-status` to read the same cutover marker as the hidden
+Go command. A committed table named `crsql_site_id` prints `legacy`. An absent
+database or a database without that table prints `current`. The command
+recognizes the marker independently of the schema version. An existing database
+requires a verified `libap_db` with read-only open support. Errors produce no
+status and exit with code 2.
+
+The native PM lock-check ABI validates the writer's canonical format and
+returns only pass or fail. Go's `list` also accepts the full lockfile TOML
+syntax, reads the manifest for selectors, and resolves implicit and external
+pack locations. Rust's staging ABI can snapshot a selected generation, while
+`sync --verify-only` also needs Go's dependency, cache, mode, harness, and
+staging orchestration. The Go commands remain the entrypoints for those flows.
+
 ## Smoke-test pinned SQLite state
 
 Run `ap-host state-selfcheck` with a verified DB pin. It opens two temporary
