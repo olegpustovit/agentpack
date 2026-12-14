@@ -2,18 +2,18 @@
 set -euo pipefail
 
 if [[ $# < 1 || $# > 3 ]]; then
-    echo "usage: $0 LIBRARY_TAG [REPORT_DIRECTORY] [BUILT_PM_LIBRARY]" >&2
+    echo "usage: $0 LIBRARY_TAG [REPORT_DIRECTORY] [BUILT_LIBRARY]" >&2
     exit 2
 fi
 selection=$(python3 scripts/release-native.py select "$1")
 library=$(awk -F= '$1 == "library" { print $2 }' <<< "$selection")
-if [[ $library == pm ]]; then
-    pm_library=${3:-}
-    if [[ ! -f $pm_library || ! -s $pm_library ]]; then
-        echo "PM qualification requires the built release library: ${pm_library:-missing path}" >&2
+built_library=${3:-}
+if [[ $library == pm || -n $built_library ]]; then
+    if [[ ! -f $built_library || ! -s $built_library ]]; then
+        echo "$(tr '[:lower:]' '[:upper:]' <<< "$library") qualification requires the built release library: ${built_library:-missing path}" >&2
         exit 1
     fi
-    pm_library=$(cd "$(dirname "$pm_library")" && pwd)/$(basename "$pm_library")
+    built_library=$(cd "$(dirname "$built_library")" && pwd)/$(basename "$built_library")
 fi
 reports=${2:-.release-assets/qualification}
 mkdir -p "$reports"
@@ -21,10 +21,16 @@ reports=$(cd "$reports" && pwd)
 printf '%s
 ' "$selection" "revision=$(git rev-parse HEAD)" "target=$(go env GOHOSTOS)/$(go env GOHOSTARCH)" | tee "$reports/context.txt"
 
-cargo_path=$(cd rustlibs && rustup which cargo)
-export PATH="$(dirname "$cargo_path"):$PATH"
-(cd rustlibs && cargo fetch --locked)
+if [[ $library == pm || -z $built_library ]]; then
+    cargo_path=$(cd rustlibs && rustup which cargo)
+    export PATH="$(dirname "$cargo_path"):$PATH"
+    (cd rustlibs && cargo fetch --locked)
+fi
 export CGO_ENABLED=0
+
+if [[ -n $built_library ]]; then
+    shasum -a 256 "$built_library" | tee "$reports/$library-artifact.sha256"
+fi
 
 require_tests() {
     local label=$1 package=$2 pattern test
@@ -41,10 +47,9 @@ require_tests() {
 
 case "$library" in
     pm)
-        shasum -a 256 "$pm_library" | tee "$reports/pm-artifact.sha256"
         require_tests pm-abi ./internal/native TestPMCargoLibrary
         require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
-        export AGENTPACK_LIB_PM="$pm_library"
+        export AGENTPACK_LIB_PM="$built_library"
         for dispatch in native fallback; do
             export AGENTPACK_IMPL_PM=
             if [[ $dispatch == fallback ]]; then
@@ -59,22 +64,28 @@ case "$library" in
         done
         ;;
     db)
-        ./scripts/check-db-backends.sh "$reports"
+        ./scripts/check-db-backends.sh "$reports" "$built_library"
         ;;
     secrets)
-        (cd rustlibs && cargo build --locked -p ap_secrets --target-dir target)
-        case $(go env GOHOSTOS) in
-            linux) filename=libap_secrets.so ;;
-            darwin) filename=libap_secrets.dylib ;;
-            windows) filename=ap_secrets.dll ;;
-        esac
-        AGENTPACK_TEST_SECRETS_LIBRARY="$PWD/rustlibs/target/debug/$filename" require_tests secrets ./internal/native TestSecretCodecNativeInterop
+        if [[ -z $built_library ]]; then
+            (cd rustlibs && cargo build --locked -p ap_secrets --target-dir target)
+            case $(go env GOHOSTOS) in
+                linux) filename=libap_secrets.so ;;
+                darwin) filename=libap_secrets.dylib ;;
+                windows) filename=ap_secrets.dll ;;
+            esac
+            built_library="$PWD/rustlibs/target/debug/$filename"
+        fi
+        AGENTPACK_TEST_SECRETS_LIBRARY="$built_library" require_tests secrets ./internal/native TestSecretCodecNativeInterop
         ;;
     harness_*)
         agent=${library#harness_}
         tests=(TestNativePlansMatchGo)
         if [[ $agent == omp ]]; then
             tests+=(TestNativeSteeringMetaRewriteMatchesGo TestNativeTypedSteeringParity)
+        fi
+        if [[ -n $built_library ]]; then
+            export "AGENTPACK_TEST_$(tr '[:lower:]' '[:upper:]' <<< "$agent")_LIBRARY=$built_library"
         fi
         require_tests "$library" "./internal/harness/$agent" "${tests[@]}"
         ;;

@@ -11,13 +11,22 @@ case $("$go" env GOHOSTOS) in
     *) echo "Native DB qualification requires Linux, macOS, or Windows" >&2; exit 1 ;;
 esac
 
-(
-    cd rustlibs
-    toolchain=$(rustup show active-toolchain)
-    toolchain=${toolchain%% *}
-    rustup run "$toolchain" cargo t -p ap_db
-    rustup run "$toolchain" cargo build --locked -p ap_db --target-dir target
-)
+db_library=${2:-}
+if [ -n "$db_library" ]; then
+    test -f "$db_library" && test -s "$db_library" || {
+        echo "DB qualification requires the supplied release library: $db_library" >&2
+        exit 1
+    }
+else
+    (
+        cd rustlibs
+        toolchain=$(rustup show active-toolchain)
+        toolchain=${toolchain%% *}
+        rustup run "$toolchain" cargo t -p ap_db
+        rustup run "$toolchain" cargo build --locked -p ap_db --target-dir target
+    )
+    db_library="$repo/rustlibs/target/debug/$library"
+fi
 
 reports=${1:-}
 test_backend() {
@@ -38,13 +47,13 @@ test_backend() {
 set -- ./internal/state ./internal/session ./internal/obs ./internal/gateway ./internal/gateway/crew \
     ./internal/gateway/mcp ./internal/gateway/mesh ./internal/network ./internal/registry ./internal/cli
 AGENTPACK_REQUIRE_DB_TOMBSTONE_COLLECTION=1 \
-AGENTPACK_LIB_DB="$repo/rustlibs/target/debug/$library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_BOOTSTRAP=1 AGENTPACK_REQUIRE_DB_TYPED_EVENT=1 AGENTPACK_REQUIRE_DB_DEFERRED_REPLAY=1 AGENTPACK_REQUIRE_DB_BATCH_PERSIST=1 AGENTPACK_REQUIRE_DB_PAGE_FINISH=1 AGENTPACK_REQUIRE_DB_PAGE_TX=1 CGO_ENABLED=0 \
+AGENTPACK_LIB_DB="$db_library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_BOOTSTRAP=1 AGENTPACK_REQUIRE_DB_TYPED_EVENT=1 AGENTPACK_REQUIRE_DB_DEFERRED_REPLAY=1 AGENTPACK_REQUIRE_DB_BATCH_PERSIST=1 AGENTPACK_REQUIRE_DB_PAGE_FINISH=1 AGENTPACK_REQUIRE_DB_PAGE_TX=1 CGO_ENABLED=0 \
     test_backend native "$@"
 AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
     test_backend go "$@"
 
 if [ -n "$reports" ]; then
-    for test in TestStatePoolsUseSelectedBackend TestNativeReplicationReadsMatchGo TestNativeApplyPersistenceMatchesGo \
+    for test in TestStatePoolsUseSelectedBackend TestStateRollbackReopensNativeDatabase TestNativeReplicationReadsMatchGo TestNativeApplyPersistenceMatchesGo \
         TestNativeBootstrapMatchesGo TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo \
         TestNativeTypedEventReplayWireMatchesGo TestConversationEventApplyArbitrationAndRollback TestCompleteReplayVisibilityRollback \
         TestApplyPageRollsBackBeforeCursorAndSignal TestFinishApplyPageCursorModes TestApplyPageTransactionRequiresFinalization TestStateCanceledBusyWriterReleasesConnection \
