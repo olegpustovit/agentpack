@@ -16,6 +16,7 @@ import (
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -141,12 +142,7 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 	for len(queue) != 0 {
 		// Each wave fetches its modules in parallel; their dependencies are
 		// then read in queue order, so the result does not depend on timing.
-		wave := make([]ModuleID, 0, len(queue))
-		for _, module := range queue {
-			if _, done := resolved[module]; !done && !slices.Contains(wave, module) {
-				wave = append(wave, module)
-			}
-		}
+		wave := resolveWave(queue, resolved)
 		queue = queue[:0]
 		fetched := make([]lockfile.Package, len(wave))
 		group, groupCtx := errgroup.WithContext(fetchCtx)
@@ -236,6 +232,43 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 	}
 	sort.Slice(lock.Packages, func(i, j int) bool { return lock.Packages[i].Module < lock.Packages[j].Module })
 	return lock, nil
+}
+
+func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) []ModuleID {
+	var pending strings.Builder
+	wave := make([]ModuleID, 0, len(queue))
+	for _, module := range queue {
+		if _, done := resolved[module]; !done {
+			wave = append(wave, module)
+		}
+	}
+	if len(wave) < 2 {
+		return wave
+	}
+	for _, module := range wave {
+		if strings.ContainsRune(string(module), 0) {
+			pending.Reset()
+			break
+		}
+		pending.WriteString(string(module))
+		pending.WriteByte(0)
+	}
+	if pending.Len() != 0 {
+		if modules, ok := native.ResolveWave(pending.String()); ok {
+			wave = wave[:0]
+			for _, module := range modules {
+				wave = append(wave, ModuleID(module))
+			}
+			return wave
+		}
+	}
+	unique := wave[:0]
+	for _, module := range wave {
+		if !slices.Contains(unique, module) {
+			unique = append(unique, module)
+		}
+	}
+	return unique
 }
 
 // settleContentHash decides the content hash of a materialized package. A hash

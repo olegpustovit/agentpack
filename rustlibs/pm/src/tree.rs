@@ -43,7 +43,7 @@ struct Record {
 }
 
 impl TreeScratch {
-    pub fn digest(&mut self, root: &Path) -> io::Result<Digest> {
+    fn list(&mut self, root: &Path) -> io::Result<()> {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -51,6 +51,24 @@ impl TreeScratch {
         walk(root, root, &mut self.records)?;
         self.records
             .sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
+        Ok(())
+    }
+
+    pub fn stage_files(&mut self, root: &Path) -> io::Result<Vec<u8>> {
+        self.list(root)?;
+        let mut files = Vec::new();
+        for record in &self.records {
+            if record.kind == b'l' {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            files.extend_from_slice(&record.relative);
+            files.push(0);
+        }
+        Ok(files)
+    }
+
+    pub fn digest(&mut self, root: &Path) -> io::Result<Digest> {
+        self.list(root)?;
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
         for record in &self.records {

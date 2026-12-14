@@ -1,3 +1,4 @@
+mod archive;
 mod lock;
 mod normalize;
 mod sha256;
@@ -7,8 +8,8 @@ pub use normalize::normalize_plugin_layout;
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
-    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
-    OP_PM_LOCK_CHECK,
+    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_LINK, OP_PM_CACHE_VERIFY,
+    OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_FILES,
 };
 use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
 use tree::TreeScratch;
@@ -59,9 +60,9 @@ pub unsafe extern "C" fn ap_pm_call(
     nout: usize,
 ) -> i32 {
     let (need_in, need_out) = match op {
-        OP_PM_DIGEST => (1, 1),
+        OP_PM_DIGEST | OP_PM_STAGE_FILES | OP_PM_RESOLVE_WAVE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
-        OP_PM_CACHE_VERIFY => (2, 0),
+        OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         _ => return ERR_UNSUPPORTED,
     };
     if h.is_null()
@@ -91,6 +92,34 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_FAILED
         };
     }
+    if op == OP_PM_ARCHIVE_LINK {
+        let Some(target) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        return if archive::link_stays_inside(first, target) {
+            ERR_OK
+        } else {
+            ERR_CACHE_MISMATCH
+        };
+    }
+    if op == OP_PM_RESOLVE_WAVE {
+        let Some(pending) = first.strip_suffix(b"\0") else {
+            return ERR_FAILED;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut wave = Vec::new();
+        for module in pending.split(|&byte| byte == 0) {
+            if module.is_empty() {
+                return ERR_FAILED;
+            }
+            if seen.insert(module) {
+                wave.extend_from_slice(module);
+                wave.push(0);
+            }
+        }
+        unsafe { write_output(out, wave.into_boxed_slice()) };
+        return ERR_OK;
+    }
     if first.is_empty() || first.contains(&0) {
         return ERR_FAILED;
     }
@@ -116,6 +145,15 @@ pub unsafe extern "C" fn ap_pm_call(
     let Ok(mut scratch) = scratch.lock() else {
         return ERR_FAILED;
     };
+    if op == OP_PM_STAGE_FILES {
+        return match scratch.stage_files(path) {
+            Ok(files) => {
+                unsafe { write_output(out, files.into_boxed_slice()) };
+                ERR_OK
+            }
+            Err(_) => ERR_UNSUPPORTED,
+        };
+    }
     let Ok(digest) = scratch.digest(path) else {
         return ERR_FAILED;
     };
@@ -126,14 +164,14 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_CACHE_MISMATCH
         };
     }
-    let ptr = Box::into_raw(Box::new(digest)).cast();
-    unsafe {
-        out.write(ApBuf {
-            ptr,
-            len: digest.len(),
-        });
-    }
+    unsafe { write_output(out, Box::new(digest)) };
     ERR_OK
+}
+
+unsafe fn write_output(out: *mut ApBuf, bytes: Box<[u8]>) {
+    let len = bytes.len();
+    let ptr = Box::into_raw(bytes).cast();
+    unsafe { out.write(ApBuf { ptr, len }) };
 }
 
 unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
@@ -150,8 +188,8 @@ unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
 /// buf must be an outstanding output from ap_pm_call, or an empty buffer.
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && buf.len == std::mem::size_of::<Digest>() {
-        drop(unsafe { Box::from_raw(buf.ptr.cast::<Digest>()) });
+    if !buf.ptr.is_null() {
+        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) });
     }
 }
 

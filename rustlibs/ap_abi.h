@@ -20,7 +20,10 @@ typedef struct {
    abi_major is 1. Return 0 ok, 1 unsupported, 2 failed.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
-           3 cache_verify (in[0] cache entry directory).
+           3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
+           4 stage_files (in[0] directory, out[0] NUL-terminated relative paths),
+           5 archive_link (in[0] clean relative parent, in[1] target; 3 reject),
+           6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs).
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

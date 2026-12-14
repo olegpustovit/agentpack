@@ -12,6 +12,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/artifacts"
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 // PackageFile is one file of a cached package as staging sees it. Virtual is
@@ -52,30 +53,36 @@ func PackageFiles(sourceRoot, module string, plugin bool) ([]PackageFile, error)
 		return nil, err
 	}
 	walk := &packageWalk{root: root, module: module, seen: make(map[string]bool), open: make(map[string]bool)}
-	err = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	if files, ok := native.StageFiles(root); ok {
+		for _, file := range files {
+			walk.add(filepath.Join(root, filepath.FromSlash(file)), file)
 		}
-		if entry.IsDir() {
-			return nil
-		}
-		relative, err := filepath.Rel(root, current)
-		if err != nil {
-			return err
-		}
-		relative = filepath.ToSlash(relative)
-		if entry.Type()&os.ModeSymlink != 0 {
-			if plugin && !underComponentDir(relative) {
+	} else {
+		err = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
 				return nil
 			}
-			walk.follow(current, relative, 0)
+			relative, err := filepath.Rel(root, current)
+			if err != nil {
+				return err
+			}
+			relative = filepath.ToSlash(relative)
+			if entry.Type()&os.ModeSymlink != 0 {
+				if plugin && !underComponentDir(relative) {
+					return nil
+				}
+				walk.follow(current, relative, 0)
+				return nil
+			}
+			walk.add(current, relative)
 			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		walk.add(current, relative)
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	if plugin {
 		walk.declared()
