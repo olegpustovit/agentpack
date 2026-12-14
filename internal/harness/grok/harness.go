@@ -1,7 +1,6 @@
 package grok
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -45,12 +44,11 @@ type commandPlan struct {
 	Env  []string `json:"env"`
 }
 
-func readCommandPlan(result []string) (commandPlan, bool) {
-	var plan commandPlan
-	if len(result) != 1 || json.Unmarshal([]byte(result[0]), &plan) != nil {
-		return plan, false
+func readCommandPlan(result []string, envCount int) (commandPlan, bool) {
+	if len(result) <= 1+envCount || result[0] != "plan" {
+		return commandPlan{}, false
 	}
-	return plan, len(plan.Argv) > 0 && len(plan.Env) > 0
+	return commandPlan{Argv: result[1+envCount:], Env: result[1 : 1+envCount]}, true
 }
 
 func launchCommandPlan(ctx base.LaunchContext, home string, plan func(uint32, ...string) []string) commandPlan {
@@ -58,7 +56,7 @@ func launchCommandPlan(ctx base.LaunchContext, home string, plan func(uint32, ..
 	if workspace == "" && !base.HasFlagValue(ctx.Arguments, "--cwd") {
 		workspace = base.WorkspaceRoot(ctx.ProjectRoot)
 	}
-	if command, ok := readCommandPlan(plan(8, append([]string{home, workspace, strconv.FormatBool(ctx.Yolo)}, ctx.Arguments...)...)); ok {
+	if command, ok := readCommandPlan(plan(12, append([]string{home, workspace, strconv.FormatBool(ctx.Yolo)}, ctx.Arguments...)...), 1); ok {
 		return command
 	}
 	flags := plan(1)

@@ -108,7 +108,7 @@ func CredentialFile() string {
 }
 
 func loginCommandPlan(home string, plan func(uint32, ...string) []string) commandPlan {
-	if command, ok := readCommandPlan(plan(9, home)); ok {
+	if command, ok := readCommandPlan(plan(13, home), 2); ok {
 		return command
 	}
 	args := plan(2)

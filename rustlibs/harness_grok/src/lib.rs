@@ -1,7 +1,6 @@
 use std::ffi::c_void;
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
-use serde_json::{json, Map, Value};
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -13,7 +12,9 @@ pub unsafe extern "C" fn libap_harness_grok_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(ap_abi::info()) };
+    let mut info = ap_abi::info();
+    info.abi_minor = 1;
+    unsafe { out.write(info) };
     ERR_OK
 }
 
@@ -55,10 +56,7 @@ pub unsafe extern "C" fn libap_harness_grok_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    if let (6 | 7, [line]) = (op, input) {
-        return unsafe { write_frame(op, input_bytes(line), out) };
-    }
-    if matches!(op, 8 | 9) {
+    if matches!(op, 12 | 13) {
         return unsafe { command_plan(op, input, out) };
     }
     let output: &[u8] = match (op, input) {
@@ -69,6 +67,18 @@ pub unsafe extern "C" fn libap_harness_grok_call(
         (5, [method]) => match unsafe { input_bytes(method) } {
             b"session/new" | b"session/load" | b"session/resume" => b"profile",
             _ => b"unchanged",
+        },
+        (10, [method]) => match unsafe { input_bytes(method) } {
+            b"session/new" | b"session/load" | b"session/resume" => PROFILE,
+            _ => b"unchanged",
+        },
+        (11, [method, object]) => match (classify(unsafe { input_bytes(method) }), unsafe {
+            input_bytes(object)
+        }) {
+            (b"update", b"true") => b"session/update",
+            (b"update", b"false") | (b"drop", b"true" | b"false") => b"drop",
+            (b"unchanged", b"true" | b"false") => b"unchanged",
+            _ => return ERR_UNSUPPORTED,
         },
         _ => return ERR_UNSUPPORTED,
     };
@@ -83,32 +93,7 @@ pub unsafe extern "C" fn libap_harness_grok_call(
 
 const FRAME_LIMIT: usize = 1 << 20;
 
-enum Frame {
-    Unchanged,
-    Drop,
-    Rewrite(Value),
-}
-
-unsafe fn write_frame(op: u32, line: &[u8], out: *mut ApBuf) -> i32 {
-    if line.len() > FRAME_LIMIT {
-        return ERR_UNSUPPORTED;
-    }
-    let Ok(Value::Object(envelope)) = serde_json::from_slice(line) else {
-        return ERR_UNSUPPORTED;
-    };
-    let frame = if op == 6 {
-        adapt_agent(envelope)
-    } else {
-        rewrite_profile(envelope)
-    };
-    let buf = match frame {
-        Frame::Unchanged => static_buf(b"unchanged"),
-        Frame::Drop => static_buf(b"drop"),
-        Frame::Rewrite(frame) => return unsafe { write_json(frame, out) },
-    };
-    unsafe { out.write(buf) };
-    ERR_OK
-}
+const PROFILE: &[u8] = br#"{"description":"Grok Build agent with plan mode support.","disallowedTools":["bash","run_terminal_command","run_terminal_cmd","read_file","search_replace","write","edit","apply_patch","list_dir","grep","monitor","hashline_read","hashline_edit","hashline_grep"],"name":"grok-build-plan"}"#;
 
 unsafe fn command_plan(op: u32, input: &[ApBuf], out: *mut ApBuf) -> i32 {
     if input
@@ -129,38 +114,39 @@ unsafe fn command_plan(op: u32, input: &[ApBuf], out: *mut ApBuf) -> i32 {
         }
         args.push(arg);
     }
-    let plan = match (op, args.as_slice()) {
-        (8, [home, workspace, yolo @ ("true" | "false"), argv @ ..]) => {
-            let mut planned = Vec::with_capacity(argv.len() + 3);
+    let mut fields = vec!["plan"];
+    let home_env;
+    match (op, args.as_slice()) {
+        (12, [home, workspace, yolo @ ("true" | "false"), argv @ ..]) => {
+            home_env = format!("GROK_HOME={home}");
+            fields.push(&home_env);
             if *yolo == "true" && !argv.contains(&"--always-approve") {
-                planned.push("--always-approve");
+                fields.push("--always-approve");
             }
             let has_workspace = argv.iter().enumerate().any(|(index, arg)| {
                 arg.starts_with("--cwd=") || (*arg == "--cwd" && index + 1 < argv.len())
             });
             if !has_workspace {
-                planned.extend(["--cwd", workspace]);
+                fields.extend(["--cwd", workspace]);
             }
-            planned.extend(argv);
-            json!({"argv": planned, "env": [format!("GROK_HOME={home}")]})
+            fields.extend(argv);
         }
-        (9, [home]) => json!({
-            "argv": ["login", "--device-auth"],
-            "env": [format!("GROK_HOME={home}"), "GROK_LOGIN_DEVICE_FLOW=true"]
-        }),
+        (13, [home]) => {
+            home_env = format!("GROK_HOME={home}");
+            fields.extend([
+                home_env.as_str(),
+                "GROK_LOGIN_DEVICE_FLOW=true",
+                "login",
+                "--device-auth",
+            ]);
+        }
         _ => return ERR_UNSUPPORTED,
-    };
-    unsafe { write_json(plan, out) }
-}
-
-unsafe fn write_json(value: Value, out: *mut ApBuf) -> i32 {
-    let Ok(bytes) = serde_json::to_vec(&value) else {
-        return ERR_FAILED;
-    };
+    }
+    let bytes = fields.join("\0");
     if bytes.len() > FRAME_LIMIT {
         return ERR_UNSUPPORTED;
     }
-    let mut bytes = bytes.into_boxed_slice();
+    let mut bytes = bytes.into_bytes().into_boxed_slice();
     let buf = ApBuf {
         ptr: bytes.as_mut_ptr(),
         len: bytes.len(),
@@ -170,78 +156,14 @@ unsafe fn write_json(value: Value, out: *mut ApBuf) -> i32 {
     ERR_OK
 }
 
-fn static_buf(bytes: &'static [u8]) -> ApBuf {
-    ApBuf {
-        ptr: bytes.as_ptr().cast_mut(),
-        len: bytes.len(),
-    }
-}
-
-fn adapt_agent(mut envelope: Map<String, Value>) -> Frame {
-    let method = envelope
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    match classify(method.as_bytes()) {
-        b"drop" => Frame::Drop,
-        b"update" => {
-            let Some(params @ Value::Object(_)) = envelope.remove("params") else {
-                return Frame::Drop;
-            };
-            let mut out = Map::new();
-            out.insert(
-                "jsonrpc".to_owned(),
-                envelope.remove("jsonrpc").unwrap_or(Value::Null),
-            );
-            out.insert(
-                "method".to_owned(),
-                Value::String("session/update".to_owned()),
-            );
-            out.insert("params".to_owned(), params);
-            if let Some(id) = envelope.remove("id") {
-                out.insert("id".to_owned(), id);
-            }
-            Frame::Rewrite(Value::Object(out))
-        }
-        _ => Frame::Unchanged,
-    }
-}
-
-fn rewrite_profile(mut envelope: Map<String, Value>) -> Frame {
-    if !matches!(
-        envelope.get("method").and_then(Value::as_str),
-        Some("session/new" | "session/load" | "session/resume")
-    ) {
-        return Frame::Unchanged;
-    }
-    let Some(params) = envelope.get_mut("params").and_then(Value::as_object_mut) else {
-        return Frame::Unchanged;
-    };
-    let meta = params
-        .entry("_meta")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !meta.is_object() {
-        *meta = Value::Object(Map::new());
-    }
-    if let Value::Object(meta) = meta {
-        meta.insert("agentProfile".to_owned(), json!({
-            "name": "grok-build-plan",
-            "description": "Grok Build agent with plan mode support.",
-            "disallowedTools": [
-                "bash", "run_terminal_command", "run_terminal_cmd", "read_file", "search_replace",
-                "write", "edit", "apply_patch", "list_dir", "grep", "monitor", "hashline_read",
-                "hashline_edit", "hashline_grep"
-            ]
-        }));
-    }
-    Frame::Rewrite(Value::Object(envelope))
-}
-
 /// # Safety
-/// buf must be an unmodified output from this library. Only JSON objects are owned.
+/// buf must be an unmodified output from this library. Only tagged plans are owned.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_grok_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && buf.len != 0 && unsafe { *buf.ptr } == b'{' {
+    if !buf.ptr.is_null()
+        && buf.len >= 5
+        && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
+    {
         unsafe {
             drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
                 buf.ptr, buf.len,
