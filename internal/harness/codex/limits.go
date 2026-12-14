@@ -39,6 +39,10 @@ type rateLimitsResponse struct {
 // ReadLimits asks the authenticated Codex app-server for account rate limits. It uses the
 // user's existing login, including Agentpack's shared auth store, and sends no inference turns.
 func ReadLimits(ctx context.Context, codexHome string) base.LimitSnapshot {
+	return readLimitsWithPlan(ctx, codexHome, nativePlan)
+}
+
+func readLimitsWithPlan(ctx context.Context, codexHome string, plan planCall) base.LimitSnapshot {
 	snapshot, exe := base.ProbeLimits(base.Codex, limitsSource)
 	if exe == "" {
 		return snapshot
@@ -67,7 +71,8 @@ func ReadLimits(ctx context.Context, codexHome string) base.LimitSnapshot {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "app-server")
+	request := limitsRequest(plan)
+	cmd := exec.CommandContext(ctx, exe, request[0])
 	cmd.Env = withCodexHome(os.Environ(), codexHome)
 	rpc, err := base.StartStdioRPC(ctx, cmd, "codex app-server", "codex app-server")
 	if err != nil {
@@ -76,32 +81,69 @@ func ReadLimits(ctx context.Context, codexHome string) base.LimitSnapshot {
 	}
 	defer rpc.Close()
 
-	if err := rpc.Send(
-		`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpack","version":"`+limitsClientVersion+`"}}}`,
-		`{"method":"initialized"}`,
-		`{"id":2,"method":"account/rateLimits/read","params":null}`,
-	); err != nil {
+	if err := rpc.Send(request[2:]...); err != nil {
 		snapshot.Error = err.Error()
 		return snapshot
 	}
 
-	result, err := rpc.Await("2")
+	result, err := rpc.Await(request[1])
 	if err != nil {
 		snapshot.Error = err.Error()
 		return snapshot
 	}
-	var usage rateLimitsResponse
-	if err := json.Unmarshal(result, &usage); err != nil {
+	snapshot.Windows, snapshot.Plan, err = parseLimitWindows(result, plan)
+	if err != nil {
 		snapshot.Error = "unexpected rate-limit response: " + err.Error()
 		return snapshot
 	}
-	snapshot.Windows, snapshot.Plan = limitWindows(usage)
 	if len(snapshot.Windows) == 0 {
 		snapshot.Error = "codex reported no rate-limit windows"
 		return snapshot
 	}
 	snapshot.State = base.LimitStateAvailable
 	return snapshot
+}
+
+func limitsRequest(plan planCall) []string {
+	if request := plan(opLimits); len(request) == 5 {
+		return request
+	}
+	return []string{
+		"app-server", "2",
+		`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpack","version":"` + limitsClientVersion + `"}}}`,
+		`{"method":"initialized"}`,
+		`{"id":2,"method":"account/rateLimits/read","params":null}`,
+	}
+}
+
+func parseLimitWindows(response []byte, plan planCall) ([]base.LimitWindow, string, error) {
+	if result := plan(opLimits, string(response)); len(result) == 2 && result[0] == "plan" {
+		var usage struct {
+			Plan    string
+			Windows []struct {
+				base.LimitWindow
+				ResetUnixSeconds *int64 `json:"reset_unix_seconds"`
+			}
+		}
+		if json.Unmarshal([]byte(result[1]), &usage) == nil {
+			var windows []base.LimitWindow
+			for _, item := range usage.Windows {
+				window := item.LimitWindow
+				if item.ResetUnixSeconds != nil {
+					resetAt := time.Unix(*item.ResetUnixSeconds, 0).UTC()
+					window.ResetAt = &resetAt
+				}
+				windows = append(windows, window)
+			}
+			return windows, usage.Plan, nil
+		}
+	}
+	var usage rateLimitsResponse
+	if err := json.Unmarshal(response, &usage); err != nil {
+		return nil, "", err
+	}
+	windows, name := limitWindows(usage)
+	return windows, name, nil
 }
 
 func limitWindows(usage rateLimitsResponse) ([]base.LimitWindow, string) {

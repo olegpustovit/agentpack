@@ -12,3 +12,5 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ap_abi = { path = "../ap_abi" }
 ap_mem = { path = "../ap_mem" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
