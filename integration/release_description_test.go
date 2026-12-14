@@ -78,10 +78,16 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type step struct {
+		Uses           string
+		TimeoutMinutes int `yaml:"timeout-minutes"`
+	}
 	var workflow struct {
 		Jobs map[string]struct {
-			If    string   `yaml:"if"`
-			Needs []string `yaml:"needs"`
+			If             string   `yaml:"if"`
+			Needs          []string `yaml:"needs"`
+			TimeoutMinutes int      `yaml:"timeout-minutes"`
+			Steps          []step
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(contents, &workflow); err != nil {
@@ -127,6 +133,16 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 				t.Errorf("%s must require an explicit success from %s", job, dependency)
 			}
 		}
+	}
+
+	smoke := workflow.Jobs["smoke"]
+	if smoke.TimeoutMinutes != 20 {
+		t.Errorf("release smoke job timeout = %d minutes, want 20", smoke.TimeoutMinutes)
+	}
+	if !slices.ContainsFunc(smoke.Steps, func(s step) bool {
+		return strings.HasPrefix(s.Uses, "actions/setup-go@") && s.TimeoutMinutes == 5
+	}) {
+		t.Error("release smoke must bound Go setup to five minutes")
 	}
 
 	qualification := workflow.Jobs["native-qualification"].If

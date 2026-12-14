@@ -426,6 +426,7 @@ jobs:
     needs: [goreleaser]
     if: >-
       !cancelled() && needs.goreleaser.result == 'success'
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -470,6 +471,7 @@ jobs:
           esac
           test "$result" = ok
       - uses: actions/setup-go@v5
+        timeout-minutes: 5
         with:
           go-version-file: go.mod
       - name: Compare packaged PM archive operations with Go
