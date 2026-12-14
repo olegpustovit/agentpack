@@ -597,7 +597,7 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 		return true, "", nil
 	}
 	if c.Table == "crew_threads" {
-		return authorizeCrewThreadOwner(ctx, tx, c)
+		return r.authorizeCrewThreadOwner(ctx, tx, c)
 	}
 	if c.Table != "sessions" && c.Table != "conversation_events" {
 		i := slices.Index(f.keys, f.owner)

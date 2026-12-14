@@ -239,6 +239,19 @@ handoff already present. Reproduce with the library selected via
 `AGENTPACK_LIB_DB`, `AGENTPACK_IMPL_DB_APPLY=rust`, and `AGENTPACK_IMPL_DB_CAPTURE=rust`,
 using `go test ./internal/state -run '^$' -bench '^BenchmarkReplicatedHistoricalPage$' -benchtime=3x -count=5`.
 
+## Phase 2 stored Crew thread ownership (2026-12-14)
+
+DB ABI 1.13 capability bit 23 adds op 51. The apply transaction resolves a
+Crew thread claim against its stored owner and checks the relay log for a
+competing first adoption. An origin can replace its own synthetic site owner.
+The host checks that the claimed value matches the author. Older
+pins keep their Go ownership query. The wire and schema versions stay the same.
+
+The strict native fixture compares claim decisions with Go, including a
+historical proof tied to the original wire key. Mixed Go and Rust fixtures
+inject a clock-write failure after a thread binding and verify the owner and
+origin cursor roll back. After retry, the relay emits the original bytes.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

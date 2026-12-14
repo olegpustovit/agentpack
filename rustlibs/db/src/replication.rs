@@ -689,6 +689,42 @@ pub(super) unsafe fn resolve_session_owner(
     Ok(())
 }
 
+pub(super) unsafe fn resolve_crew_thread_owner(
+    db: *mut Db,
+    input: &[ApBuf],
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"Crew thread ownership requires a transaction".to_vec());
+    }
+    let [id, pk, node, origin, op, owner_hlc] = input else {
+        return Err(b"invalid Crew thread ownership arguments".to_vec());
+    };
+    if input.iter().any(|arg| arg.len > i32::MAX as usize)
+        || (!matches!(buf_bytes(id), Some([SQLITE_TEXT, ..])) && integer(id).is_none())
+        || !matches!(buf_bytes(pk), Some([SQLITE_BLOB, _, ..]))
+        || !matches!(buf_bytes(node), Some([SQLITE_TEXT, _, ..]))
+        || !matches!(buf_bytes(origin), Some([SQLITE_BLOB, site @ ..]) if site.len() == 16)
+        || !matches!(buf_bytes(op), Some([SQLITE_TEXT, ..]))
+        || integer(owner_hlc).is_none()
+    {
+        return Err(b"invalid Crew thread ownership facts".to_vec());
+    }
+    // The historical proof uses the original wire key, even if it is noncanonical.
+    let allowed = query_integer(
+        db,
+        br#"SELECT coalesce((SELECT CASE
+            WHEN CAST(t.node_id AS TEXT) IN ('',?3,'site:'||lower(hex(?4))) THEN 1
+            WHEN ?5='update' AND ?6=0 THEN EXISTS(SELECT 1 FROM main.sync_log
+                WHERE "table"='crew_threads' AND pk=?2 AND "column"='node_id'
+                 AND value=CAST(t.node_id AS TEXT) AND op='update' AND owner_hlc=0)
+            ELSE 0 END FROM main.crew_threads t WHERE t.id=?1),1)"#,
+        input,
+    )?;
+    result.push(allowed as u8);
+    Ok(())
+}
+
 // The caller rolls back its page if clock or registry bookkeeping fails.
 // A rejected row statement made no changes, so it can be quarantined instead.
 pub(crate) unsafe fn apply_field(

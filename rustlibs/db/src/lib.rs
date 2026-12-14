@@ -30,6 +30,7 @@
 //! Capability bit 20 adds SQL-free replicated field mutations (op 48).
 //! Capability bit 21 adds stored field conflict arbitration (op 49).
 //! Capability bit 22 adds stored session ownership arbitration (op 50).
+//! Capability bit 23 adds stored Crew thread ownership arbitration (op 51).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -192,8 +193,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 12;
-    (*out).caps = 0x7fffff;
+    (*out).abi_minor = 13;
+    (*out).caps = 0xffffff;
     ERR_OK
 }
 
@@ -224,7 +225,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=50) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=51) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -327,6 +328,9 @@ pub unsafe extern "C" fn ap_db_call(
         }
         (50, Some([])) if !db.is_null() && nout == 2 => {
             replication::resolve_session_owner(db, &input[1..], &mut result)
+        }
+        (51, Some([])) if !db.is_null() && nout == 2 => {
+            replication::resolve_crew_thread_owner(db, &input[1..], &mut result)
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {

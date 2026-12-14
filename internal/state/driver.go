@@ -65,6 +65,7 @@ type dbLibrary struct {
 	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
 	pageTransaction, collectTombstones, typedArchiveJournal                 bool
 	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
+	typedCrewThreadOwner                                                    bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -145,6 +146,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.typedFieldWrite = info.minor >= 10 && info.caps&1048576 != 0
 	lib.typedFieldConflict = info.minor >= 11 && info.caps&2097152 != 0
 	lib.typedSessionOwner = info.minor >= 12 && info.caps&(1<<22) != 0
+	lib.typedCrewThreadOwner = info.minor >= 13 && info.caps&(1<<23) != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -218,6 +220,7 @@ const (
 	dbTypedFieldWrite     = 48
 	dbReadFieldConflict   = 49
 	dbReadSessionOwner    = 50
+	dbReadCrewThreadOwner = 51
 )
 
 type dbConnector struct {
@@ -488,7 +491,7 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		return dbResult{changes: int64(data[0])}, nil
 	}
 	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbReadFieldConflict && c.lib.typedFieldConflict ||
-		op == dbReadSessionOwner && c.lib.typedSessionOwner {
+		op == dbReadSessionOwner && c.lib.typedSessionOwner || op == dbReadCrewThreadOwner && c.lib.typedCrewThreadOwner {
 		input, err := dbParameters([][]byte{nil}, args)
 		if err != nil {
 			return nil, err
@@ -497,7 +500,7 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		if err != nil {
 			return nil, err
 		}
-		if len(data) != 1 || data[0] > 2 {
+		if len(data) != 1 || data[0] > 2 || op == dbReadCrewThreadOwner && data[0] > 1 {
 			return nil, errDBRows
 		}
 		return dbResult{changes: int64(data[0])}, nil

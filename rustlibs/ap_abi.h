@@ -216,6 +216,13 @@ typedef struct {
    verifies historical ownership against the relay log when required.
    Return one byte (0 reject, 1 allow, 2 await handoff) and the standard
    error frame. The caller validates the wire and rolls back on error.
+   DB ABI 1.13 capability bit 23 advertises op 51 in the replication writer
+   transaction. Pass an empty buffer, typed Crew thread ID (text or integer),
+   original wire key blob, claiming node text, 16-byte origin blob, change
+   operation text, and owner HLC. It allows a first claim, the recorded
+   owner, the originating site's binding, or a competing legacy adoption
+   with historical proof. Return one byte (0 reject, 1 allow) and the
+   standard error frame. The caller validates the wire and rolls back on error.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

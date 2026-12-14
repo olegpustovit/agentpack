@@ -320,9 +320,21 @@ func (s *Store) CrewThread(ctx context.Context, account, id string) (CrewThread,
 
 // A newly created thread stays on its creator. Only a legacy adoption can
 // compete with another first adoption, and only the origin can bind its site ID.
-func authorizeCrewThreadOwner(ctx context.Context, tx *sql.Tx, c receivedChange) (bool, string, error) {
+func (r *Replicator) authorizeCrewThreadOwner(ctx context.Context, tx *sql.Tx, c receivedChange) (bool, string, error) {
 	if c.value != c.Node {
 		return false, "thread owner must be its claiming node", nil
+	}
+	const conflict = "thread owner conflicts with its recorded owner"
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.typedCrewThreadOwner && ctx.Value(dbApplyKey{}) == true {
+		result, err := tx.ExecContext(withDBOp(ctx, dbReadCrewThreadOwner), "", c.keys[0], c.PK, c.Node, c.SiteID, c.Op, c.OwnerHLC)
+		if err != nil {
+			return false, "", err
+		}
+		allowed, err := result.RowsAffected()
+		if err != nil || allowed == 1 {
+			return allowed == 1, "", err
+		}
+		return false, conflict, nil
 	}
 	var owner string
 	err := tx.QueryRowContext(ctx, "SELECT node_id FROM crew_threads WHERE id=?", c.keys[0]).Scan(&owner)
@@ -340,7 +352,7 @@ func authorizeCrewThreadOwner(ctx context.Context, tx *sql.Tx, c receivedChange)
 			return competingAdoptions, "", err
 		}
 	}
-	return false, "thread owner conflicts with its recorded owner", nil
+	return false, conflict, nil
 }
 
 // crewWritableThread checks the owner inside the write transaction. Explicit
