@@ -134,11 +134,16 @@ impl TreeScratch {
         });
     }
 
-    fn list(&mut self, root: &Path) -> io::Result<()> {
-        if !fs::symlink_metadata(root)?.is_dir() {
+    fn list(&mut self, root: &Path, staging: bool) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(root)?;
+        #[cfg(windows)]
+        if staging {
+            reject_staging_reparse_point(&metadata)?;
+        }
+        if !metadata.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        walk(root, &mut |dir, entry, meta, kind| {
+        walk(root, staging, &mut |dir, entry, meta, kind| {
             self.record(root, dir, Some(&entry.file_name()), kind, meta.len());
             Ok(())
         })?;
@@ -167,19 +172,16 @@ impl TreeScratch {
             }
             Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                 self.reset_listing();
-                self.list(root)
+                self.list(root, false)
             }
             Err(err) => Err(err),
         }
     }
 
     pub fn stage_files(&mut self, root: &Path) -> io::Result<Vec<u8>> {
-        self.list(root)?;
+        self.list(root, true)?;
         let mut files = Vec::new();
         for record in &self.records[..self.active] {
-            if record.kind == b'l' {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
             files.extend_from_slice(&self.paths[record.relative.clone()]);
             files.push(0);
         }
@@ -196,7 +198,7 @@ impl TreeScratch {
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         )))]
-        self.list(root)?;
+        self.list(root, false)?;
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
         for record in &self.records[..self.active] {
@@ -262,13 +264,28 @@ impl TreeScratch {
 
 fn walk(
     dir: &Path,
+    staging: bool,
     visit: &mut impl FnMut(&Path, fs::DirEntry, fs::Metadata, u8) -> io::Result<()>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
+        #[cfg(windows)]
+        if staging {
+            reject_staging_reparse_point(&meta)?;
+            if entry.file_name().to_str().is_none() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+        }
         if meta.is_dir() {
-            walk(&entry.path(), visit)?;
+            walk(&entry.path(), staging, visit)?;
+            continue;
+        }
+        if staging {
+            if !meta.is_file() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            visit(dir, entry, meta, b'f')?;
             continue;
         }
         let kind = metadata_kind(&meta)?;
@@ -279,6 +296,17 @@ fn walk(
             kind
         };
         visit(dir, entry, meta, kind)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reject_staging_reparse_point(meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::Unsupported.into());
     }
     Ok(())
 }
@@ -341,7 +369,7 @@ pub(crate) fn stage_snapshot(root: &Path) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut records = Vec::new();
-    walk(root, &mut |_, entry, meta, _| {
+    walk(root, false, &mut |_, entry, meta, _| {
         if !meta.is_file() {
             return Err(io::ErrorKind::Unsupported.into());
         }

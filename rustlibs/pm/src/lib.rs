@@ -25,6 +25,7 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 // operation in the contiguous table adds one minor revision and one bit.
 const PM_ABI_MINOR: u16 = (OP_PM_ARCHIVE_PACKAGE_ROOT - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
+const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CAPS: u64 = (((1 << OP_PM_ARCHIVE_PACKAGE_ROOT) - 1)
     & !(if cfg!(target_os = "linux") {
         0
@@ -32,7 +33,7 @@ const PM_CAPS: u64 = (((1 << OP_PM_ARCHIVE_PACKAGE_ROOT) - 1)
         1 << (OP_PM_STAGE_SNAPSHOT - 1)
     }))
     | if cfg!(windows) {
-        PM_WINDOWS_EXECUTABLE_STREAM
+        PM_WINDOWS_EXECUTABLE_STREAM | PM_WINDOWS_STAGE_FILES
     } else {
         0
     };

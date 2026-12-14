@@ -113,7 +113,7 @@ func TestPMCargoLibrary(t *testing.T) {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
 	if runtime.GOOS == "windows" {
-		caps |= pmWindowsExecutableStream
+		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
 	}
 	if pm.info.minor != pmOpArchivePackageRoot-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
@@ -188,6 +188,35 @@ content_hash = "` + emptyTree + `"
 	if checked, matched := VerifyPackage(filepath.Join(root, "missing"), emptyTree); checked || matched {
 		t.Fatalf("VerifyPackage on missing tree = %v, %v; want Go diagnostics", checked, matched)
 	}
+	t.Run("staging file order", func(t *testing.T) {
+		tree := t.TempDir()
+		if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"a-file", "a/nested.md", "á.md"}
+		for _, name := range want {
+			if err := os.WriteFile(filepath.Join(tree, filepath.FromSlash(name)), []byte(name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if files, ok := StageFiles(tree); !ok || !slices.Equal(files, want) {
+			t.Fatalf("StageFiles = %q, %t; want %q", files, ok, want)
+		}
+		if runtime.GOOS == "windows" {
+			t.Run("junction fallback", func(t *testing.T) {
+				link := filepath.Join(tree, "junction")
+				out, err := exec.Command("cmd", "/c", "mklink", "/J", link, t.TempDir()).CombinedOutput()
+				if err != nil {
+					t.Skipf("junction unavailable: %v: %s", err, out)
+				}
+				t.Cleanup(func() { _ = os.Remove(link) })
+				if files, ok := StageFiles(tree); ok {
+					t.Fatalf("StageFiles accepted a directory junction: %q", files)
+				}
+			})
+		}
+	})
+
 	checkArchiveEntry(t)
 
 	if runtime.GOOS != "windows" {
@@ -368,6 +397,11 @@ func TestPMRelease011(t *testing.T) {
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
 	checkArchiveEntry(t)
+	if runtime.GOOS == "windows" {
+		if files, ok := StageFiles(t.TempDir()); ok {
+			t.Fatalf("PM 0.1.1 advertised Windows staging support: %q", files)
+		}
+	}
 	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
 	}

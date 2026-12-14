@@ -48,7 +48,8 @@ typedef struct {
               relative to repository root. Out[0] little-endian uint64 first marked directory's
               index, or the candidate count when no directory matches).
    PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
-   This feature bit is independent of the operation capability bits.
+   PM capability bit 33 advertises Windows listing in op 4 with reparse points
+   and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

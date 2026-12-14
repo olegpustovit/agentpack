@@ -35,6 +35,7 @@ const (
 	pmUnsupported             = 1
 	pmMismatch                = 3
 	pmWindowsExecutableStream = 1 << 32
+	pmWindowsStageFiles       = 1 << 33
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -140,7 +141,7 @@ func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
 // StageFiles lists a regular package tree. Go handles links and walk errors.
 func StageFiles(root string) ([]string, bool) {
 	pm := enabledPM()
-	if pm == nil || runtime.GOOS == "windows" {
+	if pm == nil || runtime.GOOS == "windows" && pm.info.caps&pmWindowsStageFiles == 0 {
 		return nil, false
 	}
 	files, ok := pm.list(pmOpStageFiles, []byte(root))
@@ -148,7 +149,8 @@ func StageFiles(root string) ([]string, bool) {
 		return nil, false
 	}
 	for _, file := range files {
-		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
+		local := filepath.FromSlash(file)
+		if !filepath.IsLocal(local) || filepath.ToSlash(filepath.Clean(local)) != file {
 			return nil, false
 		}
 	}

@@ -4,13 +4,56 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+func TestPackageListingPlanOrderAndMetadataParity(t *testing.T) {
+	source := t.TempDir()
+	writeTree(t, source, map[string]string{
+		"skills/demo/SKILL.md": `---
+name: demo
+description: Demo
+---
+Skill body
+`,
+		"skills/demo/scripts/run.sh": `#!/bin/sh
+exit 0
+`,
+		"commands/team.md":        "Command body",
+		"commands/team/review.md": "Review body",
+	})
+	if err := paths.PackageFileMode(filepath.Join(source, "skills", "demo", "scripts", "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := []HarnessRoot{{Target: harness.Codex, Path: t.TempDir()}}
+	const module = "github.com/team/pack"
+	plan := func(backend string) PackageTreePlan {
+		t.Helper()
+		t.Setenv("AGENTPACK_IMPL_PM", backend)
+		got, err := PlanPackageTree(source, module, "", mode.ImplicitEffective(), roots, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got, want := plan(""), plan("go")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("native and Go plans differ: %+v vs %+v", got, want)
+	}
+	for _, file := range got.Files {
+		if file.SourceRelative == "skills/demo/scripts/run.sh" && file.ExecuteBits != 0 {
+			return
+		}
+	}
+	t.Fatal("plan did not retain the support file's execute bit")
+}
 
 func TestPackagePlanPublishesItsArtifactAndSupportBytes(t *testing.T) {
 	source, claudeRoot, codexRoot := t.TempDir(), t.TempDir(), t.TempDir()
