@@ -114,6 +114,17 @@ impl Lifecycle {
         matches!(path, STOP | IDENTITY)
     }
 
+    pub(super) fn trusted_bearer(&self, request: &Request, same_origin: bool) -> bool {
+        !same_origin
+            && !forwarded(request)
+            && unique_header(request, "Authorization")
+                .ok()
+                .flatten()
+                .is_some_and(|auth| {
+                    bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes()))
+                })
+    }
+
     pub(super) fn respond(
         &self,
         db: &mut Handle,
@@ -121,16 +132,7 @@ impl Lifecycle {
         path: &str,
         same_origin: bool,
     ) -> Result<Reply, Failure> {
-        if [
-            "Forwarded",
-            "X-Forwarded-For",
-            "X-Forwarded-Host",
-            "X-Forwarded-Proto",
-        ]
-        .into_iter()
-        .any(|name| {
-            !unique_header(request, name).is_ok_and(|value| value.is_none_or(str::is_empty))
-        }) {
+        if forwarded(request) {
             return Err((403, "unrecognized gateway host"));
         }
         let query = request.url().split_once('?').map_or("", |(_, query)| query);
@@ -143,13 +145,7 @@ impl Lifecycle {
         {
             return Err((403, "peer routing is unavailable"));
         }
-        let cli = !same_origin
-            && unique_header(request, "Authorization")
-                .ok()
-                .flatten()
-                .is_some_and(|auth| {
-                    bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes()))
-                });
+        let cli = self.trusted_bearer(request, same_origin);
         let stop = path == STOP;
         let allow = if stop { "POST" } else { "GET, HEAD" };
         if stop && request.method() != &Method::Post
@@ -177,7 +173,10 @@ impl Lifecycle {
                     .ok_or(LOGIN)?;
                 (browser.owner, browser.email)
             } else {
-                (local_owner(db)?, String::new())
+                (
+                    local_account(db)?.is_none_or(|account| account.owner),
+                    String::new(),
+                )
             };
             if stop {
                 if !owner {
@@ -257,15 +256,55 @@ impl Drop for Lifecycle {
     }
 }
 
-fn local_owner(db: &mut Handle) -> Result<bool, Failure> {
-    let owner = integer_query(db, b"SELECT CASE WHEN account_email<>'' THEN
-        coalesce((SELECT role='owner' FROM users WHERE email=local_node.account_email AND disabled=0),2)
-        WHEN EXISTS(SELECT 1 FROM users WHERE role='owner' AND disabled=0) OR NOT EXISTS(SELECT 1 FROM users) THEN 1
-        ELSE 2 END FROM local_node WHERE id=1", &[]).map_err(|_| UNAVAILABLE)?;
-    match owner {
-        Some(0) => Ok(false),
-        Some(1) => Ok(true),
-        Some(2) => Err(LOCAL_ACCOUNT),
+fn forwarded(request: &Request) -> bool {
+    [
+        "Forwarded",
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
+        "X-Forwarded-Proto",
+    ]
+    .into_iter()
+    .any(|name| !unique_header(request, name).is_ok_and(|v| v.is_none_or(str::is_empty)))
+}
+
+pub(super) struct LocalAccount {
+    pub(super) owner: bool,
+    pub(super) incarnation: String,
+}
+
+pub(super) fn local_account(db: &mut Handle) -> Result<Option<LocalAccount>, Failure> {
+    let mut account = None;
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"SELECT u.role='owner',u.incarnation FROM local_node n
+        JOIN users u ON u.disabled=0 AND ((n.account_email<>'' AND u.email=n.account_email)
+            OR (n.account_email='' AND u.role='owner'))
+        WHERE n.id=1 ORDER BY u.created_at,u.email LIMIT 1",
+        &[],
+        2,
+        |row| {
+            account = Some(LocalAccount {
+                owner: sqlite_bool(row)?,
+                incarnation: db_string(row)?,
+            });
+            Ok(())
+        },
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    if account.is_some() {
+        return Ok(account);
+    }
+    match integer_query(
+        db,
+        b"SELECT account_email='' AND NOT EXISTS(SELECT 1 FROM users)
+        FROM local_node WHERE id=1",
+        &[],
+    )
+    .map_err(|_| UNAVAILABLE)?
+    {
+        Some(1) => Ok(None),
+        Some(0) => Err(LOCAL_ACCOUNT),
         _ => Err(UNAVAILABLE),
     }
 }

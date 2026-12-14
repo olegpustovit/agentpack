@@ -1,5 +1,6 @@
 mod browser_auth;
 mod conversation;
+mod crew_threads;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
@@ -156,6 +157,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                     Ok(false) => error(403, "unclaimed"),
                     Err((status, message)) => error(status, message),
                 },
+                path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
+                    &mut db,
+                    &request,
+                    lifecycle.as_ref(),
+                    same_origin,
+                ),
                 path if is_ui_path(path) => ui::respond(&request, &build, &host),
                 _ => route(
                     &mut request,
