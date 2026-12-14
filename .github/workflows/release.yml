@@ -1,6 +1,22 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Release work to run
+        required: true
+        type: choice
+        options: [ui-only, host-snapshot]
+      ui_run_id:
+        description: Successful UI-only run ID for a host snapshot
+        type: string
+      ui_sha256:
+        description: Expected UI bundle SHA-256 for a host snapshot
+        type: string
+      maps_sha256:
+        description: Expected source-map tree SHA-256 for a host snapshot
+        type: string
   pull_request:
     paths:
       - Makefile
@@ -20,6 +36,7 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/pm/v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/db/v[0-9]+.[0-9]+.[0-9]+*"
+      - "lib/secrets/v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/harness/*/v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions:
@@ -30,8 +47,44 @@ env:
   NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
 
 jobs:
+  ui-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'ui-only'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Build and verify standalone UI
+        run: |
+          make ui-bundle UI_BUNDLE_DIR=.release-assets/ui-input
+          mkdir -p .release-assets/ui-maps
+          cp ui/dist/assets/*.map .release-assets/ui-maps/
+          python3 scripts/release-native.py ui-digests .release-assets/ui-input .release-assets/ui-maps | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Run standalone UI tests
+        working-directory: ui
+        run: bun run test
+      - name: Run standalone browser tests
+        working-directory: ui
+        run: |
+          bun run playwright install --with-deps chromium webkit
+          bun run e2e --workers=4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-ui
+          path: .release-assets/ui-input/
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-ui-maps
+          path: .release-assets/ui-maps/
+          include-hidden-files: true
+          if-no-files-found: error
+
   native-build:
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/')
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/'))
     strategy:
       fail-fast: false
       matrix:
@@ -76,8 +129,23 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  native-qualification:
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/lib/db/v') || startsWith(github.ref, 'refs/tags/lib/harness/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Qualify tagged native library
+        shell: bash
+        run: ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG"
+
   native-pin:
-    needs: [native-build]
+    needs: [native-build, native-qualification]
+    if: always() && needs.native-build.result == 'success' && (needs.native-qualification.result == 'success' || (needs.native-qualification.result == 'skipped' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/pm/v') || startsWith(github.ref, 'refs/tags/lib/secrets/v'))))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -103,13 +171,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
       - name: Publish independently tagged native assets
-        if: startsWith(github.ref, 'refs/tags/lib/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" .release-assets/native-input/* --verify-tag --latest=false --title "$GITHUB_REF_NAME"
 
   codex-windows:
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -126,8 +194,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   goreleaser:
     needs: [native-pin]
-    if: always() && ((github.event_name == 'pull_request' && needs.native-pin.result == 'success') || (startsWith(github.ref, 'refs/tags/v') && needs.native-pin.result == 'skipped'))
+    if: always() && ((github.event_name == 'pull_request' && needs.native-pin.result == 'success') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.native-pin.result == 'skipped') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && needs.native-pin.result == 'skipped'))
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -157,6 +228,7 @@ jobs:
           path: ~/.cache/agentpack-go/windows_amd64
           key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-windows_amd64
       - uses: oven-sh/setup-bun@v2
+        if: github.event_name != 'workflow_dispatch'
         with:
           bun-version: '1.4.4'
       - uses: actions/download-artifact@v4
@@ -165,13 +237,50 @@ jobs:
           name: pinned-pm
           path: .release-assets/pm-input
       - name: Fetch pinned PM release assets
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download "lib/pm/v$(cat scripts/release-pm-version)" --pattern 'libap_pm-*' --pattern release-manifest.json --dir .release-assets/pm-input
       - name: Snapshot release
         if: github.event_name == 'pull_request'
         uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --snapshot --clean --skip=publish
+      - name: Validate UI artifact inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          UI_RUN_ID: ${{ inputs.ui_run_id }}
+          UI_SHA256: ${{ inputs.ui_sha256 }}
+          MAPS_SHA256: ${{ inputs.maps_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $UI_RUN_ID =~ ^[0-9]+$ && $UI_SHA256 =~ ^[0-9a-f]{64}$ && $MAPS_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UI_RUN_ID" | python3 scripts/release-native.py verify-ui-run "$GITHUB_REPOSITORY"
+        shell: bash
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: standalone-ui
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ui_run_id }}
+          path: .release-assets/ui-input
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: standalone-ui-maps
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ui_run_id }}
+          path: .release-assets/ui-maps
+      - name: Build snapshot with pinned UI
+        if: github.event_name == 'workflow_dispatch'
+        uses: goreleaser/goreleaser-action@v7
+        env:
+          AGENTPACK_RELEASE_UI_ROOT: .release-assets/ui-input
+          AGENTPACK_RELEASE_UI_MAPS: .release-assets/ui-maps
+          AGENTPACK_RELEASE_UI_SHA256: ${{ inputs.ui_sha256 }}
+          AGENTPACK_RELEASE_UI_MAPS_SHA256: ${{ inputs.maps_sha256 }}
         with:
           distribution: goreleaser
           version: '~> v2'
@@ -262,7 +371,7 @@ jobs:
       - name: Check native shell and loopback origin policy
         run: ./macos/check.sh
       - name: Smoke-test an unsigned macOS disk image
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'push'
         run: |
           version=$(jq -er .version dist/metadata.json)
           ./scripts/build-macos-dmg.sh --unsigned "$version" dist .release-assets/macos

@@ -110,8 +110,13 @@ UI_BUNDLE_DIR ?= .build/ui-payload
 ui-bundle: ui-build
 	bun ui/scripts/bundle.ts ui/dist "$(UI_BUNDLE_DIR)" --activate
 
+ifdef AGENTPACK_RELEASE_UI_ROOT
+ui-stage:
+	python3 scripts/release-native.py ui-stage "$$AGENTPACK_RELEASE_UI_ROOT" "$$AGENTPACK_RELEASE_UI_MAPS" "$$AGENTPACK_RELEASE_UI_SHA256" "$$AGENTPACK_RELEASE_UI_MAPS_SHA256"
+else
 ui-stage: ui-build
 	cd ui && bun scripts/stage.ts
+endif
 
 ui-e2e: ui-build
 	$(GO) test -c -o .build/telemetry-e2e ./internal/gateway

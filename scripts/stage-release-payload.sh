@@ -9,4 +9,8 @@ if [ -n "${AGENTPACK_SMOKED_DIR:-}" ]; then
 fi
 rm -rf "$payload"
 python3 scripts/release-native.py stage "${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}" "$payload"
-bun ui/scripts/bundle.ts ui/dist "$payload" --activate
+if [ -n "${AGENTPACK_RELEASE_UI_ROOT:-}" ]; then
+    python3 scripts/release-native.py ui-copy "$AGENTPACK_RELEASE_UI_ROOT" "$AGENTPACK_RELEASE_UI_SHA256" "$payload"
+else
+    bun ui/scripts/bundle.ts ui/dist "$payload" --activate
+fi

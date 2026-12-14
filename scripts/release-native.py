@@ -25,7 +25,7 @@ MANIFEST = "release-manifest.json"
 
 
 LIBRARIES = {
-    "pm", "db", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
+    "pm", "db", "secrets", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
     "harness_grok", "harness_omp", "harness_opencode",
 }
 
@@ -33,7 +33,7 @@ LIBRARIES = {
 def release_selection(tag):
     if not tag:
         return "pm", PM_VERSION
-    match = re.fullmatch(r"lib/(pm|db|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
+    match = re.fullmatch(r"lib/(pm|db|secrets|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
     if not match:
         raise ValueError("unsupported native library release tag")
     component, version = match.groups()
@@ -103,7 +103,7 @@ def smoke(root, target):
 
 def smoke_library(path, target, name):
     library = ctypes.CDLL(str(path.resolve()))
-    prefix = "libap_" if name.startswith("harness_") else "ap_"
+    prefix = "libap_" if name == "secrets" or name.startswith("harness_") else "ap_"
     abi, open_handle, call, free, close = (
         getattr(library, f"{prefix}{name}_{symbol}")
         for symbol in ("abi", "open", "call", "free", "close")
@@ -131,15 +131,16 @@ def smoke_library(path, target, name):
     if open_handle(ctypes.byref(handle)) or not handle:
         raise ValueError(f"could not open packaged {name}: {target}")
 
-    def invoke(op, data=None, outputs=1):
-        payload = ctypes.create_string_buffer(data) if data is not None else None
-        inputs = Buffer(ctypes.addressof(payload), len(data)) if payload is not None else None
+    def invoke(op, *data, outputs=1, expected_status=0):
+        payloads = [ctypes.create_string_buffer(value) for value in data]
+        inputs = (Buffer * len(data))(*(
+            Buffer(ctypes.addressof(payload), len(value)) for payload, value in zip(payloads, data)
+        )) if data else None
         result = (Buffer * outputs)()
-        status = call(handle, op, ctypes.byref(inputs) if inputs is not None else None,
-                      int(inputs is not None), result, outputs)
+        status = call(handle, op, inputs, len(data), result, outputs)
         try:
-            if status:
-                raise ValueError(f"packaged {name} operation {op} failed with status {status}: {target}")
+            if status != expected_status:
+                raise ValueError(f"packaged {name} operation {op} returned {status}, expected {expected_status}: {target}")
             return [ctypes.string_at(out.ptr, out.length) if out.ptr else b"" for out in result]
         finally:
             for out in result:
@@ -158,6 +159,17 @@ def smoke_library(path, target, name):
             rows, error = invoke(2, b"SELECT 1", outputs=2)
             if not rows or error:
                 raise ValueError(f"packaged DB returned no rows: {target}")
+        elif name == "secrets":
+            message = b"agentpack release ABI smoke"
+            key = bytes(range(32))
+            nonce = bytes(range(24))
+            sealed, = invoke(1, message, key, nonce)
+            if not sealed.startswith(nonce) or len(sealed) != len(nonce) + len(message) + 16:
+                raise ValueError(f"packaged secrets returned an invalid sealed envelope: {target}")
+            opened, = invoke(2, sealed, key)
+            rejected, = invoke(2, sealed[:-1] + bytes([sealed[-1] ^ 1]), key, expected_status=2)
+            if opened != message or rejected:
+                raise ValueError(f"packaged secrets authentication failed: {target}")
         else:
             result, = invoke(1)
             if not result:
@@ -178,14 +190,19 @@ def extract(dist, output, target):
     verify_ui(output)
 
 
-def verify_ui(root):
-    expected = (root / 'ui.current').read_text(encoding='ascii').strip()
+def verify_ui(root, pin=None):
+    expected = (root / 'ui.current').read_bytes().decode('ascii').removesuffix('\n')
     if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('invalid packaged UI pointer')
+    if pin is not None and expected != pin:
+        raise ValueError('packaged UI does not match the expected hash')
     bundle = root / 'ui' / expected
     if not (bundle / 'index.html').is_file():
         raise ValueError('missing packaged UI index')
-    names = {path.relative_to(bundle).as_posix() for path in bundle.rglob('*') if path.is_file()}
+    entries = list(bundle.rglob('*'))
+    if bundle.is_symlink() or bundle.parent.is_symlink() or any(path.is_symlink() for path in entries):
+        raise ValueError('packaged UI contains a symbolic link')
+    names = {path.relative_to(bundle).as_posix() for path in entries if path.is_file()}
     compressed = {name + '.gz' for name in names if re.fullmatch(r'assets/.*[.](js|css|svg)', name)}
     sha = hashlib.sha256()
     for name in sorted(names - compressed, key=lambda value: value.encode('utf-16-be')):
@@ -197,6 +214,61 @@ def verify_ui(root):
             sha.update(body)
     if sha.hexdigest() != expected:
         raise ValueError('packaged UI content does not match ui.current')
+    return bundle
+
+
+def verify_source_maps(root, bundle, pin=None):
+    sha = hashlib.sha256()
+    main = False
+    for path in sorted(root.iterdir()):
+        asset = path.name.removesuffix('.map')
+        if path.is_symlink() or not path.is_file() or asset == path.name or not (bundle / 'assets' / asset).is_file():
+            raise ValueError(f'unmatched UI source map: {path.name}')
+        body = path.read_bytes()
+        source_map = json.loads(body)
+        if source_map.get('version') != 3:
+            raise ValueError(f'invalid UI source map: {path.name}')
+        if re.fullmatch(r'index-.*[.]js', asset):
+            if source_map.get('file') != asset or not source_map.get('sourcesContent') or not source_map.get('mappings'):
+                raise ValueError(f'entry source map cannot resolve locations: {path.name}')
+            main = True
+        sha.update(path.name.encode() + bytes(1) + str(len(body)).encode() + bytes(1))
+        sha.update(body)
+    result = sha.hexdigest()
+    if not main:
+        raise ValueError('UI source maps have no entry map')
+    if pin is not None and result != pin:
+        raise ValueError('UI source maps do not match the expected hash')
+    return result
+
+
+def verify_ui_run(run, repository):
+    if (run['event'] != 'workflow_dispatch' or run['conclusion'] != 'success'
+            or run['head_repository']['full_name'] != repository
+            or run['repository']['full_name'] != repository
+            or run['path'].split('@', 1)[0] != '.github/workflows/release.yml'):
+        raise ValueError('UI artifact must come from a successful same-repository Release dispatch')
+
+
+def stage_pinned_ui(root, maps, ui_pin, maps_pin):
+    bundle = verify_ui(root, ui_pin)
+    verify_source_maps(maps, bundle, maps_pin)
+    webdist = Path('internal/gateway/webdist')
+    placeholder = (webdist / 'placeholder.html').read_bytes()
+    shutil.rmtree(webdist)
+    shutil.copytree(bundle, webdist)
+    (webdist / 'placeholder.html').write_bytes(placeholder)
+    dist = Path('ui/dist')
+    if dist.exists():
+        shutil.rmtree(dist)
+    shutil.copytree(maps, dist / 'assets')
+
+
+def copy_pinned_ui(root, pin, output):
+    bundle = verify_ui(root, pin)
+    shutil.copytree(bundle, output / 'ui' / bundle.name)
+    (output / 'ui.current').write_text(bundle.name + '\n', encoding='ascii')
+
 
 
 def pin_macos_bundle(root):
@@ -231,5 +303,15 @@ if __name__ == "__main__":
             smoke_library(asset(Path(root), target, name), target, name)
         case ["pin-macos-bundle", root]:
             pin_macos_bundle(Path(root))
+        case ["verify-ui-run", repository]:
+            verify_ui_run(json.load(sys.stdin), repository)
+        case ["ui-digests", root, maps]:
+            bundle = verify_ui(Path(root))
+            print(f'ui_sha256={bundle.name}')
+            print(f'maps_sha256={verify_source_maps(Path(maps), bundle)}')
+        case ["ui-stage", root, maps, ui_pin, maps_pin]:
+            stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin)
+        case ["ui-copy", root, pin, output]:
+            copy_pinned_ui(Path(root), pin, Path(output))
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")

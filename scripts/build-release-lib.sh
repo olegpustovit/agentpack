@@ -9,7 +9,7 @@ library=$1
 os=$2
 arch=$3
 case "$library" in
-    pm|db|harness_agy|harness_claude|harness_codex|harness_cursor|harness_grok|harness_omp|harness_opencode) ;;
+    pm|db|secrets|harness_agy|harness_claude|harness_codex|harness_cursor|harness_grok|harness_omp|harness_opencode) ;;
     *) echo "unsupported native library $library" >&2; exit 2 ;;
 esac
 mkdir -p "$4"

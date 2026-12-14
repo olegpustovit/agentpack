@@ -89,14 +89,14 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	}
 	for job, dependencies := range map[string][]string{
 		"codex-windows": nil,
-		"native-pin":    {"native-build"},
+		"native-pin":    {"native-build", "native-qualification"},
 		"goreleaser":    {"native-pin"},
 		"smoke":         {"goreleaser"},
 		"macos-dmg":     {"goreleaser"},
 		"publish":       {"smoke", "codex-windows", "macos-dmg"},
 	} {
 		config, ok := workflow.Jobs[job]
-		if !ok || !slices.Equal(config.Needs, dependencies) || (job != "goreleaser" && strings.Contains(config.If, "always()")) {
+		if !ok || !slices.Equal(config.Needs, dependencies) || (job != "goreleaser" && job != "native-pin" && strings.Contains(config.If, "always()")) {
 			t.Errorf("%s must run with successful dependencies %v, got %+v", job, dependencies, config)
 		}
 	}
@@ -104,12 +104,22 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	for _, required := range []string{
 		"github.event_name == 'pull_request' && needs.native-pin.result == 'success'",
 		"startsWith(github.ref, 'refs/tags/v') && needs.native-pin.result == 'skipped'",
+		"github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && needs.native-pin.result == 'skipped'",
 	} {
 		if !strings.Contains(gate, required) {
 			t.Errorf("GoReleaser dependency gate must include %q", required)
 		}
 	}
 
+	qualification := workflow.Jobs["native-qualification"].If
+	for _, required := range []string{"github.event_name == 'push'", "refs/tags/lib/db/v", "refs/tags/lib/harness/"} {
+		if !strings.Contains(qualification, required) {
+			t.Errorf("native qualification gate must include %q", required)
+		}
+	}
+	if !strings.Contains(workflow.Jobs["native-pin"].If, "needs.native-qualification.result == 'success'") {
+		t.Error("independent DB and harness releases require successful qualification")
+	}
 }
 
 func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {
