@@ -209,7 +209,7 @@ func (service Service) resolveFile(ctx context.Context, projectRoot string, proj
 	if run.explicit || !exists || !sameLock(locked, resolved) {
 		data, err := resolved.SaveBytes(projectRoot)
 		if err == nil {
-			saved, err = parseLockFile(projectRoot, data)
+			saved, err = parseLockFile(projectRoot, data, cache.CheckLockEntries)
 		}
 		if err != nil {
 			return lockFile{}, err
@@ -630,7 +630,8 @@ func (service Service) SyncForLaunchOptions(ctx context.Context, projectRoot str
 	if err != nil {
 		return mode.Effective{}, false, err
 	}
-	file, readErr := loadLockFile(projectRoot)
+	// Pin validation on a verified launch should not load the native PM.
+	file, readErr := loadLockFileChecking(projectRoot, cache.CheckLockEntriesGo)
 	used, err := file, readErr
 	if os.IsNotExist(rootCause(err)) {
 		used, err = lockFile{lock: lockfile.EmptyForProject(projectRoot), digest: missingDigest}, nil

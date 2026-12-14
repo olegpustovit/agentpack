@@ -106,6 +106,11 @@ func CheckLockEntries(lock lockfile.PackLock) error {
 	if native.CheckLockEntries(lock) {
 		return nil
 	}
+	return CheckLockEntriesGo(lock)
+}
+
+// CheckLockEntriesGo validates pins without loading the native PM library.
+func CheckLockEntriesGo(lock lockfile.PackLock) error {
 	for _, pkg := range lock.Packages {
 		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
 			if err := checkLibraryEntry(pkg); err != nil {
