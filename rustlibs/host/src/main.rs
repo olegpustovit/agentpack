@@ -13,9 +13,11 @@ fn main() -> ExitCode {
         [command, home] if command == "verify-upgrade" => {
             libraries::verify_upgrade(Path::new(home))
         }
+        [command] if command == "serve-ui" => ui::serve(None),
+        [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home>"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address]"
                 .into(),
         ),
     };
@@ -52,3 +54,6 @@ fn install_roots() -> std::io::Result<Vec<std::path::PathBuf>> {
         .map(ToOwned::to_owned)
         .collect())
 }
+
+#[cfg(any(unix, windows))]
+mod ui;
