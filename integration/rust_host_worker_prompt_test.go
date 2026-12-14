@@ -62,7 +62,7 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 	remote.ID = "session-cancel-remote"
 	putFixtureWorker(t, rustHome, remote.ID, remote)
 
-	client := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: true}}
+	client := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
 	type reply struct {
 		status     int
@@ -147,17 +147,27 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 			}
 			responses := make(chan result, count)
 			actors := []string{"owner", "cli"}
-			// Fill the slots one connection at a time. Every request stays in flight until release.
+			client.CloseIdleConnections()
+			start := make(chan struct{})
+			var ready sync.WaitGroup
+			ready.Add(count)
 			for i := range count {
 				go func() {
+					ready.Done()
+					<-start
 					r, err := call(l, "POST", prompt, body, actors[i%len(actors)], sameKey)
 					responses <- result{r, err}
 				}()
+			}
+			ready.Wait()
+			close(start)
+			deadline := time.After(4 * time.Second)
+			for i := range count {
 				select {
 				case <-l.arrived:
 				case r := <-responses:
 					t.Fatalf("prompt replied before reaching the worker: %+v", r)
-				case <-time.After(4 * time.Second):
+				case <-deadline:
 					t.Fatalf("only %d of %d concurrent prompts reached the worker", i, count)
 				}
 			}

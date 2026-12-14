@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["host/vendor/tiny_http"]
 members = [
   "ap_abi",
   "ap_mem",
