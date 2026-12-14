@@ -36,6 +36,7 @@ const (
 	pmOpManifestStubs         = 14
 	pmOpProjectManifestStubs  = 15
 	pmOpStageOverlay          = 16
+	pmOpLockPins              = 17
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
@@ -95,6 +96,53 @@ func CheckLock(encode func() ([]byte, error)) bool {
 	}
 	status, err := pm.invoke(pmOpLockCheck, nil, data)
 	return err == nil && status == pmOK
+}
+
+// CheckLockPins checks decoded pins in lock order. Package -1 means acceptance.
+func CheckLockPins(count int, pins iter.Seq[LockPin]) (LockPinDecision, bool) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpLockPins-1)) == 0 {
+		return LockPinDecision{}, false
+	}
+	const estimatedPinBytes = 384
+	input := make([]byte, 1, 1+min(count, 1024)*estimatedPinBytes)
+	for pin := range pins {
+		present := byte('0')
+		if pin.ContentHash != "" {
+			present = '1'
+		}
+		input = append(input, present)
+		for _, field := range [...]string{pin.Module, pin.Kind, pin.URL, pin.Owner, pin.Repo, pin.Path, pin.Commit, pin.CacheKey, pin.ContentHash} {
+			if strings.IndexByte(field, 0) >= 0 {
+				return LockPinDecision{}, false
+			}
+			input = append(input, field...)
+			input = append(input, 0)
+		}
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpLockPins, &output, input)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != 9 && output.len != 73 {
+		return LockPinDecision{}, false
+	}
+	wire := unsafe.Slice(output.ptr, output.len)
+	index := binary.LittleEndian.Uint64(wire[1:9])
+	switch wire[0] {
+	case 0:
+		return LockPinDecision{Package: -1}, len(wire) == 9 && index == 0
+	case 1:
+		if index < uint64(count) && len(wire) == 9 {
+			return LockPinDecision{Package: int(index), Missing: true}, true
+		}
+	case 2:
+		if index < uint64(count) && len(wire) == 73 {
+			return LockPinDecision{Package: int(index), Expected: string(wire[9:])}, true
+		}
+	}
+	return LockPinDecision{}, false
 }
 
 // ManifestStubs returns the normalized Claude/Codex and Cursor manifest bytes.

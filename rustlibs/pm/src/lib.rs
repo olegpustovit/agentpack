@@ -7,14 +7,15 @@ mod sha256;
 mod staging;
 mod tree;
 
+pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
-    OP_PM_LOCK_CHECK, OP_PM_MANIFEST_STUBS, OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE,
-    OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES,
-    OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS, OP_PM_MANIFEST_STUBS, OP_PM_PROJECT_MANIFEST_STUBS,
+    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY,
+    OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
 };
 pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
 use std::{ffi::c_void, path::Path, ptr, slice};
@@ -24,11 +25,11 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_STAGE_OVERLAY - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_LOCK_PINS - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_STAGE_OVERLAY) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_LOCK_PINS) - 1)
     & !(if cfg!(target_os = "linux") {
         0
     } else {
@@ -92,6 +93,7 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_RESOLVE_WAVE
         | OP_PM_STAGE_SNAPSHOT
         | OP_PM_MANIFEST_STUBS
+        | OP_PM_LOCK_PINS
         | OP_PM_RESOLVE_CANDIDATE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
@@ -128,6 +130,16 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_OK
         } else {
             ERR_FAILED
+        };
+    }
+    if op == OP_PM_LOCK_PINS {
+        return match lock::pins_wire(first) {
+            Ok(Some(result)) => {
+                unsafe { write_output(out, result.into_boxed_slice()) };
+                ERR_OK
+            }
+            Ok(None) => ERR_UNSUPPORTED,
+            Err(()) => ERR_FAILED,
         };
     }
     if matches!(op, OP_PM_MANIFEST_STUBS | OP_PM_PROJECT_MANIFEST_STUBS) {

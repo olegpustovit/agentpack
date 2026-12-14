@@ -241,3 +241,49 @@ forced Go and 81.427 µs native for 320. At 320 packages, Go allocation bytes
 per call fell from 114,714 to 99,121. These measurements include Go wire
 encoding and decoding and exclude the Rust allocator. The allocation result
 does not qualify op 16 for a zero-allocation requirement.
+
+## Decoded lock pin validation
+
+The candidate based on `ee674f72` adds PM ABI 1.14, op 17. Native PM checks
+GitHub and Library pin consistency from decoded package records before the
+caller touches the cache. It returns the first rejected record and, for an
+inconsistent pin, the expected cache key. The Go caller keeps its established
+diagnostics and uses the legacy lock-check operation or Go validation when
+the new capability is unavailable. Identities requiring Go's non-ASCII
+canonicalization follow that same fallback. The tree digest is unchanged.
+
+The Rust SDK exposes `project_hash` and `check_lock_pin`. A dynamic Rust host
+can pass decoded project records to op 17 in project mode. That mode separates
+absent hashes from malformed values, counts SHA-256 v1 hashes as legacy, and
+checks the remaining effective pins. A rejection is returned in a successful
+ABI exchange and carries its reason. Unsupported identity or malformed ABI
+framing has a separate status. Raw TOML decoding and host-side integration
+remain to be done.
+
+```sh
+AGENTPACK_TEST_PM_LOCK_PINS=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestNativeLockPinsParity$'
+AGENTPACK_TEST_PM_LOCK_PINS=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/cache -run '^TestNativeLockPinsParity$'
+```
+
+The fixture checks success, first rejection order, unchanged diagnostics for
+GitHub and Library pins, explicit Unicode fallback, and forced Go. The raw
+project-mode probe checked the ABI's accepted, legacy, malformed hash,
+missing pin, inconsistent pin, invalid kind, unsupported identity, and
+malformed framing results. The affected Go suites passed with candidate-native
+PM, forced Go, and official PM 0.1.2. The pinned normalized-plugin digest
+passed in all three lanes. A clean debug build took 0.66 s, a cached check
+took 0.02 s, and `cargo t -p ap_pm` took 0.93 s. Linux release builds had maximum
+glibc imports of 2.14 on amd64 and 2.17 on ARM64. Runtime was tested on amd64.
+
+Five local Linux amd64 pairs with `GOMAXPROCS=2`, `-test.cpu=2`, and CPU affinity
+`4,6` measured `BenchmarkCheckLockEntries` at `-test.benchtime 150ms -test.benchmem`.
+The same Go binary used the base ABI 1.13 library, the candidate library, and
+`AGENTPACK_IMPL_PM=go`. The base uses its existing TOML encoding and native
+lock check. Values are median microseconds and Go bytes per call.
+
+| Packages | Base µs | Candidate µs | Forced Go µs | Base B | Candidate B | Forced Go B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.721 | 1.866 | 0.440 | 1,313 | 904 | 385 |
+| 128 | 347.699 | 93.810 | 43.874 | 92,289 | 57,840 | 45,095 |

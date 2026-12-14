@@ -16,6 +16,8 @@ func TreeDigest(string) (string, error) { return "", nil }
 
 func CheckLock(func() ([]byte, error)) bool { return false }
 
+func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }
+
 func ManifestStubs([]byte) ([]byte, []byte, bool) { return nil, nil, false }
 
 func ProjectManifestStubs(string, string, string) ([]byte, []byte, bool) { return nil, nil, false }

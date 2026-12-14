@@ -1,5 +1,16 @@
 package native
 
+// LockPin carries effective package fields after lock parsing.
+type LockPin struct {
+	Module, Kind, URL, Owner, Repo, Path, Commit, CacheKey, ContentHash string
+}
+
+type LockPinDecision struct {
+	Package  int
+	Missing  bool
+	Expected string
+}
+
 // ResolveVersion carries a validated, eligible version and its input index.
 type ResolveVersion struct {
 	Index               int

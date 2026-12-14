@@ -229,6 +229,110 @@ func TestCheckLockEntriesRejectsACommitThatDoesNotOwnItsCacheKey(t *testing.T) {
 	}
 }
 
+func TestNativeLockPinsParity(t *testing.T) {
+	hash := lockfile.ContentHashPrefix + strings.Repeat("0", 64)
+	valid := func(owner, path string) lockfile.Package {
+		source := githubsource.Source{Owner: owner, Repo: "Tools", Path: path}
+		commit := " \v" + strings.Repeat("A", 40) + "\t "
+		return lockfile.Package{
+			Module: "github.com/acme/tools/" + path, Kind: lockfile.PackagePlugin,
+			URL: "https://github.com/acme/tools/tree/main/" + path, Owner: source.Owner, Repo: source.Repo,
+			Path: source.Path, Commit: commit, CacheKey: ComputeKey(githubsource.NormalizedIdentity(source, commit)), ContentHash: hash,
+		}
+	}
+	git := valid("Acme", "Nested/Demo")
+	library := LibraryPackage(strings.Repeat("b", 32), strings.Repeat("c", 64), "demo", hash)
+	library.Direct = true
+	wrongGit, unverified, localMirror := git, git, git
+	wrongGit.Commit = strings.Repeat("d", 40)
+	unverified.ContentHash = ""
+	unverified.CacheKey = "old-unverified"
+	localMirror.URL, localMirror.CacheKey = "agentpack-local:copy", "local-key"
+	partial := git
+	partial.CacheKey = ""
+	wrongLibrary, unknownLibrary := library, library
+	wrongLibrary.Path = "unexpected"
+	unknownLibrary.Module = "other"
+	legacy := git
+	legacy.ContentHash = "sha256-tree-v1:" + strings.Repeat("1", 64)
+	for _, test := range []struct {
+		name     string
+		packages []lockfile.Package
+		fallback bool
+	}{
+		{"accepted", []lockfile.Package{git, library, unverified, localMirror, legacy}, false},
+		{"git cache key", []lockfile.Package{library, wrongGit, partial}, false},
+		{"missing coordinates", []lockfile.Package{git, partial, wrongGit}, false},
+		{"library pin", []lockfile.Package{git, wrongLibrary}, false},
+		{"library module", []lockfile.Package{git, unknownLibrary}, false},
+		{"unicode identity", []lockfile.Package{valid("İ", "demo")}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lock := lockfile.PackLock{LockfileVersion: lockfile.Version, Packages: test.packages}
+			want := CheckLockEntriesGo(lock)
+			got := CheckLockEntries(lock)
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("pin check = %v, want %v", got, want)
+			}
+			decision, checked := checkNativeLockPins(lock)
+			switch os.Getenv("AGENTPACK_TEST_PM_LOCK_PINS") {
+			case "native":
+				if checked == test.fallback {
+					t.Fatalf("op 17 dispatched = %t, fallback expected = %t", checked, test.fallback)
+				}
+			case "fallback":
+				if checked {
+					t.Fatal("op 17 dispatched with fallback expected")
+				}
+			}
+			if checked {
+				var pinError *LockEntryError
+				switch {
+				case want == nil:
+					if decision.Package != -1 {
+						t.Fatalf("valid lock returned %+v", decision)
+					}
+				case errors.As(want, &pinError):
+					if decision.Missing || decision.Package != 1 || decision.Expected != pinError.Expected {
+						t.Fatalf("pin rejection = %+v, want %v", decision, pinError)
+					}
+				case !decision.Missing || decision.Package != 1:
+					t.Fatalf("missing pins returned %+v", decision)
+				}
+			}
+			t.Setenv("AGENTPACK_IMPL_PM", "go")
+			if _, ok := checkNativeLockPins(lock); ok {
+				t.Fatal("op 17 dispatched with Go forced")
+			}
+			if fallback := CheckLockEntries(lock); fmt.Sprint(fallback) != fmt.Sprint(got) {
+				t.Fatalf("forced Go = %v, want %v", fallback, got)
+			}
+		})
+	}
+}
+
+func BenchmarkCheckLockEntries(b *testing.B) {
+	for _, count := range []int{1, 128} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var lock lockfile.PackLock
+			for i := 0; i < count; i++ {
+				source := githubsource.Source{Owner: "acme", Repo: "tools", Path: fmt.Sprintf("examples/tool-%d", i), GitRef: strings.Repeat("a", 40)}
+				lock.Packages = append(lock.Packages, lockfile.Package{
+					Module: "github.com/acme/tools/" + source.Path, Kind: lockfile.PackagePlugin, URL: githubsource.CanonicalTreeURL(source),
+					Owner: source.Owner, Repo: source.Repo, Path: source.Path, Commit: source.GitRef,
+					CacheKey: ComputeKey(githubsource.NormalizedIdentity(source, source.GitRef)), ContentHash: lockfile.ContentHashPrefix + strings.Repeat("0", 64),
+				})
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := CheckLockEntries(lock); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestRefetchPackageReplacesOnlyWhatDiffersAndNeverAgainstTheLock(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	pkg := lockfile.Package{Module: "github.com/acme/demo", Kind: lockfile.PackageSkill, Owner: "acme", Repo: "demo", Commit: strings.Repeat("a", 40), CacheKey: "entry"}
