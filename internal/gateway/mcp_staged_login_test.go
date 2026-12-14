@@ -5,6 +5,7 @@ package gateway
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -131,6 +132,14 @@ func TestVaultStagedOAuthLoginSealsReplicatesAndRecovers(t *testing.T) {
 	_, old, err := openSealedMCP(vaultCodec{codec: native.SecretCodec{}, key: &key}, rows[0])
 	if err != nil || old.State.Token == nil || old.State.Token.RefreshToken != "rt-1" || old.Client.ClientID != clientID || old.Client.ClientSecret != clientSecret || old.Client.AuthStyle != int(oauth2.AuthStyleInHeader) {
 		t.Fatalf("old reader could not open the staged login or find its actual client auth style: %v", err)
+	}
+	bridgeBody, err := NodeRequest(ctx, peer.options.Home, http.MethodGet, "/api/mcp/credentials/"+row.ID+"/secret")
+	var delivery mcpBridgeSecret
+	if err != nil || json.Unmarshal(bridgeBody, &delivery) != nil || delivery.Generation != cell.Generation || bridgeAuthorization(delivery) != "Bearer at-1" {
+		t.Fatalf("the peer's authorized bridge could not use the replicated OAuth record: %v", err)
+	}
+	if bytes.Contains(bridgeBody, []byte("rt-1")) || bytes.Contains(bridgeBody, []byte(clientSecret)) || provider.refreshes.Load() != 0 {
+		t.Fatal("bridge delivery disclosed another credential or refreshed a usable grant")
 	}
 	if _, _, err := g.store.Credentials().CommittedMCPLogin(ctx, "other@example.test", id); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("receipt was accessible to another account: %v", err)

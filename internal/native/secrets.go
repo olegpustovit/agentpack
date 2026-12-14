@@ -35,7 +35,7 @@ type SecretRecord struct {
 // read native sealed writes during rollback. The caller supplies the mesh key
 // for record operations and dispatches legacy rows using their format field.
 type SecretCodec struct {
-	call               func(op uint32, payload, key, nonce, aad []byte) ([]byte, error)
+	callRecord         func(op uint32, payload, key, nonce, aad []byte, use func([]byte) error) error
 	keychainModified   func([]byte) ([]byte, bool)
 	oauthAuthorization func(kind, access string) (string, error)
 	githubRedaction    func(value, token string) (string, error)
@@ -54,12 +54,16 @@ func (c SecretCodec) Seal(record SecretRecord, key *[32]byte, plaintext []byte) 
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	if c.call != nil {
-		body, err := c.call(secretPut, plaintext, key[:], nonce[:], aad)
+	if c.callRecord != nil {
+		var sealed []byte
+		err := c.callRecord(secretPut, plaintext, key[:], nonce[:], aad, func(body []byte) error {
+			sealed = append(header[:], body...)
+			return nil
+		})
 		if err != nil {
 			return nil, err
 		}
-		return append(header[:], body...), nil
+		return sealed, nil
 	}
 	aead, err := chacha20poly1305.NewX(key[:])
 	if err != nil {
@@ -81,6 +85,12 @@ func SealedSecretCapability(envelope []byte) (SecretCapability, error) {
 }
 
 func (c SecretCodec) Open(record SecretRecord, key *[32]byte, envelope []byte) ([]byte, error) {
+	return c.openRecord(record, key, envelope, nil)
+}
+
+// openRecord passes temporary plaintext to use when set. The callback must not
+// retain the slice. With no callback, the caller owns the returned plaintext.
+func (c SecretCodec) openRecord(record SecretRecord, key *[32]byte, envelope []byte, use func([]byte) error) ([]byte, error) {
 	if !validSecretEnvelope(envelope) {
 		return nil, errors.New("invalid sealed secret envelope")
 	}
@@ -92,14 +102,27 @@ func (c SecretCodec) Open(record SecretRecord, key *[32]byte, envelope []byte) (
 		return nil, errors.New("sealed secret key unavailable")
 	}
 	body := envelope[secretHeaderSize:]
-	if c.call != nil {
-		return c.call(secretGet, body, key[:], nil, aad)
+	if c.callRecord != nil {
+		var owned []byte
+		if use == nil {
+			use = func(plaintext []byte) error {
+				owned = append([]byte(nil), plaintext...)
+				return nil
+			}
+		}
+		err := c.callRecord(secretGet, body, key[:], nil, aad, use)
+		return owned, err
 	}
 	aead, err := chacha20poly1305.NewX(key[:])
 	if err != nil {
 		return nil, err
 	}
-	return aead.Open(nil, body[:chacha20poly1305.NonceSizeX], body[chacha20poly1305.NonceSizeX:], aad)
+	plaintext, err := aead.Open(nil, body[:chacha20poly1305.NonceSizeX], body[chacha20poly1305.NonceSizeX:], aad)
+	if err != nil || use == nil {
+		return plaintext, err
+	}
+	defer clear(plaintext)
+	return nil, use(plaintext)
 }
 
 func secretContext(record SecretRecord, key *[32]byte) ([secretHeaderSize]byte, []byte, error) {

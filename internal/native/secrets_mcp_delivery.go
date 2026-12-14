@@ -68,21 +68,45 @@ type OAuthTokenTiming struct {
 	Expiry   time.Time `json:"expiry"`
 }
 
+type oauthDeliveryWire struct {
+	OAuthDelivery
+	Token *struct {
+		Access string `json:"access_token"`
+		Kind   string `json:"token_type"`
+		OAuthTokenTiming
+	} `json:"token"`
+}
+
+type sealedOAuthDeliveryState struct {
+	wire  oauthDeliveryWire
+	valid bool
+}
+
+func (s *sealedOAuthDeliveryState) UnmarshalJSON(state []byte) error {
+	var wire oauthDeliveryWire
+	s.valid = json.Unmarshal(state, &wire) == nil
+	s.wire = wire
+	// Like the previous RawMessage reader, use only the last state member.
+	return nil
+}
+
 func (c SecretCodec) SealedOAuthDelivery(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (OAuthDelivery, error) {
-	data, err := c.Open(record, key, envelope)
+	var wire oauthDeliveryWire
+	_, err := c.openRecord(record, key, envelope, func(data []byte) error {
+		var payload struct {
+			State sealedOAuthDeliveryState `json:"state"`
+		}
+		if json.Unmarshal(data, &payload) != nil || !payload.State.valid || payload.State.wire.Generation != generation {
+			return errors.New("invalid sealed OAuth delivery payload")
+		}
+		wire = payload.State.wire
+		return nil
+	})
 	if err != nil {
 		return OAuthDelivery{}, err
 	}
-	defer clear(data)
-	var payload struct {
-		State json.RawMessage `json:"state"`
-	}
-	if json.Unmarshal(data, &payload) != nil {
-		return OAuthDelivery{}, errors.New("invalid sealed OAuth delivery payload")
-	}
-	defer clear(payload.State)
-	view, err := c.parseOAuthDelivery(payload.State)
-	if err != nil || view.Generation != generation {
+	view, err := c.finishOAuthDelivery(wire)
+	if err != nil {
 		return OAuthDelivery{}, errors.New("invalid sealed OAuth delivery payload")
 	}
 	return view, nil
@@ -93,17 +117,14 @@ func LegacyOAuthDelivery(stateJSON string) (OAuthDelivery, error) {
 }
 
 func (c SecretCodec) parseOAuthDelivery(state []byte) (OAuthDelivery, error) {
-	var wire struct {
-		OAuthDelivery
-		Token *struct {
-			Access string `json:"access_token"`
-			Kind   string `json:"token_type"`
-			OAuthTokenTiming
-		} `json:"token"`
-	}
+	var wire oauthDeliveryWire
 	if json.Unmarshal(state, &wire) != nil {
 		return OAuthDelivery{}, errors.New("invalid OAuth delivery payload")
 	}
+	return c.finishOAuthDelivery(wire)
+}
+
+func (c SecretCodec) finishOAuthDelivery(wire oauthDeliveryWire) (OAuthDelivery, error) {
 	view := wire.OAuthDelivery
 	if token := wire.Token; token != nil {
 		header, err := c.formatOAuthAuthorization(token.Kind, token.Access)

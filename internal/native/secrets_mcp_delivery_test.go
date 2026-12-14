@@ -17,6 +17,7 @@ func oauthDeliveryAuthorization(view OAuthDelivery) string {
 
 func TestGoOAuthDelivery(t *testing.T) {
 	checkOAuthDelivery(t, SecretCodec{})
+	checkSealedOAuthReaderCompatibility(t, SecretCodec{})
 }
 
 func TestGoMCPHeaderJSON(t *testing.T) {
@@ -92,5 +93,34 @@ func checkOAuthDelivery(t *testing.T, codec SecretCodec) {
 	view, err := codec.parseOAuthDelivery([]byte(`{"status":"needs_login","generation":3,"token":null}`))
 	if err != nil || view.Token != nil || !view.Headers.IsZero() {
 		t.Fatal("signed-out delivery included authorization", err)
+	}
+}
+
+func checkSealedOAuthReaderCompatibility(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	key := [32]byte{18, 30}
+	record := SecretRecord{Table: "mcp_credentials", Account: "fixture-owner", Row: "fixture-credential", Revision: 5}
+	for _, tc := range []struct {
+		name, payload, wantHeader string
+		generation                int64
+		valid                     bool
+	}{
+		{"last state wins", `{"client":false,"state":true,"STATE":{"generation":3,"token":{"access_token":"fixture-current","refresh_token":["ignored"]}}}`, "Bearer fixture-current", 3, true},
+		{"state objects are not merged", `{"state":{"generation":3,"token":{"access_token":"fixture-previous"}},"state":{"generation":3}}`, "", 3, true},
+		{"null state at zero", `{"state":{"generation":3,"token":{"access_token":"fixture-previous"}},"state":null}`, "", 0, true},
+		{"invalid final state", `{"state":{"generation":3,"token":{"access_token":"fixture-previous"}},"state":false}`, "", 3, false},
+		{"invalid access token", `{"state":{"generation":3,"token":{"access_token":false}}}`, "", 3, false},
+		{"missing state", `{"client":null}`, "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sealed, err := (SecretCodec{}).Seal(record, &key, []byte(tc.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := codec.SealedOAuthDelivery(record, &key, sealed, tc.generation)
+			if (err == nil) != tc.valid || oauthDeliveryAuthorization(view) != tc.wantHeader {
+				t.Fatalf("sealed reader changed its projection: %v", err)
+			}
+		})
 	}
 }

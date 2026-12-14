@@ -80,7 +80,7 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		unload()
 		return SecretCodec{}, fmt.Errorf("open libap_secrets: status %d", status)
 	}
-	codec := SecretCodec{call: func(op uint32, payload, key, nonce, aad []byte) ([]byte, error) {
+	codec := SecretCodec{callRecord: func(op uint32, payload, key, nonce, aad []byte, use func([]byte) error) error {
 		inputs := [4][]byte{payload, key, aad}
 		count := 3
 		overhead := chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
@@ -94,7 +94,7 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		for i, input := range inputs {
 			buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
 		}
-		// Return the buffer to the same Rust thread-local scratch that supplied it.
+		// Keep the borrowed output alive until use returns, then wipe it on this thread.
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		var out apBuf
@@ -104,9 +104,9 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			defer free(out)
 		}
 		if status != 0 || out.len != uintptr(expected) || (out.ptr == nil) != (out.len == 0) {
-			return nil, errors.New("libap_secrets record operation failed")
+			return errors.New("libap_secrets record operation failed")
 		}
-		return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), nil
+		return use(unsafe.Slice(out.ptr, out.len))
 	}}
 	if info.caps&2 != 0 {
 		codec.keychainModified = func(input []byte) ([]byte, bool) {

@@ -54,9 +54,11 @@ copy those Keychain entries into Vault.
 
 OAuth bridge delivery uses ABI v1 operation 6 (capability bit 2). It receives the
 provider token type and access token from the Go Secrets adapter and produces
-the Authorization value. The adapter opens and decodes the existing record and
-passes opaque headers to the gateway. The authorized local and mesh responses
-keep the same JSON fields. They carry the access header and omit the OAuth
+the Authorization value. The adapter opens sealed delivery records with ABI v1
+operation 4 and projects only bridge fields while the decrypted bytes remain in
+the Rust buffer. The adapter releases and wipes that buffer before formatting the
+Authorization value and passes opaque headers to the gateway. The authorized
+local and mesh responses carry the access header and omit the OAuth
 client secret and refresh token. Installed v1 libraries without operation 6 and
 forced Go use the identical Go formatting rule. A failure from a library that
 advertises the operation fails delivery. The dependency gate and replicated
