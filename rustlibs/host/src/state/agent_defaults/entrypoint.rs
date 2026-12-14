@@ -33,7 +33,7 @@ pub(crate) fn start() -> Result<(), String> {
 
 fn ensure_gateway() -> Result<String, String> {
     let home = lifecycle::home()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(origin) = super::service::register(&home, false)? {
         return Ok(origin);
     }
@@ -88,7 +88,7 @@ pub(super) fn check_bootstrap(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn running_origin(home: &Path, timeout: Duration) -> Option<String> {
+pub(super) fn running_origin(home: &Path, timeout: Duration) -> Option<String> {
     if lifecycle::lock_is_held(home) {
         return lifecycle::healthy_origin(home, timeout).ok();
     }

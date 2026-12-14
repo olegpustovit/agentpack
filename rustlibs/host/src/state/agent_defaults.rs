@@ -5,6 +5,11 @@ pub(crate) mod lifecycle;
 mod saved_sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
+#[cfg(target_os = "macos")]
+#[path = "agent_defaults/launchd.rs"]
+pub(crate) mod service;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod service_process;
 
 use super::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -52,7 +57,7 @@ pub(crate) fn serve_service() -> Result<(), String> {
 
 pub(crate) fn stop_gateway() -> Result<(), String> {
     let home = lifecycle::home()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if service::stop_installed(&home)? {
         return Ok(());
     }

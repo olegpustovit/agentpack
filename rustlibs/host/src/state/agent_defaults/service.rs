@@ -1,11 +1,10 @@
-use super::{entrypoint, lifecycle};
+use super::{entrypoint, lifecycle, service_process::probe};
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const UNIT: &str = "agentpack-gateway.service";
@@ -262,43 +261,6 @@ fn manager_available() -> bool {
     fs::read_link(format!("/proc/{pid}/ns/net")).is_ok_and(|manager_ns| {
         fs::read_link("/proc/self/ns/net").is_ok_and(|own| manager_ns == own)
     })
-}
-
-fn probe(program: &str, args: &[&str], deadline: Instant, capture: bool) -> Option<String> {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let mut log = if capture {
-        let log = tempfile::tempfile().ok()?;
-        command.stdout(log.try_clone().ok()?);
-        Some(log)
-    } else {
-        command.stdout(Stdio::null());
-        None
-    };
-    let mut child = command.spawn().ok()?;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let mut output = String::new();
-                if let Some(log) = log.as_mut() {
-                    log.rewind().ok()?;
-                    log.take(1024).read_to_string(&mut output).ok()?;
-                }
-                return Some(output);
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => break,
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
 }
 
 fn systemctl(args: &[&str]) -> Result<(), String> {
