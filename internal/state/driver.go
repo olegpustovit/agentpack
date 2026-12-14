@@ -23,6 +23,7 @@ import (
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
 	"github.com/ncruces/go-sqlite3/ext/fts5"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func openStateWriter(dsn string) (*sql.DB, error) {
@@ -88,33 +89,12 @@ func findDBLibrary() *dbLibrary {
 		}
 		return bindDBLibrary(path)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	name := "libap_db.so"
-	switch runtime.GOOS {
-	case "darwin":
-		name = "libap_db.dylib"
-	case "windows":
-		name = "libap_db.dll"
-	}
-	dir := filepath.Join(filepath.Dir(exe), "..", "agentpack-libs", "db")
-	versions, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	for _, version := range versions {
-		if lib := bindDBLibrary(filepath.Join(dir, version.Name(), name)); lib != nil {
-			return lib
-		}
-		if runtime.GOOS == "windows" {
-			if lib := bindDBLibrary(filepath.Join(dir, version.Name(), "ap_db.dll")); lib != nil {
-				return lib
-			}
-		}
-	}
-	return nil
+	var lib *dbLibrary
+	native.FindInstalledLibrary("db", 1, func(path string) bool {
+		lib = bindDBLibrary(path)
+		return lib != nil
+	})
+	return lib
 }
 
 func bindDBLibrary(path string) *dbLibrary {
