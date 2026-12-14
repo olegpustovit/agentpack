@@ -8,8 +8,6 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/native"
-	"github.com/olegpustovit/agentpack/internal/registry"
-	"github.com/olegpustovit/agentpack/internal/vaultfence"
 )
 
 const vaultSealFormat = 1
@@ -71,35 +69,12 @@ func (g *Gateway) withVaultReader(read func(vaultCodec) error) error {
 	return read(vaultCodec{codec: native.InstalledSecretCodec(), key: key})
 }
 
-func (g *Gateway) vaultAuthority(ctx context.Context) (*vaultfence.Client, error) {
-	staged, err := registry.StagedVaultAuthority(ctx, g.store)
-	if err != nil || !staged {
-		return nil, err
-	}
-	if g.options.Library.Store == nil {
-		return nil, vaultfence.ErrUnavailable
-	}
-	client, err := g.options.Library.Store.VaultAuthority(ctx)
-	if err == nil && client == nil {
-		return nil, vaultfence.ErrUnavailable
-	}
-	return client, err
+func (g *Gateway) vaultAuthority(ctx context.Context) (*mesh.VaultAuthority, error) {
+	return mesh.ResolveVaultAuthority(ctx, g.store, g.options.Library.Store)
 }
 
-// These provider entry points have no staged recovery protocol yet.
 func (g *Gateway) requireUnstagedVaultProvider(ctx context.Context) error {
-	staged, err := registry.StagedVaultAuthority(ctx, g.store)
-	if err == nil && staged {
-		return vaultfence.ErrDenied
-	}
-	return err
-}
-
-func checkAuthorityReader(client *vaultfence.Client, codec vaultCodec) error {
-	if client.Reader() != (vaultfence.Reader{SecretCapability: native.MeshSecretCapability(codec.key, true), Revision: mesh.VaultReaderRevision}) {
-		return vaultfence.ErrDenied
-	}
-	return nil
+	return mesh.RequireLegacyVaultProvider(ctx, g.store)
 }
 
 // withVaultWriter keeps the sealed writer inactive until a distributed fence
@@ -111,10 +86,7 @@ func (g *Gateway) withVaultWriter(ctx context.Context, write func(*vaultCodec) e
 	}
 	if client != nil {
 		return g.withVaultReader(func(codec vaultCodec) error {
-			if err := checkAuthorityReader(client, codec); err != nil {
-				return err
-			}
-			return client.Run(ctx, vaultfence.NewOperation(vaultfence.Write, "vault", 0), func() error { return write(&codec) })
+			return client.Write(ctx, native.MeshSecretCapability(codec.key, true), func() error { return write(&codec) })
 		})
 	}
 	if g.vault.writeFence == nil {

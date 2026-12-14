@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/hex"
 	"net/http"
 	"net/url"
 	"slices"
@@ -44,9 +43,8 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 		if g.options.StageVaultReadiness {
 			if capability, err := g.vaultReadCapability(); err == nil {
 				hello.VaultSecrets = &mesh.VaultReaderCapability{SecretCapability: capability, ReaderRevision: mesh.VaultReaderRevision}
-				if authority, err := g.vaultAuthority(r.Context()); err == nil && authority != nil && authority.Reader().SecretCapability == capability {
-					pin := authority.Pin()
-					hello.VaultSecrets.AuthorityPin = hex.EncodeToString(pin[:])
+				if authority, err := g.vaultAuthority(r.Context()); err == nil && authority != nil {
+					hello.VaultSecrets.AuthorityPin = authority.ReaderFingerprint(capability)
 				}
 			}
 		}

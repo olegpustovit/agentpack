@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -95,8 +94,7 @@ func (g *Gateway) authorizeVaultHistory(ctx context.Context, peer string, requir
 	}
 	var pin string
 	if client != nil {
-		fingerprint := client.Pin()
-		pin = hex.EncodeToString(fingerprint[:])
+		pin = client.Fingerprint()
 	}
 	var readers map[string]native.SecretCapability
 	if probe := g.vault.probeReaders; probe != nil {
@@ -107,7 +105,7 @@ func (g *Gateway) authorizeVaultHistory(ctx context.Context, peer string, requir
 	if err != nil || readers[peer] != required || !g.MeshPeer(peer) {
 		return errVaultHistoryReader
 	}
-	if client != nil && (client.Reader().SecretCapability != required || client.Reader().Revision != mesh.VaultReaderRevision || client.Serve(ctx, peer) != nil) {
+	if client != nil && client.ServeHistory(ctx, peer, required) != nil {
 		return errVaultHistoryReader
 	}
 
