@@ -83,7 +83,7 @@ func TestDiscoverInstalledLibraries(t *testing.T) {
 			if err := os.Remove(filepath.Join(adjacent, "release-manifest.json")); err != nil {
 				t.Fatal(err)
 			}
-			check("", adjacentPath)
+			check("", parentPath)
 		})
 	}
 }

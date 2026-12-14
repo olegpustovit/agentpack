@@ -25,7 +25,7 @@ func TestVerifyLibraryManifest(t *testing.T) {
 		data    string
 		wantErr string
 	}{
-		{name: "absent manifest"},
+		{name: "absent manifest", wantErr: "read native release manifest"},
 		{name: "matching library", data: manifest(1, "1.2.3", target, validSHA256)},
 		{name: "wrong ABI", data: manifest(2, "1.2.3", target, validSHA256), wantErr: "ABI major 2, want 1"},
 		{name: "wrong SHA-256", data: manifest(1, "1.2.3", target, strings.Repeat("0", 64)), wantErr: "SHA-256 ba7816"},

@@ -38,11 +38,7 @@ func InstalledSecretCodec() SecretCodec {
 // LoadSecretCodec verifies the pinned library with the release manifest.
 // Load once per process; the native library retains thread-local scratch.
 func LoadSecretCodec(manifest, path, version string) (SecretCodec, error) {
-	data, err := os.ReadFile(manifest)
-	if err != nil {
-		return SecretCodec{}, fmt.Errorf("read native secrets release manifest: %w", err)
-	}
-	if err := verifyLibraryManifestData(data, manifest, path, "secrets", version, 1); err != nil {
+	if err := verifyLibraryManifest(manifest, path, "secrets", version, 1); err != nil {
 		return SecretCodec{}, err
 	}
 	return loadSecretCodec(path)

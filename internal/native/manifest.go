@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,13 +22,9 @@ type releaseLibrary struct {
 	SHA256  map[string]string `json:"sha256"`
 }
 
-// verifyLibraryManifest checks a candidate before opening it. An absent manifest
-// allows the caller to continue with the normal library load and ABI probe.
+// verifyLibraryManifest checks the pin for an installed library before opening it.
 func verifyLibraryManifest(manifestPath, libraryPath, name, version string, abiMajor uint16) error {
 	data, err := os.ReadFile(manifestPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
 		return fmt.Errorf("read native release manifest %q: %w", manifestPath, err)
 	}
