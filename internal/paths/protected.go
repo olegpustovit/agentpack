@@ -2,6 +2,7 @@ package paths
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -151,4 +152,66 @@ func resolveBeforeProtected(path string, protected func(string) bool, readlink f
 		}
 	}
 	return dir, false
+}
+
+// GitMetadataRequiresUserAccess checks linked worktree metadata before a background Git read.
+func GitMetadataRequiresUserAccess(dir string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	if RequiresUserAccess(dir) {
+		return true
+	}
+	for {
+		marker := filepath.Join(dir, ".git")
+		if RequiresUserAccess(marker) {
+			return true
+		}
+		info, err := os.Stat(marker)
+		if err == nil {
+			gitDir := marker
+			if !info.IsDir() {
+				var ok bool
+				gitDir, ok = GitMetadataPath(marker, "gitdir: ")
+				if !ok || RequiresUserAccess(gitDir) {
+					return true
+				}
+			}
+			common := filepath.Join(gitDir, "commondir")
+			if RequiresUserAccess(common) {
+				return true
+			}
+			target, ok := GitMetadataPath(common, "")
+			return !ok || RequiresUserAccess(target)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if dir == parent {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// GitMetadataPath reads a bounded Git metadata pointer and resolves relative paths.
+func GitMetadataPath(file, prefix string) (string, bool) {
+	info, err := os.Stat(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", prefix == ""
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return "", false
+	}
+	data, err := os.ReadFile(file)
+	path, ok := strings.CutPrefix(strings.TrimSpace(string(data)), prefix)
+	if err != nil || !ok || path == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(path) {
+		// Preserve .. until the privacy check has resolved any preceding symlink.
+		path = filepath.Dir(file) + "/" + path
+	}
+	return path, true
 }

@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -230,7 +229,7 @@ func (g *Gateway) listFolders(ctx context.Context, path string) (folderListing, 
 		entry := folderEntry{Name: entry.Name(), Hidden: strings.HasPrefix(entry.Name(), ".")}
 		if !deferred {
 			entry.Pack = backgroundFolderMarker(child, paths.ManifestName)
-			if backgroundFolderMarker(child, ".git") && !backgroundGitDeferred(child) && gitAvailable() {
+			if backgroundFolderMarker(child, ".git") && !paths.GitMetadataRequiresUserAccess(child) && gitAvailable() {
 				if git := projectGit(ctx, child, false); git != nil {
 					entry.Git = git.Branch
 				}
@@ -260,7 +259,7 @@ func (g *Gateway) browsableRows(ctx context.Context, folders []network.RecentFol
 		dir := folders[i].Directory
 		// Browsing a protected folder is explicit. Its parent's listing only sees its name.
 		if selected == "" || !paths.RequiresUserAccess(dir) {
-			folders[i].DetailsDeferred = environment.ProjectRequiresUserAccess(dir, "") || backgroundGitDeferred(dir)
+			folders[i].DetailsDeferred = network.ProjectDetailsDeferred(dir, "")
 		}
 	}
 	rows, err := g.projectRows(ctx, folders, nil, selected)
@@ -320,7 +319,7 @@ func (g *Gateway) foundFolders(ctx context.Context) ([]ProjectRow, error) {
 	folders := network.RecentFolders(recent)
 	for i := range folders {
 		if folders[i].Available && !folders[i].DetailsDeferred {
-			folders[i].DetailsDeferred = environment.ProjectRequiresUserAccess(folders[i].Directory, "") || backgroundGitDeferred(folders[i].Directory)
+			folders[i].DetailsDeferred = network.ProjectDetailsDeferred(folders[i].Directory, "")
 		}
 	}
 	used := make(map[string]bool, len(recent))

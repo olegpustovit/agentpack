@@ -874,7 +874,7 @@ func (g *Gateway) projectWithOrigin(ctx context.Context, want, projects string) 
 	workspaces := g.trustedWorkspaces(ctx)
 	seen := map[string]bool{}
 	match := func(dir string) (string, bool) {
-		if ctx.Err() != nil || backgroundGitDeferred(dir) {
+		if ctx.Err() != nil || paths.GitMetadataRequiresUserAccess(dir) {
 			return "", false
 		}
 		top, _ := paths.CheckoutDefinition(filepath.Clean(dir))

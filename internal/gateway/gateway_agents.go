@@ -390,7 +390,7 @@ func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string, sign
 			if errors.Is(err, errResumeConflict) || errors.Is(err, errNotResumable) {
 				err = nil // started by hand meanwhile, or not a chat this machine can resume
 			}
-		} else if info.State = states[info.ID]; info.State.Running && !sessionFilesDeferred(info) {
+		} else if info.State = states[info.ID]; info.State.Running && !network.SessionFilesDeferred(info) {
 			_, err = network.RestartWorkerWhenIdle(ctx, g.options.Home, info.ID, rand.Text())
 		}
 		if err != nil {

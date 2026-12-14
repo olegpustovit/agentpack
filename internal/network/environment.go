@@ -308,3 +308,42 @@ func RestartStaleSessions(ctx context.Context, home string, service packSync.Ser
 	}
 	return reloads, errors.Join(failures...)
 }
+
+// BindFoldedPackCheckout refreshes a managed binding without replacing an explicit binding.
+func BindFoldedPackCheckout(home, key, directory string) error {
+	root := paths.FoldedPackRoot(home, key)
+	if !paths.IsRegularFile(paths.ManifestPath(root)) {
+		return nil
+	}
+	if checkout, _ := paths.CheckoutDefinition(directory); checkout != "" {
+		directory = checkout
+	}
+	current, found, err := environment.LoadBinding(directory)
+	if err != nil {
+		return err
+	}
+	if found {
+		relative, err := filepath.Rel(filepath.Join(home, "environments"), current.DefinitionRoot)
+		if err != nil || !filepath.IsLocal(relative) || relative == "." || current.FolderID == "" {
+			return nil
+		}
+	}
+	id, err := FolderIdentity(directory)
+	if err != nil {
+		return err
+	}
+	if found && current.DefinitionRoot == root && current.FolderID == id {
+		return nil
+	}
+	return environment.SaveBinding(environment.Binding{Environment: filepath.Base(root), DefinitionRoot: root, WorkspaceRoot: directory, FolderID: id})
+}
+
+// ProjectDetailsDeferred keeps background reads away from protected project and Git metadata.
+func ProjectDetailsDeferred(workspace, definition string) bool {
+	return environment.ProjectRequiresUserAccess(workspace, definition) || paths.GitMetadataRequiresUserAccess(workspace)
+}
+
+// SessionFilesDeferred protects both a session checkout and its separate definition.
+func SessionFilesDeferred(info session.SessionInfo) bool {
+	return paths.RequiresUserAccess(info.WorktreeOf) || ProjectDetailsDeferred(info.Directory, info.DefinitionRoot)
+}

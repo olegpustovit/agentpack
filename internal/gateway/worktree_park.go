@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,7 +55,7 @@ func parkedBranch(ctx context.Context, top, ref, slug string) string {
 // worktreeGitdirMissing reports that a linked worktree's .git file names a gitdir that is gone — the
 // only case where clean-up may delete the folder without asking git.
 func worktreeGitdirMissing(path string) bool {
-	gitdir, ok := gitMetadataPath(filepath.Join(path, ".git"), "gitdir: ")
+	gitdir, ok := paths.GitMetadataPath(filepath.Join(path, ".git"), "gitdir: ")
 	if !ok || gitdir == "" {
 		return false
 	}
@@ -781,7 +782,7 @@ func (g *Gateway) cleanMoveRefs(ctx context.Context, sessions []session.SessionI
 	seen := map[string]bool{}
 	var repos []string
 	add := func(dir string) {
-		if dir == "" || backgroundGitDeferred(dir) {
+		if dir == "" || paths.GitMetadataRequiresUserAccess(dir) {
 			return
 		}
 		if common, err := gitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && !seen[common] {

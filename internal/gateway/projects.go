@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -236,10 +235,6 @@ const projectGitTTL = 30 * time.Second
 var projectGitReads singleflight.Group
 var projectStatusSlots = make(chan struct{}, projectReadConcurrency)
 
-func sessionFilesDeferred(info session.SessionInfo) bool {
-	return paths.RequiresUserAccess(info.WorktreeOf) || environment.ProjectRequiresUserAccess(info.Directory, info.DefinitionRoot) || backgroundGitDeferred(info.Directory)
-}
-
 func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, error) {
 	if selected != "" {
 		selected = filepath.Clean(selected)
@@ -254,7 +249,7 @@ func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, 
 		folder := network.RecentFolder{SessionInfo: info}
 		folder.CheckAvailability(explicit)
 		if !explicit && folder.Available && !folder.DetailsDeferred {
-			folder.DetailsDeferred = environment.ProjectRequiresUserAccess(info.Directory, "") || backgroundGitDeferred(info.Directory)
+			folder.DetailsDeferred = network.ProjectDetailsDeferred(info.Directory, "")
 		}
 		folders = append(folders, folder)
 	}
@@ -274,7 +269,7 @@ func (g *Gateway) projects(ctx context.Context, selected string) ([]ProjectRow, 
 		}
 		for j := range row.Checkouts {
 			checkout := &row.Checkouts[j]
-			if !checkout.git || backgroundGitDeferred(checkout.Directory) {
+			if !checkout.git || paths.GitMetadataRequiresUserAccess(checkout.Directory) {
 				continue
 			}
 			wg.Go(func() {
@@ -531,7 +526,7 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 		primaryDir := row.Checkouts[0].Directory
 		primary, recorded := group.folders[primaryDir]
 		if !recorded {
-			primary = network.RecentFolder{SessionInfo: session.SessionInfo{Directory: primaryDir}, DetailsDeferred: backgroundGitDeferred(primaryDir)}
+			primary = network.RecentFolder{SessionInfo: session.SessionInfo{Directory: primaryDir}, DetailsDeferred: paths.GitMetadataRequiresUserAccess(primaryDir)}
 			if !primary.DetailsDeferred {
 				primary, _ = browsableFolder(primaryDir)
 			}
@@ -589,7 +584,7 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 					if checkout.Directory == row.Directory || paths.RequiresUserAccess(checkout.Directory) {
 						continue
 					}
-					if err := bindPackCheckout(g.options.Home, row.Key, checkout.Directory); err != nil {
+					if err := network.BindFoldedPackCheckout(g.options.Home, row.Key, checkout.Directory); err != nil {
 						recordPackError(ctx, "bind discovered checkout", err)
 					}
 				}
@@ -660,7 +655,7 @@ func (g *Gateway) recognizedProjectCheckout(ctx context.Context, directory strin
 		return false
 	}
 	for _, folder := range network.RecentFolders(recent) {
-		if folder.Available && !folder.DetailsDeferred && !backgroundGitDeferred(folder.Directory) &&
+		if folder.Available && !folder.DetailsDeferred && !paths.GitMetadataRequiresUserAccess(folder.Directory) &&
 			network.ProjectCommonDir(ctx, git, folder.Directory) == common {
 			return true
 		}
