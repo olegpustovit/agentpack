@@ -14,21 +14,8 @@ import (
 type GitIdentity struct {
 	ID, Account, Label, Name, Email, CreatedNode string
 	CreatedAt                                    int64
-	Secret                                       GitIdentitySecret `json:"-"`
-	Sealed, Connected                            bool              `json:"-"`
-}
-
-type GitIdentitySecret struct {
-	SSHPrivate       string   `json:"ssh_private,omitempty"`
-	SSHPublic        string   `json:"ssh_public,omitempty"`
-	GHToken          string   `json:"gh_token,omitempty"`
-	GHLogin          string   `json:"gh_login,omitempty"`
-	GHVerifiedEmails []string `json:"gh_verified_emails,omitempty"`
-	GHNoreply        string   `json:"gh_noreply,omitempty"`
-	GHScopes         []string `json:"gh_scopes,omitempty"`
-	GHSSHAliases     []string `json:"gh_ssh_aliases,omitempty"`
-	KeyOnGitHub      bool     `json:"key_on_github,omitempty"`
-	Generation       int64    `json:"generation"`
+	Secret                                       native.GitIdentitySecret `json:"-"`
+	Sealed, Connected                            bool                     `json:"-"`
 }
 
 // GitIdentityOption is the account's selection metadata for chat tools.
@@ -60,8 +47,8 @@ const gitIdentityMetadataSelect = gitIdentityFields + `,json_object(
 // GitIdentityCodec bridges the gateway's local Vault into this repository.
 // A Seal callback is supplied only from inside a write fence.
 type GitIdentityCodec struct {
-	Open func(account, id string, cell []byte) (GitIdentitySecret, error)
-	Seal func(account, id string, previous []byte, next GitIdentitySecret) ([]byte, error)
+	Open func(account, id string, cell []byte) (native.GitIdentitySecret, error)
+	Seal func(account, id string, previous []byte, next native.GitIdentitySecret) ([]byte, error)
 }
 
 func (c Credentials) WithGitIdentityCodec(codec GitIdentityCodec) Credentials {
@@ -83,10 +70,10 @@ func (c Credentials) scanGitIdentity(row interface{ Scan(...any) error }, metada
 		identity.Secret, err = c.gitCodec.Open(identity.Account, identity.ID, secret)
 		return identity, secret, err
 	}
-	if json.Unmarshal(secret, &identity.Secret) != nil {
-		return identity, nil, errors.New("unreadable git identity secret")
-	}
-	return identity, secret, nil
+	defer clear(secret)
+	var err error
+	identity.Secret, err = native.DecodeLegacyGitIdentitySecret(secret)
+	return identity, nil, err
 }
 
 func (c Credentials) GitIdentity(ctx context.Context, account, id string) (GitIdentity, error) {
@@ -237,7 +224,7 @@ func (c Credentials) insertGitIdentity(ctx context.Context, db interface {
 	if c.gitCodec.Seal != nil {
 		secret, err = c.gitCodec.Seal(identity.Account, identity.ID, nil, identity.Secret)
 	} else {
-		secret, err = json.Marshal(identity.Secret)
+		secret, err = identity.Secret.EncodeLegacyCell()
 	}
 	if err != nil {
 		return err
@@ -282,7 +269,7 @@ func (c Credentials) UpdateGitIdentity(ctx context.Context, account, id string, 
 }
 
 // UpdateGitIdentitySecret applies a local edit to the current secret and advances its generation.
-func (c Credentials) UpdateGitIdentitySecret(ctx context.Context, account, id string, edit func(*GitIdentitySecret) error) error {
+func (c Credentials) UpdateGitIdentitySecret(ctx context.Context, account, id string, edit func(*native.GitIdentitySecret) error) error {
 	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
 		row, cell, err := c.scanGitIdentity(tx.QueryRowContext(ctx, "SELECT "+gitIdentitySelect+" FROM git_identities WHERE account=? AND id=?", account, id), false)
 		if err != nil {
@@ -303,7 +290,7 @@ func (c Credentials) UpdateGitIdentitySecret(ctx context.Context, account, id st
 		if row.Sealed {
 			body, err = c.gitCodec.Seal(account, id, cell, row.Secret)
 		} else {
-			body, err = json.Marshal(row.Secret)
+			body, err = row.Secret.EncodeLegacyCell()
 		}
 		if err != nil {
 			return err

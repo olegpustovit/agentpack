@@ -163,10 +163,6 @@ func validGitBranch(branch string) bool {
 	return true
 }
 
-func validGitHubToken(token string) bool {
-	return native.NewGitHubToken(token).Valid()
-}
-
 func (g *Gateway) gitHubBaseURL() string {
 	return strings.TrimRight(cmp.Or(g.gitHubAPIBase, defaultGitHubAPIBase), "/")
 }

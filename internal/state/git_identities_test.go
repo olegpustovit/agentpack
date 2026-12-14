@@ -3,6 +3,8 @@ package state
 import (
 	"reflect"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
@@ -19,7 +21,7 @@ func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
 	}
 	identity := GitIdentity{
 		ID: "giti-test", Account: "owner@example.com", Label: "Work", Name: "Example", Email: "work@example.com", CreatedNode: "a", CreatedAt: 12,
-		Secret: GitIdentitySecret{Generation: 1, SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: "fixture-token", GHLogin: "work-user", GHSSHAliases: []string{"github-cx2"}, GHScopes: []string{"repo"}, GHVerifiedEmails: []string{"work@example.com"}},
+		Secret: native.GitIdentitySecret{Generation: 1, SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: native.NewGitHubToken("fixture-token"), GHLogin: "work-user", GHSSHAliases: []string{"github-cx2"}, GHScopes: []string{"repo"}, GHVerifiedEmails: []string{"work@example.com"}},
 	}
 	binding := GitIdentityBinding{Scope: "folder", Target: "/work", NodeID: "a", IdentityID: ""}
 	check := func(err error) {
@@ -57,13 +59,13 @@ func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
 	}
 	// The lower generation is written last. Wall-clock order must still lose to generation.
 	for _, token := range []string{"intermediate", "newer"} {
-		check(ac.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *GitIdentitySecret) error {
-			secret.GHToken = token
+		check(ac.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *native.GitIdentitySecret) error {
+			secret.GHToken = native.NewGitHubToken(token)
 			return nil
 		}))
 	}
-	check(bc.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *GitIdentitySecret) error {
-		secret.GHToken = "written-later"
+	check(bc.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *native.GitIdentitySecret) error {
+		secret.GHToken = native.NewGitHubToken("written-later")
 		return nil
 	}))
 	pullLog(t, b, a, bs)
@@ -71,18 +73,18 @@ func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
 	for _, creds := range []Credentials{ac, bc} {
 		got, err := creds.GitIdentity(ctx, identity.Account, identity.ID)
 		check(err)
-		if got.Secret.Generation != 3 || got.Secret.GHToken != "newer" || got.Secret.SSHPrivate != identity.Secret.SSHPrivate {
+		if got.Secret.Generation != 3 || got.Secret.GHToken != native.NewGitHubToken("newer") || got.Secret.SSHPrivate != identity.Secret.SSHPrivate {
 			t.Fatal("the latest secret generation did not win")
 		}
 	}
-	check(bc.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *GitIdentitySecret) error {
-		secret.GHToken, secret.GHScopes = "", nil
+	check(bc.UpdateGitIdentitySecret(ctx, identity.Account, identity.ID, func(secret *native.GitIdentitySecret) error {
+		secret.GHToken, secret.GHScopes = native.GitHubToken{}, nil
 		return nil
 	}))
 	pullLog(t, b, a, bs)
 	got, err = ac.GitIdentity(ctx, identity.Account, identity.ID)
 	check(err)
-	if got.Secret.GHToken != "" || len(got.Secret.GHScopes) != 0 || !reflect.DeepEqual(got.Secret.GHSSHAliases, identity.Secret.GHSSHAliases) {
+	if got.Secret.GHToken.Present() || len(got.Secret.GHScopes) != 0 || !reflect.DeepEqual(got.Secret.GHSSHAliases, identity.Secret.GHSSHAliases) {
 		t.Fatal("disconnect did not replicate separately from alias settings")
 	}
 

@@ -26,6 +26,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -1323,7 +1324,7 @@ func TestListSecretsNamesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"},
-		state.GitIdentitySecret{GHToken: "s3cret-github", GHLogin: "work-user", GHScopes: []string{"repo"}}); err != nil {
+		native.GitIdentitySecret{GHToken: native.NewGitHubToken("s3cret-github"), GHLogin: "work-user", GHScopes: []string{"repo"}}); err != nil {
 		t.Fatal(err)
 	}
 	const other = "other@example.com"

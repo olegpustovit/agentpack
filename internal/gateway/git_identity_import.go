@@ -82,10 +82,10 @@ func (g *Gateway) scanGitIdentities(w http.ResponseWriter, r *http.Request, _ st
 	}
 	ghCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	body, err := g.ghOutput(ghCtx, "", "", "read the machine login", "api", "user", "--jq", ".login")
+	body, err := (native.GitHubToken{}).GHOutput(ghCtx, g.ghBinary, "", "read the machine login", "api", "user", "--jq", ".login")
 	if err == nil {
 		login := strings.TrimSpace(string(body))
-		if githubLoginName.MatchString(login) {
+		if native.ValidGitHubLogin(login) {
 			out.GitHub = login
 		} else {
 			obs.From(ctx).Fail(errors.New("GitHub CLI returned an invalid machine login"))
@@ -317,13 +317,13 @@ func (g *Gateway) importGitIdentities(w http.ResponseWriter, r *http.Request, ac
 		domain := email[strings.LastIndexByte(email, '@')+1:]
 		label, _, _ := strings.Cut(domain, ".")
 		if item.GitHub != "" {
-			if !githubLoginName.MatchString(item.GitHub) {
+			if !native.ValidGitHubLogin(item.GitHub) {
 				badRequest(w, "invalid GitHub login")
 				return
 			}
 			label = "@" + item.GitHub
 		}
-		identity, err := newGitIdentity(account, node, GitIdentityInput{Label: label, Name: item.Name, Email: email}, state.GitIdentitySecret{})
+		identity, err := newGitIdentity(account, node, GitIdentityInput{Label: label, Name: item.Name, Email: email}, native.GitIdentitySecret{})
 		if err != nil {
 			gitIdentityFailure(w, r, err)
 			return

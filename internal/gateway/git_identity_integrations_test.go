@@ -25,6 +25,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -89,7 +90,15 @@ func fakeIdentityGH(t *testing.T, script string) string {
 }
 
 func TestGitIdentityGitHubLoginAndKeys(t *testing.T) {
+	checkGitIdentityGitHubLoginAndKeys(t, nil)
+}
+
+func checkGitIdentityGitHubLoginAndKeys(t *testing.T, prepare func(*Gateway)) {
+	t.Helper()
 	g, _ := identityGateway(t, t.TempDir(), nil)
+	if prepare != nil {
+		prepare(g)
+	}
 	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
 	testBrowserSession(t, g.auth, "member@example.com", "member")
 	t.Setenv("GH_TOKEN", "ambient-gh")
@@ -162,7 +171,7 @@ esac
 	}
 	finishedURL := loginURL + "/" + step.ID
 	step = decodeGitIdentity[loginStep](t, requestGitIdentity(t, g, "owner", "GET", finishedURL, nil, 200))
-	profile := decodeGitIdentity[gitHubProfile](t, requestGitIdentity(t, g, "owner", "GET", finishedURL+"/profile", nil, 200))
+	profile := decodeGitIdentity[native.GitHubProfile](t, requestGitIdentity(t, g, "owner", "GET", finishedURL+"/profile", nil, 200))
 	if step.State != "done" || profile.Login != "fixture-user" || profile.Name != "Fixture User" ||
 		!slices.Equal(profile.Emails, []string{"verified@example.com"}) || profile.Noreply != "42+fixture-user@users.noreply.github.com" || !profile.Private {
 		t.Fatalf("unexpected completed sign-in: %s %+v", step.State, profile)
@@ -172,8 +181,8 @@ esac
 	if identity.GitHub == nil || identity.GitHub.Login != profile.Login || identity.Key == nil || !identity.Key.OnGitHub {
 		t.Fatalf("identity did not publish its key: %+v", identity)
 	}
-	row, err := g.store.Credentials().GitIdentity(t.Context(), testBrowserEmail, identity.ID)
-	if err != nil || row.Secret.GHToken != "fixture-github-token" {
+	row, err := g.gitCredentials().GitIdentity(t.Context(), testBrowserEmail, identity.ID)
+	if err != nil || row.Sealed != (prepare != nil) || row.Secret.Generation != 1 || row.Secret.GHToken != native.NewGitHubToken("fixture-github-token") {
 		t.Fatal("identity did not retain the GitHub token")
 	}
 	if !slices.Equal(identity.GitHub.Scopes, []string{"repo", "read:org", "read:packages"}) {
@@ -182,8 +191,8 @@ esac
 	input.GitHubLogin, input.Upload = "", false
 	second := decodeGitIdentity[GitIdentityInfo](t, requestGitIdentity(t, g, "owner", "POST", gitIdentitiesAPI, input, 200))
 	requestGitIdentity(t, g, "owner", "PUT", gitIdentitiesAPI+"/"+second.ID+"/github", map[string]string{"github_login": step.ID}, 200)
-	if row, err := g.store.Credentials().GitIdentity(t.Context(), testBrowserEmail, second.ID); err != nil ||
-		row.Secret.GHToken != "fixture-github-token" || !slices.Equal(row.Secret.GHScopes, []string{"repo", "read:org", "read:packages"}) {
+	if row, err := g.gitCredentials().GitIdentity(t.Context(), testBrowserEmail, second.ID); err != nil ||
+		row.Sealed != (prepare != nil) || row.Secret.Generation != 2 || row.Secret.GHToken != native.NewGitHubToken("fixture-github-token") || !slices.Equal(row.Secret.GHScopes, []string{"repo", "read:org", "read:packages"}) {
 		t.Fatalf("signing in again did not update the identity in place: %v", err)
 	}
 	requestGitIdentity(t, g, "owner", "POST", gitIdentitiesAPI+"/"+second.ID+"/github/keys", nil, 200)
@@ -259,7 +268,7 @@ esac
 	t.Setenv("GH_TOKEN", "ambient-gh")
 	t.Setenv("GITHUB_TOKEN", "ambient-github")
 	ctx, creds := t.Context(), g.store.Credentials()
-	create := func(account string, secret state.GitIdentitySecret) GitIdentityInfo {
+	create := func(account string, secret native.GitIdentitySecret) GitIdentityInfo {
 		t.Helper()
 		info, err := g.CreateGitIdentity(ctx, account, GitIdentityInput{Name: "Fixture", Email: "fixture@example.test"}, secret)
 		if err != nil {
@@ -267,9 +276,9 @@ esac
 		}
 		return info
 	}
-	identity := create(testBrowserEmail, state.GitIdentitySecret{GHToken: "fixture-github-token", GHLogin: "fixture", KeyOnGitHub: true})
-	noToken := create(testBrowserEmail, state.GitIdentitySecret{})
-	foreign := create(otherEmail, state.GitIdentitySecret{GHToken: "fixture-github-token", GHLogin: "fixture"})
+	identity := create(testBrowserEmail, native.GitIdentitySecret{GHToken: native.NewGitHubToken("fixture-github-token"), GHLogin: "fixture", KeyOnGitHub: true})
+	noToken := create(testBrowserEmail, native.GitIdentitySecret{})
+	foreign := create(otherEmail, native.GitIdentitySecret{GHToken: native.NewGitHubToken("fixture-github-token"), GHLogin: "fixture"})
 	fixture := os.Getenv("AP_TEST_GH")
 	if err := os.WriteFile(filepath.Join(fixture, "identity"), []byte(identity.ID), 0600); err != nil {
 		t.Fatal(err)
@@ -502,7 +511,7 @@ esac
 	for _, row := range rows {
 		switch row.Email {
 		case "remote@example.com":
-			if row.ID != defaultID || row.Label != "@machine-user" || row.Secret.GHToken != "" || row.Secret.SSHPrivate != private {
+			if row.ID != defaultID || row.Label != "@machine-user" || row.Secret.GHToken.Present() || row.Secret.SSHPrivate != private {
 				t.Fatal("peer identity or its default was not imported")
 			}
 		case "stable@example.com", "literal@example.com":

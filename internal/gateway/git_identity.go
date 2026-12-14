@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"encoding/pem"
 	"errors"
-	"net/mail"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -57,20 +56,8 @@ type gitIdentityInputError string
 func (e gitIdentityInputError) Error() string { return string(e) }
 func (e gitIdentityInputError) Unwrap() error { return errGitIdentityInput }
 
-func validGitIdentityText(value string) bool {
-	return value != "" && len(value) <= 254 && !strings.ContainsAny(value, "\r\n\x00")
-}
-
-func validGitIdentityEmail(value string) bool {
-	if !validGitIdentityText(value) {
-		return false
-	}
-	address, err := mail.ParseAddress(value)
-	return err == nil && address.Address == value
-}
-
 // CreateGitIdentity saves an identity with an optional verified GitHub login supplied by the caller.
-func (g *Gateway) CreateGitIdentity(ctx context.Context, account string, input GitIdentityInput, secret state.GitIdentitySecret) (GitIdentityInfo, error) {
+func (g *Gateway) CreateGitIdentity(ctx context.Context, account string, input GitIdentityInput, secret native.GitIdentitySecret) (GitIdentityInfo, error) {
 	node, err := g.nodeID(ctx)
 	if err != nil {
 		return GitIdentityInfo{}, err
@@ -100,10 +87,10 @@ func (g *Gateway) CreateGitIdentity(ctx context.Context, account string, input G
 	return publicGitIdentity(identity, 0), nil
 }
 
-func newGitIdentity(account, node string, input GitIdentityInput, secret state.GitIdentitySecret) (state.GitIdentity, error) {
+func newGitIdentity(account, node string, input GitIdentityInput, secret native.GitIdentitySecret) (state.GitIdentity, error) {
 	input.Label, input.Name, input.Email = strings.TrimSpace(input.Label), strings.TrimSpace(input.Name), strings.TrimSpace(input.Email)
 	input.Label = cmp.Or(input.Label, input.Name)
-	if !validGitIdentityText(input.Name) || !validGitIdentityText(input.Label) || !validGitIdentityEmail(input.Email) {
+	if !native.ValidGitIdentityText(input.Name) || !native.ValidGitIdentityText(input.Label) || !native.ValidGitIdentityEmail(input.Email) {
 		return state.GitIdentity{}, gitIdentityInputError("a name and valid email are required; labels, names and emails must fit on one line")
 	}
 	var err error
@@ -164,7 +151,7 @@ func (g *Gateway) ReplaceGitIdentityKey(ctx context.Context, account, id string)
 	if err != nil {
 		return err
 	}
-	return g.updateGitIdentitySecret(ctx, account, id, func(secret *state.GitIdentitySecret) error {
+	return g.updateGitIdentitySecret(ctx, account, id, func(secret *native.GitIdentitySecret) error {
 		secret.SSHPrivate, secret.SSHPublic, secret.KeyOnGitHub = private, public, false
 		return nil
 	})
@@ -400,7 +387,7 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 		}
 		if details {
 			resolved.RepoEmail, _ = network.GitLine(ctx, info.Directory, "config", "--local", "--get", "user.email")
-			if !validGitIdentityEmail(resolved.RepoEmail) {
+			if !native.ValidGitIdentityEmail(resolved.RepoEmail) {
 				resolved.RepoEmail = ""
 			}
 		}
@@ -461,7 +448,7 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 }
 
 func gitIdentityEnv(ctx context.Context, home, directory, remote string, identity state.GitIdentityDelivery) (native.GitProcessEnvironment, error) {
-	if !validGitIdentityText(identity.Name) || !validGitIdentityEmail(identity.Email) {
+	if !native.ValidGitIdentityText(identity.Name) || !native.ValidGitIdentityEmail(identity.Email) {
 		return native.GitProcessEnvironment{}, errors.New("invalid stored git identity")
 	}
 	var prefixes []string
@@ -473,7 +460,7 @@ func gitIdentityEnv(ctx context.Context, home, directory, remote string, identit
 			}
 		}
 		if filepath.IsAbs(directory) {
-			metadata := []state.GitIdentity{{Secret: state.GitIdentitySecret{GHSSHAliases: identity.Material.Aliases}}}
+			metadata := []state.GitIdentity{{Secret: native.GitIdentitySecret{GHSSHAliases: identity.Material.Aliases}}}
 			rawOrigin := gitIdentityOrigin(ctx, directory)
 			knownPrefix := ""
 			if strings.HasPrefix(remote, "github.com/") {

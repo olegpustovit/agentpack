@@ -16,7 +16,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
-	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // movePair is two gateways in temporary homes that reach each other the way ServePeer would let them.
@@ -192,7 +191,7 @@ func TestMoveUsesTheAccountsSavedGitHubIdentity(t *testing.T) {
 	p := newMovePair(t)
 	ctx := t.Context()
 	const token = "fixture-github-token"
-	_, err := p.b.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHLogin: "octo", GHToken: token})
+	_, err := p.b.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Octo", Email: "octo@example.com"}, native.GitIdentitySecret{GHLogin: "octo", GHToken: native.NewGitHubToken(token)})
 	if err != nil {
 		t.Fatal(err)
 	}

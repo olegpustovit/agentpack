@@ -1,6 +1,9 @@
 package native
 
 import (
+	"bytes"
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -40,5 +43,47 @@ func checkGitIdentityDelivery(t *testing.T, writer, reader SecretCodec) {
 	base := map[string]string{"gh_token": "wrong", "APP_TOKEN": "fake-app-token"}
 	if got := env.Merge(base); got["GH_TOKEN"] != "fake-github-token" || got["gh_token"] != "" || got["APP_TOKEN"] != "fake-app-token" || len(base) != 2 {
 		t.Fatal("Git delivery did not override the local GitHub environment")
+	}
+}
+
+func TestGitIdentitySecretWire(t *testing.T) {
+	checkGitIdentitySecretWire(t, SecretCodec{}, SecretCodec{})
+}
+
+func checkGitIdentitySecretWire(t *testing.T, writer, reader SecretCodec) {
+	t.Helper()
+	const legacy = `{"ssh_private":"fake-key","ssh_public":"fake-public","gh_token":"fake-github-token","gh_login":"fixture-user","gh_verified_emails":["test@example.test"],"gh_noreply":"noreply@example.test","gh_scopes":["repo"],"gh_ssh_aliases":["github-fixture"],"key_on_github":true,"generation":3}`
+	secret, err := DecodeLegacyGitIdentitySecret([]byte(legacy))
+	if err != nil || secret.GHToken != NewGitHubToken("fake-github-token") || secret.SSHPrivate != "fake-key" || secret.Generation != 3 {
+		t.Fatal("could not read the legacy Git identity", err)
+	}
+	metadata, err := json.Marshal(secret)
+	if err != nil || bytes.Contains(metadata, []byte("fake-github-token")) || bytes.Contains(metadata, []byte("fake-key")) {
+		t.Fatal("generic serialization exposed Git credentials", err)
+	}
+	cell, err := secret.EncodeLegacyCell()
+	if err != nil || !bytes.Equal(cell, []byte(legacy)) {
+		t.Fatal("legacy Git identity bytes changed", err)
+	}
+	key := [32]byte{63, 52}
+	record := SecretRecord{Table: "git_identities", Account: "owner@example.test", Row: "fixture", Revision: 7}
+	sealed, err := writer.SealGitIdentitySecret(record, &key, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPayload, err := reader.Open(record, &key, sealed)
+	if err != nil || string(oldPayload) != legacy {
+		t.Fatal("older reader received different credential bytes", err)
+	}
+	if _, err := reader.OpenGitIdentitySecret(record, &key, sealed, 4); err == nil {
+		t.Fatal("accepted the wrong credential generation")
+	}
+	oldCiphertext, err := writer.Seal(record, &key, []byte(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.OpenGitIdentitySecret(record, &key, oldCiphertext, 3)
+	if err != nil || !reflect.DeepEqual(got, secret) {
+		t.Fatal("older sealed credential could not be opened", err)
 	}
 }

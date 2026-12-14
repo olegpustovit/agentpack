@@ -27,6 +27,15 @@ func TestSealedGitHubCloneDelivery(t *testing.T) {
 	})
 }
 
+func TestSealedGitIdentityGitHubLoginAndKeys(t *testing.T) {
+	checkGitIdentityGitHubLoginAndKeys(t, func(g *Gateway) {
+		provisionVaultFixture(t, g.options.Home, [32]byte{51, 82})
+		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+			return write()
+		}
+	})
+}
+
 func TestSealedGitIdentityGitHubKeyRemoval(t *testing.T) {
 	checkGitIdentityGitHubKeyRemoval(t, func(g *Gateway) {
 		provisionVaultFixture(t, g.options.Home, [32]byte{81, 92})
@@ -49,13 +58,13 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	create := func(g *Gateway, name string, secret state.GitIdentitySecret) GitIdentityInfo {
+	create := func(g *Gateway, name string, secret native.GitIdentitySecret) GitIdentityInfo {
 		t.Helper()
 		info, err := g.CreateGitIdentity(ctx, account, GitIdentityInput{Name: name, Email: strings.ToLower(name) + "@example.test"}, secret)
 		check(err)
 		return info
 	}
-	legacy := create(source, "Legacy", state.GitIdentitySecret{GHLogin: "legacy-user", GHToken: "fake-legacy-github-token"})
+	legacy := create(source, "Legacy", native.GitIdentitySecret{GHLogin: "legacy-user", GHToken: native.NewGitHubToken("fake-legacy-github-token")})
 	if row, err := source.store.Credentials().GitIdentity(ctx, account, legacy.ID); err != nil || row.Sealed {
 		t.Fatal("key provisioning enabled sealed writes", err)
 	}
@@ -70,8 +79,8 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 	source.vault.writeFence = fence
 	_, public, err := GenerateGitIdentityKey()
 	check(err)
-	sealed := create(source, "Sealed", state.GitIdentitySecret{SSHPrivate: "fixture-not-a-real-private-key", SSHPublic: public,
-		GHToken: "fake-first-github-token", GHLogin: "fixture-user", GHVerifiedEmails: []string{"verified@example.test"},
+	sealed := create(source, "Sealed", native.GitIdentitySecret{SSHPrivate: "fixture-not-a-real-private-key", SSHPublic: public,
+		GHToken: native.NewGitHubToken("fake-first-github-token"), GHLogin: "fixture-user", GHVerifiedEmails: []string{"verified@example.test"},
 		GHNoreply: "noreply@example.test", GHScopes: []string{"repo"}, GHSSHAliases: []string{"github-fixture"}, KeyOnGitHub: true})
 	check(source.store.Credentials().SetGitIdentityDefault(ctx, account, sealed.ID))
 
@@ -145,10 +154,10 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 		check(err)
 		return row
 	}
-	if row := read(peer); row.Secret.GHToken != "fake-first-github-token" || row.Secret.SSHPrivate != "fixture-not-a-real-private-key" {
+	if row := read(peer); row.Secret.GHToken != native.NewGitHubToken("fake-first-github-token") || row.Secret.SSHPrivate != "fixture-not-a-real-private-key" {
 		t.Fatal("Go rollback reader lost the sealed Git payload")
 	}
-	if err := peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(*state.GitIdentitySecret) error {
+	if err := peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(*native.GitIdentitySecret) error {
 		t.Error("an unfenced write reached the edit")
 		return nil
 	}); err == nil {
@@ -158,16 +167,16 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 		t.Fatal("unfenced key upload did not stop at preflight", err)
 	}
 	peer.vault.writeFence = fence
-	check(source.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *state.GitIdentitySecret) error {
+	check(source.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *native.GitIdentitySecret) error {
 		secret.GHScopes = append(secret.GHScopes, "read:org")
 		return nil
 	}))
-	check(source.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *state.GitIdentitySecret) error {
-		secret.GHToken = "fake-newer-github-token"
+	check(source.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *native.GitIdentitySecret) error {
+		secret.GHToken = native.NewGitHubToken("fake-newer-github-token")
 		return nil
 	}))
-	check(peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *state.GitIdentitySecret) error {
-		secret.GHToken = "fake-stale-github-token"
+	check(peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *native.GitIdentitySecret) error {
+		secret.GHToken = native.NewGitHubToken("fake-stale-github-token")
 		return nil
 	}))
 	relayVaultFixture(t, peer, source, &peerCursor, "git_identities", inspect)
@@ -178,16 +187,16 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 	relayVaultFixture(t, source, peer, &sourceCursor, "git_identities", inspect)
 	raw(peer, 3, 3, true)
 	checkPeerDelivery("fake-newer-github-token")
-	if read(peer).Secret.GHToken != "fake-newer-github-token" {
+	if read(peer).Secret.GHToken != native.NewGitHubToken("fake-newer-github-token") {
 		t.Fatal("stale Git generation won")
 	}
-	check(peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *state.GitIdentitySecret) error {
-		secret.GHToken, secret.GHScopes, secret.KeyOnGitHub = "", nil, false
+	check(peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(secret *native.GitIdentitySecret) error {
+		secret.GHToken, secret.GHScopes, secret.KeyOnGitHub = native.GitHubToken{}, nil, false
 		return nil
 	}))
 	relayVaultFixture(t, peer, source, &peerCursor, "git_identities", inspect)
 	raw(source, 4, 4, false)
-	if row := read(source); row.Secret.GHToken != "" || row.Secret.SSHPublic != public || !slices.Equal(row.Secret.GHSSHAliases, []string{"github-fixture"}) || fenced < 5 {
+	if row := read(source); row.Secret.GHToken.Present() || row.Secret.SSHPublic != public || !slices.Equal(row.Secret.GHSSHAliases, []string{"github-fixture"}) || fenced < 5 {
 		t.Fatal("disconnect damaged independent SSH settings or bypassed the fence")
 	}
 	github, err = source.store.Credentials().ConnectedGitHubIdentities(ctx, account)

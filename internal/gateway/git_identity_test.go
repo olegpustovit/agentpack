@@ -114,7 +114,7 @@ func TestGitIdentityResolution(t *testing.T) {
 		})
 	}
 	if err := creds.InsertGitIdentity(ctx, state.GitIdentity{
-		ID: "acme", Account: account, Name: "Acme", Email: "author@example.com", Secret: state.GitIdentitySecret{GHLogin: "Acme-Dev", GHToken: "fixture-token"},
+		ID: "acme", Account: account, Name: "Acme", Email: "author@example.com", Secret: native.GitIdentitySecret{GHLogin: "Acme-Dev", GHToken: native.NewGitHubToken("fixture-token")},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestGitIdentityResolution(t *testing.T) {
 func TestGitIdentityAgentSecrets(t *testing.T) {
 	g, home := startCredentialGateway(t)
 	ctx := t.Context()
-	identity, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, state.GitIdentitySecret{GHToken: "fixture-token"})
+	identity, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, native.GitIdentitySecret{GHToken: native.NewGitHubToken("fixture-token")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,12 +229,12 @@ func TestGitHubIdentityOrganizationAndSSHRemotes(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	ctx := t.Context()
 	work, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"},
-		state.GitIdentitySecret{GHLogin: "work-user", GHToken: "fixture-work-token"})
+		native.GitIdentitySecret{GHLogin: "work-user", GHToken: native.NewGitHubToken("fixture-work-token")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	personal, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Name: "Personal", Email: "personal@example.com"},
-		state.GitIdentitySecret{GHLogin: "OlegHQ", GHToken: "fixture-personal-token"})
+		native.GitIdentitySecret{GHLogin: "OlegHQ", GHToken: native.NewGitHubToken("fixture-personal-token")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(state.GitIdentitySecret{SSHPrivate: private, SSHPublic: public})
+	body, err := (native.GitIdentitySecret{SSHPrivate: private, SSHPublic: public}).EncodeLegacyCell()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,8 +423,8 @@ func TestGitIdentityRoutes(t *testing.T) {
 	request("PUT", bindings, map[string]any{"path": dir, "scope": "repo", "identity": created.ID, "replace": true}, 200)
 	request("PUT", bindings, map[string]any{"path": dir, "scope": "folder", "identity": ""}, 200)
 
-	if err := g.store.Credentials().UpdateGitIdentitySecret(t.Context(), testBrowserEmail, created.ID, func(s *state.GitIdentitySecret) error {
-		s.GHLogin, s.GHToken, s.GHVerifiedEmails = "fixture-user", "fixture-secret-token", []string{"work@example.com"}
+	if err := g.store.Credentials().UpdateGitIdentitySecret(t.Context(), testBrowserEmail, created.ID, func(s *native.GitIdentitySecret) error {
+		s.GHLogin, s.GHToken, s.GHVerifiedEmails = "fixture-user", native.NewGitHubToken("fixture-secret-token"), []string{"work@example.com"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -526,7 +526,7 @@ func TestGitIdentitySessionStartAndRestart(t *testing.T) {
 		info.ID = "session-giti"
 		return info.ID, session.UpsertSession(ctx, g.store.DB, info)
 	}
-	identity, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, state.GitIdentitySecret{})
+	identity, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, native.GitIdentitySecret{})
 	if err != nil {
 		t.Fatal(err)
 	}

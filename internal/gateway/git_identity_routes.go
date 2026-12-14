@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -44,7 +45,7 @@ func publicGitIdentity(row state.GitIdentity, uses int) GitIdentityInfo {
 	if row.Secret.GHLogin != "" {
 		info.GitHub = &gitIdentityGitHubInfo{
 			Login: row.Secret.GHLogin, VerifiedEmails: append([]string{}, row.Secret.GHVerifiedEmails...), Noreply: row.Secret.GHNoreply,
-			Connected: row.Connected || validGitHubToken(row.Secret.GHToken), Scopes: row.Secret.GHScopes,
+			Connected: row.Connected || row.Secret.GHToken.Valid(), Scopes: row.Secret.GHScopes,
 		}
 	}
 	info.GitHubSSHAliases = row.Secret.GHSSHAliases
@@ -150,14 +151,14 @@ func (g *Gateway) createGitIdentity(w http.ResponseWriter, r *http.Request, acco
 	if !network.ReadJSON(w, r, &input) {
 		return
 	}
-	var secret state.GitIdentitySecret
+	var secret native.GitIdentitySecret
 	if input.GitHubLogin != "" {
 		login, err := g.completedGitHubLogin(account, input.GitHubLogin)
 		if err != nil {
 			gitIdentityFailure(w, r, err)
 			return
 		}
-		login.attach(&secret)
+		login.signIn.Attach(&secret)
 	}
 	identity, err := g.CreateGitIdentity(r.Context(), account, input, secret)
 	if err != nil {
@@ -179,13 +180,13 @@ func (g *Gateway) updateGitIdentity(w http.ResponseWriter, r *http.Request, acco
 	for _, field := range []*string{input.Label, input.Name, input.Email} {
 		if field != nil {
 			*field = strings.TrimSpace(*field)
-			if !validGitIdentityText(*field) {
+			if !native.ValidGitIdentityText(*field) {
 				badRequest(w, "labels, names and emails must fit on one line")
 				return
 			}
 		}
 	}
-	if input.Email != nil && !validGitIdentityEmail(*input.Email) {
+	if input.Email != nil && !native.ValidGitIdentityEmail(*input.Email) {
 		badRequest(w, "a valid email is required")
 		return
 	}
@@ -195,8 +196,8 @@ func (g *Gateway) updateGitIdentity(w http.ResponseWriter, r *http.Request, acco
 func (g *Gateway) disconnectGitHubIdentity(w http.ResponseWriter, r *http.Request, account string) {
 	id := r.PathValue("id")
 	defer g.lockGitIdentityKey(id)()
-	writeGitIdentityMutation(w, r, g.updateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
-		secret.GHToken, secret.GHScopes = "", nil
+	writeGitIdentityMutation(w, r, g.updateGitIdentitySecret(r.Context(), account, id, func(secret *native.GitIdentitySecret) error {
+		secret.GHToken, secret.GHScopes = native.GitHubToken{}, nil
 		return nil
 	}))
 }
@@ -223,7 +224,7 @@ func (g *Gateway) setGitHubSSHAliases(w http.ResponseWriter, r *http.Request, ac
 	slices.Sort(input.Aliases)
 	id := r.PathValue("id")
 	defer g.lockGitIdentityKey(id)()
-	writeGitIdentityMutation(w, r, g.updateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
+	writeGitIdentityMutation(w, r, g.updateGitIdentitySecret(r.Context(), account, id, func(secret *native.GitIdentitySecret) error {
 		secret.GHSSHAliases = slices.Compact(input.Aliases)
 		return nil
 	}))
@@ -271,7 +272,7 @@ func (g *Gateway) replaceGitIdentityKey(w http.ResponseWriter, r *http.Request, 
 	defer g.lockGitIdentityKey(id)()
 	if input.Upload {
 		identity, err := g.gitCredentials().GitIdentity(ctx, account, id)
-		if err == nil && identity.Secret.GHToken == "" {
+		if err == nil && !identity.Secret.GHToken.Present() {
 			err = gitIdentityInputError("attach a GitHub login before uploading an SSH key")
 		}
 		if err != nil {

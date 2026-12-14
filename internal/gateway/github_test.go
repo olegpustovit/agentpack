@@ -210,11 +210,11 @@ func TestGitHubReadRoutesAndCaching(t *testing.T) {
 	g.gitHubAPIBase = fakeGH.URL
 
 	ctx := t.Context()
-	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: secretToken, GHLogin: "octo-dev"})
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, native.GitIdentitySecret{GHToken: native.NewGitHubToken(secretToken), GHLogin: "octo-dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	noTokenIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "SSH only", Name: "SSH", Email: "ssh@example.com"}, state.GitIdentitySecret{})
+	noTokenIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "SSH only", Name: "SSH", Email: "ssh@example.com"}, native.GitIdentitySecret{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 
 	const secretToken = "ghp_cloneTokenSecret9876543210abcdef"
 	ctx := t.Context()
-	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: secretToken, GHLogin: "octo-dev"})
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, native.GitIdentitySecret{GHToken: native.NewGitHubToken(secretToken), GHLogin: "octo-dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +539,7 @@ func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
 	}
 	bareOrigin := gitHubBareOrigin(t)
 	g.gitHubCloneURL = func(_, _ string) string { return bareOrigin }
-	ghIdent, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: "ghp_packagesToken1234567890abcdef", GHLogin: "octo-dev"})
+	ghIdent, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, native.GitIdentitySecret{GHToken: native.NewGitHubToken("ghp_packagesToken1234567890abcdef"), GHLogin: "octo-dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,11 +573,11 @@ func TestGitHubSessionStartRefusals(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	g, origin := identityGateway(t, t.TempDir(), nil)
 	ctx := t.Context()
-	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: "ghp_refusalToken1234567890abcdef", GHLogin: "octo-dev"})
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Personal", Name: "Octo", Email: "octo@example.com"}, native.GitIdentitySecret{GHToken: native.NewGitHubToken("ghp_refusalToken1234567890abcdef"), GHLogin: "octo-dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	noTokenIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Local", Name: "Local", Email: "local@example.com"}, state.GitIdentitySecret{})
+	noTokenIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Local", Name: "Local", Email: "local@example.com"}, native.GitIdentitySecret{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +687,7 @@ func checkGitHubCloneDelivery(t *testing.T, prepare func(*Gateway)) {
 	}
 
 	ctx := t.Context()
-	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Work", Name: "Octo", Email: "octo@example.com"}, state.GitIdentitySecret{GHToken: secretToken, GHLogin: "octo-dev"})
+	ghIdent, err := g.CreateGitIdentity(ctx, testBrowserEmail, GitIdentityInput{Label: "Work", Name: "Octo", Email: "octo@example.com"}, native.GitIdentitySecret{GHToken: native.NewGitHubToken(secretToken), GHLogin: "octo-dev"})
 	if err != nil {
 		t.Fatal(err)
 	}

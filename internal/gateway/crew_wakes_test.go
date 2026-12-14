@@ -20,7 +20,7 @@ func TestCrewWakeUsesProjectGitIdentity(t *testing.T) {
 	}
 	creds := store.Credentials()
 	for _, id := range []string{"default", "repo", "folder"} {
-		err := creds.InsertGitIdentity(ctx, state.GitIdentity{ID: id, Account: email, Name: "Author", Email: email, Secret: state.GitIdentitySecret{GHToken: id + "-token"}})
+		err := creds.InsertGitIdentity(ctx, state.GitIdentity{ID: id, Account: email, Name: "Author", Email: email, Secret: native.GitIdentitySecret{GHToken: native.NewGitHubToken(id + "-token")}})
 		if err != nil {
 			t.Fatal(err)
 		}

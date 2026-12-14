@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -195,7 +196,7 @@ func TestMCPGitIdentityOptionsAndOverride(t *testing.T) {
 	for _, identity := range []state.GitIdentity{
 		{
 			ID: "id-work", Account: account, Label: "Work", Email: "work@example.com", Name: "Work User",
-			Secret: state.GitIdentitySecret{SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: "fixture-token"},
+			Secret: native.GitIdentitySecret{SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: native.NewGitHubToken("fixture-token")},
 		},
 		{ID: "id-other", Account: other, Label: "Other", Email: "other@example.com"},
 	} {

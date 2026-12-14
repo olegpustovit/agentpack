@@ -26,6 +26,7 @@ import (
 type GitHubToken struct{ value string }
 
 func NewGitHubToken(value string) GitHubToken   { return GitHubToken{value: value} }
+func (t GitHubToken) Present() bool             { return t.value != "" }
 func (t GitHubToken) Valid() bool               { return t.value != "" && !strings.ContainsAny(t.value, "\r\n\x00") }
 func (t GitHubToken) Digest() [sha256.Size]byte { return sha256.Sum256([]byte(t.value)) }
 func (t GitHubToken) Do(client *http.Client, req *http.Request) (*http.Response, error) {
