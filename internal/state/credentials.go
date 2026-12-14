@@ -9,9 +9,12 @@ import (
 
 // Credentials owns the replicated sign-ins: MCP connections with their plugin approvals, agent
 // sign-in files, and the local record of which agent sign-in this machine installed.
-type Credentials struct{ s *Store }
+type Credentials struct {
+	s        *Store
+	gitCodec GitIdentityCodec
+}
 
-func (s *Store) Credentials() Credentials { return Credentials{s} }
+func (s *Store) Credentials() Credentials { return Credentials{s: s} }
 
 // MCPCredential is one stored connection. Client and State are JSON owned by the gateway; the
 // repository reads the format marker, conflict generation, and listing metadata.

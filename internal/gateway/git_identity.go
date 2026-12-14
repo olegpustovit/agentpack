@@ -83,16 +83,22 @@ func (g *Gateway) CreateGitIdentity(ctx context.Context, account string, input G
 	if err != nil {
 		return GitIdentityInfo{}, err
 	}
-	if input.Upload {
-		if err := g.uploadGitHubKeys(ctx, identity); err != nil {
-			return GitIdentityInfo{}, g.undoGitHubKeyUpload(ctx, identity, err)
-		}
-		identity.Secret.KeyOnGitHub = true
-	}
-	if err := g.store.Credentials().InsertGitIdentity(ctx, identity); err != nil {
+	err = g.withGitIdentityWriter(ctx, func(creds state.Credentials, _ bool) error {
 		if input.Upload {
-			err = g.undoGitHubKeyUpload(ctx, identity, err)
+			if err := g.uploadGitHubKeys(ctx, identity); err != nil {
+				return g.undoGitHubKeyUpload(ctx, identity, err)
+			}
+			identity.Secret.KeyOnGitHub = true
 		}
+		if err := creds.InsertGitIdentity(ctx, identity); err != nil {
+			if input.Upload {
+				err = g.undoGitHubKeyUpload(ctx, identity, err)
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return GitIdentityInfo{}, err
 	}
 	return publicGitIdentity(identity, 0), nil
@@ -162,7 +168,7 @@ func (g *Gateway) ReplaceGitIdentityKey(ctx context.Context, account, id string)
 	if err != nil {
 		return err
 	}
-	return g.store.Credentials().UpdateGitIdentitySecret(ctx, account, id, func(secret *state.GitIdentitySecret) error {
+	return g.updateGitIdentitySecret(ctx, account, id, func(secret *state.GitIdentitySecret) error {
 		secret.SSHPrivate, secret.SSHPublic, secret.KeyOnGitHub = private, public, false
 		return nil
 	})
@@ -255,7 +261,7 @@ func gitIdentityOrigin(ctx context.Context, dir string) string {
 
 func (g *Gateway) gitIdentityRemote(ctx context.Context, account, dir string) (string, error) {
 	origin := gitIdentityOrigin(ctx, dir)
-	identities, err := g.store.Credentials().GitIdentities(ctx, account)
+	identities, err := g.store.Credentials().GitIdentitiesMetadata(ctx, account)
 	if err != nil {
 		return "", err
 	}
@@ -378,8 +384,8 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 	if account == "" {
 		return resolved, empty, nil
 	}
-	creds := g.store.Credentials()
-	identities, err := creds.GitIdentities(ctx, account)
+	creds := g.gitCredentials()
+	identities, err := creds.GitIdentitiesMetadata(ctx, account)
 	if err != nil {
 		return resolved, empty, err
 	}
@@ -423,7 +429,11 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 			resolved.Identity, resolved.Via, resolved.Target = b.IdentityID, b.Scope, b.Target
 		} else if path, github := strings.CutPrefix(resolved.Remote, "github.com/"); github {
 			owner, _, _ := strings.Cut(path, "/")
-			if identity := g.gitIdentityForGitHubOwner(ctx, identities, owner, alias); identity.ID != "" {
+			githubIdentities, err := creds.GitIdentities(ctx, account)
+			if err != nil {
+				return resolved, empty, err
+			}
+			if identity := g.gitIdentityForGitHubOwner(ctx, githubIdentities, owner, alias); identity.ID != "" {
 				resolved.Identity, resolved.Via, resolved.Target = identity.ID, "github", owner
 				return resolved, identity, nil
 			}
@@ -440,7 +450,11 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 	}
 	for _, identity := range identities {
 		if identity.ID == resolved.Identity {
-			return resolved, identity, nil
+			loaded, err := creds.GitIdentity(ctx, account, identity.ID)
+			if !errors.Is(err, sql.ErrNoRows) {
+				return resolved, loaded, err
+			}
+			break
 		}
 	}
 	if resolved.Via == "default" {
@@ -530,7 +544,7 @@ func (g *Gateway) validateGitIdentityOverride(ctx context.Context, actor session
 	if !actor.HasAccount() || !g.accountEnabled(ctx, actor.User) {
 		return gitIdentityInputError("an enabled account is required to select a git identity")
 	}
-	_, err := g.store.Credentials().GitIdentity(ctx, actor.User, *override)
+	_, err := g.store.Credentials().GitIdentityMetadata(ctx, actor.User, *override)
 	if errors.Is(err, sql.ErrNoRows) {
 		return gitIdentityInputError("git identity unavailable for this account")
 	}

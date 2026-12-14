@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 )
 
 // GitIdentity is an account's Git author and sign-in. Its secret is one renewed replication cell.
@@ -12,6 +13,7 @@ type GitIdentity struct {
 	ID, Account, Label, Name, Email, CreatedNode string
 	CreatedAt                                    int64
 	Secret                                       GitIdentitySecret `json:"-"`
+	Sealed, Connected                            bool              `json:"-"`
 }
 
 type GitIdentitySecret struct {
@@ -41,31 +43,82 @@ type GitIdentityBinding struct {
 	IdentityID string `json:"identity"`
 }
 
-const gitIdentityColumns = "id,account,label,name,email,created_node,created_at,secret"
+const gitIdentityFields = "id,account,label,name,email,created_node,created_at"
+const gitIdentityColumns = gitIdentityFields + ",secret"
+const gitIdentitySealed = "CASE WHEN json_valid(secret) THEN json_type(secret,'$.seal_format') IS NOT NULL ELSE 0 END"
+const gitIdentitySelect = gitIdentityColumns + "," + gitIdentitySealed + ",0"
+const gitHubToken = "coalesce(secret->>'gh_token','')"
+const gitHubConnected = "CASE WHEN (" + gitIdentitySealed + ") THEN coalesce(secret->>'gh_connected',0) ELSE " +
+	gitHubToken + "<>'' AND instr(" + gitHubToken + ",char(0))=0 AND instr(" + gitHubToken + ",char(10))=0 AND instr(" + gitHubToken + ",char(13))=0 END"
+const gitIdentityMetadataSelect = gitIdentityFields + `,json_object(
+ 'ssh_public',secret->'$.ssh_public','gh_login',secret->'$.gh_login','gh_verified_emails',secret->'$.gh_verified_emails',
+ 'gh_noreply',secret->'$.gh_noreply','gh_scopes',secret->'$.gh_scopes','gh_ssh_aliases',secret->'$.gh_ssh_aliases',
+ 'key_on_github',secret->'$.key_on_github','generation',secret->'$.generation'),` + gitIdentitySealed + "," + gitHubConnected
 
-func scanGitIdentity(row interface{ Scan(...any) error }) (GitIdentity, error) {
+// GitIdentityCodec bridges the gateway's local Vault into this repository.
+// A Seal callback is supplied only from inside a write fence.
+type GitIdentityCodec struct {
+	Open func(account, id string, cell []byte) (GitIdentitySecret, error)
+	Seal func(account, id string, previous []byte, next GitIdentitySecret) ([]byte, error)
+}
+
+func (c Credentials) WithGitIdentityCodec(codec GitIdentityCodec) Credentials {
+	c.gitCodec = codec
+	return c
+}
+
+func (c Credentials) scanGitIdentity(row interface{ Scan(...any) error }, metadataOnly bool) (GitIdentity, []byte, error) {
 	var identity GitIdentity
-	var secret string
-	err := row.Scan(&identity.ID, &identity.Account, &identity.Label, &identity.Name, &identity.Email, &identity.CreatedNode, &identity.CreatedAt, &secret)
-	if err == nil && json.Unmarshal([]byte(secret), &identity.Secret) != nil {
-		err = errors.New("unreadable git identity secret")
+	var secret []byte
+	if err := row.Scan(&identity.ID, &identity.Account, &identity.Label, &identity.Name, &identity.Email, &identity.CreatedNode, &identity.CreatedAt, &secret, &identity.Sealed, &identity.Connected); err != nil {
+		return identity, nil, err
 	}
-	return identity, err
+	if identity.Sealed && !metadataOnly {
+		if c.gitCodec.Open == nil {
+			return identity, nil, errors.New("sealed git identity requires a Vault reader")
+		}
+		var err error
+		identity.Secret, err = c.gitCodec.Open(identity.Account, identity.ID, secret)
+		return identity, secret, err
+	}
+	if json.Unmarshal(secret, &identity.Secret) != nil {
+		return identity, nil, errors.New("unreadable git identity secret")
+	}
+	return identity, secret, nil
 }
 
 func (c Credentials) GitIdentity(ctx context.Context, account, id string) (GitIdentity, error) {
-	return scanGitIdentity(c.s.Reader.QueryRowContext(ctx, "SELECT "+gitIdentityColumns+" FROM git_identities WHERE account=? AND id=?", account, id))
+	identity, _, err := c.scanGitIdentity(c.s.Reader.QueryRowContext(ctx, "SELECT "+gitIdentitySelect+" FROM git_identities WHERE account=? AND id=?", account, id), false)
+	return identity, err
 }
 
 func (c Credentials) GitIdentities(ctx context.Context, account string) ([]GitIdentity, error) {
-	rows, err := c.s.Reader.QueryContext(ctx, "SELECT "+gitIdentityColumns+" FROM git_identities WHERE account=? ORDER BY created_at,id", account)
+	return c.gitIdentities(ctx, account, false)
+}
+
+// GitIdentityMetadata and GitIdentitiesMetadata read public fields without needing the key.
+func (c Credentials) GitIdentityMetadata(ctx context.Context, account, id string) (GitIdentity, error) {
+	identity, _, err := c.scanGitIdentity(c.s.Reader.QueryRowContext(ctx, "SELECT "+gitIdentityMetadataSelect+" FROM git_identities WHERE account=? AND id=?", account, id), true)
+	return identity, err
+}
+
+func (c Credentials) GitIdentitiesMetadata(ctx context.Context, account string) ([]GitIdentity, error) {
+	return c.gitIdentities(ctx, account, true)
+}
+
+func (c Credentials) gitIdentities(ctx context.Context, account string, metadataOnly bool) ([]GitIdentity, error) {
+	columns := gitIdentitySelect
+	if metadataOnly {
+		columns = gitIdentityMetadataSelect
+	}
+	rows, err := c.s.Reader.QueryContext(ctx, "SELECT "+columns+" FROM git_identities WHERE account=? ORDER BY created_at,id", account)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []GitIdentity{}
 	for rows.Next() {
-		identity, err := scanGitIdentity(rows)
+		identity, _, err := c.scanGitIdentity(rows, metadataOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +156,8 @@ type GitHubIdentityInfo struct {
 
 func (c Credentials) ConnectedGitHubIdentities(ctx context.Context, account string) ([]GitHubIdentityInfo, error) {
 	rows, err := c.s.Reader.QueryContext(ctx, `SELECT id,label,coalesce(secret->>'gh_login',''),coalesce(secret->'gh_scopes','[]')
-		FROM git_identities WHERE account=?1 AND coalesce(secret->>'gh_token','')<>''
+		FROM git_identities WHERE account=?1 AND (CASE WHEN (`+gitIdentitySealed+`)
+		THEN coalesce(secret->>'gh_connected',0) ELSE `+gitHubToken+`<>'' END)
 		AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id`, account)
 	if err != nil {
 		return nil, err
@@ -125,13 +179,19 @@ func (c Credentials) ConnectedGitHubIdentities(ctx context.Context, account stri
 }
 
 func (c Credentials) InsertGitIdentity(ctx context.Context, identity GitIdentity) error {
-	return insertGitIdentity(ctx, c.s.DB, identity)
+	return c.insertGitIdentity(ctx, c.s.DB, identity)
 }
 
-func insertGitIdentity(ctx context.Context, db interface {
+func (c Credentials) insertGitIdentity(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, identity GitIdentity) error {
-	secret, err := json.Marshal(identity.Secret)
+	var secret []byte
+	var err error
+	if c.gitCodec.Seal != nil {
+		secret, err = c.gitCodec.Seal(identity.Account, identity.ID, nil, identity.Secret)
+	} else {
+		secret, err = json.Marshal(identity.Secret)
+	}
 	if err != nil {
 		return err
 	}
@@ -148,7 +208,7 @@ func (c Credentials) ImportGitIdentities(ctx context.Context, identities []GitId
 			err := tx.QueryRowContext(ctx, "SELECT id FROM git_identities WHERE account=? AND lower(email)=lower(?) ORDER BY created_at,id LIMIT 1", identity.Account, identity.Email).Scan(&existing)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
-				if err := insertGitIdentity(ctx, tx, identity); err != nil {
+				if err := c.insertGitIdentity(ctx, tx, identity); err != nil {
 					return err
 				}
 			case err != nil:
@@ -177,16 +237,27 @@ func (c Credentials) UpdateGitIdentity(ctx context.Context, account, id string, 
 // UpdateGitIdentitySecret applies a local edit to the current secret and advances its generation.
 func (c Credentials) UpdateGitIdentitySecret(ctx context.Context, account, id string, edit func(*GitIdentitySecret) error) error {
 	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
-		row, err := scanGitIdentity(tx.QueryRowContext(ctx, "SELECT "+gitIdentityColumns+" FROM git_identities WHERE account=? AND id=?", account, id))
+		row, cell, err := c.scanGitIdentity(tx.QueryRowContext(ctx, "SELECT "+gitIdentitySelect+" FROM git_identities WHERE account=? AND id=?", account, id), false)
 		if err != nil {
 			return err
 		}
+		if row.Sealed && c.gitCodec.Seal == nil {
+			return errors.New("sealed git identity requires a mesh write fence")
+		}
 		generation := row.Secret.Generation
+		if generation == math.MaxInt64 {
+			return errors.New("git identity generation exhausted")
+		}
 		if err := edit(&row.Secret); err != nil {
 			return err
 		}
 		row.Secret.Generation = generation + 1
-		body, err := json.Marshal(row.Secret)
+		var body []byte
+		if row.Sealed {
+			body, err = c.gitCodec.Seal(account, id, cell, row.Secret)
+		} else {
+			body, err = json.Marshal(row.Secret)
+		}
 		if err != nil {
 			return err
 		}

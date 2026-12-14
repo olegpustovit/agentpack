@@ -190,7 +190,7 @@ func (g *Gateway) gitHubIdentityFor(ctx context.Context, account, id string) (st
 	if id == "" {
 		return state.GitIdentity{}, gitHubInputError("account is required")
 	}
-	identity, err := g.store.Credentials().GitIdentity(ctx, account, id)
+	identity, err := g.gitCredentials().GitIdentity(ctx, account, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return state.GitIdentity{}, errGitHubIdentityMissing
 	}
@@ -297,7 +297,7 @@ func (g *Gateway) serveGitHubAccounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := g.store.Credentials().GitIdentities(r.Context(), account)
+	rows, err := g.gitCredentials().GitIdentities(r.Context(), account)
 	if err != nil {
 		writeGitHubError(w, r, err)
 		return

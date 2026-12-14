@@ -298,7 +298,7 @@ func (g *Gateway) attachGitHubLogin(w http.ResponseWriter, r *http.Request, acco
 	if err == nil {
 		id := r.PathValue("id")
 		defer g.lockGitIdentityKey(id)()
-		err = g.store.Credentials().UpdateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
+		err = g.updateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
 			login.attach(secret)
 			return nil
 		})
@@ -377,20 +377,24 @@ func (g *Gateway) uploadGitIdentityKeys(w http.ResponseWriter, r *http.Request, 
 }
 
 func (g *Gateway) publishGitIdentityKeys(ctx context.Context, account, id string) error {
-	creds := g.store.Credentials()
-	identity, err := creds.GitIdentity(ctx, account, id)
-	if err != nil {
-		return err
-	}
-	if err := g.uploadGitHubKeys(ctx, identity); err != nil {
-		return err
-	}
-	return creds.UpdateGitIdentitySecret(ctx, account, id, func(secret *state.GitIdentitySecret) error {
-		if secret.SSHPublic != identity.Secret.SSHPublic || secret.GHToken != identity.Secret.GHToken {
-			return gitIdentityInputError("the identity changed during upload; retry with the current key")
+	return g.withGitIdentityWriter(ctx, func(creds state.Credentials, fenced bool) error {
+		identity, err := creds.GitIdentity(ctx, account, id)
+		if err != nil {
+			return err
 		}
-		secret.KeyOnGitHub = true
-		return nil
+		if identity.Sealed && !fenced {
+			return errVaultWriteFence
+		}
+		if err := g.uploadGitHubKeys(ctx, identity); err != nil {
+			return err
+		}
+		return creds.UpdateGitIdentitySecret(ctx, account, id, func(secret *state.GitIdentitySecret) error {
+			if secret.SSHPublic != identity.Secret.SSHPublic || secret.GHToken != identity.Secret.GHToken {
+				return gitIdentityInputError("the identity changed during upload; retry with the current key")
+			}
+			secret.KeyOnGitHub = true
+			return nil
+		})
 	})
 }
 

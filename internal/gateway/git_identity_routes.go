@@ -44,7 +44,7 @@ func publicGitIdentity(row state.GitIdentity, uses int) GitIdentityInfo {
 	if row.Secret.GHLogin != "" {
 		info.GitHub = &gitIdentityGitHubInfo{
 			Login: row.Secret.GHLogin, VerifiedEmails: append([]string{}, row.Secret.GHVerifiedEmails...), Noreply: row.Secret.GHNoreply,
-			Connected: validGitHubToken(row.Secret.GHToken), Scopes: row.Secret.GHScopes,
+			Connected: row.Connected || validGitHubToken(row.Secret.GHToken), Scopes: row.Secret.GHScopes,
 		}
 	}
 	info.GitHubSSHAliases = row.Secret.GHSSHAliases
@@ -112,7 +112,7 @@ func writeGitIdentityMutation(w http.ResponseWriter, r *http.Request, err error)
 
 func (g *Gateway) listGitIdentities(w http.ResponseWriter, r *http.Request, account string) {
 	ctx, creds := r.Context(), g.store.Credentials()
-	rows, err := creds.GitIdentities(ctx, account)
+	rows, err := creds.GitIdentitiesMetadata(ctx, account)
 	if err != nil {
 		gitIdentityFailure(w, r, err)
 		return
@@ -195,7 +195,7 @@ func (g *Gateway) updateGitIdentity(w http.ResponseWriter, r *http.Request, acco
 func (g *Gateway) disconnectGitHubIdentity(w http.ResponseWriter, r *http.Request, account string) {
 	id := r.PathValue("id")
 	defer g.lockGitIdentityKey(id)()
-	writeGitIdentityMutation(w, r, g.store.Credentials().UpdateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
+	writeGitIdentityMutation(w, r, g.updateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
 		secret.GHToken, secret.GHScopes = "", nil
 		return nil
 	}))
@@ -223,7 +223,7 @@ func (g *Gateway) setGitHubSSHAliases(w http.ResponseWriter, r *http.Request, ac
 	slices.Sort(input.Aliases)
 	id := r.PathValue("id")
 	defer g.lockGitIdentityKey(id)()
-	writeGitIdentityMutation(w, r, g.store.Credentials().UpdateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
+	writeGitIdentityMutation(w, r, g.updateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
 		secret.GHSSHAliases = slices.Compact(input.Aliases)
 		return nil
 	}))
@@ -234,7 +234,7 @@ func (g *Gateway) deleteGitIdentity(w http.ResponseWriter, r *http.Request, acco
 	defer g.lockGitIdentityKey(id)()
 	creds := g.store.Credentials()
 	if r.URL.Query().Get("remove_github_key") == "true" {
-		identity, err := creds.GitIdentity(ctx, account, id)
+		identity, err := g.gitCredentials().GitIdentity(ctx, account, id)
 		if err == nil {
 			err = g.removeGitHubKeys(ctx, identity)
 		}
@@ -270,7 +270,7 @@ func (g *Gateway) replaceGitIdentityKey(w http.ResponseWriter, r *http.Request, 
 	ctx, id := r.Context(), r.PathValue("id")
 	defer g.lockGitIdentityKey(id)()
 	if input.Upload {
-		identity, err := g.store.Credentials().GitIdentity(ctx, account, id)
+		identity, err := g.gitCredentials().GitIdentity(ctx, account, id)
 		if err == nil && identity.Secret.GHToken == "" {
 			err = gitIdentityInputError("attach a GitHub login before uploading an SSH key")
 		}

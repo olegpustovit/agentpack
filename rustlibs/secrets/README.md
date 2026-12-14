@@ -57,6 +57,19 @@ other nodes' local files in place and requiring explicit sign-in to share again.
 Provider refresh and logout on a sealed row require the write fence before the
 provider call. Existing legacy rows keep their representation.
 
+## Git identity storage
+
+A sealed Git identity retains the existing renewed git_identities.secret cell.
+Its clear generation still decides replication conflicts. Its separate seal
+revision authenticates the payload with the owning account and identity ID.
+SSH private keys and GitHub tokens are inside the envelope. Git author and
+selection settings, SSH public keys, and GitHub connection metadata remain
+available without the key. Secret edits, key uploads, and imports can use the
+same write fence as MCP and agent sign-ins. Updating a sealed Git identity
+requires that fence, including during Go rollback. Existing legacy Git
+identities keep their representation, and deleting an identity uses the
+existing tombstone and binding cleanup.
+
 ## Staged mesh readiness
 
 Set AGENTPACK_STAGE_VAULT_READINESS=1 in the gateway process to advertise its
@@ -91,7 +104,7 @@ that history to an enrolled peer. This must cover relays, origin logs, and
 delayed transfer chunks, even after the corresponding credential was deleted.
 Older gateways may still sync legacy state before activation. The staged check
 leaves enrollment, replication serving, and sealed writes on their existing
-production behavior. Git identities retain legacy storage.
+production behavior.
 
 ## RustCrypto dependency exception
 

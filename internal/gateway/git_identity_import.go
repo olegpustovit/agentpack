@@ -352,5 +352,7 @@ func (g *Gateway) importGitIdentities(w http.ResponseWriter, r *http.Request, ac
 		badRequest(w, "the default must be one of the imported emails")
 		return
 	}
-	writeGitIdentityMutation(w, r, g.store.Credentials().ImportGitIdentities(ctx, identities, defaultEmail))
+	writeGitIdentityMutation(w, r, g.withGitIdentityWriter(ctx, func(creds state.Credentials, _ bool) error {
+		return creds.ImportGitIdentities(ctx, identities, defaultEmail)
+	}))
 }
