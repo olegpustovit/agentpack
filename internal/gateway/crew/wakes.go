@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -30,7 +31,7 @@ type WakeScheduler struct {
 	Clock       func() time.Time
 	HTTPClient  *http.Client
 	GitHubURL   string
-	GitHubToken func(context.Context, string, state.CrewWakeSchedule) (string, error)
+	GitHubToken func(context.Context, string, state.CrewWakeSchedule) (native.GitHubToken, error)
 	CaughtUp    func() bool
 	init        sync.Once
 	changed     chan struct{}

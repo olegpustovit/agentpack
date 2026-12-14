@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -40,11 +41,11 @@ func TestWakeCIPollsOnlyStateChanges(t *testing.T) {
 	defer server.Close()
 	spec := state.CrewWakeSchedule{ProjectKey: "github.com/owner/project", Repo: "owner/project", Branch: "topic/work"}
 	s.HTTPClient, s.GitHubURL = server.Client(), server.URL
-	s.GitHubToken = func(_ context.Context, account string, got state.CrewWakeSchedule) (string, error) {
+	s.GitHubToken = func(_ context.Context, account string, got state.CrewWakeSchedule) (native.GitHubToken, error) {
 		if account != wakeOwner || got != spec {
 			t.Fatalf("token scope: %q %+v", account, got)
 		}
-		return "test-token", nil
+		return native.NewGitHubToken("test-token"), nil
 	}
 	w := createWake(t, s, a, thread, "ci", spec)
 	tickWake(t, s)

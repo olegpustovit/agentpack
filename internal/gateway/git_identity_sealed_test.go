@@ -18,6 +18,15 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
+func TestSealedGitHubCloneDelivery(t *testing.T) {
+	checkGitHubCloneDelivery(t, func(g *Gateway) {
+		provisionVaultFixture(t, g.options.Home, [32]byte{53, 78})
+		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+			return write()
+		}
+	})
+}
+
 func TestSealedGitIdentityReplication(t *testing.T) {
 	ctx := t.Context()
 	source, sourceHome := startCredentialGateway(t)

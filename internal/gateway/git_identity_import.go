@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -89,7 +90,7 @@ func (g *Gateway) scanGitIdentities(w http.ResponseWriter, r *http.Request, _ st
 		} else {
 			obs.From(ctx).Fail(errors.New("GitHub CLI returned an invalid machine login"))
 		}
-	} else if !errors.Is(err, errGitHubCLIUnavailable) {
+	} else if !errors.Is(err, native.ErrGitHubCLIUnavailable) {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 4 { // gh uses 4 when authentication is required
 			obs.From(ctx).Fail(err)

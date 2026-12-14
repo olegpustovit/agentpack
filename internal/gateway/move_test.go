@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -181,7 +182,7 @@ func TestMoveReusesCheckoutWhenSourceAliasIsUnknownLocally(t *testing.T) {
 	}
 	got, fromBundle, err := g.moveProject(t.Context(), moveOffer{
 		Origin: "git@source-only-alias:acme/tool.git", OriginKey: "github.com/acme/tool", Name: "tool",
-	}, "")
+	}, native.GitHubToken{})
 	if err != nil || filepath.Clean(got) != filepath.Clean(main) || fromBundle {
 		t.Fatalf("move reused %q, want %q (%v)", got, main, err)
 	}
@@ -196,15 +197,15 @@ func TestMoveUsesTheAccountsSavedGitHubIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	offer := moveOffer{ID: "session-token", Origin: "https://github.com/octo/private.git"}
-	if got, err := p.b.moveGitHubToken(ctx, p.aID, testBrowserEmail, offer); got != token || err != nil {
-		t.Fatalf("saved account token selected: %t, %v", got == token, err)
+	if got, err := p.b.moveGitHubToken(ctx, p.aID, testBrowserEmail, offer); got.Digest() != native.NewGitHubToken(token).Digest() || err != nil {
+		t.Fatalf("saved account token selected: %t, %v", got.Digest() == native.NewGitHubToken(token).Digest(), err)
 	}
-	if got, err := p.b.moveGitHubToken(ctx, p.aID, "other@example.com", offer); got != "" || err != nil {
-		t.Fatalf("other account received a token: %t, %v", got != "", err)
+	if got, err := p.b.moveGitHubToken(ctx, p.aID, "other@example.com", offer); got.Valid() || err != nil {
+		t.Fatalf("other account received a token: %t, %v", got.Valid(), err)
 	}
 	offer.Origin = "https://github.example.com/octo/private.git"
-	if got, err := p.b.moveGitHubToken(ctx, p.aID, testBrowserEmail, offer); got != "" || err != nil {
-		t.Fatalf("other host received a token: %t, %v", got != "", err)
+	if got, err := p.b.moveGitHubToken(ctx, p.aID, testBrowserEmail, offer); got.Valid() || err != nil {
+		t.Fatalf("other host received a token: %t, %v", got.Valid(), err)
 	}
 }
 

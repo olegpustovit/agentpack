@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -15,10 +16,10 @@ func (g *Gateway) crewWakeScheduler() *crew.WakeScheduler {
 	return &crew.WakeScheduler{Store: g.store, Clock: g.wallNow, HTTPClient: gitHubHTTPClient, GitHubURL: g.gitHubBaseURL(), GitHubToken: g.crewWakeGitHubToken, CaughtUp: g.CrewCaughtUp}
 }
 
-func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, spec state.CrewWakeSchedule) (string, error) {
+func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, spec state.CrewWakeSchedule) (native.GitHubToken, error) {
 	var email string
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0", incarnation).Scan(&email); err != nil {
-		return "", err
+		return native.GitHubToken{}, err
 	}
 	var directory, node string
 	// A project may have no checkout on the thread owner. Match folder bindings using account-owned
@@ -27,12 +28,12 @@ func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, s
  FROM sessions WHERE owner_email=? AND CASE WHEN json_valid(started_by) THEN json_extract(started_by,'$.incarnation') END=?
  AND project_key=? AND transport<>'shell' ORDER BY node_id=`+state.LocalNodeSQL+` DESC,last_used DESC,id LIMIT 1`, email, incarnation, spec.ProjectKey).Scan(&directory, &node)
 	if err != nil {
-		return "", err
+		return native.GitHubToken{}, err
 	}
 	creds := g.store.Credentials()
 	bindings, err := creds.GitIdentityBindings(ctx, email)
 	if err != nil {
-		return "", err
+		return native.GitHubToken{}, err
 	}
 	// The canonical project key folds GitHub names, while existing binding targets preserve case.
 	bindings = slices.Clone(bindings)
@@ -46,12 +47,12 @@ func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, s
 	if binding.Scope == "" {
 		id, err = creds.GitIdentityDefault(ctx, email)
 		if err != nil {
-			return "", err
+			return native.GitHubToken{}, err
 		}
 	}
 	if id == "" {
-		return "", errors.New("project Git identity unavailable")
+		return native.GitHubToken{}, errors.New("project Git identity unavailable")
 	}
 	identity, err := g.gitHubIdentityFor(ctx, email, id)
-	return identity.Secret.GHToken, err
+	return identity.Material.Token, err
 }

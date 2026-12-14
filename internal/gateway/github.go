@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -188,19 +187,19 @@ func (g *Gateway) gitHubCallerAccount(w http.ResponseWriter, r *http.Request) (s
 	return account, true
 }
 
-func (g *Gateway) gitHubIdentityFor(ctx context.Context, account, id string) (state.GitIdentity, error) {
+func (g *Gateway) gitHubIdentityFor(ctx context.Context, account, id string) (state.GitIdentityDelivery, error) {
 	if id == "" {
-		return state.GitIdentity{}, gitHubInputError("account is required")
+		return state.GitIdentityDelivery{}, gitHubInputError("account is required")
 	}
-	identity, err := g.gitCredentials().GitIdentity(ctx, account, id)
+	identity, err := g.store.Credentials().GitIdentityForDelivery(ctx, account, id, g.gitIdentityDeliveryReader(account))
 	if errors.Is(err, sql.ErrNoRows) {
-		return state.GitIdentity{}, errGitHubIdentityMissing
+		return state.GitIdentityDelivery{}, errGitHubIdentityMissing
 	}
 	if err != nil {
-		return state.GitIdentity{}, err
+		return state.GitIdentityDelivery{}, err
 	}
-	if !validGitHubToken(identity.Secret.GHToken) {
-		return state.GitIdentity{}, gitHubInputError("git identity has no GitHub token")
+	if !identity.Material.Token.Valid() {
+		return state.GitIdentityDelivery{}, gitHubInputError("git identity has no GitHub token")
 	}
 	return identity, nil
 }
@@ -228,15 +227,11 @@ func writeGitHubError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func redactToken(value, token string) string {
-	return fmt.Sprint(obs.Redact(native.NewGitHubToken(token).Redact(value)))
+func redactToken(value string, token native.GitHubToken) string {
+	return fmt.Sprint(obs.Redact(token.Redact(value)))
 }
 
-func (g *Gateway) gitHubGet(ctx context.Context, token, path, operation string, out any) (http.Header, error) {
-	return g.gitHubGetAuthorized(ctx, native.NewGitHubToken(token), path, operation, out)
-}
-
-func (g *Gateway) gitHubGetAuthorized(ctx context.Context, token native.GitHubToken, path, operation string, out any) (http.Header, error) {
+func (g *Gateway) gitHubGet(ctx context.Context, token native.GitHubToken, path, operation string, out any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.gitHubBaseURL()+path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("GitHub could not %s: %w", operation, err)
@@ -251,13 +246,13 @@ func (g *Gateway) gitHubGetAuthorized(ctx context.Context, token native.GitHubTo
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return nil, fmt.Errorf("GitHub could not %s: %s", operation, fmt.Sprint(obs.Redact(token.Redact(err.Error()))))
+		return nil, fmt.Errorf("GitHub could not %s: %s", operation, redactToken(err.Error(), token))
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, gitHubMaxBodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("GitHub could not %s: %s", operation, fmt.Sprint(obs.Redact(token.Redact(err.Error()))))
+		return nil, fmt.Errorf("GitHub could not %s: %s", operation, redactToken(err.Error(), token))
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		var payload struct {
@@ -268,7 +263,7 @@ func (g *Gateway) gitHubGetAuthorized(ctx context.Context, token native.GitHubTo
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return nil, &gitHubAPIError{status: resp.StatusCode, operation: operation, message: fmt.Sprint(obs.Redact(token.Redact(msg)))}
+		return nil, &gitHubAPIError{status: resp.StatusCode, operation: operation, message: redactToken(msg, token)}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return nil, fmt.Errorf("GitHub returned invalid data when attempting to %s", operation)
@@ -335,7 +330,7 @@ func (g *Gateway) gitHubOwners(ctx context.Context, id, login string, token nati
 		var user struct {
 			Login string `json:"login"`
 		}
-		if _, err := g.gitHubGetAuthorized(ctx, token, "/user", "read the GitHub user", &user); err == nil {
+		if _, err := g.gitHubGet(ctx, token, "/user", "read the GitHub user", &user); err == nil {
 			login = user.Login
 		} else if ctx.Err() == nil {
 			if event := obs.From(ctx); event != nil {
@@ -364,7 +359,7 @@ func (g *Gateway) gitHubOwners(ctx context.Context, id, login string, token nati
 		var orgs []struct {
 			Login string `json:"login"`
 		}
-		header, err := g.gitHubGetAuthorized(ctx, token, fmt.Sprintf("/user/orgs?per_page=100&page=%d", page), "list GitHub organizations", &orgs)
+		header, err := g.gitHubGet(ctx, token, fmt.Sprintf("/user/orgs?per_page=100&page=%d", page), "list GitHub organizations", &orgs)
 		if err != nil {
 			fetchErr = err
 			if ctx.Err() == nil {
@@ -429,9 +424,9 @@ func (g *Gateway) serveGitHubRepos(w http.ResponseWriter, r *http.Request) {
 	network.WriteJSON(w, result)
 }
 
-func (g *Gateway) gitHubRepos(ctx context.Context, identity state.GitIdentity, q, cursor string, startPage int) (gitHubReposResponse, error) {
-	token := identity.Secret.GHToken
-	key := gitHubRepoKey{identity: identity.ID, tokenHash: sha256.Sum256([]byte(token)), q: q, cursor: cursor}
+func (g *Gateway) gitHubRepos(ctx context.Context, identity state.GitIdentityDelivery, q, cursor string, startPage int) (gitHubReposResponse, error) {
+	token := identity.Material.Token
+	key := gitHubRepoKey{identity: identity.ID, tokenHash: token.Digest(), q: q, cursor: cursor}
 	now := g.wallNow()
 
 	g.gitHubCache.mu.Lock()
@@ -531,7 +526,7 @@ func (g *Gateway) serveGitHubBranches(w http.ResponseWriter, r *http.Request) {
 	var meta struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if _, err := g.gitHubGet(r.Context(), identity.Secret.GHToken, repoPath, "read repository metadata", &meta); err != nil {
+	if _, err := g.gitHubGet(r.Context(), identity.Material.Token, repoPath, "read repository metadata", &meta); err != nil {
 		writeGitHubError(w, r, err)
 		return
 	}
@@ -541,7 +536,7 @@ func (g *Gateway) serveGitHubBranches(w http.ResponseWriter, r *http.Request) {
 		var raw []struct {
 			Name string `json:"name"`
 		}
-		header, err := g.gitHubGet(r.Context(), identity.Secret.GHToken, fmt.Sprintf("%s/branches?per_page=100&page=%d", repoPath, page), "list repository branches", &raw)
+		header, err := g.gitHubGet(r.Context(), identity.Material.Token, fmt.Sprintf("%s/branches?per_page=100&page=%d", repoPath, page), "list repository branches", &raw)
 		if err != nil {
 			writeGitHubError(w, r, err)
 			return
@@ -575,44 +570,19 @@ func (g *Gateway) serveGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// gitHubGitEnv injects the token only for this one git invocation against expectedCloneURL's host,
-// via process-scoped GIT_CONFIG_* env vars so it never enters argv, ps, gitError.args or .git/config.
-func gitHubGitEnv(remoteURL, expectedCloneURL, token string) []string {
-	if !validGitHubToken(token) {
-		return nil
-	}
-	u, err := url.Parse(remoteURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil
-	}
-	expected, err := url.Parse(expectedCloneURL)
-	if err != nil || !strings.EqualFold(u.Scheme, expected.Scheme) || !strings.EqualFold(u.Host, expected.Host) {
-		return nil
-	}
-	prefix := u.Scheme + "://" + u.Host + "/"
-	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	return []string{
-		"GIT_CONFIG_COUNT=2",
-		"GIT_CONFIG_KEY_0=credential.helper",
-		"GIT_CONFIG_VALUE_0=",
-		"GIT_CONFIG_KEY_1=http." + prefix + ".extraHeader",
-		"GIT_CONFIG_VALUE_1=Authorization: Basic " + auth,
-	}
-}
-
-func (g *Gateway) gitHubStartIdentity(ctx context.Context, actor session.Actor, input chatStartRequest) (state.GitIdentity, error) {
+func (g *Gateway) gitHubStartIdentity(ctx context.Context, actor session.Actor, input chatStartRequest) (state.GitIdentityDelivery, error) {
 	gh := input.GitHub
 	if input.Resume != "" || input.AgentSessionID != "" {
-		return state.GitIdentity{}, errResumeOwnFolder
+		return state.GitIdentityDelivery{}, errResumeOwnFolder
 	}
 	if actor.Chat != "" || !actor.CanStartNewFolder() || !actor.HasAccount() || actor.User == "" {
-		return state.GitIdentity{}, errGitHubForbidden
+		return state.GitIdentityDelivery{}, errGitHubForbidden
 	}
 	if !validGitHubOwner(gh.Owner) || !validGitHubRepoName(gh.Name) {
-		return state.GitIdentity{}, gitHubInputError("valid GitHub owner and repository name are required")
+		return state.GitIdentityDelivery{}, gitHubInputError("valid GitHub owner and repository name are required")
 	}
 	if gh.Branch != "" && !validGitBranch(gh.Branch) {
-		return state.GitIdentity{}, gitHubInputError("invalid branch name")
+		return state.GitIdentityDelivery{}, gitHubInputError("invalid branch name")
 	}
 	return g.gitHubIdentityFor(ctx, actor.User, gh.Account)
 }
@@ -630,12 +600,12 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 		return &gitHubCheckoutError{errors.New("git is not installed on this machine")}
 	}
 	origin := g.cloneURLForGitHub(gh.Owner, gh.Name)
-	token := identity.Secret.GHToken
+	token := identity.Material.Token
 	var cloneArgs []string
 	if gh.Branch != "" {
 		cloneArgs = []string{"--branch", gh.Branch}
 	}
-	top, reuse, err := g.ensureProjectCheckout(ctx, origin, "", gh.Name, gitHubGitEnv(origin, origin, token), cloneArgs)
+	top, reuse, err := g.ensureProjectCheckout(ctx, origin, "", gh.Name, token, origin, cloneArgs)
 	if err != nil {
 		return &gitHubCheckoutError{errors.New(redactToken(err.Error(), token))}
 	}
@@ -664,10 +634,8 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 	return nil
 }
 
-func fetchGitHubBranch(ctx context.Context, top, expectedOrigin, token, branch string) error {
+func fetchGitHubBranch(ctx context.Context, top, expectedOrigin string, token native.GitHubToken, branch string) error {
 	remoteURL, _ := network.GitLine(ctx, top, "remote", "get-url", "origin")
-	env := gitHubGitEnv(remoteURL, expectedOrigin, token)
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	_, err := network.RunGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin", "--", refspec)
-	return err
+	return network.RunGitHub(ctx, gitSlowTimeout, top, token, remoteURL, expectedOrigin, "fetch", "--quiet", "origin", "--", refspec)
 }

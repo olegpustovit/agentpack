@@ -1,14 +1,19 @@
 package native
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,7 +22,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-// GitHubToken authorizes GitHub requests without exposing the stored token to the caller.
+// GitHubToken authorizes provider operations without exposing the stored token to the caller.
 type GitHubToken struct{ value string }
 
 func NewGitHubToken(value string) GitHubToken   { return GitHubToken{value: value} }
@@ -38,8 +43,87 @@ func (t GitHubToken) Redact(value string) string {
 	return strings.ReplaceAll(value, encoded, "[redacted]")
 }
 
-// Use supplies the token to an existing provider call outside agent delivery.
-func (t GitHubToken) Use(call func(string)) { call(t.value) }
+// RunGit scopes the credential to the expected host and keeps it out of argv and Git config.
+func (t GitHubToken) RunGit(command *exec.Cmd, remoteURL, expectedURL string) error {
+	if prefix := gitHubConfigScope(remoteURL, expectedURL); prefix != "" && t.Valid() {
+		auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + t.value))
+		env := command.Env
+		command.Env = append(slices.Clone(env), "GIT_CONFIG_COUNT=2",
+			"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
+			"GIT_CONFIG_KEY_1=http."+prefix+".extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic "+auth)
+		defer func() { command.Env = env }()
+	}
+	return command.Run()
+}
+
+func gitHubConfigScope(raw, expected string) string {
+	remote, err := url.Parse(raw)
+	if err != nil || (remote.Scheme != "http" && remote.Scheme != "https") || remote.Host == "" {
+		return ""
+	}
+	origin, err := url.Parse(expected)
+	if err != nil || !strings.EqualFold(remote.Scheme, origin.Scheme) || !strings.EqualFold(remote.Host, origin.Host) {
+		return ""
+	}
+	return remote.Scheme + "://" + remote.Host + "/"
+}
+
+// CanRunCLI reports whether a stored token can be passed as a process environment value.
+func (t GitHubToken) CanRunCLI() bool { return t.value != "" && !strings.ContainsRune(t.value, 0) }
+
+var ErrGitHubCLIUnavailable = errors.New("GitHub CLI is unavailable")
+
+func (t GitHubToken) ghCommand(ctx context.Context, exe, dir string, args ...string) (*exec.Cmd, error) {
+	if exe == "" {
+		var err error
+		exe, err = paths.LookPathForBackground("gh")
+		if err != nil {
+			return nil, ErrGitHubCLIUnavailable
+		}
+	}
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = append(os.Environ(), "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_DEBUG=")
+	if t.value != "" || dir != "" {
+		cmd.Env = append(cmd.Env, "GH_TOKEN="+t.value, "GITHUB_TOKEN=")
+	}
+	if dir != "" {
+		cmd.Env = append(cmd.Env, "GH_CONFIG_DIR="+dir)
+	}
+	return cmd, nil
+}
+
+func GitHubLoginCommand(ctx context.Context, exe, dir string, args ...string) (*exec.Cmd, error) {
+	return (GitHubToken{}).ghCommand(ctx, exe, dir, args...)
+}
+
+func (t GitHubToken) GHOutput(ctx context.Context, exe, dir, operation string, args ...string) ([]byte, error) {
+	cmd, err := t.ghCommand(ctx, exe, dir, args...)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = io.Discard
+	body, err := cmd.Output()
+	if err != nil {
+		// Command output and arguments can contain credentials.
+		return nil, fmt.Errorf("GitHub CLI could not %s: %w", operation, err)
+	}
+	return body, nil
+}
+
+func (t GitHubToken) PushPermission(ctx context.Context, exe, repo string) (*bool, error) {
+	body, err := t.GHOutput(ctx, exe, "", "check repository push permission", "api", "repos/"+repo, "--jq", ".permissions.push")
+	if err != nil {
+		return nil, err
+	}
+	switch strings.TrimSpace(string(body)) {
+	case "true":
+		return new(true), nil
+	case "false":
+		return new(false), nil
+	default:
+		return nil, errors.New("GitHub CLI returned unknown repository push permission")
+	}
+}
 
 type GitIdentityDelivery struct {
 	Login          string

@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,18 +21,17 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 var (
-	githubDeviceURL         = regexp.MustCompile("https://github[.]com/login/device\\b")
-	githubDeviceCode        = regexp.MustCompile("\\b[A-Z0-9]{4}-[A-Z0-9]{4}\\b")
-	gitHubScope             = regexp.MustCompile("^[a-z][a-z_:]{0,62}$")
-	githubLoginName         = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
-	errGitHubCLIUnavailable = errors.New("GitHub CLI is unavailable")
+	githubDeviceURL  = regexp.MustCompile("https://github[.]com/login/device\\b")
+	githubDeviceCode = regexp.MustCompile("\\b[A-Z0-9]{4}-[A-Z0-9]{4}\\b")
+	gitHubScope      = regexp.MustCompile("^[a-z][a-z_:]{0,62}$")
+	githubLoginName  = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 )
 
 type gitHubProfile struct {
@@ -52,37 +50,8 @@ type gitHubLogin struct {
 	scopes  []string
 }
 
-func (g *Gateway) ghCommand(ctx context.Context, token, dir string, args ...string) (*exec.Cmd, error) {
-	exe := g.ghBinary
-	if exe == "" {
-		var err error
-		exe, err = paths.LookPathForBackground("gh")
-		if err != nil {
-			return nil, errGitHubCLIUnavailable
-		}
-	}
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(), "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_DEBUG=")
-	if token != "" || dir != "" {
-		cmd.Env = append(cmd.Env, "GH_TOKEN="+token, "GITHUB_TOKEN=")
-	}
-	if dir != "" {
-		cmd.Env = append(cmd.Env, "GH_CONFIG_DIR="+dir)
-	}
-	return cmd, nil
-}
-
 func (g *Gateway) ghOutput(ctx context.Context, token, dir, operation string, args ...string) ([]byte, error) {
-	cmd, err := g.ghCommand(ctx, token, dir, args...)
-	if err != nil {
-		return nil, err
-	}
-	body, err := cmd.Output()
-	if err != nil {
-		// Command output and arguments can contain credentials.
-		return nil, fmt.Errorf("GitHub CLI could not %s: %w", operation, err)
-	}
-	return body, nil
+	return native.NewGitHubToken(token).GHOutput(ctx, g.ghBinary, dir, operation, args...)
 }
 
 func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, account string) {
@@ -130,7 +99,7 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 		}
 	}
 	// Keep the device flow and its token entirely out of the user's normal gh config and keychain.
-	cmd, err := g.ghCommand(context.Background(), "", dir, "auth", "login", "--hostname", "github.com", "--web",
+	cmd, err := native.GitHubLoginCommand(context.Background(), g.ghBinary, dir, "auth", "login", "--hostname", "github.com", "--web",
 		"--git-protocol", "ssh", "--skip-ssh-key", "--scopes", strings.Join(scopes, ","), "--insecure-storage")
 	if err != nil {
 		cleanup()

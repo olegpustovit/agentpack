@@ -570,7 +570,7 @@ func (g *Gateway) gitHubPushPermission(ctx context.Context, remote string, ident
 	cache := &g.gitPushPermissions
 	token := identity.Material.Token
 	repo, ok := strings.CutPrefix(strings.ToLower(remote), "github.com/")
-	if !ok {
+	if !ok || !token.CanRunCLI() {
 		return nil
 	}
 	key := gitPushPermissionKey{identity.ID, repo, token.Digest()}
@@ -581,30 +581,9 @@ func (g *Gateway) gitHubPushPermission(ctx context.Context, remote string, ident
 	if cached && now.Before(entry.expires) {
 		return entry.value
 	}
-	var answer *bool
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var body []byte
-	var err error
-	available := false
-	token.Use(func(value string) {
-		available = value != "" && !strings.ContainsRune(value, 0)
-		if available {
-			body, err = g.ghOutput(probeCtx, value, "", "check repository push permission", "api", "repos/"+repo, "--jq", ".permissions.push")
-		}
-	})
-	if !available {
-		return nil
-	}
-	if err == nil {
-		switch strings.TrimSpace(string(body)) {
-		case "true", "false":
-			value := strings.TrimSpace(string(body)) == "true"
-			answer = &value
-		default:
-			err = errors.New("GitHub CLI returned unknown repository push permission")
-		}
-	}
+	answer, err := token.PushPermission(probeCtx, g.ghBinary, repo)
 	if err != nil && ctx.Err() == nil {
 		if event := obs.From(ctx); event != nil {
 			event.Fail(err)
