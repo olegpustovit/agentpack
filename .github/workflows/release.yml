@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: error
 
   ui-browser:
-    needs: ui-only
+    needs: [ui-only]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
