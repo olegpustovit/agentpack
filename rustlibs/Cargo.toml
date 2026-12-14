@@ -9,6 +9,7 @@ members = [
   "harness_agy",
   "harness_omp",
   "harness_grok",
+  "harness_cursor",
   "codemode",
   "host",
   "tools/t",

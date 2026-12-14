@@ -56,8 +56,12 @@ func Login(string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	command := exec.Command(exe, "login")
-	command.Env = append(os.Environ(), "NO_OPEN_BROWSER=1")
+	plan := nativePlan(2)
+	if len(plan) != 2 {
+		plan = []string{"login", "NO_OPEN_BROWSER=1"}
+	}
+	command := exec.Command(exe, plan[0])
+	command.Env = append(os.Environ(), plan[1])
 	if runtime.GOOS == "darwin" {
 		command.Env = append(command.Env, fileCredentialStore)
 	}
