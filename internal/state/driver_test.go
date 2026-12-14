@@ -100,3 +100,37 @@ func TestStateCanceledBusyWriterReleasesConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStateRollbackReopensNativeDatabase(t *testing.T) {
+	if stateDBLibrary() == nil {
+		t.Skip("native runtime library unavailable")
+	}
+	home := t.TempDir()
+	write := func(id string) {
+		t.Helper()
+		store, err := Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if _, err := store.DB.Exec("INSERT INTO sessions(id,name) VALUES (?,?)", id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("native")
+	original := os.Getenv("AGENTPACK_IMPL_DB")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	write("go")
+	t.Setenv("AGENTPACK_IMPL_DB", original)
+	store, err := Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, id := range []string{"native", "go"} {
+		var name string
+		if err := store.Reader.QueryRow("SELECT name FROM sessions WHERE id=?", id).Scan(&name); err != nil || name != id {
+			t.Fatalf("session %q: name=%q err=%v", id, name, err)
+		}
+	}
+}

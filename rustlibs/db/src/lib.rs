@@ -418,8 +418,12 @@ unsafe fn statement_op(
             _ => return Err(sqlite_error(db)),
         },
         7 => {
-            // Step errors already reached the caller. Reset still succeeds in that case.
-            sqlite3_reset(stmt);
+            let rc = sqlite3_reset(stmt);
+            if rc != 0 {
+                let error = sqlite_error(db);
+                sqlite3_clear_bindings(stmt);
+                return Err(error);
+            }
             sqlite3_clear_bindings(stmt);
         }
         8 => {
