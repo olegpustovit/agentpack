@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/paths"
-	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 const daySchema = `
@@ -37,9 +37,15 @@ CREATE INDEX IF NOT EXISTS events_fingerprint ON events(fingerprint) WHERE finge
 CREATE INDEX IF NOT EXISTS events_session ON events(session_id) WHERE session_id IS NOT NULL;
 `
 
+// IssueState supplies the existing canonical connections used for issue maintenance.
+type IssueState struct {
+	Reader, Writer *sql.DB
+	Transaction    func(context.Context, func(*sql.Tx) error) error
+}
+
 type StoreOptions struct {
 	Metadata Metadata
-	State    *state.Store
+	State    *IssueState
 	// StateContext ends shared-state maintenance while the day log can still drain.
 	StateContext  context.Context
 	Now           func() time.Time
@@ -291,7 +297,7 @@ func (s *Store) openDay(ctx context.Context, day string) error {
 	if err := errors.Join(file.Chmod(0600), file.Close()); err != nil {
 		return err
 	}
-	db, err := state.OpenPlain(path, state.PlainOptions{})
+	db, err := sqlite.OpenPlain(path, sqlite.PlainOptions{})
 	if err != nil {
 		return err
 	}
@@ -370,7 +376,8 @@ func (s *Store) insertTx(ctx context.Context, events []Event) error {
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		node, err := s.options.State.NodeID(ctx)
+		var node string
+		err = s.options.State.Reader.QueryRowContext(ctx, "SELECT node_id FROM local_node WHERE id=1").Scan(&node)
 		if err != nil {
 			return err
 		}

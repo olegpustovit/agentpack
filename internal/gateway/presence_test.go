@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestPresenceChild(t *testing.T) {
@@ -180,7 +181,7 @@ func TestPresenceStorageFailureIsRecorded(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, g.origin.String()+"/api/local/sessions/session-test/presence", nil)
 	r.SetPathValue("id", "session-test")
 	r.Header.Set("Authorization", "Bearer "+g.local.Secret)
-	r = r.WithContext(obs.WithSink(r.Context(), queue, obs.BuildMetadata("test", network.LocalStateNode, "gateway")))
+	r = r.WithContext(obs.WithSink(r.Context(), queue, obs.BuildMetadata("test", network.LocalStateNode, "gateway", state.SchemaVersion())))
 	w := httptest.NewRecorder()
 	g.servePresence(w, r)
 	if w.Code != http.StatusInternalServerError || len(queue.Events) != 1 {

@@ -16,6 +16,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 const maxTracePageBytes = 1 << 20
@@ -118,12 +119,12 @@ func (g *Gateway) runLogForwarding(ctx context.Context) {
 	}
 	node, err := g.store.NodeID(ctx)
 	if err != nil {
-		_, event := obs.Start(obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, "", "gateway")), "logs.forward", "node identity")
+		_, event := obs.Start(obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, "", "gateway", state.SchemaVersion())), "logs.forward", "node identity")
 		event.Fail(err)
 		event.End()
 		return
 	}
-	ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway"))
+	ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway", state.SchemaVersion()))
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {

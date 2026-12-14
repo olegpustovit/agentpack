@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 type Filter struct {
@@ -32,7 +32,7 @@ func openLogFile(path string, writable bool) (*sql.DB, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("diagnostic database must be a regular file: %s", path)
 	}
-	return state.OpenPlain(path, state.PlainOptions{ReadOnly: !writable})
+	return sqlite.OpenPlain(path, sqlite.PlainOptions{ReadOnly: !writable})
 }
 
 func logDays(home string) ([]string, error) {

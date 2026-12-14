@@ -107,7 +107,7 @@ func TestConversationStoreFailureKeepsWorkerAndRedactsDiagnostics(t *testing.T) 
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	queue := obs.NewQueue()
-	ctx = obs.WithSink(ctx, queue, obs.BuildMetadata("test", LocalStateNode, "worker"))
+	ctx = obs.WithSink(ctx, queue, obs.BuildMetadata("test", LocalStateNode, "worker", state.SchemaVersion()))
 	log, err := NewConversationLog(ctx, store, id, cancel, nil)
 	if err != nil {
 		t.Fatal(err)

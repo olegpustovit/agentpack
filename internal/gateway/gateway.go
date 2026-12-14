@@ -196,7 +196,12 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	logs, err := obs.Open(options.Home, obs.StoreOptions{Metadata: obs.BuildMetadata(options.Version, nodeID, "gateway"), State: store, StateContext: ctx})
+	metadata := obs.BuildMetadata(options.Version, nodeID, "gateway", state.SchemaVersion())
+	logs, err := obs.Open(options.Home, obs.StoreOptions{
+		Metadata:     metadata,
+		State:        &obs.IssueState{Reader: store.Reader, Writer: store.DB, Transaction: store.WriteTransaction},
+		StateContext: ctx,
+	})
 	if err != nil {
 		return err
 	}
@@ -204,14 +209,14 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		cancel()
 		result = errors.Join(result, logs.Close())
 	}()
-	restoreDiagnostics := obs.SetDefault(logs, obs.BuildMetadata(options.Version, nodeID, "gateway"))
+	restoreDiagnostics := obs.SetDefault(logs, metadata)
 	defer restoreDiagnostics()
 	gateway := &Gateway{options: options, store: store, logs: logs, auth: auth, local: network.NodeRecord{Address: listener.Addr().String(), Secret: network.RandomToken()}, origin: origin, stop: cancel, done: ctx.Done(), archiveWake: make(chan struct{}, 1), signInWake: make(chan struct{}, 1)}
 	gateway.nodeIDCache.Store(nodeID)
 	gateway.syncSince.Store(gateway.wallNow().UnixNano())
 	defer func() { result = errors.Join(result, gateway.cleanStateTransfers(time.Time{})) }()
 	// Every startup step and background loop below records its failures.
-	ctx = obs.WithSink(obs.Untraced(ctx), logs, obs.BuildMetadata(options.Version, nodeID, "gateway"))
+	ctx = obs.WithSink(obs.Untraced(ctx), logs, metadata)
 	if err := gateway.loadPublic(ctx); err != nil {
 		return err
 	}
@@ -408,7 +413,7 @@ func (g *Gateway) buildHandler() http.Handler {
 	if g.logs != nil {
 		sink = g.logs
 	}
-	return observeHTTP(mux.mux, secured, sink, obs.BuildMetadata(g.options.Version, nodeID, "gateway"))
+	return observeHTTP(mux.mux, secured, sink, obs.BuildMetadata(g.options.Version, nodeID, "gateway", state.SchemaVersion()))
 }
 
 // routes binds every handler to its routeTable row.

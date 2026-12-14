@@ -146,7 +146,7 @@ func (g *Gateway) telemetry(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "gateway state unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		metadata := obs.BuildMetadata(g.options.Version, nodeID, "ui")
+		metadata := obs.BuildMetadata(g.options.Version, nodeID, "ui", state.SchemaVersion())
 		for _, input := range batch.Events {
 			// The upload's HTTP span is separate from the original browser failure.
 			ctx := obs.WithSink(obs.WithTrace(context.Background(), input.Traceparent), g.logs, metadata)
@@ -258,7 +258,7 @@ func (g *Gateway) readUIUsage(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) runUIUsagePrune(ctx context.Context, interval time.Duration) {
 	if g.logs != nil {
 		node, _ := g.store.NodeID(ctx)
-		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway"))
+		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway", state.SchemaVersion()))
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

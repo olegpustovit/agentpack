@@ -26,6 +26,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 const opus = "claude-opus-5-5"
@@ -244,7 +245,7 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if spool, openErr := obs.OpenSpool(home, obs.SpoolOptions{Proc: "codemode-ab"}); openErr == nil {
-			_, event := obs.Start(obs.WithSink(context.Background(), spool, obs.BuildMetadata("", "local", "evaluation")), "evaluation", "codemode_ab")
+			_, event := obs.Start(obs.WithSink(context.Background(), spool, obs.BuildMetadata("", "local", "evaluation", state.SchemaVersion())), "evaluation", "codemode_ab")
 			event.Fail(errors.New("code mode benchmark failed"))
 			event.End()
 			_ = spool.Close()

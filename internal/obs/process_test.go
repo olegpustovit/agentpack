@@ -33,7 +33,7 @@ func TestGoRecordsAndRethrowsPanic(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
-		SetDefault(spool, BuildMetadata("test", "node", "gateway"))
+		SetDefault(spool, BuildMetadata("test", "node", "gateway", 42))
 		Go("fixture.loop", func() { panic("fixture failure") })
 		select {}
 	}

@@ -15,11 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/olegpustovit/agentpack/internal/state"
 )
-
-var currentSchema = state.SchemaVersion()
 
 type Event struct {
 	TS            time.Time      `json:"ts"`
@@ -68,10 +64,13 @@ func (q *Queue) Write(event Event) {
 	}
 }
 
-type Metadata struct{ Version, Commit, NodeID, Proc string }
+type Metadata struct {
+	Version, Commit, NodeID, Proc string
+	SchemaVersion                 int
+}
 
-func BuildMetadata(version, node, proc string) Metadata {
-	metadata := Metadata{Version: version, NodeID: node, Proc: proc}
+func BuildMetadata(version, node, proc string, schemaVersion int) Metadata {
+	metadata := Metadata{Version: version, NodeID: node, Proc: proc, SchemaVersion: schemaVersion}
 	if build, ok := debug.ReadBuildInfo(); ok {
 		if metadata.Version == "" {
 			metadata.Version = build.Main.Version
@@ -114,7 +113,7 @@ func Start(ctx context.Context, kind, name string) (context.Context, *Event) {
 	}
 	rec, _ := ctx.Value(recordingKey{}).(recording)
 	e := &Event{TraceID: trace.ID, SpanID: trace.Span, NodeID: rec.metadata.NodeID, Proc: rec.metadata.Proc, Kind: kind, Name: name, Level: "info", Attrs: map[string]any{
-		"version": rec.metadata.Version, "commit": rec.metadata.Commit, "os": runtime.GOOS, "arch": runtime.GOARCH, "schema_version": currentSchema, "pid": os.Getpid(),
+		"version": rec.metadata.Version, "commit": rec.metadata.Commit, "os": runtime.GOOS, "arch": runtime.GOARCH, "schema_version": rec.metadata.SchemaVersion, "pid": os.Getpid(),
 	}, life: &lifecycle{started: time.Now(), sink: rec.sink}}
 	return context.WithValue(ctx, eventKey{}, e), e
 }

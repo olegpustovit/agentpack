@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 const archiveSchema = `CREATE TABLE conversation_events (
@@ -104,7 +105,7 @@ func OpenArchive(home string) (*sql.DB, error) {
 	if err := os.Chmod(path, 0600); err != nil {
 		return nil, err
 	}
-	db, err := OpenPlain(path, PlainOptions{Durable: true})
+	db, err := sqlite.OpenPlain(path, sqlite.PlainOptions{Durable: true})
 	if err != nil {
 		return nil, err
 	}
@@ -133,5 +134,5 @@ func ReadArchive(home string) (*sql.DB, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("archive must be a regular file")
 	}
-	return OpenPlain(path, PlainOptions{ReadOnly: true})
+	return sqlite.OpenPlain(path, sqlite.PlainOptions{ReadOnly: true})
 }

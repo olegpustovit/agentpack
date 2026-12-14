@@ -19,7 +19,7 @@ const archiveAge = 7 * 24 * time.Hour
 func (g *Gateway) runArchive(ctx context.Context, interval time.Duration, now func() time.Time) {
 	if g.logs != nil {
 		node, _ := g.store.NodeID(ctx)
-		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway"))
+		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway", state.SchemaVersion()))
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

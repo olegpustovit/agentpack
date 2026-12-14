@@ -16,6 +16,10 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
+func issueState(store *state.Store) *IssueState {
+	return &IssueState{Reader: store.Reader, Writer: store.DB, Transaction: store.WriteTransaction}
+}
+
 func issueFixture(t *testing.T) (string, *state.Store, *Store, *atomic.Int64) {
 	t.Helper()
 	home := t.TempDir()
@@ -30,7 +34,7 @@ func issueFixture(t *testing.T) (string, *state.Store, *Store, *atomic.Int64) {
 	})
 	clock := &atomic.Int64{}
 	clock.Store(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC).UnixMilli())
-	logs, err := Open(home, StoreOptions{State: canonical, SweepInterval: 10 * time.Second, Now: func() time.Time { return time.UnixMilli(clock.Load()) }, Metadata: Metadata{NodeID: "test-node", Proc: "gateway"}})
+	logs, err := Open(home, StoreOptions{State: issueState(canonical), SweepInterval: 10 * time.Second, Now: func() time.Time { return time.UnixMilli(clock.Load()) }, Metadata: Metadata{NodeID: "test-node", Proc: "gateway"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +62,7 @@ func TestIssueIdentityBindingKeepsRecoveredCountsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer canonical.Close()
-	options := StoreOptions{State: canonical, Metadata: Metadata{NodeID: "local"}}
+	options := StoreOptions{State: issueState(canonical), Metadata: Metadata{NodeID: "local"}}
 	logs, err := Open(home, options)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +106,7 @@ func TestPendingIssueCountsPublishWithoutNewEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer canonical.Close()
-		logs, err := Open(home, StoreOptions{State: canonical, Metadata: Metadata{NodeID: "test-node"}})
+		logs, err := Open(home, StoreOptions{State: issueState(canonical), Metadata: Metadata{NodeID: "test-node"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +269,7 @@ func TestIssueCountersRecoverAfterFailedPublication(t *testing.T) {
 	if _, err := canonical.DB.Exec("CREATE TRIGGER reject_counts BEFORE INSERT ON issue_counts BEGIN SELECT RAISE(ABORT,'offline'); END"); err != nil {
 		t.Fatal(err)
 	}
-	options := StoreOptions{State: canonical, Metadata: Metadata{NodeID: "test-node"}}
+	options := StoreOptions{State: issueState(canonical), Metadata: Metadata{NodeID: "test-node"}}
 	logs, err := Open(home, options)
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +370,7 @@ func TestReplicatedIssuesCombineMachineCountsAndResolution(t *testing.T) {
 		if err := canonical.BindNode(ctx, node); err != nil {
 			t.Fatal(err)
 		}
-		logs, err := Open(home, StoreOptions{State: canonical, Metadata: Metadata{NodeID: node}})
+		logs, err := Open(home, StoreOptions{State: issueState(canonical), Metadata: Metadata{NodeID: node}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -400,7 +404,7 @@ func TestReplicatedIssuesCombineMachineCountsAndResolution(t *testing.T) {
 	if err := stores[1].Reader.QueryRow("SELECT sample FROM issues WHERE fingerprint=?", sample.Fingerprint).Scan(&sampleJSON); err != nil || !json.Valid([]byte(sampleJSON)) {
 		t.Fatalf("replicated sample: %q %v", sampleJSON, err)
 	}
-	if _, err := ChangeIssue(ctx, stores[1], homes[1], sample.Fingerprint, "resolved", "v1.1.0", "fixed", "owner@example.com"); err != nil {
+	if _, err := ChangeIssue(ctx, state.OpenReadOnly, stores[1].WriteTransaction, homes[1], sample.Fingerprint, "resolved", "v1.1.0", "fixed", "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	sync(stores[1], stores[0])
@@ -425,7 +429,7 @@ func TestIssueCountersSurviveCrashLostDayCounterWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer canonical.Close()
-	options := StoreOptions{State: canonical, Metadata: Metadata{NodeID: "test-node"}}
+	options := StoreOptions{State: issueState(canonical), Metadata: Metadata{NodeID: "test-node"}}
 	logs, err := Open(home, options)
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +470,7 @@ func TestIssueCursorPruneRetriesAfterFailure(t *testing.T) {
 	now := time.Now()
 	var clock atomic.Int64
 	clock.Store(now.UnixMilli())
-	logs, err := Open(home, StoreOptions{State: canonical, SweepInterval: 10 * time.Second, Now: func() time.Time {
+	logs, err := Open(home, StoreOptions{State: issueState(canonical), SweepInterval: 10 * time.Second, Now: func() time.Time {
 		return time.UnixMilli(clock.Load())
 	}})
 	if err != nil {
@@ -503,7 +507,7 @@ func TestShutdownLeavesUnpublishedIssuesForRecovery(t *testing.T) {
 
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	options := StoreOptions{State: canonical, StateContext: ctx, Metadata: Metadata{NodeID: "test-node"}}
+	options := StoreOptions{State: issueState(canonical), StateContext: ctx, Metadata: Metadata{NodeID: "test-node"}}
 	logs, err := Open(home, options)
 	if err != nil {
 		t.Fatal(err)
@@ -546,7 +550,7 @@ func TestPublishDeadlineDoesNotPoisonClose(t *testing.T) {
 	paused, pause := context.WithCancel(t.Context())
 	pause()
 	options := StoreOptions{
-		State: canonical, StateContext: paused, FlushInterval: time.Hour,
+		State: issueState(canonical), StateContext: paused, FlushInterval: time.Hour,
 		Metadata: Metadata{NodeID: "test-node"},
 	}
 	logs, err := Open(home, options)

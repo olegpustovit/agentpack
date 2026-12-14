@@ -2,18 +2,35 @@ package obs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/state"
 )
+
+func TestIssueValidationPrecedesStateRead(t *testing.T) {
+	open := func(string) (*sql.DB, error) {
+		t.Fatal("invalid issue request tried to open state")
+		return nil, nil
+	}
+	if _, err := ListIssues(t.Context(), open, "", "invalid"); err == nil {
+		t.Fatal("accepted invalid status")
+	}
+	if _, err := GetIssue(t.Context(), open, "", "invalid"); err == nil {
+		t.Fatal("accepted invalid fingerprint")
+	}
+}
 
 func TestDiagnosticReadersDoNotCreateState(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "absent")
 	ctx := context.Background()
-	issues, err := ListIssues(ctx, home, "open")
+	issues, err := ListIssues(ctx, state.OpenReadOnly, home, "open")
 	if err != nil || len(issues) != 0 {
 		t.Fatalf("issues=%v err=%v", issues, err)
 	}
@@ -21,7 +38,7 @@ func TestDiagnosticReadersDoNotCreateState(t *testing.T) {
 	if err != nil || len(events) != 0 {
 		t.Fatalf("events=%v err=%v", events, err)
 	}
-	if _, err := GetIssue(ctx, home, strings.Repeat("a", 64)); !errors.Is(err, ErrIssueNotFound) {
+	if _, err := GetIssue(ctx, state.OpenReadOnly, home, strings.Repeat("a", 64)); !errors.Is(err, ErrIssueNotFound) {
 		t.Fatalf("missing issue: %v", err)
 	}
 	for _, filter := range []Filter{{Limit: -1}, {Limit: 10001}, {Level: "warn"}, {Trace: "bad"}, {Trace: strings.Repeat("0", 32)}} {
@@ -29,8 +46,9 @@ func TestDiagnosticReadersDoNotCreateState(t *testing.T) {
 			t.Fatalf("accepted invalid filter: %+v", filter)
 		}
 	}
-	if _, err := ListIssues(ctx, home, "invalid"); err == nil {
-		t.Fatal("accepted invalid status")
+	rows, err := RelatedRows(ctx, state.OpenReadOnly, home, nil, nil)
+	if err != nil || len(rows.Nodes) != 0 || len(rows.Sessions) != 0 || !slices.Equal(rows.MissingTables, []string{"mesh_nodes", "sessions"}) {
+		t.Fatalf("related rows for missing state = %+v, %v", rows, err)
 	}
 	if _, err := TraceEvents(ctx, home, ""); err == nil {
 		t.Fatal("accepted empty trace")
@@ -69,7 +87,7 @@ func TestDiagnosticReadersMergePublishedPendingAndSpool(t *testing.T) {
 	if err := spool.Close(); err != nil {
 		t.Fatal(err)
 	}
-	issue, err := GetIssue(ctx, home, strings.ToUpper(first.Fingerprint))
+	issue, err := GetIssue(ctx, state.OpenReadOnly, home, strings.ToUpper(first.Fingerprint))
 	if err != nil || issue.Count != 101 || len(issue.Counts) != 2 || issue.Sample == nil {
 		t.Fatalf("merged issue=%+v err=%v", issue, err)
 	}
@@ -101,7 +119,7 @@ func TestDiagnosticReadersMergePublishedPendingAndSpool(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	issue, err = GetIssue(ctx, home, first.Fingerprint)
+	issue, err = GetIssue(ctx, state.OpenReadOnly, home, first.Fingerprint)
 	if err != nil || issue.Count != 101 {
 		t.Fatalf("replayed issue=%+v err=%v", issue, err)
 	}
@@ -124,7 +142,7 @@ func TestDiagnosticResolveDoesNotRegressOnDelayedOldEvents(t *testing.T) {
 	flushStore(t, logs)
 	logs.Write(issueEvent(at.Add(time.Second), "v1.2.0"))
 	flushStore(t, logs)
-	issue, err := ChangeIssue(context.Background(), canonical, home, first.Fingerprint, "resolved", "v1.2.0", "fixed", "tester")
+	issue, err := ChangeIssue(context.Background(), state.OpenReadOnly, canonical.WriteTransaction, home, first.Fingerprint, "resolved", "v1.2.0", "fixed", "tester")
 	if err != nil || issue.Status != "resolved" || issue.Count != 2 {
 		t.Fatalf("resolve=%+v err=%v", issue, err)
 	}
@@ -136,7 +154,7 @@ func TestDiagnosticResolveDoesNotRegressOnDelayedOldEvents(t *testing.T) {
 	}
 	logs.Write(issueEvent(issue.ResolvedAt.Add(time.Second), "v1.2.0"))
 	flushStore(t, logs)
-	issue, err = GetIssue(context.Background(), home, first.Fingerprint)
+	issue, err = GetIssue(context.Background(), state.OpenReadOnly, home, first.Fingerprint)
 	if err != nil || issue.Status != "open" || !issue.Regressed || issue.Count != 3 {
 		t.Fatalf("new occurrence=%+v err=%v", issue, err)
 	}

@@ -12,10 +12,11 @@ import (
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func (runner Runner) writeLogBundle(ctx context.Context, home, fingerprint, output string) error {
-	issue, err := obs.GetIssue(ctx, home, fingerprint)
+	issue, err := obs.GetIssue(ctx, state.OpenReadOnly, home, fingerprint)
 	if err != nil {
 		return err
 	}
@@ -56,7 +57,7 @@ func (runner Runner) writeLogBundle(ctx context.Context, home, fingerprint, outp
 		}
 	}
 	nodeIDs, sessionIDs := sortedIDs(nodes), sortedIDs(sessions)
-	rows, err := obs.RelatedRows(ctx, home, nodeIDs, sessionIDs)
+	rows, err := obs.RelatedRows(ctx, state.OpenReadOnly, home, nodeIDs, sessionIDs)
 	if err != nil {
 		return err
 	}

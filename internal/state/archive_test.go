@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 func TestArchiveRoundTripIsPrivateDurableAndPlainSQLite(t *testing.T) {
@@ -131,7 +133,7 @@ func TestOpenPlainNeverLoadsCRSQLite(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := OpenPlain(path, PlainOptions{Durable: true})
+	db, err := sqlite.OpenPlain(path, sqlite.PlainOptions{Durable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +149,7 @@ func TestOpenPlainNeverLoadsCRSQLite(t *testing.T) {
 		t.Fatalf("journal_mode=%s synchronous=%s", mode, sync)
 	}
 
-	ro, err := OpenPlain(path, PlainOptions{ReadOnly: true})
+	ro, err := sqlite.OpenPlain(path, sqlite.PlainOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
