@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func diagnosticGatewayFixture(t *testing.T) (*oauthHarness, obs.Event) {
@@ -176,7 +177,7 @@ func TestMCPDiagnosticToolsReuseAuthenticatedRoutes(t *testing.T) {
 		t.Fatalf("incomplete MCP trace: %d events, %d pages", count, pages)
 	}
 
-	issue, err := obs.GetIssue(ctx, h.gateway.options.Home, event.Fingerprint)
+	issue, err := obs.GetIssue(ctx, state.OpenReadOnly, h.gateway.options.Home, event.Fingerprint)
 	if err != nil || issue.Status != "resolved" || issue.Note != "fixed by test" || issue.ResolvedBy != testBrowserEmail {
 		t.Fatalf("tool did not persist resolution: %+v %v", issue, err)
 	}

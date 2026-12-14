@@ -32,7 +32,7 @@ func dayReader(t *testing.T, home string, day time.Time) *sql.DB {
 
 func logEvent(at time.Time, kind string) Event {
 	trace := NewTrace()
-	return Event{TS: at, TraceID: trace.ID, SpanID: trace.Span, NodeID: "test-node", Proc: "gateway", Kind: kind, Name: "operation", Level: "info", Attrs: map[string]any{"version": "v0.13.9", "commit": "abc", "os": runtime.GOOS, "arch": runtime.GOARCH, "schema_version": currentSchema, "pid": os.Getpid()}}
+	return Event{TS: at, TraceID: trace.ID, SpanID: trace.Span, NodeID: "test-node", Proc: "gateway", Kind: kind, Name: "operation", Level: "info", Attrs: map[string]any{"version": "v0.13.9", "commit": "abc", "os": runtime.GOOS, "arch": runtime.GOARCH, "schema_version": 42, "pid": os.Getpid()}}
 }
 
 func flushStore(t *testing.T, store *Store) {

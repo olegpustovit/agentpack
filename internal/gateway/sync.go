@@ -534,7 +534,7 @@ func (g *Gateway) awaitCaughtUp(ctx context.Context, deadline time.Time) bool {
 func (g *Gateway) runStateSync(ctx context.Context) {
 	if g.logs != nil {
 		nodeID, _ := g.store.NodeID(ctx)
-		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, nodeID, "gateway"))
+		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, nodeID, "gateway", state.SchemaVersion()))
 	}
 	if err := g.store.Mesh().Publish(ctx, g.selfIdentity(ctx).displayName(), g.options.Version); err != nil {
 		_, event := obs.Start(ctx, "sync.pull", "register node")

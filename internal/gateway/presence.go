@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // RegisterPresence advertises a native-stdio launch without changing its pipes.
@@ -88,7 +89,7 @@ func RegisterPresence(home, version string, info session.SessionInfo, process *o
 			server.Close()
 			if _, err := NodeRequest(context.Background(), home, http.MethodDelete, path); err != nil {
 				if spool, spoolErr := obs.OpenSpool(home, obs.SpoolOptions{Proc: "cli"}); spoolErr == nil {
-					ctx := obs.WithSink(obs.ProcessTrace(context.Background()), spool, obs.BuildMetadata(version, network.LocalStateNode, "cli"))
+					ctx := obs.WithSink(obs.ProcessTrace(context.Background()), spool, obs.BuildMetadata(version, network.LocalStateNode, "cli", state.SchemaVersion()))
 					_, event := obs.Start(ctx, "session", "presence_end")
 					event.Set("session_id", record.ID)
 					event.Fail(err)

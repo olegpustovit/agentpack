@@ -78,7 +78,7 @@ func (runner Runner) logsCommand() *cobra.Command {
 			ctx := command.Context()
 			switch action {
 			case "issues":
-				issues, err := obs.ListIssues(ctx, home, status)
+				issues, err := obs.ListIssues(ctx, state.OpenReadOnly, home, status)
 				if err != nil {
 					return err
 				}
@@ -127,7 +127,7 @@ func (runner Runner) logsCommand() *cobra.Command {
 				}
 				return nil
 			case "show":
-				issue, err := obs.GetIssue(ctx, home, args[0])
+				issue, err := obs.GetIssue(ctx, state.OpenReadOnly, home, args[0])
 				if err != nil {
 					return err
 				}
@@ -151,7 +151,7 @@ func (runner Runner) logsCommand() *cobra.Command {
 					return err
 				}
 				defer store.Close()
-				issue, err := obs.ChangeIssue(ctx, store, home, args[0], nextStatus, version, note, who)
+				issue, err := obs.ChangeIssue(ctx, state.OpenReadOnly, store.WriteTransaction, home, args[0], nextStatus, version, note, who)
 				if err != nil {
 					return err
 				}

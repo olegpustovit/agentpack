@@ -98,7 +98,7 @@ func RunWorker(ctx context.Context, home, version string, launch WorkerLaunch, r
 		return 1, err
 	}
 	defer func() { result = errors.Join(result, spool.Close()) }()
-	metadata := obs.BuildMetadata(version, LocalStateNode, "worker")
+	metadata := obs.BuildMetadata(version, LocalStateNode, "worker", state.SchemaVersion())
 	ctx = obs.WithSink(obs.ProcessTrace(ctx), spool, metadata)
 	restore := obs.SetDefault(spool, metadata)
 	defer restore()
@@ -145,7 +145,7 @@ func RunWorker(ctx context.Context, home, version string, launch WorkerLaunch, r
 	if err != nil {
 		return 1, err
 	}
-	metadata = obs.BuildMetadata(version, nodeID, "worker")
+	metadata = obs.BuildMetadata(version, nodeID, "worker", state.SchemaVersion())
 	ctx = obs.WithSink(ctx, spool, metadata)
 	startCtx = obs.WithSink(startCtx, spool, metadata)
 	started.NodeID = nodeID

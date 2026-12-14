@@ -263,7 +263,7 @@ func (g *Gateway) runLimitsAfterTurns(ctx context.Context, interval time.Duratio
 	}
 	if g.logs != nil {
 		node, _ := g.store.NodeID(ctx)
-		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway"))
+		ctx = obs.WithSink(ctx, g.logs, obs.BuildMetadata(g.options.Version, node, "gateway", state.SchemaVersion()))
 	}
 	turns := &turnLimits{store: g.store, read: readLimitsOf, now: time.Now}
 	ticker := time.NewTicker(interval)

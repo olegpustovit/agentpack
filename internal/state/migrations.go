@@ -13,10 +13,12 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-func SchemaVersion() int {
+var schemaVersion = func() int {
 	files, _ := fs.Glob(migrationFiles, "migrations/*.sql")
 	return len(files)
-}
+}()
+
+func SchemaVersion() int { return schemaVersion }
 
 func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 	files, err := fs.Glob(source, "migrations/*.sql")

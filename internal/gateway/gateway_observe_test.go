@@ -46,7 +46,7 @@ func TestHTTPObservationRecordsRouteAndTrustedActorWithoutBodies(t *testing.T) {
 		_, _ = io.WriteString(w, "private-response")
 	})
 	queue := obs.NewQueue()
-	handler := observeHTTP(mux, mux, queue, obs.BuildMetadata("test", "self", "gateway"))
+	handler := observeHTTP(mux, mux, queue, obs.BuildMetadata("test", "self", "gateway", state.SchemaVersion()))
 	request := httptest.NewRequest("GET", "http://localhost/api/sessions/session-one?node=peer", strings.NewReader("private-request"))
 	request.Header.Set("traceparent", testTraceParent)
 	request.Header.Set("Cookie", "agentpack_session=private-cookie")
@@ -299,7 +299,7 @@ func BenchmarkMiddleware(b *testing.B) {
 		b.Run(fmt.Sprint(instrumented), func(b *testing.B) {
 			var handler http.Handler = mux
 			if instrumented {
-				handler = observeHTTP(mux, mux, logs, obs.BuildMetadata("v0.13.9", "node-a", "gateway"))
+				handler = observeHTTP(mux, mux, logs, obs.BuildMetadata("v0.13.9", "node-a", "gateway", state.SchemaVersion()))
 			}
 			request := httptest.NewRequest("GET", "http://localhost/api/test", nil)
 			for b.Loop() {
@@ -316,7 +316,7 @@ func TestGatewayPersistsPanicObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer canonical.Close()
-	logs, err := obs.Open(home, obs.StoreOptions{State: canonical, Metadata: obs.BuildMetadata("test", network.LocalStateNode, "gateway")})
+	logs, err := obs.Open(home, obs.StoreOptions{State: &obs.IssueState{Reader: canonical.Reader, Writer: canonical.DB, Transaction: canonical.WriteTransaction}, Metadata: obs.BuildMetadata("test", network.LocalStateNode, "gateway", state.SchemaVersion())})
 	if err != nil {
 		t.Fatal(err)
 	}

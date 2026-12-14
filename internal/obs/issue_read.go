@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 var ErrIssueNotFound = errors.New("diagnostic issue not found")
@@ -56,18 +54,21 @@ func validFingerprint(value string) bool {
 	return err == nil && len(decoded) == 32
 }
 
-func ListIssues(ctx context.Context, home, status string) ([]Issue, error) {
+// OpenStateReadOnly opens canonical state without creating or migrating it. The caller closes it.
+type OpenStateReadOnly func(home string) (*sql.DB, error)
+
+func ListIssues(ctx context.Context, open OpenStateReadOnly, home, status string) ([]Issue, error) {
 	if status != "" && status != "open" && status != "resolved" && status != "ignored" {
 		return nil, errors.New("status must be open, resolved or ignored")
 	}
-	return readIssues(ctx, home, status, "")
+	return readIssues(ctx, open, home, status, "")
 }
 
-func GetIssue(ctx context.Context, home, fingerprint string) (Issue, error) {
+func GetIssue(ctx context.Context, open OpenStateReadOnly, home, fingerprint string) (Issue, error) {
 	if !validFingerprint(fingerprint) {
 		return Issue{}, errors.New("fingerprint must contain 64 hexadecimal characters")
 	}
-	issues, err := readIssues(ctx, home, "", strings.ToLower(fingerprint))
+	issues, err := readIssues(ctx, open, home, "", strings.ToLower(fingerprint))
 	if err != nil {
 		return Issue{}, err
 	}
@@ -98,7 +99,7 @@ func GetIssue(ctx context.Context, home, fingerprint string) (Issue, error) {
 	return issue, nil
 }
 
-func readIssues(ctx context.Context, home, status, fingerprint string) ([]Issue, error) {
+func readIssues(ctx context.Context, open OpenStateReadOnly, home, status, fingerprint string) ([]Issue, error) {
 	issues := map[string]*Issue{}
 	counts := map[string]map[string]*IssueCount{}
 	published := map[string]int64{}
@@ -132,7 +133,7 @@ func readIssues(ctx context.Context, home, status, fingerprint string) ([]Issue,
 			count.LastTrace = trace
 		}
 	}
-	db, err := state.OpenReadOnly(home)
+	db, err := open(home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -362,18 +363,18 @@ func readIssues(ctx context.Context, home, status, fingerprint string) ([]Issue,
 	return result, nil
 }
 
-func ChangeIssue(ctx context.Context, store *state.Store, home, fingerprint, status, version, note, who string) (Issue, error) {
+func ChangeIssue(ctx context.Context, open OpenStateReadOnly, transaction func(context.Context, func(*sql.Tx) error) error, home, fingerprint, status, version, note, who string) (Issue, error) {
 	if status != "open" && status != "resolved" && status != "ignored" {
 		return Issue{}, errors.New("invalid issue status")
 	}
 	if status == "resolved" && strings.TrimSpace(version) == "" {
 		return Issue{}, errors.New("resolving an issue requires the fix version")
 	}
-	issue, err := GetIssue(ctx, home, fingerprint)
+	issue, err := GetIssue(ctx, open, home, fingerprint)
 	if err != nil {
 		return Issue{}, err
 	}
-	err = state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
+	err = transaction(ctx, func(tx *sql.Tx) error {
 		sample := ""
 		if issue.Sample != nil {
 			data, err := json.Marshal(issue.Sample.Sanitized())
@@ -395,5 +396,5 @@ func ChangeIssue(ctx context.Context, store *state.Store, home, fingerprint, sta
 	if err != nil {
 		return Issue{}, fmt.Errorf("change issue status: %w", err)
 	}
-	return GetIssue(ctx, home, issue.Fingerprint)
+	return GetIssue(ctx, open, home, issue.Fingerprint)
 }

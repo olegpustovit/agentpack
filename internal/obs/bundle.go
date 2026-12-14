@@ -7,8 +7,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-
-	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // IssueEvents includes the complete retained traces containing this issue.
@@ -44,9 +42,9 @@ type DiagnosticRows struct {
 }
 
 // RelatedRows reads only the involved session and mesh-node records, never credentials.
-func RelatedRows(ctx context.Context, home string, nodes, sessions []string) (DiagnosticRows, error) {
+func RelatedRows(ctx context.Context, open OpenStateReadOnly, home string, nodes, sessions []string) (DiagnosticRows, error) {
 	result := DiagnosticRows{Nodes: []map[string]any{}, Sessions: []map[string]any{}}
-	db, err := state.OpenReadOnly(home)
+	db, err := open(home)
 	if errors.Is(err, os.ErrNotExist) {
 		result.MissingTables = []string{"mesh_nodes", "sessions"}
 		return result, nil

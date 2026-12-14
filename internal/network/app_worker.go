@@ -100,7 +100,7 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 		return 1, err
 	}
 	defer spool.Close()
-	ctx = obs.WithSink(obs.ProcessTrace(ctx), spool, obs.BuildMetadata(version, row.NodeID, "worker"))
+	ctx = obs.WithSink(obs.ProcessTrace(ctx), spool, obs.BuildMetadata(version, row.NodeID, "worker", state.SchemaVersion()))
 	ctx, event := obs.Start(ctx, "app", "run")
 	defer event.End()
 	event.Set("run_id", a.RunID)

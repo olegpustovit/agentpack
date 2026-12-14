@@ -7,6 +7,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/state"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 	"github.com/spf13/cobra"
 )
@@ -35,7 +36,7 @@ func (runner Runner) recordFailure(ctx context.Context, root *cobra.Command, arg
 			break
 		}
 	}
-	_, event := obs.Start(obs.WithSink(ctx, spool, obs.BuildMetadata(Version, "local", "cli")), "cli", command.CommandPath())
+	_, event := obs.Start(obs.WithSink(ctx, spool, obs.BuildMetadata(Version, "local", "cli", state.SchemaVersion())), "cli", command.CommandPath())
 	event.Status = code
 	event.Set("args", args)
 	if failure == nil {

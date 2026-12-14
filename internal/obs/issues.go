@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 const issueFlushInterval = 30 * time.Second
@@ -215,7 +214,7 @@ func (s *Store) publishIssues(ctx context.Context, force bool) error {
 	}
 	for fingerprint, keys := range groups {
 		slices.Sort(keys)
-		err := state.Transaction(ctx, s.options.State.DB, func(tx *sql.Tx) error {
+		err := s.options.State.Transaction(ctx, func(tx *sql.Tx) error {
 			for _, key := range keys {
 				if err := publishIssue(ctx, tx, s.pendingIssues[key]); err != nil {
 					return err
@@ -238,7 +237,7 @@ func publishIssue(ctx context.Context, tx *sql.Tx, pending pendingIssue) error {
 	counter := pending.Counter
 	// Old day-file cursors keep their keys; only replicated counts follow this machine.
 	var node string
-	if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN EXISTS(SELECT 1 FROM local_node_aliases WHERE node_id=?) THEN "+state.LocalNodeSQL+" ELSE ? END", counter.Node, counter.Node).Scan(&node); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN EXISTS(SELECT 1 FROM local_node_aliases WHERE node_id=?) THEN (SELECT node_id FROM local_node WHERE id=1) ELSE ? END", counter.Node, counter.Node).Scan(&node); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO issues(fingerprint,kind,title,first_seen,sample) VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET first_seen=excluded.first_seen WHERE excluded.first_seen<issues.first_seen", counter.Fingerprint, counter.Kind, counter.Title, counter.FirstSeen, pending.Sample); err != nil {
@@ -358,6 +357,6 @@ func (s *Store) pruneIssueCursors(ctx context.Context, cutoff string) error {
 	if err != nil || !expired {
 		return err
 	}
-	_, err = s.options.State.DB.ExecContext(ctx, "DELETE FROM issue_log_cursors WHERE day < ?", cutoff)
+	_, err = s.options.State.Writer.ExecContext(ctx, "DELETE FROM issue_log_cursors WHERE day < ?", cutoff)
 	return err
 }

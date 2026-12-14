@@ -181,6 +181,11 @@ func (s *Store) Close() error {
 	return errors.Join(s.replicationReads.Close(), s.Reader.Close(), s.DB.Close())
 }
 
+// WriteTransaction runs an operation on the canonical writer.
+func (s *Store) WriteTransaction(ctx context.Context, run func(*sql.Tx) error) error {
+	return Transaction(ctx, s.DB, run)
+}
+
 type transactionStarter interface {
 	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 }

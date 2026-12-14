@@ -23,6 +23,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 func TestNodeRequestForwardsBodyAndAuthorization(t *testing.T) {
@@ -359,7 +360,7 @@ func legacyGatewayHome(t *testing.T) string {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := state.OpenPlain(path, state.PlainOptions{})
+	db, err := sqlite.OpenPlain(path, sqlite.PlainOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

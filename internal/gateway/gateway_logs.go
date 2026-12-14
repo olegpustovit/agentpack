@@ -8,6 +8,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func (g *Gateway) registerDiagnostics(mux routeRegistrar) {
@@ -18,11 +19,11 @@ func (g *Gateway) registerDiagnostics(mux routeRegistrar) {
 		if r.URL.Query().Has("status") {
 			status = r.URL.Query().Get("status")
 		}
-		issues, err := obs.ListIssues(r.Context(), g.options.Home, status)
+		issues, err := obs.ListIssues(r.Context(), state.OpenReadOnly, g.options.Home, status)
 		writeDiagnostics(w, r, issues, err)
 	})
 	mux.HandleFunc("GET /api/logs/issues/{fingerprint}", func(w http.ResponseWriter, r *http.Request) {
-		issue, err := obs.GetIssue(r.Context(), g.options.Home, r.PathValue("fingerprint"))
+		issue, err := obs.GetIssue(r.Context(), state.OpenReadOnly, g.options.Home, r.PathValue("fingerprint"))
 		writeDiagnostics(w, r, issue, err)
 	})
 	mux.HandleFunc("GET /api/logs/traces/{trace}", func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +43,7 @@ func (g *Gateway) registerDiagnostics(mux routeRegistrar) {
 			}
 			status := map[string]string{"resolve": "resolved", "reopen": "open", "ignore": "ignored"}[action]
 			actor, _ := session.ActorFrom(r.Context())
-			issue, err := obs.ChangeIssue(r.Context(), g.store, g.options.Home, r.PathValue("fingerprint"), status, input.Version, input.Note, actor.User)
+			issue, err := obs.ChangeIssue(r.Context(), state.OpenReadOnly, g.store.WriteTransaction, g.options.Home, r.PathValue("fingerprint"), status, input.Version, input.Note, actor.User)
 			writeDiagnostics(w, r, issue, err)
 		})
 	}

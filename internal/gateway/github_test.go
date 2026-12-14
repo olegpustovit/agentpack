@@ -643,7 +643,7 @@ func TestGitHubClonePassesHeaderAndRedactsTokenOnFailure(t *testing.T) {
 		launched <- info
 		return info.ID, nil
 	})
-	logs, err := obs.Open(home, obs.StoreOptions{Metadata: obs.BuildMetadata("test", "node-1", "gateway")})
+	logs, err := obs.Open(home, obs.StoreOptions{Metadata: obs.BuildMetadata("test", "node-1", "gateway", state.SchemaVersion())})
 	if err != nil {
 		t.Fatal(err)
 	}

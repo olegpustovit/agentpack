@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestCLIRecordsOneFailureButNoSuccessfulCommand(t *testing.T) {
@@ -21,8 +22,10 @@ func TestCLIRecordsOneFailureButNoSuccessfulCommand(t *testing.T) {
 	if code, err := runner.Execute(context.Background(), []string{"--version"}); err != nil || code != 0 {
 		t.Fatal(code, err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "logs")); !os.IsNotExist(err) {
-		t.Fatal("successful CLI wrote diagnostics", err)
+	for _, name := range []string{"logs", "state.db"} {
+		if _, err := os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+			t.Fatalf("successful CLI touched %s: %v", name, err)
+		}
 	}
 	const header = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	code, err := runner.Execute(obs.WithTrace(context.Background(), header), []string{"unknown-command"})
@@ -46,6 +49,9 @@ func TestCLIRecordsOneFailureButNoSuccessfulCommand(t *testing.T) {
 	}
 	if event.Kind != "cli" || event.Status != code || event.Level != "error" || event.TraceID != obs.ParseTraceParent(header).ID {
 		t.Fatalf("CLI event %+v", event)
+	}
+	if got := event.Attrs["schema_version"]; got != float64(state.SchemaVersion()) {
+		t.Fatalf("CLI event schema = %v, want %d", got, state.SchemaVersion())
 	}
 }
 

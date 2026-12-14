@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 // AGENTPACK_MIGRATION_SNAPSHOT must name a standalone SQLite backup from before
@@ -31,7 +33,7 @@ func TestMigrationCopyQuickCheck(t *testing.T) {
 	if err := errors.Join(copyErr, copyFile.Close()); err != nil {
 		t.Fatal(err)
 	}
-	before, err := OpenPlain(path, PlainOptions{ReadOnly: true})
+	before, err := sqlite.OpenPlain(path, sqlite.PlainOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}

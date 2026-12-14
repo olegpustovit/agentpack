@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
 
 func legacyFixture(t *testing.T) string {
@@ -102,7 +104,7 @@ func TestCutoverRejectsDeferredLegacyChangesWithoutMigrating(t *testing.T) {
 	home := legacyFixture(t)
 	open := func() *sql.DB {
 		t.Helper()
-		db, err := OpenPlain(filepath.Join(home, "state.db"), PlainOptions{})
+		db, err := sqlite.OpenPlain(filepath.Join(home, "state.db"), sqlite.PlainOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
