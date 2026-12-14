@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -279,24 +278,6 @@ func (g *Gateway) attachGitHubLogin(w http.ResponseWriter, r *http.Request, acco
 	writeGitIdentityMutation(w, r, err)
 }
 
-type gitHubSSHKey struct {
-	ID    int64
-	Title string
-	Key   string
-}
-
-func (g *Gateway) gitHubSSHKeys(ctx context.Context, token, endpoint string) ([]gitHubSSHKey, error) {
-	body, err := g.ghOutput(ctx, token, "", "list SSH keys", "api", endpoint, "--paginate", "--slurp")
-	if err != nil {
-		return nil, err
-	}
-	var pages [][]gitHubSSHKey
-	if json.Unmarshal(body, &pages) != nil || pages == nil {
-		return nil, errors.New("GitHub CLI returned invalid SSH key data")
-	}
-	return slices.Concat(pages...), nil
-}
-
 func sshKeyFingerprint(public string) string {
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(public))
 	if err != nil {
@@ -305,35 +286,12 @@ func sshKeyFingerprint(public string) string {
 	return ssh.FingerprintSHA256(key)
 }
 
-var githubKeyTypes = [...]struct{ kind, endpoint string }{
-	{"authentication", "user/keys"}, {"signing", "user/ssh_signing_keys"},
-}
-
 func (g *Gateway) uploadGitHubKeys(ctx context.Context, identity state.GitIdentity) error {
 	secret := identity.Secret
 	if secret.GHToken == "" || sshKeyFingerprint(secret.SSHPublic) == "" {
 		return gitIdentityInputError("a GitHub login and an SSH key are required")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "agentpack-github-key-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	file := filepath.Join(dir, "identity.pub")
-	if err := os.WriteFile(file, []byte(secret.SSHPublic+"\n"), 0600); err != nil {
-		return err
-	}
-	title := "agentpack " + identity.ID
-	for _, keyType := range githubKeyTypes {
-		_, err := g.ghOutput(ctx, secret.GHToken, "", "add an SSH "+keyType.kind+" key",
-			"ssh-key", "add", file, "--type", keyType.kind, "--title", title)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return native.NewGitHubToken(secret.GHToken).UploadSSHKeys(ctx, g.ghBinary, identity.ID, secret.SSHPublic)
 }
 
 func (g *Gateway) lockGitIdentityKey(id string) func() {
@@ -375,32 +333,16 @@ func (g *Gateway) undoGitHubKeyUpload(ctx context.Context, identity state.GitIde
 	if errors.Is(cause, errGitIdentityInput) {
 		return cause
 	}
-	if err := g.removeGitHubKeys(context.WithoutCancel(ctx), identity); err != nil {
+	if err := g.removeGitHubKeys(context.WithoutCancel(ctx), identity.ID, native.NewGitHubToken(identity.Secret.GHToken)); err != nil {
 		return errors.Join(cause, fmt.Errorf("clean up new GitHub keys: %w", err))
 	}
 	return cause
 }
 
-func (g *Gateway) removeGitHubKeys(ctx context.Context, identity state.GitIdentity) error {
-	if identity.Secret.GHToken == "" {
-		return gitIdentityInputError("attach a GitHub login before removing GitHub keys")
+func (g *Gateway) removeGitHubKeys(ctx context.Context, id string, token native.GitHubToken) error {
+	err := token.RemoveSSHKeys(ctx, g.ghBinary, id)
+	if errors.Is(err, native.ErrGitHubSSHKeyLoginRequired) {
+		return gitIdentityInputError(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	for _, keyType := range githubKeyTypes {
-		keys, err := g.gitHubSSHKeys(ctx, identity.Secret.GHToken, keyType.endpoint)
-		if err != nil {
-			return err
-		}
-		for _, key := range keys {
-			if key.ID <= 0 || key.Title != "agentpack "+identity.ID {
-				continue
-			}
-			if _, err := g.ghOutput(ctx, identity.Secret.GHToken, "", "remove an SSH "+keyType.kind+" key",
-				"api", "-X", "DELETE", keyType.endpoint+"/"+strconv.FormatInt(key.ID, 10)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return err
 }

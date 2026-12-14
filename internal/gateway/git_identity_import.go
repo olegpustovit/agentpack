@@ -97,7 +97,7 @@ func (g *Gateway) scanGitIdentities(w http.ResponseWriter, r *http.Request, _ st
 		}
 	}
 	if out.GitHub != "" && len(out.Keys) != 0 {
-		keys, err := g.gitHubSSHKeys(ghCtx, "", "user/keys")
+		keys, err := (native.GitHubToken{}).ListSSHKeys(ghCtx, g.ghBinary, "user/keys")
 		if err != nil {
 			obs.From(ctx).Fail(err)
 		} else {

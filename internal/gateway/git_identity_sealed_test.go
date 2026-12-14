@@ -27,6 +27,15 @@ func TestSealedGitHubCloneDelivery(t *testing.T) {
 	})
 }
 
+func TestSealedGitIdentityGitHubKeyRemoval(t *testing.T) {
+	checkGitIdentityGitHubKeyRemoval(t, func(g *Gateway) {
+		provisionVaultFixture(t, g.options.Home, [32]byte{81, 92})
+		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+			return write()
+		}
+	})
+}
+
 func TestSealedGitIdentityReplication(t *testing.T) {
 	ctx := t.Context()
 	source, sourceHome := startCredentialGateway(t)

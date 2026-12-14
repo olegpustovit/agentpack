@@ -234,9 +234,9 @@ func (g *Gateway) deleteGitIdentity(w http.ResponseWriter, r *http.Request, acco
 	defer g.lockGitIdentityKey(id)()
 	creds := g.store.Credentials()
 	if r.URL.Query().Get("remove_github_key") == "true" {
-		identity, err := g.gitCredentials().GitIdentity(ctx, account, id)
+		identity, err := creds.GitIdentityForDelivery(ctx, account, id, g.gitIdentityDeliveryReader(account))
 		if err == nil {
-			err = g.removeGitHubKeys(ctx, identity)
+			err = g.removeGitHubKeys(ctx, identity.ID, identity.Material.Token)
 		}
 		if err != nil {
 			gitIdentityFailure(w, r, err)

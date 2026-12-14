@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 const gitIdentitiesAPI = "/api/git-identities"
@@ -215,6 +217,126 @@ esac
 		"push", "push", "api -X DELETE user/keys/11", "api -X DELETE user/ssh_signing_keys/22", "",
 	}, "\n"); string(events) != want {
 		t.Fatalf("unexpected GitHub operations: %s", events)
+	}
+}
+
+func TestLegacyGitIdentityGitHubKeyRemoval(t *testing.T) {
+	checkGitIdentityGitHubKeyRemoval(t, nil)
+}
+
+func checkGitIdentityGitHubKeyRemoval(t *testing.T, prepare func(*Gateway)) {
+	t.Helper()
+	g, _ := identityGateway(t, t.TempDir(), nil)
+	if prepare != nil {
+		prepare(g)
+	}
+	const owner, other, otherEmail = "owner", "member", "member@example.com"
+	testBrowserSession(t, g.auth, testBrowserEmail, owner)
+	testBrowserSession(t, g.auth, otherEmail, other)
+	g.ghBinary = fakeIdentityGH(t, `
+[ "$GH_TOKEN" = fixture-github-token ] && [ -z "$GITHUB_TOKEN" ] && [ "$GH_HOST" = github.com ] || exit 91
+id=$(cat "$AP_TEST_GH/identity")
+printf '%s\n' "$*" >> "$AP_TEST_GH/calls"
+case "$*" in
+	"api user/keys --paginate --slurp")
+		if [ -e "$AP_TEST_GH/auth-removed" ]; then
+			printf '[[]]\n'
+		else
+			printf '[[{"id":11,"title":"agentpack %s"},{"id":99,"title":"agentpack %s-extra"},{"id":0,"title":"agentpack %s"}]]\n' "$id" "$id" "$id"
+		fi
+		;;
+	"api user/ssh_signing_keys --paginate --slurp") printf '[[{"id":22,"title":"agentpack %s"}]]\n' "$id";;
+	"api -X DELETE user/keys/11") touch "$AP_TEST_GH/auth-removed";;
+	"api -X DELETE user/ssh_signing_keys/22")
+		if [ ! -e "$AP_TEST_GH/allow-signing-delete" ]; then
+			printf '%s\n' "$GH_TOKEN" >&2
+			exit 92
+		fi
+		;;
+	*) exit 93;;
+esac
+`)
+	t.Setenv("GH_TOKEN", "ambient-gh")
+	t.Setenv("GITHUB_TOKEN", "ambient-github")
+	ctx, creds := t.Context(), g.store.Credentials()
+	create := func(account string, secret state.GitIdentitySecret) GitIdentityInfo {
+		t.Helper()
+		info, err := g.CreateGitIdentity(ctx, account, GitIdentityInput{Name: "Fixture", Email: "fixture@example.test"}, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	identity := create(testBrowserEmail, state.GitIdentitySecret{GHToken: "fixture-github-token", GHLogin: "fixture", KeyOnGitHub: true})
+	noToken := create(testBrowserEmail, state.GitIdentitySecret{})
+	foreign := create(otherEmail, state.GitIdentitySecret{GHToken: "fixture-github-token", GHLogin: "fixture"})
+	fixture := os.Getenv("AP_TEST_GH")
+	if err := os.WriteFile(filepath.Join(fixture, "identity"), []byte(identity.ID), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.SetGitIdentityDefault(ctx, testBrowserEmail, identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.SetGitIdentityBinding(ctx, testBrowserEmail, state.GitIdentityBinding{Scope: "owner", Target: "github.com/fixture", IdentityID: identity.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := creds.GitIdentityMetadata(ctx, testBrowserEmail, identity.ID)
+	if err != nil || metadata.Sealed != (prepare != nil) {
+		t.Fatal("unexpected Git credential fixture format", err)
+	}
+	readCell := func() []byte {
+		t.Helper()
+		var value []byte
+		if err := g.store.Reader.QueryRowContext(ctx, "SELECT secret FROM git_identities WHERE account=? AND id=?", testBrowserEmail, identity.ID).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := readCell()
+	path := gitIdentitiesAPI + "/" + identity.ID + "?remove_github_key=true"
+	requestGitIdentity(t, g, other, http.MethodDelete, path, nil, http.StatusForbidden)
+	requestGitIdentity(t, g, owner, http.MethodDelete, gitIdentitiesAPI+"/"+foreign.ID+"?remove_github_key=true", nil, http.StatusNotFound)
+	requestGitIdentity(t, g, owner, http.MethodDelete, gitIdentitiesAPI+"/"+noToken.ID+"?remove_github_key=true", nil, http.StatusBadRequest)
+	if _, err := os.Stat(filepath.Join(fixture, "calls")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("an ineligible removal called GitHub", err)
+	}
+	requestGitIdentity(t, g, owner, http.MethodDelete, path, nil, http.StatusInternalServerError)
+	if !bytes.Equal(before, readCell()) {
+		t.Fatal("partial provider failure changed the stored credential")
+	}
+	if id, err := creds.GitIdentityDefault(ctx, testBrowserEmail); err != nil || id != identity.ID {
+		t.Fatal("partial provider failure removed the default", err)
+	}
+	if bindings, err := creds.GitIdentityBindings(ctx, testBrowserEmail); err != nil || len(bindings) != 1 || bindings[0].IdentityID != identity.ID {
+		t.Fatal("partial provider failure removed the binding", err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture, "allow-signing-delete"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requestGitIdentity(t, g, owner, http.MethodDelete, path, nil, http.StatusOK)
+	if _, err := creds.GitIdentityMetadata(ctx, testBrowserEmail, identity.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("successful removal left the Git identity", err)
+	}
+	if id, err := creds.GitIdentityDefault(ctx, testBrowserEmail); err != nil || id != "" {
+		t.Fatal("successful removal left the default", err)
+	}
+	if bindings, err := creds.GitIdentityBindings(ctx, testBrowserEmail); err != nil || len(bindings) != 0 {
+		t.Fatal("successful removal left the binding", err)
+	}
+	calls, err := os.ReadFile(filepath.Join(fixture, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Join([]string{
+		"api user/keys --paginate --slurp",
+		"api -X DELETE user/keys/11",
+		"api user/ssh_signing_keys --paginate --slurp",
+		"api -X DELETE user/ssh_signing_keys/22",
+		"api user/keys --paginate --slurp",
+		"api user/ssh_signing_keys --paginate --slurp",
+		"api -X DELETE user/ssh_signing_keys/22", "",
+	}, "\n"); string(calls) != want {
+		t.Fatalf("unexpected provider operations: %s", calls)
 	}
 }
 
