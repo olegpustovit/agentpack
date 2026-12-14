@@ -85,10 +85,13 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return commandForHome(binary, home, launchCommandPlan(ctx, home, nativePlan))
+}
+
+func commandForHome(binary, home string, plan commandPlan) (*exec.Cmd, func() error, error) {
 	if err := loadSharedCredentials(home); err != nil {
 		return nil, nil, err
 	}
-	plan := launchCommandPlan(ctx, home, nativePlan)
 	command := exec.Command(binary, plan.Argv...)
 	command.Env = append(os.Environ(), plan.Env...)
 	return command, func() error { return persistCredentials(home) }, nil

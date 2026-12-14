@@ -5,6 +5,9 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+const OP_ACP_COMMAND: u32 = 14;
+const OP_REFUSE_TOOL: u32 = 15;
+
 /// # Safety
 /// `out` must be null or writable for one ABI record.
 #[no_mangle]
@@ -13,7 +16,8 @@ pub unsafe extern "C" fn libap_harness_grok_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
+    info.abi_minor = 2;
+    info.caps = (1 << (OP_ACP_COMMAND - 1)) | (1 << (OP_REFUSE_TOOL - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -56,7 +60,7 @@ pub unsafe extern "C" fn libap_harness_grok_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
-    if matches!(op, 12 | 13) {
+    if matches!(op, 12..=OP_ACP_COMMAND) {
         return unsafe { command_plan(op, input, out) };
     }
     let output: &[u8] = match (op, input) {
@@ -80,6 +84,14 @@ pub unsafe extern "C" fn libap_harness_grok_call(
             (b"unchanged", b"true" | b"false") => b"unchanged",
             _ => return ERR_UNSUPPORTED,
         },
+        (OP_REFUSE_TOOL, [tool]) => {
+            let tool = unsafe { input_bytes(tool) };
+            if !tool.starts_with(b"agentpack__") && tool.windows(2).any(|pair| pair == b"__") {
+                b"refuse"
+            } else {
+                b"allow"
+            }
+        }
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -120,16 +132,7 @@ unsafe fn command_plan(op: u32, input: &[ApBuf], out: *mut ApBuf) -> i32 {
         (12, [home, workspace, yolo @ ("true" | "false"), argv @ ..]) => {
             home_env = format!("GROK_HOME={home}");
             fields.push(&home_env);
-            if *yolo == "true" && !argv.contains(&"--always-approve") {
-                fields.push("--always-approve");
-            }
-            let has_workspace = argv.iter().enumerate().any(|(index, arg)| {
-                arg.starts_with("--cwd=") || (*arg == "--cwd" && index + 1 < argv.len())
-            });
-            if !has_workspace {
-                fields.extend(["--cwd", workspace]);
-            }
-            fields.extend(argv);
+            append_launch_args(&mut fields, workspace, *yolo == "true", argv);
         }
         (13, [home]) => {
             home_env = format!("GROK_HOME={home}");
@@ -139,6 +142,19 @@ unsafe fn command_plan(op: u32, input: &[ApBuf], out: *mut ApBuf) -> i32 {
                 "login",
                 "--device-auth",
             ]);
+        }
+        (
+            OP_ACP_COMMAND,
+            [home, workspace, yolo @ ("true" | "false"), code @ ("true" | "false")],
+        ) => {
+            home_env = format!("GROK_HOME={home}");
+            let policy = if *code == "true" {
+                "code-mode"
+            } else {
+                "plain"
+            };
+            fields.extend(["grok.com", policy, home_env.as_str()]);
+            append_launch_args(&mut fields, workspace, *yolo == "true", &["agent", "stdio"]);
         }
         _ => return ERR_UNSUPPORTED,
     }
@@ -154,6 +170,24 @@ unsafe fn command_plan(op: u32, input: &[ApBuf], out: *mut ApBuf) -> i32 {
     let _ = Box::into_raw(bytes);
     unsafe { out.write(buf) };
     ERR_OK
+}
+
+fn append_launch_args<'a>(
+    fields: &mut Vec<&'a str>,
+    workspace: &'a str,
+    yolo: bool,
+    argv: &[&'a str],
+) {
+    if yolo && !argv.contains(&"--always-approve") {
+        fields.push("--always-approve");
+    }
+    let has_workspace = argv.iter().enumerate().any(|(index, arg)| {
+        arg.starts_with("--cwd=") || (*arg == "--cwd" && index + 1 < argv.len())
+    });
+    if !has_workspace {
+        fields.extend(["--cwd", workspace]);
+    }
+    fields.extend(argv);
 }
 
 /// # Safety
@@ -215,6 +249,9 @@ fn warm_calls_do_not_allocate() {
         (3, &[]),
         (4, &[input(b"x.ai/session/update")]),
         (5, &[input(b"session/new")]),
+        (10, &[input(b"session/load")]),
+        (11, &[input(b"x.ai/session/update"), input(b"true")]),
+        (OP_REFUSE_TOOL, &[input(b"other__tool")]),
     ] {
         let mut call = || unsafe {
             libap_harness_grok_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)

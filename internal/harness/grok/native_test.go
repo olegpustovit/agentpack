@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,15 @@ import (
 )
 
 func TestNativePlansMatchGo(t *testing.T) {
+	path := os.Getenv("AGENTPACK_TEST_GROK_LIBRARY")
+	if path == "" {
+		path = buildNativeTestLibrary(t)
+	}
+	checkNativePlans(t, path)
+}
+
+func buildNativeTestLibrary(t *testing.T) string {
+	t.Helper()
 	cargo, err := exec.LookPath("cargo")
 	if err != nil {
 		t.Skip("cargo is unavailable")
@@ -32,7 +42,11 @@ func TestNativePlansMatchGo(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build Grok dylib: %v\n%s", err, output)
 	}
-	path := filepath.Join(target, "debug", native.CargoLibraryFilename("harness_"+string(base.Grok)))
+	return filepath.Join(target, "debug", native.CargoLibraryFilename("harness_"+string(base.Grok)))
+}
+
+func checkNativePlans(t *testing.T, path string) {
+	t.Helper()
 	call, unload := base.LoadNativePlan(base.Grok, path)
 	if call == nil {
 		t.Fatalf("could not load Grok dylib at %s", path)
@@ -155,9 +169,59 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("native plan accepted non-UTF-8 argv: %q", got)
 	}
 
-	t.Setenv("AGENTPACK_IMPL_HARNESS_GROK", "go")
-	t.Setenv("AGENTPACK_LIB_HARNESS_GROK", path)
-	if got := base.NativePlanFor(base.Grok)(1); got != nil {
-		t.Fatalf("Go rollback returned %q", got)
+	if got := call(opACPCommand, home, workspace, "false", "invalid"); got != nil {
+		t.Fatalf("ACP command accepted an invalid Code Mode flag: %q", got)
+	}
+	for _, candidate := range []struct {
+		name, path, impl string
+		lastOp           uint32
+	}{
+		{"release", path, "", opACPCommand},
+		{"published_abi_1_0", os.Getenv("AGENTPACK_TEST_GROK_LEGACY_LIBRARY"), "", 3},
+		{"abi_1_1", os.Getenv("AGENTPACK_TEST_GROK_ABI_1_1_LIBRARY"), "", 13},
+		{"forced_go", path, "go", 0},
+	} {
+		t.Run(candidate.name, func(t *testing.T) {
+			if candidate.path == "" {
+				t.Skip("rollback library was not provided")
+			}
+			t.Setenv("AGENTPACK_IMPL_HARNESS_GROK", candidate.impl)
+			t.Setenv("AGENTPACK_LIB_HARNESS_GROK", candidate.path)
+			plan := base.NativePlanFor(base.Grok)
+			switch candidate.lastOp {
+			case 0:
+				if plan(1) != nil {
+					t.Fatal("Go rollback loaded a native library")
+				}
+			case 3, 13:
+				previous := plan(3)
+				if candidate.lastOp == 13 {
+					previous = plan(13, home)
+				}
+				if previous == nil || plan(opACPCommand, home, workspace, "false", "true") != nil || plan(opRefuseTool, "server__tool") != nil {
+					t.Fatal("rollback library did not load at the expected ABI")
+				}
+			case opACPCommand:
+				nativePlan := plan
+				plan = func(op uint32, args ...string) []string {
+					result := nativePlan(op, args...)
+					if result == nil || op == 3 || op == 12 {
+						t.Fatalf("candidate ACP fell back at operation %d", op)
+					}
+					return result
+				}
+			}
+			for _, codeMode := range []bool{false, true} {
+				mode := "plain"
+				if codeMode {
+					mode = "code_mode"
+				}
+				t.Run(mode, func(t *testing.T) {
+					checkACPStdio(t, func(ctx base.LaunchContext) (base.ACPLaunch, error) {
+						return acpLaunchWithPlan(ctx, plan)
+					}, codeMode)
+				})
+			}
+		})
 	}
 }
