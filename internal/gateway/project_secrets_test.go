@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ func TestOwnersOnlyVaultMatchReachesProjectAgents(t *testing.T) {
 		}
 	}
 	save("OpenRouter")
-	declare := browserRequest(t, h, origin.String(), "owner-session", http.MethodPut, appEnvRoutes+"/OPENROUTER_API_KEY",
+	declare := browserRequest(t, h, origin.String(), "owner-session", http.MethodPut, projectartifacts.AppEnvPath+"/OPENROUTER_API_KEY",
 		map[string]any{"directory": checkout, "entry": map[string]any{"secret": true}})
 	if declare.Code != 200 || !strings.Contains(declare.Body.String(), `"bound":true`) || strings.Contains(declare.Body.String(), value) {
 		t.Fatalf("declare status=%d body=%s", declare.Code, declare.Body.String())

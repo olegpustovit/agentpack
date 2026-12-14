@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -30,7 +30,7 @@ func (runner Runner) runPack(ctx context.Context, invocation Invocation) (int, e
 	if err != nil {
 		return 1, err
 	}
-	key, pack, checkouts, err := gateway.LocalProjectPack(ctx, home, workspace, action)
+	key, pack, checkouts, err := projectartifacts.LocalProjectPack(ctx, home, workspace, action)
 	if err != nil {
 		return 1, err
 	}

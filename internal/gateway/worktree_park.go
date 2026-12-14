@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/olegpustovit/agentpack/internal/paths"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -44,7 +44,7 @@ func parkRef(slug string) string { return parkRefPrefix + slug }
 // parkedBranch is the branch named in a park commit message, or ap/<slug> when the message has none.
 func parkedBranch(ctx context.Context, top, ref, slug string) string {
 	branch := "ap/" + slug
-	if msg, err := gitLine(ctx, top, "log", "-1", "--pretty=%s", ref); err == nil {
+	if msg, err := network.GitLine(ctx, top, "log", "-1", "--pretty=%s", ref); err == nil {
 		if name, ok := strings.CutPrefix(msg, "agentpack "); ok && name != "" {
 			return name
 		}
@@ -88,23 +88,23 @@ func snapshotChanges(ctx context.Context, worktree string, status worktreeStatus
 	_ = tmp.Close()
 	defer os.Remove(index)
 	env := []string{"GIT_INDEX_FILE=" + index}
-	if _, err := runGitEnv(ctx, gitTimeout, worktree, env, "read-tree", base); err != nil {
+	if _, err := network.RunGitEnv(ctx, network.GitTimeout, worktree, env, "read-tree", base); err != nil {
 		return "", err
 	}
 	if status.Head == "" {
 		// Before the first commit, the real index is the only record of tracked files.
-		staged, err := runGit(ctx, gitTimeout, worktree, "ls-files", "--stage", "-z")
+		staged, err := network.RunGit(ctx, network.GitTimeout, worktree, "ls-files", "--stage", "-z")
 		if err != nil {
 			return "", err
 		}
-		if _, err := runGitInput(ctx, gitTimeout, worktree, env, strings.NewReader(staged), "update-index", "-z", "--index-info"); err != nil {
+		if _, err := network.RunGitInput(ctx, network.GitTimeout, worktree, env, strings.NewReader(staged), "update-index", "-z", "--index-info"); err != nil {
 			return "", err
 		}
 	}
-	if _, err := runGitEnv(ctx, gitSlowTimeout, worktree, env, "add", "-A"); err != nil {
+	if _, err := network.RunGitEnv(ctx, gitSlowTimeout, worktree, env, "add", "-A"); err != nil {
 		return "", err
 	}
-	tree, err := gitLineEnv(ctx, worktree, env, "write-tree")
+	tree, err := network.GitLineEnv(ctx, worktree, env, "write-tree")
 	if err != nil {
 		return "", err
 	}
@@ -112,11 +112,11 @@ func snapshotChanges(ctx context.Context, worktree string, status worktreeStatus
 	if status.Branch != "" {
 		message = "agentpack " + status.Branch
 	}
-	return gitLine(ctx, worktree, "commit-tree", tree, "-p", base, "-m", message)
+	return network.GitLine(ctx, worktree, "commit-tree", tree, "-p", base, "-m", message)
 }
 
 func untrackedKeepBytes(ctx context.Context, worktree string) (int64, error) {
-	out, err := runGit(ctx, gitTimeout, worktree, "ls-files", "-z", "--others", "--exclude-standard")
+	out, err := network.RunGit(ctx, network.GitTimeout, worktree, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return 0, err
 	}
@@ -293,10 +293,10 @@ func (g *Gateway) worktreeParkBlockers(ctx context.Context, root string, session
 			block.runningTurn = true
 		}
 		if info.ID != "" {
-			if oid, err := gitLine(ctx, info.Directory, "rev-parse", "-q", "--verify", moveRefPrefix+info.ID); err == nil && oid != "" {
+			if oid, err := network.GitLine(ctx, info.Directory, "rev-parse", "-q", "--verify", moveRefPrefix+info.ID); err == nil && oid != "" {
 				block.moving = true
 			} else if info.WorktreeOf != "" {
-				if oid, err := gitLine(ctx, info.WorktreeOf, "rev-parse", "-q", "--verify", moveRefPrefix+info.ID); err == nil && oid != "" {
+				if oid, err := network.GitLine(ctx, info.WorktreeOf, "rev-parse", "-q", "--verify", moveRefPrefix+info.ID); err == nil && oid != "" {
 					block.moving = true
 				}
 			}
@@ -360,7 +360,7 @@ func (g *Gateway) park(ctx context.Context, root string) error {
 	}
 	g.appLifecycle.Lock()
 	defer g.appLifecycle.Unlock()
-	if err := g.stopAppsIn(ctx, root); err != nil {
+	if err := g.projectsService().StopAppsIn(ctx, root); err != nil {
 		event.Fail(err)
 		return err
 	}
@@ -370,22 +370,22 @@ func (g *Gateway) park(ctx context.Context, root string) error {
 		return err
 	}
 	if snap != "" {
-		if _, err := runGit(ctx, gitTimeout, top, "cat-file", "-e", snap+"^{commit}"); err != nil {
+		if _, err := network.RunGit(ctx, network.GitTimeout, top, "cat-file", "-e", snap+"^{commit}"); err != nil {
 			event.Fail(err)
 			return err
 		}
 		ref := parkRef(slug)
-		if _, err := runGit(ctx, gitTimeout, top, "update-ref", ref, snap); err != nil {
+		if _, err := network.RunGit(ctx, network.GitTimeout, top, "update-ref", ref, snap); err != nil {
 			event.Fail(err)
 			return err
 		}
-		if got, err := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref); err != nil || got != snap {
+		if got, err := network.GitLine(ctx, top, "rev-parse", "-q", "--verify", ref); err != nil || got != snap {
 			err = fmt.Errorf("park ref missing after write")
 			event.Fail(err)
 			return err
 		}
 	}
-	if _, err := runGit(ctx, gitTimeout, main, "worktree", "remove", "--force", top); err != nil {
+	if _, err := network.RunGit(ctx, network.GitTimeout, main, "worktree", "remove", "--force", top); err != nil {
 		event.Fail(err)
 		return err
 	}
@@ -431,7 +431,7 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 		return err
 	}
 	ref := parkRef(slug)
-	snap, snapErr := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref)
+	snap, snapErr := network.GitLine(ctx, top, "rev-parse", "-q", "--verify", ref)
 	branch := parkedBranch(ctx, top, ref, slug)
 	// The worktree root is already there (e.g. the session folder inside it is missing). Keep the
 	// park ref: deleting it would drop the only copy of uncommitted files without applying them.
@@ -443,23 +443,23 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 		return err
 	}
 	branchOK := false
-	if _, err := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+	if _, err := network.RunGit(ctx, network.GitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		branchOK = true
 	}
 	inUse := false
 	moved := false
 	if branchOK {
-		if entries, err := listWorktrees(ctx, top); err == nil {
+		if entries, err := network.ListWorktrees(ctx, top); err == nil {
 			for _, entry := range entries {
-				if entry.branch == branch {
+				if entry.Branch == branch {
 					inUse = true
 					break
 				}
 			}
 		}
 		if snap != "" {
-			parent, err := gitLine(ctx, top, "rev-parse", snap+"^")
-			tip, tipErr := gitLine(ctx, top, "rev-parse", "refs/heads/"+branch)
+			parent, err := network.GitLine(ctx, top, "rev-parse", snap+"^")
+			tip, tipErr := network.GitLine(ctx, top, "rev-parse", "refs/heads/"+branch)
 			if err == nil && tipErr == nil && parent != tip {
 				moved = true
 			}
@@ -467,17 +467,17 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 	}
 	switch {
 	case branchOK && !inUse && !moved:
-		if _, err := runGit(ctx, gitSlowTimeout, top, "worktree", "add", root, branch); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, top, "worktree", "add", root, branch); err != nil {
 			event.Fail(err)
 			return err
 		}
 	case snap != "":
-		parent, err := gitLine(ctx, top, "rev-parse", snap+"^")
+		parent, err := network.GitLine(ctx, top, "rev-parse", snap+"^")
 		if err != nil {
 			event.Fail(err)
 			return err
 		}
-		if _, err := runGit(ctx, gitSlowTimeout, top, "worktree", "add", "--detach", root, parent); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, top, "worktree", "add", "--detach", root, parent); err != nil {
 			event.Fail(err)
 			return err
 		}
@@ -487,7 +487,7 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 		return err
 	}
 	if snap != "" {
-		if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snap, "--worktree", "--", "."); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, root, "restore", "--source="+snap, "--worktree", "--", "."); err != nil {
 			event.Fail(err)
 			return err
 		}
@@ -501,13 +501,13 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, ".gitmodules")); err == nil {
-		if _, err := runGit(ctx, gitSlowTimeout, root, "submodule", "update", "--init"); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, root, "submodule", "update", "--init"); err != nil {
 			event.Fail(err)
 			return err
 		}
 	}
 	if snapErr == nil && snap != "" {
-		if _, err := runGit(ctx, gitTimeout, top, "update-ref", "-d", ref); err != nil {
+		if _, err := network.RunGit(ctx, network.GitTimeout, top, "update-ref", "-d", ref); err != nil {
 			event.Fail(err)
 			return err
 		}
@@ -630,7 +630,7 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 	if err != nil {
 		return
 	}
-	mainHead, _ := gitLine(ctx, main, "rev-parse", "HEAD")
+	mainHead, _ := network.GitLine(ctx, main, "rev-parse", "HEAD")
 	isMerged := false
 	unpushed := 0
 	if mainHead != "" && status.Head != "" {
@@ -647,7 +647,7 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 		branch := status.Branch
 		g.appLifecycle.Lock()
 		defer g.appLifecycle.Unlock()
-		if err := g.stopAppsIn(ctx, top); err != nil {
+		if err := g.projectsService().StopAppsIn(ctx, top); err != nil {
 			obs.From(ctx).Fail(err)
 			return
 		}
@@ -655,7 +655,7 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 			return
 		}
 		if branch != "" {
-			_, _ = runGit(ctx, gitTimeout, main, "branch", "-d", branch)
+			_, _ = network.RunGit(ctx, network.GitTimeout, main, "branch", "-d", branch)
 		}
 		result.Removed++
 		result.Freed += size
@@ -677,7 +677,7 @@ func (g *Gateway) cleanOneWorktree(ctx context.Context, folder, path string, ses
 }
 
 func projectCloneRemovable(ctx context.Context, path string) bool {
-	out, err := runGit(ctx, gitTimeout, path, "for-each-ref", "--format=%(refname) %(upstream) %(upstream:track)", "refs/heads")
+	out, err := network.RunGit(ctx, network.GitTimeout, path, "for-each-ref", "--format=%(refname) %(upstream) %(upstream:track)", "refs/heads")
 	if err != nil {
 		return false
 	}
@@ -693,13 +693,13 @@ func projectCloneRemovable(ctx context.Context, path string) bool {
 			return false
 		}
 	}
-	if refs, err := runGit(ctx, gitTimeout, path, "for-each-ref", "--format=%(refname)", "refs/agentpack"); err != nil || strings.TrimSpace(refs) != "" {
+	if refs, err := network.RunGit(ctx, network.GitTimeout, path, "for-each-ref", "--format=%(refname)", "refs/agentpack"); err != nil || strings.TrimSpace(refs) != "" {
 		return false
 	}
-	if stash, err := gitLine(ctx, path, "stash", "list"); err != nil || stash != "" {
+	if stash, err := network.GitLine(ctx, path, "stash", "list"); err != nil || stash != "" {
 		return false
 	}
-	if status, err := gitLine(ctx, path, "status", "--porcelain"); err != nil || status != "" {
+	if status, err := network.GitLine(ctx, path, "status", "--porcelain"); err != nil || status != "" {
 		return false
 	}
 	return true
@@ -733,7 +733,7 @@ func (g *Gateway) cleanProjects(ctx context.Context, folder string, sessions []s
 		if used {
 			continue
 		}
-		if trees, err := listWorktrees(ctx, path); err == nil && len(trees) > 1 {
+		if trees, err := network.ListWorktrees(ctx, path); err == nil && len(trees) > 1 {
 			continue
 		}
 		info, err := os.Stat(path)
@@ -785,7 +785,7 @@ func (g *Gateway) cleanMoveRefs(ctx context.Context, sessions []session.SessionI
 		if dir == "" || paths.GitMetadataRequiresUserAccess(dir) {
 			return
 		}
-		if common, err := gitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && !seen[common] {
+		if common, err := network.GitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && !seen[common] {
 			seen[common] = true
 			repos = append(repos, dir)
 		}
@@ -802,14 +802,14 @@ func (g *Gateway) cleanMoveRefs(ctx context.Context, sessions []session.SessionI
 		add(cmp.Or(info.WorktreeOf, info.Directory))
 	}
 	for _, repo := range repos {
-		out, err := runGit(ctx, gitTimeout, repo, "for-each-ref", "--format=%(refname) %(committerdate:unix)", moveRefPrefix, incomingRefPrefix)
+		out, err := network.RunGit(ctx, network.GitTimeout, repo, "for-each-ref", "--format=%(refname) %(committerdate:unix)", moveRefPrefix, incomingRefPrefix)
 		if err != nil {
 			continue
 		}
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 			ref, stamp, _ := strings.Cut(line, " ")
 			if seconds, err := strconv.ParseInt(stamp, 10, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= 24*time.Hour {
-				_, _ = runGit(ctx, gitTimeout, repo, "update-ref", "-d", ref)
+				_, _ = network.RunGit(ctx, network.GitTimeout, repo, "update-ref", "-d", ref)
 			}
 		}
 	}
@@ -834,14 +834,14 @@ func readParkedWorktree(ctx context.Context, main, ref, path string) worktreeRow
 	row := worktreeRow{Path: path, Main: main, Parked: true, Sessions: []string{}}
 	slug := strings.TrimPrefix(ref, parkRefPrefix)
 	row.Branch = parkedBranch(ctx, main, ref, slug)
-	snap, err := gitLine(ctx, main, "rev-parse", ref)
+	snap, err := network.GitLine(ctx, main, "rev-parse", ref)
 	if err != nil {
 		return row
 	}
 	row.Head = snap
-	parent, err := gitLine(ctx, main, "rev-parse", snap+"^")
+	parent, err := network.GitLine(ctx, main, "rev-parse", snap+"^")
 	if err == nil {
-		out, err := runGit(ctx, gitTimeout, main, "diff-tree", "--no-commit-id", "--name-status", "-r", parent, snap)
+		out, err := network.RunGit(ctx, network.GitTimeout, main, "diff-tree", "--no-commit-id", "--name-status", "-r", parent, snap)
 		if err == nil {
 			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 				if line == "" {
@@ -855,14 +855,14 @@ func readParkedWorktree(ctx context.Context, main, ref, path string) worktreeRow
 			}
 		}
 	}
-	if mainHead, err := gitLine(ctx, main, "rev-parse", "HEAD"); err == nil {
-		if branchHead, err := gitLine(ctx, main, "rev-parse", "-q", "--verify", "refs/heads/"+row.Branch); err == nil && branchHead != "" {
+	if mainHead, err := network.GitLine(ctx, main, "rev-parse", "HEAD"); err == nil {
+		if branchHead, err := network.GitLine(ctx, main, "rev-parse", "-q", "--verify", "refs/heads/"+row.Branch); err == nil && branchHead != "" {
 			row.Head = branchHead
 			ahead, _, _ := aheadBehind(ctx, main, mainHead, branchHead)
 			row.Unpushed = ahead
 			row.Merged = ahead == 0 && merged(ctx, main, mainHead, branchHead)
 		}
 	}
-	row.Base, _ = gitLine(ctx, main, "symbolic-ref", "--short", "-q", "HEAD")
+	row.Base, _ = network.GitLine(ctx, main, "symbolic-ref", "--short", "-q", "HEAD")
 	return row
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -31,7 +32,7 @@ func TestProjectPackMoveAndRecover(t *testing.T) {
 	git(t, checkout, "commit", "-m", "pack")
 	other := filepath.Join(t.TempDir(), "other")
 	git(t, checkout, "worktree", "add", "-b", "other", other)
-	key, _, _, err := packIdentity(t.Context(), g.store, checkout)
+	key, _, _, err := projectartifacts.PackIdentity(t.Context(), g.store, checkout)
 	if err != nil || key == "" {
 		t.Fatalf("key=%s, %v", key, err)
 	}
@@ -39,12 +40,12 @@ func TestProjectPackMoveAndRecover(t *testing.T) {
 	if err := library.BeginPackFold(registry.PackFold{Key: key, Directory: checkout}, registry.Revision{}); err != nil {
 		t.Fatal(err)
 	}
-	revision, err := capturePack(t.Context(), library, row, checkout, checkout, "")
+	revision, err := projectartifacts.CapturePack(t.Context(), library, row, checkout, checkout, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.recoverPackFolds(t.Context())
-	pack, err := packState(t.Context(), library, home, key, checkout)
+	g.projectsService().ReconcileProjectPacks(t.Context())
+	pack, err := projectartifacts.ReadPackState(t.Context(), library, home, key, checkout)
 	if err != nil || pack.State != "folded" || pack.Heads[0] != revision.ID {
 		t.Fatalf("recovered pack=%+v, %v", pack, err)
 	}
@@ -54,19 +55,19 @@ func TestProjectPackMoveAndRecover(t *testing.T) {
 	if binding, found, err := environment.LoadBinding(other); err != nil || !found || binding.DefinitionRoot != pack.DefinitionRoot {
 		t.Fatalf("binding=%+v, %v", binding, err)
 	}
-	input := PackAction{Key: key, Directory: checkout, Action: "eject", PreviewDigest: pack.PreviewDigest}
+	input := projectartifacts.PackAction{Key: key, Directory: checkout, Action: "eject", PreviewDigest: pack.PreviewDigest}
 	write(t, paths.ManifestPath(checkout), "name='different'\n")
-	if _, err := g.movePack(t.Context(), input); !errors.Is(err, registry.ErrPreviewChanged) {
+	if _, err := g.projectsService().MovePack(t.Context(), input); !errors.Is(err, registry.ErrPreviewChanged) {
 		t.Fatalf("stale eject preview: %v", err)
 	}
 	input.PreviewDigest = ""
-	if _, err := g.movePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "different pack files") {
+	if _, err := g.projectsService().MovePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "different pack files") {
 		t.Fatalf("eject overwrite: %v", err)
 	}
 	if err := os.Remove(paths.ManifestPath(checkout)); err != nil {
 		t.Fatal(err)
 	}
-	ejected, err := g.movePack(t.Context(), input)
+	ejected, err := g.projectsService().MovePack(t.Context(), input)
 	if err != nil || ejected.State != "ejected" {
 		t.Fatalf("eject=%+v, %v", ejected, err)
 	}
@@ -82,11 +83,11 @@ func TestProjectPackMoveAndRecover(t *testing.T) {
 	if err := os.Remove(paths.LockPath(other)); err != nil {
 		t.Fatal(err)
 	}
-	if missing, err := packState(t.Context(), library, home, key, other); err != nil || missing.State != "missing_here" || missing.DefinitionRoot != pack.DefinitionRoot {
+	if missing, err := projectartifacts.ReadPackState(t.Context(), library, home, key, other); err != nil || missing.State != "missing_here" || missing.DefinitionRoot != pack.DefinitionRoot {
 		t.Fatalf("missing=%+v, %v", missing, err)
 	}
 	plain := t.TempDir()
-	if _, err := g.movePack(t.Context(), PackAction{Directory: plain, Action: "fold"}); err == nil || err.Error() != "Needs a Git repository" {
+	if _, err := g.projectsService().MovePack(t.Context(), projectartifacts.PackAction{Directory: plain, Action: "fold"}); err == nil || err.Error() != "Needs a Git repository" {
 		t.Fatalf("non-Git fold: %v", err)
 	}
 }
@@ -107,7 +108,7 @@ func TestFoldedProjectPacksMergeAcrossNodes(t *testing.T) {
 		if err := g.store.PutProjectPack(t.Context(), row); err != nil {
 			t.Fatal(err)
 		}
-		if err := writePackRevision(g.options.Library.Store, paths.FoldedPackRoot(g.options.Home, key), revision); err != nil {
+		if err := projectartifacts.WritePackRevision(g.options.Library.Store, paths.FoldedPackRoot(g.options.Home, key), revision); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,7 +127,7 @@ func TestFoldedProjectPacksMergeAcrossNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, g := range []*Gateway{a, b} {
-		pack, head, err := packHead(g.options.Library.Store, id)
+		pack, head, err := projectartifacts.PackHead(g.options.Library.Store, id)
 		if err != nil || len(pack.Heads) != 1 || len(head.ParentIDs) != 2 {
 			t.Fatalf("pack=%+v head=%+v error=%v", pack, head, err)
 		}
@@ -147,7 +148,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 	}
 	defer library.Close()
 	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
-	key, _, _, err := packIdentity(t.Context(), g.store, checkout)
+	key, _, _, err := projectartifacts.PackIdentity(t.Context(), g.store, checkout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +170,8 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 	if !secret.NeedsLocalConfiguration {
 		t.Fatal("fixture did not record local configuration")
 	}
-	input := PackAction{Directory: checkout, Key: key, Action: "eject"}
-	if _, err := g.movePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "local configuration") {
+	input := projectartifacts.PackAction{Directory: checkout, Key: key, Action: "eject"}
+	if _, err := g.projectsService().MovePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "local configuration") {
 		t.Fatalf("secret eject: %v", err)
 	}
 	head := capture("name='demo'\n")
@@ -180,7 +181,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := git(t, checkout, "ls-files", "--stage")
-	if _, err := g.movePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "staged-only") {
+	if _, err := g.projectsService().MovePack(t.Context(), input); err == nil || !strings.Contains(err.Error(), "staged-only") {
 		t.Fatalf("staged-only eject: %v", err)
 	}
 	if after := git(t, checkout, "ls-files", "--stage"); after != before {
@@ -191,7 +192,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 	git(t, checkout, "add", "README.md")
 	write(t, filepath.Join(checkout, ".git", "info", "exclude"), "pack.lock\n")
 	before = git(t, checkout, "ls-files", "--stage")
-	if _, err := g.movePack(t.Context(), input); err == nil {
+	if _, err := g.projectsService().MovePack(t.Context(), input); err == nil {
 		t.Fatal("eject unexpectedly added an ignored lock")
 	}
 	if after := git(t, checkout, "ls-files", "--stage"); after != before {
@@ -209,7 +210,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 		t.Fatalf("changed location: %v %v", current, err)
 	}
 
-	index, err := ejectIndexSnapshot(t.Context(), checkout)
+	index, err := projectartifacts.EjectIndexSnapshot(t.Context(), checkout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,7 @@ func TestPackEjectPreservesIndexAndLocalCredentials(t *testing.T) {
 	if !errors.Is(err, interrupted) {
 		t.Fatalf("interrupted eject: %v", err)
 	}
-	if err := g.recoverPackEject(t.Context(), eject); err != nil {
+	if err := g.projectsService().RecoverPackEject(t.Context(), eject); err != nil {
 		t.Fatal(err)
 	}
 	if after := git(t, checkout, "ls-files", "--stage"); after != before {
@@ -253,7 +254,7 @@ func TestPackFoldRecoveryPreservesDirtyEnvironment(t *testing.T) {
 	write(t, paths.LockPath(checkout), "lockfile_version=2\n")
 	git(t, checkout, "add", paths.ManifestName, paths.LockfileName)
 	git(t, checkout, "commit", "-m", "pack")
-	key, _, _, err := packIdentity(t.Context(), g.store, checkout)
+	key, _, _, err := projectartifacts.PackIdentity(t.Context(), g.store, checkout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestPackFoldRecoveryPreservesDirtyEnvironment(t *testing.T) {
 	if err := library.BeginPackFold(fold, registry.Revision{}); err != nil {
 		t.Fatal(err)
 	}
-	revision, err := capturePack(t.Context(), library, row, checkout, checkout, "")
+	revision, err := projectartifacts.CapturePack(t.Context(), library, row, checkout, checkout, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +272,7 @@ func TestPackFoldRecoveryPreservesDirtyEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := paths.FoldedPackRoot(home, key)
-	if err := writePackRevision(library, root, revision); err != nil {
+	if err := projectartifacts.WritePackRevision(library, root, revision); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.store.PutProjectPack(t.Context(), row); err != nil {
@@ -280,7 +281,7 @@ func TestPackFoldRecoveryPreservesDirtyEnvironment(t *testing.T) {
 	const local = "name='new local edit'\n"
 	write(t, paths.ManifestPath(root), local)
 	write(t, paths.ManifestPath(checkout), "name='new checkout edit'\n")
-	if err := g.recoverPackFold(t.Context(), fold); err == nil {
+	if err := g.projectsService().RecoverPackFold(t.Context(), fold); err == nil {
 		t.Fatal("recovery should refuse changed files")
 	}
 	if got, err := os.ReadFile(paths.ManifestPath(root)); err != nil || string(got) != local {
@@ -315,7 +316,7 @@ func TestAppsOnlyPackEjectAndFold(t *testing.T) {
 	defer library.Close()
 	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
 	ctx := t.Context()
-	key, _, _, err := packIdentity(ctx, g.store, checkout)
+	key, _, _, err := projectartifacts.PackIdentity(ctx, g.store, checkout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,11 +329,11 @@ func TestAppsOnlyPackEjectAndFold(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := packState(ctx, library, home, key, checkout)
+	p, err := projectartifacts.ReadPackState(ctx, library, home, key, checkout)
 	if err != nil || p.State != "folded" || p.PreviewDigest == "" {
 		t.Fatalf("initial apps pack=%+v err=%v", p, err)
 	}
-	if _, err := g.movePack(ctx, PackAction{Key: key, Directory: checkout, Action: "eject", PreviewDigest: p.PreviewDigest}); err != nil {
+	if _, err := g.projectsService().MovePack(ctx, projectartifacts.PackAction{Key: key, Directory: checkout, Action: "eject", PreviewDigest: p.PreviewDigest}); err != nil {
 		t.Fatal(err)
 	}
 	ejected, err := manifest.Load(checkout)
@@ -347,7 +348,7 @@ func TestAppsOnlyPackEjectAndFold(t *testing.T) {
 	}
 	git(t, checkout, "add", "agentpack.toml", "pack.lock")
 	git(t, checkout, "commit", "-m", "change app settings")
-	if _, err := g.movePack(ctx, PackAction{Key: key, Directory: checkout, Action: "fold"}); err != nil {
+	if _, err := g.projectsService().MovePack(ctx, projectartifacts.PackAction{Key: key, Directory: checkout, Action: "fold"}); err != nil {
 		t.Fatal(err)
 	}
 	folded, err := g.store.ProjectAppConfig(ctx, key)

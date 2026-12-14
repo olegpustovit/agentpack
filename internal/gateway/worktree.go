@@ -2,8 +2,6 @@ package gateway
 
 import (
 	"bufio"
-	"bytes"
-
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -28,9 +25,8 @@ import (
 // Linked worktrees live under $AGENTPACK_HOME/worktrees/<project-hash>/<slug>, never inside the
 // repository. go-git cannot add linked worktrees, so everything here runs the git executable.
 
-// gitTimeout bounds one git command; worktree add and push take the longer gitSlowTimeout.
+// Worktree add and push take longer than ordinary Git commands.
 var (
-	gitTimeout     = 15 * time.Second
 	gitSlowTimeout = 2 * time.Minute
 	// A large repository with Git LFS files takes minutes to clone and check out.
 	gitCloneTimeout = 30 * time.Minute
@@ -40,80 +36,6 @@ var (
 var worktreeIncludes = []string{".env", ".env.*", "**/*.local.json", ".claude/settings.local.json"}
 
 var errNotWorktree = errors.New("not a worktree of this project")
-
-type gitError struct {
-	args   string
-	stderr string
-	err    error
-}
-
-func (e *gitError) Error() string {
-	if e.stderr != "" {
-		return e.stderr
-	}
-	return fmt.Sprintf("git %s: %v", e.args, e.err)
-}
-func (e *gitError) Unwrap() error { return e.err }
-
-var worktreeGitSlots = make(chan struct{}, 8)
-
-// runGit runs git in dir with the machine's own credentials and never prompts. The error carries
-// git's first stderr lines, which never include credentials: git redacts them from URLs.
-func runGit(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
-	return runGitEnv(ctx, timeout, dir, nil, args...)
-}
-
-// runGitEnv is runGit with extra environment variables (for a temporary GIT_INDEX_FILE).
-func runGitEnv(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
-	return runGitInput(ctx, timeout, dir, env, nil, args...)
-}
-
-func runGitInput(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, args ...string) (string, error) {
-	var output bytes.Buffer
-	err := runGitIO(ctx, timeout, dir, env, input, &output, args...)
-	return output.String(), err
-}
-
-func runGitIO(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, output io.Writer, args ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	select {
-	case worktreeGitSlots <- struct{}{}:
-		defer func() { <-worktreeGitSlots }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	exe, err := paths.LookPathForBackground("git")
-	if err != nil {
-		return err
-	}
-	command := exec.CommandContext(ctx, exe, append([]string{"-C", dir}, args...)...)
-	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
-	// A killed git can leave a child (an LFS filter, a hook) holding its pipes open.
-	command.WaitDelay = 5 * time.Second
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	command.Stdin = input
-	command.Stdout = output
-	if err := command.Run(); err != nil {
-		message := strings.TrimSpace(stderr.String())
-		if len(message) > 600 {
-			message = message[:600]
-		}
-		return &gitError{args: strings.Join(args, " "), stderr: message, err: err}
-	}
-	return nil
-}
-
-func gitLine(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := runGit(ctx, gitTimeout, dir, args...)
-	return strings.TrimSpace(out), err
-}
-
-func gitLineEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	out, err := runGitEnv(ctx, gitTimeout, dir, env, args...)
-	return strings.TrimSpace(out), err
-}
 
 func gitAvailable() bool {
 	_, err := paths.LookPathForBackground("git")
@@ -160,7 +82,7 @@ type createdWorktree struct {
 }
 
 func worktreeLocation(ctx context.Context, main string) (top, relative string, err error) {
-	top, err = gitLine(ctx, main, "rev-parse", "--show-toplevel")
+	top, err = network.GitLine(ctx, main, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", "", err
 	}
@@ -180,7 +102,7 @@ func worktreeSource(ctx context.Context, main string) (top, relative, head strin
 	if err != nil {
 		return "", "", "", err
 	}
-	head, err = gitLine(ctx, top, "rev-parse", "HEAD")
+	head, err = network.GitLine(ctx, top, "rev-parse", "HEAD")
 	if err != nil {
 		return "", "", "", errors.New("the repository has no commits yet")
 	}
@@ -208,7 +130,7 @@ func createWorktree(ctx context.Context, home, main, slug string, carry bool, ba
 		return createdWorktree{}, err
 	}
 	if len(baseRef) > 0 && baseRef[0] != "" {
-		head, err = gitLine(ctx, top, "rev-parse", "--verify", baseRef[0]+"^{commit}")
+		head, err = network.GitLine(ctx, top, "rev-parse", "--verify", baseRef[0]+"^{commit}")
 		if err != nil {
 			return createdWorktree{}, err
 		}
@@ -227,7 +149,7 @@ func createWorktree(ctx context.Context, home, main, slug string, carry bool, ba
 		if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
 			continue
 		}
-		if _, err := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+candidate); err == nil {
+		if _, err := network.RunGit(ctx, network.GitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+candidate); err == nil {
 			continue
 		}
 		path, branch = filepath.Join(root, name), candidate
@@ -235,23 +157,23 @@ func createWorktree(ctx context.Context, home, main, slug string, carry bool, ba
 	if path == "" {
 		return createdWorktree{}, errors.New("no free branch name for this worktree")
 	}
-	if _, err := runGit(ctx, gitSlowTimeout, top, "worktree", "add", "-b", branch, path, head); err != nil {
+	if _, err := network.RunGit(ctx, gitSlowTimeout, top, "worktree", "add", "-b", branch, path, head); err != nil {
 		return createdWorktree{}, err
 	}
 	created := createdWorktree{Path: path, Directory: filepath.Join(path, rel), Branch: branch, Head: head}
 	undo := func(cause error) (createdWorktree, error) {
-		_, _ = runGit(context.WithoutCancel(ctx), gitTimeout, top, "worktree", "remove", "--force", path)
-		_, _ = runGit(context.WithoutCancel(ctx), gitTimeout, top, "branch", "-D", branch)
+		_, _ = network.RunGit(context.WithoutCancel(ctx), network.GitTimeout, top, "worktree", "remove", "--force", path)
+		_, _ = network.RunGit(context.WithoutCancel(ctx), network.GitTimeout, top, "branch", "-D", branch)
 		return createdWorktree{}, cause
 	}
 	if carry {
 		// stash create records the changes as a commit without touching main or the stash list.
-		stash, err := gitLine(ctx, top, "stash", "create")
+		stash, err := network.GitLine(ctx, top, "stash", "create")
 		if err != nil {
 			return undo(err)
 		}
 		if stash != "" {
-			if _, err := runGit(ctx, gitTimeout, path, "stash", "apply", stash); err != nil {
+			if _, err := network.RunGit(ctx, network.GitTimeout, path, "stash", "apply", stash); err != nil {
 				return undo(err)
 			}
 			created.Carried = true
@@ -261,7 +183,7 @@ func createWorktree(ctx context.Context, home, main, slug string, carry bool, ba
 		return undo(err)
 	}
 	if _, err := os.Stat(filepath.Join(path, ".gitmodules")); err == nil {
-		if _, err := runGit(ctx, gitSlowTimeout, path, "submodule", "update", "--init"); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, path, "submodule", "update", "--init"); err != nil {
 			return undo(err)
 		}
 	}
@@ -287,7 +209,7 @@ func worktreeIncludeEntries(ctx context.Context, top string) ([]string, error) {
 	// --directory collapses an ignored folder to one entry, so node_modules is never listed file by file.
 	// shortcut: a pattern only matches files that are listed or under a listed folder it matches; upgrade
 	// when a repository needs a file deep inside an otherwise ignored folder.
-	out, err := runGit(ctx, gitTimeout, top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	out, err := network.RunGit(ctx, network.GitTimeout, top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
 		return nil, err
 	}
@@ -373,43 +295,10 @@ func copyIncluded(source, destination string) error {
 	})
 }
 
-type worktreeEntry struct {
-	path     string
-	branch   string
-	bare     bool
-	prunable bool
-}
-
-func listWorktrees(ctx context.Context, main string) ([]worktreeEntry, error) {
-	out, err := runGit(ctx, gitTimeout, main, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return nil, err
-	}
-	var entries []worktreeEntry
-	for block := range strings.SplitSeq(out, "\x00\x00") {
-		var entry worktreeEntry
-		for line := range strings.SplitSeq(block, "\x00") {
-			if path, ok := strings.CutPrefix(line, "worktree "); ok {
-				entry.path = filepath.Clean(path)
-			} else if branch, ok := strings.CutPrefix(line, "branch "); ok {
-				entry.branch = strings.TrimPrefix(branch, "refs/heads/")
-			} else if line == "bare" {
-				entry.bare = true
-			} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
-				entry.prunable = true
-			}
-		}
-		if entry.path != "" {
-			entries = append(entries, entry)
-		}
-	}
-	return entries, nil
-}
-
 // isWorktreeOf is the trust check: dir must be a linked worktree (not the main checkout) that
 // git itself lists for main's repository.
 func isWorktreeOf(ctx context.Context, main, dir string) bool {
-	entries, err := listWorktrees(ctx, main)
+	entries, err := network.ListWorktrees(ctx, main)
 	if err != nil || len(entries) < 2 {
 		return false
 	}
@@ -418,7 +307,7 @@ func isWorktreeOf(ctx context.Context, main, dir string) bool {
 		return false
 	}
 	for _, entry := range entries[1:] {
-		if canonical, err := filepath.EvalSymlinks(entry.path); err == nil && canonical == real {
+		if canonical, err := filepath.EvalSymlinks(entry.Path); err == nil && canonical == real {
 			return true
 		}
 	}
@@ -431,11 +320,11 @@ func worktreeMain(ctx context.Context, home, dir string) (main, root string, err
 	if !insideWorktrees(home, dir) || !gitAvailable() {
 		return "", "", errNotWorktree
 	}
-	root, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+	root, err = network.GitLine(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", "", errNotWorktree
 	}
-	common, err := gitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := network.GitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil || filepath.Base(common) != ".git" {
 		return "", "", errNotWorktree
 	}
@@ -476,7 +365,7 @@ type worktreeStatus struct {
 
 // readStatus parses git status --porcelain=v2 --branch. Ahead and behind are against the upstream.
 func readStatus(ctx context.Context, dir string) (worktreeStatus, error) {
-	out, err := runGit(ctx, gitTimeout, dir, "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch")
+	out, err := network.RunGit(ctx, network.GitTimeout, dir, "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch")
 	if err != nil {
 		return worktreeStatus{}, err
 	}
@@ -515,7 +404,7 @@ func readStatus(ctx context.Context, dir string) (worktreeStatus, error) {
 
 // aheadBehind counts commits of head missing from base and the reverse.
 func aheadBehind(ctx context.Context, dir, base, head string) (ahead, behind int, err error) {
-	out, err := gitLine(ctx, dir, "rev-list", "--left-right", "--count", base+"..."+head)
+	out, err := network.GitLine(ctx, dir, "rev-list", "--left-right", "--count", base+"..."+head)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -530,7 +419,7 @@ func aheadBehind(ctx context.Context, dir, base, head string) (ahead, behind int
 
 // merged reports whether every commit on head is already in base.
 func merged(ctx context.Context, dir, base, head string) bool {
-	_, err := runGit(ctx, gitTimeout, dir, "merge-base", "--is-ancestor", head, base)
+	_, err := network.RunGit(ctx, network.GitTimeout, dir, "merge-base", "--is-ancestor", head, base)
 	return err == nil
 }
 
@@ -544,7 +433,7 @@ func removeWorktree(ctx context.Context, home, root string, discard bool) error 
 	if err != nil {
 		// Orphaned: the main repository is gone, so git cannot open the worktree. One whose
 		// repository still opens but failed the trust check is never deleted by hand.
-		if _, gitErr := gitLine(ctx, root, "rev-parse", "--git-common-dir"); gitErr == nil {
+		if _, gitErr := network.GitLine(ctx, root, "rev-parse", "--git-common-dir"); gitErr == nil {
 			return err
 		}
 		return os.RemoveAll(root)
@@ -553,7 +442,7 @@ func removeWorktree(ctx context.Context, home, root string, discard bool) error 
 	if discard {
 		args = append(args, "--force")
 	}
-	_, err = runGit(ctx, gitTimeout, main, append(args, top)...)
+	_, err = network.RunGit(ctx, network.GitTimeout, main, append(args, top)...)
 	return err
 }
 

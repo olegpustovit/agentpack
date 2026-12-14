@@ -19,6 +19,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -413,7 +414,7 @@ func (g *Service) applyArtifactMove(ctx context.Context, journal *artifactMoveJo
 
 func (g *Service) changeArtifactFiles(ctx context.Context, journal artifactMoveJournal) error {
 	if !journal.Returning {
-		head, err := g.gitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
+		head, err := network.GitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
 		if err != nil || head != journal.Head {
 			return registry.ErrPreviewChanged
 		}
@@ -421,7 +422,7 @@ func (g *Service) changeArtifactFiles(ctx context.Context, journal artifactMoveJ
 			return err
 		}
 		files := strings.Join(journal.filePaths(), "\x00") + "\x00"
-		if _, err := g.host.Git(ctx, journal.Directory.Checkout, artifactGitEnv, strings.NewReader(files), "rm", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		if _, err := network.RunGitInput(ctx, network.GitTimeout, journal.Directory.Checkout, artifactGitEnv, strings.NewReader(files), "rm", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 			return errArtifactGit
 		}
 		if journal.SkillAlias {
@@ -507,7 +508,7 @@ func (g *Service) publishArtifactMove(ctx context.Context, journal *artifactMove
 		return registry.ErrPreviewChanged
 	}
 	if directory.Folded {
-		if err := g.host.PublishFolded(ctx, directory.Row, directory.Root, directory.Checkout, directory.Parent); err != nil {
+		if err := g.publishArtifactPack(ctx, directory.Row, directory.Root, directory.Checkout, directory.Parent); err != nil {
 			return err
 		}
 	}
@@ -523,8 +524,8 @@ func (g *Service) reloadArtifactMove(ctx context.Context, journal *artifactMoveJ
 	if err := g.guardArtifactMove(*journal, false); err != nil {
 		return err
 	}
-	if err := g.host.ReloadPack(ctx, journal.Directory.Root); err != nil {
-		return errors.Join(g.host.ReloadError, err)
+	if err := g.reloadPack(ctx, journal.Directory.Root); err != nil {
+		return errors.Join(ErrProjectReload, err)
 	}
 	journal.Phase = "done"
 	return g.writeArtifactJournal(*journal)
@@ -547,7 +548,7 @@ func (g *Service) rollbackArtifactMove(ctx context.Context, journal artifactMove
 	if err != nil || current != journal.IndexBefore && current != journal.IndexAfter {
 		return registry.ErrPreviewChanged
 	}
-	head, err := g.gitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
+	head, err := network.GitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
 	if err != nil || head != journal.Head {
 		return registry.ErrPreviewChanged
 	}

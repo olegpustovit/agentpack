@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -73,7 +74,7 @@ func (g *Gateway) sessionWorktreeFolder(ctx context.Context, actor session.Actor
 	if err != nil {
 		return "", err
 	}
-	top, err := gitLine(ctx, main, "rev-parse", "--show-toplevel")
+	top, err := network.GitLine(ctx, main, "rev-parse", "--show-toplevel")
 	if err != nil || filepath.Clean(top) != filepath.Clean(worktreeTop) {
 		return "", errNotWorktree
 	}
@@ -108,7 +109,7 @@ func (g *Gateway) preflightSessionWorktree(ctx context.Context, actor session.Ac
 		return &sessionWorktreeError{err}
 	}
 	if input.Carry {
-		unmerged, err := gitLine(ctx, top, "ls-files", "--unmerged")
+		unmerged, err := network.GitLine(ctx, top, "ls-files", "--unmerged")
 		if err != nil {
 			return &sessionWorktreeError{err}
 		}
@@ -133,8 +134,8 @@ func (g *Gateway) newSessionWorktree(ctx context.Context, actor session.Actor, m
 		event.Fail(err)
 		return "", err
 	}
-	if key, _, _, err := packIdentity(ctx, g.store, created.Directory); err == nil && key != "" {
-		g.projectPackState(ctx, key, created.Directory)
+	if key, _, _, err := projectartifacts.PackIdentity(ctx, g.store, created.Directory); err == nil && key != "" {
+		g.projectsService().ProjectPackState(ctx, key, created.Directory)
 	}
 	return created.Directory, nil
 }
@@ -150,7 +151,7 @@ func (g *Gateway) definitionRootFor(ctx context.Context, main, workspace string)
 			return bound
 		}
 	} else {
-		recordPackError(ctx, "resolve worktree pack", err)
+		projectartifacts.RecordPackError(ctx, "resolve worktree pack", err)
 	}
 	recent, err := network.RecentIn(ctx, g.store.Reader)
 	if err == nil {
@@ -232,11 +233,11 @@ func (g *Gateway) serveWorktrees(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, "choose a project folder from this node")
 			return
 		}
-		entries, _ := listWorktrees(r.Context(), directory)
+		entries, _ := network.ListWorktrees(r.Context(), directory)
 		for _, entry := range entries {
-			if g.insideTrustedWorktrees(r.Context(), entry.path) {
-				directories = append(directories, entry.path)
-				seen[entry.path] = true
+			if g.insideTrustedWorktrees(r.Context(), entry.Path) {
+				directories = append(directories, entry.Path)
+				seen[entry.Path] = true
 			}
 		}
 	} else {
@@ -307,8 +308,8 @@ func (g *Gateway) worktreeRow(ctx context.Context, path string, sessions, allSes
 		row.Error = err.Error()
 		return row
 	}
-	row.Base, _ = gitLine(ctx, main, "symbolic-ref", "--short", "-q", "HEAD")
-	if mainHead, err := gitLine(ctx, main, "rev-parse", "HEAD"); err == nil && row.Head != "" {
+	row.Base, _ = network.GitLine(ctx, main, "symbolic-ref", "--short", "-q", "HEAD")
+	if mainHead, err := network.GitLine(ctx, main, "rev-parse", "HEAD"); err == nil && row.Head != "" {
 		row.Merged, row.Unpushed = g.worktreeAncestry(ctx, path, mainHead, row.worktreeStatus)
 		row.Merged = row.Merged || pullRequestMerged(ctx, path, row.worktreeStatus)
 	}
@@ -324,11 +325,11 @@ func (g *Gateway) parkedWorktreeRows(ctx context.Context, sessions []session.Ses
 	}
 	var rows []worktreeRow
 	for main := range mains {
-		top, err := gitLine(ctx, main, "rev-parse", "--show-toplevel")
+		top, err := network.GitLine(ctx, main, "rev-parse", "--show-toplevel")
 		if err != nil {
 			continue
 		}
-		out, err := runGit(ctx, gitTimeout, top, "for-each-ref", "--format=%(refname)", parkRefPrefix)
+		out, err := network.RunGit(ctx, network.GitTimeout, top, "for-each-ref", "--format=%(refname)", parkRefPrefix)
 		if err != nil {
 			continue
 		}
@@ -486,7 +487,7 @@ func (g *Gateway) serveWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	folder, _ := g.workspaceFor(r.Context(), path)
 	g.appLifecycle.Lock()
 	defer g.appLifecycle.Unlock()
-	if err := g.stopAppsIn(r.Context(), path); err != nil {
+	if err := g.projectsService().StopAppsIn(r.Context(), path); err != nil {
 		gitFailure(w, r, http.StatusConflict, err, nil)
 		return
 	}
@@ -565,16 +566,16 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 	git, _ := paths.LookPathForBackground("git")
 	if git != "" {
 		// Only an exact linked entry in its own repository can reach the filesystem mutation.
-		entries, err := listWorktrees(ctx, root)
+		entries, err := network.ListWorktrees(ctx, root)
 		if err != nil && folderMarker(root, ".git") {
 			return err
 		}
 		for i, entry := range entries {
-			if !entry.bare && !entry.prunable && (root == entry.path || directory == entry.path) {
+			if !entry.Bare && !entry.Prunable && (root == entry.Path || directory == entry.Path) {
 				if i == 0 {
 					mainCheckout = true
 				} else {
-					main = entries[0].path
+					main = entries[0].Path
 				}
 				break
 			}
@@ -590,7 +591,7 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 				if forget[info.Directory] || !withinCheckout(root, info.Directory) {
 					continue
 				}
-				if top, err := gitLine(ctx, info.Directory, "rev-parse", "--show-toplevel"); err == nil && filepath.Clean(top) == root {
+				if top, err := network.GitLine(ctx, info.Directory, "rev-parse", "--show-toplevel"); err == nil && filepath.Clean(top) == root {
 					forget[info.Directory] = true
 				}
 			}
@@ -629,14 +630,14 @@ func (g *Gateway) removeProjectCheckout(ctx context.Context, result *checkoutRem
 	} else {
 		g.appLifecycle.Lock()
 		defer g.appLifecycle.Unlock()
-		if err := g.stopAppsIn(ctx, root); err != nil {
+		if err := g.projectsService().StopAppsIn(ctx, root); err != nil {
 			return err
 		}
 		args := []string{"worktree", "remove"}
 		if force {
 			args = append(args, "--force")
 		}
-		if _, err := runGit(ctx, gitTimeout, main, append(args, "--", root)...); err != nil {
+		if _, err := network.RunGit(ctx, network.GitTimeout, main, append(args, "--", root)...); err != nil {
 			return err
 		}
 	}
@@ -661,12 +662,12 @@ func (g *Gateway) serveWorktreePush(w http.ResponseWriter, r *http.Request) {
 		gitFailure(w, r, http.StatusBadRequest, err, nil)
 		return
 	}
-	branch, err := gitLine(r.Context(), path, "symbolic-ref", "--short", "HEAD")
+	branch, err := network.GitLine(r.Context(), path, "symbolic-ref", "--short", "HEAD")
 	if err != nil {
 		gitFailure(w, r, http.StatusConflict, errors.New("The worktree is not on a branch."), nil)
 		return
 	}
-	if _, err := runGit(r.Context(), gitSlowTimeout, path, "push", "-u", "origin", branch); err != nil {
+	if _, err := network.RunGit(r.Context(), gitSlowTimeout, path, "push", "-u", "origin", branch); err != nil {
 		gitFailure(w, r, http.StatusBadGateway, err, nil)
 		return
 	}
@@ -753,8 +754,8 @@ func (g *Gateway) readSessionGit(ctx context.Context, info session.SessionInfo) 
 	if worktreeErr == nil {
 		result.Worktree, result.Path, result.Main = true, root, main
 		var mainHead string
-		checks.Go(func() { result.Base, _ = gitLine(ctx, main, "symbolic-ref", "--short", "-q", "HEAD") })
-		checks.Go(func() { mainHead, _ = gitLine(ctx, main, "rev-parse", "HEAD") })
+		checks.Go(func() { result.Base, _ = network.GitLine(ctx, main, "symbolic-ref", "--short", "-q", "HEAD") })
+		checks.Go(func() { mainHead, _ = network.GitLine(ctx, main, "rev-parse", "HEAD") })
 		checks.Wait()
 		if mainHead != "" && status.Head != "" {
 			graph := worktreeCommitGraph(ctx, root, mainHead, status.Head)
@@ -794,12 +795,12 @@ func (g *Gateway) readParkedSessionGit(ctx context.Context, info session.Session
 	if !ok {
 		return result
 	}
-	top, err := gitLine(ctx, info.WorktreeOf, "rev-parse", "--show-toplevel")
+	top, err := network.GitLine(ctx, info.WorktreeOf, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return result
 	}
 	ref := parkRef(slug)
-	snap, err := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref)
+	snap, err := network.GitLine(ctx, top, "rev-parse", "-q", "--verify", ref)
 	if err != nil || snap == "" {
 		return result
 	}
@@ -842,7 +843,7 @@ func sessionDiffstat(ctx context.Context, dir, since string, status worktreeStat
 	var index os.FileInfo
 	var indexPath string
 	if cacheable && status.Dirty != 0 {
-		indexPath, _ = gitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
+		indexPath, _ = network.GitLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
 		index, _ = os.Stat(indexPath)
 		cacheable = index != nil && index.Mode().IsRegular()
 		if cacheable {
@@ -863,7 +864,7 @@ func sessionDiffstat(ctx context.Context, dir, since string, status worktreeStat
 			return cached.added, cached.deleted
 		}
 	}
-	stat, err := gitLine(ctx, dir, args...)
+	stat, err := network.GitLine(ctx, dir, args...)
 	if err != nil {
 		return 0, 0
 	}
@@ -905,7 +906,7 @@ func worktreeCommitGraph(ctx context.Context, dir, main, head string) commitGrap
 	var countErr, forkErr error
 	var checks sync.WaitGroup
 	checks.Go(func() { graph.ahead, graph.behind, countErr = aheadBehind(ctx, dir, main, head) })
-	checks.Go(func() { graph.fork, forkErr = gitLine(ctx, dir, "merge-base", main, head) })
+	checks.Go(func() { graph.fork, forkErr = network.GitLine(ctx, dir, "merge-base", main, head) })
 	checks.Wait()
 	if countErr == nil && forkErr == nil {
 		commitGraphs.Lock()
@@ -1106,7 +1107,7 @@ func (g *Gateway) serveSessionCommit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := runGit(r.Context(), gitTimeout, root, "add", "-A"); err != nil {
+	if _, err := network.RunGit(r.Context(), network.GitTimeout, root, "add", "-A"); err != nil {
 		gitFailure(w, r, http.StatusConflict, err, nil)
 		return
 	}
@@ -1114,11 +1115,11 @@ func (g *Gateway) serveSessionCommit(w http.ResponseWriter, r *http.Request) {
 		gitFailure(w, r, http.StatusConflict, errors.New("Nothing to commit."), nil)
 		return
 	}
-	if _, err := runGit(r.Context(), gitTimeout, root, "commit", "-q", "-m", input.Message); err != nil {
+	if _, err := network.RunGit(r.Context(), network.GitTimeout, root, "commit", "-q", "-m", input.Message); err != nil {
 		gitFailure(w, r, http.StatusConflict, err, nil)
 		return
 	}
-	head, _ := gitLine(r.Context(), root, "rev-parse", "HEAD")
+	head, _ := network.GitLine(r.Context(), root, "rev-parse", "HEAD")
 	network.WriteJSON(w, map[string]string{"commit": head})
 }
 
@@ -1140,12 +1141,12 @@ func (g *Gateway) serveSessionPR(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	branch, err := gitLine(r.Context(), root, "symbolic-ref", "--short", "HEAD")
+	branch, err := network.GitLine(r.Context(), root, "symbolic-ref", "--short", "HEAD")
 	if err != nil {
 		gitFailure(w, r, http.StatusConflict, errors.New("The worktree is not on a branch."), nil)
 		return
 	}
-	if _, err := runGit(r.Context(), gitSlowTimeout, root, "push", "-u", "origin", branch); err != nil {
+	if _, err := network.RunGit(r.Context(), gitSlowTimeout, root, "push", "-u", "origin", branch); err != nil {
 		gitFailure(w, r, http.StatusBadGateway, err, nil)
 		return
 	}
@@ -1156,7 +1157,7 @@ func (g *Gateway) serveSessionPR(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		args := []string{"pr", "create", "--fill", "--head", branch}
-		if base, err := gitLine(r.Context(), main, "symbolic-ref", "--short", "-q", "HEAD"); err == nil && base != "" {
+		if base, err := network.GitLine(r.Context(), main, "symbolic-ref", "--short", "-q", "HEAD"); err == nil && base != "" {
 			args = append(args, "--base", base)
 		}
 		out, err := runGH(r.Context(), gitSlowTimeout, root, args...)
@@ -1172,8 +1173,8 @@ func (g *Gateway) serveSessionPR(w http.ResponseWriter, r *http.Request) {
 		network.WriteJSON(w, map[string]any{"pushed": true, "created": true, "url": created})
 		return
 	}
-	remote, _ := gitLine(r.Context(), root, "remote", "get-url", "origin")
-	base, _ := gitLine(r.Context(), main, "symbolic-ref", "--short", "-q", "HEAD")
+	remote, _ := network.GitLine(r.Context(), root, "remote", "get-url", "origin")
+	base, _ := network.GitLine(r.Context(), main, "symbolic-ref", "--short", "-q", "HEAD")
 	network.WriteJSON(w, map[string]any{"pushed": true, "created": false, "url": compareURL(remote, network.CmpOr(base, "main"), branch)})
 }
 
@@ -1184,7 +1185,7 @@ func (g *Gateway) serveSessionMerge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	branch, err := gitLine(r.Context(), root, "symbolic-ref", "--short", "HEAD")
+	branch, err := network.GitLine(r.Context(), root, "symbolic-ref", "--short", "HEAD")
 	if err != nil {
 		gitFailure(w, r, http.StatusConflict, errors.New("The worktree is not on a branch."), nil)
 		return
@@ -1193,16 +1194,16 @@ func (g *Gateway) serveSessionMerge(w http.ResponseWriter, r *http.Request) {
 		gitFailure(w, r, http.StatusConflict, errors.New("Commit the worktree's changes before merging."), nil)
 		return
 	}
-	if _, err := gitLine(r.Context(), main, "symbolic-ref", "-q", "HEAD"); err != nil {
+	if _, err := network.GitLine(r.Context(), main, "symbolic-ref", "-q", "HEAD"); err != nil {
 		gitFailure(w, r, http.StatusConflict, errors.New("The main folder is not on a branch."), nil)
 		return
 	}
-	if out, err := gitLine(r.Context(), main, "status", "--porcelain", "--untracked-files=no"); err != nil || out != "" {
+	if out, err := network.GitLine(r.Context(), main, "status", "--porcelain", "--untracked-files=no"); err != nil || out != "" {
 		gitFailure(w, r, http.StatusConflict, errors.New("The main folder has uncommitted changes."), nil)
 		return
 	}
-	if _, err := runGit(r.Context(), gitSlowTimeout, main, "merge", "--no-ff", "--no-edit", branch); err != nil {
-		_, _ = runGit(context.WithoutCancel(r.Context()), gitTimeout, main, "merge", "--abort")
+	if _, err := network.RunGit(r.Context(), gitSlowTimeout, main, "merge", "--no-ff", "--no-edit", branch); err != nil {
+		_, _ = network.RunGit(context.WithoutCancel(r.Context()), network.GitTimeout, main, "merge", "--abort")
 		gitFailure(w, r, http.StatusConflict, errors.New("The branch conflicts with the main folder. Nothing was merged."), map[string]any{"conflict": true})
 		return
 	}
@@ -1238,11 +1239,11 @@ func (g *Gateway) removeClosedWorktree(ctx context.Context, info session.Session
 	if err != nil || status.Dirty+status.Untracked > 0 {
 		return
 	}
-	mainHead, err := gitLine(ctx, main, "rev-parse", "HEAD")
+	mainHead, err := network.GitLine(ctx, main, "rev-parse", "HEAD")
 	if (err != nil || !merged(ctx, root, mainHead, "HEAD")) && !pullRequestMerged(ctx, root, status) {
 		return
 	}
-	if _, err := runGit(ctx, gitTimeout, main, "worktree", "remove", root); err != nil {
+	if _, err := network.RunGit(ctx, network.GitTimeout, main, "worktree", "remove", root); err != nil {
 		event.Fail(err)
 		return
 	}

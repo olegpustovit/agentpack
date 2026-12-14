@@ -14,7 +14,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/environment/definitions"
-	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
@@ -212,7 +212,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 				}
 				err = errors.Join(change(held, root), release())
 			} else {
-				root, err = gateway.EditLocalProjectPack(ctx, home, workspace, root, true, change)
+				root, err = projectartifacts.EditLocalProjectPack(ctx, home, workspace, root, true, change)
 			}
 			if err == nil && !invocation.Global.Quiet {
 				if len(added) > 1 {
@@ -240,7 +240,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 				if homeErr != nil {
 					return 1, homeErr
 				}
-				root, err = gateway.EditLocalProjectPack(ctx, home, workspace, root, false, change)
+				root, err = projectartifacts.EditLocalProjectPack(ctx, home, workspace, root, false, change)
 			}
 			if err == nil && !invocation.Global.Quiet {
 				fmt.Fprintf(runner.Stdout, "Removed %s from %s and refreshed %s.\n", key, paths.ManifestPath(root), paths.LockPath(root))

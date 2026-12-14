@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"context"
@@ -15,16 +15,16 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-func ejectIndexSnapshot(ctx context.Context, checkout string) (string, error) {
-	entries, err := runGit(ctx, gitTimeout, checkout, "ls-files", "--stage", "-z", "--", paths.ManifestName, paths.LockfileName)
+func EjectIndexSnapshot(ctx context.Context, checkout string) (string, error) {
+	entries, err := network.RunGit(ctx, network.GitTimeout, checkout, "ls-files", "--stage", "-z", "--", paths.ManifestName, paths.LockfileName)
 	if err != nil {
 		return "", err
 	}
-	staged, err := runGit(ctx, gitTimeout, checkout, "diff", "--cached", "--name-only", "--no-renames", "--ita-visible-in-index", "-z", "--", paths.ManifestName, paths.LockfileName)
+	staged, err := network.RunGit(ctx, network.GitTimeout, checkout, "diff", "--cached", "--name-only", "--no-renames", "--ita-visible-in-index", "-z", "--", paths.ManifestName, paths.LockfileName)
 	if err != nil {
 		return "", err
 	}
-	unstaged, err := runGit(ctx, gitTimeout, checkout, "diff", "--name-only", "--no-renames", "-z", "--", paths.ManifestName, paths.LockfileName)
+	unstaged, err := network.RunGit(ctx, network.GitTimeout, checkout, "diff", "--name-only", "--no-renames", "-z", "--", paths.ManifestName, paths.LockfileName)
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +51,7 @@ func ejectIndexSnapshot(ctx context.Context, checkout string) (string, error) {
 			return "", packRefusal("Preserve staged-only pack changes before ejecting")
 		}
 	}
-	flags, err := runGit(ctx, gitTimeout, checkout, "ls-files", "-v", "-z", "--", paths.ManifestName, paths.LockfileName)
+	flags, err := network.RunGit(ctx, network.GitTimeout, checkout, "ls-files", "-v", "-z", "--", paths.ManifestName, paths.LockfileName)
 	if err != nil {
 		return "", err
 	}
@@ -60,7 +60,7 @@ func ejectIndexSnapshot(ctx context.Context, checkout string) (string, error) {
 			return "", packRefusal("Restore normal Git index flags on the pack files before ejecting")
 		}
 	}
-	format, err := gitLine(ctx, checkout, "rev-parse", "--show-object-format")
+	format, err := network.GitLine(ctx, checkout, "rev-parse", "--show-object-format")
 	if err != nil {
 		return "", err
 	}
@@ -81,17 +81,17 @@ func restorePackIndex(ctx context.Context, eject registry.PackEject) error {
 			return errors.New("invalid pack index journal")
 		}
 	}
-	_, err := runGitInput(context.WithoutCancel(ctx), gitTimeout, eject.Directory, nil, strings.NewReader(eject.Index), "update-index", "-z", "--index-info")
+	_, err := network.RunGitInput(context.WithoutCancel(ctx), network.GitTimeout, eject.Directory, nil, strings.NewReader(eject.Index), "update-index", "-z", "--index-info")
 	return err
 }
 
-func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head registry.Revision, checkout string, config manifest.AppConfig) error {
-	library := g.options.Library.Store
+func (g *Service) ejectPack(ctx context.Context, row state.ProjectPack, head registry.Revision, checkout string, config manifest.AppConfig) error {
+	library := g.library
 	digest, err := library.CheckPackDestination(head, checkout)
 	if err != nil {
 		return err
 	}
-	index, err := ejectIndexSnapshot(ctx, checkout)
+	index, err := EjectIndexSnapshot(ctx, checkout)
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head reg
 	if err := library.RestorePackEject(row.AgentpackID, head.ID, checkout, digest, eject, func(data []byte) ([]byte, error) {
 		return manifest.EditAppConfig(data, config)
 	}, func() error {
-		current, err := runGit(ctx, gitTimeout, checkout, "ls-files", "--stage", "-z", "--", paths.ManifestName, paths.LockfileName)
+		current, err := network.RunGit(ctx, network.GitTimeout, checkout, "ls-files", "--stage", "-z", "--", paths.ManifestName, paths.LockfileName)
 		if err != nil {
 			return err
 		}
@@ -113,7 +113,7 @@ func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head reg
 			return registry.ErrPreviewChanged
 		}
 		attempted = true
-		if _, err := gitLine(ctx, checkout, "add", "--", paths.ManifestName, paths.LockfileName); err != nil {
+		if _, err := network.GitLine(ctx, checkout, "add", "--", paths.ManifestName, paths.LockfileName); err != nil {
 			return err
 		}
 		return g.store.CommitPackEject(ctx, row, eject.Token, config)
@@ -128,20 +128,20 @@ func (g *Gateway) ejectPack(ctx context.Context, row state.ProjectPack, head reg
 	return g.store.ClearPackEjectReceipt(context.WithoutCancel(ctx), eject.Token)
 }
 
-func (g *Gateway) recoverPackEjects(ctx context.Context) {
-	ejects, err := g.options.Library.Store.PendingPackEjects()
+func (g *Service) recoverPackEjects(ctx context.Context) {
+	ejects, err := g.library.PendingPackEjects()
 	if err != nil {
-		recordPackError(ctx, "read eject journals", errors.New("could not read pack eject journals"))
+		RecordPackError(ctx, "read eject journals", errors.New("could not read pack eject journals"))
 		return
 	}
 	for _, eject := range ejects {
-		if err := g.recoverPackEject(ctx, eject); err != nil {
-			recordPackError(ctx, "recover eject", errors.New("could not recover pack eject"))
+		if err := g.RecoverPackEject(ctx, eject); err != nil {
+			RecordPackError(ctx, "recover eject", errors.New("could not recover pack eject"))
 		}
 	}
 }
 
-func (g *Gateway) recoverPackEject(ctx context.Context, eject registry.PackEject) error {
+func (g *Service) RecoverPackEject(ctx context.Context, eject registry.PackEject) error {
 	return editPackDefinition(ctx, eject.Directory, func(ctx context.Context, _ string) error {
 		current, err := network.FolderIdentity(eject.Directory)
 		if err != nil || !network.SameFolder(eject.FolderID, current) {
@@ -151,7 +151,7 @@ func (g *Gateway) recoverPackEject(ctx context.Context, eject registry.PackEject
 		if err != nil {
 			return err
 		}
-		if err := g.options.Library.Store.RecoverPackEject(eject, committed, func() error { return restorePackIndex(ctx, eject) }); err != nil {
+		if err := g.library.RecoverPackEject(eject, committed, func() error { return restorePackIndex(ctx, eject) }); err != nil {
 			return err
 		}
 		if committed {

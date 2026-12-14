@@ -23,8 +23,6 @@ import (
 	"time"
 	"unicode"
 
-	"golang.org/x/oauth2"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -32,7 +30,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
-	packSync "github.com/olegpustovit/agentpack/internal/sync"
+	"golang.org/x/oauth2"
 )
 
 // MCP credentials are stored once in the replicated mcp_credentials table and
@@ -708,11 +706,7 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 // matched to the owner's one connection providing the name), so a secret the owner added reaches
 // agents in the projects that ask for it. A folder that is no project simply has none.
 func (g *Gateway) addProjectSecrets(ctx context.Context, info session.SessionInfo, secrets *network.AgentSecrets) {
-	project, err := g.loadAppProject(ctx, info.Directory)
-	if err != nil {
-		return
-	}
-	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
+	values, err := g.projectsService().AgentEnvironment(ctx, info)
 	if err != nil {
 		_, event := obs.Start(ctx, "gateway", "project_agent_env")
 		event.Set("session_id", info.ID)
@@ -1216,7 +1210,7 @@ func (g *Gateway) reloadStaleSessions(ctx context.Context) {
 	sessions, err := network.SessionsIn(ctx, g.store.Reader, g.options.Home)
 	if err == nil {
 		var reloads []network.Reload
-		reloads, err = network.RestartStaleSessions(ctx, g.options.Home, packSync.NewService(), "", sessions)
+		reloads, err = network.RestartStaleSessions(ctx, g.options.Home, nil, "", sessions)
 		event.Set("reloads", len(reloads))
 	}
 	event.Fail(err)

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -35,7 +36,7 @@ func moveLFSObjects(ctx context.Context, top, head, snap string) (map[string]mov
 	}
 	objects := make(map[string]moveLFSObject)
 	for _, ref := range refs {
-		out, err := runGit(ctx, gitSlowTimeout, top, "-c", "lfs.fetchinclude=", "-c", "lfs.fetchexclude=", "lfs", "ls-files", "--json", ref)
+		out, err := network.RunGit(ctx, gitSlowTimeout, top, "-c", "lfs.fetchinclude=", "-c", "lfs.fetchexclude=", "lfs", "ls-files", "--json", ref)
 		if err != nil {
 			return nil, err
 		}
@@ -57,7 +58,7 @@ func moveLFSObjects(ctx context.Context, top, head, snap string) (map[string]mov
 }
 
 func moveLFSStorage(ctx context.Context, top string) (string, error) {
-	out, err := runGit(ctx, gitTimeout, top, "lfs", "env")
+	out, err := network.RunGit(ctx, network.GitTimeout, top, "lfs", "env")
 	if err != nil {
 		return "", errors.New("could not read Git LFS storage location")
 	}

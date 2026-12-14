@@ -88,7 +88,7 @@ func (g *Service) artifactDestination(ctx context.Context, checkout, repo string
 	if err != nil {
 		return result, err
 	}
-	key, err := g.host.PackIdentity(ctx, checkout)
+	key, _, _, err := PackIdentity(ctx, g.store, checkout)
 	if err != nil {
 		return result, err
 	}
@@ -103,7 +103,7 @@ func (g *Service) artifactDestination(ctx context.Context, checkout, repo string
 	if !result.Folded {
 		return result, nil
 	}
-	if key == "" || len(g.host.PackCheckouts(ctx, key, checkout)) != 1 {
+	if key == "" || len(g.packCheckouts(ctx, key, checkout)) != 1 {
 		return result, errArtifactMoveUnavailable
 	}
 	var elsewhere bool
@@ -124,7 +124,7 @@ func (g *Service) artifactDestination(ctx context.Context, checkout, repo string
 	if result.Row.AgentpackID == "" {
 		result.Row.AgentpackID, result.Row.Name = registry.KeyedProjectID(key), filepath.Base(checkout)
 	}
-	parent, clean, err := g.host.FoldedParent(folded, result.Row.AgentpackID)
+	parent, clean, err := g.foldedParent(folded, result.Row.AgentpackID)
 	if err != nil {
 		return result, err
 	}
@@ -255,7 +255,7 @@ func (g *Service) extractProjectArtifacts(ctx context.Context, in extractPackage
 	if err != nil {
 		return nil, err
 	}
-	plan.Head, err = g.gitLine(ctx, dir.Checkout, "rev-parse", "HEAD")
+	plan.Head, err = network.GitLine(ctx, dir.Checkout, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, errArtifactGit
 	}

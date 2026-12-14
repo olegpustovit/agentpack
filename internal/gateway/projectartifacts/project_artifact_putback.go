@@ -9,6 +9,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/staging"
 )
@@ -107,7 +108,7 @@ func (g *Service) putBackProjectArtifacts(ctx context.Context, in putBackPackage
 		return nil, err
 	}
 	plan.Modes = projectModeNames(project)
-	plan.Head, err = g.gitLine(ctx, checkout, "rev-parse", "HEAD")
+	plan.Head, err = network.GitLine(ctx, checkout, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, errArtifactGit
 	}

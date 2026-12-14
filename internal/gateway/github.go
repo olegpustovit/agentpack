@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -644,7 +645,7 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 	if reuse && gh.Branch != "" {
 		// An existing checkout on another branch is never switched: the chat gets its own worktree.
 		if input.Worktree == "" {
-			if current, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); current != gh.Branch {
+			if current, _ := network.GitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD"); current != gh.Branch {
 				input.Worktree, input.WorktreeName = "new", cmp.Or(input.WorktreeName, gh.Branch)
 			}
 		}
@@ -658,8 +659,8 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 		}
 	}
 	if g.options.Library.Store != nil {
-		if key, _, _, err := packIdentity(ctx, g.store, top); err == nil && key != "" {
-			g.projectPackState(ctx, key, top)
+		if key, _, _, err := projectartifacts.PackIdentity(ctx, g.store, top); err == nil && key != "" {
+			g.projectsService().ProjectPackState(ctx, key, top)
 		}
 	}
 	input.Directory = top
@@ -667,9 +668,9 @@ func (g *Gateway) prepareGitHubStart(ctx context.Context, actor session.Actor, i
 }
 
 func fetchGitHubBranch(ctx context.Context, top, expectedOrigin, token, branch string) error {
-	remoteURL, _ := gitLine(ctx, top, "remote", "get-url", "origin")
+	remoteURL, _ := network.GitLine(ctx, top, "remote", "get-url", "origin")
 	env := gitHubGitEnv(remoteURL, expectedOrigin, token)
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	_, err := runGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin", "--", refspec)
+	_, err := network.RunGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin", "--", refspec)
 	return err
 }

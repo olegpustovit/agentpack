@@ -412,7 +412,7 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 	if realCreated != realSuffixed {
 		t.Fatalf("session directory = %q, want %q", realCreated, realSuffixed)
 	}
-	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+	if branch, err := network.GitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
 		t.Fatalf("cloned branch = %q (%v), want dev", branch, err)
 	}
 	gitConfig, err := os.ReadFile(filepath.Join(created.Directory, ".git", "config"))
@@ -479,15 +479,15 @@ func TestGitHubCheckoutCloneSuffixAndReuse(t *testing.T) {
 	if !insideWorktrees(home, wtDir) {
 		t.Fatalf("worktree start directory %q is not inside worktreesRoot", wtDir)
 	}
-	wantHead, err := gitLine(ctx, bareOrigin, "rev-parse", "refs/heads/feature/login")
+	wantHead, err := network.GitLine(ctx, bareOrigin, "rev-parse", "refs/heads/feature/login")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotHead, err := gitLine(ctx, wtDir, "rev-parse", "HEAD")
+	gotHead, err := network.GitLine(ctx, wtDir, "rev-parse", "HEAD")
 	if err != nil || gotHead != wantHead {
 		t.Fatalf("worktree HEAD = %q (%v), want origin/feature/login (%q)", gotHead, err, wantHead)
 	}
-	if branch, err := gitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
+	if branch, err := network.GitLine(ctx, created.Directory, "symbolic-ref", "--short", "HEAD"); err != nil || branch != "dev" {
 		t.Fatalf("main branch = %q (%v), want dev untouched", branch, err)
 	}
 	if gotDirty, err := os.ReadFile(dirtyPath); err != nil || string(gotDirty) != "uncommitted\n" {

@@ -241,18 +241,18 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 		st.branch, st.head = status.Branch, status.Head
 		if st.head == "" {
 			// Git bundles and linked worktrees need a commit. Keep the empty base off the source branch.
-			tree, err := gitLine(ctx, st.top, "mktree")
+			tree, err := network.GitLine(ctx, st.top, "mktree")
 			if err != nil {
 				return err
 			}
-			st.head, err = gitLine(ctx, st.top, "commit-tree", tree, "-m", "Empty base for agentpack move")
+			st.head, err = network.GitLine(ctx, st.top, "commit-tree", tree, "-m", "Empty base for agentpack move")
 			if err != nil {
 				return err
 			}
 		}
 		// A worktree is named for its slug; the project is named for the repository's own folder.
 		st.name = filepath.Base(st.top)
-		if common, err := gitLine(ctx, st.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && filepath.Base(common) == ".git" {
+		if common, err := network.GitLine(ctx, st.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && filepath.Base(common) == ".git" {
 			st.name = filepath.Base(filepath.Dir(common))
 		}
 		snap, err := snapshotChanges(ctx, st.top, status, st.head)
@@ -263,15 +263,15 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 			snap = st.head
 		} else if snap == "" {
 			// A clean checkout gets a snapshot too: the ref the move is known by, and its age for the sweep.
-			if snap, err = gitLine(ctx, st.top, "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "agentpack "+st.branch); err != nil {
+			if snap, err = network.GitLine(ctx, st.top, "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "agentpack "+st.branch); err != nil {
 				return err
 			}
 		}
 		ref := moveRefPrefix + st.id
-		if _, err := runGit(ctx, gitTimeout, st.top, "update-ref", ref, snap); err != nil {
+		if _, err := network.RunGit(ctx, network.GitTimeout, st.top, "update-ref", ref, snap); err != nil {
 			return err
 		}
-		remote, _ := gitLine(ctx, st.top, "remote", "get-url", "origin")
+		remote, _ := network.GitLine(ctx, st.top, "remote", "get-url", "origin")
 		st.origin = cloneURL(remote)
 		st.originKey = network.ResolveProjectOrigin(ctx, st.origin)
 		base := ""
@@ -289,7 +289,7 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 		if base != "" { // thin: B has what origin has
 			args = append(args, "^"+base)
 		}
-		_, err = runGit(ctx, gitSlowTimeout, st.top, args...)
+		_, err = network.RunGit(ctx, gitSlowTimeout, st.top, args...)
 		return err
 	}()
 	event.Fail(err)
@@ -299,8 +299,8 @@ func (g *Gateway) bundleMove(ctx context.Context, st *moveOut) error {
 // originBase is where the chat's history leaves origin's default branch, or "" for the whole history.
 func originBase(ctx context.Context, top, head string) string {
 	for _, ref := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"} {
-		if oid, err := gitLine(ctx, top, "rev-parse", "-q", "--verify", ref); err == nil && oid != "" {
-			base, _ := gitLine(ctx, top, "merge-base", head, oid)
+		if oid, err := network.GitLine(ctx, top, "rev-parse", "-q", "--verify", ref); err == nil && oid != "" {
+			base, _ := network.GitLine(ctx, top, "merge-base", head, oid)
 			return base
 		}
 	}
@@ -316,11 +316,11 @@ func moveCounts(ctx context.Context, top, base, head, snap string) (commits, fil
 		list = []string{"diff", "--name-only", base, snap}
 	}
 	if head != "" {
-		if n, err := gitLine(ctx, top, "rev-list", "--count", rev); err == nil {
+		if n, err := network.GitLine(ctx, top, "rev-list", "--count", rev); err == nil {
 			commits, _ = strconv.Atoi(n)
 		}
 	}
-	if out, err := gitLine(ctx, top, list...); err == nil && out != "" {
+	if out, err := network.GitLine(ctx, top, list...); err == nil && out != "" {
 		files = strings.Count(out, "\n") + 1
 	}
 	return commits, files
@@ -371,7 +371,7 @@ func (g *Gateway) failMove(ctx context.Context, st *moveOut, cause error) {
 }
 
 func (g *Gateway) dropMoveFiles(ctx context.Context, st *moveOut) {
-	_, _ = runGit(context.WithoutCancel(ctx), gitTimeout, st.top, "update-ref", "-d", moveRefPrefix+st.id)
+	_, _ = network.RunGit(context.WithoutCancel(ctx), network.GitTimeout, st.top, "update-ref", "-d", moveRefPrefix+st.id)
 	_ = os.Remove(filepath.Join(g.options.Home, "moves", st.id+".bundle"))
 }
 
@@ -490,7 +490,7 @@ func (g *Gateway) serveMoveBundle(w http.ResponseWriter, r *http.Request) {
 	if query.Get("full") == "1" {
 		// Pack and send concurrently. The snapshot ref pins the exact history offered to the peer.
 		w.Header().Set("Content-Type", "application/octet-stream")
-		if err := runGitIO(r.Context(), moveReceiveTimeout, st.top, nil, nil, w, "bundle", "create", "-", moveRefPrefix+st.id); err != nil {
+		if err := network.RunGitIO(r.Context(), moveReceiveTimeout, st.top, nil, nil, w, "bundle", "create", "-", moveRefPrefix+st.id); err != nil {
 			obs.From(r.Context()).Fail(err)
 			panic(http.ErrAbortHandler)
 		}
@@ -674,8 +674,8 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	defer func() { // the snapshot is in the worktree or the move failed: neither ref is needed again
 		background := context.WithoutCancel(ctx)
 		_ = os.Remove(file)
-		_, _ = runGit(background, gitTimeout, top, "update-ref", "-d", incoming)
-		_, _ = runGit(background, gitTimeout, top, "update-ref", "-d", snapshotRef)
+		_, _ = network.RunGit(background, network.GitTimeout, top, "update-ref", "-d", incoming)
+		_, _ = network.RunGit(background, network.GitTimeout, top, "update-ref", "-d", snapshotRef)
 	}()
 	download := func(query string) error {
 		response, err := g.moveCall(ctx, from, account, http.MethodGet, "/api/mesh/moves/"+offer.ID+"/bundle"+query, nil)
@@ -691,7 +691,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		return errors.Join(err, out.Close())
 	}
 	verify := func() error {
-		_, err := runGit(ctx, gitSlowTimeout, top, "bundle", "verify", file)
+		_, err := network.RunGit(ctx, gitSlowTimeout, top, "bundle", "verify", file)
 		return err
 	}
 	if err := download(""); err != nil {
@@ -700,9 +700,9 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 	if verify() != nil {
 		// Try to fill in the thin bundle's prerequisites before asking the source for the full history.
 		if !fromBundle && offer.Origin != "" {
-			remote, _ := gitLine(ctx, top, "remote", "get-url", "origin")
+			remote, _ := network.GitLine(ctx, top, "remote", "get-url", "origin")
 			env := gitHubGitEnv(remote, offer.Origin, token)
-			_, _ = runGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin")
+			_, _ = network.RunGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin")
 		}
 		if verify() != nil {
 			if err := download("?full=1"); err != nil {
@@ -713,17 +713,17 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 			}
 		}
 	}
-	if _, err := runGit(ctx, gitSlowTimeout, top, "fetch", "--quiet", file, "+"+snapshotRef+":"+incoming); err != nil {
+	if _, err := network.RunGit(ctx, gitSlowTimeout, top, "fetch", "--quiet", file, "+"+snapshotRef+":"+incoming); err != nil {
 		return moveReady{}, err
 	}
-	snap, err := gitLine(ctx, top, "rev-parse", "--verify", incoming)
+	snap, err := network.GitLine(ctx, top, "rev-parse", "--verify", incoming)
 	if err != nil {
 		return moveReady{}, err
 	}
-	if _, err := runGit(ctx, gitTimeout, top, "cat-file", "-e", offer.Head+"^{commit}"); err != nil {
+	if _, err := network.RunGit(ctx, network.GitTimeout, top, "cat-file", "-e", offer.Head+"^{commit}"); err != nil {
 		return moveReady{}, err
 	}
-	if _, err := runGit(ctx, gitTimeout, top, "update-ref", snapshotRef, snap); err != nil {
+	if _, err := network.RunGit(ctx, network.GitTimeout, top, "update-ref", snapshotRef, snap); err != nil {
 		return moveReady{}, err
 	}
 	if err := g.fetchMoveLFS(ctx, from, account, offer.ID, top, offer.Head, snap); err != nil {
@@ -735,11 +735,11 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		if offer.Origin != "" {
 			args = append([]string{"-c", "remote.origin.url=" + offer.Origin}, args...)
 		}
-		if _, err := runGitEnv(ctx, gitSlowTimeout, top, gitHubGitEnv(offer.Origin, offer.Origin, token), args...); err != nil {
+		if _, err := network.RunGitEnv(ctx, gitSlowTimeout, top, gitHubGitEnv(offer.Origin, offer.Origin, token), args...); err != nil {
 			return moveReady{}, err
 		}
 		if offer.Origin != "" {
-			if _, err := runGit(ctx, gitTimeout, top, "remote", "add", "--", "origin", offer.Origin); err != nil {
+			if _, err := network.RunGit(ctx, network.GitTimeout, top, "remote", "add", "--", "origin", offer.Origin); err != nil {
 				return moveReady{}, err
 			}
 		}
@@ -749,7 +749,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		return moveReady{}, err
 	}
 	if snap != offer.Head {
-		if _, err := runGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, root, "restore", "--source="+snapshotRef, "--worktree", "--", "."); err != nil {
 			return moveReady{}, err
 		}
 	}
@@ -809,7 +809,7 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		return "", false, err
 	}
 	if reuse {
-		top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+		top, err = network.GitLine(ctx, dir, "rev-parse", "--show-toplevel")
 		return top, true, err
 	}
 	root := projectsRoot(g.workspaceFolder(ctx))
@@ -822,14 +822,14 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		args = append(args, "--", origin, dir)
 	}
 	_, statErr := os.Lstat(dir)
-	if _, err := runGitEnv(ctx, gitCloneTimeout, root, env, args...); err != nil {
+	if _, err := network.RunGitEnv(ctx, gitCloneTimeout, root, env, args...); err != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			// A clone cut short would otherwise be reused as the project's checkout.
 			_ = os.RemoveAll(dir)
 		}
 		return "", false, err
 	}
-	top, err = gitLine(ctx, dir, "rev-parse", "--show-toplevel")
+	top, err = network.GitLine(ctx, dir, "rev-parse", "--show-toplevel")
 	return top, false, err
 }
 
@@ -940,9 +940,9 @@ func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root,
 		return "", "", err
 	}
 	inUse := map[string]bool{}
-	if entries, err := listWorktrees(ctx, top); err == nil {
+	if entries, err := network.ListWorktrees(ctx, top); err == nil {
 		for _, entry := range entries {
-			inUse[entry.branch] = true
+			inUse[entry.Branch] = true
 		}
 	}
 	for n := 1; n <= 50; n++ {
@@ -955,18 +955,18 @@ func addMoveWorktree(ctx context.Context, folder, top, slug, head string) (root,
 			continue
 		}
 		args := []string{"worktree", "add", "-b", branch, root, head}
-		_, refErr := runGit(ctx, gitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+		_, refErr := network.RunGit(ctx, network.GitTimeout, top, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 		if refErr == nil {
-			if _, behind := runGit(ctx, gitTimeout, top, "merge-base", "--is-ancestor", branch, head); inUse[branch] || behind != nil {
+			if _, behind := network.RunGit(ctx, network.GitTimeout, top, "merge-base", "--is-ancestor", branch, head); inUse[branch] || behind != nil {
 				continue
 			}
 			args = []string{"worktree", "add", root, branch}
 		}
-		if _, err := runGit(ctx, gitSlowTimeout, top, args...); err != nil {
+		if _, err := network.RunGit(ctx, gitSlowTimeout, top, args...); err != nil {
 			return "", "", err
 		}
 		if refErr == nil { // An existing branch can be behind; a new one starts at head.
-			if _, err := runGit(ctx, gitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
+			if _, err := network.RunGit(ctx, network.GitTimeout, root, "merge", "--quiet", "--ff-only", head); err != nil {
 				return "", "", err
 			}
 		}
