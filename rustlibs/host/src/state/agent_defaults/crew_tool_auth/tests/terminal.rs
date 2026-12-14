@@ -3,6 +3,12 @@ use super::*;
 #[test]
 #[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
 fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
+    for room in [false, true] {
+        terminal_fixture(room);
+    }
+}
+
+fn terminal_fixture(room: bool) {
     const SESSION: &str = "session-tools-fixture";
     const TURN: &str = "route:fixture-item";
     let (fixture, mut db) = fixture();
@@ -11,6 +17,30 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
         &mut db,
         r#"UPDATE crew_turns SET id='route:fixture-item',chain_root='route:fixture-item',chain_depth=1,
         execution='{"status":"queued","attempt":0,"receipt":null,"rev":1}'"#,
+    );
+    sql(
+        &mut db,
+        r#"
+        UPDATE crew_threads SET spec='{"project_key":"old-project"}';
+        INSERT INTO crew_agents(id,account) VALUES('peer-agent','fixture-account');
+        INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES
+            ('fixture-thread','peer-agent','fixture-account','{"active":false}');
+        INSERT INTO crew_memories(id,account,scope,scope_id,state) VALUES
+            ('owner-current','fixture-account','owner','','{"status":"active","valid_to":0}'),
+            ('thread-current','fixture-account','thread','fixture-thread','{"status":"active","valid_to":0}'),
+            ('project-current','fixture-account','project','new-project','{"status":"active","valid_to":0}'),
+            ('agent-private','fixture-account','agent','fixture-agent','{"status":"active","valid_to":0}'),
+            ('remembered','fixture-account','thread','fixture-thread','{"status":"active","valid_to":0}'),
+            ('old-project','fixture-account','project','old-project','{"status":"active","valid_to":0}'),
+            ('other-thread','fixture-account','thread','another-thread','{"status":"active","valid_to":0}'),
+            ('peer-private','fixture-account','agent','peer-agent','{"status":"active","valid_to":0}'),
+            ('foreign','different-account','owner','','{"status":"active","valid_to":0}'),
+            ('expired','fixture-account','owner','','{"status":"active","valid_to":1}'),
+            ('forgotten','fixture-account','owner','','{"status":"forgotten","valid_to":0}'),
+            ('future','fixture-account','owner','','{"status":"active","valid_to":0}');
+        UPDATE crew_memories SET valid_from=9223372036854775807 WHERE id='future';
+        INSERT INTO crew_memory_use VALUES('owner-current',3,9223372036854775807);
+    "#,
     );
     let (token_path, token) = publish_token(home, SESSION);
     let worker = Server::http("127.0.0.1:0").unwrap();
@@ -29,8 +59,22 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
         attempt: number,
         revoked: AtomicBool::new(false),
     };
-    let receipt =
-        serde_json::json!({"turn_id": TURN, "agent_id": "fixture-agent", "harness": "codex"});
+    let supplied = [
+        "owner-current",
+        "thread-current",
+        "project-current",
+        "agent-private",
+        "owner-current",
+        "old-project",
+        "other-thread",
+        "peer-private",
+        "foreign",
+        "expired",
+        "forgotten",
+        "future",
+    ];
+    let receipt = serde_json::json!({"turn_id": TURN, "agent_id": "fixture-agent", "harness": "codex",
+        "memories": supplied.map(|id| serde_json::json!({"id":id}))});
     let submit = |dispatch: &Dispatch<'_>| {
         std::thread::scope(|scope| {
             let send = scope.spawn(|| dispatch.submit("synthetic prompt"));
@@ -141,6 +185,19 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
         serde_json::json!({"text":{"text":"successor text"}}),
     );
 
+    sql(
+        &mut db,
+        r#"
+        UPDATE crew_threads SET spec=json_set(spec,'$.project_key','new-project');
+        UPDATE crew_turns SET execution=json_set(execution,'$.recalled_memory_ids',
+            json('["thread-current","remembered","remembered","agent-private","missing"]'));
+    "#,
+    );
+    if room {
+        sql(&mut db, "UPDATE crew_members SET spec=json_set(spec,'$.active',json('true')) WHERE agent_id='peer-agent'");
+    }
+    let uses =
+        |db: &mut Handle| integer_query(db, b"SELECT sum(uses) FROM crew_memory_use", &[]).unwrap();
     let count = |db: &mut Handle| {
         integer_query(
             db,
@@ -160,6 +217,7 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
     let before = sync_batch(&mut db);
     assert_eq!(first.finish(&mut db), Err(UNAVAILABLE));
     assert_eq!(count(&mut db), Some(0));
+    assert_eq!(uses(&mut db), Some(3));
     assert_eq!(sync_batch(&mut db), before);
     assert_eq!(
         request(&headers, |r| first.read(&mut db, home, r, trigger)),
@@ -168,6 +226,40 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
     sql(&mut db, "DROP TRIGGER fail_crew_finish");
     assert_eq!(first.finish(&mut db), Ok(true));
     assert_eq!(count(&mut db), Some(1));
+    let mut ids = vec!["owner-current", "thread-current", "project-current"];
+    if !room {
+        ids.push("agent-private");
+    }
+    ids.push("remembered");
+    assert_eq!(uses(&mut db), Some(3 + ids.len() as i64));
+    let memory_body = serde_json::json!({"ids": ids, "recalled": ["remembered"]}).to_string();
+    assert_eq!(integer_query(&mut db, br#"SELECT count(*) FROM crew_items m
+        JOIN crew_items reply ON reply.thread_id=m.thread_id AND reply.seq=m.reply_to
+        WHERE m.seq=9 AND m.author_kind='system' AND m.author_id='' AND m.kind='memory_used'
+            AND reply.op_id='final:route:fixture-item' AND m.op_id='memory:used:'||reply.id
+            AND m.body=? AND EXISTS (SELECT 1 FROM crew_memory_use WHERE id='owner-current' AND uses=4
+            AND last_used=9223372036854775807)"#, &[&text_param(&memory_body)]).unwrap(), Some(1));
+    assert_eq!(
+        integer_query(
+            &mut db,
+            br#"SELECT count(*) FROM sync_log
+        WHERE batch>?1 AND "table"='crew_memory_use'"#,
+            &[&integer(before.unwrap())]
+        )
+        .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        integer_query(
+            &mut db,
+            br#"SELECT count(DISTINCT batch)=1 AND count(*)=3
+        FROM sync_log WHERE batch>?1 AND (("table"='crew_items' AND "column"='body')
+            OR ("table"='crew_turns' AND "column"='execution'))"#,
+            &[&integer(before.unwrap())]
+        )
+        .unwrap(),
+        Some(1)
+    );
     assert!(sync_batch(&mut db) > before);
     assert_eq!(first.finish(&mut db), Err(NO_ATTEMPT));
     assert_eq!(integer_query(&mut db, br#"SELECT count(*) FROM crew_turns t JOIN crew_items i ON i.op_id='final:'||t.id
@@ -175,10 +267,10 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
         AND json_extract(i.body,'$.text')='final reply' AND json_extract(i.body,'$.turn_id')=t.id
         AND json_extract(t.execution,'$.status')='completed' AND json_extract(t.execution,'$.visible')=1
         AND json_extract(t.execution,'$.rev')=4 AND json_extract(t.execution,'$.session_id')='session-tools-fixture'
-        AND json_extract(t.execution,'$.receipt.harness')='codex' AND json_extract(t.execution,'$.ended_at')>0
+        AND json_extract(t.execution,'$.receipt')=? AND json_extract(t.execution,'$.ended_at')>0
         AND json_extract(t.execution,'$.usage.input')=21 AND json_extract(t.execution,'$.usage.output')=5
         AND json_extract(t.execution,'$.usage.used')=22 AND json_extract(t.execution,'$.usage.size')=100
-        AND json_extract(t.execution,'$.usage.cost')=0.012346"#, &[]).unwrap(), Some(1));
+        AND json_extract(t.execution,'$.usage.cost')=0.012346"#, &[&text_param(&receipt.to_string())]).unwrap(), Some(1));
 
     sql(
         &mut db,
@@ -221,6 +313,7 @@ fn finishes_only_the_marked_worker_attempt_with_atomic_reply() {
     submit(&third);
     sql(&mut db, "UPDATE sessions SET ended_at=1");
     assert_eq!(third.finish(&mut db), Ok(true));
+    assert_eq!(uses(&mut db), Some(3 + ids.len() as i64));
     assert_eq!(count(&mut db), Some(1));
     assert_eq!(
         integer_query(

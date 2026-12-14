@@ -2,6 +2,8 @@ use super::*;
 use crate::state::scan_bound_rows;
 use crew_threads::{high_water, new_id, Usage};
 
+mod memory;
+
 const MAX_REPLY_BYTES: usize = 64 << 10;
 const MAX_EVENT_BYTES: usize = 4 << 20;
 // shortcut: cap the transcript while holding the writer lock, until finish can verify a prepared snapshot.
@@ -172,20 +174,6 @@ pub(super) fn commit(
     let text = String::from_utf8_lossy(&result.text);
     let visible = result.completed && !text.trim().is_empty();
     if visible {
-        // shortcut: the direct-post dispatcher has no memory accounting or handoff runtime yet.
-        let without_memory = integer_query(
-            db,
-            br#"SELECT coalesce(json_array_length(execution,'$.receipt.memories'),0)=0
-            AND coalesce(json_array_length(execution,'$.recalled_memory_ids'),0)=0
-            AND coalesce(json_type(execution,'$.receipt.memories'),'null') IN ('array','null')
-            AND coalesce(json_type(execution,'$.recalled_memory_ids'),'null') IN ('array','null')
-            FROM crew_turns WHERE id=? AND account=?"#,
-            &[&turn, &account],
-        )
-        .map_err(|_| UNAVAILABLE)?;
-        if without_memory != Some(1) {
-            return Err(NO_ATTEMPT);
-        }
         let encode = |text: &str| {
             saved_sessions::escape_json(
                 &serde_json::json!({"text": text, "turn_id": attempt.turn}).to_string(),
@@ -198,10 +186,12 @@ pub(super) fn commit(
         let seq = high_water(db, &account, &thread)?
             .checked_add(1)
             .ok_or(UNAVAILABLE)?;
+        let reply_id = new_id()?;
         exec(db, &[br#"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,reply_to,op_id)
-            VALUES(?,?,?,?,?,'agent',?,'message',?,?,?)"#, &thread, &integer(seq), &text_param(&new_id()?),
+            VALUES(?,?,?,?,?,'agent',?,'message',?,?,?)"#, &thread, &integer(seq), &text_param(&reply_id),
             &account, &at, &text_param(attempt.agent), &text_param(&body), &integer(trigger),
             &text_param(&format!("final:{}", attempt.turn))])?;
+        memory::record(db, attempt, seq, &reply_id, &at)?;
     }
     let usage = serde_json::to_string(&result.usage).map_err(|_| UNAVAILABLE)?;
     exec(db, &[br#"
