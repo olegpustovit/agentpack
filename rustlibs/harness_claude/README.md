@@ -13,7 +13,7 @@ the manifest for lib/harness/claude/v0.1.0.
 | Linux ARM64 | d19bcdc6dc3b8004456bf3e3e86cc9b6aa124406b561d7b95e64fb254cf73b1b | Release ABI smoke and Go parity passed on Oracle. |
 | macOS ARM64 | 538e05f6a73b9a0d3a722593ece511e0644a3c2f86fc4505afebbc1cd4c91d6e | Release ABI smoke, Rust release tests, Go parity and strict ad hoc signature verification passed. |
 | macOS AMD64 | 1154a9ba2550abd16f69c95c888f9128c43b8db918f111fa50b3fc57a96e20b0 | Cross-built on the Mac mini. Runtime awaits an Intel runner or Rosetta. |
-| Windows AMD64 | 4d139b4882cd66827c3e05bcd63ea94bfdb2d7bc3c24769f3f596f8dfa26f9a7 | MSVC Rust release tests and Go parity passed. |
+| Windows AMD64 | 4d139b4882cd66827c3e05bcd63ea94bfdb2d7bc3c24769f3f596f8dfa26f9a7 | Release ABI smoke, MSVC Rust release tests and Go parity passed. |
 
 Linux used the release build script. The desktop builds used Rust 1.99.1 and an
 offline source subset for Claude, Codex, the ABI crate and allocator with the
