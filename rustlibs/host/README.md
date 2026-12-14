@@ -145,6 +145,25 @@ The parity command above includes the frozen skill and plugin fixtures. Set
 `AGENTPACK_RUST_PM_LEGACY` to the official Linux PM 0.1.2 library to exercise the
 older capability exit in the same fixture.
 
+## Record or verify a Claude staging generation
+
+On Linux, `ap-host pm stage-inventory write GENERATION` creates the canonical
+Go `.staged.json` for a caller-owned, unpublished Claude-only generation. The
+writer stages the record beside its destination and publishes it atomically
+with no replacement. `ap-host pm stage-inventory verify GENERATION` checks the
+record under the caller's existing generation lease. It hashes regular files,
+compares executable bits and link target text, and reports added, missing, and
+modified paths using Go's full drift diagnostics. History and credentials are
+outside the inventory scope.
+
+Exit 2 covers unsupported records or inputs, including project-linked entries
+and non-Claude inventories. The writer also delegates hard-link provenance to
+Go. Exit 1 covers drift and operational failures. The generation publisher
+continues to own the lease, harness and workspace records, and active pointer.
+
+Run `go test ./integration -run '^TestRustStageInventoryGoParity$'` with
+`AGENTPACK_RUST_HOST` set to the Linux host binary to compare both implementations.
+
 ## Inspect local state
 
 Run `ap-host state inspect [agentpack-home]` to print one JSON snapshot with the

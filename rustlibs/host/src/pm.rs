@@ -1,4 +1,5 @@
 pub(crate) mod frozen;
+pub(crate) mod inventory;
 
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
