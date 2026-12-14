@@ -129,7 +129,7 @@ with the current host binary to preserve all pins in that file.
 
 ## Independent DB and harness libraries
 
-Tags such as `lib/db/v0.1.0` and `lib/harness_agy/v0.1.0` run the selected crate's tests and build its library on the same five targets. Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
+Tags such as `lib/db/v0.1.0` and `lib/harness/agy/v0.1.0` run the selected crate's tests and build its library on the same five targets. Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
 
 For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY GOOS GOARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
 

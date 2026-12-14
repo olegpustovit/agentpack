@@ -33,12 +33,16 @@ LIBRARIES = {
 def release_selection(tag):
     if not tag:
         return "pm", PM_VERSION
-    tag = re.fullmatch(r"lib/([a-z_]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
-    if not tag or tag[1] not in LIBRARIES:
+    match = re.fullmatch(r"lib/(pm|db|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
+    if not match:
         raise ValueError("unsupported native library release tag")
-    if tag[1] == "pm" and tag[2] != PM_VERSION:
+    component, version = match.groups()
+    name = component.replace("/", "_")
+    if name not in LIBRARIES:
+        raise ValueError("unsupported native library release tag")
+    if name == "pm" and version != PM_VERSION:
         raise ValueError(f"PM release tag must match the pinned version {PM_VERSION}")
-    return tag[1], tag[2]
+    return name, version
 
 
 def digest(path):
