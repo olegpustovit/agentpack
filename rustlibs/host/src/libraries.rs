@@ -31,7 +31,9 @@ pub fn probe(directory: &Path) -> ExitCode {
         } else {
             directory.join(format!("{}.dll", name.trim_start_matches("lib")))
         };
-        match Library::open(&path).and_then(|lib| abi_major(&lib, name, &[])) {
+        match Library::open(&path)
+            .and_then(|lib| check_abi(&lib, name, &[]).map(|(_, info)| info.abi_major))
+        {
             Ok(major) => println!("{name} abi_major={major}"),
             Err(error) => {
                 println!("{name} abi_major=- error={error:?}");
@@ -41,7 +43,11 @@ pub fn probe(directory: &Path) -> ExitCode {
     }
     status
 }
-fn abi_major(lib: &Library, name: &str, required: &[&str]) -> Result<u16, String> {
+fn check_abi<'a>(
+    lib: &Library,
+    name: &'a str,
+    required: &[&str],
+) -> Result<(&'a str, ap_abi::AbiInfo), String> {
     use std::ffi::CString;
 
     for prefix in [name.trim_start_matches("lib"), name] {
@@ -69,7 +75,7 @@ fn abi_major(lib: &Library, name: &str, required: &[&str]) -> Result<u16, String
                     return Err(format!("missing {}", symbol.to_string_lossy()));
                 }
             }
-            return Ok(info.abi_major);
+            return Ok((prefix, info));
         }
     }
     Err(format!("missing ABI symbol for {name}"))
@@ -250,19 +256,25 @@ fn load_pins(root: &Path, pins: Vec<Pin>, upgraded: bool) -> Result<(), String> 
     let mut loaded = Vec::new();
     for pin in pins {
         let name = format!("libap_{}", pin.name);
-        let (lib, major) = open_pin(root, &pin, upgraded)?;
-        loaded.push((lib, name, pin, major));
+        let lib = open_pin(root, &pin, upgraded)?;
+        loaded.push((lib, name, pin));
     }
-    for (_, name, pin, major) in loaded {
+    for (lib, name, pin) in loaded {
         println!(
-            "{name} version={} sha256={} abi_major={major}",
-            pin.version, pin.sha256
+            "{name} version={} sha256={} abi_major={}",
+            pin.version, pin.sha256, lib.info.abi_major
         );
     }
     Ok(())
 }
 
-fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<(Library, u16), String> {
+pub(crate) struct VerifiedLibrary {
+    pub(crate) library: Library,
+    pub(crate) prefix: String,
+    pub(crate) info: ap_abi::AbiInfo,
+}
+
+fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, String> {
     let root = root
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
@@ -309,21 +321,31 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<(Library, u16), St
         ));
     }
     let lib = Library::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
-    let major = abi_major(&lib, &name, &["open", "call", "free", "close"])
+    let (prefix, info) = check_abi(&lib, &name, &["open", "call", "free", "close"])
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((lib, major))
+    Ok(VerifiedLibrary {
+        library: lib,
+        prefix: prefix.into(),
+        info,
+    })
 }
 
-pub(crate) fn load_pm() -> Result<Library, String> {
+pub(crate) fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
     if let Some(home) = agentpack_home() {
         let lock = home.join("libs.lock");
         match read_manifest(&lock) {
-            Ok(value) if has_pm_pin(&value) => {
-                let pin = upgrade_pin(&value, "pm")
-                    .map_err(|error| format!("{}: {error}", lock.display()))?;
-                return open_pin(&home, &pin, true).map(|(lib, _)| lib);
+            Ok(value) => {
+                let manifest = if name == "pm" {
+                    has_pm_pin(&value).then_some(&value)
+                } else {
+                    value["pins"].get(name)
+                };
+                if let Some(manifest) = manifest {
+                    let pin = upgrade_pin(manifest, name)
+                        .map_err(|error| format!("{}: {error}", lock.display()))?;
+                    return open_pin(&home, &pin, true);
+                }
             }
-            Ok(_) => {}
             Err(error) if root_missing(&lock) && error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", lock.display())),
         }
@@ -332,18 +354,20 @@ pub(crate) fn load_pm() -> Result<Library, String> {
         let manifest = root.join(PRODUCT_MANIFEST);
         match read_pins(&manifest) {
             Ok(pins) => {
-                if let Some(pin) = pins.iter().find(|pin| pin.name == "pm") {
-                    return open_pin(&root, pin, false).map(|(lib, _)| lib);
+                if let Some(pin) = pins.iter().find(|pin| pin.name == name) {
+                    return open_pin(&root, pin, false);
                 }
             }
             Err(error) if root_missing(&manifest) && error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", manifest.display())),
         }
     }
-    Err("no verified PM pin in libs.lock or release-manifest.json".into())
+    Err(format!(
+        "no verified {name} pin in libs.lock or release-manifest.json"
+    ))
 }
 
-fn agentpack_home() -> Option<PathBuf> {
+pub(crate) fn agentpack_home() -> Option<PathBuf> {
     let trimmed = |key| {
         std::env::var(key)
             .ok()
@@ -399,4 +423,117 @@ fn release_target_uses_manifest_keys() {
     assert_eq!(release_target("macos", "x86_64"), "darwin/amd64");
     assert_eq!(release_target("windows", "x86_64"), "windows/amd64");
     assert_eq!(release_target("linux", "aarch64"), "linux/arm64");
+}
+
+type Open = unsafe extern "C" fn(*mut *mut std::ffi::c_void) -> i32;
+type Call = unsafe extern "C" fn(
+    *mut std::ffi::c_void,
+    u32,
+    *const ap_abi::ApBuf,
+    usize,
+    *mut ap_abi::ApBuf,
+    usize,
+) -> i32;
+type Free = unsafe extern "C" fn(ap_abi::ApBuf);
+type Close = unsafe extern "C" fn(*mut std::ffi::c_void);
+
+pub(crate) struct Handle {
+    _library: Library,
+    raw: *mut std::ffi::c_void,
+    call: Call,
+    free: Free,
+    close: Close,
+}
+
+impl VerifiedLibrary {
+    pub(crate) fn allocate(self) -> Result<Handle, String> {
+        let load = |name| {
+            let symbol = std::ffi::CString::new(format!("{}_{name}", self.prefix)).unwrap();
+            let address = self.library.symbol(&symbol);
+            if address.is_null() {
+                Err(format!("missing {}", symbol.to_string_lossy()))
+            } else {
+                Ok(address)
+            }
+        };
+        // The major-version check and symbol check precede allocation.
+        let open = unsafe { std::mem::transmute::<_, Open>(load("open")?) };
+        let call = unsafe { std::mem::transmute::<_, Call>(load("call")?) };
+        let free = unsafe { std::mem::transmute::<_, Free>(load("free")?) };
+        let close = unsafe { std::mem::transmute::<_, Close>(load("close")?) };
+        let mut raw = std::ptr::null_mut();
+        let status = unsafe { open(&mut raw) };
+        if status != ap_abi::ERR_OK || raw.is_null() {
+            if !raw.is_null() {
+                unsafe { close(raw) };
+            }
+            return Err(format!("open {}: status {status}", self.prefix));
+        }
+        Ok(Handle {
+            _library: self.library,
+            raw,
+            call,
+            free,
+            close,
+        })
+    }
+}
+
+impl Handle {
+    pub(crate) fn invoke<const N: usize>(
+        &mut self,
+        op: u32,
+        input: &[&[u8]],
+        max: usize,
+    ) -> Result<(i32, [Vec<u8>; N]), String> {
+        let input: Vec<_> = input
+            .iter()
+            .map(|bytes| ap_abi::ApBuf {
+                ptr: bytes.as_ptr().cast_mut(),
+                len: bytes.len(),
+            })
+            .collect();
+        let mut buffers = [const {
+            ap_abi::ApBuf {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            }
+        }; N];
+        let status = unsafe {
+            (self.call)(
+                self.raw,
+                op,
+                input.as_ptr(),
+                input.len(),
+                buffers.as_mut_ptr(),
+                N,
+            )
+        };
+        let mut output = std::array::from_fn(|_| Vec::new());
+        let mut valid = true;
+        for (buffer, bytes) in buffers.into_iter().zip(&mut output) {
+            if buffer.ptr.is_null() {
+                valid &= buffer.len == 0;
+                continue;
+            }
+            if buffer.len <= max {
+                bytes.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(buffer.ptr, buffer.len)
+                });
+            } else {
+                valid = false;
+            }
+            unsafe { (self.free)(buffer) };
+        }
+        if !valid {
+            return Err(format!("library operation {op} returned an invalid buffer"));
+        }
+        Ok((status, output))
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { (self.close)(self.raw) };
+    }
 }

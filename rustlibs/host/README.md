@@ -98,3 +98,20 @@ needs that loader and validation, cache and staging path selection, and the
 other orchestration those commands already run in Go. The DB, secrets, harness
 and code mode library operations need their host lifecycle and policy before
 they can become commands or replace gateway behavior.
+
+## Inspect local state
+
+Run `ap-host state inspect [agentpack-home]` to print one JSON snapshot with the
+SQLite schema version, site ID, local ingestion version, and ordered origin
+positions. Site and origin IDs are lowercase hexadecimal. Without an explicit
+path the host uses the usual Agentpack home selection.
+
+This command requires an existing regular `state.db` and an active DB pin in
+`libs.lock`. It fails if the pin, SHA-256, ABI, or required DB capabilities do
+not match. It accepts schema 74. SQLite opens the file read-only and the host
+runs no migrations. SQLite can use WAL and shared-memory sidecars for a live
+snapshot. The Windows SQLite interface requires a Unicode path.
+
+Build `ap_db` alongside the host and set `AGENTPACK_RUST_DB` to the full path of
+the target dynamic library to include the state comparison in the integration
+command above.

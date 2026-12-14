@@ -1,0 +1,173 @@
+package integration
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+type stateInspection struct {
+	Schema    int64                `json:"schema_version"`
+	Site      string               `json:"site_id"`
+	Ingestion int64                `json:"ingestion_version"`
+	Positions []inspectionPosition `json:"origin_positions"`
+}
+
+type inspectionPosition struct {
+	Origin string `json:"origin"`
+	Seq    int64  `json:"seq"`
+}
+
+func TestRustStateInspectionGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	root := t.TempDir()
+	binary := filepath.Join(root, "bin", filepath.Base(host))
+	if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyParityFile(t, host, binary, 0700)
+	home := filepath.Join(t.TempDir(), "state é")
+	t.Setenv("AGENTPACK_HOME", home)
+	path := filepath.Join(home, "state.db")
+	run := func(args ...string) (string, error) {
+		output, err := exec.CommandContext(t.Context(), binary, append([]string{"state", "inspect"}, args...)...).CombinedOutput()
+		return strings.TrimSpace(string(output)), err
+	}
+	requireFailure := func(fragment string, args ...string) {
+		t.Helper()
+		if got, err := run(args...); err == nil || !strings.Contains(got, fragment) {
+			t.Fatalf("inspect got %q %v, want failure containing %q", got, err, fragment)
+		}
+	}
+	requireFailure("state.db")
+	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inspect created state directory: %v", err)
+	}
+	store, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB.Exec("INSERT INTO sessions(id,name) VALUES ('fixture-session','example')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("INSERT INTO peer_positions(origin,seq) VALUES (?,7)", bytes.Repeat([]byte{0xab}, 16)); err != nil {
+		t.Fatal(err)
+	}
+	requireFailure("no verified db pin")
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	contents := copyParityFile(t, library, libPath, 0700)
+	digest := sha256.Sum256(contents)
+	manifest := filepath.Join(root, "release-manifest.json")
+	writePin := func(digest [32]byte) {
+		t.Helper()
+		pin := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+		if err := os.WriteFile(manifest, []byte(pin), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePin([32]byte{})
+	requireFailure("SHA-256")
+	writePin(digest)
+	var want stateInspection
+	if err := store.Reader.QueryRow("SELECT version FROM schema_meta").Scan(&want.Schema); err != nil {
+		t.Fatal(err)
+	}
+	site, err := store.SiteID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Site = fmt.Sprintf("%x", site)
+	want.Ingestion, err = store.DBVersion(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions, err := store.Replicator().Positions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(positions) < 2 || want.Ingestion == 0 {
+		t.Fatalf("fixture lacks committed origins: %+v, %d", positions, want.Ingestion)
+	}
+	for _, position := range positions {
+		want.Positions = append(want.Positions, inspectionPosition{fmt.Sprintf("%x", position.Origin), position.Seq})
+	}
+	assertSnapshot := func(args ...string) {
+		t.Helper()
+		output, err := run(args...)
+		if err != nil {
+			t.Fatalf("inspect: %s (%v)", output, err)
+		}
+		var got stateInspection
+		if err := json.Unmarshal([]byte(output), &got); err != nil {
+			t.Fatal(err, output)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Rust: %+v\nGo:   %+v", got, want)
+		}
+	}
+	tx, err := store.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("UPDATE peer_positions SET seq=800 WHERE origin=?", bytes.Repeat([]byte{0xab}, 16)); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	assertSnapshot(home)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshot()
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("inspection changed state.db: %v", err)
+	}
+	store, err = state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("UPDATE schema_meta SET version=?", want.Schema+1); err != nil {
+		t.Fatal(err)
+	}
+	requireFailure(fmt.Sprintf("unsupported state schema %d", want.Schema+1))
+	var version int64
+	if err := store.Reader.QueryRow("SELECT version FROM schema_meta").Scan(&version); err != nil || version != want.Schema+1 {
+		t.Fatalf("inspection changed schema: %d %v", version, err)
+	}
+	if _, err := store.DB.Exec("UPDATE schema_meta SET version=?", want.Schema-1); err != nil {
+		t.Fatal(err)
+	}
+	requireFailure(fmt.Sprintf("unsupported state schema %d", want.Schema-1))
+	if _, err := store.DB.Exec("DELETE FROM schema_meta"); err != nil {
+		t.Fatal(err)
+	}
+	requireFailure("unsupported state schema")
+}

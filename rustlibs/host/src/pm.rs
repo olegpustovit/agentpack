@@ -1,17 +1,11 @@
-use crate::{libraries, platform::Library};
-use ap_abi::{ApBuf, ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
-use std::ffi::{c_void, CStr, OsStr};
+use crate::libraries::{self, Handle};
+use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
+use std::ffi::OsStr;
 use std::path::Path;
-use std::ptr;
 
 const DIGEST_PREFIX: &str = "sha256-tree-v2:";
 const DIGEST_LENGTH: usize = DIGEST_PREFIX.len() + 64;
 const ERR_CACHE_MISMATCH: i32 = 3;
-
-type Open = unsafe extern "C" fn(*mut *mut c_void) -> i32;
-type Call = unsafe extern "C" fn(*mut c_void, u32, *const ApBuf, usize, *mut ApBuf, usize) -> i32;
-type Free = unsafe extern "C" fn(ApBuf);
-type Close = unsafe extern "C" fn(*mut c_void);
 
 pub(crate) fn run(path: &Path, expected: Option<&OsStr>) -> Result<(), String> {
     let expected = expected
@@ -31,28 +25,19 @@ pub(crate) fn run(path: &Path, expected: Option<&OsStr>) -> Result<(), String> {
             path.display()
         ));
     }
-    let pm = Pm::open(libraries::load_pm()?)?;
+    let mut pm = libraries::load_pinned("pm")?.allocate()?;
     let path_bytes = path.as_os_str().as_encoded_bytes();
     #[cfg(windows)]
     if path.to_str().is_none() {
         return Err("PM requires a Unicode Windows path".into());
     }
     let result = if let Some(expected) = expected {
-        let input = [input(path_bytes), input(expected.as_bytes())];
-        let status = unsafe {
-            (pm.call)(
-                pm.handle,
-                OP_PM_CACHE_VERIFY,
-                input.as_ptr(),
-                input.len(),
-                ptr::null_mut(),
-                0,
-            )
-        };
+        let (status, []) =
+            pm.invoke::<0>(OP_PM_CACHE_VERIFY, &[path_bytes, expected.as_bytes()], 0)?;
         match status {
             ERR_OK => Ok(expected.to_owned()),
             ERR_CACHE_MISMATCH => {
-                let actual = pm.digest(path_bytes)?;
+                let actual = digest(&mut pm, path_bytes)?;
                 if actual == expected {
                     return Err(format!(
                         "package tree {} changed during verification",
@@ -70,7 +55,7 @@ pub(crate) fn run(path: &Path, expected: Option<&OsStr>) -> Result<(), String> {
             )),
         }
     } else {
-        pm.digest(path_bytes)
+        digest(&mut pm, path_bytes)
             .map_err(|error| format!("hash package tree {}: {error}", path.display()))
     }?;
     println!("{result}");
@@ -86,81 +71,13 @@ fn valid_digest(value: &str) -> bool {
     })
 }
 
-fn input(bytes: &[u8]) -> ApBuf {
-    ApBuf {
-        ptr: bytes.as_ptr().cast_mut(),
-        len: bytes.len(),
+fn digest(pm: &mut Handle, path: &[u8]) -> Result<String, String> {
+    let (status, [data]) = pm.invoke(OP_PM_DIGEST, &[path], DIGEST_LENGTH)?;
+    if status != ERR_OK {
+        return Err(format!("native PM status {status}"));
     }
-}
-
-struct Pm {
-    _library: Library,
-    handle: *mut c_void,
-    call: Call,
-    free: Free,
-    close: Close,
-}
-
-impl Pm {
-    fn open(library: Library) -> Result<Self, String> {
-        let load = |name: &CStr| {
-            let address = library.symbol(name);
-            if address.is_null() {
-                Err(format!("missing {}", name.to_string_lossy()))
-            } else {
-                Ok(address)
-            }
-        };
-        // The verified PM ABI defines these four signatures in ap_abi.h.
-        let open = unsafe { std::mem::transmute::<_, Open>(load(c"ap_pm_open")?) };
-        let call = unsafe { std::mem::transmute::<_, Call>(load(c"ap_pm_call")?) };
-        let free = unsafe { std::mem::transmute::<_, Free>(load(c"ap_pm_free")?) };
-        let close = unsafe { std::mem::transmute::<_, Close>(load(c"ap_pm_close")?) };
-        let mut handle = ptr::null_mut();
-        let status = unsafe { open(&mut handle) };
-        if status != ERR_OK || handle.is_null() {
-            if !handle.is_null() {
-                unsafe { close(handle) };
-            }
-            return Err(format!("open native PM: status {status}"));
-        }
-        Ok(Self {
-            _library: library,
-            handle,
-            call,
-            free,
-            close,
-        })
-    }
-
-    fn digest(&self, path: &[u8]) -> Result<String, String> {
-        let mut output = ApBuf {
-            ptr: ptr::null_mut(),
-            len: 0,
-        };
-        let status =
-            unsafe { (self.call)(self.handle, OP_PM_DIGEST, &input(path), 1, &mut output, 1) };
-        let result = if status != ERR_OK {
-            Err(format!("native PM status {status}"))
-        } else if output.ptr.is_null() || output.len != DIGEST_LENGTH {
-            Err("native PM returned an invalid digest".into())
-        } else {
-            let bytes = unsafe { std::slice::from_raw_parts(output.ptr, output.len) };
-            std::str::from_utf8(bytes)
-                .ok()
-                .filter(|value| valid_digest(value))
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| "native PM returned an invalid digest".into())
-        };
-        if !output.ptr.is_null() {
-            unsafe { (self.free)(output) };
-        }
-        result
-    }
-}
-
-impl Drop for Pm {
-    fn drop(&mut self) {
-        unsafe { (self.close)(self.handle) };
-    }
+    String::from_utf8(data)
+        .ok()
+        .filter(|value| valid_digest(value))
+        .ok_or_else(|| "native PM returned an invalid digest".into())
 }

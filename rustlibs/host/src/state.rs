@@ -1,0 +1,188 @@
+use crate::libraries::{self, Handle};
+use ap_abi::{ERR_OK, ERR_UNSUPPORTED};
+use serde_json::{json, Value};
+use std::path::Path;
+
+// libap_db typed statement protocol. These reads have no caller-supplied SQL.
+const CAP_OPEN_MODES: u64 = 1;
+const CAP_TYPED_READS: u64 = 2;
+const DB_OPEN: u32 = 1;
+const DB_EXEC: u32 = 3;
+const DB_STEP: u32 = 6;
+const DB_FINALIZE: u32 = 8;
+const READ_SCHEMA: u32 = 10;
+const READ_SITE: u32 = 11;
+const READ_INGESTION: u32 = 12;
+const READ_POSITIONS: u32 = 13;
+const READ_ONLY: u8 = 1;
+const MAX_FRAME: usize = 64 * 1024;
+// The candidate qualifies against the Go shipping schema in the parity test.
+const SUPPORTED_SCHEMA: i64 = 74;
+
+pub(crate) fn inspect(home: Option<&Path>) -> Result<(), String> {
+    let home = home
+        .map(Path::to_owned)
+        .or_else(libraries::agentpack_home)
+        .ok_or("cannot resolve Agentpack home; supply a directory or set AGENTPACK_HOME")?;
+    let path = std::path::absolute(home.join("state.db")).map_err(|error| error.to_string())?;
+    let metadata = path
+        .symlink_metadata()
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} must be a regular file", path.display()));
+    }
+    #[cfg(windows)]
+    if path.to_str().is_none() {
+        return Err("state inspection requires a Unicode Windows path".into());
+    }
+    let library = libraries::load_pinned("db")?;
+    if library.info.caps & CAP_OPEN_MODES == 0 {
+        return Err("installed libap_db lacks read-only open mode".into());
+    }
+    if library.info.caps & CAP_TYPED_READS == 0 {
+        return Err("installed libap_db lacks the typed state reads capability".into());
+    }
+    let mut db = library.allocate()?;
+    execute(
+        &mut db,
+        DB_OPEN,
+        &[path.as_os_str().as_encoded_bytes(), &[READ_ONLY]],
+    )
+    .map_err(|error| format!("open {} read-only: {error}", path.display()))?;
+    let snapshot =
+        snapshot(&mut db).map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    println!("{snapshot}");
+    Ok(())
+}
+
+fn snapshot(db: &mut Handle) -> Result<Value, String> {
+    execute(
+        db,
+        DB_EXEC,
+        &[b"PRAGMA busy_timeout(5000); PRAGMA query_only(1); BEGIN"],
+    )?;
+    let mut schema = None;
+    rows(db, READ_SCHEMA, 1, |row| {
+        schema = Some(take_integer(row)?);
+        Ok(())
+    })
+    .map_err(|error| format!("unsupported state schema: {error}"))?;
+    let schema = schema.ok_or("unsupported state schema: no version")?;
+    if schema != SUPPORTED_SCHEMA {
+        return Err(format!(
+            "unsupported state schema {schema}; this host supports {SUPPORTED_SCHEMA}"
+        ));
+    }
+    let mut site = None;
+    rows(db, READ_SITE, 1, |row| {
+        site = Some(take_id(row)?);
+        Ok(())
+    })?;
+    let mut ingestion_version = None;
+    rows(db, READ_INGESTION, 1, |row| {
+        ingestion_version = Some(take_integer(row)?);
+        Ok(())
+    })?;
+    let mut origin_positions = Vec::new();
+    rows(db, READ_POSITIONS, 2, |row| {
+        let origin = take_id(row)?;
+        let seq = take_integer(row)?;
+        origin_positions.push(json!({"origin":origin,"seq":seq}));
+        Ok(())
+    })?;
+    execute(db, DB_EXEC, &[b"ROLLBACK"])?;
+    Ok(json!({
+        "schema_version": schema,
+        "site_id": site.ok_or("state has no site ID")?,
+        "ingestion_version": ingestion_version.ok_or("state has no ingestion version")?,
+        "origin_positions": origin_positions,
+    }))
+}
+
+fn execute(db: &mut Handle, op: u32, input: &[&[u8]]) -> Result<(), String> {
+    let (status, [error]) = db.invoke(op, input, MAX_FRAME)?;
+    check_status(op, status, &error)
+}
+
+fn check_status(op: u32, status: i32, error: &[u8]) -> Result<(), String> {
+    if status == ERR_OK {
+        return Ok(());
+    }
+    if status == ERR_UNSUPPORTED {
+        return Err(format!("libap_db does not support operation {op}"));
+    }
+    let message = if op >= DB_EXEC && error.len() >= 4 {
+        &error[4..]
+    } else {
+        error
+    };
+    Err(format!(
+        "libap_db operation {op}: status {status} {}",
+        String::from_utf8_lossy(message)
+    ))
+}
+
+fn rows(
+    db: &mut Handle,
+    op: u32,
+    columns: u32,
+    mut row: impl FnMut(&mut &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let (status, [metadata, error]) = db.invoke(op, &[b""], MAX_FRAME)?;
+    check_status(op, status, &error)?;
+    let mut metadata = metadata.as_slice();
+    let slot = take::<4>(&mut metadata)?;
+    let result = (|| {
+        if u32::from_le_bytes(take::<4>(&mut metadata)?) != 0
+            || u32::from_le_bytes(take::<4>(&mut metadata)?) != columns
+        {
+            return Err(format!("unexpected typed result shape for operation {op}"));
+        }
+        loop {
+            let (status, [frame, error]) = db.invoke(DB_STEP, &[&slot], MAX_FRAME)?;
+            check_status(DB_STEP, status, &error)?;
+            let Some((marker, mut cells)) = frame.split_first() else {
+                return Ok(());
+            };
+            if *marker != 1 {
+                return Err("invalid typed database row".into());
+            }
+            row(&mut cells)?;
+            if !cells.is_empty() {
+                return Err("extra typed database row data".into());
+            }
+        }
+    })();
+    let closed = execute(db, DB_FINALIZE, &[&slot]);
+    result.and(closed)
+}
+
+fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], String> {
+    let (value, rest) = data
+        .split_first_chunk::<N>()
+        .ok_or("truncated typed database response")?;
+    *data = rest;
+    Ok(*value)
+}
+
+fn take_cell<const N: usize>(row: &mut &[u8], kind: u8) -> Result<[u8; N], String> {
+    if take::<1>(row)? != [kind] || u32::from_le_bytes(take::<4>(row)?) as usize != N {
+        return Err("unexpected typed state value".into());
+    }
+    take(row)
+}
+
+fn take_integer(row: &mut &[u8]) -> Result<i64, String> {
+    let number = i64::from_le_bytes(take_cell(row, 1)?);
+    if number < 0 {
+        return Err("negative typed state counter".into());
+    }
+    Ok(number)
+}
+
+fn take_id(row: &mut &[u8]) -> Result<String, String> {
+    Ok(take_cell::<16>(row, 4)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
