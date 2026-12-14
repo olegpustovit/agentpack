@@ -15,17 +15,17 @@ import (
 
 var processNativePlan = sync.OnceValue(findNativePlan)
 
-func nativePlan(op uint32) []string {
+func nativePlan(op uint32, input ...string) []string {
 	if os.Getenv("AGENTPACK_IMPL_HARNESS_AGY") == "go" {
 		return nil
 	}
 	if args := processNativePlan(); args != nil {
-		return args(op)
+		return args(op, input...)
 	}
 	return nil
 }
 
-func findNativePlan() func(uint32) []string {
+func findNativePlan() func(uint32, ...string) []string {
 	if override := os.Getenv("AGENTPACK_LIB_HARNESS_AGY"); override != "" {
 		path, err := filepath.Abs(override)
 		if err != nil {
@@ -59,7 +59,7 @@ func agyLibraryName() string {
 	}
 }
 
-func loadNativePlan(path string) (func(uint32) []string, func()) {
+func loadNativePlan(path string) (func(uint32, ...string) []string, func()) {
 	lookup, unload := openAGYLibrary(path)
 	if lookup == nil {
 		return nil, nil
@@ -102,9 +102,16 @@ func loadNativePlan(path string) (func(uint32) []string, func()) {
 		unload()
 		return nil, nil
 	}
-	return func(op uint32) []string {
+	return func(op uint32, input ...string) []string {
 		var out apBuf
-		status := call(handle, op, nil, 0, &out, 1)
+		data := make([][]byte, len(input))
+		buffers := make([]apBuf, len(input))
+		for i, arg := range input {
+			data[i] = []byte(arg)
+			buffers[i] = apBuf{unsafe.SliceData(data[i]), uintptr(len(data[i]))}
+		}
+		status := call(handle, op, unsafe.SliceData(buffers), uintptr(len(buffers)), &out, 1)
+		runtime.KeepAlive(data)
 		if out.ptr != nil {
 			defer free(out)
 		}

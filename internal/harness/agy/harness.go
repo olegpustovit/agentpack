@@ -39,29 +39,46 @@ func New() base.Harness {
 // NewWithNative allows the registered harness to use the optional Rust ACP argument shaper.
 func NewWithNative() base.Harness {
 	harness := New()
+	harness.Launch = launchNative
 	harness.LaunchACP = func(ctx base.LaunchContext) (base.ACPLaunch, error) {
 		op := uint32(1)
 		if ctx.CodeMode {
 			op = 2
 		}
 		if args := nativePlan(op); args != nil {
-			return launchACP(ctx, args)
+			return launchACP(ctx, args, launchNative, adaptNativeAgentLine)
 		}
-		return acpLaunch(ctx)
+		return launchACP(ctx, acpArguments(ctx.CodeMode), launchNative, adaptNativeAgentLine)
 	}
 	return harness
 }
 
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
-	arguments := append([]string(nil), ctx.Arguments...)
-	if !base.HasFlagValue(arguments, "--add-dir") {
+	return launchWithFlags(ctx, !base.HasFlagValue(ctx.Arguments, "--add-dir"), ctx.Yolo && !base.HasAny(ctx.Arguments, "--dangerously-skip-permissions"))
+}
+
+func launchNative(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+	mode := "normal"
+	if ctx.Yolo {
+		mode = "yolo"
+	}
+	flags := nativePlan(4, append([]string{mode}, ctx.Arguments...)...)
+	if len(flags) != 2 {
+		return launch(ctx)
+	}
+	return launchWithFlags(ctx, flags[0] == "1", flags[1] == "1")
+}
+
+func launchWithFlags(ctx base.LaunchContext, addDir, skipPermissions bool) (*exec.Cmd, func() error, error) {
+	arguments := ctx.Arguments
+	if addDir {
 		workspace := ctx.WorkspaceRoot
 		if workspace == "" {
 			workspace = base.WorkspaceRoot(ctx.ProjectRoot)
 		}
 		arguments = append([]string{"--add-dir", workspace}, arguments...)
 	}
-	if ctx.Yolo {
+	if skipPermissions {
 		arguments = base.PrependOnce(arguments, "--dangerously-skip-permissions")
 	}
 	binary, err := base.Agy.Resolve()

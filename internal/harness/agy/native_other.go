@@ -2,4 +2,4 @@
 
 package agy
 
-func nativePlan(uint32) []string { return nil }
+func nativePlan(uint32, ...string) []string { return nil }

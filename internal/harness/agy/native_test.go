@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestNativeACPArgumentsMatchGo(t *testing.T) {
@@ -48,6 +50,29 @@ func TestNativeACPArgumentsMatchGo(t *testing.T) {
 	}
 	if got := nativeArgs(3); !slices.Equal(got, loginPlan) {
 		t.Fatalf("native login plan = %q, want %q", got, loginPlan)
+	}
+	for _, argv := range [][]string{nil, {"--add-dir"}, {"--add-dir", ""}, {"--add-dir=/tmp"}, {"--dangerously-skip-permissions"}} {
+		for _, mode := range []string{"normal", "yolo"} {
+			want := []string{"0", "0"}
+			if !base.HasFlagValue(argv, "--add-dir") {
+				want[0] = "1"
+			}
+			if mode == "yolo" && !base.HasAny(argv, "--dangerously-skip-permissions") {
+				want[1] = "1"
+			}
+			if got := nativeArgs(4, append([]string{mode}, argv...)...); !slices.Equal(got, want) {
+				t.Fatalf("launch %s %q = %q, want %q", mode, argv, got, want)
+			}
+		}
+	}
+	for _, message := range []string{"⚠ Individual quota reached", " \t⚠\nIndividual quota reached for today", " ⚠ Individual quota reached", "⚠ Other quota reached"} {
+		want := "0"
+		if quotaMessage.MatchString(message) {
+			want = "1"
+		}
+		if got := nativeArgs(5, message); !slices.Equal(got, []string{want}) {
+			t.Fatalf("quota %q = %q, want %q", message, got, want)
+		}
 	}
 	t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
 	if got := nativePlan(3); got != nil {
