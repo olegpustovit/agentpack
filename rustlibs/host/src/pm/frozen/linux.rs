@@ -704,7 +704,7 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
 
 fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
     let skill = snapshot.join("SKILL.md");
-    render_markdown_file(&skill, &entry.module, MarkdownKind::Skill)?;
+    render_markdown_file(&skill, &skill, &entry.module, MarkdownKind::Skill)?;
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
     let target = stage.join("skills").join(skill_folder(entry)?);
@@ -714,16 +714,22 @@ fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Err
 enum MarkdownKind {
     Skill,
     Command,
+    Agent,
 }
 
-fn render_markdown_file(path: &Path, module: &str, kind: MarkdownKind) -> Result<(), Error> {
-    let data = required_document(path)?;
-    let filename = path.file_name().unwrap().to_str().unwrap();
+fn render_markdown_file(
+    source: &Path,
+    target: &Path,
+    module: &str,
+    kind: MarkdownKind,
+) -> Result<(), Error> {
+    let data = required_document(source)?;
+    let filename = source.file_name().unwrap().to_str().unwrap();
     let rendered = render_markdown(&data, kind, filename)
         .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
-    fs::write(path, rendered).map_err(|error| io_error(path, error))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
-        .map_err(|error| io_error(path, error))
+    fs::write(target, rendered).map_err(|error| io_error(target, error))?;
+    fs::set_permissions(target, fs::Permissions::from_mode(0o644))
+        .map_err(|error| io_error(target, error))
 }
 
 fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
@@ -752,7 +758,7 @@ fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<S
             second.strip_prefix("name: ")?,
             first.strip_prefix("description: ")?,
         ),
-        None if matches!(kind, MarkdownKind::Command) => (
+        None if matches!(kind, MarkdownKind::Command | MarkdownKind::Agent) => (
             filename.rsplit_once('.')?.0,
             header.strip_prefix("description: ")?,
         ),
@@ -768,7 +774,9 @@ fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<S
         "\n"
     };
     let fields = match kind {
-        MarkdownKind::Skill => format!("name: {name}\ndescription: {description}"),
+        MarkdownKind::Skill | MarkdownKind::Agent => {
+            format!("name: {name}\ndescription: {description}")
+        }
         MarkdownKind::Command => format!("description: {description}\nname: {name}"),
     };
     Some(format!("---\n{fields}\n---\n\n{body}{newline}"))

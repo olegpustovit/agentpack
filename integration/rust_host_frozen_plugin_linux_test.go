@@ -79,6 +79,12 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		write(filepath.Join(source, "commands", name+"-check.md"), "---\ndescription: Check the package\n---\n", 0600)
 		write(filepath.Join(source, "commands", name, "README.md"), "verbatim command documentation", 0755)
 		write(filepath.Join(source, "commands", name, "assets", "template.txt"), "verbatim command support", 0600)
+		agentFile := "review-" + name + ".md"
+		write(filepath.Join(source, "agents", name+"-a", agentFile), frontmatter+" first nested", 0755)
+		write(filepath.Join(source, "agents", name+"-z", agentFile), frontmatter+" second nested", 0755)
+		write(filepath.Join(source, "agents", agentFile), frontmatter+" top level", 0755)
+		write(filepath.Join(source, "agents", name+"-a", "README.md"), "verbatim agent documentation", 0600)
+		write(filepath.Join(source, "agents", name+"-check.md"), "---\ndescription: Check the package\n---\n", 0600)
 		write(filepath.Join(source, "utils", name), "#!/bin/sh\nexit 0\n", 0755)
 		entry := seed(t, source, name, lockfile.PackagePlugin, name == "restore")
 		if name == "restore" {
@@ -134,13 +140,18 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 		return digest
 	}
-	for _, directory := range []string{"skills", "utils", "commands"} {
+	for _, directory := range []string{"skills", "utils", "commands", "agents"} {
 		if got, want := treeDigest(filepath.Join(destination, directory)), treeDigest(filepath.Join(goBundle, directory)); got != want {
 			t.Fatalf("%s digest = %s, Go = %s", directory, got, want)
 		}
 	}
 	for _, name := range []string{"warm", "restore"} {
-		for _, relative := range []string{filepath.Join("utils", name), filepath.Join("skills", name, "SKILL.md"), filepath.Join("commands", name, "review.MDC"), filepath.Join("commands", name, "README.md")} {
+		agent := "review-" + name + ".md"
+		for _, relative := range []string{
+			filepath.Join("utils", name), filepath.Join("skills", name, "SKILL.md"),
+			filepath.Join("commands", name, "review.MDC"), filepath.Join("commands", name, "README.md"),
+			filepath.Join("agents", agent), filepath.Join("agents", name+"-a", agent), filepath.Join("agents", name+"-z", agent),
+		} {
 			got, err := os.Stat(filepath.Join(destination, relative))
 			want, goErr := os.Stat(filepath.Join(goBundle, relative))
 			if err != nil || goErr != nil || got.Mode().Perm() != want.Mode().Perm() {
@@ -157,6 +168,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		filepath.Join(destination, ".claude-plugin"),
 		filepath.Join(destination, "skills", "disabled"),
 		filepath.Join(destination, "commands", "disabled"),
+		filepath.Join(destination, "agents", "review-disabled.md"),
 	} {
 		if _, err := os.Lstat(absent); !os.IsNotExist(err) {
 			t.Fatalf("unexpected materialization of %s: %v", absent, err)
@@ -216,6 +228,20 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "frontmatter in review.md")
 	})
+	t.Run("rich agent fallback", func(t *testing.T) {
+		source := t.TempDir()
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-agent"}`, 0600)
+		write(filepath.Join(source, "agents", "team", "review.md"), "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody", 0600)
+		entry := seed(t, source, "rich-agent", lockfile.PackagePlugin, false)
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		rich := lock
+		rich.Packages = []lockfile.Package{entry}
+		if err := rich.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+		assertFailure(t, 2, "frontmatter in review.md")
+	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock
 		conflict.Packages = append([]lockfile.Package(nil), lock.Packages...)
@@ -226,20 +252,25 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "multiple packages own output")
 	})
-	t.Run("command subtree ownership conflict", func(t *testing.T) {
-		source := t.TempDir()
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"overlap"}`, 0600)
-		write(filepath.Join(source, "commands", "warm", "other.md"), frontmatter, 0600)
-		entry := seed(t, source, "overlap", lockfile.PackagePlugin, false)
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		overlap := lock
-		overlap.Packages = []lockfile.Package{warm, entry}
-		if err := overlap.Save(project); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "multiple packages own output")
-	})
+	for _, conflict := range []struct{ name, path string }{
+		{"command subtree ownership conflict", "commands/warm/other.md"},
+		{"flattened agent ownership conflict", "agents/other-team/review-warm.md"},
+	} {
+		t.Run(conflict.name, func(t *testing.T) {
+			source := t.TempDir()
+			write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"overlap"}`, 0600)
+			write(filepath.Join(source, filepath.FromSlash(conflict.path)), frontmatter, 0600)
+			entry := seed(t, source, "overlap", lockfile.PackagePlugin, false)
+			t.Setenv("AGENTPACK_HOME", rustHome)
+			overlap := lock
+			overlap.Packages = []lockfile.Package{warm, entry}
+			if err := overlap.Save(project); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+			assertFailure(t, 2, "multiple packages own output")
+		})
+	}
 
 	t.Run("competing publishers", func(t *testing.T) {
 		parent := t.TempDir()
