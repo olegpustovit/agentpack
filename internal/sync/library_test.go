@@ -1,13 +1,14 @@
 package sync
 
 import (
-	"os"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 )
 
@@ -23,8 +24,9 @@ func TestLibraryFollowAndExactRepair(t *testing.T) {
 	ctx := cache.WithLibrarySource(t.Context(), library.LookupSavedPackage, library.FillSavedPackage)
 	project := t.TempDir()
 	file := cache.TreeFile{Path: "skills/follow/SKILL.md", Data: []byte("# one\n")}
-	item := registry.SavedPackageItem{ID: "skill:follow", Paths: []string{".claude/skills/follow"}, ContentHash: cache.TreeFilesDigest([]cache.TreeFile{file})}
-	input := registry.SavePackageInput{Name: "follow", Node: "owner", Directory: project, Operation: strings.Repeat("1", 32), RequestDigest: strings.Repeat("a", 64), Source: registry.SavedPackageSource{Checkout: strings.Repeat("b", 64), Items: []registry.SavedPackageItem{item}}, Files: []cache.TreeFile{file}}
+	script := cache.TreeFile{Path: "skills/follow/run.sh", Data: []byte("#!/bin/sh\n"), Executable: true}
+	item := registry.SavedPackageItem{ID: "skill:follow", Paths: []string{".claude/skills/follow"}, ContentHash: cache.TreeFilesDigest([]cache.TreeFile{file, script})}
+	input := registry.SavePackageInput{Name: "follow", Node: "owner", Directory: project, Operation: strings.Repeat("1", 32), RequestDigest: strings.Repeat("a", 64), Source: registry.SavedPackageSource{Checkout: strings.Repeat("b", 64), Items: []registry.SavedPackageItem{item}}, Files: []cache.TreeFile{file, script}}
 	first, err := library.SavePackage(ctx, input)
 	if err != nil {
 		t.Fatal(err)
@@ -70,9 +72,14 @@ func TestLibraryFollowAndExactRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(slot, file.Path), []byte("modified"), 0o644); err != nil {
+	if err := paths.PackageFileMode(filepath.Join(slot, script.Path), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	var integrity *cache.IntegrityError
+	if err := cache.VerifyPackage(pinned); !errors.As(err, &integrity) {
+		t.Fatalf("execute-bit tampering was missed: %v", err)
+	}
+
 	if _, err := svc.Sync(ctx, exact, SyncOptions{Repair: true}); err != nil {
 		t.Fatalf("repair removed package: %v", err)
 	}
