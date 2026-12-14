@@ -51,22 +51,14 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	// The tailnet listener admitted only a verified, allowed identity: pair it on first contact
 	// unless the owner removed it.
 	peer := identity.Node.StableID
-	removed, err := g.options.Library.Store.PeerRemoved(peer)
-	if err == nil && !removed && !g.MeshPeer(peer) {
-		err = g.enrollPeer(r.Context(), peer, false)
-	}
-	if err != nil || removed {
-		if err != nil {
-			if event := obs.From(r.Context()); event != nil {
-				event.Fail(err)
-			}
-		}
+	if !mesh.EnrollContact(r.Context(), g.options.Library.Store, peer, g.replicationChanged) {
 		http.Error(w, "peer is not enrolled", http.StatusForbidden)
 		return
 	}
+
 	actor := session.Actor{Kind: "peer", User: identity.UserProfile.LoginName, Node: identity.Node.ComputedName, StableNodeID: identity.Node.StableID}
 	actor.Incarnation = r.Header.Get("X-Agentpack-Incarnation")
-	actor, err = g.forwardedAccount(r.Context(), actor, r.Header.Get("X-Agentpack-User"))
+	actor, err := g.forwardedAccount(r.Context(), actor, r.Header.Get("X-Agentpack-User"))
 	if err != nil {
 		if event := obs.From(r.Context()); event != nil {
 			event.Fail(err)
@@ -96,30 +88,6 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 	g.Handler().ServeHTTP(w, request)
 }
 
-// autoEnroll pairs every discovered peer the owner has not removed, so starting ap on an allowed tailnet machine is enough to be visible.
-func (g *Gateway) autoEnroll(ctx context.Context, discovered []mesh.Node) {
-	if g.options.Library.Store == nil {
-		return
-	}
-	for _, node := range discovered {
-		if g.MeshPeer(node.ID) {
-			continue
-		}
-		removed, err := g.options.Library.Store.PeerRemoved(node.ID)
-		if err == nil && removed {
-			continue
-		}
-		if err == nil {
-			err = g.enrollPeer(ctx, node.ID, node.Claimed)
-		}
-		if err != nil {
-			_, event := obs.Start(ctx, "mesh", "auto_enroll")
-			event.Fail(err)
-			event.End()
-		}
-	}
-}
-
 // tailnetNodes probes only allowed, online peers learned from the local daemon and pairs new ones.
 func (g *Gateway) tailnetNodes(ctx context.Context) ([]mesh.Node, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -129,7 +97,7 @@ func (g *Gateway) tailnetNodes(ctx context.Context) ([]mesh.Node, error) {
 		return nil, err
 	}
 	discovered, discoveryErr := mesh.Discover(ctx, config)
-	g.autoEnroll(ctx, discovered)
+	mesh.EnrollDiscovered(ctx, g.options.Library.Store, discovered, g.replicationChanged)
 	known, err := g.meshNodes(ctx, discovered)
 	if err != nil {
 		return nil, err

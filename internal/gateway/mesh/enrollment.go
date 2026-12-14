@@ -2,41 +2,11 @@ package mesh
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
-
-// PrepareMeshJoin closes the claim window before the local operator approves a peer.
-// A failed enrollment leaves it closed; repeating the same join safely retries.
-func PrepareMeshJoin(ctx context.Context, store *state.Store, peer string) error {
-	if err := registry.ValidatePeer(peer); err != nil {
-		return err
-	}
-	return state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
-		var users int
-		var previous, local string
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM users").Scan(&users); err != nil {
-			return err
-		}
-		if users != 0 {
-			return errors.New("gateway already has accounts; enroll it through the owner's replication settings")
-		}
-		if err := tx.QueryRowContext(ctx, "SELECT join_peer,node_id FROM local_node WHERE id=1").Scan(&previous, &local); err != nil {
-			return err
-		}
-		if peer == local {
-			return errors.New("cannot join this machine to itself")
-		}
-		if previous != "" && previous != peer {
-			return errors.New("a join to another peer is already pending")
-		}
-		_, err := tx.ExecContext(ctx, "UPDATE local_node SET join_peer=? WHERE id=1", peer)
-		return err
-	})
-}
 
 // Enrolled reports whether the peer can use replication endpoints. State transport requires mesh enrollment.
 func Enrolled(store *registry.Store, id string, stateTransport bool) bool {
@@ -50,16 +20,58 @@ func Enrolled(store *registry.Store, id string, stateTransport bool) bool {
 	return peer.Node != ""
 }
 
-// Enroll pairs an allowed peer, optionally closing an unclaimed gateway's join window first.
-func Enroll(ctx context.Context, store *state.Store, library *registry.Store, peer string, join bool) error {
-	var claimed bool
-	if err := store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users) OR (SELECT join_peer<>'' FROM local_node WHERE id=1)").Scan(&claimed); err != nil {
-		return err
+// EnrollContact pairs only a listener-verified peer. A removed peer stays removed.
+func EnrollContact(ctx context.Context, library *registry.Store, peer string, changed func()) bool {
+	if Enrolled(library, peer, true) {
+		return true
 	}
-	if join && !claimed {
-		if err := PrepareMeshJoin(ctx, store, peer); err != nil {
-			return err
+	if err := library.EnrollMeshPeer(ctx, peer, registry.EnrollOnContact); err != nil {
+		if event := obs.From(ctx); event != nil && !errors.Is(err, registry.ErrPeerRemoved) {
+			event.Fail(err)
+		}
+		return false
+	}
+	changed()
+	return true
+}
+
+// EnrollDiscovered pairs allowed peers and starts an account join only for a claimed peer.
+func EnrollDiscovered(ctx context.Context, library *registry.Store, discovered []Node, changed func()) {
+	if library == nil {
+		return
+	}
+	for _, node := range discovered {
+		if Enrolled(library, node.ID, true) {
+			continue
+		}
+		mode := registry.EnrollOnContact
+		if node.Claimed {
+			mode = registry.EnrollDiscoveredOwner
+		}
+		if err := library.EnrollMeshPeer(ctx, node.ID, mode); err == nil {
+			changed()
+		} else if !errors.Is(err, registry.ErrPeerRemoved) {
+			_, event := obs.Start(ctx, "mesh", "auto_enroll")
+			event.Fail(err)
+			event.End()
 		}
 	}
-	return library.EnrollPeer(peer)
+}
+
+// EnrollAllowedPeer enrolls the peer selected by the owner after checking current tailnet policy.
+func EnrollAllowedPeer(ctx context.Context, store *state.Store, library *registry.Store, node string) (allowed bool, err error) {
+	config, err := ReadSharingConfig(store)
+	if err != nil || !config.Enabled {
+		return false, errors.New("tailnet sharing is disabled")
+	}
+	status, err := Snapshot(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, peer := range status.Peer {
+		if peer != nil && peer.ID == node && AllowedPeer(status.Self, peer, config) {
+			return true, library.EnrollMeshPeer(ctx, node, registry.EnrollOwnerAdd)
+		}
+	}
+	return false, nil
 }

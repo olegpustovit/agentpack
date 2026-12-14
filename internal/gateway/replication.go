@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -27,14 +25,8 @@ type replicaContact struct {
 	Lag         int64     `json:"lag,omitempty"`
 }
 
-// enrollPeer pairs an allowed peer. With join, an unclaimed gateway first closes its claim window to
-// join the peer's accounts; only a peer known to hold accounts is joined, so two fresh gateways never wait on each other.
-func (g *Gateway) enrollPeer(ctx context.Context, peer string, join bool) error {
-	err := mesh.Enroll(ctx, g.store, g.options.Library.Store, peer, join)
-	if err == nil {
-		g.emitEvent(eventMessage{Topic: "replication"})
-	}
-	return err
+func (g *Gateway) replicationChanged() {
+	g.emitEvent(eventMessage{Topic: "replication"})
 }
 
 func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
@@ -59,28 +51,18 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
-		config, err := mesh.ReadSharingConfig(g.store)
-		if err != nil || !config.Enabled {
-			projectartifacts.WriteLibraryResponse(w, nil, errors.New("tailnet sharing is disabled"))
-			return
-		}
-		status, err := mesh.Snapshot(r.Context())
-		if err != nil {
-			projectartifacts.WriteLibraryResponse(w, nil, err)
-			return
-		}
-		allowed := false
-		for _, peer := range status.Peer {
-			if peer != nil && peer.ID == input.Peer && mesh.AllowedPeer(status.Self, peer, config) {
-				allowed = true
-				break
-			}
-		}
+		allowed, err := mesh.EnrollAllowedPeer(r.Context(), g.store, store, input.Peer)
 		if !allowed {
-			http.Error(w, "choose an allowed Tailscale peer", http.StatusBadRequest)
+			if err != nil {
+				projectartifacts.WriteLibraryResponse(w, nil, err)
+			} else {
+				http.Error(w, "choose an allowed Tailscale peer", http.StatusBadRequest)
+			}
 			return
 		}
-		err = g.enrollPeer(r.Context(), input.Peer, true)
+		if err == nil {
+			g.replicationChanged()
+		}
 		projectartifacts.WriteLibraryResponse(w, map[string]bool{"enrolled": err == nil}, err)
 	})
 	mux.HandleFunc("DELETE "+replicationPrefix+"peers/{peer}", func(w http.ResponseWriter, r *http.Request) {

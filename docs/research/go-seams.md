@@ -110,7 +110,7 @@ mutations and account policy.
 ## Phase 0 gateway exit measurement
 
 The final registry extraction was measured against integrated revision
-227b4cef on Linux amd64.
+d88872ef on Linux amd64.
 
 | Phase 0 measure | Integrated baseline | After | Exit target |
 | --- | ---: | ---: | ---: |

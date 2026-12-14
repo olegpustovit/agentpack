@@ -20,6 +20,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"golang.org/x/oauth2"
 )
 
 func TestMCPSealedStorageAndReplication(t *testing.T) {
@@ -266,4 +267,61 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 			t.Fatal("expected one successful fenced renewal", err)
 		}
 	})
+}
+
+func TestVaultRefreshLostProviderResponseCannotBeRecoveredFromLocalState(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		style           oauth2.AuthStyle
+		outcome, status string
+		attempts        int32
+	}{
+		{"known auth style", oauth2.AuthStyleInParams, "token endpoint unreachable", mcpStatusConnected, 1},
+		{"auto auth style retries", oauth2.AuthStyleAutoDetect, "needs login", mcpStatusNeedsLogin, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			g, home := startCredentialGateway(t)
+			provisionVaultFixture(t, home, [32]byte{89, 16})
+			g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error { return write() }
+			self, err := g.store.NodeID(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider := newFakeMCPAuthServer(t)
+			provider.mu.Lock()
+			provider.refresh = "rt"
+			provider.dropRefreshResponse = true
+			provider.mu.Unlock()
+			id, err := g.saveMCPCredential(ctx, mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Match: provider.URL + "/mcp", Label: "fake",
+				Client: mcpOAuthClient{ClientID: "fake", TokenURL: provider.URL + "/token", AuthStyle: int(tc.style)},
+				State:  mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Renewer: self, Token: &mcpToken{AccessToken: "old", RefreshToken: "rt", IssuedAt: time.Now()}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.refreshMCPToken(ctx, id, 1); err == nil || !strings.Contains(err.Error(), tc.outcome) {
+				t.Fatalf("unexpected provider outcome: %v", err)
+			}
+			if provider.refreshes.Load() != 1 || provider.refreshAttempts.Load() != tc.attempts {
+				t.Fatal("unexpected number of provider calls or rotations")
+			}
+			reopened, err := state.Open(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			restarted := &Gateway{store: reopened, options: GatewayOptions{Home: home}}
+			current, err := restarted.loadMCPCredential(ctx, id)
+			if err != nil || !current.sealed || current.State.Generation != 1 || current.State.Status != tc.status || current.State.Token == nil || current.State.Token.RefreshToken != "rt" {
+				t.Fatalf("publication invented a successful outcome: %v", err)
+			}
+			if _, err := restarted.refreshMCPToken(ctx, id, 1); err == nil || !strings.Contains(err.Error(), "requires a mesh write fence") {
+				t.Fatalf("restart retried a sealed refresh without a production fence: %v", err)
+			}
+			if provider.refreshAttempts.Load() != tc.attempts {
+				t.Fatal("restart contacted the provider again")
+			}
+		})
+	}
 }

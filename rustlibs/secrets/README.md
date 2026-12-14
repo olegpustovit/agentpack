@@ -89,19 +89,63 @@ as missing responses. Registry-only peers are outside the mesh snapshot. The
 endpoint reports reader readiness and always reports sealed_writes_enabled as
 false. Raw key bytes stay in the local gateway.
 
+## Local enrollment before activation
+
+Each gateway owns its own registry_peers table. These entry points share the
+registry enrollment boundary and retain their existing trust decisions.
+
+| Entry point | Local effect |
+| --- | --- |
+| Tailnet discovery | Pairs an allowed, identity-verified peer. A peer reporting accounts can start a join on an unclaimed gateway. |
+| First authenticated peer request | Pairs the verified caller without starting an account join. |
+| Machines Add | Allows the owner to restore an allowed peer. On an unclaimed gateway, this can start an account join. |
+| Machines Remove | Records a local tombstone, including for a peer that has never been paired. An automatic pair cannot clear it. |
+| Confirmed CLI account join | Approves the specified source and closes the claim window together. The same pending join is retryable. An existing account or a different pending join rejects the operation. |
+
+Enrollment and any change to the claim window commit in one transaction.
+Automatic pairing checks the removal tombstone in the enrollment statement.
+Registry-only approvals do not grant mesh enrollment. Tailnet sharing policy
+still determines which machine identities may use mesh routes.
+
 ## Production activation blocker
 
-Each gateway stores its own registry_peers enrollment. Discovery, first contact,
-and owner enrollment can pair a peer on one gateway without changing the lists
-on other gateways. CLI join also updates that local table directly. The state
-writer has no mesh-wide membership epoch or lease to hold across an OAuth
-rotation. A fresh probe and even a locked local snapshot cannot see or exclude a
-remote pairing. Checking after refresh is too late because the provider may
-have revoked the saved token.
+A transaction on one gateway has no authority over peers enrolled elsewhere.
+The partition test demonstrates that A's readiness can pass while reachable B
+pairs with C, which A cannot see. Existing replicated Main-epoch gossip and
+fresh capability probes alone cannot serialize those operations.
 
-Activation requires an authoritative membership fence shared by enrollment,
-sealed writers, and replication serving. A rotating refresh must acquire it
-before the provider request and hold it through the credential commit.
+The production fence needs these guarantees.
+
+1. A durable membership authority orders changes from discovery, first contact,
+   owner add and remove, CLI join, and any change in identity or admission policy
+   that opens an unqualified relay path. An enrolled node needs a verifiable
+   enrollment epoch for writes and sealed serving. A node without authority
+   during a partition cannot admit peers into the active Vault membership or
+   start a sealed rotation. An incompatible or removed peer cannot receive
+   sealed history through another node. An older binary that bypasses these
+   rules must be refused admission. Go storage and codec fallback in a gateway
+   that enforces the rules remain available.
+2. Before a provider call that can invalidate a credential, durably reserve the
+   operation against its credential identity, expected generation, and qualified
+   membership epoch. Hold the reservation through the credential commit. A
+   delayed writer, another renewer, or an incompatible membership change
+   cannot commit through that reservation. Authority restart or failover must
+   preserve unresolved reservations and reject stale fencing tokens. Proving
+   the writer lost its lease does not prove the provider skipped its request.
+3. A lost provider response or a crash after a successful response and before
+   commit is an unknown outcome. Record it durably and block competing or
+   automatic retries against that generation. Reconcile only through a
+   provider-supported operation identity or recovery API, or require a new
+   login that explicitly supersedes the generation. Resolve OAuth client
+   authentication style before starting a rotating request. The current OAuth
+   auto-detection path can resend a consumed refresh token after a lost response
+   and get invalid_grant. The failure test demonstrates this with a fake provider.
+4. Qualify activation with fake nodes that partition during enrollment and
+   rotation, restart between reservation and provider dispatch, and lose the
+   provider response or crash before commit. Verify that only one operation
+   can publish, a delayed writer cannot publish after authority replacement,
+   and a newly admitted, removed, or downgraded peer cannot read sealed history
+   through a relay. Repeat with the Go backend and with a restored local store.
 
 The log server checks the exact page or oversized batch snapshot for sealed
 records, including retained changes for deleted credentials and relayed origins.
