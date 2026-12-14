@@ -60,7 +60,11 @@ static JSValue finish(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
     assert(argc >= 2 && !finished);
     const char *result = JS_ToCString(ctx, argv[1]);
     assert(result);
-    printf("F\t%d\t%s\n", JS_ToBool(ctx, argv[0]), result);
+    if (JS_ToBool(ctx, argv[0])) {
+        puts(strstr(result, "out of memory") ? "F\t1\tmemory" : "F\t1\terror");
+    } else {
+        printf("F\t0\t%s\n", result);
+    }
     JS_FreeCString(ctx, result);
     finished = 1;
     return JS_UNDEFINED;
@@ -95,8 +99,9 @@ static JSValue eval(JSContext *ctx, const char *source) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    const struct rlimit limit = {96 * MIB, 96 * MIB};
+    assert(argc == 2 || (argc == 3 && strcmp(argv[2], "64") == 0));
+    const rlim_t address_bytes = (argc == 3 ? 64 : 96) * MIB;
+    const struct rlimit limit = {address_bytes, address_bytes};
     assert(setrlimit(RLIMIT_AS, &limit) == 0);
 
     char source[16384];
@@ -157,6 +162,12 @@ int main(int argc, char **argv) {
                   "if (!ALL_TOOLS.some(tool => tool.name === 'echo')) throw Error('catalog');"
                   "const [a, b] = await Promise.all([tools.echo(40), tools.echo(2)]);"
                   "return a + b; })";
+    } else if (strcmp(request, "mem62\n") == 0) {
+        // Match the near-cap allocation in TestCodeCellHardMemoryLimit.
+        fixture = "(async () => {"
+                  "const bytes = new Uint8Array(62 * 1024 * 1024);"
+                  "for (let i = 0; i < bytes.length; i += 4096) bytes[i] = 1;"
+                  "return bytes.byteLength; })";
     } else {
         assert(strcmp(request, "oversize\n") == 0);
         fixture = "(async () => { return 'x'.repeat(8192); })";

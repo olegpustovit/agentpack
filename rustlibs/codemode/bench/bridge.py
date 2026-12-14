@@ -39,6 +39,7 @@ async def exchange(child, fixture, callbacks, started):
             raise SizeLimit("parent read budget")
         return line[:-1]
 
+    outcome = None
     await send(fixture.encode())
     if fixture in PROBES:
         assert await receive() == PROBES[fixture]
@@ -62,7 +63,14 @@ async def exchange(child, fixture, callbacks, started):
                 second_replied.set()
 
         while True:
-            frame = await receive()
+            try:
+                frame = await receive()
+            except asyncio.IncompleteReadError as exc:
+                if fixture == "mem62" and not exc.partial:
+                    status = await child.wait()
+                    if status < 0:
+                        return f"terminated by signal {-status} before result"
+                raise
             if frame == b"L":
                 assert not discovered and not callbacks
                 discovered = True
@@ -76,12 +84,18 @@ async def exchange(child, fixture, callbacks, started):
                 assert type(value) is int
                 callbacks.append(asyncio.create_task(echo(call_id, value)))
             else:
+                if fixture == "mem62":
+                    outcomes = {b"F\t0\t65011712": "fits", b"F\t1\tmemory": "out of memory"}
+                    assert frame in outcomes, frame
+                    outcome = outcomes[frame]
+                    break
                 assert frame == b"F\t0\t42", frame
                 if fixture == "parallel":
                     assert discovered and replies == [2, 1]
                 break
     assert await child.stdout.read(1) == b""
     assert await child.wait() == 0
+    return outcome
 
 
 async def run(command, scratch, fixture, *, started=None, timeout=2):
@@ -91,7 +105,7 @@ async def run(command, scratch, fixture, *, started=None, timeout=2):
         stderr=asyncio.subprocess.DEVNULL, env={}, cwd=scratch, limit=MAX_BYTES,
     )
     try:
-        await asyncio.wait_for(exchange(child, fixture, callbacks, started), timeout)
+        return await asyncio.wait_for(exchange(child, fixture, callbacks, started), timeout)
     finally:
         for callback in callbacks:
             callback.cancel()
@@ -147,11 +161,23 @@ async def main(command, scratch):
               f"{min(samples):.3f}–{max(samples):.3f} range")
 
 
+async def memory_parity(command, scratch):
+    for cap, child in ((64, [*command, "64"]), (96, command)):
+        for fixture in ("limit", "confine", "parallel"):
+            await run(child, scratch, fixture)
+        outcome = await run(child, scratch, "mem62")
+        if cap == 96:
+            assert outcome == "fits", outcome
+        print(f"{cap} MiB RLIMIT_AS, touched 62 MiB typed array: {outcome}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("child", type=Path)
+    parser.add_argument("--memory-parity", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
     command = [args.child.resolve(), root / "internal/gateway/mcp/code_runtime.js"]
     with tempfile.TemporaryDirectory() as scratch:
-        asyncio.run(main(command, scratch))
+        exercise = memory_parity if args.memory_parity else main
+        asyncio.run(exercise(command, scratch))

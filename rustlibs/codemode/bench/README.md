@@ -191,3 +191,53 @@ as a benchmark. The 96 MiB address-space cap and engine heap budget do not
 establish parity with the full 64 MiB guest memory ceiling. Platform coverage
 and actor-bound tool semantics are also incomplete. Production selection stays
 on wazero.
+
+## Run-to-completion memory parity probe
+
+After building the Linux child above, run the focused comparison:
+
+```sh
+python3 rustlibs/codemode/bench/bridge.py rustlibs/codemode/.phase6/child --memory-parity
+GOMAXPROCS=2 go test ./internal/gateway/mcp -run '^TestCodeCellHardMemoryLimit$' -count=1
+```
+
+The probe uses a fresh confined child for each cell. It verifies the existing
+native allocation and syscall checks and the parallel echo cell at both address
+space caps. It then runs the same 62 MiB typed-array fixture as the wazero test,
+writing one byte per 4 KiB so the allocation is used. The existing wazero test
+also rejects two live 33 MiB arrays and checks recovery on a fresh cell. The
+child's QuickJS heap budget stays at 64 MiB in both runs.
+
+| Touched 62 MiB typed array | Linux amd64 | Linux ARM64 |
+|---|---|---|
+| Wazero, 64 MiB guest linear-memory cap | Passed | Passed |
+| Native child, 96 MiB process address-space cap | Passed | Passed |
+| Native child, 64 MiB process address-space cap | SIGSEGV (11) before result | SIGTRAP (5) before result |
+
+Both native caps passed the small parallel echo workload and the syscall and
+128 MiB rejection probes on both hosts. The original 96 MiB native bridge
+suite and the wazero sandbox tests passed as well. The signals in the table
+are observed child exit statuses. They do not identify the engine's failure
+site.
+
+**No-go for the tighter process cap.** Applying 64 MiB to the whole process
+breaks a benign workload accepted by the 64 MiB Wasm guest. Keeping the 96 MiB
+process cap accommodates the workload but still measures the entire address
+space. A process cap includes the native executable, loader, libraries and
+stack. The Wasm cap accounts for guest linear memory only. Production remains
+on wazero, and the benchmark keeps 96 MiB as its default process cap.
+
+Linux cgroup v2 memory.max accounts for charged memory, including page cache and
+kernel memory, and can invoke OOM killing. It uses a different memory metric
+from a guest linear-memory cap. On macOS, XNU applies RLIMIT_AS to the Mach VM
+map and rejects limits below current map usage. Windows Job Object process
+memory limits account for committed virtual memory. None of these OS limits
+exposes a separate guest arena. Hooking QuickJS's allocator or reserving a fixed
+arena could bound engine allocations but would still leave native stack and
+other runtime allocations outside that arena. That would be a different gate.
+The Linux seccomp policy also requires a platform-specific counterpart on macOS
+and Windows. Neither platform was exercised by this probe.
+
+- [Linux cgroup v2 memory controller](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#memory)
+- [Apple XNU resource limits](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c)
+- [Windows Job Object resource limits](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
