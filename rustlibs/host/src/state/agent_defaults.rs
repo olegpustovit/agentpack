@@ -164,9 +164,21 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                     Err((status, message)) => error(status, message),
                 },
                 #[cfg(target_os = "linux")]
-                path if managed && let Some(id) = claude_launch::session_id(path) => claude_launches
-                    .respond(&mut db, &mut request, same_origin, &home, &id)
-                    .unwrap_or_else(|(status, message)| error(status, message)),
+                path if managed
+                    && let Some(id) =
+                        claude_launch::session_id(path, "/conversation/native-prompt") =>
+                {
+                    claude_launches.prompt(&mut db, request, same_origin, &home, &id);
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some(id) = claude_launch::session_id(path, "/conversation/launch") =>
+                {
+                    claude_launches
+                        .respond(&mut db, &mut request, same_origin, &home, &id)
+                        .unwrap_or_else(|(status, message)| error(status, message))
+                }
                 path if let Some(route) = crew_threads::Route::parse(path) => {
                     route.respond(&mut db, &mut request, lifecycle.as_ref(), same_origin)
                 }

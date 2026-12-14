@@ -1,26 +1,45 @@
 use super::*;
-use crate::claude_acp::gateway::Adapter;
+use crate::claude_acp::gateway::{Adapter, Turn};
+use serde::Deserialize;
+use serde_json::json;
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread::{self, JoinHandle};
 
 const MISSING: Failure = (404, "session not found");
 const BUSY: Failure = (409, "session already has a worker");
 const PREPARE: Failure = (409, "prepare this Claude session with Agentpack first");
 const START_FAILED: Failure = (502, "could not start Claude ACP");
+const PROMPT_FAILED: Failure = (502, "Claude ACP prompt failed");
+const PROMPT_ACTIVE: Failure = (409, "Claude ACP prompt already active");
+const INVALID_PROMPT: Failure = (400, "expected a nonempty Claude text prompt");
+const MAX_PROMPT_BODY: u64 = 64 << 10;
+const MAX_ACTIVE_PROMPTS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Launches(HashMap<String, Running>);
 
 struct Running {
     admission: Admission,
-    adapter: Adapter,
+    native_id: String,
+    socket: UnixStream,
+    adapter: Option<Adapter>,
+    prompt: Option<ActivePrompt>,
     _lease: File,
 }
 
-#[derive(PartialEq, Eq)]
+struct ActivePrompt {
+    finished: Receiver<Option<(Adapter, Admission)>>,
+    thread: JoinHandle<()>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct Admission {
     incarnation: String,
     directory: String,
@@ -31,10 +50,8 @@ struct Admission {
     replace: bool,
 }
 
-pub(super) fn session_id(path: &str) -> Option<String> {
-    let encoded = path
-        .strip_prefix("/api/sessions/")?
-        .strip_suffix("/conversation/launch")?;
+pub(super) fn session_id(path: &str, action: &str) -> Option<String> {
+    let encoded = path.strip_prefix("/api/sessions/")?.strip_suffix(action)?;
     let id = percent_encoding::percent_decode_str(encoded)
         .decode_utf8()
         .ok()?;
@@ -58,16 +75,8 @@ impl Launches {
         if request.method() != &Method::Post {
             return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
         }
-        let hash =
-            browser_auth::request_session(db, request, None, same_origin, true)?.ok_or(LOGIN)?;
-        let query = request.url().split_once('?').map_or("", |(_, query)| query);
-        let node = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(key, _)| key == "node")
-            .map(|(_, node)| node.into_owned());
-        let authorize = |db: &mut Handle| {
-            transaction(db, false, |db| authorize(db, &hash, id, node.as_deref()))
-        };
-        let admitted = authorize(db)?;
+        let access = Access::from_request(db, request, same_origin, id, home)?;
+        let admitted = transaction(db, false, |db| access.check(db))?;
         if request
             .as_reader()
             .take(1)
@@ -77,26 +86,20 @@ impl Launches {
         {
             return Err((400, "launch expects an empty body"));
         }
-        if authorize(db)? != admitted {
+        if transaction(db, false, |db| access.check(db))? != admitted {
             return Err(PREPARE);
         }
-        self.0.retain(|_, entry| entry.adapter.running());
+        self.0.retain(|_, entry| entry.refresh());
         if let Some(entry) = self.0.get(id) {
             if entry.admission != admitted {
                 return Err(BUSY);
             }
-            return Ok(launch_reply(&entry.adapter.native_id));
-        }
-        // A Go worker record reserves this session from the prepared launcher.
-        let worker = home.join("network/sessions").join(id).join("worker.json");
-        match worker.symlink_metadata() {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(BUSY),
+            return Ok(launch_reply(&entry.native_id));
         }
         let (plugins, lease) = staged_plugins(home, &admitted).map_err(|_| PREPARE)?;
         let cwd = absolute_directory(&admitted.directory).map_err(|_| PREPARE)?;
         let claude = claude_executable().ok_or(PREPARE)?;
-        let mut adapter = Adapter::start(
+        let adapter = Adapter::start(
             &claude,
             &cwd,
             plugins,
@@ -108,9 +111,7 @@ impl Launches {
             eprintln!("ap-host: Claude ACP startup failed");
             START_FAILED
         })?;
-        if authorize(db)? != admitted
-            || !matches!(worker.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
-        {
+        if transaction(db, false, |db| access.check(db))? != admitted {
             return Err(BUSY);
         }
         if !adapter.running() {
@@ -121,17 +122,273 @@ impl Launches {
             id.into(),
             Running {
                 admission: admitted,
-                adapter,
+                native_id: adapter.native_id.clone(),
+                socket: adapter.socket().map_err(|_| START_FAILED)?,
+                adapter: Some(adapter),
+                prompt: None,
                 _lease: lease,
             },
         );
         Ok(reply)
     }
+
+    pub(super) fn prompt(
+        &mut self,
+        db: &mut Handle,
+        mut request: Request,
+        same_origin: bool,
+        home: &Path,
+        id: &str,
+    ) {
+        if request.method() != &Method::Post {
+            let reply = add(error(405, "Method Not Allowed"), "Allow", "POST");
+            let _ = request.respond(secure_headers(reply, true));
+            return;
+        }
+        let mut prepare = || {
+            let access = Access::from_request(db, &request, same_origin, id, home)?;
+            let admitted = transaction(db, false, |db| access.check(db))?;
+            let text = read_prompt(&mut request)?;
+            if transaction(db, false, |db| access.check(db))? != admitted {
+                return Err(PREPARE);
+            }
+            self.0.retain(|_, entry| entry.refresh());
+            let active = self
+                .0
+                .values()
+                .filter(|entry| entry.prompt.is_some())
+                .count();
+            let entry = self.0.get(id).ok_or(PREPARE)?;
+            if entry.admission != admitted {
+                return Err(BUSY);
+            }
+            if entry.prompt.is_some() {
+                return Err(PROMPT_ACTIVE);
+            }
+            if active >= MAX_ACTIVE_PROMPTS {
+                return Err((503, "too many Claude ACP prompts"));
+            }
+            Ok((access, admitted, text))
+        };
+        let (access, mut admitted, text) = match prepare() {
+            Ok(prepared) => prepared,
+            Err((status, message)) => {
+                let _ = request.respond(secure_headers(error(status, message), true));
+                return;
+            }
+        };
+        let entry = self.0.get_mut(id).unwrap();
+        let mut adapter = entry.adapter.take().unwrap();
+        let (completed, finished) = mpsc::sync_channel(1);
+        entry.prompt = thread::Builder::new()
+            .name("claude-prompt".into())
+            .spawn(move || {
+                let result = deliver_prompt(&access, &admitted, &mut adapter, &text);
+                let (reply, keep) = match result {
+                    Ok(stop_reason) => {
+                        admitted.native_id.clone_from(&adapter.native_id);
+                        (
+                            json_reply(json!({"stopReason":stop_reason})),
+                            Some((adapter, admitted)),
+                        )
+                    }
+                    Err((status, message)) => {
+                        drop(adapter);
+                        (error(status, message), None)
+                    }
+                };
+                // Return the adapter before the caller can submit its next turn.
+                let _ = completed.send(keep);
+                let _ = request.respond(secure_headers(reply, true));
+            })
+            .map(|thread| ActivePrompt { finished, thread })
+            .map_err(|_| eprintln!("ap-host: could not start Claude ACP prompt delivery"))
+            .ok();
+    }
+}
+
+impl Running {
+    fn refresh(&mut self) -> bool {
+        if let Some(prompt) = &self.prompt {
+            match prompt.finished.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                Ok(Some((adapter, admitted))) => {
+                    self.adapter = Some(adapter);
+                    self.admission = admitted;
+                }
+                _ => {}
+            }
+            self.prompt = None;
+        }
+        self.adapter.as_ref().is_some_and(Adapter::running)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+        if let Some(prompt) = self.prompt.take() {
+            let _ = prompt.thread.join();
+        }
+    }
+}
+
+struct Access {
+    hash: [u8; 33],
+    id: String,
+    node: Option<String>,
+    home: PathBuf,
+}
+
+impl Access {
+    fn from_request(
+        db: &mut Handle,
+        request: &Request,
+        same_origin: bool,
+        id: &str,
+        home: &Path,
+    ) -> Result<Self, Failure> {
+        let hash =
+            browser_auth::request_session(db, request, None, same_origin, true)?.ok_or(LOGIN)?;
+        let query = request.url().split_once('?').map_or("", |(_, query)| query);
+        let node = url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "node")
+            .map(|(_, node)| node.into_owned());
+        Ok(Self {
+            hash,
+            node,
+            id: id.into(),
+            home: home.into(),
+        })
+    }
+
+    fn check(&self, db: &mut Handle) -> Result<Admission, Failure> {
+        let admitted = authorize(db, &self.hash, &self.id, self.node.as_deref())?;
+        let worker = self
+            .home
+            .join("network/sessions")
+            .join(&self.id)
+            .join("worker.json");
+        if !matches!(worker.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+            return Err(BUSY);
+        }
+        Ok(admitted)
+    }
+}
+
+fn read_prompt(request: &mut Request) -> Result<String, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        text: String,
+    }
+
+    let mut body = Vec::new();
+    request
+        .as_reader()
+        .take(MAX_PROMPT_BODY + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| INVALID_PROMPT)?;
+    if body.len() as u64 > MAX_PROMPT_BODY {
+        return Err((413, "Claude prompt body too large"));
+    }
+    let input: Input = serde_json::from_slice(&body).map_err(|_| INVALID_PROMPT)?;
+    if input.text.trim().is_empty() {
+        return Err(INVALID_PROMPT);
+    }
+    Ok(input.text)
+}
+
+fn deliver_prompt(
+    access: &Access,
+    admitted: &Admission,
+    adapter: &mut Adapter,
+    text: &str,
+) -> Result<&'static str, Failure> {
+    let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
+    let mut db = super::super::bootstrap::open(&access.home, &library)
+        .map_err(|_| prompt_store_failure())?;
+    exec(&mut db, &[b"PRAGMA busy_timeout(1000)"]).map_err(|_| prompt_store_failure())?;
+    if transaction(&mut db, false, |db| access.check(db))? != *admitted {
+        return Err(PREPARE);
+    }
+    let started = now_ms()?;
+    let turn = adapter.prompt(text);
+    let ended = now_ms()?;
+    transaction(&mut db, true, |db| {
+        if access.check(db)? != *admitted {
+            return Err(PREPARE);
+        }
+        let (turn, native_id) = match &turn {
+            Ok(turn) => (Some(turn), adapter.native_id.as_str()),
+            Err(_) => (None, admitted.native_id.as_str()),
+        };
+        save_turn(db, &access.id, native_id, text, turn, (started, ended))
+    })?;
+    turn.map(|turn| turn.stop_reason).map_err(|_| {
+        eprintln!("ap-host: Claude ACP prompt failed");
+        PROMPT_FAILED
+    })
+}
+
+fn save_turn(
+    db: &mut Handle,
+    id: &str,
+    native_id: &str,
+    prompt: &str,
+    turn: Option<&Turn>,
+    (started, ended): (i64, i64),
+) -> Result<(), Failure> {
+    let prompt = (started, "prompt", json!({"text":{"text":prompt}}));
+    let stop = (
+        ended,
+        "turn_end",
+        json!({"stopReason":turn.map_or("error", |turn| turn.stop_reason)}),
+    );
+    let message = turn.filter(|turn| !turn.text.is_empty()).map(|turn| {
+        (
+            ended,
+            "agent_message_chunk",
+            json!({"text":{"text":turn.text}}),
+        )
+    });
+    let count = 2 + i64::from(message.is_some());
+    let id = text_param(id);
+    let last = integer_query(db,
+        b"UPDATE sessions SET last_seq=last_seq+?,last_event_at=max(last_event_at,?),agent_session_id=?
+          WHERE id=? AND last_seq<=? RETURNING last_seq",
+        &[&integer(count), &integer(ended.saturating_mul(1_000_000)), &text_param(native_id),
+          &id, &integer(i64::MAX - count)],
+    ).map_err(|_| prompt_store_failure())?.ok_or_else(prompt_store_failure)?;
+    let mut seq = last - count;
+    for (ts, kind, payload) in [prompt].into_iter().chain(message).chain([stop]) {
+        seq += 1;
+        let body = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)",
+            &[&id, &integer(seq), &text_param(&body.to_string())],
+            0,
+            |_| Ok(()),
+        )
+        .map_err(|_| prompt_store_failure())?;
+    }
+    Ok(())
+}
+
+fn prompt_store_failure() -> Failure {
+    eprintln!("ap-host: Claude ACP conversation storage failed");
+    UNAVAILABLE
 }
 
 fn launch_reply(native_id: &str) -> Reply {
+    json_reply(json!({"agent_session_id":native_id}))
+}
+
+fn json_reply(value: Value) -> Reply {
     add(
-        Response::from_string(serde_json::json!({"agent_session_id":native_id}).to_string()),
+        Response::from_string(value.to_string()),
         "Content-Type",
         "application/json",
     )
@@ -153,7 +410,7 @@ fn authorize(
         return Err((409, "archived"));
     }
     if !actor.owner || !row.writable_by_account(&actor.email, &actor.incarnation, false) {
-        return Err((403, "read-only actor cannot launch this session"));
+        return Err((403, "read-only actor cannot modify this session"));
     }
     let local = lifecycle::local_account(db)?
         .filter(|local| {
