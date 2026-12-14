@@ -49,7 +49,7 @@ func publicGitIdentity(row state.GitIdentity, uses int) GitIdentityInfo {
 		}
 	}
 	info.GitHubSSHAliases = row.Secret.GHSSHAliases
-	if fingerprint := sshKeyFingerprint(row.Secret.SSHPublic); fingerprint != "" {
+	if fingerprint := native.SSHKeyFingerprint(row.Secret.SSHPublic); fingerprint != "" {
 		info.Key = &gitIdentityKeyInfo{fingerprint, row.Secret.SSHPublic, row.Secret.KeyOnGitHub}
 	}
 	return info
@@ -92,7 +92,7 @@ func gitIdentityRoute(handler func(http.ResponseWriter, *http.Request, string)) 
 
 func gitIdentityFailure(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, errGitIdentityInput):
+	case errors.Is(err, errGitIdentityInput), errors.Is(err, native.ErrGitIdentitySSHInput):
 		badRequest(w, err.Error())
 	case errors.Is(err, errGitIdentityRestartDenied):
 		http.Error(w, err.Error(), http.StatusForbidden)

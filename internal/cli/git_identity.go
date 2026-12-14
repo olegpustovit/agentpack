@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/spf13/cobra"
 )
 
@@ -82,11 +82,11 @@ func (runner Runner) gitCommand() *cobra.Command {
 			case noKey:
 				request.Key = "none"
 			case cmd.Flags().Changed("key"):
-				key, err := os.ReadFile(keyFile)
+				key, err := native.ReadSSHPrivateKeyInput(keyFile)
 				if err != nil {
 					return fmt.Errorf("read SSH private key: %w", err)
 				}
-				request.Key, request.PrivateKey = "paste", string(key)
+				request.Key, request.PrivateKey = "paste", key
 			}
 			var added gateway.GitIdentityInfo
 			if err := gatewayCall(cmd.Context(), http.MethodPost, gitIdentitiesAPI, request, &added); err != nil {

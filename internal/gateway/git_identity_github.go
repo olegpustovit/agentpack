@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -190,17 +188,9 @@ func (g *Gateway) attachGitHubLogin(w http.ResponseWriter, r *http.Request, acco
 	writeGitIdentityMutation(w, r, err)
 }
 
-func sshKeyFingerprint(public string) string {
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(public))
-	if err != nil {
-		return ""
-	}
-	return ssh.FingerprintSHA256(key)
-}
-
 func (g *Gateway) uploadGitHubKeys(ctx context.Context, identity state.GitIdentity) error {
 	secret := identity.Secret
-	if !secret.GHToken.Present() || sshKeyFingerprint(secret.SSHPublic) == "" {
+	if !secret.GHToken.Present() || native.SSHKeyFingerprint(secret.SSHPublic) == "" {
 		return gitIdentityInputError("a GitHub login and an SSH key are required")
 	}
 	return secret.GHToken.UploadSSHKeys(ctx, g.ghBinary, identity.ID, secret.SSHPublic)

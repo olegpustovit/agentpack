@@ -7,18 +7,18 @@ import (
 	"strings"
 )
 
-// GitIdentitySecret keeps the GitHub token opaque throughout identity edits.
+// GitIdentitySecret keeps the SSH private key and GitHub token opaque throughout identity edits.
 type GitIdentitySecret struct {
-	SSHPrivate       string      `json:"-"`
-	SSHPublic        string      `json:"ssh_public,omitempty"`
-	GHToken          GitHubToken `json:"-"`
-	GHLogin          string      `json:"gh_login,omitempty"`
-	GHVerifiedEmails []string    `json:"gh_verified_emails,omitempty"`
-	GHNoreply        string      `json:"gh_noreply,omitempty"`
-	GHScopes         []string    `json:"gh_scopes,omitempty"`
-	GHSSHAliases     []string    `json:"gh_ssh_aliases,omitempty"`
-	KeyOnGitHub      bool        `json:"key_on_github,omitempty"`
-	Generation       int64       `json:"generation"`
+	SSHPrivate       SSHPrivateKey `json:"-"`
+	SSHPublic        string        `json:"ssh_public,omitempty"`
+	GHToken          GitHubToken   `json:"-"`
+	GHLogin          string        `json:"gh_login,omitempty"`
+	GHVerifiedEmails []string      `json:"gh_verified_emails,omitempty"`
+	GHNoreply        string        `json:"gh_noreply,omitempty"`
+	GHScopes         []string      `json:"gh_scopes,omitempty"`
+	GHSSHAliases     []string      `json:"gh_ssh_aliases,omitempty"`
+	KeyOnGitHub      bool          `json:"key_on_github,omitempty"`
+	Generation       int64         `json:"generation"`
 }
 
 // The leading fields preserve the original order in the legacy and sealed payload.
@@ -30,7 +30,7 @@ type gitIdentityCell struct {
 }
 
 func (s GitIdentitySecret) EncodeLegacyCell() ([]byte, error) {
-	return json.Marshal(gitIdentityCell{s.SSHPrivate, s.SSHPublic, s.GHToken.value, &s})
+	return json.Marshal(gitIdentityCell{s.SSHPrivate.value, s.SSHPublic, s.GHToken.value, &s})
 }
 
 func DecodeLegacyGitIdentitySecret(body []byte) (GitIdentitySecret, error) {
@@ -39,7 +39,7 @@ func DecodeLegacyGitIdentitySecret(body []byte) (GitIdentitySecret, error) {
 	if json.Unmarshal(body, &cell) != nil {
 		return GitIdentitySecret{}, errors.New("unreadable git identity secret")
 	}
-	secret.SSHPrivate, secret.SSHPublic, secret.GHToken = cell.SSHPrivate, cell.SSHPublic, NewGitHubToken(cell.GHToken)
+	secret.SSHPrivate, secret.SSHPublic, secret.GHToken = NewSSHPrivateKey(cell.SSHPrivate), cell.SSHPublic, NewGitHubToken(cell.GHToken)
 	return secret, nil
 }
 

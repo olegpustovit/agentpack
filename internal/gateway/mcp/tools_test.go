@@ -196,7 +196,7 @@ func TestMCPGitIdentityOptionsAndOverride(t *testing.T) {
 	for _, identity := range []state.GitIdentity{
 		{
 			ID: "id-work", Account: account, Label: "Work", Email: "work@example.com", Name: "Work User",
-			Secret: native.GitIdentitySecret{SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: native.NewGitHubToken("fixture-token")},
+			Secret: native.GitIdentitySecret{SSHPrivate: native.NewSSHPrivateKey("fixture-private"), SSHPublic: "fixture-public", GHToken: native.NewGitHubToken("fixture-token")},
 		},
 		{ID: "id-other", Account: other, Label: "Other", Email: "other@example.com"},
 	} {

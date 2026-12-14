@@ -21,7 +21,7 @@ func TestGitIdentityReplicationKeepsNewerGeneration(t *testing.T) {
 	}
 	identity := GitIdentity{
 		ID: "giti-test", Account: "owner@example.com", Label: "Work", Name: "Example", Email: "work@example.com", CreatedNode: "a", CreatedAt: 12,
-		Secret: native.GitIdentitySecret{Generation: 1, SSHPrivate: "fixture-private", SSHPublic: "fixture-public", GHToken: native.NewGitHubToken("fixture-token"), GHLogin: "work-user", GHSSHAliases: []string{"github-cx2"}, GHScopes: []string{"repo"}, GHVerifiedEmails: []string{"work@example.com"}},
+		Secret: native.GitIdentitySecret{Generation: 1, SSHPrivate: native.NewSSHPrivateKey("fixture-private"), SSHPublic: "fixture-public", GHToken: native.NewGitHubToken("fixture-token"), GHLogin: "work-user", GHSSHAliases: []string{"github-cx2"}, GHScopes: []string{"repo"}, GHVerifiedEmails: []string{"work@example.com"}},
 	}
 	binding := GitIdentityBinding{Scope: "folder", Target: "/work", NodeID: "a", IdentityID: ""}
 	check := func(err error) {

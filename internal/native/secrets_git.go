@@ -127,10 +127,11 @@ func (t GitHubToken) PushPermission(ctx context.Context, exe, repo string) (*boo
 }
 
 type GitIdentityDelivery struct {
-	Login          string
-	Aliases        []string
-	Token          GitHubToken
-	sshKey, sshPub string
+	Login   string
+	Aliases []string
+	Token   GitHubToken
+	sshKey  SSHPrivateKey
+	sshPub  string
 }
 
 func decodeGitIdentityDelivery(body []byte) (GitIdentityDelivery, int64, error) {
@@ -145,7 +146,7 @@ func decodeGitIdentityDelivery(body []byte) (GitIdentityDelivery, int64, error) 
 	if json.Unmarshal(body, &wire) != nil {
 		return GitIdentityDelivery{}, 0, errors.New("unreadable git identity secret")
 	}
-	return GitIdentityDelivery{Login: wire.Login, Aliases: wire.Aliases, Token: NewGitHubToken(wire.Token), sshKey: wire.SSHPrivate, sshPub: wire.SSHPublic}, wire.Generation, nil
+	return GitIdentityDelivery{Login: wire.Login, Aliases: wire.Aliases, Token: NewGitHubToken(wire.Token), sshKey: NewSSHPrivateKey(wire.SSHPrivate), sshPub: wire.SSHPublic}, wire.Generation, nil
 }
 
 func DecodeLegacyGitDelivery(body []byte) (GitIdentityDelivery, error) {
@@ -195,7 +196,7 @@ func (d GitIdentityDelivery) PrepareEnvironment(home, id, name, email string, pr
 		"GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email,
 	}
 	var config [][2]string
-	if d.sshKey != "" {
+	if d.sshKey.Present() {
 		key, err := d.materializeKey(home, id)
 		if err != nil {
 			return GitProcessEnvironment{}, err
@@ -228,9 +229,9 @@ func (d GitIdentityDelivery) materializeKey(home, id string) (string, error) {
 	if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
 		return "", errors.New("invalid git identity ID")
 	}
-	body := []byte(d.sshKey)
+	body := []byte(d.sshKey.value)
 	defer clear(body)
-	digest := sha256.Sum256(body)
+	digest := d.sshKey.Digest()
 	root := filepath.Join(home, "git-identities")
 	dir := filepath.Join(root, id, hex.EncodeToString(digest[:]))
 	for _, path := range []string{root, filepath.Dir(dir), dir} {

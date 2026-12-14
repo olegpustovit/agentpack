@@ -36,6 +36,15 @@ func TestSealedGitIdentityGitHubLoginAndKeys(t *testing.T) {
 	})
 }
 
+func TestSealedGitIdentityMachineImport(t *testing.T) {
+	checkGitIdentityMachineImport(t, func(g *Gateway) {
+		provisionVaultFixture(t, g.options.Home, [32]byte{37, 92})
+		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+			return write()
+		}
+	})
+}
+
 func TestSealedGitIdentityGitHubKeyRemoval(t *testing.T) {
 	checkGitIdentityGitHubKeyRemoval(t, func(g *Gateway) {
 		provisionVaultFixture(t, g.options.Home, [32]byte{81, 92})
@@ -77,9 +86,9 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 		return write()
 	}
 	source.vault.writeFence = fence
-	_, public, err := GenerateGitIdentityKey()
+	_, public, err := native.GenerateGitIdentityKey()
 	check(err)
-	sealed := create(source, "Sealed", native.GitIdentitySecret{SSHPrivate: "fixture-not-a-real-private-key", SSHPublic: public,
+	sealed := create(source, "Sealed", native.GitIdentitySecret{SSHPrivate: native.NewSSHPrivateKey("fixture-not-a-real-private-key"), SSHPublic: public,
 		GHToken: native.NewGitHubToken("fake-first-github-token"), GHLogin: "fixture-user", GHVerifiedEmails: []string{"verified@example.test"},
 		GHNoreply: "noreply@example.test", GHScopes: []string{"repo"}, GHSSHAliases: []string{"github-fixture"}, KeyOnGitHub: true})
 	check(source.store.Credentials().SetGitIdentityDefault(ctx, account, sealed.ID))
@@ -154,7 +163,7 @@ func TestSealedGitIdentityReplication(t *testing.T) {
 		check(err)
 		return row
 	}
-	if row := read(peer); row.Secret.GHToken != native.NewGitHubToken("fake-first-github-token") || row.Secret.SSHPrivate != "fixture-not-a-real-private-key" {
+	if row := read(peer); row.Secret.GHToken != native.NewGitHubToken("fake-first-github-token") || row.Secret.SSHPrivate != native.NewSSHPrivateKey("fixture-not-a-real-private-key") {
 		t.Fatal("Go rollback reader lost the sealed Git payload")
 	}
 	if err := peer.updateGitIdentitySecret(ctx, account, sealed.ID, func(*native.GitIdentitySecret) error {

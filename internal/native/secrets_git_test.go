@@ -54,7 +54,7 @@ func checkGitIdentitySecretWire(t *testing.T, writer, reader SecretCodec) {
 	t.Helper()
 	const legacy = `{"ssh_private":"fake-key","ssh_public":"fake-public","gh_token":"fake-github-token","gh_login":"fixture-user","gh_verified_emails":["test@example.test"],"gh_noreply":"noreply@example.test","gh_scopes":["repo"],"gh_ssh_aliases":["github-fixture"],"key_on_github":true,"generation":3}`
 	secret, err := DecodeLegacyGitIdentitySecret([]byte(legacy))
-	if err != nil || secret.GHToken != NewGitHubToken("fake-github-token") || secret.SSHPrivate != "fake-key" || secret.Generation != 3 {
+	if err != nil || secret.GHToken != NewGitHubToken("fake-github-token") || secret.SSHPrivate != NewSSHPrivateKey("fake-key") || secret.Generation != 3 {
 		t.Fatal("could not read the legacy Git identity", err)
 	}
 	metadata, err := json.Marshal(secret)

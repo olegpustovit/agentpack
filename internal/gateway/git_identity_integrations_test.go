@@ -350,9 +350,17 @@ esac
 }
 
 func TestGitIdentityMachineImport(t *testing.T) {
+	checkGitIdentityMachineImport(t, nil)
+}
+
+func checkGitIdentityMachineImport(t *testing.T, prepare func(*Gateway)) {
+	t.Helper()
 	g, _ := identityGateway(t, t.TempDir(), nil)
 	peer, _ := identityGateway(t, t.TempDir(), nil)
 	g.options.Library.Store, peer.options.Library.Store = replicaStore(t), replicaStore(t)
+	if prepare != nil {
+		prepare(g)
+	}
 	testBrowserSession(t, g.auth, testBrowserEmail, "owner")
 	testBrowserSession(t, g.auth, "member@example.com", "member")
 	testBrowserSession(t, peer.auth, testBrowserEmail, "owner")
@@ -382,8 +390,12 @@ func TestGitIdentityMachineImport(t *testing.T) {
 	}
 	git(t, home, "config", "--global", "user.name", "Machine Owner")
 	git(t, home, "config", "--global", "user.email", "owner@example.com")
-	private, public, err := GenerateGitIdentityKey()
+	private, public, err := native.GenerateGitIdentityKey()
 	if err != nil {
+		t.Fatal(err)
+	}
+	var keyPEM bytes.Buffer
+	if err := private.WriteLegacyTransfer(&keyPEM); err != nil {
 		t.Fatal(err)
 	}
 	pub, encrypted, err := ed25519.GenerateKey(rand.Reader)
@@ -401,7 +413,7 @@ func TestGitIdentityMachineImport(t *testing.T) {
 	path := filepath.Join(sshDir, "device")
 	outside := filepath.Join(home, "outside")
 	for file, data := range map[string]string{
-		path: private, path + ".pub": public + " comment\n", outside: private,
+		path: keyPEM.String(), path + ".pub": public + " comment\n", outside: keyPEM.String(),
 		filepath.Join(sshDir, "broken.pub"):    public,
 		filepath.Join(sshDir, "encrypted"):     string(pem.EncodeToMemory(block)),
 		filepath.Join(sshDir, "encrypted.pub"): string(ssh.MarshalAuthorizedKey(encryptedPublic)),
@@ -434,7 +446,7 @@ esac
 			t.Fatalf("unexpected SSH key scan %+v", key)
 		}
 	}
-	if scan.Keys[1].Path != path || scan.Keys[1].Fingerprint != sshKeyFingerprint(public) {
+	if scan.Keys[1].Path != path || scan.Keys[1].Fingerprint != native.SSHKeyFingerprint(public) {
 		t.Fatal("scan did not report the expected key")
 	}
 
@@ -469,6 +481,14 @@ esac
 		}
 	}
 
+	r := httptest.NewRequest("GET", keyURL, nil)
+	r.Header.Set("X-Agentpack-User", testBrowserEmail)
+	w := httptest.NewRecorder()
+	peerRequest(w, r, "fake-client")
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/octet-stream" || !bytes.Equal(w.Body.Bytes(), keyPEM.Bytes()) {
+		t.Fatal("mesh transfer changed the legacy key wire format")
+	}
+
 	var fetches atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
@@ -493,6 +513,20 @@ esac
 		item("untouched@example.com", "", "local", path),
 		item("invalid@example.com", "", "local", outside),
 	}}, 400)
+	if _, err := g.store.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_git_identity_fixture BEFORE INSERT ON git_identities
+		WHEN NEW.email = 'fail@example.com' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	requestGitIdentity(t, g, "owner", "POST", importURL, map[string]any{"default": "rollback@example.com", "items": []any{
+		item("rollback@example.com", "", "local", path),
+		item("fail@example.com", "", "local", path),
+	}}, 500)
+	if rows, err := g.gitCredentials().GitIdentities(t.Context(), testBrowserEmail); err != nil || len(rows) != 0 {
+		t.Fatal("failed batch left a partially imported Git identity", err)
+	}
+	if id, err := g.store.Credentials().GitIdentityDefault(t.Context(), testBrowserEmail); err != nil || id != "" {
+		t.Fatal("failed batch left a default Git identity", err)
+	}
 	input := map[string]any{"default": "remote@example.com", "items": []any{
 		item("literal@example.com", "", "local", path),
 		item("stable@example.com", "", localID, path),
@@ -500,7 +534,7 @@ esac
 		item("author@example.com", "", "", ""),
 	}}
 	requestGitIdentity(t, g, "owner", "POST", importURL, input, 200)
-	rows, err := g.store.Credentials().GitIdentities(t.Context(), testBrowserEmail)
+	rows, err := g.gitCredentials().GitIdentities(t.Context(), testBrowserEmail)
 	if err != nil || len(rows) != 4 || fetches.Load() != 1 {
 		t.Fatalf("machine import rows=%d peer requests=%d error=%v", len(rows), fetches.Load(), err)
 	}
@@ -509,6 +543,9 @@ esac
 		t.Fatal("import did not set the default")
 	}
 	for _, row := range rows {
+		if row.Sealed != (prepare != nil) || row.Secret.SSHPrivate.Present() && row.Secret.SSHPublic != public {
+			t.Fatal("import changed the expected storage format or SSH public key")
+		}
 		switch row.Email {
 		case "remote@example.com":
 			if row.ID != defaultID || row.Label != "@machine-user" || row.Secret.GHToken.Present() || row.Secret.SSHPrivate != private {
@@ -519,7 +556,7 @@ esac
 				t.Fatal("local identity was not imported")
 			}
 		case "author@example.com":
-			if row.Secret.SSHPrivate != "" {
+			if row.Secret.SSHPrivate.Present() {
 				t.Fatal("a key was imported without a selection")
 			}
 		default:
@@ -527,7 +564,7 @@ esac
 		}
 	}
 	requestGitIdentity(t, g, "owner", "POST", importURL, input, 200)
-	rows, err = g.store.Credentials().GitIdentities(t.Context(), testBrowserEmail)
+	rows, err = g.gitCredentials().GitIdentities(t.Context(), testBrowserEmail)
 	if err != nil || len(rows) != 4 {
 		t.Fatal("retrying the import created duplicate identities")
 	}

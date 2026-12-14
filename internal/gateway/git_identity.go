@@ -3,11 +3,8 @@ package gateway
 import (
 	"cmp"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/pem"
 	"errors"
 	"net/url"
 	"path/filepath"
@@ -22,7 +19,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
-	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -37,13 +33,13 @@ type ResolvedGitIdentity struct {
 }
 
 type GitIdentityInput struct {
-	Label       string `json:"label,omitempty"`
-	Name        string `json:"name"`
-	Email       string `json:"email"`
-	Key         string `json:"key"`
-	PrivateKey  string `json:"private_key,omitempty"`
-	GitHubLogin string `json:"github_login,omitempty"`
-	Upload      bool   `json:"upload,omitempty"`
+	Label       string                    `json:"label,omitempty"`
+	Name        string                    `json:"name"`
+	Email       string                    `json:"email"`
+	Key         string                    `json:"key"`
+	PrivateKey  native.SSHPrivateKeyInput `json:"private_key,omitzero"`
+	GitHubLogin string                    `json:"github_login,omitempty"`
+	Upload      bool                      `json:"upload,omitempty"`
 }
 
 var (
@@ -96,9 +92,9 @@ func newGitIdentity(account, node string, input GitIdentityInput, secret native.
 	var err error
 	switch input.Key {
 	case "create":
-		secret.SSHPrivate, secret.SSHPublic, err = GenerateGitIdentityKey()
+		secret.SSHPrivate, secret.SSHPublic, err = native.GenerateGitIdentityKey()
 	case "paste":
-		secret.SSHPrivate, secret.SSHPublic, err = ParseGitIdentityKey(input.PrivateKey)
+		secret.SSHPrivate, secret.SSHPublic, err = input.PrivateKey.Parse()
 	case "", "none":
 	default:
 		return state.GitIdentity{}, gitIdentityInputError("key must be create, paste or none")
@@ -113,41 +109,8 @@ func newGitIdentity(account, node string, input GitIdentityInput, secret native.
 	}, nil
 }
 
-func GenerateGitIdentityKey() (private, public string, err error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", "", err
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		return "", "", err
-	}
-	key, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		return "", "", err
-	}
-	return string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
-}
-
-func ParseGitIdentityKey(input string) (private, public string, err error) {
-	input = strings.TrimSpace(strings.ReplaceAll(input, "\r\n", "\n")) + "\n"
-	raw, err := ssh.ParseRawPrivateKey([]byte(input))
-	var passphrase *ssh.PassphraseMissingError
-	if errors.As(err, &passphrase) {
-		return "", "", gitIdentityInputError("SSH private keys with a passphrase cannot be used")
-	}
-	if err != nil {
-		return "", "", gitIdentityInputError("enter a valid SSH private key")
-	}
-	signer, err := ssh.NewSignerFromKey(raw)
-	if err != nil {
-		return "", "", gitIdentityInputError("unsupported SSH private key")
-	}
-	return input, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
-}
-
 func (g *Gateway) ReplaceGitIdentityKey(ctx context.Context, account, id string) error {
-	private, public, err := GenerateGitIdentityKey()
+	private, public, err := native.GenerateGitIdentityKey()
 	if err != nil {
 		return err
 	}

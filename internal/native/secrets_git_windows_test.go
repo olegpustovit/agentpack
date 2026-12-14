@@ -1,7 +1,6 @@
 package native
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -11,9 +10,12 @@ import (
 )
 
 func TestGitIdentityDeliveryUsesPrivateWindowsHome(t *testing.T) {
-	const syntheticKey = "fixture-not-a-real-key"
+	private, public, err := GenerateGitIdentityKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	home := t.TempDir()
-	delivery := GitIdentityDelivery{sshKey: syntheticKey, sshPub: "fixture-public-key"}
+	delivery := GitIdentityDelivery{sshKey: private, sshPub: public}
 	if _, err := delivery.PrepareEnvironment(home, "fixture", "Work", "work@example.test", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +25,7 @@ func TestGitIdentityDeliveryUsesPrivateWindowsHome(t *testing.T) {
 	}
 	root := filepath.Join(home, "git-identities")
 	identity := filepath.Join(root, "fixture")
-	dir := filepath.Join(identity, fmt.Sprintf("%x", sha256.Sum256([]byte(syntheticKey))))
+	dir := filepath.Join(identity, fmt.Sprintf("%x", private.Digest()))
 	for _, path := range []string{root, identity, dir, filepath.Join(dir, "id_ed25519")} {
 		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 		if err != nil {

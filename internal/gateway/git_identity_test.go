@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -319,7 +318,7 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 	if err := os.WriteFile(global, []byte("[user]\nname = Wrong Host\nemail = wrong@example.com\nsigningkey = wrong\n[gpg]\nformat = openpgp\n[commit]\ngpgsign = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	private, public, err := GenerateGitIdentityKey()
+	private, public, err := native.GenerateGitIdentityKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +365,7 @@ func TestGitIdentitySignsRealCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("-c", "gpg.ssh.allowedSignersFile="+filepath.ToSlash(signers), "verify-commit", "HEAD")
-	key := filepath.Join(home, "git-identities", identity.ID, fmt.Sprintf("%x", sha256.Sum256([]byte(private))), "id_ed25519")
+	key := filepath.Join(home, "git-identities", identity.ID, fmt.Sprintf("%x", private.Digest()), "id_ed25519")
 	if stat, err := os.Stat(key); err != nil || runtime.GOOS != "windows" && stat.Mode().Perm() != 0o600 {
 		t.Fatalf("expected private key at the content-addressed path: %v, %v", stat, err)
 	}
@@ -485,12 +484,13 @@ func TestGitIdentityRoutes(t *testing.T) {
 }
 
 func TestGitIdentityPaste(t *testing.T) {
-	private, public, err := GenerateGitIdentityKey()
+	private, public, err := native.GenerateGitIdentityKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, pub, err := ParseGitIdentityKey(strings.ReplaceAll(private, "\n", "\r\n")); err != nil || got != private || pub != public {
-		t.Fatal("paste did not derive the expected public key")
+	var keyPEM bytes.Buffer
+	if err := private.WriteLegacyTransfer(&keyPEM); err != nil {
+		t.Fatal(err)
 	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -502,11 +502,18 @@ func TestGitIdentityPaste(t *testing.T) {
 	}
 	g, origin := identityGateway(t, t.TempDir(), nil)
 	testBrowserSession(t, g.auth, testBrowserEmail, "git-owner")
-	input, err := json.Marshal(GitIdentityInput{Name: "Work", Email: "work@example.com", Key: "paste", PrivateKey: string(pem.EncodeToMemory(block))})
+	input := map[string]string{"name": "Work", "email": "work@example.com", "key": "paste", "private_key": strings.ReplaceAll(keyPEM.String(), "\n", "\r\n")}
+	info := decodeGitIdentity[GitIdentityInfo](t, requestGitIdentity(t, g, "git-owner", "POST", gitIdentitiesAPI, input, 200))
+	row, err := g.gitCredentials().GitIdentity(t.Context(), testBrowserEmail, info.ID)
+	if err != nil || row.Secret.SSHPrivate != private || info.Key == nil || info.Key.PublicKey != public {
+		t.Fatal("paste did not retain the normalized key and public metadata", err)
+	}
+	input["private_key"] = string(pem.EncodeToMemory(block))
+	body, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("POST", origin.String()+"/api/git-identities", bytes.NewReader(input))
+	r := httptest.NewRequest("POST", origin.String()+"/api/git-identities", bytes.NewReader(body))
 	r.Header.Set("Origin", origin.String())
 	r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "git-owner"})
 	w := httptest.NewRecorder()
