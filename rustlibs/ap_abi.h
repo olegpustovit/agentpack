@@ -18,6 +18,9 @@ typedef struct {
    void ap_<name>_close(void *h);
    uint64_t ap_<name>_alloc_count(void);
    abi_major is 1. Return 0 ok, 1 unsupported, 2 failed.
+   PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
+   PM libraries with abi_minor 0 and caps 0. Ops 4–9 introduced minor
+   revisions 1–6 respectively.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),

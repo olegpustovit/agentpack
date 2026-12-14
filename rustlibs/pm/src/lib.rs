@@ -20,6 +20,11 @@ use tree::TreeScratch;
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+// The original three operations predate capability discovery. Each later
+// operation in the contiguous table adds one minor revision and one bit.
+const PM_ABI_MINOR: u16 = (OP_PM_STAGE_CLASSIFY - OP_PM_CACHE_VERIFY) as u16;
+const PM_CAPS: u64 = (1 << OP_PM_STAGE_CLASSIFY) - 1;
+
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
 
@@ -31,7 +36,11 @@ pub unsafe extern "C" fn ap_pm_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     unsafe {
-        out.write(ap_abi::info());
+        out.write(AbiInfo {
+            abi_minor: PM_ABI_MINOR,
+            caps: PM_CAPS,
+            ..ap_abi::info()
+        });
     }
     ERR_OK
 }

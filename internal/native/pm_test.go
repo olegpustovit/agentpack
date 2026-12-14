@@ -92,6 +92,10 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
+	if pm.info.minor != pmOpStageClassify-pmOpVerify || pm.info.caps != (1<<pmOpStageClassify)-1 {
+		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
+	}
+
 	savedPM := processPM
 	t.Cleanup(func() { processPM = savedPM })
 	processPM = func() *pmLibrary { return pm }
@@ -171,6 +175,28 @@ func TestPMCargoLibrary(t *testing.T) {
 		defer func() { pm.call = call }()
 		checkPMFallback(t, lock, root, emptyTree)
 	})
+	t.Run("legacy capability mask", func(t *testing.T) {
+		info := pm.info
+		pm.info.minor, pm.info.caps = 0, 0
+		pm.call = func(h uintptr, op uint32, in *apBuf, nin uintptr, out *apBuf, nout uintptr) int32 {
+			if op > pmOpVerify {
+				t.Fatalf("dispatched unsupported PM op %d", op)
+			}
+			return call(h, op, in, nin, out, nout)
+		}
+		defer func() { pm.info, pm.call = info, call }()
+		emptyRoot := t.TempDir()
+		if digest, err := TreeDigest(emptyRoot); err != nil || digest != emptyTree {
+			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
+		}
+		if !CheckLockEntries(lock) {
+			t.Fatal("legacy lock check was skipped")
+		}
+		if checked, matched := VerifyPackage(emptyRoot, emptyTree); !checked || !matched {
+			t.Fatal("legacy cache verification was skipped")
+		}
+		checkOptionalPMFallback(t, root)
+	})
 	t.Run("forced Go", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_PM", "go")
 		checkPMFallback(t, lock, root, emptyTree)
@@ -191,6 +217,14 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	if CheckLockEntries(lock) {
 		t.Fatal("CheckLockEntries accepted the lock without falling back")
 	}
+	checkOptionalPMFallback(t, root)
+	if checked, matched := VerifyPackage(root, expected); checked || matched {
+		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
+	}
+}
+
+func checkOptionalPMFallback(t *testing.T, root string) {
+	t.Helper()
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
 	}
@@ -208,8 +242,5 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	}
 	if _, ok := StageFiles(root); ok {
 		t.Fatal("StageFiles succeeded without falling back")
-	}
-	if checked, matched := VerifyPackage(root, expected); checked || matched {
-		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
 	}
 }

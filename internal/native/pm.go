@@ -249,6 +249,10 @@ func (pm *pmLibrary) list(op uint32, inputs ...[]byte) ([]string, bool) {
 }
 
 func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, error) {
+	// ABI minor 0 libraries supplied ops 1–3 without a capability mask.
+	if op > pmOpVerify && pm.info.caps&(uint64(1)<<(op-1)) == 0 {
+		return pmUnsupported, nil
+	}
 	var handle uintptr
 	switch status := pm.open(&handle); status {
 	case pmUnsupported:
