@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -29,7 +30,6 @@ func (g *Gateway) registerProjects(mux routeRegistrar) {
 	mux.HandleFunc("PUT /api/projects/settings", g.saveProjectSettings)
 	mux.HandleFunc("GET /api/projects/mcp-command", g.serveProjectMCPCommand)
 	mux.HandleFunc("GET /api/projects", g.serveProjects)
-	mux.HandleFunc("POST /api/projects/pack", g.serveProjectPack)
 	mux.HandleFunc("GET /api/projects/files", g.serveProjectFiles)
 	mux.HandleFunc("GET /api/folders", g.serveFolders)
 	mux.HandleFunc("POST /api/folders", serveCreateFolder)
@@ -139,22 +139,22 @@ type ProjectLaunch struct {
 
 // ProjectRow represents one repository or standalone pack folder.
 type ProjectRow struct {
-	Key               string                   `json:"key"`
-	Pack              PackState                `json:"pack"`
-	Checkouts         []ProjectCheckout        `json:"checkouts"`
-	Directory         string                   `json:"directory"`
-	Name              string                   `json:"name"`
-	ProjectOrigin     string                   `json:"project_origin,omitempty"`
-	FolderID          string                   `json:"folder_id"`
-	Available         bool                     `json:"available"`
-	UnavailableReason string                   `json:"unavailable_reason"`
-	DetailsDeferred   bool                     `json:"details_deferred,omitempty"`
-	LastUsed          time.Time                `json:"last_used"`
-	Launches          []ProjectLaunch          `json:"launches"`
-	Packages          []network.ProjectPackage `json:"packages"`
-	MCP               []network.ProjectMCP     `json:"mcp"`
-	Modes             []network.ProjectMode    `json:"modes"`
-	Error             string                   `json:"error"`
+	Key               string                     `json:"key"`
+	Pack              projectartifacts.PackState `json:"pack"`
+	Checkouts         []ProjectCheckout          `json:"checkouts"`
+	Directory         string                     `json:"directory"`
+	Name              string                     `json:"name"`
+	ProjectOrigin     string                     `json:"project_origin,omitempty"`
+	FolderID          string                     `json:"folder_id"`
+	Available         bool                       `json:"available"`
+	UnavailableReason string                     `json:"unavailable_reason"`
+	DetailsDeferred   bool                       `json:"details_deferred,omitempty"`
+	LastUsed          time.Time                  `json:"last_used"`
+	Launches          []ProjectLaunch            `json:"launches"`
+	Packages          []network.ProjectPackage   `json:"packages"`
+	MCP               []network.ProjectMCP       `json:"mcp"`
+	Modes             []network.ProjectMode      `json:"modes"`
+	Error             string                     `json:"error"`
 	// Git is the folder's checkout state; absent when it is not a repository or git is missing.
 	Git *ProjectGit `json:"git,omitempty"`
 }
@@ -195,8 +195,8 @@ func projectGit(ctx context.Context, directory string, full bool) *ProjectGit {
 	} else {
 		// Status can execute commands configured by a checkout. Browsing a folder
 		// before it has been used only needs HEAD and the branch.
-		branch, _ := gitLine(ctx, directory, "symbolic-ref", "--quiet", "--short", "HEAD")
-		head, _ := gitLine(ctx, directory, "rev-parse", "--verify", "HEAD")
+		branch, _ := network.GitLine(ctx, directory, "symbolic-ref", "--quiet", "--short", "HEAD")
+		head, _ := network.GitLine(ctx, directory, "rev-parse", "--verify", "HEAD")
 		if branch != "" || head != "" {
 			git = &ProjectGit{Branch: branch, Head: head}
 		}
@@ -396,7 +396,7 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 	}
 	slices.SortStableFunc(folders, func(a, b network.RecentFolder) int { return b.LastUsed.Compare(a.LastUsed) })
 	identities := projectIdentities(ctx, node, folders)
-	repos := map[string]*[]worktreeEntry{}
+	repos := map[string]*[]network.WorktreeEntry{}
 	var reads errgroup.Group
 	reads.SetLimit(projectReadConcurrency)
 	for _, folder := range folders {
@@ -404,12 +404,12 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 		if common == "" || repos[common] != nil {
 			continue
 		}
-		entries := new([]worktreeEntry)
+		entries := new([]network.WorktreeEntry)
 		repos[common] = entries
 		reads.Go(func() error {
 			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			*entries, _ = listWorktrees(readCtx, folder.Directory)
+			*entries, _ = network.ListWorktrees(readCtx, folder.Directory)
 			return nil
 		})
 	}
@@ -452,7 +452,7 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 		if group == nil {
 			group = &projectGroup{row: ProjectRow{Key: identity.key, LastUsed: folder.LastUsed, Launches: []ProjectLaunch{},
 				Packages: []network.ProjectPackage{}, MCP: []network.ProjectMCP{}, Modes: []network.ProjectMode{}, Checkouts: []ProjectCheckout{},
-				Pack: PackState{Location: "none", State: "none"}}, checkouts: map[string]int{}, folders: map[string]network.RecentFolder{}, repos: map[string]bool{}}
+				Pack: projectartifacts.PackState{Location: "none", State: "none"}}, checkouts: map[string]int{}, folders: map[string]network.RecentFolder{}, repos: map[string]bool{}}
 			groups[groupKey] = group
 		}
 		row := &group.row
@@ -464,15 +464,15 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 		if entries := repos[identity.common]; entries != nil && !group.repos[identity.common] {
 			group.repos[identity.common] = true
 			for i, entry := range *entries {
-				if _, present := group.checkouts[entry.path]; entry.bare || entry.prunable || present {
+				if _, present := group.checkouts[entry.Path]; entry.Bare || entry.Prunable || present {
 					continue
 				}
-				checkout := ProjectCheckout{Directory: entry.path, Kind: "main", Main: (*entries)[0].path, Branch: entry.branch, Node: node, git: true}
+				checkout := ProjectCheckout{Directory: entry.Path, Kind: "main", Main: (*entries)[0].Path, Branch: entry.Branch, Node: node, git: true}
 				if i != 0 {
 					checkout.Kind = "worktree"
-					checkout.AgentpackWorktree = slices.ContainsFunc(roots, func(root string) bool { return insideWorktrees(root, entry.path) })
+					checkout.AgentpackWorktree = slices.ContainsFunc(roots, func(root string) bool { return insideWorktrees(root, entry.Path) })
 				}
-				group.checkouts[entry.path] = len(row.Checkouts)
+				group.checkouts[entry.Path] = len(row.Checkouts)
 				row.Checkouts = append(row.Checkouts, checkout)
 			}
 		}
@@ -578,14 +578,14 @@ func (g *Gateway) projectRows(ctx context.Context, folders []network.RecentFolde
 			continue
 		}
 		reads.Go(func() error {
-			row.Pack = g.projectPackState(ctx, row.Key, row.Directory)
+			row.Pack = g.projectsService().ProjectPackState(ctx, row.Key, row.Directory)
 			if row.Pack.Location != "none" {
 				for _, checkout := range row.Checkouts {
 					if checkout.Directory == row.Directory || paths.RequiresUserAccess(checkout.Directory) {
 						continue
 					}
 					if err := network.BindFoldedPackCheckout(g.options.Home, row.Key, checkout.Directory); err != nil {
-						recordPackError(ctx, "bind discovered checkout", err)
+						projectartifacts.RecordPackError(ctx, "bind discovered checkout", err)
 					}
 				}
 			}
@@ -644,9 +644,9 @@ func (g *Gateway) recognizedProjectCheckout(ctx context.Context, directory strin
 	if err != nil {
 		return false
 	}
-	entries, err := listWorktrees(ctx, directory)
-	if err != nil || !slices.ContainsFunc(entries, func(entry worktreeEntry) bool {
-		return !entry.bare && !entry.prunable && (entry.path == root || entry.path == directory)
+	entries, err := network.ListWorktrees(ctx, directory)
+	if err != nil || !slices.ContainsFunc(entries, func(entry network.WorktreeEntry) bool {
+		return !entry.Bare && !entry.Prunable && (entry.Path == root || entry.Path == directory)
 	}) {
 		return false
 	}
@@ -682,7 +682,6 @@ func (err ProjectMCPRenameError) Error() string { return string(err) }
 
 var ErrProjectPluginServerChanged = errors.New("the MCP server changed. Reopen Project Settings and choose it again")
 var ErrPackageNotDirect = errors.New("package is not a direct dependency of this project")
-var ErrProjectReload = errors.New("project settings saved, but a session could not reload")
 
 func (g *Gateway) serveProjectMCPCommand(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
@@ -781,11 +780,11 @@ func (g *Gateway) applyProjectSettings(w http.ResponseWriter, r *http.Request, i
 			http.Error(w, ErrProjectPluginServerChanged.Error(), http.StatusConflict)
 			return
 		}
-		if errors.Is(err, ErrProjectReload) {
+		if errors.Is(err, projectartifacts.ErrProjectReload) {
 			if event := obs.From(r.Context()); event != nil {
 				event.Fail(err)
 			}
-			message := ErrProjectReload.Error() + ". Save again to retry."
+			message := projectartifacts.ErrProjectReload.Error() + ". Save again to retry."
 			if input.RemoveModule != "" {
 				message = "Package removed, but a session could not reload."
 			}

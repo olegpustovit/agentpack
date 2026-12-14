@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 )
 
@@ -32,7 +33,7 @@ func (g *Service) artifactGitPaths(ctx context.Context, checkout string, files [
 		}
 		argv := append(append([]string{}, args...), "--")
 		argv = append(argv, files[:count]...)
-		text, err := g.host.Git(ctx, checkout, artifactGitEnv, nil, argv...)
+		text, err := network.RunGitInput(ctx, network.GitTimeout, checkout, artifactGitEnv, nil, argv...)
 		if err != nil {
 			return "", err
 		}
@@ -151,7 +152,7 @@ func (g *Service) updateArtifactIndex(ctx context.Context, checkout, before, aft
 			}
 		}
 	}
-	format, err := g.gitLine(ctx, checkout, "rev-parse", "--show-object-format")
+	format, err := network.GitLine(ctx, checkout, "rev-parse", "--show-object-format")
 	if err != nil {
 		return err
 	}
@@ -164,7 +165,7 @@ func (g *Service) updateArtifactIndex(ctx context.Context, checkout, before, aft
 		update.WriteString("0 " + zero + "\t" + name + "\x00")
 	}
 	update.WriteString(after)
-	_, err = g.host.Git(ctx, checkout, artifactGitEnv, strings.NewReader(update.String()), "update-index", "-z", "--index-info")
+	_, err = network.RunGitInput(ctx, network.GitTimeout, checkout, artifactGitEnv, strings.NewReader(update.String()), "update-index", "-z", "--index-info")
 	return err
 }
 

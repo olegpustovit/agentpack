@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -63,7 +64,7 @@ func TestSnapshotRoundTripKeepsChangesAndLeavesMainAlone(t *testing.T) {
 		t.Fatalf("worktree still present: %v", err)
 	}
 	ref := parkRef("snap")
-	if oid, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err != nil || oid == "" {
+	if oid, err := network.GitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err != nil || oid == "" {
 		t.Fatalf("park ref missing: %v", err)
 	}
 	if err := g.restoreSessionWorktree(t.Context(), info); err != nil {
@@ -77,7 +78,7 @@ func TestSnapshotRoundTripKeepsChangesAndLeavesMainAlone(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(created.Path, "gone.md")); !os.IsNotExist(err) {
 		t.Fatal("deleted file came back")
 	}
-	if _, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err == nil {
+	if _, err := network.GitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err == nil {
 		t.Fatal("park ref remained after restore")
 	}
 }
@@ -151,11 +152,11 @@ func TestRestoreWhenBranchMovedElsewhere(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(created.Path, "note.txt")); err != nil || string(got) != "park-me\n" {
 			t.Fatalf("restored note = %q %v", got, err)
 		}
-		head, _ := gitLine(t.Context(), created.Path, "rev-parse", "--abbrev-ref", "HEAD")
+		head, _ := network.GitLine(t.Context(), created.Path, "rev-parse", "--abbrev-ref", "HEAD")
 		if head != "HEAD" {
 			t.Fatalf("expected detached HEAD, got %q", head)
 		}
-		if _, err := runGit(t.Context(), gitTimeout, main, "show-ref", "--verify", "--quiet", parkRef(slug)); err == nil {
+		if _, err := network.RunGit(t.Context(), network.GitTimeout, main, "show-ref", "--verify", "--quiet", parkRef(slug)); err == nil {
 			t.Fatal("park ref should be deleted after restore")
 		}
 	}
@@ -171,7 +172,7 @@ func TestRestoreWhenBranchMovedElsewhere(t *testing.T) {
 		var parkedParent string
 		restoreDetached(t, "moved", func(branch string) {
 			ref := parkRef("moved")
-			parkedParent, _ = gitLine(t.Context(), main, "rev-parse", ref+"^")
+			parkedParent, _ = network.GitLine(t.Context(), main, "rev-parse", ref+"^")
 			git(t, main, "checkout", "-q", branch)
 			write(t, filepath.Join(main, "later.md"), "after park\n")
 			git(t, main, "add", "later.md")
@@ -179,7 +180,7 @@ func TestRestoreWhenBranchMovedElsewhere(t *testing.T) {
 			git(t, main, "checkout", "-q", "main")
 		})
 		createdPath := filepath.Join(worktreesRoot(home), projectHash(mustTop(t, main)), "moved")
-		detachedAt, _ := gitLine(t.Context(), createdPath, "rev-parse", "HEAD")
+		detachedAt, _ := network.GitLine(t.Context(), createdPath, "rev-parse", "HEAD")
 		if parkedParent == "" || detachedAt != parkedParent {
 			t.Fatalf("detached at %q, want park parent %q", detachedAt, parkedParent)
 		}
@@ -191,7 +192,7 @@ func TestRestoreWhenBranchMovedElsewhere(t *testing.T) {
 
 func mustTop(t *testing.T, dir string) string {
 	t.Helper()
-	top, err := gitLine(t.Context(), dir, "rev-parse", "--show-toplevel")
+	top, err := network.GitLine(t.Context(), dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +243,7 @@ func TestCleanUpTable(t *testing.T) {
 	if _, err := os.Stat(dirty.Path); !os.IsNotExist(err) {
 		t.Fatal("dirty worktree not parked")
 	}
-	if _, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", parkRef("dirty")); err != nil {
+	if _, err := network.GitLine(t.Context(), main, "rev-parse", "-q", "--verify", parkRef("dirty")); err != nil {
 		t.Fatal("dirty park ref missing")
 	}
 	if _, err := os.Stat(runningWT.Path); err != nil {
@@ -300,7 +301,7 @@ func TestCleanKeepsDetachedHeadWithUniqueCommits(t *testing.T) {
 	write(t, filepath.Join(created.Path, "only-here.md"), "unique\n")
 	git(t, created.Path, "add", "only-here.md")
 	git(t, created.Path, "commit", "-q", "-m", "unique")
-	unique, _ := gitLine(t.Context(), created.Path, "rev-parse", "HEAD")
+	unique, _ := network.GitLine(t.Context(), created.Path, "rev-parse", "HEAD")
 	git(t, created.Path, "checkout", "-q", "--detach", "HEAD")
 	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil })
 	old := time.Now().Add(-48 * time.Hour)
@@ -311,10 +312,10 @@ func TestCleanKeepsDetachedHeadWithUniqueCommits(t *testing.T) {
 	if _, err := os.Stat(created.Path); err != nil {
 		t.Fatal("detached worktree was cleaned")
 	}
-	if head, _ := gitLine(t.Context(), created.Path, "rev-parse", "HEAD"); head != unique {
+	if head, _ := network.GitLine(t.Context(), created.Path, "rev-parse", "HEAD"); head != unique {
 		t.Fatalf("HEAD moved from %s to %s", unique, head)
 	}
-	if _, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", parkRef("detach")); err == nil {
+	if _, err := network.GitLine(t.Context(), main, "rev-parse", "-q", "--verify", parkRef("detach")); err == nil {
 		t.Fatal("detached worktree was parked")
 	}
 }
@@ -333,7 +334,7 @@ func TestRestoreKeepsParkRefWhenRootAlreadyExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := parkRef("exists")
-	snap, err := gitLine(t.Context(), main, "rev-parse", ref)
+	snap, err := network.GitLine(t.Context(), main, "rev-parse", ref)
 	if err != nil || snap == "" {
 		t.Fatal(err)
 	}
@@ -345,7 +346,7 @@ func TestRestoreKeepsParkRefWhenRootAlreadyExists(t *testing.T) {
 	if err := g.restoreSessionWorktree(t.Context(), info); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := gitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err != nil || got != snap {
+	if got, err := network.GitLine(t.Context(), main, "rev-parse", "-q", "--verify", ref); err != nil || got != snap {
 		t.Fatalf("park ref was deleted without restoring files: %q %v", got, err)
 	}
 	if _, err := os.Stat(filepath.Join(created.Path, "note.txt")); !os.IsNotExist(err) {
@@ -398,7 +399,7 @@ func TestCleanProjectsKeepsUnsafeClones(t *testing.T) {
 
 	// agentpack ref → keep.
 	git(t, clone, "stash", "clear")
-	head, _ := gitLine(t.Context(), clone, "rev-parse", "HEAD")
+	head, _ := network.GitLine(t.Context(), clone, "rev-parse", "HEAD")
 	git(t, clone, "update-ref", "refs/agentpack/park/x", head)
 	if projectCloneRemovable(t.Context(), clone) {
 		t.Fatal("clone with agentpack ref marked removable")

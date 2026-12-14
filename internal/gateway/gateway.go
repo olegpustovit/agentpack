@@ -21,17 +21,15 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
-
-	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // AgentSettings serves an agent's network settings and applies replicated changes locally.
@@ -244,7 +242,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		name string
 		run  func(context.Context)
 	}
-	tasks := []backgroundTask{{"gateway.tailnet_sharing", func(ctx context.Context) { gateway.tailnet.Serve(ctx, gateway.store, gateway) }}, {"gateway.log_spool", gateway.runLogSpool}, {"gateway.state_sync", gateway.runStateSync}, {"gateway.replication_effects", gateway.runReplicationEffects}, {"gateway.project_packs", gateway.runProjectPacks}, {"gateway.project_origins", func(ctx context.Context) { gateway.runProjectOrigins(ctx, time.Minute) }}, {"gateway.log_forwarding", gateway.runLogForwarding}, {"gateway.archive", func(ctx context.Context) { gateway.runArchive(ctx, time.Hour, time.Now) }}, {"gateway.content_locations", func(ctx context.Context) { gateway.runContentLocations(ctx, 5*time.Minute) }}, {"gateway.mcp_credentials", func(ctx context.Context) { gateway.runMCPCredentials(ctx, 30*time.Second) }}, {"gateway.limits_after_turn", func(ctx context.Context) { gateway.runLimitsAfterTurns(ctx, time.Minute) }}, {"gateway.reaper", func(ctx context.Context) { gateway.runReaper(ctx, 15*time.Second) }}, {"gateway.push", func(ctx context.Context) { gateway.runPush(ctx, pushInterval) }}, {"gateway.worktrees", func(ctx context.Context) { gateway.runWorktreeCleanup(ctx, time.Hour) }}, {"gateway.agent_tasks", func(ctx context.Context) {
+	tasks := []backgroundTask{{"gateway.tailnet_sharing", func(ctx context.Context) { gateway.tailnet.Serve(ctx, gateway.store, gateway) }}, {"gateway.log_spool", gateway.runLogSpool}, {"gateway.state_sync", gateway.runStateSync}, {"gateway.replication_effects", gateway.runReplicationEffects}, {"gateway.project_packs", gateway.projectsService().RunProjectPacks}, {"gateway.project_origins", func(ctx context.Context) { gateway.runProjectOrigins(ctx, time.Minute) }}, {"gateway.log_forwarding", gateway.runLogForwarding}, {"gateway.archive", func(ctx context.Context) { gateway.runArchive(ctx, time.Hour, time.Now) }}, {"gateway.content_locations", func(ctx context.Context) { gateway.runContentLocations(ctx, 5*time.Minute) }}, {"gateway.mcp_credentials", func(ctx context.Context) { gateway.runMCPCredentials(ctx, 30*time.Second) }}, {"gateway.limits_after_turn", func(ctx context.Context) { gateway.runLimitsAfterTurns(ctx, time.Minute) }}, {"gateway.reaper", func(ctx context.Context) { gateway.runReaper(ctx, 15*time.Second) }}, {"gateway.push", func(ctx context.Context) { gateway.runPush(ctx, pushInterval) }}, {"gateway.worktrees", func(ctx context.Context) { gateway.runWorktreeCleanup(ctx, time.Hour) }}, {"gateway.agent_tasks", func(ctx context.Context) {
 		gateway.mcp.RunTasks(ctx, mcp.TasksInterval)
 	}}, {"gateway.agent_credentials", func(ctx context.Context) { gateway.runAgentCredentials(ctx, 30*time.Second) }}, {"gateway.ui_usage", func(ctx context.Context) { gateway.runUIUsagePrune(ctx, time.Hour) }}, {"gateway.crew", gateway.crewService.Run}, {"gateway.crew_wakes", gateway.crewWakes.Run}, {"gateway.crew_relay", func(ctx context.Context) { gateway.crewRuntime().RunRelay(ctx, 3*time.Second) }}}
 	if settings := options.AgentSettings; settings != nil {

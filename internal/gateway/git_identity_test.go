@@ -20,11 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestGitIdentityRemoteKey(t *testing.T) {
@@ -269,7 +268,7 @@ func TestGitHubIdentityOrganizationAndSSHRemotes(t *testing.T) {
 		if args[0] == "other" {
 			want = "git@code.example:company/repo.git"
 		}
-		if got, err := gitLineEnv(ctx, dir, env, append([]string{"remote", "get-url"}, args...)...); err != nil || got != want {
+		if got, err := network.GitLineEnv(ctx, dir, env, append([]string{"remote", "get-url"}, args...)...); err != nil || got != want {
 			t.Fatalf("git remote %v = %q, want %q (%v)", args, got, want, err)
 		}
 	}

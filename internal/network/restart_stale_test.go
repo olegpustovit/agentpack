@@ -133,7 +133,7 @@ func TestPackageChangesRestartOnlyAffectedRunningModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return RestartStaleSessions(ctx, home, service, root, sessions)
+		return RestartStaleSessions(ctx, home, &service, root, sessions)
 	}
 	reloads, err := restart()
 	if err != nil || len(reloads) != 1 || defaultRestarts.Load() != 0 || unrecordedRestarts.Load() != 1 {

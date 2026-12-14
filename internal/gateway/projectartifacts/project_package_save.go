@@ -229,7 +229,7 @@ func (g *Service) writeProjectArtifactError(w http.ResponseWriter, r *http.Reque
 	switch {
 	case errors.As(err, &integrity), errors.Is(err, registry.ErrSavedIntegrity):
 		artifactError(w, r, 409, "integrity_error", "A package failed content verification.")
-	case errors.Is(err, g.host.ReloadError):
+	case errors.Is(err, ErrProjectReload):
 		artifactError(w, r, 503, "reload_failed", "The dependency was installed. A session could not reload.")
 	case errors.Is(err, errUnknownArtifactFolder):
 		artifactError(w, r, 404, "unknown_folder", "Choose a known project checkout.")

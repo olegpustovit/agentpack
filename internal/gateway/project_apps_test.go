@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -66,7 +66,7 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT incarnation FROM users WHERE email=?", testBrowserEmail).Scan(&accountID); err != nil {
 		t.Fatal(err)
 	}
-	key, root, _, err := packIdentity(ctx, g.store, checkout)
+	key, root, _, err := projectartifacts.PackIdentity(ctx, g.store, checkout)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -238,7 +238,7 @@ type Reload struct {
 // project) whose environment differs from the one they launched with: a chat at its next idle
 // moment, a terminal once its agent is idle. Each is staged and validated before any restarts.
 // sessions are this node's live sessions (Sessions or SessionsIn).
-func RestartStaleSessions(ctx context.Context, home string, service packSync.Service, definitionRoot string, sessions []session.SessionInfo) ([]Reload, error) {
+func RestartStaleSessions(ctx context.Context, home string, service *packSync.Service, definitionRoot string, sessions []session.SessionInfo) ([]Reload, error) {
 	if len(sessions) == 0 {
 		return nil, nil
 	}
@@ -291,6 +291,10 @@ func RestartStaleSessions(ctx context.Context, home string, service packSync.Ser
 			recorded.Digest = ""
 		}
 		before = append(before, packSync.RunningEnvironment{SessionID: info.ID, DefinitionRoot: next, Workspace: info.Directory, Mode: info.Mode, Target: target, Digest: recorded.Digest})
+	}
+	if service == nil {
+		defaultService := packSync.NewService()
+		service = &defaultService
 	}
 	changed, err := service.ChangedEnvironments(ctx, before)
 	if err != nil {

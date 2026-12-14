@@ -121,7 +121,7 @@ func (g *Service) serveProjectApps(w http.ResponseWriter, r *http.Request) {
 	}
 	if !instanceOnly {
 		if g.library != nil {
-			if err := g.host.PromotePack(ctx, project.key, project.checkout); err != nil {
+			if err := g.promoteLocalPack(ctx, project.key, project.checkout); err != nil {
 				appFailure(w, r, 409, "Cannot update project identity")
 				return
 			}
@@ -217,7 +217,7 @@ func (g *Service) resolveAppProject(ctx context.Context, directory string) (appP
 	if err != nil || !info.IsDir() {
 		return appProject{}, errors.New("Checkout unavailable")
 	}
-	key, checkout, repo, err := g.host.IdentifyProject(ctx, directory)
+	key, checkout, repo, err := PackIdentity(ctx, g.store, directory)
 	if err != nil || key == "" {
 		return appProject{}, errors.New("Cannot identify project")
 	}
@@ -341,7 +341,7 @@ func (g *Service) listProjectApps(w http.ResponseWriter, r *http.Request, p appP
 		branch, ok := branches[a.Directory]
 		if !ok {
 			if !p.offline {
-				branch, _ = g.gitLine(ctx, a.Directory, "rev-parse", "--abbrev-ref", "HEAD")
+				branch, _ = network.GitLine(ctx, a.Directory, "rev-parse", "--abbrev-ref", "HEAD")
 			}
 			if branch == "" || branch == "HEAD" {
 				branch = filepath.Base(a.Directory)
@@ -531,7 +531,7 @@ func (g *Service) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 		return
 	}
 	worktree := ""
-	if g.host.IsLinkedCheckout(ctx, p.checkout) {
+	if linkedAppCheckout(ctx, p.checkout) {
 		worktree = filepath.Base(p.checkout)
 	}
 	launch := network.AppLaunch{RunID: network.NewSessionID(), Checkout: p.checkout, FolderID: p.folderID, Spec: spec, Worktree: worktree, SkipPrepare: in.Restart, Plain: make(map[string]string)}
@@ -832,4 +832,9 @@ func (g *Service) AgentEnvironment(ctx context.Context, info session.SessionInfo
 	}
 	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
 	return values, err
+}
+
+func linkedAppCheckout(ctx context.Context, checkout string) bool {
+	entries, err := network.ListWorktrees(ctx, checkout)
+	return err == nil && len(entries) > 0 && filepath.Clean(entries[0].Path) != checkout
 }

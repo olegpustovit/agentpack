@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
@@ -33,7 +34,7 @@ func (runner Runner) restartStaleSessions(ctx context.Context, definitionRoot st
 	if err != nil {
 		return err
 	}
-	reloads, err := network.RestartStaleSessions(ctx, home, runner.Service, definitionRoot, sessions)
+	reloads, err := network.RestartStaleSessions(ctx, home, &runner.Service, definitionRoot, sessions)
 	for _, reload := range reloads {
 		when := "restarting"
 		if reload.Deferred {
@@ -101,7 +102,7 @@ func (runner Runner) changeNetworkProject(ctx context.Context, directory string,
 	if err != nil {
 		return err
 	}
-	definition, err := gateway.EditLocalProjectPack(ctx, home, directory, packContext.DefinitionRoot, install, change)
+	definition, err := projectartifacts.EditLocalProjectPack(ctx, home, directory, packContext.DefinitionRoot, install, change)
 	if err != nil {
 		return err
 	}
@@ -117,7 +118,7 @@ func (runner Runner) changeNetworkProject(ctx context.Context, directory string,
 	}
 	reloadErr := reload(ctx, definition)
 	if reloadErr != nil {
-		reloadErr = errors.Join(gateway.ErrProjectReload, reloadErr)
+		reloadErr = errors.Join(projectartifacts.ErrProjectReload, reloadErr)
 	}
 	return errors.Join(captureErr, reloadErr)
 }

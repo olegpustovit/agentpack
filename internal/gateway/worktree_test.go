@@ -49,7 +49,7 @@ func emptyGitRepo(t *testing.T) string {
 
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	out, err := runGit(context.Background(), gitTimeout, dir, args...)
+	out, err := network.RunGit(context.Background(), network.GitTimeout, dir, args...)
 	if err != nil {
 		t.Fatalf("git %v: %v", args, err)
 	}
@@ -417,7 +417,7 @@ func TestClientChatClaimPreparesWorktreeOnce(t *testing.T) {
 		prepared.ID != provisional.ID || prepared.Directory == main || prepared.WorktreeOf != main {
 		t.Fatalf("worktree claim retry = %d %s", replay.Code, replay.Body.String())
 	}
-	records, err := listWorktrees(t.Context(), main)
+	records, err := network.ListWorktrees(t.Context(), main)
 	if err != nil || len(records) != 2 {
 		t.Fatalf("expected main and one worktree, got %+v (%v)", records, err)
 	}
@@ -431,7 +431,7 @@ func TestClientLaunchRefusesUnusableWorktree(t *testing.T) {
 	git(t, main, "switch", "main")
 	write(t, filepath.Join(main, "README.md"), "main branch\n")
 	git(t, main, "commit", "-am", "change from main")
-	if _, err := runGit(t.Context(), gitTimeout, main, "merge", "other"); err == nil {
+	if _, err := network.RunGit(t.Context(), network.GitTimeout, main, "merge", "other"); err == nil {
 		t.Fatal("expected a conflicting merge")
 	}
 	before := git(t, main, "ls-files", "--unmerged")

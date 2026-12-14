@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"context"
@@ -45,7 +45,7 @@ type packRefusal string
 
 func (e packRefusal) Error() string { return string(e) }
 
-func packIdentity(ctx context.Context, db *state.Store, directory string) (key, checkout, definition string, err error) {
+func PackIdentity(ctx context.Context, db *state.Store, directory string) (key, checkout, definition string, err error) {
 	directory, err = filepath.EvalSymlinks(directory)
 	if err != nil {
 		return
@@ -60,7 +60,7 @@ func packIdentity(ctx context.Context, db *state.Store, directory string) (key, 
 	return
 }
 
-func packHead(library *registry.Store, id string) (registry.Agentpack, registry.Revision, error) {
+func PackHead(library *registry.Store, id string) (registry.Agentpack, registry.Revision, error) {
 	pack, revisions, err := library.Get(id)
 	if errors.Is(err, registry.ErrNotFound) {
 		return pack, registry.Revision{}, nil
@@ -79,7 +79,7 @@ func packHead(library *registry.Store, id string) (registry.Agentpack, registry.
 	return pack, registry.Revision{}, registry.ErrNotFound
 }
 
-func packState(ctx context.Context, library *registry.Store, home, key, directory string) (PackState, error) {
+func ReadPackState(ctx context.Context, library *registry.Store, home, key, directory string) (PackState, error) {
 	_, repo := paths.CheckoutDefinition(directory)
 	result := PackState{Location: "none", State: "none"}
 	if repo != "" {
@@ -105,7 +105,7 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 		if root == "" {
 			root = directory
 		}
-		_, head, err := packHead(library, registry.KeyedProjectID(key))
+		_, head, err := PackHead(library, registry.KeyedProjectID(key))
 		if err != nil {
 			return result, err
 		}
@@ -113,7 +113,7 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 		return result, err
 	}
 	result.Location, result.AgentpackID = row.Location, row.AgentpackID
-	pack, head, err := packHead(library, row.AgentpackID)
+	pack, head, err := PackHead(library, row.AgentpackID)
 	if err != nil {
 		return result, err
 	}
@@ -155,23 +155,23 @@ func packState(ctx context.Context, library *registry.Store, home, key, director
 	return result, nil
 }
 
-func (g *Gateway) projectPackState(ctx context.Context, key, directory string) PackState {
-	if g.options.Library.Store != nil {
+func (g *Service) ProjectPackState(ctx context.Context, key, directory string) PackState {
+	if g.library != nil {
 		if err := g.promoteLocalPack(ctx, key, directory); err != nil {
-			recordPackError(ctx, "promote local pack", err)
+			RecordPackError(ctx, "promote local pack", err)
 		}
 	}
-	result, err := packState(ctx, g.options.Library.Store, g.options.Home, key, directory)
+	result, err := ReadPackState(ctx, g.library, g.home, key, directory)
 	if err == nil && result.Location != "none" && (result.Location != "agentpack" || result.DefinitionRoot != "") {
-		err = network.BindFoldedPackCheckout(g.options.Home, key, directory)
+		err = network.BindFoldedPackCheckout(g.home, key, directory)
 	}
 	if err != nil {
-		recordPackError(ctx, "read pack", err)
+		RecordPackError(ctx, "read pack", err)
 	}
 	return result
 }
 
-func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []string {
+func (g *Service) packCheckouts(ctx context.Context, key, directory string) []string {
 	if key == "" {
 		return []string{directory}
 	}
@@ -179,7 +179,7 @@ func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []st
 	if recent, err := network.RecentIn(ctx, g.store.Reader); err == nil {
 		for _, info := range recent {
 			if info.Directory != directory && !paths.RequiresUserAccess(info.Directory) {
-				if current, _, _, _ := packIdentity(ctx, g.store, info.Directory); current == key {
+				if current, _, _, _ := PackIdentity(ctx, g.store, info.Directory); current == key {
 					candidates = append(candidates, info.Directory)
 				}
 			}
@@ -195,10 +195,10 @@ func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []st
 			continue
 		}
 		result = append(result, checkout)
-		if entries, err := listWorktrees(ctx, checkout); err == nil {
+		if entries, err := network.ListWorktrees(ctx, checkout); err == nil {
 			for _, entry := range entries {
-				if !slices.Contains(result, entry.path) && !paths.RequiresUserAccess(entry.path) {
-					result = append(result, entry.path)
+				if !slices.Contains(result, entry.Path) && !paths.RequiresUserAccess(entry.Path) {
+					result = append(result, entry.Path)
 				}
 			}
 		}
@@ -206,17 +206,17 @@ func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []st
 	return result
 }
 
-func (g *Gateway) bindPackCheckouts(ctx context.Context, key, directory string) error {
+func (g *Service) BindPackCheckouts(ctx context.Context, key, directory string) error {
 	var errs []error
 	for _, folder := range g.packCheckouts(ctx, key, directory) {
-		if err := network.BindFoldedPackCheckout(g.options.Home, key, folder); err != nil {
+		if err := network.BindFoldedPackCheckout(g.home, key, folder); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func capturePack(ctx context.Context, library *registry.Store, row state.ProjectPack, root, directory, parent string) (registry.Revision, error) {
+func CapturePack(ctx context.Context, library *registry.Store, row state.ProjectPack, root, directory, parent string) (registry.Revision, error) {
 	if _, err := (packSync.Service{}).LoadLock(root); err != nil {
 		return registry.Revision{}, err
 	}
@@ -279,14 +279,14 @@ func preservePackEdits(ctx context.Context, library *registry.Store, row state.P
 	if parent == "" {
 		return "", packRefusal("The environment changed without a recorded materialized revision")
 	}
-	revision, err := capturePack(ctx, library, row, root, root, parent)
+	revision, err := CapturePack(ctx, library, row, root, root, parent)
 	if err != nil {
 		return "", err
 	}
 	return revision.ID, markPackMaterialized(library, root, revision)
 }
 
-func writePackRevision(library *registry.Store, root string, revision registry.Revision) error {
+func WritePackRevision(library *registry.Store, root string, revision registry.Revision) error {
 	parent, clean, err := materializedPack(root)
 	if err != nil {
 		return err
@@ -306,7 +306,7 @@ func writePackRevision(library *registry.Store, root string, revision registry.R
 	return markPackMaterialized(library, root, revision)
 }
 
-func (g *Gateway) serveProjectPack(w http.ResponseWriter, r *http.Request) {
+func (g *Service) serveProjectPack(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var input PackAction
 	if !network.ReadJSON(w, r, &input) {
@@ -316,15 +316,15 @@ func (g *Gateway) serveProjectPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor, _ := session.ActorFrom(ctx)
-	if input.Key == "" || !filepath.IsAbs(input.Directory) || !g.startableDirectory(ctx, actor, input.Directory) {
+	if input.Key == "" || !filepath.IsAbs(input.Directory) || !g.host.StartableDirectory(ctx, actor, input.Directory) {
 		err := errors.New("choose a checkout from this node")
 		if event := obs.From(ctx); event != nil {
 			event.Fail(err)
 		}
-		badRequest(w, err.Error())
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	pack, err := g.movePack(ctx, input)
+	pack, err := g.MovePack(ctx, input)
 	if err != nil {
 		if event := obs.From(ctx); event != nil {
 			event.Fail(packFailure(err))
@@ -343,12 +343,12 @@ func (g *Gateway) serveProjectPack(w http.ResponseWriter, r *http.Request) {
 	network.WriteJSON(w, map[string]PackState{"pack": pack})
 }
 
-func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, error) {
-	library := g.options.Library.Store
+func (g *Service) MovePack(ctx context.Context, input PackAction) (PackState, error) {
+	library := g.library
 	if library == nil {
 		return PackState{}, packRefusal("Library unavailable")
 	}
-	key, checkout, repo, err := packIdentity(ctx, g.store, input.Directory)
+	key, checkout, repo, err := PackIdentity(ctx, g.store, input.Directory)
 	if err != nil {
 		return PackState{}, err
 	}
@@ -369,7 +369,7 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 		if eject.Directory != checkout {
 			continue
 		}
-		if err := g.recoverPackEject(ctx, eject); err != nil {
+		if err := g.RecoverPackEject(ctx, eject); err != nil {
 			return PackState{}, err
 		}
 		_, repo = paths.CheckoutDefinition(checkout)
@@ -382,11 +382,11 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 		if fold.Directory != checkout {
 			continue
 		}
-		if err := g.recoverPackFold(ctx, fold); err != nil {
+		if err := g.RecoverPackFold(ctx, fold); err != nil {
 			return PackState{}, err
 		}
 		if input.Action == "fold" || input.Action == "fold_again" {
-			return packState(ctx, library, g.options.Home, key, checkout)
+			return ReadPackState(ctx, library, g.home, key, checkout)
 		}
 		_, repo = paths.CheckoutDefinition(checkout)
 		break
@@ -394,7 +394,7 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	if repo != "" && repo != checkout {
 		return PackState{}, packRefusal("The pack must be at the checkout root")
 	}
-	root := paths.FoldedPackRoot(g.options.Home, key)
+	root := paths.FoldedPackRoot(g.home, key)
 	if err := paths.EnsurePrivateDirectory(root); err != nil {
 		return PackState{}, err
 	}
@@ -420,7 +420,7 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 			return PackState{}, err
 		}
 	}
-	pack, head, err := packHead(library, row.AgentpackID)
+	pack, head, err := PackHead(library, row.AgentpackID)
 	if err != nil {
 		return PackState{}, err
 	}
@@ -470,26 +470,26 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 			if _, err := (packSync.Service{}).LoadLock(checkout); err != nil {
 				return PackState{}, err
 			}
-			if _, err := gitLine(ctx, checkout, "rm", "-n", "--", paths.ManifestName, paths.LockfileName); err != nil {
+			if _, err := network.GitLine(ctx, checkout, "rm", "-n", "--", paths.ManifestName, paths.LockfileName); err != nil {
 				return PackState{}, err
 			}
 			if err := library.BeginPackFold(fold, registry.Revision{}); err != nil {
 				return PackState{}, err
 			}
 		}
-		revision, err := capturePack(ctx, library, row, checkout, checkout, head.ID)
+		revision, err := CapturePack(ctx, library, row, checkout, checkout, head.ID)
 		if err != nil {
 			return PackState{}, err
 		}
 		if input.Action == "use_repo" {
-			if err := writePackRevision(library, root, revision); err != nil {
+			if err := WritePackRevision(library, root, revision); err != nil {
 				return PackState{}, err
 			}
 			row.Location = "repo"
 			if err := g.putPackWithApps(ctx, row, root); err != nil {
 				return PackState{}, err
 			}
-			if err := g.bindPackCheckouts(ctx, key, checkout); err != nil {
+			if err := g.BindPackCheckouts(ctx, key, checkout); err != nil {
 				return PackState{}, err
 			}
 		} else {
@@ -511,11 +511,11 @@ func (g *Gateway) movePack(ctx context.Context, input PackAction) (PackState, er
 	if err := g.reloadPack(ctx, root, checkout); err != nil {
 		return PackState{}, err
 	}
-	return packState(ctx, library, g.options.Home, key, checkout)
+	return ReadPackState(ctx, library, g.home, key, checkout)
 }
 
-func (g *Gateway) finishPackFold(ctx context.Context, fold registry.PackFold, row state.ProjectPack, revision registry.Revision) error {
-	root := paths.FoldedPackRoot(g.options.Home, fold.Key)
+func (g *Service) finishPackFold(ctx context.Context, fold registry.PackFold, row state.ProjectPack, revision registry.Revision) error {
+	root := paths.FoldedPackRoot(g.home, fold.Key)
 	parent, clean, err := materializedPack(root)
 	if err != nil {
 		return err
@@ -524,33 +524,33 @@ func (g *Gateway) finishPackFold(ctx context.Context, fold registry.PackFold, ro
 		return fmt.Errorf("Restore the materialized pack before retrying the interrupted fold (%w)", registry.ErrPreviewChanged)
 	}
 	published := row.Location == "agentpack" && parent == revision.ID
-	if _, err := g.options.Library.Store.CheckPackFold(fold, published); err != nil {
+	if _, err := g.library.CheckPackFold(fold, published); err != nil {
 		return err
 	}
-	_, head, err := packHead(g.options.Library.Store, row.AgentpackID)
+	_, head, err := PackHead(g.library, row.AgentpackID)
 	if err != nil {
 		return err
 	}
 	if head.ID != revision.ID {
 		return fmt.Errorf("The Library head changed during the interrupted fold (%w)", registry.ErrPreviewChanged)
 	}
-	if err := writePackRevision(g.options.Library.Store, root, revision); err != nil {
+	if err := WritePackRevision(g.library, root, revision); err != nil {
 		return err
 	}
 	row.Location = "agentpack"
 	if err := g.putPackWithApps(ctx, row, root); err != nil {
 		return err
 	}
-	if err := g.bindPackCheckouts(ctx, fold.Key, fold.Directory); err != nil {
+	if err := g.BindPackCheckouts(ctx, fold.Key, fold.Directory); err != nil {
 		return err
 	}
-	return g.options.Library.Store.FinishPackFold(fold, func() error {
-		_, err := gitLine(ctx, fold.Directory, "rm", "--ignore-unmatch", "--", paths.ManifestName, paths.LockfileName)
+	return g.library.FinishPackFold(fold, func() error {
+		_, err := network.GitLine(ctx, fold.Directory, "rm", "--ignore-unmatch", "--", paths.ManifestName, paths.LockfileName)
 		return err
 	})
 }
 
-func recordPackError(ctx context.Context, operation string, err error) {
+func RecordPackError(ctx context.Context, operation string, err error) {
 	_, event := obs.Start(ctx, "gateway.project_pack", operation)
 	event.Fail(packFailure(err))
 	event.End()
@@ -563,8 +563,8 @@ func LocalProjectPack(ctx context.Context, home, directory, action string) (key 
 		return "", pack, nil, err
 	}
 	defer library.Close()
-	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
-	key, _, _, err = packIdentity(ctx, g.store, directory)
+	g := New(home, library.StateStore(), library, Host{})
+	key, _, _, err = PackIdentity(ctx, g.store, directory)
 	if err != nil {
 		return key, pack, nil, err
 	}
@@ -572,9 +572,9 @@ func LocalProjectPack(ctx context.Context, home, directory, action string) (key 
 		return key, pack, nil, err
 	}
 	if action != "" {
-		pack, err = g.movePack(ctx, PackAction{Key: key, Directory: directory, Action: action})
+		pack, err = g.MovePack(ctx, PackAction{Key: key, Directory: directory, Action: action})
 	} else {
-		pack, err = packState(ctx, library, home, key, directory)
+		pack, err = ReadPackState(ctx, library, home, key, directory)
 	}
 	if err == nil {
 		checkouts = g.packCheckouts(ctx, key, directory)
@@ -582,13 +582,13 @@ func LocalProjectPack(ctx context.Context, home, directory, action string) (key 
 	return key, pack, checkouts, err
 }
 
-func (g *Gateway) reloadPack(ctx context.Context, roots ...string) error {
-	sessions, err := network.SessionsIn(ctx, g.store.Reader, g.options.Home)
+func (g *Service) reloadPack(ctx context.Context, roots ...string) error {
+	sessions, err := network.SessionsIn(ctx, g.store.Reader, g.home)
 	if err != nil {
 		return err
 	}
 	for _, root := range roots {
-		if _, err := network.RestartStaleSessions(ctx, g.options.Home, packSync.NewService(), root, sessions); err != nil {
+		if _, err := network.RestartStaleSessions(ctx, g.home, nil, root, sessions); err != nil {
 			return errors.Join(ErrProjectReload, err)
 		}
 	}
@@ -616,8 +616,8 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 		return definition, err
 	}
 	defer library.Close()
-	g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
-	key, checkout, repo, err := packIdentity(ctx, g.store, directory)
+	g := New(home, library.StateStore(), library, Host{})
+	key, checkout, repo, err := PackIdentity(ctx, g.store, directory)
 	if err != nil {
 		return definition, err
 	}
@@ -687,7 +687,7 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 	if definition != root {
 		parent = ""
 	}
-	revision, err := capturePack(held, library, row, definition, checkout, parent)
+	revision, err := CapturePack(held, library, row, definition, checkout, parent)
 	if err != nil {
 		return definition, errors.Join(err, rollback())
 	}
@@ -698,14 +698,14 @@ func EditLocalProjectPack(ctx context.Context, home, directory, definition strin
 		}
 	} else {
 		row.Location = "repo"
-		if err := writePackRevision(library, root, revision); err != nil {
+		if err := WritePackRevision(library, root, revision); err != nil {
 			return definition, err
 		}
 	}
 	if err := g.store.PutProjectPack(held, row); err != nil {
 		return definition, err
 	}
-	return definition, g.bindPackCheckouts(held, key, checkout)
+	return definition, g.BindPackCheckouts(held, key, checkout)
 }
 
 func editPackDefinition(ctx context.Context, root string, change func(context.Context, string) error) error {
@@ -736,7 +736,7 @@ func appPackPreview(directory, location, head string, config manifest.AppConfig)
 	return registry.PackDigest(directory, fmt.Sprintf("pack:%s:%s:%x", location, head, sha256.Sum256(data)))
 }
 
-func (g *Gateway) putPackWithApps(ctx context.Context, row state.ProjectPack, root string) error {
+func (g *Service) putPackWithApps(ctx context.Context, row state.ProjectPack, root string) error {
 	definition, err := manifest.Load(root)
 	if err != nil {
 		return err
@@ -747,12 +747,12 @@ func (g *Gateway) putPackWithApps(ctx context.Context, row state.ProjectPack, ro
 	return g.store.PutProjectPackWithApps(ctx, row, definition.AppConfig)
 }
 
-func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, checkout string) (registry.Revision, error) {
+func (g *Service) initAppPack(ctx context.Context, row state.ProjectPack, root, checkout string) (registry.Revision, error) {
 	if err := packSync.InitializeMissingDefinition(root, row.Name, "0.0.1"); err != nil {
 		return registry.Revision{}, err
 	}
-	library := g.options.Library.Store
-	head, err := capturePack(ctx, library, row, root, checkout, "")
+	library := g.library
+	head, err := CapturePack(ctx, library, row, root, checkout, "")
 	if err != nil {
 		return head, err
 	}
@@ -763,9 +763,9 @@ func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, 
 	return head, g.store.PutProjectPack(ctx, row)
 }
 
-func (g *Gateway) publishArtifactPack(ctx context.Context, row state.ProjectPack, root, checkout, parent string) error {
-	library := g.options.Library.Store
-	pack, head, err := packHead(library, row.AgentpackID)
+func (g *Service) publishArtifactPack(ctx context.Context, row state.ProjectPack, root, checkout, parent string) error {
+	library := g.library
+	pack, head, err := PackHead(library, row.AgentpackID)
 	if err != nil {
 		return err
 	}
@@ -779,7 +779,7 @@ func (g *Gateway) publishArtifactPack(ctx context.Context, row state.ProjectPack
 		}
 		parent = head.ID
 	}
-	revision, err := capturePack(ctx, library, row, root, checkout, parent)
+	revision, err := CapturePack(ctx, library, row, root, checkout, parent)
 	if err != nil {
 		return err
 	}
@@ -790,5 +790,16 @@ func (g *Gateway) publishArtifactPack(ctx context.Context, row state.ProjectPack
 	if err := g.store.PutProjectPack(ctx, row); err != nil {
 		return err
 	}
-	return network.BindFoldedPackCheckout(g.options.Home, row.Key, checkout)
+	return network.BindFoldedPackCheckout(g.home, row.Key, checkout)
+}
+
+var ErrProjectReload = errors.New("project settings saved, but a session could not reload")
+
+func (g *Service) foldedParent(root, id string) (string, bool, error) {
+	pack, head, err := PackHead(g.library, id)
+	if err != nil || len(pack.Heads) > 1 {
+		return "", false, err
+	}
+	parent, clean, err := materializedPack(root)
+	return parent, clean && head.ID == parent, err
 }

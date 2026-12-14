@@ -407,7 +407,7 @@ func (g *Gateway) replicationApplied(ctx context.Context, tables map[string]bool
 		return
 	}
 	if library := g.options.Library.Store; library != nil && slices.ContainsFunc(slices.Collect(maps.Keys(tables)), func(table string) bool { return strings.HasPrefix(table, "registry_") }) {
-		g.reconcileProjectPacks(ctx)
+		g.projectsService().ReconcileProjectPacks(ctx)
 		err := library.MergeHeads()
 		if err == nil {
 			_, err = library.CollectGarbage()
@@ -419,7 +419,7 @@ func (g *Gateway) replicationApplied(ctx context.Context, tables map[string]bool
 		}
 	}
 	if tables["project_packs"] || tables["registry_heads"] || tables["registry_objects"] {
-		g.reconcileProjectPacks(ctx)
+		g.projectsService().ReconcileProjectPacks(ctx)
 	}
 	g.credentialsChanged()
 	if tables["agent_credentials"] {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -203,7 +204,7 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 			}
 			root := checkout
 			if folded {
-				key, _, _, err := packIdentity(ctx, g.store, checkout)
+				key, _, _, err := projectartifacts.PackIdentity(ctx, g.store, checkout)
 				if err != nil {
 					t.Fatal(err)
 				}

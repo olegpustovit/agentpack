@@ -166,7 +166,7 @@ func fileIs(t *testing.T, path, want string) {
 
 func refExists(t *testing.T, repo, ref string) bool {
 	t.Helper()
-	_, err := gitLine(t.Context(), repo, "rev-parse", "-q", "--verify", ref)
+	_, err := network.GitLine(t.Context(), repo, "rev-parse", "-q", "--verify", ref)
 	return err == nil
 }
 
@@ -396,7 +396,7 @@ func TestMoveClonesFromTheSourceBundleWhenGitHubIsUnavailable(t *testing.T) {
 func TestMoveBundleCarriesCommittedAndUncommittedLFSObjects(t *testing.T) {
 	p := newMovePair(t)
 	main := gitRepo(t)
-	if _, err := runGit(t.Context(), gitTimeout, main, "lfs", "version"); err != nil {
+	if _, err := network.RunGit(t.Context(), network.GitTimeout, main, "lfs", "version"); err != nil {
 		t.Skip("git lfs is not installed")
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
@@ -657,7 +657,7 @@ func TestCleanMoveRefsDeletesOnlyDayOldOnes(t *testing.T) {
 	tree := git(t, main, "rev-parse", "HEAD^{tree}")
 	head := git(t, main, "rev-parse", "HEAD")
 	commit := func(date string) string {
-		out, err := runGitEnv(t.Context(), gitTimeout, main, []string{"GIT_COMMITTER_DATE=" + date}, "commit-tree", tree, "-p", head, "-m", "agentpack")
+		out, err := network.RunGitEnv(t.Context(), network.GitTimeout, main, []string{"GIT_COMMITTER_DATE=" + date}, "commit-tree", tree, "-p", head, "-m", "agentpack")
 		if err != nil {
 			t.Fatal(err)
 		}

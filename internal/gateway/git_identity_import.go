@@ -13,12 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -49,7 +48,7 @@ func (g *Gateway) scanGitIdentities(w http.ResponseWriter, r *http.Request, _ st
 	}
 	out := scannedGitIdentity{Keys: []scannedGitSSHKey{}}
 	readConfig := func(key string) string {
-		value, err := gitLine(ctx, home, "config", "--global", "--get", key)
+		value, err := network.GitLine(ctx, home, "config", "--global", "--get", key)
 		if err != nil {
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 1 {

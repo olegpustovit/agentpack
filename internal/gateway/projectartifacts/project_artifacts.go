@@ -55,7 +55,7 @@ func (g *Service) serveProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 	}
 	repoDefinition := definition
 	if definition == "" {
-		key, err := g.host.PackIdentity(ctx, checkout)
+		key, _, _, err := PackIdentity(ctx, g.store, checkout)
 		if err != nil {
 			g.host.Fail(w, r, errors.New("locate effective project pack"))
 			return

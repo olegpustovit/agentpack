@@ -21,14 +21,13 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/sync/errgroup"
 )
 
 type ResolvedGitIdentity struct {
@@ -255,7 +254,7 @@ func githubRemoteKey(ctx context.Context, origin string, identities []state.GitI
 }
 
 func gitIdentityOrigin(ctx context.Context, dir string) string {
-	origin, _ := gitLine(ctx, dir, "config", "--local", "--get", "remote.origin.url")
+	origin, _ := network.GitLine(ctx, dir, "config", "--local", "--get", "remote.origin.url")
 	return origin
 }
 
@@ -402,7 +401,7 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 			resolved.Remote = remote
 		}
 		if details {
-			resolved.RepoEmail, _ = gitLine(ctx, info.Directory, "config", "--local", "--get", "user.email")
+			resolved.RepoEmail, _ = network.GitLine(ctx, info.Directory, "config", "--local", "--get", "user.email")
 			if !validGitIdentityEmail(resolved.RepoEmail) {
 				resolved.RepoEmail = ""
 			}
@@ -513,7 +512,7 @@ func gitIdentityEnv(ctx context.Context, home, directory, remote string, identit
 			if strings.HasPrefix(remote, "github.com/") {
 				knownPrefix = gitHubSSHPrefix.FindString(rawOrigin)
 			}
-			out, _ := gitLine(ctx, directory, "config", "--null", "--local", "--get-regexp", `^remote\..*\.(url|pushurl)$`)
+			out, _ := network.GitLine(ctx, directory, "config", "--null", "--local", "--get-regexp", `^remote\..*\.(url|pushurl)$`)
 			for line := range strings.SplitSeq(out, "\x00") {
 				_, origin, _ := strings.Cut(line, "\n")
 				prefix := gitHubSSHPrefix.FindString(strings.TrimSpace(origin))
