@@ -34,6 +34,11 @@ suite.
 `make db-qualification` run passed with the freshly built native DB, then with
 the Go backend forced.
 
+Rollback was verified after the original store closed. Shut down the local
+gateway and workers that use `state.db` before restarting with
+`AGENTPACK_IMPL_DB=go`. An overlapping native and Go open reproduced a SQLite
+locking-protocol error. This restriction is per database file.
+
 ```sh
 AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 GOMAXPROCS=2 \
   go test -count=1 -json ./internal/gateway
