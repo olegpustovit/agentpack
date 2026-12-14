@@ -14,7 +14,8 @@ const vaultSealFormat = 1
 var errVaultWriteFence = errors.New("sealed credential write requires a mesh write fence")
 
 type vaultStorage struct {
-	writeFence func(context.Context, native.SecretCapability, func() error) error
+	probeReaders vaultReaderProbe
+	writeFence   func(context.Context, native.SecretCapability, func() error) error
 }
 
 type vaultEnvelope struct {

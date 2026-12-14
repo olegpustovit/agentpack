@@ -75,10 +75,10 @@ existing tombstone and binding cleanup.
 Set AGENTPACK_STAGE_VAULT_READINESS=1 in the gateway process to advertise its
 sealed reader after loading the local key. The verified tailnet /peer response
 adds optional vault_secrets with version (currently 1) and key_id (the lowercase
-hex envelope key ID), plus reader_revision (currently 2 for MCP, agent sign-ins,
-and Git identities). Peers from the earlier MCP-only staging build omit
-reader_revision. The readiness check excludes those peers for the full Vault
-record set, even when their envelope version and key ID match.
+hex envelope key ID), plus reader_revision (currently 3 for all three Vault
+readers and guarded history serving). MCP-only peers omit reader_revision.
+Revision-2 peers can read all three record types but serve without the history
+guard. Readiness requires revision 3 even when the envelope and key ID match.
 The setting affects advertisement and readiness. Go rollback reads use the
 same local key file regardless of this setting.
 
@@ -101,13 +101,16 @@ have revoked the saved token.
 
 Activation requires an authoritative membership fence shared by enrollment,
 sealed writers, and replication serving. A rotating refresh must acquire it
-before the provider request and hold it through the credential commit. A node
-that has ever held sealed history must check reader capability before serving
-that history to an enrolled peer. This must cover relays, origin logs, and
-delayed transfer chunks, even after the corresponding credential was deleted.
-Older gateways may still sync legacy state before activation. The staged check
-leaves enrollment, replication serving, and sealed writes on their existing
-production behavior.
+before the provider request and hold it through the credential commit.
+
+The log server checks the exact page or oversized batch snapshot for sealed
+records, including retained changes for deleted credentials and relayed origins.
+Before serving them, it probes the enrolled requester's verified tailnet identity
+for a matching reader revision, replication schema, envelope version, and key ID.
+Oversized chunks repeat this check. A refusal returns a conflict without changes,
+a transfer descriptor, or an advancing cursor. Legacy-only pages require no
+Vault capability. The serving guard is active independently of staging. Sealed
+production writes remain disabled until the membership fence exists.
 
 ## RustCrypto dependency exception
 

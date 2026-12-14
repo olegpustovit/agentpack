@@ -49,8 +49,8 @@ type Node struct {
 }
 
 // VaultReaderRevision identifies the implemented record readers independently
-// of the envelope cipher version. Older staged peers read MCP records only.
-const VaultReaderRevision = 2
+// of the envelope cipher version. Revision 3 also requires guarded history serving.
+const VaultReaderRevision = 3
 
 type VaultReaderCapability struct {
 	native.SecretCapability

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -55,8 +56,20 @@ func (c SecretCodec) Seal(record SecretRecord, key *[32]byte, plaintext []byte) 
 	return aead.Seal(append(header[:], nonce[:]...), nonce[:], plaintext, aad), nil
 }
 
+func validSecretEnvelope(envelope []byte) bool {
+	return len(envelope) >= secretHeaderSize+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead && envelope[0] == secretFormatVersion
+}
+
+// SealedSecretCapability identifies the reader needed for an envelope, without opening it.
+func SealedSecretCapability(envelope []byte) (SecretCapability, error) {
+	if !validSecretEnvelope(envelope) {
+		return SecretCapability{}, errors.New("invalid sealed secret envelope")
+	}
+	return SecretCapability{Version: envelope[0], KeyID: hex.EncodeToString(envelope[1:secretHeaderSize])}, nil
+}
+
 func (c SecretCodec) Open(record SecretRecord, key *[32]byte, envelope []byte) ([]byte, error) {
-	if len(envelope) < secretHeaderSize+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || envelope[0] != secretFormatVersion {
+	if !validSecretEnvelope(envelope) {
 		return nil, errors.New("invalid sealed secret envelope")
 	}
 	header, aad, err := secretContext(record, key)

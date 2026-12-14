@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -23,6 +24,7 @@ import (
 const syncChunkSize = syncPageLimit*3/4 - 2048 // JSON base64 and envelope must fit the page limit.
 
 type stateTransfer struct {
+	reader  native.SecretCapability
 	ID      string `json:"id"`
 	Size    int64  `json:"size"`
 	Hash    string `json:"sha256"`
@@ -64,6 +66,13 @@ func (g *Gateway) newStateTransfer(ctx context.Context, peer string, version int
 	if err := g.store.Replicator().WriteLogBatch(ctx, origin, version, io.MultiWriter(file, hash)); err != nil {
 		return nil, err
 	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	reader, err := vaultHistoryReader(file)
+	if err != nil {
+		return nil, err
+	}
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -75,7 +84,7 @@ func (g *Gateway) newStateTransfer(ctx context.Context, peer string, version int
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	transfer := &stateTransferFile{stateTransfer: stateTransfer{ID: network.RandomToken(), Size: info.Size(), Hash: hex.EncodeToString(hash.Sum(nil)), Version: version}, path: file.Name(), info: info, site: site, origin: origin, expires: time.Now().Add(2 * time.Minute)}
+	transfer := &stateTransferFile{stateTransfer: stateTransfer{reader: reader, ID: network.RandomToken(), Size: info.Size(), Hash: hex.EncodeToString(hash.Sum(nil)), Version: version}, path: file.Name(), info: info, site: site, origin: origin, expires: time.Now().Add(2 * time.Minute)}
 	if g.syncTransfers == nil {
 		g.syncTransfers = make(map[string]*stateTransferFile)
 	}
@@ -111,6 +120,13 @@ func (g *Gateway) serveStateTransfer(w http.ResponseWriter, r *http.Request, pee
 			}
 		}
 		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	if err := g.authorizeVaultHistory(r.Context(), peer, page.Transfer.reader); errors.Is(err, errVaultHistoryReader) {
+		refuseVaultHistory(w, r)
+		return
+	} else if err != nil {
+		fail(w, r, err)
 		return
 	}
 	network.WriteJSON(w, page)

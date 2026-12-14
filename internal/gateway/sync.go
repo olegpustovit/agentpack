@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -163,16 +164,28 @@ func (g *Gateway) serveOriginLog(w http.ResponseWriter, r *http.Request) {
 	page.Origin = origin
 	var rows json.RawMessage
 	rows, page.Next, err = replicator.LogPage(ctx, origin, after, budget)
+	var required native.SecretCapability
 	var oversized *state.ChangeVersionTooLargeError
 	if errors.As(err, &oversized) {
 		page.Next = oversized.Version
 		page.Transfer, err = g.newStateTransfer(ctx, peer, page.Next, origin)
+		if err == nil {
+			required = page.Transfer.reader
+		}
+	} else if err == nil {
+		required, err = vaultHistoryReader(bytes.NewReader(rows))
+	}
+	if err == nil {
+		err = g.authorizeVaultHistory(ctx, peer, required)
 	}
 	switch {
 	case errors.Is(err, state.ErrCursorAhead):
 		w.WriteHeader(http.StatusConflict)
 		page.Reset = true
 		network.WriteJSON(w, page)
+		return
+	case errors.Is(err, errVaultHistoryReader):
+		refuseVaultHistory(w, r)
 		return
 	case err != nil:
 		fail(w, r, err)

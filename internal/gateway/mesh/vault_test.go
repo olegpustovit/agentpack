@@ -59,7 +59,7 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 	wrong := native.MeshSecretCapability(&[32]byte{72}, true)
 	self := &Peer{ID: "self", UserID: 1}
 	status := Status{Self: self, Peer: map[string]*Peer{}}
-	for _, id := range []string{"ready", "legacy", "mcp-only", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "unenrolled"} {
+	for _, id := range []string{"ready", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "unenrolled"} {
 		status.Peer[id] = &Peer{ID: id, UserID: 1, Online: true, TailscaleIPs: []string{"100.64.10.2"}}
 	}
 	status.Peer["offline"].Online = false
@@ -73,6 +73,8 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 			answer.VaultSecrets = nil
 		case "mcp-only":
 			answer.VaultSecrets.ReaderRevision = 0
+		case "unguarded":
+			answer.VaultSecrets.ReaderRevision = 2
 		case "wrong-key":
 			answer.VaultSecrets.SecretCapability = wrong
 		case "wrong-schema":
@@ -85,7 +87,7 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 		return Probe{PeerHello: answer}, true
 	}
 	config := SharingConfig{Enabled: true}
-	enrolled := []string{"ready", "legacy", "mcp-only", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
+	enrolled := []string{"ready", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
 	verified, err := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe)
 	if err != nil || len(verified) != 2 || verified["ready"] != local || verified["wrong-key"] != wrong {
 		t.Fatalf("unexpected verified peer set: %v", err)
