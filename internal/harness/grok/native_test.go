@@ -3,9 +3,12 @@
 package grok
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -51,6 +54,64 @@ func TestNativePlansMatchGo(t *testing.T) {
 	for method, want := range map[string]string{"session/new": "profile", "session/load": "profile", "session/resume": "profile", "session/update": "unchanged"} {
 		if got := call(5, method); !slices.Equal(got, []string{want}) {
 			t.Fatalf("profile %s = %q, want %s", method, got, want)
+		}
+	}
+
+	goPlan := func(uint32, ...string) []string { return nil }
+	legacyPlan := func(op uint32, args ...string) []string {
+		if op >= 6 {
+			return nil
+		}
+		return call(op, args...)
+	}
+	frames := []struct {
+		op           uint32
+		line, native string
+	}{
+		{6, `{"jsonrpc":"2.0","id":66,"method":"x.ai/session/update","params":{"sessionId":"α","update":{"text":"hi\u0000there"}},"extra":true}`, "json"},
+		{6, `{"id":null,"method":"_x.ai/session_notification","params":{"nested":[]}}`, "json"},
+		{6, `{"method":"x.ai/session/update","params":null}`, "drop"},
+		{6, `{"method":"_x.ai/private"}`, "drop"},
+		{6, ` {"method":"x.ai/authenticate"} `, "unchanged"},
+		{6, `{"result":{}}`, "unchanged"},
+		{6, `{"method":`, "unsupported"},
+		{7, `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","_meta":{"modelId":"m","agentProfile":"old"}}}`, "json"},
+		{7, `{"method":"session/load","params":{"_meta":false}}`, "json"},
+		{7, `{"method":"session/resume","params":{}}`, "json"},
+		{7, ` {"method":"session/prompt","params":{}} `, "unchanged"},
+		{7, `{"method":"session/new","params":[]}`, "unchanged"},
+		{7, `{"method":"session/new","params":{"cwd":"\ud800"}}`, "unsupported"},
+	}
+	for _, fixture := range frames {
+		if got := call(fixture.op, fixture.line); fixture.native == "json" {
+			if len(got) != 1 || !json.Valid([]byte(got[0])) {
+				t.Fatalf("op %d did not return JSON: %q", fixture.op, got)
+			}
+		} else if fixture.native == "unsupported" {
+			if got != nil {
+				t.Fatalf("op %d accepted unsupported input: %q", fixture.op, got)
+			}
+		} else if !slices.Equal(got, []string{fixture.native}) {
+			t.Fatalf("op %d = %q, want %s", fixture.op, got, fixture.native)
+		}
+		frame := []byte(fixture.line)
+		apply := func(plan func(uint32, ...string) []string) []byte {
+			if fixture.op == 6 {
+				return adaptAgentFrame(frame, plan).Forward
+			}
+			return rewriteClientFrame(frame, plan)
+		}
+		want := apply(goPlan)
+		for _, plan := range []func(uint32, ...string) []string{call, legacyPlan} {
+			got := apply(plan)
+			if fixture.native == "json" {
+				var a, b any
+				if json.Unmarshal(got, &a) != nil || json.Unmarshal(want, &b) != nil || !reflect.DeepEqual(a, b) {
+					t.Fatalf("op %d parity mismatch: %s vs %s", fixture.op, got, want)
+				}
+			} else if (got == nil) != (want == nil) || !bytes.Equal(got, want) {
+				t.Fatalf("op %d parity mismatch: %#v vs %#v", fixture.op, got, want)
+			}
 		}
 	}
 

@@ -43,6 +43,9 @@ typedef struct {
            4 record get (sealed, key, aad). Capability bit 0 advertises 3/4.
            Key: 32 bytes. Nonce: 24 random bytes, unique per key.
            Sealed: nonce || ciphertext || tag. Record AAD must be nonempty.
+   Grok harness ops 6 and 7 take one ACP JSON frame and return unchanged,
+   drop (op 6 only), or a rewritten JSON object. Earlier operations remain
+   available. An unsupported frame follows the caller's Go fallback.
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif
