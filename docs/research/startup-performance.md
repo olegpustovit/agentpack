@@ -1065,3 +1065,13 @@ After the Linux staging snapshot landed, a second five-pair run compared
 | `BenchmarkCodexSetup/cold` | 18.968 ms | 18.193 ms |
 | `BenchmarkCodexSetup/warm` | 0.346 ms | 0.366 ms |
 | `BenchmarkCodexSetup/warm-packages` | 17.197 ms | 17.075 ms |
+
+A third five-pair run used candidate `4d3bd0d8` against the same forced-Go
+baseline and fixture. All three reference medians remained within budget.
+
+| Benchmark | Forced Go | Integrated candidate |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.901 ms | 0.885 ms |
+| `BenchmarkCodexSetup/cold` | 18.457 ms | 18.720 ms |
+| `BenchmarkCodexSetup/warm` | 0.359 ms | 0.341 ms |
+| `BenchmarkCodexSetup/warm-packages` | 17.182 ms | 17.483 ms |
