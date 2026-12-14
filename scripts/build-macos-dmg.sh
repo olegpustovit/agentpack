@@ -16,6 +16,9 @@ bundle_version=${BASH_REMATCH[1]}
 
 if [[ $mode == --release ]]; then
     : "${MACOS_SIGNING_IDENTITY:?Set MACOS_SIGNING_IDENTITY to a Developer ID Application identity}"
+    : "${MACOS_NOTARY_TEAM_ID:?Set MACOS_NOTARY_TEAM_ID to the Developer ID team}"
+    [[ $MACOS_NOTARY_TEAM_ID =~ ^[A-Z0-9]{10}$ ]] || fail 'Invalid Developer ID team.'
+    developer_id="=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$MACOS_NOTARY_TEAM_ID\""
     signing=(--sign "$MACOS_SIGNING_IDENTITY" --timestamp)
     if [[ -n ${MACOS_SIGNING_KEYCHAIN:-} ]]; then
         signing+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
@@ -110,6 +113,7 @@ fi
 hdiutil create -fs HFS+ -format UDZO -volname Agentpack -srcfolder "$work/image" "$dmg"
 if [[ $mode == --release ]]; then
     codesign "${signing[@]}" --identifier "$bundle_id.dmg" "$dmg"
+    codesign --verify --strict -R "$developer_id" "$dmg"
     receipt=$work/notarization.json
     if ! xcrun notarytool submit "$dmg" "${notary[@]}" --wait --timeout 30m --output-format json > "$receipt" ||
         [[ $(plutil -extract status raw -o - "$receipt") != Accepted ]]; then
@@ -121,7 +125,6 @@ if [[ $mode == --release ]]; then
     fi
     xcrun stapler staple "$dmg"
     xcrun stapler validate "$dmg"
-    developer_id='=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
     codesign --verify --strict -R "$developer_id" "$dmg"
 fi
 

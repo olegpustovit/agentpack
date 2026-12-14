@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'Release' }}
 
 on:
   workflow_dispatch:
@@ -413,7 +414,7 @@ jobs:
           : "${MACOS_NOTARY_APPLE_ID:?Missing MACOS_NOTARY_APPLE_ID secret}" "${MACOS_NOTARY_PASSWORD:?Missing MACOS_NOTARY_PASSWORD secret}" "${MACOS_NOTARY_TEAM_ID:?Missing MACOS_NOTARY_TEAM_ID secret}"
           xcrun notarytool store-credentials "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_NOTARY_KEYCHAIN" \
             --apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_PASSWORD" --team-id "$MACOS_NOTARY_TEAM_ID"
-          unset MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID
+          unset MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD
           version=${GITHUB_REF_NAME#v}
           test "$(jq -er .version dist/metadata.json)" = "$version"
           ./scripts/build-macos-dmg.sh --release "$GITHUB_REF_NAME" dist .release-assets/macos
