@@ -26,5 +26,5 @@ export default defineConfig({
     },
   },
   build: { outDir: "dist", emptyOutDir: true, sourcemap: "hidden" },
-  test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"] },
+  test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}", "scripts/*.test.ts"] },
 })

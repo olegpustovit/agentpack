@@ -101,7 +101,6 @@ ui-typecheck: ui-install
 
 ui-test: ui-install
 	cd ui && bun run test
-	cd ui && bun test scripts/bundle.test.ts
 
 ui-build: ui-install
 	cd ui && bun run build
