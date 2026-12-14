@@ -1,5 +1,67 @@
 # Home-workspace startup performance
 
+## Native PM live verification on Linux (2026-12-14)
+
+On Linux amd64 and ARM64, the warm 128-file fixture with a symlink uses zero
+Rust allocations for the full PM ABI verify sequence, including opening and
+closing its stateless handle. The corresponding digest allocates one 79-byte
+result for the caller. Before this change, the amd64 fixture with regular
+files alone allocated 264 times and 3,891 bytes for the verify call, excluding
+its handle. Same-size file and link replacement both invalidate the digest,
+and removing the directory produces the correct empty-tree result.
+
+The Linux walker fills reusable directory-entry buffers and checks metadata,
+link text and file contents on each call. It stores raw relative paths, sorts
+them bytewise, and reconstructs file paths in one reusable buffer. The
+standard-library walk remains the fallback beyond 32 directory levels and on
+other platforms. Trees that exceed retained scratch capacity and paths that
+require a heap-backed platform string can still allocate. The ABI test checks
+the warmed fixture rather than asserting a universal bound for every tree.
+
+On amd64, five alternating `BenchmarkTreeDigest` samples at 300 ms with
+`GOMAXPROCS=2` gave 2.783 ms before and 2.669 ms after, using release libraries.
+Both Linux release-target builds passed the existing glibc symbol ceiling.
+The highest imports were 2.14 on amd64 and 2.17 on ARM64. No release pin or
+workflow changed.
+
+The first ARM64 startup run started with 41–42% idle CPU. Five alternating
+40-iteration samples had these medians. This run does not qualify the startup
+budgets under quiet-host conditions.
+
+| Benchmark | Before | After | Budget |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 2.489 ms | 1.987 ms | <1 ms |
+| `BenchmarkCodexSetup/cold` | 33.807 ms | 31.725 ms | <20 ms |
+| `BenchmarkCodexSetup/warm` | 0.933 ms | 0.938 ms | <1 ms |
+| `BenchmarkCodexSetup/warm-packages` | 33.105 ms | 30.831 ms | |
+
+A second five-pair run used the same commands and waited for two consecutive
+one-second readings of at least 75% idle CPU before each pair. The last
+pre-pair readings were 89–98% idle. One candidate sample experienced a
+materialization outlier at 7.583 ms. The medians were:
+
+| Benchmark | Before | After | Budget |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.068 ms | 1.066 ms | <1 ms |
+| `BenchmarkCodexSetup/cold` | 18.546 ms | 18.776 ms | <20 ms |
+| `BenchmarkCodexSetup/warm` | 0.507 ms | 0.612 ms | <1 ms |
+| `BenchmarkCodexSetup/warm-packages` | 18.129 ms | 18.185 ms | |
+
+Separate 4,000-iteration materialization CPU profiles from the first run attributed
+55–59% of sampled CPU cumulatively to `readInputs`, 30–34% to
+`Inputs.materialized`, and 33% to `os.Lstat` across the two paths.
+These profile percentages can overlap. The fixture has no packages and
+never reaches PM verification. The materialization investigation therefore
+points to Go harness input collection and ambient metadata fingerprinting.
+
+Reproduce the allocation test from `rustlibs/` with
+`RUST_TEST_NOCAPTURE=1 cargo t -p ap_pm warm_live_digest_rewalks_and_bounds_allocations`.
+For startup, run the ARM64 `internal/sync` test binary with
+`GOMAXPROCS=2 -test.cpu=2 -test.run='^$' -test.benchtime=40x` and
+`-test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'`.
+Alternate absolute release libraries via `AGENTPACK_LIB_PM`. To profile,
+select `^BenchmarkMaterializationHome$` at 4000x and pass `-test.cpuprofile`.
+
 ## Native PM candidate selection and live paths (2026-12-14)
 
 Go validates tags and checks every range with its existing semver library.
