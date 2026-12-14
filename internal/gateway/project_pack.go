@@ -777,7 +777,7 @@ func (g *Gateway) putPackWithApps(ctx context.Context, row state.ProjectPack, ro
 }
 
 func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, checkout string) (registry.Revision, error) {
-	if err := environment.InitializeMissingDefinition(root, row.Name, "0.0.1"); err != nil {
+	if err := packSync.InitializeMissingDefinition(root, row.Name, "0.0.1"); err != nil {
 		return registry.Revision{}, err
 	}
 	library := g.options.Library.Store

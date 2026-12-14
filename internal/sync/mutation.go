@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	library "github.com/olegpustovit/agentpack/internal/registry"
 )
@@ -64,4 +66,20 @@ func lockDefinition(ctx context.Context, root string, artifactRecovery bool) (he
 		return ctx, nil, fmt.Errorf("recover interrupted library restore: %w", err)
 	}
 	return context.WithValue(ctx, key, true), lock.Unlock, nil
+}
+
+// InitializeMissingDefinition creates the project files that are absent. The caller
+// holds the definition lock when initializing a shared root.
+func InitializeMissingDefinition(root, name, version string) error {
+	if !paths.IsRegularFile(paths.ManifestPath(root)) {
+		if err := manifest.WriteStub(root, name, version); err != nil {
+			return err
+		}
+	}
+	if !paths.IsRegularFile(paths.LockPath(root)) {
+		if err := lockfile.Init(root, name, version); err != nil {
+			return err
+		}
+	}
+	return nil
 }
