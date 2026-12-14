@@ -99,12 +99,33 @@ type Change struct {
 	Op         string      `json:"op"`
 }
 
+type dbReadOp uint32
+
+// Keep these in sync with libap_db's typed read ABI.
+const (
+	dbReadSchema dbReadOp = 10 + iota
+	dbReadSite
+	dbReadVersion
+	dbReadPositions
+	dbReadPosition
+	dbReadOriginPage
+	dbReadIngestionPage
+	dbReadOriginBatch
+	dbReadIngestionBatch
+)
+
+type dbReadKey struct{}
+
+func readOp(ctx context.Context, op dbReadOp) context.Context {
+	return context.WithValue(ctx, dbReadKey{}, op)
+}
+
 func (s *Store) SiteID(ctx context.Context) ([]byte, error) {
 	if site := s.site.Load(); site != nil {
 		return bytes.Clone(*site), nil
 	}
 	var site []byte
-	if err := s.Reader.QueryRowContext(ctx, "SELECT site FROM sync_meta WHERE id=1").Scan(&site); err != nil {
+	if err := s.Reader.QueryRowContext(readOp(ctx, dbReadSite), "SELECT site FROM sync_meta WHERE id=1").Scan(&site); err != nil {
 		return nil, err
 	}
 	s.site.Store(&site)
@@ -115,7 +136,7 @@ const ingestionVersion = "coalesce((SELECT seq FROM sqlite_sequence WHERE name='
 
 func (s *Store) DBVersion(ctx context.Context) (int64, error) {
 	var version int64
-	err := s.Reader.QueryRowContext(ctx, "SELECT "+ingestionVersion).Scan(&version)
+	err := s.Reader.QueryRowContext(readOp(ctx, dbReadVersion), "SELECT "+ingestionVersion).Scan(&version)
 	return version, err
 }
 
@@ -140,7 +161,7 @@ type OriginPosition struct {
 }
 
 func (r *Replicator) Positions(ctx context.Context) ([]OriginPosition, error) {
-	rows, err := r.s.replicationReads.QueryContext(ctx, `SELECT p.origin,p.seq FROM peer_positions p
+	rows, err := r.s.replicationReads.QueryContext(readOp(ctx, dbReadPositions), `SELECT p.origin,p.seq FROM peer_positions p
 		ORDER BY (SELECT id FROM sync_batches WHERE origin=p.origin ORDER BY seq LIMIT 1),p.origin`)
 	if err != nil {
 		return nil, err
@@ -161,7 +182,7 @@ func originPosition(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, origin []byte) (int64, error) {
 	var seq int64
-	err := db.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)", origin).Scan(&seq)
+	err := db.QueryRowContext(readOp(ctx, dbReadPosition), "SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)", origin).Scan(&seq)
 	return seq, err
 }
 
@@ -213,11 +234,13 @@ func (r *Replicator) page(ctx context.Context, origin []byte, after int64, exclu
 	defer tx.Rollback()
 	var high int64
 	var args []any
+	op := dbReadIngestionPage
 	if origin != nil {
+		op = dbReadOriginPage
 		high, err = originPosition(ctx, tx, origin)
 		args = append(args, origin)
 	} else {
-		err = tx.QueryRowContext(ctx, "SELECT "+ingestionVersion).Scan(&high)
+		err = tx.QueryRowContext(readOp(ctx, dbReadVersion), "SELECT "+ingestionVersion).Scan(&high)
 	}
 	if err != nil {
 		return nil, after, err
@@ -225,7 +248,7 @@ func (r *Replicator) page(ctx context.Context, origin []byte, after int64, exclu
 	if after > high {
 		return nil, after, ErrCursorAhead
 	}
-	rows, err := tx.QueryContext(ctx, changesQuery(origin, ">? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, after, exclude, exclude)...)
+	rows, err := tx.QueryContext(readOp(ctx, op), changesQuery(origin, ">? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, after, exclude, exclude)...)
 	if err != nil {
 		return nil, after, err
 	}
@@ -276,10 +299,12 @@ func (r *Replicator) WriteVersion(ctx context.Context, version int64, exclude []
 }
 func (r *Replicator) writeBatch(ctx context.Context, origin []byte, version int64, exclude []byte, out io.Writer) error {
 	var args []any
+	op := dbReadIngestionBatch
 	if origin != nil {
+		op = dbReadOriginBatch
 		args = append(args, origin)
 	}
-	rows, err := r.s.replicationReads.QueryContext(ctx, changesQuery(origin, "=? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, version, exclude, exclude)...)
+	rows, err := r.s.replicationReads.QueryContext(readOp(ctx, op), changesQuery(origin, "=? AND (? IS NULL OR b.origin IS NOT ?)"), append(args, version, exclude, exclude)...)
 	if err != nil {
 		return err
 	}
