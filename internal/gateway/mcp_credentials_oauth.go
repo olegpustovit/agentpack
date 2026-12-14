@@ -191,7 +191,7 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 			login.credentialID, login.err = g.saveMCPCredential(ctx, credential)
 			for _, module := range input.Modules {
 				if login.err == nil {
-					login.err = g.store.Credentials().Approve(ctx, login.credentialID, module)
+					login.err = g.store.Credentials().SetMCPApproval(ctx, account, login.credentialID, module, true)
 				}
 			}
 			if login.err == nil && len(input.Modules) > 0 {

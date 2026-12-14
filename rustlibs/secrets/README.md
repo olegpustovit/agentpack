@@ -46,7 +46,7 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials_oauth.go` receives the provider result. `mcp_credentials.go` still opens credentials for several ownership checks, builds the local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Sealed renewal passes through the distributed authority and the local rotation journal. |
+| MCP OAuth | `mcp_credentials_oauth.go` receives the provider result. `mcp_credentials.go` still opens credentials for secret delivery and provider decisions, builds the local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval and revocation authorize by account in the database without opening the payload. Granting access to all agents still validates the authenticated environment names. Sealed renewal passes through the distributed authority and the local rotation journal. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
 | Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |

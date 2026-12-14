@@ -41,7 +41,7 @@ func TestMCPCredentialGenerationRules(t *testing.T) {
 	if changed, err := creds.SetMCPState(ctx, "mcpc-1", `{"generation":9,"status":"ok"}`, nil, nil); err != nil || !changed {
 		t.Fatal(changed, err)
 	}
-	if err := creds.Approve(ctx, "mcpc-1", "github.com/o/r"); err != nil {
+	if err := creds.SetMCPApproval(ctx, "a@x", "mcpc-1", "github.com/o/r", true); err != nil {
 		t.Fatal(err)
 	}
 	listed, err := creds.MCPForAccount(ctx, "a@x")

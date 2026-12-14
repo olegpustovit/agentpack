@@ -708,7 +708,7 @@ func TestVaultAuthorityConvertsAgreedLegacyMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Approve(ctx, id, "github.com/test/fake"); err != nil {
+	if err := c.SetMCPApproval(ctx, testBrowserEmail, id, "github.com/test/fake", true); err != nil {
 		t.Fatal(err)
 	}
 	proof := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

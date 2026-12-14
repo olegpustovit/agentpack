@@ -667,7 +667,7 @@ func setEnvCredential(t *testing.T, g *Gateway, account, label string, values ma
 		t.Fatal(err)
 	}
 	if toAgents {
-		if err := g.store.Credentials().Approve(t.Context(), id, mcp.AgentsModule); err != nil {
+		if err := g.store.Credentials().SetMCPApproval(t.Context(), account, id, mcp.AgentsModule, true); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -205,14 +205,21 @@ func (c Credentials) DeleteMCP(ctx context.Context, id string) error {
 	})
 }
 
-func (c Credentials) Approve(ctx context.Context, id, module string) error {
-	_, err := c.s.DB.ExecContext(ctx, "INSERT OR IGNORE INTO mcp_credential_approvals(credential_id,module,created_at) VALUES (?,?,?)", id, module, time.Now().UnixMilli())
-	return err
-}
-
-func (c Credentials) Revoke(ctx context.Context, id, module string) error {
-	_, err := c.s.DB.ExecContext(ctx, "DELETE FROM mcp_credential_approvals WHERE credential_id=? AND module=?", id, module)
-	return err
+// SetMCPApproval checks ownership and updates the approval in the same transaction.
+// Approval mutations need no credential client or payload.
+func (c Credentials) SetMCPApproval(ctx context.Context, account, id, module string, approved bool) error {
+	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
+		var found int
+		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM mcp_credentials WHERE id=? AND account=?", id, account).Scan(&found); err != nil {
+			return err
+		}
+		if approved {
+			_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO mcp_credential_approvals(credential_id,module,created_at) VALUES (?,?,?)", id, module, time.Now().UnixMilli())
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM mcp_credential_approvals WHERE credential_id=? AND module=?", id, module)
+		return err
+	})
 }
 
 const agentValueSealed = "CASE WHEN json_valid(value) THEN json_type(value,'$.seal_format') IS NOT NULL ELSE 0 END"

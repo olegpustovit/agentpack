@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,7 +91,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		t.Fatal("opt-in converted an existing legacy row", err)
 	}
 	id := save(source, credential)
-	if err := source.store.Credentials().Approve(ctx, id, "github.com/test/fixture"); err != nil {
+	if err := source.store.Credentials().SetMCPApproval(ctx, testBrowserEmail, id, "github.com/test/fixture", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -163,6 +164,44 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		if row.Client != "" || strings.Contains(row.State, "sealed_payload") || strings.Contains(row.State, "fake-legacy-value") {
 			t.Fatal("metadata projection loaded payload bytes")
 		}
+	}
+	// The peer still has no key. Package approval and revocation need only account ownership.
+	const module = "github.com/test/keyless"
+	path := "/api/mcp/credentials/" + id + "/approvals"
+	approval := map[string]string{"module": module}
+	for range 2 {
+		localCall(t, peerHome, http.MethodPost, path, approval, nil)
+	}
+	testBrowserSession(t, peer.auth, "other@example.test", "fixture-other-account")
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		request := httptest.NewRequest(method, peer.origin.String()+path, strings.NewReader(`{"module":"github.com/test/keyless"}`))
+		request.Header.Set("Origin", peer.origin.String())
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "fixture-other-account"})
+		response := httptest.NewRecorder()
+		peer.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("other account %s approval: %d", method, response.Code)
+		}
+	}
+	assertApproval := func(want bool) {
+		t.Helper()
+		rows, err := peer.store.Credentials().MCPMetadataForAccount(ctx, testBrowserEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(rows, func(row state.MCPCredential) bool { return row.ID == id })
+		if i < 0 || slices.Contains(rows[i].Plugins, module) != want || !slices.Contains(rows[i].Plugins, "github.com/test/fixture") {
+			t.Fatal("unexpected approval state")
+		}
+	}
+	assertApproval(true)
+	for range 2 {
+		localCall(t, peerHome, http.MethodDelete, path, approval, nil)
+	}
+	assertApproval(false)
+	_, unchanged := checkRow(peer, 1, 3)
+	if !bytes.Equal(unchanged.Payload, initial.Payload) {
+		t.Fatal("approval changed sealed payload")
 	}
 	provision(peerHome)
 	opened := load(peer, id)

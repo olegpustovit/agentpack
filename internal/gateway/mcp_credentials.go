@@ -1020,57 +1020,8 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 		g.revokeMCPToken(r.Context(), credential)
 		network.WriteJSON(w, map[string]bool{"removed": true})
 	})
-	mux.HandleFunc("POST /api/mcp/credentials/{id}/approvals", func(w http.ResponseWriter, r *http.Request) {
-		credential, _, ok := g.ownedMCPCredential(w, r)
-		if !ok {
-			return
-		}
-		var input struct {
-			Module string `json:"module"`
-		}
-		if !network.ReadJSON(w, r, &input) {
-			return
-		}
-		module := strings.TrimSpace(input.Module)
-		if module == "" || strings.ContainsAny(module, " \t\r\n") || obs.CredentialShaped(module) {
-			http.Error(w, "a package module ID is required", http.StatusBadRequest)
-			return
-		}
-		if module == mcp.AgentsModule {
-			if credential.Kind != mcp.CredentialEnv {
-				http.Error(w, "only an env credential can be given to agents", http.StatusBadRequest)
-				return
-			}
-			if err := reservedForAgents(credential.State.Env); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-		if err := g.store.Credentials().Approve(r.Context(), credential.ID, module); err != nil {
-			credentialFailure(w, r, err)
-			return
-		}
-		g.credentialsChanged()
-		network.WriteJSON(w, map[string]bool{"approved": true})
-	})
-	mux.HandleFunc("DELETE /api/mcp/credentials/{id}/approvals", func(w http.ResponseWriter, r *http.Request) {
-		credential, _, ok := g.ownedMCPCredential(w, r)
-		if !ok {
-			return
-		}
-		var input struct {
-			Module string `json:"module"`
-		}
-		if !network.ReadJSON(w, r, &input) {
-			return
-		}
-		if err := g.store.Credentials().Revoke(r.Context(), credential.ID, input.Module); err != nil {
-			credentialFailure(w, r, err)
-			return
-		}
-		g.credentialsChanged()
-		network.WriteJSON(w, map[string]bool{"removed": true})
-	})
+	mux.HandleFunc("POST /api/mcp/credentials/{id}/approvals", g.serveMCPApproval)
+	mux.HandleFunc("DELETE /api/mcp/credentials/{id}/approvals", g.serveMCPApproval)
 	// The secret itself goes only to this machine's CLI (the bridge) acting for the owning account.
 	mux.HandleFunc("GET /api/mcp/credentials/{id}/secret", func(w http.ResponseWriter, r *http.Request) {
 		credential, actor, ok := g.ownedMCPCredential(w, r)
@@ -1142,6 +1093,56 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 		network.WriteJSON(w, secret)
 	})
 	g.registerMCPOAuth(mux)
+}
+
+func (g *Gateway) serveMCPApproval(w http.ResponseWriter, r *http.Request) {
+	_, account, ok := credentialAccount(r)
+	if !ok {
+		http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
+		return
+	}
+	var input struct {
+		Module string `json:"module"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	approved := r.Method == http.MethodPost
+	if approved {
+		input.Module = strings.TrimSpace(input.Module)
+		if input.Module == "" || strings.ContainsAny(input.Module, " \t\r\n") || obs.CredentialShaped(input.Module) {
+			http.Error(w, "a package module ID is required", http.StatusBadRequest)
+			return
+		}
+		if input.Module == mcp.AgentsModule {
+			credential, _, ok := g.ownedMCPCredential(w, r)
+			if !ok {
+				return
+			}
+			if credential.Kind != mcp.CredentialEnv {
+				http.Error(w, "only an env credential can be given to agents", http.StatusBadRequest)
+				return
+			}
+			if err := reservedForAgents(credential.State.Env); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	err := g.store.Credentials().SetMCPApproval(r.Context(), account, r.PathValue("id"), input.Module, approved)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errMCPCredentialNotFound
+	}
+	if err != nil {
+		credentialFailure(w, r, err)
+		return
+	}
+	g.credentialsChanged()
+	if approved {
+		network.WriteJSON(w, map[string]bool{"approved": true})
+		return
+	}
+	network.WriteJSON(w, map[string]bool{"removed": true})
 }
 
 func newStaticMCPCredential(account, kind, rawURL, label string, values map[string]string) (mcpCredential, error) {
