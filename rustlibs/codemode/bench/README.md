@@ -241,3 +241,73 @@ and Windows. Neither platform was exercised by this probe.
 - [Linux cgroup v2 memory controller](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#memory)
 - [Apple XNU resource limits](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c)
 - [Windows Job Object resource limits](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
+
+## QuickJS-NG Wasm qualification
+
+The paired build reuses the C bridge and CMake target in FourCoreLabs/qjs
+v0.1.2. It builds QuickJS-NG v0.18.0 at
+`d7215b0ad3fc2c562e8317fd9bca058fd4863804`, adapts two C API calls in the
+scratch copy, and links a 1,024-page maximum into the candidate image.
+Wazero v1.9.0 enforces the same maximum on both images. Both test binaries
+use the shipping Go runner, actor-scoped tool dispatch, prelude, promise pump,
+and cancellation. The only runtime input changed is the embedded Wasm image.
+The alternate module file and all binaries live under `.build/`.
+
+From the repository root on Linux, use the existing QuickJS-NG checkout
+from the first experiment, WASI SDK 27.0 (Clang 20.1.8), CMake 3.28.3, and
+Binaryen 108 (`wasm-opt` on `PATH`).
+
+```sh
+bash rustlibs/codemode/bench/wasm.sh /path/to/quickjs /path/to/wasi-sdk-27.0
+```
+
+The script runs the MCP package tests against both binaries. The direct
+linear-memory test grows the current instance to exactly 64 MiB and verifies
+that the next page is rejected. The separate JavaScript test accepts and
+touches 62 MiB, rejects two live 33 MiB arrays, and checks recovery on a fresh
+cell. The suite also checks the sandbox globals and module rejection, nested
+tool overlap, actor scoping, chat tool authorization, timers, and both
+running-code and pending-tool cancellation. The benchmark uses a return-42
+cell and a cell that enumerates the catalog and awaits two synthetic echoes.
+
+Cold runs time one return-42 cell per fresh process and include Wasm
+compilation with an empty cache. Warm runs compile the module before timing
+and create a fresh cell per iteration. The script alternates pair order over
+five samples and times each warm workload for at least 750 ms per sample.
+
+### Paired results on Linux amd64
+
+December 14, 2026 on WSL2, Intel Core i9-12900K, Go 1.27.3, CGO disabled,
+GOMAXPROCS=2, with CPU affinity 4,6. The test binaries start the timed path at
+`codeCell.run`. A second five-pair pass reused those exact binaries after
+concurrent build activity subsided. Times below are medians in milliseconds
+with the minimum and maximum in parentheses.
+
+| Cell | First pass shipping | First pass candidate | Repeat shipping | Repeat candidate |
+|---|---:|---:|---:|---:|
+| Cold return 42 | 476.710 (439.045–723.749) | 489.351 (469.765–602.943) | 471.157 (439.930–547.911) | 515.537 (446.938–639.670) |
+| Warm return 42 | 9.135 (5.465–10.943) | 5.930 (5.660–12.336) | 5.727 (5.331–7.406) | 6.704 (5.702–8.307) |
+| Warm catalog and two echoes | 7.608 (6.107–8.857) | 6.380 (6.111–13.741) | 6.271 (6.018–10.049) | 8.125 (5.996–10.389) |
+
+Both MCP suites passed. Disassembly confirmed the candidate memory declares a
+three-page minimum and a 1,024-page maximum. The shipping image declares the
+same minimum and relies on wazero for its maximum. The only additional
+import is `wasi_snapshot_preview1.random_get`, supplied by wazero’s default
+deterministic random source. Module configuration and the tool bridge stay
+the same.
+
+Two fresh build directories produced the same candidate image SHA-256. The
+baseline is the unmodified Go module-cache image from qjs commit
+`8499b0178dedf8eed9fa9b1df9230776f910d979`.
+
+| Image | Bytes | SHA-256 |
+|---|---:|---|
+| FourCoreLabs/qjs v0.1.2 shipping | 1,038,150 | `faa5f7d4f565e816fa6056484aa80c07c133e7a3cceb4ecce777d7b12842db3f` |
+| QuickJS-NG v0.18.0 candidate | 1,401,660 | `9d185acd9b31f397805338926ac97d06c5d943df3b2a9af017a647448667d3f7` |
+
+**Gate outcome:** The candidate preserves the 64 MiB Wasm guest boundary.
+It had a slower median cold start in both passes. Its warm speed advantage
+in the first pass did not reproduce. Production stays on the shipping image.
+A repeatable startup win, qualification on the remaining supported targets,
+and a pinned product release with no mismatch are still required before
+retiring the shipping path.
