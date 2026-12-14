@@ -5,9 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"time"
 
-	"github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 )
@@ -124,9 +122,7 @@ func (g *Gateway) registerLibrary(mux routeRegistrar) {
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		value, err := github.LatestVersion(ctx, nil, input.Owner, input.Repo, input.Path, input.Pins)
+		value, err := registry.LatestPackageVersion(r.Context(), input.Owner, input.Repo, input.Path, input.Pins)
 		if err != nil {
 			fail(w, r, err)
 			return
