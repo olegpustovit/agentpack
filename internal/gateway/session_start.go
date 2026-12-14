@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
-	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -553,7 +553,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 			return session.SessionInfo{}, fmt.Errorf("%w: packages are added only to a new clone", errGitHubInput)
 		}
 		// The same rule as POST /api/mcp/servers and Library installs.
-		if len(input.MCPServers) > 0 || slices.ContainsFunc(input.Packages, func(spec string) bool { return strings.HasPrefix(strings.TrimSpace(spec), cache.LibraryModulePrefix) }) {
+		if len(input.MCPServers) > 0 || slices.ContainsFunc(input.Packages, projectartifacts.IsLibraryInstall) {
 			if owner, err := g.isOwner(session.WithActor(ctx, actor)); err != nil || !owner {
 				return session.SessionInfo{}, errors.Join(errStartInstallOwner, err)
 			}

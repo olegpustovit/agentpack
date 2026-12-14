@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -99,7 +98,7 @@ var routeTable = append([]route{
 	{pattern: "GET /api/debug/timings"},
 	{pattern: "POST /api/debug/timings"},
 	{pattern: "GET /api/debug/pprof/{name...}", policy: cli},
-	{pattern: "GET /api/cache/{cache_key}", peer: peerRead, timeout: timeoutLong},
+	{pattern: mesh.CacheRoute, peer: peerRead, timeout: timeoutLong},
 
 	{pattern: "GET /api/settings"},
 	{pattern: "POST /api/settings/public"}, // setPublic checks the claim before the owner
@@ -382,8 +381,9 @@ func peerRoute(method, path string) bool {
 	}
 	last := parts[len(parts)-1]
 	switch row.pattern {
-	case "GET /api/cache/{cache_key}":
-		return cache.ValidKey(last)
+	case mesh.CacheRoute:
+		canonical, valid := mesh.CachePath(last)
+		return valid && canonical == path
 	case "GET /api/logs/trace/{trace}":
 		decoded, err := hex.DecodeString(last)
 		return err == nil && len(decoded) == 16 && strings.Trim(last, "0") != ""

@@ -262,6 +262,11 @@ func (g *Service) writeProjectArtifactError(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// IsLibraryInstall reports whether the install requires Library owner authorization.
+func IsLibraryInstall(spec string) bool {
+	return strings.HasPrefix(strings.TrimSpace(spec), cache.LibraryModulePrefix)
+}
+
 func (g *Service) serveInstallPackage(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Directory     string `json:"directory"`
@@ -276,7 +281,7 @@ func (g *Service) serveInstallPackage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "choose a recent folder and package", 400)
 		return
 	}
-	isLibrary := strings.HasPrefix(strings.TrimSpace(input.Spec), cache.LibraryModulePrefix)
+	isLibrary := IsLibraryInstall(input.Spec)
 	if isLibrary && !g.allowProjectArtifacts(w, r) {
 		return
 	}

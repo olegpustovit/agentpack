@@ -17,6 +17,18 @@ import (
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
+const cacheRoutePrefix = "/api/cache/"
+
+const CacheRoute = "GET " + cacheRoutePrefix + "{cache_key}"
+
+// CachePath returns the canonical transfer path for a valid cache key.
+func CachePath(key string) (string, bool) {
+	if !cache.ValidKey(key) {
+		return "", false
+	}
+	return cacheRoutePrefix + key, true
+}
+
 // CacheTransfer serves verified packages over local and enrolled mesh transports.
 type CacheTransfer struct {
 	Home      string
@@ -29,7 +41,8 @@ type CacheTransfer struct {
 
 func (c CacheTransfer) Serve(w http.ResponseWriter, r *http.Request, targetFor func(context.Context, string) (*url.URL, error)) {
 	key := r.PathValue("cache_key")
-	if !cache.ValidKey(key) {
+	path, valid := CachePath(key)
+	if !valid {
 		http.Error(w, "invalid cache key", http.StatusBadRequest)
 		return
 	}
@@ -119,7 +132,7 @@ func (c CacheTransfer) Serve(w http.ResponseWriter, r *http.Request, targetFor f
 		if err != nil {
 			continue
 		}
-		endpoint := target.JoinPath("/api/cache/" + key)
+		endpoint := target.JoinPath(path)
 		endpoint.RawQuery = url.Values{"hash": {expected}}.Encode()
 		request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint.String(), nil)
 		if err != nil {

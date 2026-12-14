@@ -8,7 +8,7 @@ import (
 )
 
 func (g *Gateway) registerCacheTransfer(mux routeRegistrar) {
-	mux.HandleFunc("GET /api/cache/{cache_key}", g.serveCache)
+	mux.HandleFunc(mesh.CacheRoute, g.serveCache)
 }
 
 func (g *Gateway) serveCache(w http.ResponseWriter, r *http.Request) {
