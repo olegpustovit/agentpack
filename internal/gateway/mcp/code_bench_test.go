@@ -9,20 +9,22 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/third_party/qjs"
-	"github.com/tetratelabs/wazero/api"
 )
 
-var codeCellCacheHome = flag.String("code-cell-cache-home", "", "retain the Code Mode compilation cache across benchmark processes")
+var (
+	codeCellCacheHome = flag.String("code-cell-cache-home", "", "retain the Code Mode compilation cache across benchmark processes")
+	codeVMColdStart   = flag.Bool("code-vm-cold-start", false, "skip in-process VM cache priming for single-iteration benchmarks")
+)
 
 func TestCodeCellLinearMemoryLimit(t *testing.T) {
 	m, _ := testCodeServer(t)
 	// Capture the instance through a benign callback to test its actual memory
 	// limit independently of QuickJS's heap allocator.
-	var memory api.Memory
+	var memory qjs.Memory
 	var undefined uint64
 	options := m.codeMode.runtimeOptions(t.Context())
-	options.ProxyFunction = func(_ context.Context, module api.Module, _ uint32, _ uint64, _, _ uint32) uint64 {
-		memory = module.Memory()
+	options.ProxyFunction = func(_ context.Context, guest qjs.Memory, _ uint32, _ uint64, _, _ uint32) uint64 {
+		memory = guest
 		return undefined
 	}
 	rt, err := qjs.New(options)
@@ -99,11 +101,13 @@ func BenchmarkCodeCell(b *testing.B) {
 func BenchmarkCodeVM(b *testing.B) {
 	m, _ := testCodeServer(b)
 	options := m.codeMode.runtimeOptions(b.Context())
-	warm, err := qjs.New(options)
-	if err != nil {
-		b.Fatal(err)
+	if !*codeVMColdStart {
+		warm, err := qjs.New(options)
+		if err != nil {
+			b.Fatal(err)
+		}
+		warm.Close()
 	}
-	warm.Close()
 	b.ResetTimer()
 	for range b.N {
 		rt, err := qjs.New(options)

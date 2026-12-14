@@ -8,7 +8,7 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification]
+        options: [ui-only, host-snapshot, native-qualification, codemode-windows]
       native_tag:
         description: Candidate tag for native-qualification, or published DB, Secrets, or harness tag for host-snapshot installed-pin qualification
         type: string
@@ -124,6 +124,46 @@ jobs:
             bun run playwright install --with-deps chromium webkit
             bun run e2e --project=chromium --project=phone --project=webkit --shard="$PART/2" --workers=4
           fi
+
+  codemode-windows:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'codemode-windows' &&
+      github.ref == 'refs/heads/dev2-codemode-windows-dispatch' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    permissions:
+      contents: read
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build, qualify and verify the Windows runtime candidate
+        shell: pwsh
+        run: ./rustlibs/codemode/bench/hosted-windows.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'codemode-windows-msvc')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codemode-windows-msvc-${{ github.sha }}
+          path: ${{ runner.temp }}/codemode-windows-msvc/bundle/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: codemode-windows-msvc-failure
+          path: ${{ runner.temp }}/codemode-windows-msvc/lane/qualification.log
+          if-no-files-found: ignore
 
   native-selection:
     if: >-

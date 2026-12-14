@@ -31,7 +31,8 @@ const (
 )
 
 type Option struct {
-	CWD string
+	InstantiateGuest func(Option) (*Guest, error)
+	CWD              string
 	// NoHostFS instantiates the module with no WASI filesystem capability at
 	// all: no preopened directory, so std/os cannot reach any host path. When
 	// set, CWD is ignored and Stdout/Stderr default to io.Discard.
@@ -59,7 +60,7 @@ type Option struct {
 	QuickJSNG bool
 	// CacheExportedFunctions requires a single runtime owner. Handles are never shared between runtimes.
 	CacheExportedFunctions bool
-	ProxyFunction          any
+	ProxyFunction          JsFunctionProxy
 	Stdout                 io.Writer
 	Stderr                 io.Writer
 }

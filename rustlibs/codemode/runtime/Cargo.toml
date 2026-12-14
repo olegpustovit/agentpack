@@ -1,0 +1,36 @@
+[package]
+name = "ap_codemode_runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.99"
+
+# Independent qualification workspace. The product has no dependency on it.
+[workspace]
+resolver = "2"
+
+[lib]
+path = "../qualification/src/lib.rs"
+name = "ap_codemode"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ap_abi = { path = "../../ap_abi" }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "runtime"] }
+wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p1"] }
+wiggle = { version = "=48.0.11", default-features = false }
+tokio = { version = "=1.54.2", default-features = false, features = ["sync"] }
+
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = true
+codegen-units = 256
+overflow-checks = true
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+debug = "line-tables-only"
+panic = "abort"
