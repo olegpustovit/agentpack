@@ -220,21 +220,21 @@ fn respond(request: &Request, build: &Build, origin: &str) -> Reply {
         None
     };
     let compressed = gzip.is_some();
-    let response = Response::from_data(gzip.unwrap_or(data)).with_chunked_threshold(usize::MAX);
-    let response = with_header(response, "Content-Type", content_type(name));
-    let response = with_header(response, "Vary", "Accept-Encoding");
     let cache = if name.starts_with("assets/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
     };
-    let response = with_header(response, "Cache-Control", cache);
-    if compressed {
-        with_header(response, "Content-Encoding", "gzip")
-    } else {
-        response
-    }
+    content::serve(
+        request,
+        gzip.unwrap_or(data),
+        content_type(name),
+        cache,
+        compressed,
+    )
 }
+
+mod content;
 
 fn header<'a>(request: &'a Request, name: &str) -> &'a str {
     request
