@@ -138,3 +138,76 @@ registry suites and the crate's Rust release tests. The repository dependency
 gate (`cargo run --locked --offline -p ap_gate -- deps` in `rustlibs`) passed.
 Oracle had 87 GiB free before runtime and after scratch cleanup. ABI 1.4
 desktop runtime and ABI 1.3 hosted Intel runtime remain open.
+
+## ACP bootstrap, ABI 1.5
+
+Operation 12 advertises capability `0x800`. It accepts two UTF-8 fields,
+`true` or `false` for replacing native subagents and enabling Code Mode,
+in that order. The reply returns nine NUL-separated fields.
+
+1. Exact adapter package pin, `@agentclientprotocol/codex-acp@2.8.0`.
+2. Whether the adapter queues prompts during a turn.
+3. Whether it accepts native steering during a turn.
+4. The `CODEX_HOME=` environment prefix for the leased home.
+5. The `CODEX_CONFIG=` environment prefix for the merged settings object.
+6. The optional key `agents.enabled`. Set it to false when present.
+7. The optional key `model_catalog_json`. Set it to the filtered catalog path when present.
+8. The `mcp_servers.` prefix for staged Code Mode server names.
+9. The `.enabled` suffix. Set each key built from fields eight and nine to false when enabling Code Mode.
+
+Go verifies the pin against its existing preflight pin. The host resolves the
+adapter, leases the staged home, merges settings, constructs the process, and
+handles I/O. Operation 6 retains its six-field policy for existing hosts and
+for rollback to ABI 1.1–1.4. Published ABI 1.0 and forced Go use the host policy.
+
+| Target | ABI 1.5 release SHA-256 from 6ce2c37c4d41cb70c13eb44ce4f25e1b89fd4b72 |
+| --- | --- |
+| Linux AMD64 | 3160ccc895fb76ba9c7cfd53693fa411188b13fd8e658aa18e81a8f80dac78dd |
+| Linux ARM64 | 953685d70fc367650e3d43c3dd2578532656611e1026e556f19c055065ffbab2 |
+
+Both runtime targets passed release ABI smoke and parity with ABI 1.5, 1.4,
+1.3, 1.2, 1.1, checksum-verified ABI 1.0 from `lib/harness/codex/v0.1.0`, and
+forced Go. All seven subprocess cases ran a local Node adapter that checked
+its leased home and Code Mode settings and sent an ACP retry frame through
+the host adapter. The candidate had to dispatch operation 12 without falling
+back to operation 6. Linux AMD64 also passed the full Codex, registry, and sync
+packages, the scoped release qualification script, and Rust release tests.
+The Rust bootstrap operation allocated zero bytes in its warm call check.
+The repository dependency gate (`cargo run --locked --offline -p ap_gate -- deps`)
+passed. Oracle had 87 GiB free before runtime and after scratch cleanup. Desktop
+runtime remains unqualified for ABI 1.5. The fixture uses no live Codex account.
+
+### Paired ARM64 setup
+
+Five alternating pairs on Oracle compared `318d8a9ae6736025f4199359233550acfa0db836`
+with the ABI 1.4 library and `6ce2c37c4d41cb70c13eb44ce4f25e1b89fd4b72` with ABI
+1.5. Both used official PM 0.1.2, SHA-256
+e2484df09f3f2fe9fac3976b0705b615e65d94410d6b332c17a9fe2aee9dbfff.
+Each pair began after two consecutive one-second readings above 85% CPU idle.
+The observed readings ranged from 91.5% to 99.0%. The first cold ACP candidate
+sample was 0.437 ms and remains in the median calculation.
+
+| Benchmark | Before samples (ms) | After samples (ms) | Median before → after (ms) | Budget (ms) |
+| --- | --- | --- | ---: | ---: |
+| ACP adapter cold | 0.300, 0.296, 0.301, 0.285, 0.293 | 0.437, 0.303, 0.309, 0.314, 0.307 | 0.296 → 0.309 | |
+| ACP adapter warm | 0.195, 0.224, 0.211, 0.229, 0.210 | 0.194, 0.240, 0.217, 0.230, 0.226 | 0.211 → 0.226 | |
+| Codex sync cold | 18.181, 17.956, 18.469, 18.751, 18.480 | 18.774, 18.422, 18.683, 19.651, 19.893 | 18.469 → 18.774 | <20 |
+| Codex sync warm | 0.375, 0.502, 0.681, 0.378, 0.364 | 0.403, 0.380, 0.380, 0.539, 0.375 | 0.378 → 0.380 | <1 |
+| Materialization home | 0.776, 0.715, 0.711, 0.720, 0.717 | 0.703, 0.838, 0.700, 0.768, 0.716 | 0.717 → 0.716 | <1 |
+
+Cold ACP setup leased a fresh Codex generation with a staged catalog each
+iteration. Warm setup used one prepared generation. Both timed command
+preparation, excluding staging, cleanup, installation and the subprocess.
+Go allocation counts were 253 cold and 228 warm on both revisions. The sync
+benchmarks used the repository's 32 MiB history fixture.
+
+For paired runs, copy `internal/harness/codex/startup_benchmark_test.go` into
+the baseline, remove its context import and resolver declaration there, and
+replace `acpLaunchWithPlan(ctx, resolve, nativePlan)` with
+`acpLaunchWithAdapter(ctx, adapter, nativePlan)`. Build each version of the Codex
+and sync test binaries with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c`.
+On ARM64, set `AGENTPACK_LIB_HARNESS_CODEX` to the matching library and
+`AGENTPACK_LIB_PM` to the official PM build. Use `GOMAXPROCS=2`, `-test.cpu=2`,
+and `-test.run='^$'`. Run `-test.bench='^BenchmarkACPAdapterSetup$'` at
+`60x`. Run `-test.bench='^BenchmarkMaterializationHome$'` and
+`-test.bench='^BenchmarkCodexSetup$/^(cold|warm)$'` separately at `20x`.
