@@ -118,6 +118,32 @@ fn prepare_defers_linked_vendor_directories_before_writing() {
     assert_eq!(Handle::new().digest(&root.0), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn marketplace_copies_in_order_and_defers_links_before_writing() {
+    let catalogue = Temp::new();
+    let output = Temp::new();
+    for (name, body) in [("low", "lower"), ("high", "higher")] {
+        let provider = catalogue.0.join(name);
+        fs::create_dir(&provider).unwrap();
+        fs::write(provider.join("a"), body).unwrap();
+    }
+    let providers = [Path::new("low"), Path::new("high")];
+    let high = catalogue.0.join("high");
+    std::os::unix::fs::symlink("a", high.join("z")).unwrap();
+    for sources in [&providers[..], &[Path::new("../low")]] {
+        assert!(matches!(
+            materialize_marketplace(&catalogue.0, &output.0, sources),
+            Err(MarketplaceError::Unsupported)
+        ));
+        assert_eq!(fs::read_dir(&output.0).unwrap().count(), 0);
+    }
+    fs::remove_file(high.join("z")).unwrap();
+    materialize_marketplace(&catalogue.0, &output.0, &providers).unwrap();
+    assert_eq!(fs::read(output.0.join("a")).unwrap(), b"higher");
+    assert_eq!(fs::read(catalogue.0.join("low/a")).unwrap(), b"lower");
+}
+
 #[test]
 fn prepare_project_requests_metadata_and_reports_digest_mismatch() {
     let root = Temp::new();

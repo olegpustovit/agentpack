@@ -136,9 +136,11 @@ fn apply_plugin_layout(
     let legacy_mcp = root.join(".mcp.json");
     let canonical_mcp = root.join("mcp.json");
     let copy_mcp = match metadata(&legacy_mcp, false)? {
-        Some(meta) if metadata(&canonical_mcp, false)?.is_none() => {
-            Some(copy_mode(&legacy_mcp, &meta)?)
-        }
+        Some(meta) if metadata(&canonical_mcp, false)?.is_none() => Some(io_at(
+            "inspect executable mode",
+            &legacy_mcp,
+            copy_mode(&legacy_mcp, &meta),
+        )?),
         _ => None,
     };
     if let Some(stubs) = stubs {
@@ -152,16 +154,10 @@ fn apply_plugin_layout(
                 continue;
             }
             if !directories[i] {
-                let builder = &mut DirBuilder::new();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    builder.mode(0o755);
-                }
                 io_at(
                     "create JSON parent",
                     &parents[i],
-                    builder.create(&parents[i]),
+                    create_directory(&parents[i]),
                 )?;
             }
             let path = &manifests[i];
@@ -174,53 +170,80 @@ fn apply_plugin_layout(
         }
     }
     if let Some(mode) = copy_mcp {
-        let mut input = io_at("open copy source", &legacy_mcp, File::open(&legacy_mcp))?;
-        let mut output = io_at(
-            "create copy destination",
+        io_at(
+            "copy MCP configuration to",
             &canonical_mcp,
-            create_file(&canonical_mcp, mode),
+            copy_package_file(&legacy_mcp, &canonical_mcp, mode, false),
         )?;
-        io_at("copy to", &canonical_mcp, io::copy(&mut input, &mut output))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            io_at(
-                "set copied file permissions",
-                &canonical_mcp,
-                output.set_permissions(fs::Permissions::from_mode(mode)),
-            )?;
-        }
-        #[cfg(windows)]
+    }
+    Ok(())
+}
+
+pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
+    let builder = &mut DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o755);
+    }
+    builder.create(path)
+}
+
+pub(crate) fn copy_package_file(
+    source: &Path,
+    destination: &Path,
+    mode: u32,
+    overwrite: bool,
+) -> io::Result<()> {
+    let mut input = File::open(source)?;
+    let mut output = if overwrite {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(destination)?
+    } else {
+        create_file(destination, mode)?
+    };
+    io::copy(&mut input, &mut output)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        output.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(windows)]
+    {
+        drop(output);
+        let stream = tree::windows_executable_stream(destination);
         if mode & 0o111 != 0 {
-            drop(output);
-            io_at(
-                "set copied executable stream",
-                &canonical_mcp,
-                fs::write(tree::windows_executable_stream(&canonical_mcp), b"x"),
-            )?;
+            fs::write(stream, b"x")?;
+        } else if overwrite {
+            if let Err(error) = fs::remove_file(stream) {
+                if error.kind() != io::ErrorKind::NotFound
+                    && !matches!(error.raw_os_error(), Some(50 | 123))
+                {
+                    return Err(error);
+                }
+            }
         }
     }
     Ok(())
 }
 
 #[cfg(unix)]
-fn copy_mode(_path: &Path, meta: &Metadata) -> Result<u32, PrepareTreeError> {
+pub(crate) fn copy_mode(_path: &Path, meta: &Metadata) -> io::Result<u32> {
     use std::os::unix::fs::PermissionsExt;
     Ok(0o644 | meta.permissions().mode() & 0o111)
 }
 
 #[cfg(windows)]
-fn copy_mode(path: &Path, _meta: &Metadata) -> Result<u32, PrepareTreeError> {
-    let executable = io_at(
-        "inspect executable stream",
-        path,
-        tree::windows_executable(path),
-    )?;
+pub(crate) fn copy_mode(path: &Path, _meta: &Metadata) -> io::Result<u32> {
+    let executable = tree::windows_executable(path)?;
     Ok(if executable { 0o755 } else { 0o644 })
 }
 
 #[cfg(not(any(unix, windows)))]
-fn copy_mode(_path: &Path, _meta: &Metadata) -> Result<u32, PrepareTreeError> {
+pub(crate) fn copy_mode(_path: &Path, _meta: &Metadata) -> io::Result<u32> {
     Ok(0o644)
 }
 
@@ -241,24 +264,28 @@ fn metadata(path: &Path, directory: bool) -> Result<Option<Metadata>, PrepareTre
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(PrepareTreeError::Unsupported),
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & REPARSE_POINT != 0 {
-            return Err(PrepareTreeError::Unsupported);
-        }
-    }
     let matches_type = if directory {
         meta.is_dir()
     } else {
         meta.is_file()
     };
-    if matches_type {
+    if matches_type && !is_link(&meta) {
         Ok(Some(meta))
     } else {
         Err(PrepareTreeError::Unsupported)
     }
+}
+
+pub(crate) fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
 }
 
 fn io_at<T>(operation: &str, path: &Path, result: io::Result<T>) -> Result<T, PrepareTreeError> {

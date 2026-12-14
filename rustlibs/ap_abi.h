@@ -21,8 +21,8 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–19 introduced minor
-   revisions 1–16 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–20 introduced minor
+   revisions 1–17 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -89,7 +89,14 @@ typedef struct {
               must validate agentpack.toml, including all fields and host defaults.
               Retry the same exclusive tree with three additional UTF-8 input buffers:
               effective project name, version and description. The caller supplies
-              only metadata validated from this tree. Vendor manifests take precedence).
+              only metadata validated from this tree. Vendor manifests take precedence),
+           20 materialize_marketplace (in[0] exclusive immutable catalog directory;
+              in[1] exclusive empty destination directory outside it; in[2] NUL-separated
+              validated relative provider directories in overlay order, no trailing NUL.
+              Status 0 means the merged tree is ready for package preparation. Status 1
+              defers unsupported layouts, including links, leaving the destination empty.
+              Status 2 may return a UTF-8 diagnostic and leave partial destination files.
+              The caller owns cleanup and promotion. Source bytes are never changed).
    PM capability bit 32 advertises Windows executable streams for tree digest,
    verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points

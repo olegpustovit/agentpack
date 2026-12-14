@@ -18,34 +18,35 @@ import (
 )
 
 const (
-	pmDigestPrefix            = "sha256-tree-v2:"
-	pmABIMajor                = 1
-	pmOpDigest                = 1
-	pmOpLockCheck             = 2
-	pmOpVerify                = 3
-	pmOpStageFiles            = 4
-	pmOpArchiveLink           = 5
-	pmOpResolveWave           = 6
-	pmOpResolveEdge           = 7
-	pmOpArchiveEntry          = 8
-	pmOpStageClassify         = 9
-	pmOpStageSnapshot         = 10
-	pmOpResolveCandidate      = 11
-	pmOpArchivePackageRoot    = 12
-	pmOpArchiveHeader         = 13
-	pmOpManifestStubs         = 14
-	pmOpProjectManifestStubs  = 15
-	pmOpStageOverlay          = 16
-	pmOpLockPins              = 17
-	pmOpPrepareTree           = 18
-	pmOpPrepareProjectTree    = 19
-	pmOK                      = 0
-	pmUnsupported             = 1
-	pmMismatch                = 3
-	pmPackageLayout           = 4
-	pmNeedsProjectManifest    = 5
-	pmWindowsExecutableStream = 1 << 32
-	pmWindowsStageFiles       = 1 << 33
+	pmDigestPrefix             = "sha256-tree-v2:"
+	pmABIMajor                 = 1
+	pmOpDigest                 = 1
+	pmOpLockCheck              = 2
+	pmOpVerify                 = 3
+	pmOpStageFiles             = 4
+	pmOpArchiveLink            = 5
+	pmOpResolveWave            = 6
+	pmOpResolveEdge            = 7
+	pmOpArchiveEntry           = 8
+	pmOpStageClassify          = 9
+	pmOpStageSnapshot          = 10
+	pmOpResolveCandidate       = 11
+	pmOpArchivePackageRoot     = 12
+	pmOpArchiveHeader          = 13
+	pmOpManifestStubs          = 14
+	pmOpProjectManifestStubs   = 15
+	pmOpStageOverlay           = 16
+	pmOpLockPins               = 17
+	pmOpPrepareTree            = 18
+	pmOpPrepareProjectTree     = 19
+	pmOpMaterializeMarketplace = 20
+	pmOK                       = 0
+	pmUnsupported              = 1
+	pmMismatch                 = 3
+	pmPackageLayout            = 4
+	pmNeedsProjectManifest     = 5
+	pmWindowsExecutableStream  = 1 << 32
+	pmWindowsStageFiles        = 1 << 33
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -137,6 +138,34 @@ func PrepareCacheTree(root, expected string, loadProject func() (name, version, 
 		}
 		return PreparedCacheTree{}, true, fmt.Errorf("prepare package tree %s with libap_pm: status %d", root, status)
 	}
+}
+
+// MaterializeMarketplace overlays validated relative provider directories in an empty scratch tree.
+func MaterializeMarketplace(root, destination string, sources []string) (bool, error) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpMaterializeMarketplace-1)) == 0 {
+		return false, nil
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpMaterializeMarketplace, &output, []byte(root), []byte(destination), []byte(strings.Join(sources, "\x00")))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil {
+		return true, err
+	}
+	if output.ptr == nil && output.len == 0 {
+		switch status {
+		case pmOK:
+			return true, nil
+		case pmUnsupported:
+			return false, nil
+		}
+	}
+	if output.ptr != nil && output.len != 0 {
+		return true, fmt.Errorf("materialize marketplace with libap_pm: %s", unsafe.Slice(output.ptr, output.len))
+	}
+	return true, fmt.Errorf("materialize marketplace %s with libap_pm: status %d", root, status)
 }
 
 // CheckLock checks an encoded lock. Encode runs only when the native PM is available.

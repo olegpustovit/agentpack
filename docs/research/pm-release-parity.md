@@ -396,3 +396,44 @@ On a warm vendor-stub generation from TOML, the native request and retry
 recorded 14 and 20 Rust allocations respectively. The warm allocation gate
 remains open, along with raw TOML decoding in the Rust host, marketplace-only
 materialization, and runtime qualification beyond Linux amd64.
+
+## Marketplace provider overlays
+
+The candidate based on `20b2cca0` adds PM ABI 1.17, op 20, and the Rust SDK
+`materialize_marketplace`. The host supplies validated provider directories
+in overlay order. Rust copies the tree into exclusive empty scratch outside
+the catalogue, preserving provider precedence and executable bits. It plans
+the copies before writing so links, reparse points, and special files can go
+to the existing contained Go copier with untouched scratch. Go still validates
+catalogues and provider manifests and replaces the temporary source after a
+successful overlay. Package normalization and digest verification follow.
+
+```sh
+AGENTPACK_TEST_PM_MARKETPLACE=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestMarketplace'
+AGENTPACK_TEST_PM_MARKETPLACE=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/cache -run '^TestMarketplace'
+```
+
+Linux amd64 fixtures compared the entire overlay digest against forced Go,
+including an executable file overwritten by a plain file and an executable
+file supplied only by the lowest-priority provider. A linked asset used the
+Go copier after native PM declined the tree. The direct Rust fixture checks
+order, source preservation, traversal refusal, and untouched scratch when
+deferring. The affected Go suites passed with the candidate, official PM
+0.1.2, and forced Go. The marketplace fixture also passed with ABI 1.16.
+
+Five local pairs of `BenchmarkMarketplaceMaterialization` alternated the
+candidate and ABI 1.16 using the same Go binary, CPUs `4,6`, `GOMAXPROCS=2`
+and `-test.cpu 2 -test.benchtime 150ms -test.benchmem`. The fixture has 26
+provider files, including 12 overlaps. The candidate took 1.428 ms and
+24,625 Go bytes per call, against 1.817 ms and 89,358 bytes for ABI 1.16.
+Forced Go took 1.804 ms and 89,268 bytes. The allocation counter reported
+270 Rust allocations per warm op 20 call for the same provider file count.
+
+A clean debug build took 2.06 s, a cached check 0.03 s, and the 19-case Rust
+suite 3.21 s. The dependency gate and local type checks for both macOS
+targets and Windows GNU passed. The Linux releases used at most glibc 2.14
+on amd64 and 2.17 on ARM64. The warm allocation gate and native runtime
+qualification beyond Linux amd64 remain open, along with Rust host catalogue
+validation, raw TOML decoding, and linked-tree materialization.

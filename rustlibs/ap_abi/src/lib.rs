@@ -23,6 +23,7 @@ pub const OP_PM_STAGE_OVERLAY: u32 = 16;
 pub const OP_PM_LOCK_PINS: u32 = 17;
 pub const OP_PM_PREPARE_TREE: u32 = 18;
 pub const OP_PM_PREPARE_PROJECT_TREE: u32 = 19;
+pub const OP_PM_MATERIALIZE_MARKETPLACE: u32 = 20;
 
 #[repr(C)]
 pub struct ApBuf {
