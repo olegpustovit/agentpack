@@ -6,6 +6,69 @@ Baseline checkout: `0bd1c5b` (v0.13.9). No application state had been migrated a
 Completed and deployed as v0.14.0 on 2026-11-15. The final publication and
 deployment entry below supersedes the remaining gates in historical checkpoints.
 
+## Phase 2 replicated field mutation (2026-12-14)
+
+DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert
+or deletion, field clock or tombstone, and registry version write in the
+writer transaction. A delete keeps fields with newer HLC/node stamps and
+resets the older fields to their schema defaults. A row constraint can still
+quarantine that field. Failure in the clock or registry write now rolls back
+the entire page, including its cursor and prior mutations, so retry can apply
+the same page. Go still validates the wire and supplies table-specific SQL
+and schema defaults. The old ABI takes the existing SQL path. The native
+apply path still requires `AGENTPACK_IMPL_DB_APPLY=rust`.
+
+Linux amd64, Intel Core i9-12900K, Go 1.27.3, Rust 1.99.1 and `GOMAXPROCS=2`.
+The mixed-backend tests cover both directions with equal-HLC node ordering,
+physical deletion, retry after a failed tombstone or registry write, registry
+invalidation, row-constraint quarantine, and duplicate replay. The cached
+published DB 0.1.0 artifact passed the focused fallback tests after verifying
+its Linux amd64 SHA-256 against its release manifest. The published v0.14.33
+Linux amd64 host archive verified against `checksums.txt`, and its WAL and
+replication self-check printed `ok` in 0.40 s against the candidate library.
+
+On the allocation fixture, warmed upsert, full delete, and delete preserving
+newer fields each allocated zero Rust bytes. The first partial delete grew its
+per-connection SQL buffer with 2 allocations totaling 84 bytes. SQLite peak
+heap usage increased by 8,608 bytes for each measured mutation and returned to
+the pre-call level. Existing replications still allocate on other paths, for
+example 13 allocations / 1,010 Rust bytes for a one-row typed origin batch
+read. This does not meet the library-wide warm allocation gate.
+
+The ten-package qualification passed in 268.52 s wall time under shared
+workstation load. The package times are elapsed, so they cannot be summed
+as a host CI measurement.
+
+| Package | Native | Go |
+| --- | ---: | ---: |
+| State | 17.939 s | 25.689 s |
+| Session | 0.320 s | 0.533 s |
+| Gateway | 91.190 s | 128.899 s |
+| Network | 13.113 s | 22.196 s |
+| CLI | 9.844 s | 11.374 s |
+
+After adding the reusable partial-delete buffer, the native state/session
+rerun passed in 24.75 s wall time and the focused race run passed in 10.37 s.
+All three Rust cases passed in at most 8.4 ms each. This run covers Linux
+amd64. Linux arm64, macOS, and Windows candidate qualification is pending.
+
+The DB tag already owns the two-backend qualification job. It uses `cargo t`
+for the Rust tests, including the runner's five-second threshold per case.
+Local `make ci` still runs and races `go test ./...`, and public Windows CI
+still tests all Go packages. The split candidates are the database-only state
+and session tests. Keep gateway transport, archive and worker lifecycle tests,
+as well as the packaged WAL and exchange smoke, with the host. The gateway
+package alone still exceeds the 8 s host target. Moving the state and session
+packages alone cannot establish that target. The remaining cut needs typed
+transaction boundaries for Go-owned replication policy and SQL callers, an
+explicit host smoke shard, measured host runtime, and native platform parity
+before the Go fallback leaves host CI.
+
+```sh
+GOMAXPROCS=2 make db-qualification
+(cd rustlibs && cargo test --locked -p ap_db warm_statement_and_replication_allocations -- --nocapture)
+```
+
 ## Phase 2 DB test ownership (2026-12-14)
 
 The gateway profile exposed three session-store cases that call only the

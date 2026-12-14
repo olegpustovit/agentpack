@@ -235,6 +235,70 @@ fn warm_statement_and_replication_allocations() {
         };
         exec();
         assert_eq!(sample("generic exec with result", exec), (1, 16));
+        sql(b"CREATE TABLE registry_example(id TEXT PRIMARY KEY, body TEXT, label TEXT);");
+        let table = b"\x03registry_example";
+        let pk = b"\x04[\"id\"]";
+        let key = b"\x03id";
+        let node = b"\x03node";
+        let zero = [SQLITE_INTEGER, 0, 0, 0, 0, 0, 0, 0, 0];
+        let put = || {
+            call(handle, 38, &[
+                input(b"INSERT INTO registry_example(id,body) VALUES (?,?) ON CONFLICT DO UPDATE SET body=excluded.body"),
+                input(table), input(pk), input(b"\x03body"),
+                input(&integer), input(node), input(&origin),
+                input(&integer), input(&zero), input(&zero),
+                input(key), input(&body),
+            ], |out| assert!(out.is_empty()));
+        };
+        let delete = || {
+            call(
+                handle,
+                38,
+                &[
+                    input(b"DELETE FROM registry_example WHERE id=?"),
+                    input(table),
+                    input(pk),
+                    input(b"\x03-1"),
+                    input(&integer),
+                    input(node),
+                    input(&origin),
+                    input(&integer),
+                    input(&zero),
+                    input(&integer),
+                    input(b"\x03UPDATE registry_example SET "),
+                    input(b"\x03 WHERE id=?"),
+                    input(&zero),
+                    input(&integer),
+                    input(&integer),
+                    input(node),
+                    input(key),
+                    input(b"\x03body"),
+                    input(b"\x03body=NULL"),
+                ],
+                |out| assert!(out.is_empty()),
+            );
+        };
+        put();
+        delete();
+        assert_eq!(
+            sample("field upsert with registry version (38)", put),
+            (0, 0)
+        );
+        assert_eq!(
+            sample("field delete with registry version (38)", delete),
+            (0, 0)
+        );
+        put();
+        sql(
+            br#"INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version)
+            VALUES ('registry_example',X'5B226964225D','label',2,'node',zeroblob(16),1)"#,
+        );
+        sample("first field delete preserving newer fields (38)", delete);
+        put();
+        assert_eq!(
+            sample("warm field delete preserving newer fields (38)", delete),
+            (0, 0)
+        );
         sql(b"ROLLBACK");
         ap_db_close(handle);
     }

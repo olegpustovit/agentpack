@@ -44,9 +44,10 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
 }
 
 use super::{
-    bind, buf_bytes, run, sqlite3_column_int64, sqlite3_get_autocommit, sqlite3_prepare_v2,
-    sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL,
-    SQLITE_ROW,
+    bind, buf_bytes, run, sqlite3_column_bytes, sqlite3_column_int64, sqlite3_column_text,
+    sqlite3_extended_errcode, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_step,
+    sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW,
+    SQLITE_TEXT,
 };
 use std::ptr::null_mut;
 
@@ -103,7 +104,7 @@ unsafe fn next_replay_version(db: *mut Db) -> Result<i64, Vec<u8>> {
     query_integer(db, sql.as_bytes(), &[])
 }
 
-unsafe fn query_integer(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<i64, Vec<u8>> {
+unsafe fn prepare_query(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<Statement, Vec<u8>> {
     let mut stmt = null_mut();
     if sqlite3_prepare_v2(
         db,
@@ -115,10 +116,21 @@ unsafe fn query_integer(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<i64, 
     {
         return Err(sqlite_error(db));
     }
+    if stmt.is_null() {
+        return Err(b"missing replication query".to_vec());
+    }
     let stmt = Statement(stmt);
+    if args.len() != super::sqlite3_bind_parameter_count(stmt.0) as usize {
+        return Err(b"incorrect replication query parameter count".to_vec());
+    }
     for (i, arg) in args.iter().enumerate() {
         bind(db, stmt.0, i as i32 + 1, arg, false)?;
     }
+    Ok(stmt)
+}
+
+unsafe fn query_integer(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<i64, Vec<u8>> {
+    let stmt = prepare_query(db, sql, args)?;
     match sqlite3_step(stmt.0) {
         SQLITE_ROW => (),
         SQLITE_DONE => return Err(b"missing replication query result".to_vec()),
@@ -155,4 +167,166 @@ pub(crate) unsafe fn apply_event(
     result.reserve_exact(1);
     result.push(accepted as u8);
     Ok(())
+}
+
+const FIELD_CLOCK: &[u8] = br#"INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
+    VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT("table",pk,"column") DO UPDATE SET
+    hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted"#;
+const REGISTRY_VERSION: &[u8] = br#"INSERT INTO sync_table_versions("table",version) VALUES (?,?)
+    ON CONFLICT("table") DO UPDATE SET version=version+1"#;
+
+// The caller rolls back its page if clock or registry bookkeeping fails.
+// A rejected row statement made no changes, so it can be quarantined instead.
+pub(crate) unsafe fn apply_field(
+    db: *mut Db,
+    row_sql: &[u8],
+    input: &[ApBuf],
+    reset_sql: &mut Vec<u8>,
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"field mutation requires a transaction".to_vec());
+    }
+    let (clock, row) = input
+        .split_at_checked(9)
+        .ok_or_else(|| b"missing field clock arguments".to_vec())?;
+    let written = match integer(&clock[8]) {
+        Some(0) => write_row(db, row_sql, row)?,
+        Some(1) => apply_delete(db, row_sql, &clock[..2], row, reset_sql)?,
+        _ => return Err(b"invalid field deletion flag".to_vec()),
+    };
+    if !written {
+        result.push(1);
+        return Ok(());
+    }
+    run(db, FIELD_CLOCK, clock, None)?;
+    if field_text(&clock[0])?.starts_with(b"registry_") {
+        run(
+            db,
+            REGISTRY_VERSION,
+            &[&clock[0], &clock[6]].map(|arg| ApBuf {
+                ptr: arg.ptr,
+                len: arg.len,
+            }),
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+unsafe fn write_row(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<bool, Vec<u8>> {
+    const CONSTRAINT: i32 = 19;
+    match run(db, sql, args, None) {
+        Ok(()) => Ok(true),
+        Err(_)
+            if sqlite3_extended_errcode(db) & 255 == CONSTRAINT
+                && sqlite3_get_autocommit(db) == 0 =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+macro_rules! delete_clocks {
+    ($prefix:literal, $($suffix:literal),*) => {
+        concat!($prefix, r#" WHERE "table"=? AND pk=? AND "column"<>'-1'"#, $($suffix),*).as_bytes()
+    };
+}
+
+// SQL for the target table and its defaults comes from the host schema policy.
+// Stored column names select assignments without entering the SQL text.
+unsafe fn apply_delete(
+    db: *mut Db,
+    delete_row: &[u8],
+    key: &[ApBuf],
+    input: &[ApBuf],
+    update: &mut Vec<u8>,
+) -> Result<bool, Vec<u8>> {
+    let [reset, predicate, prune, key_count, hlc, node, rest @ ..] = input else {
+        return Err(b"missing row deletion arguments".to_vec());
+    };
+    let stamp = [&key[0], &key[1], hlc, node].map(|arg| ApBuf {
+        ptr: arg.ptr,
+        len: arg.len,
+    });
+    let prune = match integer(prune) {
+        Some(0) => false,
+        Some(1) => true,
+        _ => return Err(b"invalid prune mode".to_vec()),
+    };
+    let key_count = integer(key_count)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0 && n <= rest.len() && (rest.len() - n) % 2 == 0)
+        .ok_or_else(|| b"invalid row deletion keys or defaults".to_vec())?;
+    let (keys, defaults) = rest.split_at(key_count);
+    let has_newer = delete_clocks!(
+        "SELECT EXISTS(SELECT 1 FROM field_clock",
+        " AND (hlc,node)>(?,?))"
+    );
+    if prune || query_integer(db, has_newer, &stamp)? == 0 {
+        if !write_row(db, delete_row, keys)? {
+            return Ok(false);
+        }
+        run(db, delete_clocks!("DELETE FROM field_clock", ""), key, None)?;
+        return Ok(true);
+    }
+    let prefix = field_text(reset)?;
+    let predicate = field_text(predicate)?;
+    let stmt = prepare_query(
+        db,
+        delete_clocks!(
+            r#"SELECT "column" FROM field_clock"#,
+            " AND (hlc,node)<=(?,?)"
+        ),
+        &stamp,
+    )?;
+    update.clear();
+    loop {
+        match sqlite3_step(stmt.0) {
+            SQLITE_DONE => break,
+            SQLITE_ROW => (),
+            _ => return Err(sqlite_error(db)),
+        }
+        let column = sqlite3_column_text(stmt.0, 0);
+        if column.is_null() {
+            return Err(b"missing row deletion field name".to_vec());
+        }
+        let column = std::slice::from_raw_parts(column, sqlite3_column_bytes(stmt.0, 0) as usize);
+        for pair in defaults.chunks_exact(2) {
+            if field_text(&pair[0])? == column {
+                update.extend(if update.is_empty() { prefix } else { b"," });
+                update.extend(field_text(&pair[1])?);
+                break;
+            }
+        }
+    }
+    drop(stmt);
+    if !update.is_empty() {
+        update.extend(predicate);
+        if !write_row(db, update, keys)? {
+            return Ok(false);
+        }
+    }
+    run(
+        db,
+        delete_clocks!("DELETE FROM field_clock", " AND (hlc,node)<=(?,?)"),
+        &stamp,
+        None,
+    )?;
+    Ok(true)
+}
+
+unsafe fn field_text(arg: &ApBuf) -> Result<&[u8], Vec<u8>> {
+    match buf_bytes(arg) {
+        Some([SQLITE_TEXT, bytes @ ..]) if !bytes.contains(&0) => Ok(bytes),
+        _ => Err(b"invalid row deletion text".to_vec()),
+    }
+}
+
+unsafe fn integer(arg: &ApBuf) -> Option<i64> {
+    match buf_bytes(arg) {
+        Some([SQLITE_INTEGER, bytes @ ..]) => bytes.try_into().ok().map(i64::from_le_bytes),
+        _ => None,
+    }
 }

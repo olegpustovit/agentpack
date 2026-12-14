@@ -134,6 +134,7 @@ struct Handle {
     db: *mut Db,
     token: [u8; 32],
     canceled: AtomicBool,
+    field_reset_sql: Vec<u8>,
     statements: Vec<Option<Statement>>,
 }
 
@@ -177,7 +178,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b111_1111_1111;
+    (*out).abi_minor = 1;
+    (*out).caps = 0b1111_1111_1111;
     ERR_OK
 }
 
@@ -190,6 +192,7 @@ pub unsafe extern "C" fn ap_db_open(out: *mut *mut c_void) -> i32 {
         db: null_mut(),
         token: [0; 32],
         canceled: AtomicBool::new(false),
+        field_reset_sql: Vec::new(),
         statements: Vec::new(),
     }))
     .cast();
@@ -206,7 +209,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=37) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=38) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -250,6 +253,15 @@ pub unsafe extern "C" fn ap_db_call(
         (36, Some([])) if !db.is_null() => replication::complete_replay(db, &input[1..]),
         (37, Some(decision)) if !db.is_null() => {
             replication::apply_event(db, decision, &input[1..], &mut result)
+        }
+        (38, Some(sql)) if !db.is_null() && !sql.contains(&0) && nout == 2 => {
+            replication::apply_field(
+                db,
+                sql,
+                &input[1..],
+                &mut (*handle).field_reset_sql,
+                &mut result,
+            )
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {

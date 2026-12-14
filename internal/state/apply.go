@@ -471,8 +471,8 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 		}
 		changed, reason, err := r.applyField(ctx, tx, id, c)
 		if err != nil {
-			if errors.Is(err, sqlite3.CONSTRAINT) {
-				reason = "replicated value violates a table constraint"
+			if c.Table == "conversation_events" && errors.Is(err, sqlite3.CONSTRAINT) {
+				reason = rejectedFieldValue
 			} else {
 				return nil, nil, err
 			}
@@ -497,6 +497,17 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 	}
 	*rejected = append(*rejected, rejects...)
 	return visible, relay, nil
+}
+
+const rejectedFieldValue = "replicated value violates a table constraint"
+
+var errFieldConstraint = errors.New(rejectedFieldValue)
+
+func fieldRowError(err error) error {
+	if errors.Is(err, sqlite3.CONSTRAINT) {
+		return errFieldConstraint
+	}
+	return err
 }
 
 var errOwnerPending = errors.New("session handoff has not arrived")
@@ -665,87 +676,133 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if !wins {
 		return false, "", nil
 	}
-	if deleted {
-		if err := applyDelete(ctx, tx, f, c); err != nil {
+	rowSQL, rowArgs := fieldRowMutation(f, c, deleted)
+	clock := []any{c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision, deleted}
+	if driver, ok := r.s.DB.Driver().(dbConnector); ok && driver.lib.fieldWrite && ctx.Value(dbApplyKey{}) == true {
+		if deleted {
+			rowArgs = deleteRowArgs(f, c)
+		}
+		result, err := tx.ExecContext(withDBOp(ctx, dbApplyField), rowSQL, append(clock, rowArgs...)...)
+		if err != nil {
 			return false, "", err
 		}
-	} else {
-		columns := slices.Clone(f.keys)
-		values := slices.Clone(c.keys)
-		onConflict := "DO NOTHING"
-		if c.Column != "-row" {
-			columns = append(columns, c.Column)
-			values = append(values, c.value)
-			onConflict = "DO UPDATE SET " + ident(c.Column) + "=excluded." + ident(c.Column)
+		written, err := result.RowsAffected()
+		if written == 0 {
+			return false, rejectedFieldValue, err
 		}
-		for i, col := range columns {
-			columns[i] = ident(col)
-		}
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+ident(c.Table)+"("+strings.Join(columns, ",")+") VALUES ("+marks+") ON CONFLICT "+onConflict, values...); err != nil {
-			return false, "", err
-		}
+		return err == nil, "", err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
-	VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT("table",pk,"column") DO UPDATE SET
-	hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted`,
-		c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision, deleted); err != nil {
+	if deleted {
+		err = applyDelete(ctx, tx, f, c, rowSQL)
+	} else {
+		_, err = tx.ExecContext(ctx, rowSQL, rowArgs...)
+		err = fieldRowError(err)
+	}
+	if errors.Is(err, errFieldConstraint) {
+		return false, rejectedFieldValue, nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if _, err := tx.ExecContext(ctx, fieldClockWrite, clock...); err != nil {
 		return false, "", err
 	}
 	if strings.HasPrefix(c.Table, "registry_") {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_table_versions("table",version) VALUES (?,?)
-		ON CONFLICT("table") DO UPDATE SET version=version+1`, c.Table, version); err != nil {
+		if _, err := tx.ExecContext(ctx, registryVersionWrite, c.Table, version); err != nil {
 			return false, "", err
 		}
 	}
-
 	return true, "", nil
+}
+
+const fieldClockWrite = `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
+	VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT("table",pk,"column") DO UPDATE SET
+	hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted`
+
+const registryVersionWrite = `INSERT INTO sync_table_versions("table",version) VALUES (?,?)
+		ON CONFLICT("table") DO UPDATE SET version=version+1`
+
+func fieldRowMutation(f tableFields, c receivedChange, deleted bool) (string, []any) {
+	if deleted {
+		return "DELETE FROM " + ident(c.Table) + " WHERE " + f.where(), nil
+	}
+	columns := slices.Clone(f.keys)
+	values := slices.Clone(c.keys)
+	onConflict := "DO NOTHING"
+	if c.Column != "-row" {
+		columns = append(columns, c.Column)
+		values = append(values, c.value)
+		onConflict = "DO UPDATE SET " + ident(c.Column) + "=excluded." + ident(c.Column)
+	}
+	for i, col := range columns {
+		columns[i] = ident(col)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
+	return "INSERT INTO " + ident(c.Table) + "(" + strings.Join(columns, ",") + ") VALUES (" + marks + ") ON CONFLICT " + onConflict, values
+}
+
+const (
+	deleteFieldCondition = ` WHERE "table"=? AND pk=? AND "column"<>'-1'`
+	deleteOlderCondition = deleteFieldCondition + ` AND (hlc,node)<=(?,?)`
+	deleteHasNewer       = `SELECT EXISTS(SELECT 1 FROM field_clock` + deleteFieldCondition + ` AND (hlc,node)>(?,?))`
+	deleteOldColumns     = `SELECT "column" FROM field_clock` + deleteOlderCondition
+	deleteOldClocks      = "DELETE FROM field_clock" + deleteOlderCondition
+	deleteAllClocks      = "DELETE FROM field_clock" + deleteFieldCondition
+)
+
+func deleteRowArgs(f tableFields, c receivedChange) []any {
+	args := []any{"UPDATE " + ident(c.Table) + " SET ", " WHERE " + f.where(), c.Op == "prune", int64(len(c.keys)), c.ColVersion, c.Node}
+	args = append(args, c.keys...)
+	for _, col := range f.columns {
+		if def := f.defaults[col]; def != "" {
+			args = append(args, col, ident(col)+"="+def)
+		}
+	}
+	return args
 }
 
 // A delete resets prior fields. Edits ordered after it survive regardless of
 // the order two origins are applied in.
-func applyDelete(ctx context.Context, tx *sql.Tx, f tableFields, c receivedChange) error {
+func applyDelete(ctx context.Context, tx *sql.Tx, f tableFields, c receivedChange, deleteRow string) error {
+	stamp := []any{c.Table, c.PK, c.ColVersion, c.Node}
+	prune := c.Op == "prune"
 	var newer bool
-	if c.Op != "prune" {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM field_clock WHERE "table"=? AND pk=?
-			AND "column"<>'-1' AND (hlc,node)>(?,?))`, c.Table, c.PK, c.ColVersion, c.Node).Scan(&newer); err != nil {
+	if !prune {
+		if err := tx.QueryRowContext(ctx, deleteHasNewer, stamp...).Scan(&newer); err != nil {
 			return err
 		}
 	}
-	condition := ` WHERE "table"=? AND pk=? AND "column"<>'-1'`
-	args := []any{c.Table, c.PK}
-	if newer {
-		condition += ` AND (hlc,node)<=(?,?)`
-		args = append(args, c.ColVersion, c.Node)
-		rows, err := tx.QueryContext(ctx, `SELECT "column" FROM field_clock`+condition, args...)
-		if err != nil {
+	if !newer {
+		if _, err := tx.ExecContext(ctx, deleteRow, c.keys...); err != nil {
+			return fieldRowError(err)
+		}
+		_, err := tx.ExecContext(ctx, deleteAllClocks, stamp[:2]...)
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, deleteOldColumns, stamp...)
+	if err != nil {
+		return err
+	}
+	var resets []string
+	for rows.Next() {
+		var col string
+		if err := rows.Scan(&col); err != nil {
+			rows.Close()
 			return err
 		}
-		var resets []string
-		for rows.Next() {
-			var col string
-			if err := rows.Scan(&col); err != nil {
-				rows.Close()
-				return err
-			}
-			if def := f.defaults[col]; def != "" {
-				resets = append(resets, ident(col)+"="+def)
-			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		if len(resets) > 0 {
-			if _, err := tx.ExecContext(ctx, "UPDATE "+ident(c.Table)+" SET "+strings.Join(resets, ",")+" WHERE "+f.where(), c.keys...); err != nil {
-				return err
-			}
-		}
-	} else {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+ident(c.Table)+" WHERE "+f.where(), c.keys...); err != nil {
-			return err
+		if def := f.defaults[col]; def != "" {
+			resets = append(resets, ident(col)+"="+def)
 		}
 	}
-	_, err := tx.ExecContext(ctx, "DELETE FROM field_clock"+condition, args...)
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(resets) > 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE "+ident(c.Table)+" SET "+strings.Join(resets, ",")+" WHERE "+f.where(), c.keys...); err != nil {
+			return fieldRowError(err)
+		}
+	}
+	_, err = tx.ExecContext(ctx, deleteOldClocks, stamp...)
 	return err
 }
 

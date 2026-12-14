@@ -304,3 +304,165 @@ func TestConversationEventApplyArbitrationAndRollback(t *testing.T) {
 		t.Fatalf("after rollback: bodies=%d version=%d deleted=%t: %v", count, version, deleted, err)
 	}
 }
+
+func TestReplicatedFieldMutationRollsBack(t *testing.T) {
+	ctx := t.Context()
+	lib := stateDBLibrary()
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	modes := []struct{ name, sender, receiver string }{{"go", "go", "go"}}
+	if (lib == nil || !lib.fieldWrite) && os.Getenv("AGENTPACK_REQUIRE_DB_FIELD_WRITE") == "1" {
+		t.Fatal("qualification library lacks native field writes")
+	}
+	if lib != nil {
+		modes = []struct{ name, sender, receiver string }{{"go-to-native", "go", ""}, {"native-to-go", "", "go"}}
+	}
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			sender := originStore(t, "a")
+			t.Setenv("AGENTPACK_IMPL_DB", mode.receiver)
+			receiver := originStore(t, "z")
+			if driver, ok := receiver.DB.Driver().(dbConnector); ok && driver.lib.fieldWrite {
+				_, err := receiver.DB.ExecContext(withDBOp(ctx, dbApplyField), "unused")
+				if err == nil || !strings.Contains(err.Error(), "field mutation requires a transaction") {
+					t.Fatalf("native deletion outside writer transaction: %v", err)
+				}
+			}
+
+			site, err := sender.SiteID(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			executeSQL(t, sender, `UPDATE sync_meta SET hlc=200000000000000000;
+				INSERT INTO project_packs VALUES ('keep','old location','old pack','old name'),('drop','location','pack','name')`)
+			if rejected := pullLog(t, sender, receiver, site); len(rejected) != 0 {
+				t.Fatalf("initial page rejected: %v", rejected)
+			}
+			syncer := receiver.Replicator()
+			before, err := syncer.Position(ctx, site)
+			if err != nil {
+				t.Fatal(err)
+			}
+			executeSQL(t, sender, `DELETE FROM project_packs WHERE key='keep' OR key='drop'`)
+			wire, after, err := sender.Replicator().LogPage(ctx, site, before, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var deletes []Change
+			if err := json.Unmarshal(wire, &deletes); err != nil || len(deletes) != 2 {
+				t.Fatalf("expected two wire deletes, got %s: %v", wire, err)
+			}
+			keep := deletes[0]
+			if string(keep.PK) != `["keep"]` {
+				keep = deletes[1]
+			}
+			if string(keep.PK) != `["keep"]` || keep.Op != "delete" {
+				t.Fatalf("missing wire tombstone for keep: %s", wire)
+			}
+			// The receiver's node sorts after the sender at the exact same HLC.
+			executeSQL(t, receiver, "UPDATE sync_meta SET hlc=? WHERE id=1", keep.ColVersion-1)
+			executeSQL(t, receiver, "UPDATE project_packs SET name='new name' WHERE key='keep'")
+			var stamp int64
+			if err := receiver.Reader.QueryRow(`SELECT hlc FROM field_clock WHERE "table"='project_packs' AND pk=? AND "column"='name'`, keep.PK).Scan(&stamp); err != nil || stamp != keep.ColVersion {
+				t.Fatalf("expected equal HLC, got %d want %d: %v", stamp, keep.ColVersion, err)
+			}
+
+			check := func(location, pack string, rows, tombstones, clocks int, position int64) {
+				t.Helper()
+				var gotLocation, gotPack, name string
+				if err := receiver.Reader.QueryRow("SELECT location,agentpack_id,name FROM project_packs WHERE key='keep'").Scan(&gotLocation, &gotPack, &name); err != nil || gotLocation != location || gotPack != pack || name != "new name" {
+					t.Fatalf("keep row = %q, %q, %q: %v", gotLocation, gotPack, name, err)
+				}
+				var gotRows, gotTombstones, gotClocks int
+				if err := receiver.Reader.QueryRow(`SELECT
+					(SELECT count(*) FROM project_packs),
+					count(*) FILTER (WHERE deleted=1 AND "column"='-1'),
+					count(*) FILTER (WHERE "column"<>'-1') FROM field_clock WHERE "table"='project_packs'`).Scan(&gotRows, &gotTombstones, &gotClocks); err != nil || gotRows != rows || gotTombstones != tombstones || gotClocks != clocks {
+					t.Fatalf("rows=%d tombstones=%d live clocks=%d: %v", gotRows, gotTombstones, gotClocks, err)
+				}
+				if got, err := syncer.Position(ctx, site); err != nil || got != position {
+					t.Fatalf("position=%d want %d: %v", got, position, err)
+				}
+			}
+			executeSQL(t, receiver, `CREATE TRIGGER reject_delete_clock BEFORE INSERT ON field_clock
+				WHEN NEW."table"='project_packs' AND NEW."column"='-1' AND NEW.deleted=1
+				AND NOT EXISTS(SELECT 1 FROM project_packs WHERE key='drop')
+				AND (SELECT location FROM project_packs WHERE key='keep')=''
+				BEGIN SELECT RAISE(ABORT,'tombstone write fault'); END`)
+			if rejected, err := syncer.ApplyLog(ctx, deletes, site, after); err == nil || !strings.Contains(err.Error(), "tombstone write fault") {
+				t.Fatalf("expected injected failure after row mutation: %v, rejected=%+v", err, rejected)
+			}
+			check("old location", "old pack", 2, 0, 8, before)
+			executeSQL(t, receiver, "DROP TRIGGER reject_delete_clock")
+			if rejected, err := syncer.ApplyLog(ctx, deletes, site, after); err != nil || len(rejected) != 0 {
+				t.Fatalf("retry: rejected=%v err=%v", rejected, err)
+			}
+			check("", "", 1, 2, 1, after)
+			if rejected, err := syncer.ApplyLog(ctx, deletes, site, after); err != nil || len(rejected) != 0 {
+				t.Fatalf("replay: rejected=%v err=%v", rejected, err)
+			}
+			check("", "", 1, 2, 1, after)
+
+			// Registry invalidation follows the same transaction as the row and its clock.
+			executeSQL(t, sender, "INSERT INTO registry_drafts VALUES ('incoming','original')")
+			if rejected := pullLog(t, sender, receiver, site); len(rejected) != 0 {
+				t.Fatalf("initial registry page rejected: %v", rejected)
+			}
+			registryState := func() (body string, version, clock int64) {
+				t.Helper()
+				err := receiver.Reader.QueryRow(`SELECT body,
+					(SELECT version FROM sync_table_versions WHERE "table"='registry_drafts'),
+					(SELECT hlc FROM field_clock WHERE "table"='registry_drafts' AND pk=CAST('["incoming"]' AS BLOB) AND "column"='body')
+					FROM registry_drafts WHERE id='incoming'`).Scan(&body, &version, &clock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			body, version, clock := registryState()
+			if body != "original" {
+				t.Fatalf("initial registry body: %q", body)
+			}
+			executeSQL(t, sender, "UPDATE registry_drafts SET body='updated' WHERE id='incoming'")
+			before, err = syncer.Position(ctx, site)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, after, err = sender.Replicator().LogPage(ctx, site, before, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var update []Change
+			if err := json.Unmarshal(wire, &update); err != nil || len(update) != 1 {
+				t.Fatalf("expected one registry field: %s: %v", wire, err)
+			}
+			executeSQL(t, receiver, `CREATE TRIGGER reject_registry_version BEFORE UPDATE ON sync_table_versions
+				WHEN NEW."table"='registry_drafts' BEGIN SELECT RAISE(ABORT,'registry version fault'); END`)
+			if rejected, err := syncer.ApplyLog(ctx, update, site, after); err == nil || !strings.Contains(err.Error(), "registry version fault") {
+				t.Fatalf("expected registry failure: %v, rejected=%+v", err, rejected)
+			}
+			if got, err := syncer.Position(ctx, site); err != nil || got != before {
+				t.Fatalf("position after registry rollback: %d want %d: %v", got, before, err)
+			}
+			if got, v, h := registryState(); got != body || v != version || h != clock {
+				t.Fatalf("registry after rollback: %q, version=%d, clock=%d", got, v, h)
+			}
+			executeSQL(t, receiver, "DROP TRIGGER reject_registry_version")
+			if rejected := pullLog(t, sender, receiver, site); len(rejected) != 0 {
+				t.Fatalf("retry rejected: %v", rejected)
+			}
+			if got, v, h := registryState(); got != "updated" || v != version+1 || h != update[0].ColVersion {
+				t.Fatalf("registry after retry: %q, version=%d, clock=%d", got, v, h)
+			}
+			executeSQL(t, receiver, `CREATE TRIGGER reject_registry_body BEFORE UPDATE OF body ON registry_drafts
+				WHEN NEW.body='rejected' BEGIN SELECT RAISE(ABORT,'invalid registry body'); END`)
+			executeSQL(t, sender, "UPDATE registry_drafts SET body='rejected' WHERE id='incoming'")
+			if rejected := pullLog(t, sender, receiver, site); len(rejected) != 1 || rejected[0].Reason != rejectedFieldValue {
+				t.Fatalf("expected quarantined row constraint: %v", rejected)
+			}
+			if got, v, h := registryState(); got != "updated" || v != version+1 || h != update[0].ColVersion {
+				t.Fatalf("registry after rejection: %q, version=%d, clock=%d", got, v, h)
+			}
+		})
+	}
+}

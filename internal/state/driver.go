@@ -61,7 +61,7 @@ type dbLibrary struct {
 	sessionOwner                                                            func(uint32, int64, int64, int64) int32
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
-	archiveJournal, completeReplay, eventApply                              bool
+	archiveJournal, completeReplay, eventApply, fieldWrite                  bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -130,6 +130,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.archiveJournal = info.caps&256 != 0
 	lib.completeReplay = info.caps&512 != 0
 	lib.eventApply = info.caps&1024 != 0
+	lib.fieldWrite = info.minor >= 1 && info.caps&2048 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -190,6 +191,7 @@ const (
 	dbApplyArchiveJournal = 35
 	dbApplyCompleteReplay = 36
 	dbApplyEvent          = 37
+	dbApplyField          = 38
 )
 
 type dbConnector struct {
@@ -416,6 +418,20 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 			return nil, errDBRows
 		}
 		return dbResult{changes: int64(data[0])}, nil
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyField && c.lib.fieldWrite {
+		input, err := dbParameters([][]byte{[]byte(query)}, args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := c.call(ctx, dbApplyField, input, true)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > 1 || len(data) == 1 && data[0] != 1 {
+			return nil, errDBRows
+		}
+		return dbResult{changes: 1 - int64(len(data))}, nil
 	}
 	if len(args) != 0 {
 		return nil, sqldriver.ErrSkip

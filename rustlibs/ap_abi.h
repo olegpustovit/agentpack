@@ -55,6 +55,12 @@ typedef struct {
    PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.
+   DB ABI 1.1 capability bit 11 advertises op 38. Inside a writer transaction
+   it persists the host-planned replicated row mutation, field clock, and
+   registry version. The first input is SQL followed by nine typed clock
+   parameters and the mutation parameters. Success has an empty data buffer,
+   or byte 1 if a row constraint rejected the mutation. A bookkeeping error
+   requires rolling back the transaction.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),
