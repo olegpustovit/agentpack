@@ -113,7 +113,19 @@ make release-check
 
 To check unpublished PM changes, run `scripts/build-release-pm.sh GOOS GOARCH OUTPUT` on each target using the toolchain pinned in `rustlibs/rust-toolchain.toml`. Use `linux amd64`, `linux arm64`, `darwin amd64`, `darwin arm64`, and `windows amd64`. Linux requires `cargo-zigbuild` and Zig for the glibc 2.17 build. Collect the five resulting files in one directory and run `python3 scripts/release-pm.py pin OUTPUT` there by passing that directory as `OUTPUT`. Run `AGENTPACK_RELEASE_PM_ASSETS=OUTPUT make release-check` with the same directory.
 
-To build the UI alone, run `make ui-build` and then `bun ui/scripts/bundle.ts ui/dist OUTPUT`. The command prints `ui/<hash>`. A gateway can use that directory through `AGENTPACK_UI`. For an adjacent install, copy the complete bundle into `ui/<hash>` alongside the executable, then atomically replace `ui.current` with the hash and a newline.
+To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT`. This creates
+`ui/<hash>/` and `ui.current` in `OUTPUT`. Copy the complete bundle alongside
+the executable, atomically replace `ui.current`, and restart the gateway to
+select it. To revert, restore the previous bundle's hash in `ui.current`.
+
+## Optional native library upgrades
+
+Use `ap lib upgrade LIBRARY VERSION` when that version has an independent
+release. Library names are `pm`, `db`, and `harness_<agent>`, such as
+`harness_codex`. Supply the version without the leading `v`. The command
+checks the library's SHA-256 and ABI before pinning it in
+`$AGENTPACK_HOME/libs.lock`. New processes use the pin. Upgrade each library
+with the current host binary to preserve all pins in that file.
 
 ## Verify
 
