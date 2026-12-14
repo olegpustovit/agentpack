@@ -229,7 +229,7 @@ func TestNativeSessionOwnerMatchesGo(t *testing.T) {
 }
 
 func TestMixedBackendConflictResolution(t *testing.T) {
-	requireNativeFieldConflict(t)
+	lib := requireNativeFieldConflict(t)
 	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
 	for _, order := range []struct{ name, first, second string }{{"go-first", "go", ""}, {"native-first", "", "go"}} {
 		t.Run(order.name, func(t *testing.T) {
@@ -240,7 +240,8 @@ func TestMixedBackendConflictResolution(t *testing.T) {
 				if got := store.nativeFieldConflict != nil; got != (mode != "go") {
 					t.Fatalf("peer %s: native=%t", name, got)
 				}
-				if resolve := store.nativeFieldConflict; resolve != nil {
+				// Typed arbitration bypasses the standalone comparator.
+				if resolve := store.nativeFieldConflict; resolve != nil && !lib.typedFieldConflict {
 					calls := 0
 					store.nativeFieldConflict = func(input *dbFieldConflict) int32 {
 						calls++
