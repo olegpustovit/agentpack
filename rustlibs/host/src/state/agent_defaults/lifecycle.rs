@@ -11,6 +11,7 @@ use subtle::ConstantTimeEq;
 const STOP: &str = "/api/node/stop";
 const IDENTITY: &str = "/api/identity";
 const DISABLED_FILE: &str = "disabled";
+const GATEWAY_LOCK: &str = "gateway.lock";
 const DISABLED: &[u8] = b"Run agentpack gateway start to enable sharing.\n";
 pub(super) const STOPPING: &str = "{\"stopping\":true}\n";
 const LOCAL_ACCOUNT: Failure = (
@@ -43,7 +44,7 @@ impl Lifecycle {
             super::super::bootstrap::require_bootstrap(library)?;
         }
         let directory = private_network(home)?;
-        let lock = gateway_lock(&directory)?;
+        let lock = open_lock(&directory.join(GATEWAY_LOCK), true)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err("gateway already running".into()),
@@ -233,7 +234,7 @@ impl Lifecycle {
                 } else {
                     std::env::consts::OS
                 },
-                version: option_env!("AGENTPACK_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+                version: crate::VERSION,
                 schema_version: REPLICATION_VERSION,
             },
             auth,
@@ -360,7 +361,7 @@ pub(super) fn local_client(timeout: Duration) -> ureq::Agent {
 pub(super) fn stop(home: &Path) -> Result<(), String> {
     let directory = private_network(home)?;
     let (node, address) = load_node(&directory)?;
-    let lock = gateway_lock(&directory)?;
+    let lock = open_lock(&directory.join(GATEWAY_LOCK), true)?;
     match lock.try_lock() {
         Ok(()) => return Err("gateway is stopped".into()),
         Err(TryLockError::WouldBlock) => {}
@@ -402,22 +403,26 @@ pub(super) fn stop(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn gateway_lock(directory: &Path) -> Result<File, String> {
-    let path = directory.join("gateway.lock");
-    regular(&path).map_err(|error| error.to_string())?;
+pub(super) fn lock_is_held(home: &Path) -> bool {
+    let lock = open_lock(&home.join("network").join(GATEWAY_LOCK), false);
+    lock.is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+pub(super) fn open_lock(path: &Path, create: bool) -> Result<File, String> {
+    regular(path).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true);
+    options.read(true).write(true).create(create);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     options
-        .open(&path)
+        .open(path)
         .map_err(|error| format!("open gateway lock: {error}"))
 }
 
-fn regular(path: &Path) -> io::Result<bool> {
+pub(super) fn regular(path: &Path) -> io::Result<bool> {
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(io::Error::other(format!(
@@ -443,7 +448,7 @@ pub(super) fn publish_private(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn private_network(home: &Path) -> Result<PathBuf, String> {
+pub(super) fn private_network(home: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
 
     let mut builder = fs::DirBuilder::new();
@@ -459,7 +464,7 @@ fn private_network(home: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn private_network(home: &Path) -> Result<PathBuf, String> {
+pub(super) fn private_network(home: &Path) -> Result<PathBuf, String> {
     crate::platform::private_directory(home)?;
     let directory = home.join("network");
     crate::platform::private_directory(&directory)?;

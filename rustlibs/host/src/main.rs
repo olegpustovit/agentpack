@@ -1,11 +1,34 @@
 use std::process::ExitCode;
 
 #[cfg(any(unix, windows))]
+const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+#[cfg(any(unix, windows))]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd> | gateway <install|uninstall> (Linux) | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify> | verify-installed [root]
+diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status";
+
+#[cfg(any(unix, windows))]
 fn main() -> ExitCode {
     use std::path::Path;
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [command] if command == "--version" || command == "-v" || command == "-V" => {
+            println!("agentpack {VERSION}");
+            Ok(())
+        }
+        [command] if command == "--help" || command == "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        [] => state::agent_defaults::entrypoint::open(),
+        [command] if command == "ap" => state::agent_defaults::entrypoint::open(),
+        [command, action] if command == "gateway" && action == "start" => {
+            state::agent_defaults::entrypoint::start()
+        }
         [command, action] if command == "gateway" && action == "serve" => state::agent_defaults::serve_gateway(None),
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
@@ -52,10 +75,7 @@ fn main() -> ExitCode {
         [command, operation] if command == "state" && operation == "inspect" => state::inspect(None),
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
-        _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-browser [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | gateway serve [--listen ADDRESS] | gateway stop | gateway <install|uninstall> (Linux) | gateway user <list|add EMAIL|disable EMAIL> | gateway passwd EMAIL | state init | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
-                .into(),
-        ),
+        _ => Err(USAGE.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

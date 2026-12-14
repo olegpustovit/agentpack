@@ -199,6 +199,15 @@ peer forwarding.
 
 ## Run a managed loopback gateway
 
+Run the installed `ap` executable on a terminal to start the gateway, print its
+loopback URL, and open the web UI. Without a terminal, bare `ap` prints usage.
+`ap gateway start` starts the gateway without opening a browser. It uses Linux
+systemd when the user manager shares its network namespace. The detached path
+launches the same executable with an ephemeral loopback port and writes to
+`$AGENTPACK_HOME/network/gateway.log`. It also works without a registered login
+service on macOS and Windows. Package builds can set `AGENTPACK_VERSION` for
+`ap --version` and the gateway identity response.
+
 `ap-host gateway serve [--listen ADDRESS]` defaults to `127.0.0.1:7420` and
 requires the IPv4 loopback host used by Go's local gateway clients. It holds the
 home's gateway lock, publishes a private node record after opening state, and

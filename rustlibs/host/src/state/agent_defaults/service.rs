@@ -1,5 +1,4 @@
-use super::lifecycle;
-use serde::Deserialize;
+use super::{entrypoint, lifecycle};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
@@ -14,8 +13,19 @@ const PROBE: Duration = Duration::from_secs(3);
 const HEALTH: Duration = Duration::from_secs(1);
 
 pub(crate) fn install() -> Result<(), String> {
-    let home = absolute_home(&lifecycle::home()?)?;
+    let origin = register(&lifecycle::home()?, true)?.ok_or("systemd user manager unavailable")?;
+    entrypoint::print_claim(&origin)
+}
+
+pub(super) fn register(home: &Path, required: bool) -> Result<Option<String>, String> {
     let path = unit_path().ok_or("cannot resolve the systemd user unit directory")?;
+    if !required {
+        existing_unit(&path)?;
+        if !manager_available() {
+            return Ok(None);
+        }
+    }
+    let home = absolute_home(home)?;
     let environment = home_environment(&home)?;
     verified_unit(&path, &environment)?;
     let executable = env::current_exe().map_err(|error| error.to_string())?;
@@ -32,8 +42,11 @@ pub(crate) fn install() -> Result<(), String> {
         );
     }
     let executable = systemd_word("", &executable)?;
-    if !manager_available() {
-        return Err("systemd user manager unavailable in this network namespace; run gateway serve for a foreground gateway".into());
+    if required && !manager_available() {
+        return Err("systemd user manager unavailable in this network namespace; run gateway start for a detached gateway".into());
+    }
+    if !required {
+        entrypoint::check_bootstrap(&home)?;
     }
     let definition = format!(
         "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=:{executable} service run\n{environment}\nRestart=on-failure\nRestartSec=3\nKillMode=process\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
@@ -51,7 +64,7 @@ pub(crate) fn install() -> Result<(), String> {
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", UNIT])?;
     systemctl(&["restart", UNIT])?;
-    let origin = wait_for_gateway(&home)?;
+    let origin = entrypoint::wait_for_gateway(&home, None)?;
     if let Some(user) = probe("id", &["-run"], Instant::now() + PROBE, true) {
         let user = user.trim();
         if !user.is_empty()
@@ -69,7 +82,7 @@ pub(crate) fn install() -> Result<(), String> {
         }
     }
     println!("Gateway starts at login (ap gateway stop to turn off)");
-    print_claim(&origin)
+    Ok(Some(origin))
 }
 
 pub(crate) fn uninstall() -> Result<(), String> {
@@ -296,48 +309,6 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
         .map_err(|error| format!("systemctl {}: {error}", args[0]))?;
     if !status.success() {
         return Err(format!("systemctl {}: {status}", args[0]));
-    }
-    Ok(())
-}
-
-fn wait_for_gateway(home: &Path) -> Result<String, String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if let Ok(origin) = lifecycle::healthy_origin(home, HEALTH.min(remaining)) {
-            return Ok(origin);
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    Err("gateway startup timed out".into())
-}
-
-fn print_claim(origin: &str) -> Result<(), String> {
-    #[derive(Deserialize)]
-    struct AccountStatus {
-        #[serde(default)]
-        joining: bool,
-        claimed: bool,
-    }
-    let mut response = lifecycle::local_client(HEALTH)
-        .get(format!("{origin}/api/status"))
-        .call()
-        .map_err(|_| "could not reach the local gateway")?;
-    if !response.status().is_success() {
-        return Err("local gateway status failed".into());
-    }
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(4096)
-        .read_to_string()
-        .map_err(|_| "invalid local gateway status")?;
-    let status: AccountStatus =
-        serde_json::from_str(&body).map_err(|_| "invalid local gateway status")?;
-    if status.joining {
-        println!("JOINING: waiting for mesh accounts; approve enrollment on the existing gateway.");
-    } else if !status.claimed {
-        println!("UNCLAIMED: open {origin} now");
     }
     Ok(())
 }

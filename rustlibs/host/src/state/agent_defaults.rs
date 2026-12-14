@@ -1,13 +1,14 @@
 mod browser_auth;
 mod conversation;
+pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 
 use super::{
-    DB_EXEC, DB_PREPARE, Handle, accounts, bound_rows, current_schema, db_string, execute, integer,
-    take, take_integer, text_param,
+    accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
+    text_param, Handle, DB_EXEC, DB_PREPARE,
 };
 use crate::{libraries, ui};
 use serde_json::Value;
