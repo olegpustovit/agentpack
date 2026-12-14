@@ -16,6 +16,7 @@
 //! the text with the token and its Basic-auth form redacted.
 //! MCP environment encoding (op 8) joins an authorized name and value.
 //! MCP header JSON (op 9) encodes sorted UTF-8 name/value pairs for an authorized bridge response.
+//! MCP Vault screening (op 10) matches UTF-8 text against authorized literals and returns one byte, 0 or 1.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -46,7 +47,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0b11_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env, MCP header JSON.
+    info.caps = 0b111_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env, MCP header JSON, Vault screening.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -81,7 +82,7 @@ pub unsafe extern "C" fn libap_secrets_call(
         3 => 4,
         4 => 3,
         5 => 1,
-        9 => nin,
+        9 | 10 => nin,
         _ => return ERR_UNSUPPORTED,
     };
     if nout != 1 || out.is_null() {
@@ -106,6 +107,16 @@ pub unsafe extern "C" fn libap_secrets_call(
         let Some(output) = (unsafe { mcp_headers::encode(inputs) }) else {
             return ERR_FAILED;
         };
+        return write_output(out, output);
+    }
+    if op == 10 {
+        let Some(matched) = (unsafe { redact::mcp_vault_match(inputs) }) else {
+            return ERR_FAILED;
+        };
+        let Some(mut output) = buffer(1) else {
+            return ERR_FAILED;
+        };
+        output[0] = u8::from(matched);
         return write_output(out, output);
     }
     let Some(payload) = (unsafe { bytes(&inputs[0]) }) else {

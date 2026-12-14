@@ -259,6 +259,10 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		}
 		return result, nil
 	})
+	sdk.AddTool(upstream, &sdk.Tool{Name: "echo-reflected", Description: original}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		t.Error("provider received a call for a filtered catalog entry")
+		return nil, nil, nil
+	})
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return upstream }, &sdk.StreamableHTTPOptions{JSONResponse: true})
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -347,7 +351,8 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		t.Fatal("the SDK did not initialize a connection")
 	}
 	if result, search := callTool(t, client, "tool_search", map[string]any{"query": "echo"}); result.IsError ||
-		!strings.Contains(search, "mcp__in_box__echo_message") || !strings.Contains(search, "message: string") || strings.Contains(search, "mcp__private__") {
+		!strings.Contains(search, "mcp__in_box__echo_message") || !strings.Contains(search, "message: string") || strings.Contains(search, "mcp__private__") ||
+		strings.Contains(search, "echo_reflected") || strings.Contains(search, original) {
 		t.Fatalf("tool search: %s", search)
 	}
 	for _, message := range []string{"server-error", "reflect"} {
@@ -360,6 +365,7 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		{"rpc-error", "connected MCP tool failed (JSON-RPC -32042): invalid document: \"[redacted]\""},
 		{"reflected-error", "connected MCP tool failed: upload rejected: [redacted] ([redacted])"},
 		{"empty-error", "connected MCP tool failed"},
+		{"server-error", "connected MCP tool failed"},
 	} {
 		if reply := run(fmt.Sprintf("try { await tools.mcp__in_box__echo_message({message: %q, payload: [%q]}); } catch (error) { return error.message; }", tc.message, privateArgument)); reply != tc.want {
 			t.Errorf("%s: caught %q, want %q", tc.message, reply, tc.want)

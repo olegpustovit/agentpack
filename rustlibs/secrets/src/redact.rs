@@ -1,6 +1,28 @@
-use super::{buffer, wipe};
+use super::{buffer, bytes, wipe, ApBuf};
 
 const REDACTED: &[u8] = b"[redacted]";
+
+/// Input descriptors describe the output text followed by the tracked JSON-escaped values.
+pub(super) unsafe fn mcp_vault_match(inputs: &[ApBuf]) -> Option<bool> {
+    const MAX_PATTERNS: usize = 256;
+    const MAX_WORK: usize = 16 << 20;
+    const MAX_PATTERN_BYTES: usize = 2 << 20;
+
+    let (data, patterns) = inputs.split_first()?;
+    if patterns.is_empty() || patterns.len() > MAX_PATTERNS || data.len > MAX_WORK / patterns.len()
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(unsafe { bytes(data) }?).ok()?;
+    let mut remaining = MAX_PATTERN_BYTES;
+    let mut matched = false;
+    for pattern in patterns {
+        remaining = remaining.checked_sub(pattern.len)?;
+        let pattern = std::str::from_utf8(unsafe { bytes(pattern) }?).ok()?;
+        matched = matched || text.contains(pattern);
+    }
+    Some(matched)
+}
 
 pub(super) fn github(text: &[u8], token: &[u8]) -> Option<Box<[u8]>> {
     if token.is_empty() {

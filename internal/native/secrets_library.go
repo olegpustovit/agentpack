@@ -221,5 +221,26 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			return string(unsafe.Slice(out.ptr, out.len)), nil
 		}
 	}
+	if info.caps&64 != 0 {
+		codec.mcpVaultScreen = func(data []byte, sent [][]byte) (bool, error) {
+			buffers := make([]apBuf, 1, 1+len(sent))
+			buffers[0] = apBuf{ptr: unsafe.SliceData(data), len: uintptr(len(data))}
+			for _, value := range sent {
+				buffers = append(buffers, apBuf{ptr: unsafe.SliceData(value), len: uintptr(len(value))})
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretMCPVaultScreen, &buffers[0], uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(buffers)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.ptr == nil || out.len != 1 || *out.ptr > 1 {
+				return false, errors.New("libap_secrets MCP Vault screening operation failed")
+			}
+			return *out.ptr == 1, nil
+		}
+	}
 	return codec, nil
 }

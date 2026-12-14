@@ -125,6 +125,7 @@ fn seals_and_authenticates_with_zero_allocations_after_warmup() {
     formats_oauth_authorization();
     redacts_github_diagnostics();
     encodes_authorized_static_header_json();
+    screens_authorized_mcp_vault_values();
 }
 
 fn extracts_only_the_keychain_modification_timestamp() {
@@ -231,6 +232,45 @@ fn encodes_authorized_static_header_json() {
         call(handle, 9, &[descriptor(b"X-Fixture"), descriptor(b"\xff")]).0,
         ERR_FAILED
     );
+    libap_secrets_close(handle);
+}
+
+fn screens_authorized_mcp_vault_values() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    for (text, expected) in [
+        ("public result", 0),
+        ("Bearer former-fixture-token", 1),
+        (r#"{"echo":"value\n🦀"}"#, 1),
+        ("value\n🦀", 0),
+    ] {
+        let inputs = [
+            descriptor(text.as_bytes()),
+            descriptor(b"former-fixture-token"),
+            descriptor(r"value\n🦀".as_bytes()),
+        ];
+        let (status, out) = call(handle, 10, &inputs);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), &[expected]);
+        unsafe { libap_secrets_free(out) };
+    }
+    assert_eq!(call(handle, 10, &[descriptor(b"")]).0, ERR_FAILED);
+    let invalid = ApBuf {
+        ptr: ptr::null_mut(),
+        len: 1,
+    };
+    assert_eq!(
+        call(handle, 10, &[descriptor(b"fixture"), invalid]).0,
+        ERR_FAILED
+    );
+    assert_eq!(
+        call(handle, 10, &[descriptor(b"\xff"), descriptor(b"fixture")]).0,
+        ERR_FAILED
+    );
+    let long_text = [b'a'; (16 << 20) / 256 + 1];
+    let mut many = vec![descriptor(&long_text)];
+    many.extend((0..256).map(|_| descriptor(b"fixture")));
+    assert_eq!(call(handle, 10, &many).0, ERR_FAILED);
     libap_secrets_close(handle);
 }
 

@@ -86,9 +86,19 @@ failure fails delivery. Go still decodes stored records, assembles the response,
 and supplies plaintext to the HTTP transport and Code Mode redaction. The HTTP
 transport retains its existing field validation at dispatch.
 
-The Secrets source-build release gate requires ops 6 through 9. It checks both the
+Code Mode Vault screening uses ABI v1 operation 10 (capability bit 6). Go passes
+candidate catalog, result, or error bytes and the tracked JSON-escaped values
+from that connection. Rust returns one match bit. The caller drops matching
+output and suppresses output on failure of an advertised operation. The native
+operation accepts UTF-8 text, up to 256 literals and 2 MiB of literal bytes. The
+product of text length and literal count is capped at 16 MiB. Older pins, forced
+Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
+authorization, tracking across credential rotation, and the separate masking of
+staged values and echoed arguments. There are no storage or wire changes.
+
+The Secrets source-build release gate requires ops 6 through 10. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP9 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP10 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 

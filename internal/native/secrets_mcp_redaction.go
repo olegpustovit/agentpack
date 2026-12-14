@@ -7,6 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
+)
+
+// Keep these ABI limits in sync with libap_secrets op 10.
+const (
+	mcpVaultScreenMaxPatterns     = 256
+	mcpVaultScreenMaxWork         = 16 << 20
+	mcpVaultScreenMaxPatternBytes = 2 << 20
 )
 
 // MCPRedactor owns the secret values used to screen a Code Mode connection.
@@ -55,7 +63,33 @@ func (r *MCPRedactor) trackSent(value string) {
 func (r *MCPRedactor) ContainsSent(data []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.ContainsFunc(r.sent, func(secret []byte) bool { return bytes.Contains(data, secret) })
+	if len(r.sent) == 0 || len(data) == 0 {
+		return false
+	}
+	return InstalledSecretCodec().containsMCPSent(data, r.sent)
+}
+
+func (c SecretCodec) containsMCPSent(data []byte, sent [][]byte) bool {
+	if c.mcpVaultScreen != nil && mcpVaultScreenEligible(data, sent) {
+		matched, err := c.mcpVaultScreen(data, sent)
+		// An advertised operation must confirm the output is safe before it leaves the adapter.
+		return err != nil || matched
+	}
+	return slices.ContainsFunc(sent, func(secret []byte) bool { return bytes.Contains(data, secret) })
+}
+
+func mcpVaultScreenEligible(data []byte, sent [][]byte) bool {
+	if len(sent) == 0 || len(sent) > mcpVaultScreenMaxPatterns || len(data) > mcpVaultScreenMaxWork/len(sent) || !utf8.Valid(data) {
+		return false
+	}
+	remaining := mcpVaultScreenMaxPatternBytes
+	for _, value := range sent {
+		if len(value) > remaining {
+			return false
+		}
+		remaining -= len(value)
+	}
+	return true
 }
 
 // ErrorDetail drops error detail that echoes a Vault value and masks staged
