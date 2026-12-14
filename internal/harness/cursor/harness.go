@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -25,19 +26,45 @@ func New() base.Harness {
 	}}
 }
 
+type planCall func(uint32, ...string) []string
+
 var nativePlan = base.NativePlanFor(base.Cursor)
 
+const (
+	opLaunch   uint32 = 6
+	opLogin    uint32 = 7
+	opRunError uint32 = 8
+	opRefuse   uint32 = 9
+)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
-	flags := nativePlan(1)
+	return launchWithPlan(ctx, "terminal", nativePlan)
+}
+
+func launchArguments(ctx base.LaunchContext, kind string, plan planCall) []string {
+	argv := ctx.Arguments
+	if kind == "acp" {
+		argv = nil
+	}
+	workspace := ctx.WorkspaceRoot
+	if workspace == "" && !base.HasFlagValue(argv, "--workspace") {
+		workspace = base.WorkspaceRoot(ctx.ProjectRoot)
+	}
+	if result := plan(opLaunch, append([]string{kind, workspace, strconv.FormatBool(ctx.Yolo)}, argv...)...); len(result) > 1 && result[0] == "plan" {
+		return result[1:]
+	}
+	if kind == "acp" {
+		argv = plan(3)
+		if len(argv) != 1 {
+			argv = []string{"acp"}
+		}
+	}
+	flags := plan(1)
 	if len(flags) != 4 {
 		flags = []string{"--workspace", "--force", "--yolo", "--trust"}
 	}
-	arguments := append([]string(nil), ctx.Arguments...)
+	arguments := append([]string(nil), argv...)
 	if !base.HasFlagValue(arguments, flags[0]) {
-		workspace := ctx.WorkspaceRoot
-		if workspace == "" {
-			workspace = base.WorkspaceRoot(ctx.ProjectRoot)
-		}
 		arguments = append([]string{flags[0], workspace}, arguments...)
 	}
 	if ctx.Yolo {
@@ -46,6 +73,11 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if allowsTrust(arguments) && !base.HasAny(arguments, flags[3]) {
 		arguments = append([]string{flags[3]}, arguments...)
 	}
+	return arguments
+}
+
+func launchWithPlan(ctx base.LaunchContext, kind string, plan planCall) (*exec.Cmd, func() error, error) {
+	arguments := launchArguments(ctx, kind, plan)
 	binary, err := base.Cursor.Resolve()
 	if err != nil {
 		return nil, nil, err

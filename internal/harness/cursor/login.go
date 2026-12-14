@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -36,13 +37,15 @@ func Logout(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(CredentialFile()); runtime.GOOS != "darwin" || err != nil {
-		return base.RunLogout(ctx, exe, "logout")
+	_, statErr := os.Stat(CredentialFile())
+	plan := loginCommandPlan("logout", runtime.GOOS == "darwin" && statErr == nil, nativePlan)
+	if len(plan) == 1 {
+		return base.RunLogout(ctx, exe, plan[0])
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, exe, "logout")
-	command.Env = append(os.Environ(), fileCredentialStore)
+	command := exec.CommandContext(ctx, exe, plan[0])
+	command.Env = append(os.Environ(), plan[1:]...)
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("sign out of Cursor's shared login: %w", err)
 	}
@@ -52,20 +55,35 @@ func Logout(ctx context.Context) error {
 // Login runs `cursor-agent login` with the real HOME, where Cursor keeps its login. With
 // NO_OPEN_BROWSER it prints the link and waits for the browser sign-in; nothing is pasted back.
 func Login(string) (base.LoginFlow, error) {
+	return loginWithPlan(nativePlan)
+}
+
+func loginWithPlan(call planCall) (base.LoginFlow, error) {
 	exe, err := base.Cursor.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	plan := nativePlan(2)
-	if len(plan) != 2 {
-		plan = []string{"login", "NO_OPEN_BROWSER=1"}
-	}
+	plan := loginCommandPlan("login", runtime.GOOS == "darwin", call)
 	command := exec.Command(exe, plan[0])
-	command.Env = append(os.Environ(), plan[1])
-	if runtime.GOOS == "darwin" {
-		command.Env = append(command.Env, fileCredentialStore)
-	}
+	command.Env = append(os.Environ(), plan[1:]...)
 	return base.LoginFlow{Command: command}, nil
+}
+
+func loginCommandPlan(kind string, fileStore bool, call planCall) []string {
+	if plan := call(opLogin, kind, strconv.FormatBool(fileStore)); len(plan) > 0 {
+		return plan
+	}
+	plan := []string{"logout"}
+	if kind == "login" {
+		plan = call(2)
+		if len(plan) != 2 {
+			plan = []string{"login", "NO_OPEN_BROWSER=1"}
+		}
+	}
+	if fileStore {
+		plan = append(plan, fileCredentialStore)
+	}
+	return plan
 }
 
 const fileCredentialStore = "AGENT_CLI_CREDENTIAL_STORE=file"

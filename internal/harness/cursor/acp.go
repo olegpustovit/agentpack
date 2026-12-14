@@ -22,18 +22,20 @@ var cursorExtensionKinds = map[string]struct{}{
 }
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = nativePlan(3)
-	if len(ctx.Arguments) != 1 {
-		ctx.Arguments = []string{"acp"}
-	}
-	command, finish, err := launch(ctx)
+	return acpLaunchWithPlan(ctx, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, plan planCall) (base.ACPLaunch, error) {
+	command, finish, err := launchWithPlan(ctx, "acp", plan)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
 	// Cursor's server defines its tools and nothing hides them. Code mode refuses the commands it
 	// asks permission for, and codeModeHook denies writes, deletes and MCP tools, which it never
 	// asks for (verified on cursor-agent 2026.12.01).
-	result := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, ClientPermissionBypass: true, Refuse: refuseActing(ctx.CodeMode)}
+	result := base.ACPLaunch{Cmd: command, Finish: finish, ClientPermissionBypass: true, Refuse: refuseActing(ctx.CodeMode, plan), AdaptAgent: func(line []byte) base.AgentAdaptResult {
+		return adaptAgentLineWithPlan(line, plan)
+	}}
 	if ctx.CodeMode {
 		result.CodeModeDenied = codeModeDenied
 	}
@@ -49,11 +51,14 @@ func codeModeDenied(rawOutput any) bool {
 }
 
 // refuseActing refuses, in code mode, the commands and edits Cursor asks permission for.
-func refuseActing(codeMode bool) func(string, any) bool {
+func refuseActing(codeMode bool, plan planCall) func(string, any) bool {
 	if !codeMode {
 		return nil
 	}
 	return func(kind string, _ any) bool {
+		if decision := plan(opRefuse, kind); len(decision) == 1 {
+			return decision[0] == "1"
+		}
 		return slices.Contains([]string{"execute", "edit", "delete", "move"}, kind)
 	}
 }
@@ -82,6 +87,17 @@ func CodeModeDecision() map[string]any {
 // [unavailable] Error") and ends the turn normally.
 var runError = regexp.MustCompile(`(?:^|\n)Error: \w+Error: [^\n]*$`)
 
+func runFailure(text string, plan planCall) string {
+	line := text[strings.LastIndexByte(text, '\n')+1:]
+	if result := plan(opRunError, line); len(result) == 1 {
+		if result[0] == "1" {
+			return line
+		}
+		return ""
+	}
+	return runError.FindString(text)
+}
+
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
 	return adaptAgentLineWithPlan(line, nativePlan)
 }
@@ -98,7 +114,7 @@ func adaptAgentLineWithPlan(line []byte, plan func(uint32, ...string) []string) 
 	}
 	if envelope.Method == "session/update" && bytes.Contains(line, []byte("Error: ")) {
 		if text, ok := base.AgentMessageText(line); ok {
-			if failure := runError.FindString(text); failure != "" {
+			if failure := runFailure(text, plan); failure != "" {
 				return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Cursor's run failed", strings.TrimSpace(failure))}}
 			}
 		}

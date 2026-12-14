@@ -4,31 +4,39 @@ package cursor
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestNativePlansMatchGo(t *testing.T) {
-	cargo, err := exec.LookPath("cargo")
-	if err != nil {
-		t.Skip("cargo is unavailable")
+	path := os.Getenv("AGENTPACK_TEST_CURSOR_LIBRARY")
+	if path == "" {
+		cargo, err := exec.LookPath("cargo")
+		if err != nil {
+			t.Skip("cargo is unavailable")
+		}
+		versionCmd := exec.Command(cargo, "--version")
+		versionCmd.Dir = "../../../rustlibs"
+		version, err := versionCmd.Output()
+		var major, minor int
+		if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
+			t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
+		}
+		target := t.TempDir()
+		build := exec.Command(cargo, "build", "-p", "ap_harness_cursor", "--release", "--locked", "--offline", "--target-dir", target)
+		build.Dir = versionCmd.Dir
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build Cursor dylib: %v\n%s", err, output)
+		}
+		path = filepath.Join(target, "release", base.NativeLibraryName(base.Cursor))
 	}
-	version, err := exec.Command(cargo, "--version").Output()
-	var major, minor int
-	if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
-		t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
-	}
-	target := t.TempDir()
-	build := exec.Command(cargo, "build", "--manifest-path", "../../../rustlibs/Cargo.toml", "-p", "ap_harness_cursor", "--locked", "--offline", "--target-dir", target)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Cursor dylib: %v\n%s", err, output)
-	}
-	path := filepath.Join(target, "debug", base.NativeLibraryName(base.Cursor))
 	call, unload := base.LoadNativePlan(base.Cursor, path)
 	if call == nil {
 		t.Fatalf("could not load Cursor dylib at %s", path)
@@ -44,9 +52,11 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatalf("op %d = %q, want %q", op.id, got, op.want)
 		}
 	}
+	t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", path)
 	t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
+	rollback := base.NativePlanFor(base.Cursor)
 	for _, kind := range []string{"ask_question", "create_plan", "update_todos", "task", "generate_image", "invalid"} {
-		if got := call(4, kind); !slices.Equal(got, []string{cursorExtensionDecision(kind, nativePlan)}) {
+		if got := call(4, kind); !slices.Equal(got, []string{cursorExtensionDecision(kind, rollback)}) {
 			t.Fatalf("extension %s = %q", kind, got)
 		}
 	}
@@ -81,4 +91,99 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 	}
 
+	for _, args := range [][]string{{"bad", "workspace", "true"}, {"acp", "workspace", "true", "unexpected"}, {"terminal", "workspace", "bad"},
+		{"terminal", "workspace", "true", "nul\x00argument"}, {"terminal", "workspace", "false", strings.Repeat("a", 1<<20)}} {
+		if result := call(opLaunch, args...); result != nil {
+			t.Fatal("invalid or oversized launch was accepted")
+		}
+	}
+	t.Run("release_facade", func(t *testing.T) {
+		checkCursorBoundary(t, func(op uint32, args ...string) []string {
+			result := call(op, args...)
+			if result == nil {
+				t.Fatalf("release library did not implement op %d", op)
+			}
+			return result
+		})
+	})
+	t.Run("legacy_facade", func(t *testing.T) {
+		if path := os.Getenv("AGENTPACK_TEST_CURSOR_LEGACY_LIBRARY"); path != "" {
+			var unload func()
+			old, unload = base.LoadNativePlan(base.Cursor, path)
+			if old == nil || old(1) == nil || old(opLogin, "login", "false") != nil {
+				t.Fatal("legacy release did not load")
+			}
+			t.Cleanup(unload)
+		}
+		checkCursorBoundary(t, old)
+	})
+	t.Run("go_rollback", func(t *testing.T) {
+		if result := rollback(1); result != nil {
+			t.Fatalf("forced Go returned native flags %q", result)
+		}
+		checkCursorBoundary(t, rollback)
+	})
+
+}
+
+func checkCursorBoundary(t *testing.T, plan planCall) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	t.Setenv("CURSOR_AGENT_PATH", os.Args[0])
+	project := t.TempDir()
+	workspace := filepath.Join(project, "checkout 雪")
+	goOnly := func(uint32, ...string) []string { return nil }
+	for _, ctx := range []base.LaunchContext{
+		{ProjectRoot: project},
+		{ProjectRoot: project, WorkspaceRoot: workspace, Yolo: true, Arguments: []string{"--print", "--", "", "雪"}},
+		{ProjectRoot: project, WorkspaceRoot: workspace, Arguments: []string{"--workspace", "--output-format"}},
+		{ProjectRoot: project, WorkspaceRoot: workspace, Yolo: true, Arguments: []string{"--workspace=", "--yolo", "--trust", "--output-format=json"}},
+		{ProjectRoot: project, WorkspaceRoot: "--force", Yolo: true, Arguments: []string{"--workspace"}},
+		{ProjectRoot: project, WorkspaceRoot: "--print"},
+		{ProjectRoot: project, WorkspaceRoot: workspace, Arguments: []string{"--output-format", ""}},
+	} {
+		want, _, wantErr := launchWithPlan(ctx, "terminal", goOnly)
+		got, finish, err := launchWithPlan(ctx, "terminal", plan)
+		if err != nil || wantErr != nil || !slices.Equal(got.Args, want.Args) || !slices.Equal(got.Env, want.Env) || finish() != nil {
+			t.Fatalf("terminal command = %v (%v), Go = %v (%v)", got, err, want, wantErr)
+		}
+	}
+	for _, codeMode := range []bool{false, true} {
+		ctx := base.LaunchContext{ProjectRoot: project, WorkspaceRoot: workspace, CodeMode: codeMode, Yolo: true, Arguments: []string{"--ignored"}}
+		want, wantErr := acpLaunchWithPlan(ctx, goOnly)
+		got, err := acpLaunchWithPlan(ctx, plan)
+		if err != nil || wantErr != nil || !slices.Equal(got.Cmd.Args, want.Cmd.Args) || !slices.Equal(got.Cmd.Env, want.Cmd.Env) ||
+			got.ClientPermissionBypass != want.ClientPermissionBypass || got.Finished() != nil || (got.Refuse != nil) != codeMode {
+			t.Fatalf("ACP command = %+v (%v), Go = %+v (%v)", got, err, want, wantErr)
+		}
+		if codeMode {
+			for _, kind := range []string{"execute", "edit", "delete", "move", "read", "Execute", ""} {
+				if got.Refuse(kind, nil) != want.Refuse(kind, nil) {
+					t.Errorf("refusal differs for %q", kind)
+				}
+			}
+		}
+		for _, text := range []string{"Error: RetriableError: unavailable", "prior\nError: X_Error: 雪", "Error: Error: no prefix", "Error: 検索Error: unicode class", "Error: FailedError: x\n", "x Error: FailedError: x", "Error: RetryError: "} {
+			frame := fmt.Appendf(nil, `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":%q}}}}`, text)
+			if actual, expected := got.AdaptAgent(frame), want.AdaptAgent(frame); !reflect.DeepEqual(actual, expected) {
+				t.Errorf("failure notice for %q = %+v, want %+v", text, actual, expected)
+			}
+		}
+	}
+	for _, kind := range []string{"login", "logout"} {
+		for _, fileStore := range []bool{false, true} {
+			if got, want := loginCommandPlan(kind, fileStore, plan), loginCommandPlan(kind, fileStore, goOnly); !slices.Equal(got, want) {
+				t.Errorf("%s command with file store %t = %q, want %q", kind, fileStore, got, want)
+			}
+		}
+	}
+	got, err := loginWithPlan(plan)
+	want, wantErr := loginWithPlan(goOnly)
+	if err != nil || wantErr != nil || !slices.Equal(got.Command.Args, want.Command.Args) || !slices.Equal(got.Command.Env, want.Command.Env) || got.Input != want.Input {
+		t.Fatalf("login flow = %+v (%v), Go = %+v (%v)", got, err, want, wantErr)
+	}
 }
