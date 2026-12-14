@@ -89,7 +89,10 @@ the existing actor, authorization, cancellation, and bridge-budget rules.
 Only the Linux memory probe and the fixed no-tool cell were exercised.
 Production continues to use wazero.
 
-Reuse the pinned QuickJS checkout above and run from the repository root:
+The current driver also runs the tool-bridge fixtures described below. Reuse
+an existing checkout at the pinned QuickJS revision via the include and source
+paths, or use the checkout above. Run from the repository root with Python
+3.11 or later.
 
 ```sh
 ulimit -c 0
@@ -97,42 +100,11 @@ ulimit -c 0
   cd rustlibs/codemode
   cc -O3 -D_GNU_SOURCE -I.phase6/quickjs bench/child.c \
     .phase6/quickjs/{quickjs,dtoa,libregexp,libunicode}.c -lm -pthread -o .phase6/child
-  python3 - <<'PY'
-import statistics
-import subprocess
-import tempfile
-import time
-from pathlib import Path
-
-bench = Path.cwd()
-command = [bench / '.phase6/child', bench / '../../internal/gateway/mcp/code_runtime.js']
-with tempfile.TemporaryDirectory(dir=bench / '.phase6') as scratch:
-    def run(request, expected):
-        reply = subprocess.run(command, input=request, capture_output=True,
-                               cwd=scratch, env={}, timeout=2, check=True)
-        assert reply.stdout == expected and not reply.stderr, reply
-
-    run(b'limit\n', b'ENOMEM\n')
-    run(b'confine\n', b'EPERM\n')
-    run(b'heap\n', b'heap capped\n')
-    run(b'return\n', b'42\n')
-    samples = []
-    for _ in range(5):
-        start = time.perf_counter()
-        count = 0
-        while True:
-            run(b'return\n', b'42\n')
-            count += 1
-            elapsed = time.perf_counter() - start
-            if elapsed >= .25:
-                break
-        samples.append(elapsed * 1000 / count)
-    print(samples, 'median', statistics.median(samples), 'ms/cell')
-PY
 )
+python3 rustlibs/codemode/bench/bridge.py rustlibs/codemode/.phase6/child
 GOMAXPROCS=2 go test ./internal/gateway/mcp \
   -run 'TestCodeCellHardMemoryLimit|TestCodeModeSandboxGlobals' \
-  -bench '^BenchmarkCodeCell$/^return$' -benchtime=250ms -count=5
+  -bench '^BenchmarkCodeCell$' -benchtime=250ms -count=5
 ```
 
 ## Linux syscall confinement follow-up
@@ -149,7 +121,40 @@ allocation still fails under the 96 MiB address-space cap.
 Five alternating Linux amd64 samples measured 1.291 ms per cell before
 confinement and 1.364 ms with the filter. A separate five-sample wazero return
 cell run measured 5.847 ms. The child timings include clean process startup
-and exit. All four probes also passed on Linux ARM64. The fixture binds only
-the finish callback. The native candidate
-still needs tool-bridge parity, a comparable full-memory ceiling, and
-confinement on macOS and Windows before production selection.
+and exit. All four original probes also passed on Linux ARM64. At that stage
+the fixture bound only the finish callback.
+
+## Linux tool-bridge follow-up
+
+The child runs the real gateway prelude and discovers a one-entry JSON catalog
+from the parent through the prelude's lazy discovery callback. The parallel
+fixture calls the parent's in-memory integer echo twice through Promise.all.
+The parent sends the second completion first and the child uses the prelude's
+resume entry point to settle both promises. The wazero comparison runs both
+calls and catalog enumeration through the shipping gateway bridge.
+
+The parent starts a fresh confined process with an empty environment, scratch
+working directory, and pipes for input and output. It caps total protocol bytes
+at 4 KiB in each direction and checks call IDs, catalog membership and input
+type. It rejects an oversized finish frame. The cancellation probes hold both
+callbacks open, then cancel from the caller or expire the parent's deadline.
+Both paths cancel the callbacks, kill the child and reap it. The fixture
+protocol accepts only predefined workloads and the in-memory echo tool.
+
+The native bridge is benchmark-only. The Wasm production path keeps its 64 MiB
+linear-memory ceiling. The child retains a 64 MiB QuickJS heap cap and 96 MiB
+process address-space cap. This experiment measured Linux amd64. The new bridge
+was unverified on Linux ARM64, and macOS and Windows would need equivalent OS
+confinement and verified resource budgets. Production would also need the
+full actor-bound gateway catalog and its authorization and bridge semantics.
+
+On Linux amd64 (Core i9-12900K, GCC 13.3.0, Go 1.27.3), five samples of at
+least 250 ms each gave the following time per cell. The native timings include
+process launch, confinement, the parent broker and child reaping. The wazero
+timings include the shipping cell lifecycle and full bridge setup. The two
+harnesses differ in engine revision, host language and bridge implementation.
+
+| Cell | Native child median (range) | Wazero gateway median (range) |
+|---|---:|---:|
+| Return 42 | 1.654 ms (1.557–1.681) | 7.784 ms (6.319–9.630) |
+| Catalog and two parallel echoes | 1.958 ms (1.887–2.149) | 7.687 ms (6.815–10.936) |

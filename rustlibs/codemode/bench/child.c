@@ -1,4 +1,4 @@
-// Linux benchmark worker for the fixed return-42 fixture and trusted prelude.
+// Linux benchmark worker for fixed fixtures and the trusted gateway prelude.
 #include "quickjs.h"
 #include <assert.h>
 #include <errno.h>
@@ -45,14 +45,47 @@ static void confine(void) {
     assert(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0);
 }
 
+static int finished;
+static int next_id;
+
+static void read_line(char *line, size_t capacity) {
+    assert(fgets(line, capacity, stdin));
+    char *end = strchr(line, '\n');
+    assert(end);
+    *end = '\0';
+}
+
 static JSValue finish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
-    assert(argc >= 2 && JS_ToBool(ctx, argv[0]) == 0);
+    assert(argc >= 2 && !finished);
     const char *result = JS_ToCString(ctx, argv[1]);
-    assert(result && strcmp(result, "42") == 0);
-    puts(result);
+    assert(result);
+    printf("F\t%d\t%s\n", JS_ToBool(ctx, argv[0]), result);
     JS_FreeCString(ctx, result);
+    finished = 1;
     return JS_UNDEFINED;
+}
+
+static JSValue start_tool(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    assert(argc == 2);
+    const char *name = JS_ToCString(ctx, argv[0]);
+    const char *input = JS_ToCString(ctx, argv[1]);
+    assert(name && input);
+    printf("T\t%d\t%s\t%s\n", ++next_id, name, input);
+    JS_FreeCString(ctx, input);
+    JS_FreeCString(ctx, name);
+    return JS_NewInt32(ctx, next_id);
+}
+
+static JSValue list_tools(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    (void)argc;
+    (void)argv;
+    puts("L");
+    char line[4097];
+    read_line(line, sizeof(line));
+    return JS_NewString(ctx, line);
 }
 
 static JSValue eval(JSContext *ctx, const char *source) {
@@ -116,26 +149,55 @@ int main(int argc, char **argv) {
         puts("heap capped");
         return 0;
     }
-    assert(strcmp(request, "return\n") == 0);
+    const char *fixture;
+    if (strcmp(request, "return\n") == 0) {
+        fixture = "(async () => { return 42; })";
+    } else if (strcmp(request, "parallel\n") == 0 || strcmp(request, "cancel\n") == 0) {
+        fixture = "(async () => {"
+                  "if (!ALL_TOOLS.some(tool => tool.name === 'echo')) throw Error('catalog');"
+                  "const [a, b] = await Promise.all([tools.echo(40), tools.echo(2)]);"
+                  "return a + b; })";
+    } else {
+        assert(strcmp(request, "oversize\n") == 0);
+        fixture = "(async () => { return 'x'.repeat(8192); })";
+    }
 
     JSValue global = JS_GetGlobalObject(ctx);
     assert(JS_SetPropertyStr(ctx, global, "__cell_finish", JS_NewCFunction(ctx, finish, "finish", 2)) == 1);
+    assert(JS_SetPropertyStr(ctx, global, "__cell_start", JS_NewCFunction(ctx, start_tool, "start_tool", 2)) == 1);
+    assert(JS_SetPropertyStr(ctx, global, "__cell_list", JS_NewCFunction(ctx, list_tools, "list_tools", 0)) == 1);
     JS_FreeValue(ctx, global);
     JSValue setup = eval(ctx, source);
-    JSValue catalog = JS_NewString(ctx, "{\"echo\":\"\"}");
+    char line[4097];
+    read_line(line, sizeof(line));
+    JSValue catalog = JS_NewString(ctx, line);
     JSValue dispatch = JS_Call(ctx, setup, JS_UNDEFINED, 1, &catalog);
     assert(!JS_IsException(dispatch));
     JSValue start = JS_GetPropertyStr(ctx, dispatch, "start");
-    JSValue main = eval(ctx, "(async () => { return 42; })");
+    JSValue resume = JS_GetPropertyStr(ctx, dispatch, "resume");
+    JSValue main = eval(ctx, fixture);
     JSValue pending = JS_Call(ctx, start, JS_UNDEFINED, 1, &main);
     assert(!JS_IsException(pending));
-    JSContext *job_ctx;
-    int status;
-    while ((status = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
-    assert(status == 0);
+    while (!finished) {
+        JSContext *job_ctx;
+        int status;
+        while ((status = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
+        assert(status == 0);
+        if (finished) break;
+        read_line(line, sizeof(line));
+        char *payload;
+        long id = strtol(line, &payload, 10);
+        assert(id > 0 && id <= next_id && *payload == '\t');
+        JSValue args[] = {JS_NewInt32(ctx, id), JS_FALSE, JS_NewString(ctx, payload + 1)};
+        JSValue result = JS_Call(ctx, resume, JS_UNDEFINED, 3, args);
+        assert(!JS_IsException(result));
+        JS_FreeValue(ctx, result);
+        JS_FreeValue(ctx, args[2]);
+    }
     JS_FreeValue(ctx, pending);
     JS_FreeValue(ctx, main);
     JS_FreeValue(ctx, start);
+    JS_FreeValue(ctx, resume);
     JS_FreeValue(ctx, dispatch);
     JS_FreeValue(ctx, catalog);
     JS_FreeValue(ctx, setup);

@@ -3,8 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"github.com/FourCoreLabs/qjs"
 	"testing"
+
+	"github.com/FourCoreLabs/qjs"
 )
 
 func BenchmarkCodeCell(b *testing.B) {
@@ -14,12 +15,12 @@ func BenchmarkCodeCell(b *testing.B) {
 		b.Fatal(err)
 	}
 	cat := newCatalog()
-	cat.add(toolCatalogEntry{name: "echo", call: func(_ context.Context, data json.RawMessage) (json.RawMessage, error) {
+	cat.add(toolCatalogEntry{name: "echo", description: "Return the supplied integer", call: func(_ context.Context, data json.RawMessage) (json.RawMessage, error) {
 		return data, nil
 	}})
 	for _, bc := range []struct{ name, script string }{
 		{"return", "return 42;"},
-		{"parallel", "const [a, b] = await Promise.all([tools.echo(40), tools.echo(2)]); return a + b;"},
+		{"parallel", "if (!ALL_TOOLS.some(tool => tool.name === 'echo')) throw Error('catalog'); const [a, b] = await Promise.all([tools.echo(40), tools.echo(2)]); return a + b;"},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
 			b.ReportAllocs()
