@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/harness/grok"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestBorrowCopiesAccessTokensAndKeepsOwnSignIns(t *testing.T) {
@@ -73,18 +73,22 @@ func TestBorrowCopiesAccessTokensAndKeepsOwnSignIns(t *testing.T) {
 
 func jsonInt(n int64) string { data, _ := json.Marshal(n); return string(data) }
 
-// lend is what the gateway hands Borrow: the tokens Codex's and Grok's files lend.
-func lend(t *testing.T, codexFile, grokFile []byte) map[string]base.BorrowedToken {
-	tokens := map[string]base.BorrowedToken{}
+// lend exercises the same Secrets entry point as the gateway with local fixtures.
+func lend(t *testing.T, codexFile, grokFile []byte) native.AgentCredentialLoans {
+	t.Helper()
+	var loans native.AgentCredentialLoans
 	for _, lent := range []struct {
-		lend func([]byte) (string, base.BorrowedToken, bool)
-		file []byte
-	}{{codex.Lend, codexFile}, {grok.Lend, grokFile}} {
-		provider, token, ok := lent.lend(lent.file)
-		if !ok {
-			t.Fatalf("not lent: %s", lent.file)
+		lend  func([]byte) (string, native.BorrowedAgentToken, bool)
+		valid func([]byte) bool
+		file  []byte
+	}{{codex.Lend, codex.ValidCredential, codexFile}, {grok.Lend, grok.ValidCredential, grokFile}} {
+		path := filepath.Join(t.TempDir(), "auth.json")
+		if err := os.WriteFile(path, lent.file, 0o600); err != nil {
+			t.Fatal(err)
 		}
-		tokens[provider] = token
+		if !loans.AddLocal(path, lent.valid, lent.lend) {
+			t.Fatal("fixture did not lend a grant")
+		}
 	}
-	return tokens
+	return loans
 }

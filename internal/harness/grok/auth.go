@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -218,7 +218,7 @@ func eachProjectHome(visit func(dir string) error) error {
 }
 
 // Lend lends the Grok account sign-in to other agents as "xai"; an API key is not lent.
-func Lend(data []byte) (string, base.BorrowedToken, bool) {
+func Lend(data []byte) (string, native.BorrowedAgentToken, bool) {
 	var entries map[string]struct {
 		Key       string    `json:"key"`
 		ExpiresAt time.Time `json:"expires_at"`
@@ -226,9 +226,9 @@ func Lend(data []byte) (string, base.BorrowedToken, bool) {
 		Email     string    `json:"email"`
 	}
 	if json.Unmarshal(data, &entries) != nil {
-		return "", base.BorrowedToken{}, false
+		return "", native.BorrowedAgentToken{}, false
 	}
-	var best base.BorrowedToken
+	var best native.BorrowedAgentToken
 	found := false
 	for scope, entry := range entries {
 		if !strings.HasPrefix(scope, "https://auth.x.ai::") || entry.Key == "" || entry.ExpiresAt.IsZero() {
@@ -238,19 +238,19 @@ func Lend(data []byte) (string, base.BorrowedToken, bool) {
 			continue
 		}
 		found = true
-		best = base.BorrowedToken{Access: entry.Key, Expires: entry.ExpiresAt, AccountID: entry.UserID, Email: strings.ToLower(strings.TrimSpace(entry.Email))}
+		best = native.BorrowedAgentToken{Access: entry.Key, Expires: entry.ExpiresAt, AccountID: entry.UserID, Email: strings.ToLower(strings.TrimSpace(entry.Email))}
 	}
 	if !found {
-		return "", base.BorrowedToken{}, false
+		return "", native.BorrowedAgentToken{}, false
 	}
 	return "xai", best, true
 }
 
-// Borrow borrows nothing: it hands a shared sign-in agentpack renewed to the Grok homes of running
+// SyncLocalSignIn hands a shared sign-in agentpack renewed to the Grok homes of running
 // chats. Grok rotates its refresh token, so a home still holding the spent one would sign its chat
 // out. Only a home whose token expires earlier than the shared one is replaced, and the copy keeps
 // the shared file's time, so persistCredentials never copies it back.
-func Borrow(context.Context, map[string]base.BorrowedToken) (bool, error) {
+func SyncLocalSignIn(context.Context) (bool, error) {
 	shared, lock, err := lockSharedCredentials()
 	if err != nil {
 		return false, err

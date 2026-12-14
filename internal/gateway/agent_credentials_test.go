@@ -538,3 +538,58 @@ func TestAgentCredentialOnlyMainRenewsWhileThereIsOne(t *testing.T) {
 		t.Fatal("a released Main claimed a row")
 	}
 }
+
+func TestAgentCredentialBorrowingUsesRegisteredLocalRecipients(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AGENTPACK_HOME", filepath.Join(home, "ap"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "omp"))
+	t.Setenv("OMP_PROFILE", "")
+	credentialPath := func(target harness.Target) string {
+		t.Helper()
+		entry, err := registry.ByTarget(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry.Login.Credential()
+	}
+	source := credentialPath(harness.Codex)
+	destination := credentialPath(harness.OpenCode)
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := new(Gateway)
+	write(source, `{"OPENAI_API_KEY":"fixture-api-key"}`)
+	g.borrowAgentCredentials(t.Context())
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("API-key-only sign-in reached OpenCode: %v", err)
+	}
+
+	const access = "h.eyJleHAiOjQwNzA5MDg4MDB9.s"
+	const sourceJSON = `{"tokens":{"access_token":"` + access + `","refresh_token":"fixture-refresh","account_id":"fixture-account"}}`
+	write(source, sourceJSON)
+	g.borrowAgentCredentials(t.Context())
+	borrowed, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var providers map[string]map[string]any
+	if err := json.Unmarshal(borrowed, &providers); err != nil {
+		t.Fatal(err)
+	}
+	entry := providers["openai"]
+	if len(providers) != 1 || len(entry) != 5 || entry["type"] != "oauth" || entry["access"] != access || entry["accountId"] != "fixture-account" || entry["refresh"] != "" || entry["expires"] != float64(4070908800000) {
+		t.Fatal("registered recipient did not receive exactly the access grant")
+	}
+	if lender, err := os.ReadFile(source); err != nil || string(lender) != sourceJSON {
+		t.Fatal("borrowing changed the lender's credential")
+	}
+}

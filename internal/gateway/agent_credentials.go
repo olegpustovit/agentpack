@@ -93,20 +93,31 @@ func (g *Gateway) syncAgentCredentials(ctx context.Context, signedIn string) {
 // borrowAgentCredentials lets each agent use the providers another agent is signed in to, after the
 // round above installed or renewed every shared sign-in.
 func (g *Gateway) borrowAgentCredentials(ctx context.Context) {
-	tokens := make(map[string]harness.BorrowedToken)
+	var loans native.AgentCredentialLoans
 	for _, agent := range network.Agents {
-		if agent.Login == nil || agent.Login.Lend == nil || agent.Login.Credential == nil || agent.Login.Credential() == "" {
+		login := agent.Login
+		if login == nil || login.Lend == nil || login.Credential == nil {
 			continue
 		}
-		if provider, token, ok := agent.Login.LendLocalSignIn(agent.Login.Credential()); ok {
-			tokens[provider] = token
+		if path := login.Credential(); path != "" {
+			loans.AddLocal(path, login.ValidCredential, login.Lend)
 		}
 	}
 	for _, agent := range network.Agents {
-		if agent.Login == nil || agent.Login.Borrow == nil {
+		login := agent.Login
+		if login == nil {
 			continue
 		}
-		wrote, err := agent.Login.Borrow(ctx, tokens)
+		var wrote bool
+		var err error
+		switch {
+		case login.Borrow != nil:
+			wrote, err = login.Borrow(ctx, loans)
+		case login.SyncLocalSignIn != nil:
+			wrote, err = login.SyncLocalSignIn(ctx)
+		default:
+			continue
+		}
 		if err != nil && ctx.Err() == nil {
 			_, event := obs.Start(ctx, "gateway", "agent_borrow")
 			event.Set("harness", string(agent.Target))

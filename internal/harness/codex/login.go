@@ -12,6 +12,7 @@ import (
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 var deviceCode = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,6}\b`)
@@ -74,7 +75,7 @@ func authEmail(data []byte) string {
 }
 
 // Lend lends the ChatGPT sign-in to other agents as "openai"; an API key is not lent.
-func Lend(data []byte) (string, base.BorrowedToken, bool) {
+func Lend(data []byte) (string, native.BorrowedAgentToken, bool) {
 	var auth struct {
 		Tokens struct {
 			AccessToken string `json:"access_token"`
@@ -88,9 +89,9 @@ func Lend(data []byte) (string, base.BorrowedToken, bool) {
 		} `json:"https://api.openai.com/profile"`
 	}
 	if json.Unmarshal(data, &auth) != nil || !base.JWTClaims(auth.Tokens.AccessToken, &claims) || claims.Exp == 0 {
-		return "", base.BorrowedToken{}, false
+		return "", native.BorrowedAgentToken{}, false
 	}
-	return "openai", base.BorrowedToken{Access: auth.Tokens.AccessToken, Expires: time.Unix(claims.Exp, 0), AccountID: auth.Tokens.AccountID, Email: strings.ToLower(strings.TrimSpace(claims.Profile.Email))}, true
+	return "openai", native.BorrowedAgentToken{Access: auth.Tokens.AccessToken, Expires: time.Unix(claims.Exp, 0), AccountID: auth.Tokens.AccountID, Email: strings.ToLower(strings.TrimSpace(claims.Profile.Email))}, true
 }
 
 // Logout signs Codex out of every project, as `agentpack codex logout` does.

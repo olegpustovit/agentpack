@@ -58,7 +58,7 @@ func TestRefreshCredentialRenewsThroughOIDC(t *testing.T) {
 	}
 }
 
-func TestBorrowHandsARenewedSignInOnlyToOlderHomes(t *testing.T) {
+func TestSyncLocalSignInHandsARenewedSignInOnlyToOlderHomes(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	shared, err := sharedCredentialsDir()
 	if err != nil {
@@ -87,7 +87,7 @@ func TestBorrowHandsARenewedSignInOnlyToOlderHomes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if wrote, err := Borrow(t.Context(), nil); err != nil || !wrote {
+	if wrote, err := SyncLocalSignIn(t.Context()); err != nil || !wrote {
 		t.Fatalf("first round: %v %v", wrote, err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(older, "auth.json")); string(got) != string(renewed) {
@@ -96,7 +96,7 @@ func TestBorrowHandsARenewedSignInOnlyToOlderHomes(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(newer, "auth.json")); string(got) == string(renewed) {
 		t.Fatal("a home with a newer token was overwritten")
 	}
-	if wrote, err := Borrow(t.Context(), nil); err != nil || wrote {
+	if wrote, err := SyncLocalSignIn(t.Context()); err != nil || wrote {
 		t.Fatalf("second round rewrote: %v %v", wrote, err)
 	}
 }

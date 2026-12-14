@@ -144,31 +144,15 @@ type LoginSpec struct {
 	Refresh func(ctx context.Context, data []byte, late time.Duration) ([]byte, error)
 	// Lend is the provider sign-in this agent's valid credential file can lend other agents
 	// (Codex: "openai", Grok: "xai").
-	Lend func(data []byte) (provider string, token BorrowedToken, ok bool)
+	Lend func(data []byte) (provider string, token native.BorrowedAgentToken, ok bool)
 	// Borrow signs this agent in to the providers other agents lend, after every sign-in round.
 	// It never replaces a sign-in of the agent's own that still works, and reports whether it wrote.
-	Borrow func(ctx context.Context, tokens map[string]BorrowedToken) (bool, error)
+	Borrow func(ctx context.Context, loans native.AgentCredentialLoans) (bool, error)
+	// SyncLocalSignIn copies this harness's own renewed sign-in to its running homes.
+	SyncLocalSignIn func(context.Context) (bool, error)
 	// ShellEnv is added to every other agent's processes, so this agent's CLI run from their shells
 	// finds the sign-in agentpack keeps (Claude on macOS: the synced file, not a lapsed Keychain login).
 	ShellEnv func() []string
-}
-
-// BorrowedToken is an access token one agent lends another. It carries no refresh token, so the
-// lender's renewer stays the only one spending it; the borrower uses it until Expires.
-type BorrowedToken struct {
-	Access           string
-	Expires          time.Time
-	AccountID, Email string
-}
-
-// LendLocalSignIn projects the borrowed access token from the harness file.
-func (l *LoginSpec) LendLocalSignIn(path string) (provider string, token BorrowedToken, ok bool) {
-	local, readable, err := native.ReadAgentSignIn(path)
-	if err != nil || !readable || !local.Valid(l.ValidCredential) {
-		return "", BorrowedToken{}, false
-	}
-	local.Inspect(func(data []byte) { provider, token, ok = l.Lend(data) })
-	return provider, token, ok
 }
 
 // JWTClaims decodes a JWT's payload into claims without verifying it; false for any other token.
