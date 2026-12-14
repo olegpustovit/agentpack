@@ -269,7 +269,7 @@ fn load_pins(root: &Path, pins: Vec<Pin>, upgraded: bool) -> Result<(), String> 
 }
 
 pub(crate) struct VerifiedLibrary {
-    pub(crate) library: Library,
+    pub(crate) library: std::rc::Rc<Library>,
     pub(crate) prefix: String,
     pub(crate) info: ap_abi::AbiInfo,
 }
@@ -324,7 +324,7 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, S
     let (prefix, info) = check_abi(&lib, &name, &["open", "call", "free", "close"])
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(VerifiedLibrary {
-        library: lib,
+        library: std::rc::Rc::new(lib),
         prefix: prefix.into(),
         info,
     })
@@ -438,7 +438,7 @@ type Free = unsafe extern "C" fn(ap_abi::ApBuf);
 type Close = unsafe extern "C" fn(*mut std::ffi::c_void);
 
 pub(crate) struct Handle {
-    _library: Library,
+    _library: std::rc::Rc<Library>,
     raw: *mut std::ffi::c_void,
     call: Call,
     free: Free,
@@ -446,7 +446,7 @@ pub(crate) struct Handle {
 }
 
 impl VerifiedLibrary {
-    pub(crate) fn allocate(self) -> Result<Handle, String> {
+    pub(crate) fn allocate(&self) -> Result<Handle, String> {
         let load = |name| {
             let symbol = std::ffi::CString::new(format!("{}_{name}", self.prefix)).unwrap();
             let address = self.library.symbol(&symbol);
@@ -470,7 +470,7 @@ impl VerifiedLibrary {
             return Err(format!("open {}: status {status}", self.prefix));
         }
         Ok(Handle {
-            _library: self.library,
+            _library: self.library.clone(),
             raw,
             call,
             free,

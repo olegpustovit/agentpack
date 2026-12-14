@@ -1,3 +1,4 @@
+pub(crate) mod selfcheck;
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED};
 use serde_json::{json, Value};
@@ -126,9 +127,19 @@ fn rows(
     db: &mut Handle,
     op: u32,
     columns: u32,
+    row: impl FnMut(&mut &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    statement_rows(db, op, b"", columns, row)
+}
+
+fn statement_rows(
+    db: &mut Handle,
+    op: u32,
+    input: &[u8],
+    columns: u32,
     mut row: impl FnMut(&mut &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let (status, [metadata, error]) = db.invoke(op, &[b""], MAX_FRAME)?;
+    let (status, [metadata, error]) = db.invoke(op, &[input], MAX_FRAME)?;
     check_status(op, status, &error)?;
     let mut metadata = metadata.as_slice();
     let slot = take::<4>(&mut metadata)?;

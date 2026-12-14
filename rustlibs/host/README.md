@@ -116,6 +116,19 @@ Build `ap_db` alongside the host and set `AGENTPACK_RUST_DB` to the full path of
 the target dynamic library to include the state comparison in the integration
 command above.
 
+## Smoke-test pinned SQLite state
+
+Run `ap-host state-selfcheck` with a verified DB pin. It opens two temporary
+SQLite databases, checks WAL on a separate reader, captures one mesh setting
+in the source origin log, and applies the page to the peer. It reopens the peer
+to check the replicated value and persisted origin position, removes the scratch
+databases, and prints `ok`. The fixture uses the replication schema and a
+single insert policy. Production migration and replication policy stay in Go.
+
+The Linux x64 release smoke builds the Rust candidate and DB library from
+source and runs `TestRustStateSelfcheckGoParity` alongside the shipped Go
+binary’s existing smoke.
+
 ## Next gateway read candidate
 
 The inventory branch of `GET /api/sync/log?schema=<wire-version>` uses the site

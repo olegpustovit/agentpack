@@ -17,11 +17,12 @@ fn main() -> ExitCode {
         [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
         [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
         [command, operation, directory, expected] if command == "pm" && operation == "verify" => pm::run(Path::new(directory), Some(expected)),
+        [command] if command == "state-selfcheck" => state::selfcheck::run(),
         [command, operation] if command == "state" && operation == "inspect" => state::inspect(None),
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home]"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck"
                 .into(),
         ),
     };

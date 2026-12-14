@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -170,4 +172,60 @@ func TestRustStateInspectionGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireFailure("unsupported state schema")
+}
+
+func TestRustStateSelfcheckGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	home := t.TempDir()
+	scratch := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("TMPDIR", scratch)
+	t.Setenv("TEMP", scratch)
+	t.Setenv("TMP", scratch)
+	statePath := filepath.Join(home, "state.db")
+	sentinel := []byte("state-selfcheck must leave existing state alone")
+	if err := os.WriteFile(statePath, sentinel, 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(home, filepath.Base(host))
+	copyParityFile(t, host, binary, 0700)
+	run := func() ([]byte, error) {
+		return exec.CommandContext(t.Context(), binary, "state-selfcheck").CombinedOutput()
+	}
+	if out, err := run(); err == nil || !bytes.Contains(out, []byte("no verified db pin")) {
+		t.Fatalf("missing pin: %q, %v", out, err)
+	}
+	libPath := filepath.Join(home, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(copyParityFile(t, library, libPath, 0700))
+	pin := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+	if err := os.WriteFile(filepath.Join(home, "release-manifest.json"), []byte(pin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var goOutput bytes.Buffer
+	runner := cli.Runner{Stdin: strings.NewReader(""), Stdout: &goOutput, Stderr: io.Discard}
+	if code, err := runner.Execute(t.Context(), []string{"state-selfcheck"}); err != nil || code != 0 || goOutput.String() != "ok\n" {
+		t.Fatalf("Go self-check: code=%d err=%v output=%q", code, err, goOutput.String())
+	}
+	if out, err := run(); err != nil || !bytes.Equal(out, goOutput.Bytes()) {
+		t.Fatalf("Rust self-check: %q, %v", out, err)
+	}
+	if out, err := os.ReadFile(statePath); err != nil || !bytes.Equal(out, sentinel) {
+		t.Fatalf("existing state changed: %q, %v", out, err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(statePath + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("existing state sidecar %q: %v", suffix, err)
+		}
+	}
+	if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
+		t.Fatalf("scratch directory was not cleaned: %v, %v", files, err)
+	}
 }
