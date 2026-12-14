@@ -799,7 +799,10 @@ test("Build session message that opens with @Agent goes to that agent's thread, 
   await page.getByRole("textbox", { name: "Message" }).fill("@Honey please check the deploy")
   await page.keyboard.press("Enter")
   await expect.poll(() => crew.calls.find((c) => c.method === "POST" && c.path === "/api/crew/threads/refs/items")?.body)
-    .toMatchObject({ text: "@Honey please check the deploy", to: ["honey"] })
+    .toMatchObject({
+      text: "@Honey please check the deploy\n\nFrom [Fleet build](/sessions/gateway/chat-one)",
+      to: ["honey"],
+    })
   await expect(page.getByText("Sent to Honey")).toBeVisible()
   expect(prompts).toEqual([])
 })

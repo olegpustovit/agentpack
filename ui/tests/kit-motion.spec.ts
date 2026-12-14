@@ -93,8 +93,10 @@ test("a group wipes closed, and what arrived once holds still", async ({ page })
   await expect(page.locator(".thread-enter")).toHaveAttribute("data-landed", "")
   await expect(page.locator(".thread-enter")).toHaveCSS("animation-name", "none")
   const details = page.locator("details").last()
-  await details.locator("summary").click()
-  expect(await details.evaluate((node) => node.querySelector("p")!.getAnimations().map((animation) => animation.id))).toContain("close")
+  expect(await details.evaluate((node) => {
+    node.querySelector("summary")!.click()
+    return node.querySelector("p")!.getAnimations().map((animation) => animation.id)
+  })).toContain("close")
   await expect(details).not.toHaveAttribute("open")
 })
 
