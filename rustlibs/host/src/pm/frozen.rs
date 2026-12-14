@@ -5,10 +5,16 @@ pub(crate) use linux::provenance;
 
 use std::{path::Path, process::ExitCode};
 
-pub(crate) fn run(project: &Path, destination: Option<&Path>) -> ExitCode {
+pub(crate) enum Output<'a> {
+    Overlay(&'a Path),
+    ClaudeBundle(&'a Path),
+    CheckGeneration,
+}
+
+pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
-        match linux::sync(project, destination) {
+        match linux::sync(project, output) {
             Ok(receipt) => {
                 println!("{receipt}");
                 ExitCode::SUCCESS
@@ -25,7 +31,7 @@ pub(crate) fn run(project: &Path, destination: Option<&Path>) -> ExitCode {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (project, destination);
+        let _ = (project, output);
         eprintln!("ap-host: frozen sync unsupported on this platform");
         ExitCode::from(2)
     }

@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/claude"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mode"
@@ -36,6 +37,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
 	goHome := os.Getenv("AGENTPACK_HOME")
 	project, rustHome := t.TempDir(), t.TempDir()
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
@@ -258,8 +260,15 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var candidate struct{ LockDigest, StageDigest, CheckedGeneration string }
-		if output := check(0); json.Unmarshal(output, &candidate) != nil || candidate.StageDigest != want || candidate.LockDigest != receipt.LockDigest || !strings.HasPrefix(candidate.CheckedGeneration, "default-g-") {
+		for _, name := range []string{".claude-plugin/plugin.json", "agentpack-settings.json"} {
+			write(filepath.Join(goOverlay, name), string(read(filepath.Join(goBundle, name))), 0644)
+		}
+		wantBundle, err := cache.TreeDigest(goOverlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidate struct{ LockDigest, StageDigest, BundleDigest, CheckedGeneration string }
+		if output := check(0); json.Unmarshal(output, &candidate) != nil || candidate.StageDigest != want || candidate.BundleDigest != wantBundle || candidate.LockDigest != receipt.LockDigest || !strings.HasPrefix(candidate.CheckedGeneration, "default-g-") {
 			t.Fatalf("unpublished Rust overlay differs from Go (%s): %s", want, output)
 		}
 		// A pin mismatch occurs during projection, after allocating the candidate.
@@ -269,6 +278,88 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		write(bad, "changed", 0644)
 		if output := check(1); !bytes.Contains(output, []byte("expected sha256-tree-v2:")) || string(read(bad)) != "changed" {
 			t.Fatalf("generation check did not refuse drift in place: %s", output)
+		}
+	})
+
+	t.Run("Claude bundle producer and launch reader", func(t *testing.T) {
+		t.Setenv("AGENTPACK_HOME", goHome)
+		t.Setenv("CLAUDE_CODE_PATH", "/bin/true")
+		for _, sample := range []struct{ name, keep string }{{"strip attribution", ""}, {"keep attribution", "YeS"}} {
+			t.Run(sample.name, func(t *testing.T) {
+				t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", sample.keep)
+				definition := t.TempDir()
+				write(paths.LockPath(definition), string(original), 0644)
+				if err := packsync.NewService().RestoreFrozenOptions(t.Context(), definition, goSync); err != nil {
+					t.Fatal(err)
+				}
+				wantBundle, err := paths.StagingBundleDir(definition, mode.DefaultName, "plugins")
+				if err != nil {
+					t.Fatal(err)
+				}
+				projectStage, _, err := paths.StagingProjectDir(definition)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = paths.ReleaseStagingSelections(projectStage) })
+				native := claude.New()
+				launch := harness.LaunchContext{ProjectRoot: definition, WorkspaceRoot: definition, Mode: mode.ImplicitEffective(), Arguments: []string{"fixture"}}
+				goCommand, release, err := native.Launch(launch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				candidate, err := paths.BeginStagingGeneration(definition, mode.DefaultName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer candidate.Abort()
+				bundle := filepath.Join(candidate.Root(), "plugins", paths.StagedAgentpackBundleName)
+				if err := os.Mkdir(filepath.Dir(bundle), 0700); err != nil {
+					t.Fatal(err)
+				}
+				command := func() ([]byte, error) {
+					return exec.CommandContext(t.Context(), binary, "pm", "frozen-sync", "--claude-bundle", definition, bundle).CombinedOutput()
+				}
+				output, err := command()
+				var report struct{ BundleDigest string }
+				if err != nil || json.Unmarshal(output, &report) != nil {
+					t.Fatalf("build unpublished Claude bundle: %s (%v)", output, err)
+				}
+				for _, name := range []string{"agentpack-settings.json", ".claude-plugin/plugin.json"} {
+					want, goErr := os.ReadFile(filepath.Join(wantBundle, name))
+					got, rustErr := os.ReadFile(filepath.Join(bundle, name))
+					if goErr != nil || rustErr != nil || !bytes.Equal(got, want) {
+						t.Fatalf("%s differs from Go: got %s (%v), want %s (%v)", name, got, rustErr, want, goErr)
+					}
+				}
+				if digest, err := cache.TreeDigest(bundle); err != nil || digest != report.BundleDigest {
+					t.Fatalf("Claude bundle digest = %q (%v), want %q", digest, err, report.BundleDigest)
+				}
+				if err := native.Check(harness.StageContext{ProjectRoot: definition, WorkspaceRoot: definition, Mode: launch.Mode}); err != nil {
+					t.Fatal(err)
+				}
+				rustCommand, release, err := native.Launch(launch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				index := slices.Index(goCommand.Args, wantBundle)
+				if index < 0 {
+					t.Fatalf("Go launch omitted its bundle: %v", goCommand.Args)
+				}
+				goCommand.Args[index] = bundle
+				if !slices.Equal(rustCommand.Args, goCommand.Args) {
+					t.Fatalf("Go reader launch arguments differ: got %v, want %v", rustCommand.Args, goCommand.Args)
+				}
+				active, closeLease, err := paths.LeaseStagingRoot(definition, mode.DefaultName, "")
+				if err != nil || closeLease == nil || filepath.Join(active, "plugins", paths.StagedAgentpackBundleName) != wantBundle {
+					t.Fatalf("Rust bundle changed the active Go generation: %q (%v)", active, err)
+				}
+				defer closeLease()
+				if out, err := command(); err == nil || !bytes.Contains(out, []byte("output directory already exists")) {
+					t.Fatalf("bundle replaced an existing destination: %s (%v)", out, err)
+				}
+			})
 		}
 	})
 

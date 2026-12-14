@@ -1,3 +1,4 @@
+mod claude;
 mod generation;
 mod plugin;
 pub(crate) mod provenance;
@@ -102,9 +103,14 @@ struct Input<'a> {
     restore: bool,
 }
 
-pub(super) fn sync(project: &Path, destination: Option<&Path>) -> Result<serde_json::Value, Error> {
+pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_json::Value, Error> {
+    use super::Output;
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
-    let builder = if destination.is_none() {
+    let destination = match output {
+        Output::Overlay(path) | Output::ClaudeBundle(path) => Some(path),
+        Output::CheckGeneration => None,
+    };
+    let builder = if matches!(output, Output::CheckGeneration) {
         Some(generation::Builder::open(&project)?)
     } else {
         None
@@ -225,6 +231,12 @@ pub(super) fn sync(project: &Path, destination: Option<&Path>) -> Result<serde_j
             return Err(rejected("project definition changed during frozen sync"));
         }
         let stage_digest = digest(&mut pm, stage.as_os_str().as_encoded_bytes())?;
+        let bundle_digest = if matches!(output, Output::Overlay(_)) {
+            None
+        } else {
+            claude::write_companions(&stage)?;
+            Some(digest(&mut pm, stage.as_os_str().as_encoded_bytes())?)
+        };
         renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
             .map_err(|error| io_error(&destination, error.into()))?;
         let lock_hex: String = Sha256::digest(&raw_lock)
@@ -238,6 +250,9 @@ pub(super) fn sync(project: &Path, destination: Option<&Path>) -> Result<serde_j
             "stagedPlugins": staged_plugins,
             "localRestores": restored,
         });
+        if let Some(bundle_digest) = bundle_digest {
+            receipt["bundleDigest"] = serde_json::json!(bundle_digest);
+        }
         if let Some(reservation) = &reservation {
             crate::pm::inventory::write_and_verify(
                 &reservation.root,
