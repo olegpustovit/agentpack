@@ -584,7 +584,7 @@ func TestChatToolsRelayFollowsTheGatewayAcrossRestarts(t *testing.T) {
 	defer first.Close()
 	defer second.Close()
 	point(first)
-	tools := network.NewChatTools(home, "session-relay")
+	tools := network.NewChatTools(home, "session-relay", nil)
 	if tools.Close == nil {
 		t.Fatal("no relay")
 	}
