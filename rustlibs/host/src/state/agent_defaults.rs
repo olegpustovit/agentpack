@@ -36,16 +36,27 @@ const LOGIN: Failure = (401, "login required");
 const OWNER: Failure = (403, "only the owner can change this");
 
 pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
-    serve_loopback(address, false)
+    serve_loopback(address.unwrap_or("127.0.0.1:0"), Listener::Preview)
 }
 
 pub(crate) fn serve_gateway(address: Option<&str>) -> Result<(), String> {
-    serve_loopback(Some(address.unwrap_or("127.0.0.1:7420")), true)
+    serve_loopback(address.unwrap_or("127.0.0.1:7420"), Listener::Gateway)
 }
 
-fn serve_loopback(address: Option<&str>, managed: bool) -> Result<(), String> {
+pub(crate) fn serve_service() -> Result<(), String> {
+    serve_loopback("127.0.0.1:0", Listener::Service)
+}
+
+#[derive(PartialEq)]
+enum Listener {
+    Preview,
+    Gateway,
+    Service,
+}
+
+fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
+    let managed = mode != Listener::Preview;
     let address: SocketAddr = address
-        .unwrap_or("127.0.0.1:0")
         .parse()
         .map_err(|_| "expected a loopback IP address and port")?;
     if managed && address.ip() != std::net::Ipv4Addr::LOCALHOST {
@@ -54,12 +65,17 @@ fn serve_loopback(address: Option<&str>, managed: bool) -> Result<(), String> {
     if !address.ip().is_loopback() {
         return Err("agent-defaults listener requires loopback".into());
     }
-    let home =
-        libraries::agentpack_home().ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
+    let home = lifecycle::home()?;
+    if mode == Listener::Service && !lifecycle::enabled(&home)? {
+        return Ok(());
+    }
     let library = libraries::load_pinned("db")?;
     let mut lifecycle = managed
         .then(|| lifecycle::Lifecycle::acquire(&home, &library))
         .transpose()?;
+    if mode == Listener::Service && !lifecycle::enabled(&home)? {
+        return Ok(());
+    }
     let mut db = super::bootstrap::open(&home, &library)?;
     let build = ui::Build::installed()?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
@@ -68,7 +84,9 @@ fn serve_loopback(address: Option<&str>, managed: bool) -> Result<(), String> {
     if let Some(lifecycle) = lifecycle.as_mut() {
         lifecycle.publish(&mut db, &host, &server)?;
     }
-    println!("{origin}");
+    if mode != Listener::Service {
+        println!("{origin}");
+    }
     let archive = conversation::ArchiveSource {
         home: &home,
         library: &library,

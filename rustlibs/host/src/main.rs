@@ -10,6 +10,13 @@ fn main() -> ExitCode {
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action] if command == "gateway" && action == "stop" => state::agent_defaults::lifecycle::stop(),
+        [command, action] if command == "gateway" && action == "desktop-enable" => state::agent_defaults::lifecycle::desktop_enable(),
+        [command, action] if command == "gateway" && action == "desktop-url" => match state::agent_defaults::lifecycle::desktop_url() {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::from(3),
+            Err(error) => Err(error),
+        },
+        [command, action] if command == "service" && action == "run" => state::agent_defaults::serve_service(),
         [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),

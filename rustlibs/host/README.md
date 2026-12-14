@@ -209,9 +209,16 @@ lock to be released. A same-origin browser owner can also stop the gateway.
 `GET /api/identity` reads the persistent node ID from state and requires a
 browser session or local bearer token.
 
+The existing desktop shell can discover this listener with
+`ap-host gateway desktop-url`. It prints the healthy loopback origin, exits
+with status 3 when startup is disabled, and exits with status 1 when the
+gateway is unavailable. The supervisor entry point `ap-host service run`
+opens an ephemeral loopback listener or exits successfully when disabled.
+`ap-host gateway desktop-enable` clears the disabled marker for the next run.
+
 `serve-browser` remains the preview command for the same UI and browser APIs.
 Windows managed startup needs a private-home DACL. Tailnet identity binding,
-public access and service manager integration remain with the Go host.
+public access, and CLI service registration remain with the Go host.
 
 ## Manage local gateway users
 
