@@ -1,0 +1,235 @@
+package integration
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+)
+
+func TestRustWorkerRestartGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shared managed gateway fixture checks Unix file modes")
+	}
+	root := t.TempDir()
+	fixture := filepath.Join(root, "replay.jsonl")
+	line := "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"synthetic reply\"}}}\n"
+	if err := os.WriteFile(fixture, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedWorkerCancellation(t, goHome)
+	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
+	const id = "session-restart-fixture"
+	const base = "/api/sessions/" + id
+	startReplayWorker(t, goHome, id)
+	startReplayWorker(t, rustHome, id)
+
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	t.Cleanup(client.CloseIdleConnections)
+	type reply struct {
+		status     int
+		body, mime string
+	}
+	call := func(record network.NodeRecord, path, body, who string) reply {
+		t.Helper()
+		origin := "http://" + record.Address
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, origin+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if who == "cli" {
+			r.Header.Set("Authorization", "Bearer "+record.Secret)
+		} else {
+			if who != "no-origin" {
+				r.Header.Set("Origin", origin)
+			} else {
+				who = "owner"
+			}
+			if who != "" {
+				r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
+			}
+		}
+		// Only operation_id in the request body may select the worker's restart key.
+		if strings.Contains(path, "/restart") {
+			r.Header.Set("Idempotency-Key", "ignored-browser-header")
+		}
+		response, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}
+	}
+	compare := func(path, body, who string, status int, wantBody string) {
+		t.Helper()
+		want, got := call(goRecord, path, body, who), call(rustRecord, path, body, who)
+		if want.status != status || want.body != wantBody || got != want {
+			t.Fatalf("%s expected %d and %q, Go %+v, Rust %+v", path, status, wantBody, want, got)
+		}
+	}
+	const first = "{\"operation_id\":\"fixture-restart-001\"}"
+	const second = "{\"operation_id\":\"fixture-restart-002\"}"
+	const third = "{\"operation_id\":\"fixture-restart-003\"}"
+	const recovery = "{\"operation_id\":\"fixture-restart-004\"}"
+	const exists = "{\"restarted\":true}\n"
+	compare(base+"/restart", first, "", 401, "login required\n")
+	compare(base+"/restart", first, "no-origin", 403, "origin required\n")
+	compare(base+"/restart", first, "member", 403, "read-only actor cannot modify this session\n")
+	compare("/api/sessions/session-cancel-private/restart", first, "member", 404, "session not found\n")
+	compare(base+"/restart?node=another-node", first, "owner", 400, "session belongs to another node\n")
+	compare(base+"/restart", "{\"operation_id\":\"short\"}", "owner", 400, "restart requires a valid operation_id\n")
+	compare(base+"/restart", first+"{}", "owner", 400, "expected one JSON object\n")
+	compare("/api/sessions/session-cancel-archived/restart", first, "owner", 409, "archived\n")
+	compare("/api/sessions/session-cancel-missing/restart", first, "owner", 502, "restart outcome unavailable; retry with the same operation_id\n")
+	if got := call(rustRecord, "/api/sessions/session-cancel-remote/restart", first, "owner"); got.status != 404 {
+		t.Fatalf("remote restart was accepted: %+v", got)
+	}
+	if got := call(rustRecord, base+"/restart", "{\"operation_id\":\"fixture-restart-001\",\"git_identity\":\"other\"}", "owner"); got.status != 409 {
+		t.Fatalf("unsupported identity change was accepted: %+v", got)
+	}
+
+	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
+	prompt := func(text string, count int) {
+		t.Helper()
+		for _, lane := range []struct {
+			gateway network.NodeRecord
+			db      *sql.DB
+		}{{goRecord, goStore.Reader}, {rustRecord, rustStore.Reader}} {
+			if got := call(lane.gateway, base+"/conversation/prompt", "{\"text\":\""+text+"\"}", "owner"); got.status != 200 {
+				t.Fatalf("synthetic prompt was refused: %+v", got)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				var replies int
+				err := lane.db.QueryRowContext(t.Context(), "SELECT count(*) FROM conversation_events WHERE session_id=? AND kind='agent_message_chunk' AND body LIKE '%synthetic reply%'", id).Scan(&replies)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if replies == count {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("session %s has %d replies, want %d", id, replies, count)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			info, err := session.StoredSession(t.Context(), lane.db, id)
+			if err != nil || info.AgentSessionID != "test-session" || !info.EndedAt.IsZero() {
+				t.Fatalf("session identity or lifecycle changed: %+v, %v", info, err)
+			}
+		}
+	}
+	prompt("before restart", 1)
+	attempt := network.CrewAttemptID("synthetic-turn", 1)
+	workerCall := func(home, method, path, key string, want int, body ...io.Reader) {
+		t.Helper()
+		worker, err := network.ReadWorkerRecord(home, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := network.WorkerRequest(t.Context(), worker, method, path, key, body...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != want {
+			t.Fatalf("worker %s %s returned %d, want %d", method, path, response.StatusCode, want)
+		}
+	}
+	for _, home := range []string{goHome, rustHome} {
+		workerCall(home, http.MethodDelete, "/conversation/crew-attempts/"+attempt, "", 204)
+	}
+	// The replay adapter can only be recreated while its fixture exists. A cached
+	// operation must continue succeeding after that file disappears.
+	compare(base+"/restart", first, "owner", 200, exists)
+	compare(base+"/restart", second, "cli", 200, exists)
+	if err := os.Remove(fixture); err != nil {
+		t.Fatal(err)
+	}
+	compare(base+"/restart", second, "owner", 200, exists)
+	compare(base+"/restart", third, "owner", 409, "session restart was rejected\n")
+	if err := os.WriteFile(fixture, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	compare(base+"/restart", recovery, "owner", 200, exists)
+	for _, lane := range []struct {
+		home string
+		db   *sql.DB
+	}{{goHome, goStore.Reader}, {rustHome, rustStore.Reader}} {
+		workerCall(lane.home, http.MethodPost, "/conversation/prompt", attempt, 200, strings.NewReader("{\"text\":\"stale attempt\"}"))
+		var count int
+		err := lane.db.QueryRowContext(t.Context(), "SELECT count(*) FROM conversation_events WHERE session_id=? AND json_extract(body, '$.payload.queueId')=? AND kind IN ('queued_prompt','prompt')", id, attempt).Scan(&count)
+		if err != nil || count != 0 {
+			t.Fatalf("restart revived a canceled Crew attempt: %d dispatch records, %v", count, err)
+		}
+	}
+	prompt("after recovery", 2)
+}
+
+func startReplayWorker(t *testing.T, home, id string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan struct{})
+	finished := make(chan error, 1)
+	directory := t.TempDir()
+	owner := session.BrowserActor("owner@example.com")
+	owner.Incarnation = "owner-fixture"
+	launch := network.WorkerLaunch{
+		Session:   session.SessionInfo{ID: id, Directory: directory, Harness: "codex", Mode: "default", StartedBy: &owner, ConversationState: "starting"},
+		Program:   os.Args[0],
+		Directory: directory,
+		Transport: "acp",
+	}
+	go func() {
+		_, err := network.RunWorker(ctx, home, "test", launch, func(string) error {
+			close(ready)
+			return nil
+		})
+		finished <- err
+	}()
+	select {
+	case <-ready:
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case err := <-finished:
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("worker shutdown: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("worker did not shut down")
+			}
+		})
+	case err := <-finished:
+		cancel()
+		t.Fatalf("worker exited before announcing: %v", err)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("worker did not announce")
+	}
+}

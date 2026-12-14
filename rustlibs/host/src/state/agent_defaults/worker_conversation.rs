@@ -5,22 +5,30 @@ use std::fs::{File, Metadata};
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 const MISSING: Failure = (404, "session unavailable");
 const WORKER_FAILED: Failure = (502, "session unavailable");
 const READ_ONLY: Failure = (403, "read-only actor cannot modify this session");
+const RESTART_UNAVAILABLE: Failure = (
+    502,
+    "restart outcome unavailable; retry with the same operation_id",
+);
 const MAX_CANCEL_BODY: u64 = 4 << 10;
 const MAX_WORKER_REPLY: u64 = 4 << 20;
 const MAX_ACTIVE_PROMPTS: usize = 8;
 const MAX_ACTIVE_ANSWERS: usize = 8;
+const MAX_ACTIVE_RESTARTS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct DispatchSlots {
     prompts: Arc<AtomicUsize>,
     answers: Arc<AtomicUsize>,
+    restarts: Arc<AtomicUsize>,
 }
 
 enum Action {
+    Restart,
     Cancel,
     Dequeue(String),
     Prompt,
@@ -42,9 +50,15 @@ pub(super) struct Route {
 
 impl Route {
     pub(super) fn parse(path: &str) -> Option<Self> {
-        let (id, action) = path
-            .strip_prefix("/api/sessions/")?
-            .split_once("/conversation/")?;
+        let path = path.strip_prefix("/api/sessions/")?;
+        if let Some(id) = path.strip_suffix("/restart") {
+            let id = percent_decode_str(id).decode_utf8().ok()?.into_owned();
+            return Some(Self {
+                id,
+                action: Action::Restart,
+            });
+        }
+        let (id, action) = path.split_once("/conversation/")?;
         let id = percent_decode_str(id).decode_utf8().ok()?.into_owned();
         let action = match action {
             "cancel" => Action::Cancel,
@@ -100,6 +114,11 @@ impl Route {
                 }
             };
         let lane = match self.action {
+            Action::Restart => Some((
+                &slots.restarts,
+                MAX_ACTIVE_RESTARTS,
+                "too many restart requests",
+            )),
             Action::Prompt | Action::PromptImages => Some((
                 &slots.prompts,
                 MAX_ACTIVE_PROMPTS,
@@ -151,9 +170,7 @@ impl Route {
         let limit = match self.action {
             Action::Dequeue(_) => 0,
             Action::Cancel => MAX_CANCEL_BODY,
-            Action::Prompt | Action::PromptImages | Action::Permission | Action::Elicitation => {
-                BODY_LIMIT
-            }
+            _ => BODY_LIMIT,
         };
         if limit != 0 {
             request
@@ -162,10 +179,19 @@ impl Route {
                 .read_to_end(&mut body)
                 .map_err(|_| (400, "invalid request"))?;
         }
+        let restart = matches!(self.action, Action::Restart);
+        let restart_id = if restart {
+            if body.len() as u64 > limit {
+                return Err((400, "invalid request"));
+            }
+            Some(restart_operation(&body)?)
+        } else {
+            None
+        };
         // Recheck account authority after reading the body. Release the database
         // snapshot before opening the private endpoint or waiting for the worker.
         transaction(db, false, |db| {
-            authorize(db, &self.id, node.as_deref(), hash.as_ref())
+            authorize(db, &self.id, node.as_deref(), hash.as_ref(), restart)
         })?;
         if body.len() as u64 > limit {
             // Go's worker proxy reports oversized answers as failed forwards.
@@ -174,15 +200,56 @@ impl Route {
                 _ => (400, "invalid request"),
             });
         }
-        // shortcut: prompts require a live worker until native resume and startup queueing land.
-        let endpoint = WorkerRecord::load(home, &self.id)?;
-        let operation = if self.action.is_prompt() {
+        // shortcut: controls require a live worker until native stopped-session launch lands.
+        let endpoint = WorkerRecord::load(home, &self.id).map_err(|failure| {
+            if restart {
+                RESTART_UNAVAILABLE
+            } else {
+                failure
+            }
+        })?;
+        let operation = if restart {
+            restart_id
+        } else if self.action.is_prompt() {
             operation.map_err(|_| (400, "invalid Idempotency-Key"))?
         } else {
             operation.ok().flatten()
         };
         Ok((endpoint, operation, body))
     }
+}
+
+fn restart_operation(body: &[u8]) -> Result<String, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        operation_id: Option<String>,
+        git_identity: Option<String>,
+    }
+
+    let mut decoder = serde_json::Deserializer::from_slice(body);
+    let input = Option::<Input>::deserialize(&mut decoder).map_err(|_| (400, "invalid request"))?;
+    decoder
+        .end()
+        .map_err(|_| (400, "expected one JSON object"))?;
+    if input
+        .as_ref()
+        .is_some_and(|input| input.git_identity.is_some())
+    {
+        return Err((
+            409,
+            "changing the Git identity during restart is unavailable",
+        ));
+    }
+    input
+        .and_then(|input| input.operation_id)
+        .filter(|id| {
+            (16..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .ok_or((400, "restart requires a valid operation_id"))
 }
 
 struct DispatchSlot(Arc<AtomicUsize>);
@@ -209,6 +276,7 @@ fn authorize(
     id: &str,
     node: Option<&str>,
     hash: Option<&[u8; 33]>,
+    restart: bool,
 ) -> Result<(), Failure> {
     let (email, incarnation) = if let Some(hash) = hash {
         let actor = browser_auth::authenticate(db, hash, now_ms()?)
@@ -246,12 +314,19 @@ fn authorize(
     if !local
         || session.node_id.is_empty()
         || session.transport != "acp"
-        || session.ended_at.is_some()
+        || (!restart && session.ended_at.is_some())
     {
         return Err(MISSING);
     }
     if !session.writable_by_account(&email, &incarnation, hash.is_none()) {
         return Err(READ_ONLY);
+    }
+    if restart
+        && (session.harness == "claude"
+            || session.ended_at.is_some()
+            || session.closed_at.is_some())
+    {
+        return Err(RESTART_UNAVAILABLE);
     }
     Ok(())
 }
@@ -316,8 +391,27 @@ impl WorkerRecord {
     }
 
     fn send(&self, action: Action, operation: Option<&str>, body: &[u8]) -> Result<Reply, Failure> {
-        let client = lifecycle::local_client(std::time::Duration::from_secs(30));
         let bearer = format!("Bearer {}", self.secret);
+        if matches!(action, Action::Restart) {
+            let response = lifecycle::local_client(Duration::from_secs(120))
+                .post(format!("http://{}/restart", self.address))
+                .header("Authorization", &bearer)
+                .header("Idempotency-Key", operation.ok_or(RESTART_UNAVAILABLE)?)
+                .send_empty()
+                .map_err(|_| {
+                    eprintln!("ap-host: local worker restart outcome unavailable");
+                    RESTART_UNAVAILABLE
+                })?;
+            if response.status().as_u16() != 200 {
+                return Err((409, "session restart was rejected"));
+            }
+            return Ok(add(
+                Response::from_data(b"{\"restarted\":true}\n".to_vec()),
+                "Content-Type",
+                "application/json",
+            ));
+        }
+        let client = lifecycle::local_client(Duration::from_secs(30));
         let mut response = if let Action::Dequeue(queue) = action {
             client
                 .delete(format!(
@@ -333,7 +427,7 @@ impl WorkerRecord {
                 Action::PromptImages => "prompt/images",
                 Action::Permission => "permission",
                 Action::Elicitation => "elicitation",
-                Action::Dequeue(_) => unreachable!(),
+                Action::Dequeue(_) | Action::Restart => unreachable!(),
             };
             let mut request = client
                 .post(format!("http://{}/conversation/{path}", self.address))
@@ -376,7 +470,7 @@ pub(super) fn cancel_crew_attempt(
     turn: &str,
     attempt: i64,
 ) -> Result<(), Failure> {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     let record = WorkerRecord::load(home, session)?;
     let digest: String = Sha256::digest(format!("{turn}:{attempt}"))
         .iter()
