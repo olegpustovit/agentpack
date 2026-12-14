@@ -365,11 +365,11 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 		t.Fatalf("invalid fake OAuth fixture: %v", err)
 	}
 	f.partition.Store(true)
-	if _, err := g.refreshMCPToken(ctx, id, 1); !errors.Is(err, vaultfence.ErrUnavailable) || provider.refreshAttempts.Load() != 0 {
+	if err := g.refreshMCPToken(ctx, id, 1); !errors.Is(err, vaultfence.ErrUnavailable) || provider.refreshAttempts.Load() != 0 {
 		t.Fatalf("provider touched before authority dispatch: %v", err)
 	}
 	f.partition.Store(false)
-	if _, err := g.refreshMCPToken(ctx, id, 1); err != nil {
+	if err := g.refreshMCPToken(ctx, id, 1); err != nil {
 		t.Fatal(err)
 	}
 	if row, err := g.loadMCPCredential(ctx, id); err != nil || row.State.Generation != 2 || provider.refreshAttempts.Load() != 1 {
@@ -378,7 +378,7 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 	provider.mu.Lock()
 	provider.onRefresh = func() { f.partition.Store(true) }
 	provider.mu.Unlock()
-	if _, err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrUnavailable) {
+	if err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrUnavailable) {
 		t.Fatalf("partition after provider allowed commit: %v", err)
 	}
 	if row, err := g.loadMCPCredential(ctx, id); err != nil || row.State.Generation != 2 || provider.refreshAttempts.Load() != 2 {
@@ -400,7 +400,7 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 	if err := a.Cancel(ctx, pending); !errors.Is(err, vaultfence.ErrState) {
 		t.Fatalf("ambiguous refresh canceled: %v", err)
 	}
-	if _, err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrBusy) || provider.refreshAttempts.Load() != 2 {
+	if err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrBusy) || provider.refreshAttempts.Load() != 2 {
 		t.Fatalf("ambiguous refresh retried: %v", err)
 	}
 	if _, err := c.CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {
@@ -633,7 +633,7 @@ func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.dropFinish.Store(true)
-	if _, err := g.refreshMCPToken(ctx, id, 1); !errors.Is(err, vaultfence.ErrUnavailable) {
+	if err := g.refreshMCPToken(ctx, id, 1); !errors.Is(err, vaultfence.ErrUnavailable) {
 		t.Fatalf("expected lost finish: %v", err)
 	}
 	f.restart()
@@ -655,7 +655,25 @@ func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
 		t.Fatalf("receipt exposed to another account: %v", err)
 	}
 	var cursor int64
-	relayVaultFixture(t, g, other, &cursor, "mcp_credentials", func(state.Change) {})
+	relayVaultFixture(t, g, other, &cursor, "mcp_credentials", func(change state.Change) {
+		for _, secret := range []string{"rt-1", "at-1"} {
+			if bytes.Contains(change.Value.Data, []byte(secret)) {
+				t.Fatal("renewed provider token appeared in replication")
+			}
+		}
+	})
+	sourceRow, err := g.store.Credentials().MCP(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerRow, err := other.store.Credentials().MCP(ctx, id)
+	if err != nil || !peerRow.Sealed || peerRow.Client != "" || peerRow.State != sourceRow.State {
+		t.Fatalf("peer did not receive the exact rotated ciphertext: %v", err)
+	}
+	peerSecret, err := other.freshMCPSecret(ctx, id, 0)
+	if err != nil || peerSecret.Generation != 2 || peerSecret.Headers["Authorization"] != "Bearer at-1" || provider.refreshAttempts.Load() != 1 {
+		t.Fatalf("peer could not deliver the rotated access token: %v", err)
+	}
 	if _, err := other.store.Credentials().CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("replication conferred recovery authority: %v", err)
 	}
@@ -794,7 +812,96 @@ func TestVaultAuthorityConvertsAgreedLegacyMCP(t *testing.T) {
 	if err != nil || len(metadata) != 1 || !slices.Equal(metadata[0].Plugins, []string{"github.com/test/fake"}) {
 		t.Fatalf("conversion lost approvals: %v", err)
 	}
-	if _, err := a.refreshMCPToken(ctx, id, 1); err != nil || provider.refreshAttempts.Load() != 1 {
+	if err := a.refreshMCPToken(ctx, id, 1); err != nil || provider.refreshAttempts.Load() != 1 {
 		t.Fatalf("converted credential failed fenced renewal: %v", err)
+	}
+}
+
+func TestVaultAuthorityMCPRefreshKeepsDispatchedSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		conflict string
+	}{
+		{name: "lost provider response"},
+		{name: "same-generation change", conflict: `{"generation":1,"status":"needs_login","renewer":"a","token":{"refresh_token":"fake-before-refresh"}}`},
+		{name: "newer login", conflict: `{"generation":2,"status":"connected","renewer":"a","token":{"refresh_token":"fake-new-login"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := startFenceFixture(t)
+			g, _ := stageFenceGateway(t, f, "a")
+			provider := newFakeMCPAuthServer(t)
+			provider.refresh = "fake-before-refresh"
+			id, err := g.saveMCPCredential(ctx, mcpCredential{
+				Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake fenced refresh",
+				Client: mcpOAuthClient{ClientID: "fixture", TokenURL: provider.URL + "/token", AuthStyle: int(oauth2.AuthStyleInParams)},
+				State:  mcpCredentialState{Generation: 1, Renewer: "a", Token: &mcpToken{RefreshToken: provider.refresh}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			creds := g.store.Credentials()
+			before, err := creds.MCP(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := make(chan string, 1)
+			provider.mu.Lock()
+			provider.dropRefreshResponse = tc.conflict == ""
+			provider.onRefresh = func() {
+				row := before
+				defer func() { expected <- row.State }()
+				reservation, err := creds.MCPRotation(ctx, id)
+				if err != nil || !reservation.Dispatched {
+					t.Errorf("provider reached before durable local dispatch: %v", err)
+				}
+				if tc.conflict == "" {
+					return
+				}
+				// Simulate the repository applying another authenticated cell while the provider runs.
+				err = g.withVaultReader(func(codec vaultCodec) error {
+					_, err := creds.SetMCPState(ctx, id, tc.conflict, nil, func(previous, next state.MCPCredential) (string, error) {
+						body, err := sealMCP(codec, previous, next)
+						row.State = body
+						return body, err
+					})
+					return err
+				})
+				if err != nil || row.State == before.State || row.State == "" {
+					t.Errorf("failed to write the competing cell: %v", err)
+				}
+			}
+			provider.mu.Unlock()
+
+			err = g.refreshMCPToken(ctx, id, 1)
+			if tc.conflict == "" {
+				if err == nil || !strings.Contains(err.Error(), "unknown provider outcome") {
+					t.Fatalf("lost response did not leave an unknown outcome: %v", err)
+				}
+			} else if !errors.Is(err, state.ErrMCPRotationCredentialChanged) {
+				t.Fatalf("stale provider result was not rejected: %v", err)
+			}
+			select {
+			case want := <-expected:
+				got, err := creds.MCP(ctx, id)
+				if err != nil || got.State != want {
+					t.Fatalf("refresh changed the preserved cell: %v", err)
+				}
+			default:
+				t.Fatal("fake provider did not see the original refresh token")
+			}
+			if r, err := creds.MCPRotation(ctx, id); err != nil || !r.Dispatched {
+				t.Fatalf("failed publication released dispatch: %v", err)
+			}
+			if _, err := creds.CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("failed publication emitted a receipt: %v", err)
+			}
+			if err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrBusy) {
+				t.Fatalf("unresolved provider operation did not fence retry: %v", err)
+			}
+			if provider.refreshAttempts.Load() != 1 {
+				t.Fatal("provider was called again after an unresolved operation")
+			}
+		})
 	}
 }

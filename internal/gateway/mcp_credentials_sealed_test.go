@@ -280,7 +280,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 		t.Cleanup(func() { source.vault.writeFence = fence })
 		denied := errors.New("test peer is unavailable")
 		source.vault.writeFence = func(context.Context, native.SecretCapability, func() error) error { return denied }
-		if _, err := source.refreshMCPToken(ctx, refreshID, 1); !errors.Is(err, denied) || fake.refreshes.Load() != 0 {
+		if err := source.refreshMCPToken(ctx, refreshID, 1); !errors.Is(err, denied) || fake.refreshes.Load() != 0 {
 			t.Fatal("denied refresh reached the provider", err)
 		}
 		var held atomic.Bool
@@ -302,7 +302,7 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := source.refreshMCPToken(ctx, refreshID, 1); err != nil || fake.refreshes.Load() != 1 {
+		if err := source.refreshMCPToken(ctx, refreshID, 1); err != nil || fake.refreshes.Load() != 1 {
 			t.Fatal("expected one successful fenced renewal", err)
 		}
 	})
@@ -339,7 +339,7 @@ func TestVaultRefreshLostProviderResponseCannotBeRecoveredFromLocalState(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.refreshMCPToken(ctx, id, 1); err == nil || !strings.Contains(err.Error(), tc.outcome) {
+			if err := g.refreshMCPToken(ctx, id, 1); err == nil || !strings.Contains(err.Error(), tc.outcome) {
 				t.Fatalf("unexpected provider outcome: %v", err)
 			}
 			if provider.refreshes.Load() != 1 || provider.refreshAttempts.Load() != tc.attempts {
@@ -355,7 +355,7 @@ func TestVaultRefreshLostProviderResponseCannotBeRecoveredFromLocalState(t *test
 			if err != nil || !current.sealed || current.State.Generation != 1 || current.State.Status != tc.status || current.State.Token == nil || current.State.Token.RefreshToken != "rt" {
 				t.Fatalf("publication invented a successful outcome: %v", err)
 			}
-			if _, err := restarted.refreshMCPToken(ctx, id, 1); err == nil || !strings.Contains(err.Error(), "requires a mesh write fence") {
+			if err := restarted.refreshMCPToken(ctx, id, 1); err == nil || !strings.Contains(err.Error(), "requires a mesh write fence") {
 				t.Fatalf("restart retried a sealed refresh without a production fence: %v", err)
 			}
 			if provider.refreshAttempts.Load() != tc.attempts {

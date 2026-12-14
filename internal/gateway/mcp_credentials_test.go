@@ -649,7 +649,7 @@ func TestMCPCredentialRefreshSurvivesCancel(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	fake.onRefresh = cancel
-	if _, err := g.refreshMCPToken(ctx, id, 1); err != nil {
+	if err := g.refreshMCPToken(ctx, id, 1); err != nil {
 		t.Fatal(err)
 	}
 	current, err := g.loadMCPCredential(t.Context(), id)

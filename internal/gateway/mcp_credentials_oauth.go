@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -267,14 +266,14 @@ func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential
 	if !row.Sealed {
 		return native.PrepareLegacyOAuthRevocation(row.Client, row.State)
 	}
-	var cell mcpSealedCell
-	if row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil || cell.Format != vaultSealFormat || cell.Revision == 0 {
-		return nil, errors.New("invalid sealed MCP credential for revocation")
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return nil, err
 	}
 	record := mcpSealRecord(row)
 	record.Revision = cell.Revision
 	var revoke native.OAuthRevocation
-	err := g.withVaultReader(func(codec vaultCodec) error {
+	err = g.withVaultReader(func(codec vaultCodec) error {
 		var err error
 		revoke, err = codec.codec.PrepareSealedOAuthRevocation(record, codec.key, cell.Payload, cell.Generation)
 		return err

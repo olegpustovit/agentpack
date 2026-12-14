@@ -46,7 +46,7 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials_oauth.go` receives login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. Single OAuth removal uses the Secrets adapter described below. Sealed renewal passes through the distributed authority and the local rotation journal. |
+| MCP OAuth | `mcp_credentials_oauth.go` receives login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns single OAuth removal and fenced refresh. Sealed bridge delivery projects the access token without the refresh token or OAuth client secret. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
 | Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
@@ -62,6 +62,20 @@ rejects redirects. Provider failure leaves the committed deletion in place.
 The staged authority continues to refuse OAuth removal because this operation
 has no provider recovery protocol. Other provider exchanges, authorized
 delivery and private key materialization still handle plaintext in Go.
+
+The fenced OAuth refresh prepares an authenticated snapshot with the selected
+Secrets codec. The gateway gets scheduling metadata and an opaque operation.
+After both dispatch records commit, the Secrets Go adapter performs the token
+exchange with the configured authentication style, refuses redirects, and seals
+the updated payload. The gateway commits ciphertext only after the authority
+permits publication and the stored row still matches the dispatched snapshot.
+Even a same-generation change invalidates that snapshot. A lost provider
+response or a discarded stale result leaves the dispatch unresolved for
+provider reconciliation. A lost finish after a successful commit is still
+recoverable with the local receipt. The envelope,
+replication policy, and Go codec rollback are the same as for other sealed
+MCP writes. Legacy refresh, OAuth login, and bulk revocation still handle
+provider credentials in the gateway.
 
 ## MCP storage and peer integration
 

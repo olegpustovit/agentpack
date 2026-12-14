@@ -5,50 +5,73 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
-	"golang.org/x/oauth2"
 )
 
 const mcpFinishRotationRoute = "POST /api/mcp/credentials/{id}/finish-rotation"
 
-func (g *Gateway) rotateMCPWithAuthority(ctx context.Context, client *mesh.VaultAuthority, credential mcpCredential) (mcpCredential, error) {
-	generation := credential.State.Generation
-	if !credential.sealed || generation <= 0 || generation == math.MaxInt64 || credential.State.Token == nil || credential.State.Token.RefreshToken == "" {
-		return credential, errors.New("staged MCP rotation requires a sealed renewable credential")
+func (g *Gateway) rotateMCPWithAuthority(ctx context.Context, client *mesh.VaultAuthority, authorityErr error, row state.MCPCredential, failedGeneration int64) error {
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return err
 	}
-	style := oauth2.AuthStyle(credential.Client.AuthStyle)
-	if style != oauth2.AuthStyleInHeader && style != oauth2.AuthStyleInParams {
-		return credential, errors.New("staged MCP rotation requires a known provider authentication style")
-	}
-	err := g.withVaultReader(func(codec vaultCodec) error {
-		var result *oauth2.Token
-		return client.RotateMCP(ctx, native.MeshSecretCapability(codec.key, true), credential.ID, generation, func() error {
-			var err error
-			result, err = requestMCPRotation(ctx, credential)
+	return g.withVaultReader(func(codec vaultCodec) error {
+		metadata, snapshot, err := sealedOAuthRefreshSnapshot(codec, row, cell)
+		if err != nil {
+			return err
+		}
+		if proceed, err := g.shouldRefreshMCP(ctx, metadata, failedGeneration); !proceed {
+			return err
+		}
+		if authorityErr != nil {
+			return authorityErr
+		}
+		ctx := context.WithoutCancel(ctx)
+		renewer, err := g.store.NodeID(ctx)
+		if err != nil {
+			return err
+		}
+		rotate, err := snapshot.PrepareRotation(renewer, mcpStatusConnected)
+		if err != nil {
+			return err
+		}
+		creds := g.store.Credentials()
+		matches := func(current state.MCPCredential) bool {
+			return current.Sealed && current.Client == "" && current.Account == row.Account && current.State == row.State
+		}
+		var sealed string
+		return client.RotateMCP(ctx, native.MeshSecretCapability(codec.key, true), row.ID, cell.Generation, func() error {
+			current, err := creds.MCP(ctx, row.ID)
+			if err != nil || !matches(current) {
+				return state.ErrMCPRotationCredentialChanged
+			}
+			provider := mcpOutboundClient()
+			defer provider.CloseIdleConnections()
+			payload, expiry, err := rotate(ctx, provider)
+			if err != nil {
+				return err
+			}
+			next := cell
+			next.Generation++
+			next.Revision++
+			next.Payload, next.ExpiresAt, next.Status = payload, expiry, mcpStatusConnected
+			body, err := json.Marshal(next)
+			sealed = string(body)
 			return err
 		}, func(reservation state.MCPRotation) error {
-			next, err := g.mcpRotatedState(ctx, credential, result)
-			if err != nil {
-				return err
-			}
-			body, err := json.Marshal(next)
-			if err != nil {
-				return err
-			}
-			defer clear(body)
-			return g.store.Credentials().CommitMCPRotation(ctx, reservation, string(body), func(previous, next state.MCPCredential) (string, error) { return sealMCP(codec, previous, next) })
+			return creds.CommitMCPRotation(ctx, reservation, "", func(previous, _ state.MCPCredential) (string, error) {
+				if !matches(previous) {
+					return "", state.ErrMCPRotationCredentialChanged
+				}
+				return sealed, nil
+			})
 		})
 	})
-	if err != nil {
-		return credential, err
-	}
-	return g.loadMCPCredential(ctx, credential.ID)
 }
 
 func (g *Gateway) finishCommittedMCP(w http.ResponseWriter, r *http.Request) {

@@ -55,6 +55,7 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	t.Run("native write Go read", func(t *testing.T) { checkSecretCodec(t, native, SecretCodec{}) })
 	t.Run("Go write native read", func(t *testing.T) { checkSecretCodec(t, SecretCodec{}, native) })
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
+	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
 	t.Run("installed pin and Go rollback", func(t *testing.T) {
 		home := filepath.Dir(manifest)
 		t.Setenv("AGENTPACK_HOME", home)
