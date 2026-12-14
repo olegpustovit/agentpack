@@ -254,6 +254,14 @@ describe("reduceLog", () => {
     expect(running.items.map((item) => item.kind)).toEqual(["user_message_chunk", "user_message_chunk"])
     expect(reduceLog([...entries, { seq: 4, ts: 40, kind: "turn_end", payload: { stopReason: "end_turn" } }]).working).toBe(false)
   })
+  it("takes the prepared Stop target from the replayed active prompt", () => {
+    const first: LogEntry = { seq: 1, ts: 10, kind: "prompt", payload: { preparedTurnId: "first" } }
+    const ended: LogEntry = { seq: 2, ts: 10, kind: "turn_end", payload: { stopReason: "cancelled" } }
+    expect(reduceLog([first]).prepared_turn_id).toBe("first")
+    expect(reduceLog([first, ended]).prepared_turn_id).toBeUndefined()
+    expect(reduceLog([first, ended, { ...first, seq: 3, payload: { preparedTurnId: "second" } }]).prepared_turn_id).toBe("second")
+    expect(reduceLog([first, ended, { ...first, seq: 3, payload: {} }]).prepared_turn_id).toBeUndefined()
+  })
   it("tracks failing saves as state, not as a transcript item", () => {
     const failing: LogEntry = { seq: 2, ts: 2, kind: "persistence", payload: { failing: true } }
     const legacy: LogEntry = { seq: 1, ts: 1, kind: "notice", payload: { title: "Chat history is not being saved" } }

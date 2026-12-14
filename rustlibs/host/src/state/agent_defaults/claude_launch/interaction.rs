@@ -154,13 +154,15 @@ impl Broker {
         if summary.len() > 4096 || tool.len() > 64 {
             return Err(PROMPT_FAILED);
         }
-        let (id, answer) = self.wait(
+        let Some((id, answer)) = self.wait(
             "permission",
             Choices::Permission(choices.iter().map(|choice| choice.id.to_owned()).collect()),
             |id| append("permission_request", json!({
                 "requestId": id, "toolCallId": call_id, "tool": tool, "summary": summary, "options": choices,
             })),
-        )?;
+        )? else {
+            return Ok(json!({"outcome":{"outcome":"cancelled"}}));
+        };
         if let Some(Answer { value, reply }) = answer {
             append(
                 "permission_result",
@@ -189,10 +191,13 @@ impl Broker {
         if payload.to_string().len() > 64 * 1024 {
             return Ok(json!({"action":"cancel"}));
         }
-        let (id, answer) = self.wait("elicitation", Choices::Elicitation(form), |id| {
+        let Some((id, answer)) = self.wait("elicitation", Choices::Elicitation(form), |id| {
             payload["elicitationId"] = json!(id);
             append("elicitation", payload)
-        })?;
+        })?
+        else {
+            return Ok(json!({"action":"cancel"}));
+        };
         if let Some(Answer { value, reply }) = answer {
             append(
                 "elicitation_result",
@@ -213,7 +218,7 @@ impl Broker {
         prefix: &str,
         choices: Choices,
         publish: impl FnOnce(&str) -> Result<(), Failure>,
-    ) -> Result<(String, Option<Answer>), Failure> {
+    ) -> Result<Option<(String, Option<Answer>)>, Failure> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| PROMPT_FAILED)?;
         let id = format!("{prefix}-{}", hex(&random));
@@ -222,7 +227,7 @@ impl Broker {
         {
             let mut state = self.0.lock().unwrap();
             if state.stopped {
-                return Err(PROMPT_FAILED);
+                return Ok(None);
             }
             state.pending = Some(Pending {
                 id: id.clone(),
@@ -241,7 +246,7 @@ impl Broker {
         };
         self.0.lock().unwrap().pending = None;
         published?;
-        Ok((id, selected))
+        Ok(Some((id, selected)))
     }
 
     pub(super) fn answer(&self, kind: Kind, id: &str, value: String) -> Result<(), Failure> {

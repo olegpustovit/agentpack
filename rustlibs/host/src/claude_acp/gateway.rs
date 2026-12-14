@@ -1,9 +1,11 @@
 use super::*;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::io::BufReader;
+use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::sync::Mutex;
 use std::time::Instant;
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -11,6 +13,7 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FRAME: u64 = 4 << 20;
 const MAX_TURN_WIRE: u64 = 16 << 20;
 const MAX_REPLY_TEXT: usize = 256 << 10;
+const TURN_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct Adapter {
     child: Child,
@@ -23,6 +26,74 @@ pub(crate) enum PromptEvent<'a> {
     Text(&'a str),
     Permission(&'a Value),
     Elicitation(&'a Value),
+}
+
+pub(crate) struct PromptOutcome {
+    pub(crate) reason: &'static str,
+    pub(crate) reusable: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Turn(Mutex<TurnState>);
+
+#[derive(Default)]
+enum TurnState {
+    #[default]
+    Ready,
+    Running,
+    Cancelled,
+    Finished,
+}
+
+impl Turn {
+    pub(crate) fn cancel(&self, mut stream: &UnixStream, session_id: &str) -> bool {
+        let mut state = self.0.lock().unwrap();
+        match *state {
+            TurnState::Finished => return false,
+            TurnState::Running => {
+                let mut frame = json!({
+                    "jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id},
+                })
+                .to_string();
+                frame.push('\n');
+                if stream
+                    .set_write_timeout(Some(TURN_WRITE_TIMEOUT))
+                    .and_then(|_| stream.write_all(frame.as_bytes()))
+                    .is_err()
+                {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    eprintln!("ap-host: Claude ACP cancel write failed");
+                }
+            }
+            TurnState::Ready | TurnState::Cancelled => {}
+        }
+        *state = TurnState::Cancelled;
+        true
+    }
+
+    pub(crate) fn finish(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        matches!(
+            std::mem::replace(&mut *state, TurnState::Finished),
+            TurnState::Cancelled
+        )
+    }
+
+    fn write_prompt(&self, socket: &mut Socket, frame: &mut Vec<u8>) -> Result<bool, String> {
+        let mut state = self.0.lock().unwrap();
+        if matches!(*state, TurnState::Cancelled) {
+            return Ok(false);
+        }
+        socket.write_frame(frame, TURN_WRITE_TIMEOUT)?;
+        *state = TurnState::Running;
+        Ok(true)
+    }
+
+    fn write_reply(&self, socket: &mut Socket, frame: &mut Vec<u8>) -> Result<(), String> {
+        // A cancel and an ACP response share the stream and must each be written as one frame.
+        let _state = self.0.lock().unwrap();
+        socket.write_frame(frame, TURN_WRITE_TIMEOUT)
+    }
 }
 
 impl Adapter {
@@ -61,6 +132,7 @@ impl Adapter {
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}}}),
             None,
+            None,
             |_| Ok(None),
         )?;
         if initialized["protocolVersion"].as_u64() != Some(1) {
@@ -68,7 +140,9 @@ impl Adapter {
         }
         let mut params = json!({"cwd":cwd,"mcpServers":[]});
         adapter.native_id = if resume.is_empty() {
-            let result = adapter.call("session/new", params, Some(&mut session), |_| Ok(None))?;
+            let result = adapter.call("session/new", params, Some(&mut session), None, |_| {
+                Ok(None)
+            })?;
             result["sessionId"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 4096)
@@ -79,7 +153,9 @@ impl Adapter {
                 return Err("Claude ACP adapter cannot load the saved session".into());
             }
             params["sessionId"] = json!(resume);
-            adapter.call("session/load", params, Some(&mut session), |_| Ok(None))?;
+            adapter.call("session/load", params, Some(&mut session), None, |_| {
+                Ok(None)
+            })?;
             resume.to_owned()
         };
         Ok(adapter)
@@ -107,8 +183,9 @@ impl Adapter {
     pub(crate) fn prompt(
         &mut self,
         text: &str,
+        turn: &Turn,
         mut emit: impl FnMut(PromptEvent<'_>) -> Result<Option<Value>, String>,
-    ) -> Result<&'static str, String> {
+    ) -> Result<PromptOutcome, String> {
         self.io.get_mut().deadline = Instant::now() + PROMPT_TIMEOUT;
         let session_id = self.native_id.clone();
         let mut bytes = 0;
@@ -118,6 +195,7 @@ impl Adapter {
             "session/prompt",
             json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
             None,
+            Some(turn),
             |frame| {
                 let params = &frame["params"];
                 if frame.get("id").is_some() {
@@ -153,8 +231,17 @@ impl Adapter {
                 }
                 Ok(None)
             },
-        )?;
-        let stop_reason = match result["stopReason"].as_str() {
+        );
+        if turn.finish() {
+            // Reuse only after the adapter confirms it applied the cancellation to this turn.
+            return Ok(PromptOutcome {
+                reason: "cancelled",
+                reusable: result
+                    .as_ref()
+                    .is_ok_and(|reply| reply["stopReason"] == "cancelled"),
+            });
+        }
+        let reason = match result?["stopReason"].as_str() {
             Some("end_turn") => "end_turn",
             Some("max_tokens") => "max_tokens",
             Some("max_turn_requests") => "max_turn_requests",
@@ -162,7 +249,10 @@ impl Adapter {
             Some("cancelled") => "cancelled",
             _ => return Err("invalid Claude ACP stop reason".into()),
         };
-        Ok(stop_reason)
+        Ok(PromptOutcome {
+            reason,
+            reusable: true,
+        })
     }
 
     fn call(
@@ -170,6 +260,7 @@ impl Adapter {
         method: &str,
         params: Value,
         rewrite: Option<&mut Session>,
+        turn: Option<&Turn>,
         mut notify: impl FnMut(&Value) -> Result<Option<Value>, String>,
     ) -> Result<Value, String> {
         let id = self.next_id;
@@ -181,7 +272,14 @@ impl Adapter {
             Some(session) => session.rewrite(&frame)?.unwrap_or(frame),
             None => frame,
         };
-        self.io.get_mut().write_frame(&mut frame)?;
+        let socket = self.io.get_mut();
+        if let Some(turn) = turn {
+            if !turn.write_prompt(socket, &mut frame)? {
+                return Ok(json!({"stopReason":"cancelled"}));
+            }
+        } else {
+            socket.write_frame(&mut frame, START_TIMEOUT)?;
+        }
         let mut line = Vec::new();
         let mut budget = MAX_TURN_WIRE;
         loop {
@@ -213,7 +311,8 @@ impl Adapter {
                         &json!({"jsonrpc":"2.0","id":request_id,"result":result}),
                     )
                     .map_err(|e| e.to_string())?;
-                    socket.write_frame(&mut reply)?;
+                    turn.ok_or("unexpected Claude ACP request outside a turn")?
+                        .write_reply(socket, &mut reply)?;
                 } else {
                     notify(&frame)?;
                 }
@@ -245,10 +344,12 @@ struct Socket {
 }
 
 impl Socket {
-    fn write_frame(&mut self, frame: &mut Vec<u8>) -> Result<(), String> {
+    fn write_frame(&mut self, frame: &mut Vec<u8>, limit: Duration) -> Result<(), String> {
         frame.push(b'\n');
         self.stream
-            .set_write_timeout(Some(self.remaining().map_err(|e| e.to_string())?))
+            .set_write_timeout(Some(
+                self.remaining().map_err(|e| e.to_string())?.min(limit),
+            ))
             .map_err(|e| e.to_string())?;
         self.stream.write_all(frame).map_err(|e| e.to_string())
     }

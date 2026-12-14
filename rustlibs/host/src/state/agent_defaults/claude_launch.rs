@@ -3,7 +3,7 @@ mod interaction;
 mod stream;
 
 use super::*;
-use crate::claude_acp::gateway::{Adapter, PromptEvent};
+use crate::claude_acp::gateway::{Adapter, PromptEvent, PromptOutcome, Turn};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -51,9 +51,15 @@ struct Running {
 }
 
 struct ActivePrompt {
-    interactions: Arc<interaction::Broker>,
+    control: Arc<PromptControl>,
     finished: Receiver<Option<(Adapter, Admission)>>,
     thread: JoinHandle<()>,
+}
+
+struct PromptControl {
+    id: String,
+    turn: Turn,
+    interactions: interaction::Broker,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -198,7 +204,55 @@ impl Launches {
                 interaction::Kind::Elicitation => "/conversation/elicitation",
             },
         )?;
-        (self.running.contains_key(&id) && no_worker_record(home, &id)).then_some((id, kind))
+        self.handles_control(home, &id).then_some((id, kind))
+    }
+
+    fn handles_control(&self, home: &Path, id: &str) -> bool {
+        self.running.contains_key(id) && no_worker_record(home, id)
+    }
+
+    pub(super) fn cancel_route(
+        &self,
+        home: &Path,
+        path: &str,
+        request: &Request,
+    ) -> Option<String> {
+        let id = session_id(path, "/conversation/cancel")?;
+        // A prepared Stop always stays on the native path, even if a worker took over.
+        (self.handles_control(home, &id) || cancel_ids(request).next().is_some()).then_some(id)
+    }
+
+    pub(super) fn cancel(
+        &self,
+        db: &mut Handle,
+        request: &mut Request,
+        same_origin: bool,
+        home: &Path,
+        id: &str,
+    ) -> Result<Reply, Failure> {
+        if request.method() != &Method::Post {
+            return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
+        }
+        let access = Access::from_request(db, request, same_origin, id, home)?;
+        let stale = (409, "This turn is no longer running.");
+        let entry = self.running.get(id).ok_or(stale)?;
+        if transaction(db, false, |db| access.check(db))? != entry.admission {
+            return Err(PREPARE);
+        }
+        let turn_id = read_cancel(request)?;
+        if transaction(db, false, |db| access.check(db))? != entry.admission {
+            return Err(PREPARE);
+        }
+        let prompt = entry
+            .prompt
+            .as_ref()
+            .filter(|prompt| prompt.control.id == turn_id)
+            .ok_or(stale)?;
+        if !prompt.control.turn.cancel(&entry.socket, &entry.native_id) {
+            return Err(stale);
+        }
+        prompt.control.interactions.stop();
+        Ok(json_reply(json!({"cancelled":true})))
     }
 
     pub(super) fn answer(
@@ -223,7 +277,10 @@ impl Launches {
             return Err(PREPARE);
         }
         let prompt = entry.prompt.as_ref().ok_or(interaction::STALE)?;
-        prompt.interactions.answer(kind, &request_id, value)?;
+        prompt
+            .control
+            .interactions
+            .answer(kind, &request_id, value)?;
         Ok(json_reply(json!({"accepted":true})))
     }
 
@@ -263,9 +320,16 @@ impl Launches {
             if active >= MAX_ACTIVE_PROMPTS {
                 return Err((503, "too many Claude ACP prompts"));
             }
-            Ok((access, admitted, text))
+            let mut random = [0; 16];
+            getrandom::fill(&mut random).map_err(|_| PROMPT_FAILED)?;
+            let control = Arc::new(PromptControl {
+                id: hex(&random),
+                turn: Turn::default(),
+                interactions: interaction::Broker::default(),
+            });
+            Ok((access, admitted, text, control))
         };
-        let (access, mut admitted, text) = match prepare() {
+        let (access, mut admitted, text, control) = match prepare() {
             Ok(prepared) => prepared,
             Err((status, message)) => {
                 let _ = request.respond(secure_headers(error(status, message), true));
@@ -277,8 +341,7 @@ impl Launches {
         let events = Arc::clone(&entry.events);
         let browser_events = Arc::clone(&self.browser_events);
         let (completed, finished) = mpsc::sync_channel(1);
-        let interactions = Arc::new(interaction::Broker::default());
-        let broker = Arc::clone(&interactions);
+        let prompt = Arc::clone(&control);
         entry.prompt = thread::Builder::new()
             .name("claude-prompt".into())
             .spawn(move || {
@@ -289,15 +352,20 @@ impl Launches {
                     &text,
                     &events,
                     &browser_events,
-                    &broker,
+                    &prompt,
                 );
+                prompt.turn.finish();
                 let (reply, keep) = match result {
-                    Ok(stop_reason) => {
+                    Ok(outcome) if outcome.reusable => {
                         admitted.native_id.clone_from(&adapter.native_id);
                         (
-                            json_reply(json!({"stopReason":stop_reason})),
+                            json_reply(json!({"stopReason":outcome.reason})),
                             Some((adapter, admitted)),
                         )
+                    }
+                    Ok(outcome) => {
+                        drop(adapter);
+                        (json_reply(json!({"stopReason":outcome.reason})), None)
                     }
                     Err((status, message)) => {
                         drop(adapter);
@@ -311,7 +379,7 @@ impl Launches {
             .map(|thread| ActivePrompt {
                 finished,
                 thread,
-                interactions,
+                control,
             })
             .map_err(|_| eprintln!("ap-host: could not start Claude ACP prompt delivery"))
             .ok();
@@ -339,7 +407,7 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(prompt) = self.prompt.take() {
-            prompt.interactions.stop();
+            prompt.control.interactions.stop();
             let _ = prompt.thread.join();
         }
         self.events.close();
@@ -412,6 +480,36 @@ fn read_prompt(request: &mut Request) -> Result<String, Failure> {
     Ok(input.text)
 }
 
+fn cancel_ids(request: &Request) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+    let query = request.url().split_once('?').map_or("", |(_, query)| query);
+    url::form_urlencoded::parse(query.as_bytes())
+        .filter_map(|(key, value)| (key == "prepared_turn").then_some(value))
+}
+
+fn read_cancel(request: &mut Request) -> Result<String, Failure> {
+    let invalid = (400, "invalid turn cancellation request");
+    let mut ids = cancel_ids(request);
+    let id = ids
+        .next()
+        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or(invalid)?;
+    if ids.next().is_some() {
+        return Err(invalid);
+    }
+    let id = id.into_owned();
+    drop(ids);
+    if request
+        .as_reader()
+        .take(1)
+        .read_to_end(&mut Vec::new())
+        .map_err(|_| invalid)?
+        != 0
+    {
+        return Err(invalid);
+    }
+    Ok(id)
+}
+
 fn deliver_prompt(
     access: &Access,
     admitted: &Admission,
@@ -419,8 +517,8 @@ fn deliver_prompt(
     text: &str,
     events: &stream::Events,
     browser_events: &stream::Events,
-    interactions: &interaction::Broker,
-) -> Result<&'static str, Failure> {
+    control: &PromptControl,
+) -> Result<PromptOutcome, Failure> {
     let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
     let mut db = super::super::bootstrap::open(&access.home, &library)
         .map_err(|_| prompt_store_failure())?;
@@ -436,18 +534,24 @@ fn deliver_prompt(
         browser_events.publish(kind != "agent_message_chunk");
         Ok::<(), Failure>(())
     };
-    append("prompt", json!({"text":{"text":text}}), "")?;
+    append(
+        "prompt",
+        json!({"text":{"text":text},"preparedTurnId":control.id}),
+        "",
+    )?;
     let native_id = adapter.native_id.clone();
     let mut failed_write = None;
-    let turn = adapter.prompt(text, |event| {
+    let turn = adapter.prompt(text, &control.turn, |event| {
         let result = match event {
             PromptEvent::Text(text) => {
                 append("agent_message_chunk", json!({"text":{"text":text}}), "").map(|_| None)
             }
-            PromptEvent::Permission(params) => interactions
+            PromptEvent::Permission(params) => control
+                .interactions
                 .permission(params, |kind, payload| append(kind, payload, ""))
                 .map(Some),
-            PromptEvent::Elicitation(params) => interactions
+            PromptEvent::Elicitation(params) => control
+                .interactions
                 .elicitation(params, |kind, payload| append(kind, payload, ""))
                 .map(Some),
         };
@@ -457,7 +561,7 @@ fn deliver_prompt(
         })
     });
     let (reason, native_id) = match &turn {
-        Ok(reason) => (*reason, native_id.as_str()),
+        Ok(outcome) => (outcome.reason, native_id.as_str()),
         Err(_) => ("error", ""),
     };
     append("turn_end", json!({"stopReason":reason}), native_id)?;

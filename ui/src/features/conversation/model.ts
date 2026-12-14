@@ -37,6 +37,7 @@ export type ThreadState = {
   last_turn?: { ms: number; tokens?: number; cost?: number }
   /** ts of the prompt that started the running turn. */
   turn_started?: number
+  prepared_turn_id?: string
   /** The worker cannot save the chat right now; it keeps it in memory and retries. */
   unsaved?: boolean
   /** The agent is retrying a failed model request (retry_status); progress or the turn's end clears it. */

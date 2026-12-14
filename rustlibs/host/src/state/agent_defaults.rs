@@ -204,6 +204,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                 ),
                 #[cfg(target_os = "linux")]
                 path if managed
+                    && let Some(id) = claude_launches.cancel_route(&home, path, &request) =>
+                {
+                    claude_launches.cancel(&mut db, &mut request, same_origin, &home, &id)
+                        .unwrap_or_else(|(status, message)| error(status, message))
+                }
+                #[cfg(target_os = "linux")]
+                path if managed
                     && let Some((id, kind)) = claude_launches.answer_route(&home, path) =>
                 {
                     claude_launches.answer(&mut db, &mut request, same_origin, &home, &id, kind)

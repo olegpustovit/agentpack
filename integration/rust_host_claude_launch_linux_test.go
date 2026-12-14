@@ -135,7 +135,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	seedLifecycleState(t, home, "claude-launch-node")
 	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation", "recorded", "wrong-workspace"} {
+	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation", "recorded", "wrong-workspace", "cancel"} {
 		info := session.SessionInfo{ID: "session-claude-" + suffix, Harness: "claude", Transport: "acp", Directory: project, DefinitionRoot: project, StartedBy: &owner, Tools: true, ReplaceShell: true}
 		if suffix == "recorded" || suffix == "wrong-workspace" {
 			info.DefinitionRoot = definition
@@ -146,7 +146,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		if suffix == "load" {
 			info.AgentSessionID = "saved-fixture"
 		}
-		if suffix == "stall" || suffix == "drop" || suffix == "hold" || suffix == "permission" || suffix == "elicitation" {
+		if suffix == "stall" || suffix == "drop" || suffix == "hold" || suffix == "permission" || suffix == "elicitation" || suffix == "cancel" {
 			info.AgentSessionID = suffix + "-fixture"
 		}
 		if suffix == "other" {
@@ -712,6 +712,129 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	}
 	answerForm("owner", "local", secondForm, "{}", 409)
 	_ = formStream.Body.Close()
+	call("cancel", "owner", "local", "", "", 200)
+	cancelStream, cancelEvents := openStream(request(http.MethodGet, conversation("cancel"), "owner", "", ""))
+	var committed []acp.LogEntry
+	readCancelEvent := func(kind string) acp.LogEntry {
+		t.Helper()
+		entry := readClaudeEvent(t, cancelEvents, int64(len(committed)+1), kind)
+		committed = append(committed, entry)
+		return entry
+	}
+	readTurnID := func(raw []byte) string {
+		t.Helper()
+		var payload struct{ PreparedTurnID string }
+		if err := json.Unmarshal(raw, &payload); err != nil || len(payload.PreparedTurnID) != 32 {
+			t.Fatalf("missing prepared turn ID: %s (%v)", raw, err)
+		}
+		return payload.PreparedTurnID
+	}
+	startCancelPrompt := func(reason string) <-chan error {
+		done := make(chan error, 1)
+		req := request(http.MethodPost, conversation("cancel")+"/native-prompt", "owner", "local", text)
+		go func() {
+			resp, err := client.Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				var reply struct{ StopReason string }
+				err = json.NewDecoder(resp.Body).Decode(&reply)
+				if err == nil && (resp.StatusCode != 200 || reply.StopReason != reason) {
+					err = fmt.Errorf("cancel fixture status %d, stop reason %q, want %q", resp.StatusCode, reply.StopReason, reason)
+				}
+			}
+			done <- err
+		}()
+		return done
+	}
+	stopTurn := func(actor, origin, query, key, body string, status int) {
+		t.Helper()
+		req := request(http.MethodPost, conversation("cancel")+"/cancel"+query, actor, origin, body)
+		req.Header.Set("Idempotency-Key", key)
+		if reply := check(req, status); status == 200 && strings.TrimSpace(reply) != `{"cancelled":true}` {
+			t.Fatalf("unexpected cancellation response: %q", reply)
+		}
+	}
+	firstCancel := startCancelPrompt("cancelled")
+	firstTurn := readTurnID(readCancelEvent("prompt").Payload)
+	firstTarget := "?prepared_turn=" + firstTurn
+	readCancelEvent("agent_message_chunk")
+	var cancelForm struct{ ElicitationID string }
+	if err := json.Unmarshal(readCancelEvent("elicitation").Payload, &cancelForm); err != nil || cancelForm.ElicitationID == "" {
+		t.Fatalf("no pending form to cancel: %v", err)
+	}
+	resumeCancel, closeCancelReplay := browserStream(request(http.MethodGet, "/api/events?session=session-claude-cancel&owner=local", "owner", "", ""))
+	replayFrame := resumeCancel("conversation", "session-claude-cancel:1")
+	var replayed acp.LogEntry
+	if err := json.Unmarshal([]byte(replayFrame.Data), &replayed); err != nil || readTurnID(replayed.Payload) != firstTurn {
+		t.Fatalf("browser replay changed the Stop target: %s (%v)", replayFrame.Data, err)
+	}
+	closeCancelReplay()
+	stopTurn("", "local", firstTarget, "missing-cookie", "", 401)
+	stopTurn("member", "local", firstTarget, "other-account", "", 403)
+	stopTurn("owner", "https://elsewhere.invalid", firstTarget, "other-origin", "", 403)
+	stopTurn("owner", "local", firstTarget+"&node=remote", "wrong-node", "", 400)
+	stopTurn("owner", "local", "", "unscoped", "", 400)
+	stopTurn("owner", "local", firstTarget+"&prepared_turn="+firstTurn, "ambiguous", "", 400)
+	stopTurn("owner", "local", firstTarget, "wrong-kind", `{"subagent":"other"}`, 400)
+	stopTurn("owner", "local", firstTarget, "first-stop", "", 200)
+	var formWithdrawal struct {
+		ElicitationID string
+		Cancelled     bool
+	}
+	if err := json.Unmarshal(readCancelEvent("elicitation_result").Payload, &formWithdrawal); err != nil ||
+		formWithdrawal.ElicitationID != cancelForm.ElicitationID || !formWithdrawal.Cancelled {
+		t.Fatalf("Stop did not withdraw the pending form: %+v (%v)", formWithdrawal, err)
+	}
+	readCancelEvent("turn_end")
+	if err := <-firstCancel; err != nil {
+		t.Fatal(err)
+	}
+	lateForm := fmt.Sprintf(`{"elicitation_id":%q,"value":"{}"}`, cancelForm.ElicitationID)
+	check(request(http.MethodPost, conversation("cancel")+"/elicitation", "owner", "local", lateForm), 409)
+	secondCancel := startCancelPrompt("end_turn")
+	secondTurn := readTurnID(readCancelEvent("prompt").Payload)
+	readCancelEvent("agent_message_chunk")
+	if firstTurn == secondTurn {
+		t.Fatal("successor reused the preceding turn's Stop target")
+	}
+	stopTurn("owner", "local", firstTarget, "first-stop", "", 409) // Retry after the successor started.
+	stopTurn("owner", "local", firstTarget, "late-new-stop", "", 409)
+	write(capture+".cancel-release", "")
+	readCancelEvent("turn_end")
+	if err := <-secondCancel; err != nil {
+		t.Fatal(err)
+	}
+	thirdCancel := startCancelPrompt("cancelled")
+	thirdTurn := readTurnID(readCancelEvent("prompt").Payload)
+	readCancelEvent("agent_message_chunk")
+	stopTurn("owner", "local", "?prepared_turn="+thirdTurn, "third-stop", "", 200)
+	readCancelEvent("turn_end")
+	if err := <-thirdCancel; err != nil {
+		t.Fatal(err)
+	}
+	_ = cancelStream.Body.Close()
+	wireStops, err := os.ReadFile(capture + ".cancels")
+	if err != nil || string(wireStops) != "1\n3\n" {
+		t.Fatalf("wrong wire cancellation targets: %q (%v)", wireStops, err)
+	}
+	var cancelPID int
+	if raw, err := os.ReadFile(capture + ".cancel-pid"); err != nil {
+		t.Fatal(err)
+	} else if _, err := fmt.Sscanf(string(raw), "%d", &cancelPID); err != nil || syscall.Kill(cancelPID, 0) != syscall.ESRCH {
+		t.Fatalf("adapter survived unconfirmed cancellation: %q (%v)", raw, err)
+	}
+	worker := startFixtureConversationWorker(t, strings.Repeat("d", 64), nil)
+	worker.record.ID = "session-claude-cancel"
+	putFixtureWorker(t, home, "session-claude-cancel", worker.record)
+	check(request(http.MethodDelete, conversation("cancel")+"/queue/"+cancelQueueID, "owner", "local", ""), 200)
+	stopTurn("owner", "local", firstTarget, "first-stop", "", 409)
+	if worker.requests.Load() != 1 || worker.cancels.Load() != 0 {
+		t.Fatal("prepared stop reached the successor worker")
+	}
+	stopTurn("owner", "local", "", "cancel-fixture-request", "{}", 200)
+	if worker.cancels.Load() != 1 {
+		t.Fatal("existing worker Stop did not reach the worker")
+	}
 	call("drop", "owner", "local", "", "", 200)
 	prompt("drop", "owner", "local", "", text, 502)
 	prompt("drop", "owner", "local", "", text, 409)
@@ -798,6 +921,15 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	}
 	goStore := openCrewThreadStore(t, home)
 	defer goStore.Close()
+	stoppedLog, _, stoppedTruncated, err := network.StoredConversationTail(t.Context(), goStore.DB, "session-claude-cancel", 0)
+	if err != nil || stoppedTruncated || len(stoppedLog) != len(committed) || acp.ReduceLog(stoppedLog).NeedsYou {
+		t.Fatalf("cancellation lost or left open committed history: %+v (%v)", stoppedLog, err)
+	}
+	for i, row := range stoppedLog {
+		if want := committed[i]; row.Seq != want.Seq || row.TS != want.TS || row.Kind != want.Kind || string(row.Payload) != string(want.Payload) {
+			t.Fatalf("cancellation changed committed event %d", row.Seq)
+		}
+	}
 	entries, last, truncated, err := network.StoredConversationTail(t.Context(), goStore.DB, "session-claude-load", 3)
 	if err != nil || last != 7 || truncated || len(entries) != 4 {
 		t.Fatalf("Go saved-history reader returned %d entries at %d, truncated=%t (%v)", len(entries), last, truncated, err)
@@ -866,12 +998,13 @@ func installClaudeLaunchFixture(home string, write func(string, string)) string 
 let lastId = 0;
 let promptId, answered = 0, formAnswered = 0, forms = false;
 let unsupportedFormChecked = false;
+let cancelTurn = 0, cancelPrompt, pendingFormCancelled = false;
 const send = (frame) => console.log(JSON.stringify({jsonrpc:'2.0',...frame}));
 const ask = (sessionId) => send({id:'reused-permission-id',method:'session/request_permission',params:{
   sessionId, toolCall:{toolCallId:'synthetic-tool',kind:'read',title:'Read synthetic input'},
   options:[{optionId:'allow-read',name:'Allow read',kind:'allow_once'},{optionId:'deny-read',name:'Deny read',kind:'reject_once'}],
 }});
-const askForm = (sessionId) => send({id:'reused-form-id',method:'elicitation/create',params:{
+const askForm = (sessionId, id = 'reused-form-id') => send({id,method:'elicitation/create',params:{
   sessionId, mode:'form', message:'Please answer the following questions.', requestedSchema:{type:'object',properties:{
     question_1:{type:'array',items:{anyOf:[{const:'a',title:'a'},{const:'b',title:'b'}]}},
     question_0_custom:{type:'string',title:'Other'},
@@ -880,6 +1013,19 @@ const askForm = (sessionId) => send({id:'reused-form-id',method:'elicitation/cre
 }});
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const req = JSON.parse(line);
+  if (req.method === 'session/cancel') {
+    if ('id' in req || req.params.sessionId !== 'cancel-fixture' || ![1,3].includes(cancelTurn)) process.exit(8);
+    fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.cancels',cancelTurn+'\n');
+    if (cancelTurn === 1) pendingFormCancelled = true;
+    // The third turn deliberately fails to confirm the cancel. The gateway must discard this adapter.
+    else send({id:cancelPrompt,result:{stopReason:'end_turn'}});
+    return;
+  }
+  if (req.id === 'cancel-form') {
+    if (!pendingFormCancelled || req.result?.action !== 'cancel') process.exit(9);
+    send({id:cancelPrompt,result:{stopReason:'cancelled'}});
+    return;
+  }
   if (req.id === 'unsupported-url') {
     if (req.result?.action !== 'cancel') process.exit(7);
     unsupportedFormChecked = true;
@@ -908,7 +1054,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   }
   else if (req.method === 'session/prompt') {
     const {sessionId,prompt} = req.params;
-    if (!['new-fixture','saved-fixture','drop-fixture','hold-fixture','permission-fixture','elicitation-fixture'].includes(sessionId) || prompt.length !== 1 || prompt[0].type !== 'text') process.exit(1);
+    if (!['new-fixture','saved-fixture','drop-fixture','hold-fixture','permission-fixture','elicitation-fixture','cancel-fixture'].includes(sessionId) || prompt.length !== 1 || prompt[0].type !== 'text') process.exit(1);
     fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.prompts',sessionId+'\t'+prompt[0].text+'\n');
     if (sessionId === 'drop-fixture') process.exit(2);
     if (sessionId === 'permission-fixture') {
@@ -932,6 +1078,20 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       return;
     }
     const chunk = (id,text) => console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:id,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}}));
+    if (sessionId === 'cancel-fixture') {
+      cancelTurn++;
+      cancelPrompt = req.id;
+      chunk(sessionId,'saved text from turn '+cancelTurn);
+      if (cancelTurn === 1) askForm(sessionId, 'cancel-form');
+      if (cancelTurn === 2) {
+        const timer = setInterval(() => {
+          if (!fs.existsSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.cancel-release')) return;
+          clearInterval(timer);
+          send({id:req.id,result:{stopReason:'end_turn'}});
+        },10);
+      }
+      return;
+    }
     chunk('unrelated-fixture','unrelated reply');
     chunk(sessionId,'fixture reply: ');
     if (sessionId === 'saved-fixture') {
@@ -951,6 +1111,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   else {
     if (req.params.sessionId === 'stall-fixture') return;
     if (req.params.sessionId === 'elicitation-fixture') fs.writeFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.elicitation-pid',String(process.pid));
+    if (req.params.sessionId === 'cancel-fixture') fs.writeFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.cancel-pid',String(process.pid));
     const options = req.params._meta.claudeCode.options;
     if (!Array.isArray(req.params.mcpServers) || options.plugins.length !== 1) process.exit(1);
     fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE,JSON.stringify({method:req.method,cwd:process.cwd(),settings:options.settings,workflow:process.env.CLAUDE_CODE_DISABLE_WORKFLOWS,executable:process.env.CLAUDE_CODE_EXECUTABLE,nativeID:req.params.sessionId,tools:options.disallowedTools,pid:process.pid})+'\n');

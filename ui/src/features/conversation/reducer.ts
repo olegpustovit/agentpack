@@ -151,7 +151,7 @@ class ThreadReducer {
   private children = new Map<string, ThreadReducer>()
   private meta = new Map<string, Omit<Subagent, "thread" | "tools">>()
   private queue = new Map<string, QueuedPrompt>()
-  private turn: { ts: number; tokens?: number; cost?: number } | undefined
+  private turn: { ts: number; preparedId?: string; tokens?: number; cost?: number } | undefined
   private compacting: string | undefined
   private goal: GoalState | undefined
   private moving: ReducedThread["moving"]
@@ -462,11 +462,11 @@ class ThreadReducer {
         break
       }
       case "prompt": {
-        const prompt = entry.payload as { queueId?: string; steered?: boolean; goal?: boolean }
+        const prompt = entry.payload as { queueId?: string; steered?: boolean; goal?: boolean; preparedTurnId?: string }
         queue.delete(prompt.queueId ?? "")
         if (!prompt.steered) {
           this.setWorking(true)
-          this.turn = { ts: entry.ts, tokens: state.context_tokens, cost: state.cost_usd }
+          this.turn = { ts: entry.ts, preparedId: prompt.preparedTurnId, tokens: state.context_tokens, cost: state.cost_usd }
         }
         // A goal command the gateway sent for a button or /goal is not your message: the goal line records it.
         if (!prompt.goal) state.items.push({ kind: "user_message_chunk", data: entry.payload })
@@ -545,7 +545,10 @@ class ThreadReducer {
     if (this.queue.size > 0) state.queue = [...this.queue.values()]
     if (this.goal) state.goal = this.goal
     if (this.moving) state.moving = this.moving
-    if (state.working) state.turn_started = this.turn?.ts
+    if (state.working) {
+      state.turn_started = this.turn?.ts
+      state.prepared_turn_id = this.turn?.preparedId
+    }
     if (this.meta.size > 0) {
       state.subagents = {}
       for (const [id, info] of this.meta) {

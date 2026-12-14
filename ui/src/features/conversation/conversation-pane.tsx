@@ -278,21 +278,25 @@ export default function ConversationPane({
     if (!info || !canFork || fork.isPending) return
     fork.mutate({ machine, directory: info.directory, harness: info.harness, mode: info.mode, view: "chat", forkFrom: sessionId })
   }
-  const [stoppedTurn, setStoppedTurn] = useState<{ start?: number }>()
-  if (stoppedTurn && (!parent.working || stoppedTurn.start !== parent.turn_started)) setStoppedTurn(undefined)
+  const [stoppedTurn, setStoppedTurn] = useState<{ start?: number; id?: string }>()
+  const stoppedThisTurn = stoppedTurn && stoppedTurn.start === parent.turn_started && stoppedTurn.id === parent.prepared_turn_id
+  if (stoppedTurn && (!parent.working || !stoppedThisTurn)) setStoppedTurn(undefined)
   const cancelTurn = useIntent({
-    request: (_input: void, idempotencyKey) =>
-      api(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/cancel`, { machine, method: "POST", idempotencyKey }),
-    apply: () => {
-      setStoppedTurn({ start: parent.turn_started })
+    request: (turn: { start?: number; id?: string }, idempotencyKey) =>
+      api(`/api/sessions/${encodeURIComponent(sessionId)}/conversation/cancel`, {
+        machine, method: "POST", idempotencyKey, query: turn.id ? { prepared_turn: turn.id } : undefined,
+      }),
+    apply: (turn) => {
+      setStoppedTurn(turn)
       return () => setStoppedTurn(undefined)
     },
     failed: (error, _input, retry) =>
       hud.error(conversationErrorMessage(machine, "stop the conversation", error), conversationNeedsUpdate(error) ? undefined : retry, error),
   })
   const working = parent.working
-  const stopping = cancelTurn.isPending || Boolean(stoppedTurn && parent.working && stoppedTurn.start === parent.turn_started)
-  const stopTurn = cancelTurn.mutate
+  const stopping = cancelTurn.isPending || Boolean(stoppedThisTurn && parent.working)
+  const stopTurn = (onSuccess?: () => void) =>
+    cancelTurn.mutate({ start: parent.turn_started, id: parent.prepared_turn_id }, undefined, { onSuccess })
   useEffect(() => {
     // Esc anywhere in the pane leaves a subagent; ⌘. / Ctrl+. stops the turn, so Esc can never end one (CHT-02).
     const onKey = (event: KeyboardEvent) => {
@@ -583,7 +587,7 @@ export default function ConversationPane({
                     actions: readOnly ? undefined : (
                       <>
                         {/* Stop first: the resent prompt waits in the queue until the stopped turn ends. */}
-                        <button type="button" className={word} disabled={!canRetry || stopping} onClick={() => cancelTurn.mutate(undefined, undefined, { onSuccess: retryLastPrompt })}>Retry now</button>
+                        <button type="button" className={word} disabled={!canRetry || stopping} onClick={() => stopTurn(retryLastPrompt)}>Retry now</button>
                         {chatConfig.modelOption && <button type="button" className={word} onClick={() => document.querySelector<HTMLElement>('[data-slot="model-effort"]')?.click()}>Change model</button>}
                         <button type="button" className={quiet} disabled={stopping} onClick={() => stopTurn()}>Stop</button>
                       </>
