@@ -693,7 +693,13 @@ func TestLaunchFinishesAgainstOriginalGenerationAfterSwitch(t *testing.T) {
 	t.Setenv("HOME", userHome)
 	t.Setenv("USERPROFILE", userHome)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	// Go’s test-name prefix can exceed the Windows Codex socket budget.
+	staging, err := os.MkdirTemp("", "ap-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(staging) })
+	t.Setenv("AGENTPACK_STAGING_ROOT", staging)
 	stub := filepath.Join(t.TempDir(), "codex")
 	if runtime.GOOS == "windows" {
 		stub += ".cmd"
