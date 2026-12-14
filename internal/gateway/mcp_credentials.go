@@ -27,6 +27,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -95,6 +96,7 @@ type mcpCredential struct {
 	Client                                       mcpOAuthClient
 	State                                        mcpCredentialState
 	Plugins                                      []string
+	sealed                                       bool
 }
 
 // MCPCredentialInfo is what lists show: names of headers and variables, never values.
@@ -126,13 +128,15 @@ type mcpBridgeSecret struct {
 }
 
 type mcpBroker struct {
-	mu      sync.Mutex
-	indexMu sync.Mutex
-	locks   map[string]*sync.Mutex
-	fresh   map[string]mcpBridgeSecret // tokens from the refresher that replication has not delivered yet
-	logins  map[string]*mcpLogin
-	wake    chan struct{}
-	indexed []byte
+	mu             sync.Mutex
+	indexMu        sync.Mutex
+	locks          map[string]*sync.Mutex
+	fresh          map[string]mcpBridgeSecret // tokens from the refresher that replication has not delivered yet
+	logins         map[string]*mcpLogin
+	wake           chan struct{}
+	indexed        []byte
+	sealCodec      native.SecretCodec
+	sealWriteFence func(context.Context, native.SecretCapability, func() error) error
 	// target finds a mesh node's address; nil means the tailnet. Tests point it at a local server.
 	target func(context.Context, string) (*url.URL, error)
 }
@@ -170,8 +174,22 @@ func (g *Gateway) connectURL() string {
 	return g.preferredOrigin() + "/settings/connections"
 }
 
-func decodeMCPCredential(row state.MCPCredential) (mcpCredential, error) {
-	credential := mcpCredential{ID: row.ID, Match: row.Match, Kind: row.Kind, Label: row.Label, Account: row.Account, CreatedNode: row.CreatedNode, CreatedAt: time.UnixMilli(row.CreatedAt).UTC(), Plugins: row.Plugins}
+func mcpCredentialFromRow(row state.MCPCredential) mcpCredential {
+	return mcpCredential{ID: row.ID, Match: row.Match, Kind: row.Kind, Label: row.Label, Account: row.Account, CreatedNode: row.CreatedNode, CreatedAt: time.UnixMilli(row.CreatedAt).UTC(), Plugins: row.Plugins, sealed: row.Sealed}
+}
+
+func (g *Gateway) decodeMCPCredential(row state.MCPCredential) (mcpCredential, error) {
+	credential := mcpCredentialFromRow(row)
+	if row.Sealed {
+		key, err := native.LoadMeshSecretKey(g.options.Home)
+		if err != nil {
+			return credential, err
+		}
+		defer clear(key[:])
+		_, payload, err := openSealedMCP(g.mcpBroker.sealCodec, key, row)
+		credential.Client, credential.State = payload.Client, payload.State
+		return credential, err
+	}
 	if row.Client != "" {
 		if err := json.Unmarshal([]byte(row.Client), &credential.Client); err != nil {
 			return credential, fmt.Errorf("MCP credential %s has an unreadable client", credential.ID)
@@ -191,7 +209,7 @@ func (g *Gateway) loadMCPCredential(ctx context.Context, id string) (mcpCredenti
 	if err != nil {
 		return mcpCredential{}, err
 	}
-	return decodeMCPCredential(row)
+	return g.decodeMCPCredential(row)
 }
 
 func (g *Gateway) listMCPCredentials(ctx context.Context, account string) ([]mcpCredential, error) {
@@ -201,7 +219,7 @@ func (g *Gateway) listMCPCredentials(ctx context.Context, account string) ([]mcp
 	}
 	var credentials []mcpCredential
 	for _, row := range rows {
-		credential, err := decodeMCPCredential(row)
+		credential, err := g.decodeMCPCredential(row)
 		if err != nil {
 			return nil, err
 		}
@@ -210,22 +228,28 @@ func (g *Gateway) listMCPCredentials(ctx context.Context, account string) ([]mcp
 	return credentials, nil
 }
 
-func (g *Gateway) writeMCPState(ctx context.Context, id string, state mcpCredentialState) error {
+func (g *Gateway) writeMCPState(ctx context.Context, id string, next mcpCredentialState) error {
+	return g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
+		return g.persistMCPState(ctx, id, next, seal)
+	})
+}
+
+func (g *Gateway) persistMCPState(ctx context.Context, id string, next mcpCredentialState, seal state.MCPSeal) error {
 	nodeID, err := g.store.NodeID(ctx)
 	if err != nil {
 		return err
 	}
-	state.UpdatedAt, state.UpdatedBy = time.Now().UTC(), nodeID
-	data, err := json.Marshal(state)
+	next.UpdatedAt, next.UpdatedBy = time.Now().UTC(), nodeID
+	data, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
 	// A state written by a newer login wins: a needs-login mark keeps its generation, every other write raised it.
-	generation := state.Generation
-	if state.Status != mcpStatusNeedsLogin {
+	generation := next.Generation
+	if next.Status != mcpStatusNeedsLogin {
 		generation--
 	}
-	changed, err := g.store.Credentials().SetMCPState(ctx, id, string(data), &generation)
+	changed, err := g.store.Credentials().SetMCPState(ctx, id, string(data), &generation, seal)
 	if err != nil {
 		return err
 	}
@@ -253,8 +277,13 @@ func (g *Gateway) saveMCPCredential(ctx context.Context, credential mcpCredentia
 	if err != nil {
 		return "", err
 	}
-	id, err := g.store.Credentials().SaveMCP(ctx, state.MCPCredential{Match: credential.Match, Kind: credential.Kind, Label: credential.Label, Account: credential.Account,
-		Client: string(client), State: string(stateData), CreatedNode: nodeID}, "mcpc-"+network.RandomToken()[:24])
+	var id string
+	err = g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
+		var err error
+		id, err = g.store.Credentials().SaveMCP(ctx, state.MCPCredential{Match: credential.Match, Kind: credential.Kind, Label: credential.Label, Account: credential.Account,
+			Client: string(client), State: string(stateData), CreatedNode: nodeID}, "mcpc-"+network.RandomToken()[:24], seal)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
@@ -415,6 +444,25 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 	if !may {
 		return credential, errMCPRefresherUnreachable
 	}
+	// Rotation can invalidate the saved refresh token before the DB writes.
+	// Hold the same fence from before the provider call through the commit.
+	ctx = context.WithoutCancel(ctx)
+	if !credential.sealed {
+		return g.rotateMCPToken(ctx, credential, nil)
+	}
+	err = g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
+		if seal == nil {
+			return errors.New("sealed MCP renewal requires a mesh write fence")
+		}
+		var err error
+		credential, err = g.rotateMCPToken(ctx, credential, seal)
+		return err
+	})
+	return credential, err
+}
+
+func (g *Gateway) rotateMCPToken(ctx context.Context, credential mcpCredential, seal state.MCPSeal) (mcpCredential, error) {
+	id := credential.ID
 	// This node now writes its own state: count past a token the refresher handed out, and stop serving that copy.
 	g.mcpBroker.mu.Lock()
 	if fresh, ok := g.mcpBroker.fresh[id]; ok {
@@ -424,12 +472,10 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 	g.mcpBroker.mu.Unlock()
 	token := credential.State.Token
 	if token == nil || token.RefreshToken == "" {
-		return g.markNeedsLogin(ctx, credential)
+		return g.markNeedsLogin(ctx, credential, seal)
 	}
 	config := oauth2.Config{ClientID: credential.Client.ClientID, ClientSecret: credential.Client.ClientSecret, Scopes: credential.Client.Scopes, RedirectURL: credential.Client.RedirectURL,
 		Endpoint: oauth2.Endpoint{AuthURL: credential.Client.AuthURL, TokenURL: credential.Client.TokenURL, AuthStyle: oauth2.AuthStyle(credential.Client.AuthStyle)}}
-	// Once sent, the server may rotate the token: a cancelled caller or a shutdown must not drop the answer.
-	ctx = context.WithoutCancel(ctx)
 	refreshCtx, cancel := context.WithTimeout(context.WithValue(ctx, oauth2.HTTPClient, mcpOutboundClient()), 30*time.Second)
 	defer cancel()
 	// shortcut: the refresh omits RFC 8707 resource; add it if a server requires it on refresh.
@@ -440,30 +486,30 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 			// Never pass the token endpoint's body on: it may echo credentials.
 			return credential, errors.New("MCP token refresh failed: token endpoint unreachable")
 		}
-		return g.markNeedsLogin(ctx, credential)
+		return g.markNeedsLogin(ctx, credential, seal)
 	}
-	state := credential.State
-	state.Generation++
-	state.Status = mcpStatusConnected
+	nextState := credential.State
+	nextState.Generation++
+	nextState.Status = mcpStatusConnected
 	next := mcpToken{AccessToken: refreshed.AccessToken, TokenType: refreshed.TokenType, RefreshToken: refreshed.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: refreshed.Expiry.UTC()}
 	if next.RefreshToken == "" {
 		next.RefreshToken = token.RefreshToken
 	}
-	state.Token = &next
+	nextState.Token = &next
 	// The machine that renews becomes the renewer, as with agent sign-ins.
-	if state.Renewer, err = g.store.NodeID(ctx); err != nil {
+	if nextState.Renewer, err = g.store.NodeID(ctx); err != nil {
 		return credential, err
 	}
-	if err := g.writeMCPState(ctx, id, state); err != nil {
+	if err := g.persistMCPState(ctx, id, nextState, seal); err != nil {
 		return credential, err
 	}
 	// A login saved during the refresh outranks it.
 	return g.loadMCPCredential(ctx, id)
 }
 
-func (g *Gateway) markNeedsLogin(ctx context.Context, credential mcpCredential) (mcpCredential, error) {
+func (g *Gateway) markNeedsLogin(ctx context.Context, credential mcpCredential, seal state.MCPSeal) (mcpCredential, error) {
 	credential.State.Status = mcpStatusNeedsLogin
-	if err := g.writeMCPState(ctx, credential.ID, credential.State); err != nil {
+	if err := g.persistMCPState(ctx, credential.ID, credential.State, seal); err != nil {
 		return credential, err
 	}
 	current, err := g.loadMCPCredential(ctx, credential.ID)
@@ -542,14 +588,19 @@ func (g *Gateway) ownedMCPCredential(w http.ResponseWriter, r *http.Request) (mc
 		http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
 		return mcpCredential{}, actor, false
 	}
-	credential, err := g.loadMCPCredential(r.Context(), r.PathValue("id"))
-	if errors.Is(err, errMCPCredentialNotFound) || err == nil && credential.Account != account {
+	row, err := g.store.Credentials().MCP(r.Context(), r.PathValue("id"))
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Account != account {
 		http.Error(w, "MCP credential not found", http.StatusNotFound)
-		return credential, actor, false
+		return mcpCredential{}, actor, false
 	}
 	if err != nil {
 		credentialFailure(w, r, err)
-		return credential, actor, false
+		return mcpCredential{}, actor, false
+	}
+	credential, err := g.decodeMCPCredential(row)
+	if err != nil {
+		credentialFailure(w, r, err)
+		return mcpCredential{}, actor, false
 	}
 	return credential, actor, true
 }
@@ -854,14 +905,10 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
 			return
 		}
-		credentials, err := g.listMCPCredentials(r.Context(), account)
+		infos, err := g.listMCPInfos(r.Context(), account)
 		if err != nil {
 			credentialFailure(w, r, err)
 			return
-		}
-		infos := make([]MCPCredentialInfo, 0, len(credentials))
-		for _, credential := range credentials {
-			infos = append(infos, credential.info())
 		}
 		network.WriteJSON(w, map[string]any{"credentials": infos, "callback_url": g.mcpCallbackURL()})
 	})
@@ -887,12 +934,12 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 		}
 		// Saving the same label replaces the values and keeps the approvals.
 		if err := reservedForAgents(credential.State.Env); err != nil {
-			existing, listErr := g.listMCPCredentials(r.Context(), account)
+			existing, listErr := g.listMCPInfos(r.Context(), account)
 			if listErr != nil {
 				credentialFailure(w, r, listErr)
 				return
 			}
-			if slices.ContainsFunc(existing, func(old mcpCredential) bool {
+			if slices.ContainsFunc(existing, func(old MCPCredentialInfo) bool {
 				return old.Kind == mcp.CredentialEnv && old.Label == credential.Label && slices.Contains(old.Plugins, mcp.AgentsModule)
 			}) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1133,7 +1180,7 @@ func (g *Gateway) writeMCPIndex(ctx context.Context) error {
 	}
 	index := mcp.CredentialIndex{Credentials: []mcp.CredentialRef{}}
 	if actor.Account {
-		credentials, err := g.listMCPCredentials(ctx, actor.User)
+		credentials, err := g.listMCPInfos(ctx, actor.User)
 		if err != nil {
 			return err
 		}
@@ -1213,9 +1260,16 @@ func (g *Gateway) renewMCPTokens(ctx context.Context) {
 	var due []mcpCredential
 	now := g.wallNow()
 	for _, row := range rows {
-		credential, err := decodeMCPCredential(row)
+		credential, err := g.decodeMCPCredential(row)
+		if err != nil {
+			_, event := obs.Start(ctx, "mcp.credentials", "read credential for renewal")
+			event.Set("credential", row.ID)
+			event.Fail(err)
+			event.End()
+			continue
+		}
 		token := credential.State.Token
-		if err != nil || token == nil || token.RefreshToken == "" || token.Expiry.IsZero() || credential.State.Status == mcpStatusNeedsLogin {
+		if token == nil || token.RefreshToken == "" || token.Expiry.IsZero() || credential.State.Status == mcpStatusNeedsLogin {
 			continue
 		}
 		if now.After(mcpDue(token)) {
@@ -1265,7 +1319,7 @@ func (g *Gateway) startPluginLogins(ctx context.Context, actor session.Actor, di
 	if err != nil {
 		return err
 	}
-	credentials, err := g.listMCPCredentials(ctx, actor.User)
+	credentials, err := g.listMCPInfos(ctx, actor.User)
 	if err != nil {
 		return err
 	}
@@ -1276,7 +1330,7 @@ func (g *Gateway) startPluginLogins(ctx context.Context, actor session.Actor, di
 			continue
 		}
 		// The first login for a URL is its default, as in staging.
-		if i := slices.IndexFunc(credentials, func(c mcpCredential) bool { return c.Kind != mcp.CredentialEnv && c.Match == server.URL }); i >= 0 && !slices.Contains(credentials[i].Plugins, server.Module) {
+		if i := slices.IndexFunc(credentials, func(c MCPCredentialInfo) bool { return c.Kind != mcp.CredentialEnv && c.Match == server.URL }); i >= 0 && !slices.Contains(credentials[i].Plugins, server.Module) {
 			logins[server.Name] = mcp.PluginLogin{Module: server.Module, URL: server.URL, Credential: credentials[i].ID}
 		}
 	}

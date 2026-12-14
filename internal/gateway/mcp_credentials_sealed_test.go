@@ -1,0 +1,269 @@
+//go:build linux || darwin
+
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+func TestMCPSealedStorageAndReplication(t *testing.T) {
+	ctx := t.Context()
+	source, sourceHome := startCredentialGateway(t)
+	peer, peerHome := startCredentialGateway(t)
+	key := [32]byte{45, 99}
+	provision := func(home string) {
+		t.Helper()
+		dir := filepath.Join(home, "vault-keys")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "mesh.key"), key[:], 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provision(sourceHome)
+	fenced := 0
+	fence := func(_ context.Context, local native.SecretCapability, write func() error) error {
+		if err := native.CheckSecretWritePreflight(local, []string{"test-peer"}, map[string]native.SecretCapability{"test-peer": native.MeshSecretCapability(&key, true)}); err != nil {
+			return err
+		}
+		fenced++
+		return write()
+	}
+	save := func(g *Gateway, credential mcpCredential) string {
+		t.Helper()
+		id, err := g.saveMCPCredential(ctx, credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	load := func(g *Gateway, id string) mcpCredential {
+		t.Helper()
+		credential, err := g.loadMCPCredential(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return credential
+	}
+	expires := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	legacy := mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "Legacy", State: mcpCredentialState{Status: mcpStatusConnected, Env: map[string]string{"LEGACY_NAME": "fake-legacy-value"}}}
+	legacyID := save(source, legacy)
+	if row, err := source.store.Credentials().MCP(ctx, legacyID); err != nil || row.Sealed {
+		t.Fatal("provisioning a key alone enabled writes", err)
+	}
+	credential := mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Match: "https://example.test/mcp", Label: "Sealed",
+		Client: mcpOAuthClient{ClientID: "fixture", ClientSecret: "fake-client-value", Issuer: "https://issuer.example.test"},
+		State: mcpCredentialState{Generation: 3, Status: mcpStatusConnected, Headers: map[string]string{"X-Test": "fake-header-value"},
+			Token: &mcpToken{AccessToken: "fake-access-value", RefreshToken: "fake-refresh-value", Expiry: expires}}}
+	source.mcpBroker.sealWriteFence = func(ctx context.Context, local native.SecretCapability, write func() error) error {
+		return native.CheckSecretWritePreflight(local, []string{"test-peer"}, nil)
+	}
+	if _, err := source.saveMCPCredential(ctx, credential); err == nil {
+		t.Fatal("saved with a missing peer handshake")
+	}
+	if rows, err := source.store.Credentials().MCPForAccount(ctx, testBrowserEmail); err != nil || len(rows) != 1 {
+		t.Fatal("denied write altered local rows", err)
+	}
+	source.mcpBroker.sealWriteFence = fence
+	if again := save(source, legacy); again != legacyID {
+		t.Fatal("legacy replacement changed identity")
+	}
+	if row, err := source.store.Credentials().MCP(ctx, legacyID); err != nil || row.Sealed {
+		t.Fatal("opt-in converted an existing legacy row", err)
+	}
+	id := save(source, credential)
+	if err := source.store.Credentials().Approve(ctx, id, "github.com/test/fixture"); err != nil {
+		t.Fatal(err)
+	}
+
+	checkNoSecrets := func(data string) {
+		t.Helper()
+		for _, secret := range []string{"fake-client-value", "fake-header-value", "fake-access-value", "fake-refresh-value", "fake-replacement-value"} {
+			if strings.Contains(data, secret) {
+				t.Fatal("sealed credential material escaped into stored state or metadata")
+			}
+		}
+	}
+	checkRow := func(g *Gateway, revision uint64, generation int64) (state.MCPCredential, mcpSealedCell) {
+		t.Helper()
+		row, err := g.store.Credentials().MCP(ctx, id)
+		var cell mcpSealedCell
+		if err != nil || !row.Sealed || row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil ||
+			cell.Format != mcpSealFormat || cell.Revision != revision || cell.Generation != generation || len(cell.Payload) == 0 {
+			t.Fatalf("expected sealed revision %d generation %d: %v", revision, generation, err)
+		}
+		checkNoSecrets(row.State)
+		return row, cell
+	}
+	var sourceCursor, peerCursor int64
+	relay := func(from, to *Gateway, cursor *int64) {
+		t.Helper()
+		exclude, err := to.store.SiteID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, next, err := from.store.Replicator().Changes(ctx, *cursor, exclude, 4<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes = slices.DeleteFunc(changes, func(change state.Change) bool {
+			return change.Table != "mcp_credentials" && change.Table != "mcp_credential_approvals"
+		})
+		for _, change := range changes {
+			if row, _ := state.TextKey(change.PK); row == id {
+				checkNoSecrets(string(change.Value.Data))
+			}
+		}
+		if err := to.store.Replicator().Apply(ctx, changes); err != nil {
+			t.Fatal(err)
+		}
+		*cursor = next
+	}
+	_, initial := checkRow(source, 1, 3)
+	relay(source, peer, &sourceCursor)
+	checkRow(peer, 1, 3)
+	if _, err := peer.loadMCPCredential(ctx, id); err == nil {
+		t.Fatal("opened a sealed payload without a local key")
+	}
+	var list struct{ Credentials []MCPCredentialInfo }
+	localCall(t, peerHome, http.MethodGet, "/api/mcp/credentials", nil, &list)
+	for _, want := range []struct{ id, name string }{{legacyID, "LEGACY_NAME"}, {id, "X-Test"}} {
+		i := slices.IndexFunc(list.Credentials, func(info MCPCredentialInfo) bool { return info.ID == want.id })
+		if i < 0 || !slices.Equal(list.Credentials[i].Names, []string{want.name}) {
+			t.Fatal("metadata list omitted a credential or its names")
+		}
+		if want.id == id && (list.Credentials[i].Issuer != credential.Client.Issuer || !list.Credentials[i].ExpiresAt.Equal(expires) || len(list.Credentials[i].Plugins) != 1) {
+			t.Fatal("sealed metadata or approval did not replicate")
+		}
+	}
+	metadata, err := peer.store.Credentials().MCPMetadataForAccount(ctx, testBrowserEmail)
+	if err != nil || len(metadata) != 2 {
+		t.Fatal("metadata projection failed", err)
+	}
+	for _, row := range metadata {
+		checkNoSecrets(row.Client + row.State)
+		if row.Client != "" || strings.Contains(row.State, "sealed_payload") || strings.Contains(row.State, "fake-legacy-value") {
+			t.Fatal("metadata projection loaded payload bytes")
+		}
+	}
+	provision(peerHome)
+	opened := load(peer, id)
+	if opened.Client.ClientSecret != credential.Client.ClientSecret || opened.State.Token == nil || opened.State.Token.RefreshToken != credential.State.Token.RefreshToken || opened.State.Headers["X-Test"] != "fake-header-value" {
+		t.Fatal("sealed client and state did not round-trip")
+	}
+	if _, err := peer.saveMCPCredential(ctx, opened); err == nil {
+		t.Fatal("legacy-only writer could replace a sealed row")
+	}
+	sameGeneration := opened.State
+	sameGeneration.Status = mcpStatusNeedsLogin
+	if err := peer.writeMCPState(ctx, id, sameGeneration); err == nil {
+		t.Fatal("legacy-only writer could update a sealed row")
+	}
+	checkRow(peer, 1, 3)
+	peer.mcpBroker.sealWriteFence = fence
+	if err := peer.writeMCPState(ctx, id, sameGeneration); err != nil {
+		t.Fatal(err)
+	}
+	_, marked := checkRow(peer, 2, 3)
+	if bytes.Equal(initial.Payload, marked.Payload) || load(peer, id).Client.ClientSecret != opened.Client.ClientSecret {
+		t.Fatal("same-generation update failed to reseal or lost the client")
+	}
+	relay(peer, source, &peerCursor)
+	row, relayed := checkRow(source, 2, 3)
+	if !bytes.Equal(marked.Payload, relayed.Payload) || load(source, id).State.Status != mcpStatusNeedsLogin {
+		t.Fatal("same-generation update did not converge as one opaque cell")
+	}
+	relayed.Revision++
+	encoded, err := json.Marshal(relayed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.State = string(encoded)
+	if _, err := source.decodeMCPCredential(row); err == nil {
+		t.Fatal("changing the seal revision left the payload readable")
+	}
+	credential.Client.ClientSecret = "fake-replacement-value"
+	credential.State.Generation = 0
+	if again := save(source, credential); again != id {
+		t.Fatal("relogin changed sealed credential identity")
+	}
+	checkRow(source, 3, 4)
+	if err := source.writeMCPState(ctx, id, sameGeneration); err != nil {
+		t.Fatal(err)
+	}
+	checkRow(source, 3, 4)
+	// The peer's later clock cannot beat the higher-generation replacement.
+	if err := peer.writeMCPState(ctx, id, sameGeneration); err != nil {
+		t.Fatal(err)
+	}
+	relay(peer, source, &peerCursor)
+	checkRow(source, 3, 4)
+	relay(source, peer, &sourceCursor)
+	checkRow(peer, 3, 4)
+	if load(peer, id).Client.ClientSecret != credential.Client.ClientSecret || fenced < 5 {
+		t.Fatal("newer generation or write fence was bypassed")
+	}
+	if err := source.deleteMCPCredential(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	relay(source, peer, &sourceCursor)
+	if _, err := peer.store.Credentials().MCP(ctx, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("sealed credential tombstone did not converge", err)
+	}
+	if load(peer, legacyID).State.Env["LEGACY_NAME"] != "fake-legacy-value" {
+		t.Fatal("legacy credential was lost during sealed replication")
+	}
+
+	t.Run("refresh holds the fence across token rotation", func(t *testing.T) {
+		self, err := source.store.NodeID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refreshID, fake := mcpDueCredential(t, source, self)
+		t.Cleanup(func() { source.mcpBroker.sealWriteFence = fence })
+		denied := errors.New("test peer is unavailable")
+		source.mcpBroker.sealWriteFence = func(context.Context, native.SecretCapability, func() error) error { return denied }
+		if _, err := source.refreshMCPToken(ctx, refreshID, 1); !errors.Is(err, denied) || fake.refreshes.Load() != 0 {
+			t.Fatal("denied refresh reached the provider", err)
+		}
+		var held atomic.Bool
+		fake.onRefresh = func() {
+			if !held.Load() {
+				t.Error("provider rotated the token outside the fence")
+			}
+		}
+		source.mcpBroker.sealWriteFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+			held.Store(true)
+			defer held.Store(false)
+			if err := write(); err != nil {
+				return err
+			}
+			row, err := source.store.Credentials().MCP(ctx, refreshID)
+			var cell mcpSealedCell
+			if err != nil || row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil || cell.Revision != 2 || cell.Generation != 2 {
+				t.Fatal("rotated token was not committed sealed under the fence", err)
+			}
+			return nil
+		}
+		if _, err := source.refreshMCPToken(ctx, refreshID, 1); err != nil || fake.refreshes.Load() != 1 {
+			t.Fatal("expected one successful fenced renewal", err)
+		}
+	})
+}

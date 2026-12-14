@@ -14,23 +14,28 @@ type Credentials struct{ s *Store }
 func (s *Store) Credentials() Credentials { return Credentials{s} }
 
 // MCPCredential is one stored connection. Client and State are JSON owned by the gateway; the
-// repository reads only State's generation.
+// repository reads the format marker, conflict generation, and listing metadata.
 type MCPCredential struct {
 	ID, Match, Kind, Label, Account, Client, State, CreatedNode string
 	CreatedAt                                                   int64
 	Plugins                                                     []string
+	Sealed                                                      bool
 }
 
 const mcpCredentialColumns = "id,match,kind,label,account,client,state,created_node,created_at"
 
+// A marker with an invalid value still belongs to the sealed representation.
+const mcpStateSealed = "CASE WHEN json_valid(state) THEN json_type(state,'$.seal_format') IS NOT NULL ELSE 0 END"
+const mcpCredentialSelect = mcpCredentialColumns + "," + mcpStateSealed
+
 func scanMCP(row interface{ Scan(...any) error }) (MCPCredential, error) {
 	var c MCPCredential
-	err := row.Scan(&c.ID, &c.Match, &c.Kind, &c.Label, &c.Account, &c.Client, &c.State, &c.CreatedNode, &c.CreatedAt)
+	err := row.Scan(&c.ID, &c.Match, &c.Kind, &c.Label, &c.Account, &c.Client, &c.State, &c.CreatedNode, &c.CreatedAt, &c.Sealed)
 	return c, err
 }
 
-func (c Credentials) queryMCP(ctx context.Context, where string, args ...any) ([]MCPCredential, error) {
-	rows, err := c.s.Reader.QueryContext(ctx, "SELECT "+mcpCredentialColumns+" FROM mcp_credentials WHERE "+where+" ORDER BY created_at,id", args...)
+func (c Credentials) queryMCP(ctx context.Context, columns, where, arg string) ([]MCPCredential, error) {
+	rows, err := c.s.Reader.QueryContext(ctx, "SELECT "+columns+" FROM mcp_credentials WHERE "+where+" ORDER BY created_at,id", arg)
 	if err != nil {
 		return nil, err
 	}
@@ -48,17 +53,38 @@ func (c Credentials) queryMCP(ctx context.Context, where string, args ...any) ([
 
 // MCP returns one connection without its approvals, or sql.ErrNoRows.
 func (c Credentials) MCP(ctx context.Context, id string) (MCPCredential, error) {
-	return scanMCP(c.s.Reader.QueryRowContext(ctx, "SELECT "+mcpCredentialColumns+" FROM mcp_credentials WHERE id=?", id))
+	return scanMCP(c.s.Reader.QueryRowContext(ctx, "SELECT "+mcpCredentialSelect+" FROM mcp_credentials WHERE id=?", id))
 }
 
 // MCPOfKind lists every account's connections of one kind, without approvals.
 func (c Credentials) MCPOfKind(ctx context.Context, kind string) ([]MCPCredential, error) {
-	return c.queryMCP(ctx, "kind=?", kind)
+	return c.queryMCP(ctx, mcpCredentialSelect, "kind=?", kind)
 }
 
 // MCPForAccount lists an account's connections with the plugins approved for each.
 func (c Credentials) MCPForAccount(ctx context.Context, account string) ([]MCPCredential, error) {
-	credentials, err := c.queryMCP(ctx, "account=?", account)
+	return c.mcpForAccount(ctx, mcpCredentialSelect, account)
+}
+
+// MCPMetadataForAccount projects only the public fields, even for legacy rows.
+// Client and sealed payload bytes never leave SQLite on this read path.
+func (c Credentials) MCPMetadataForAccount(ctx context.Context, account string) ([]MCPCredential, error) {
+	const columns = `id,match,kind,label,account,'',json_object(
+ 'status',json_extract(state,'$.status'),
+ 'issuer',CASE WHEN (` + mcpStateSealed + `) THEN json_extract(state,'$.issuer')
+   ELSE json_extract(nullif(client,''),'$.issuer') END,
+ 'expires_at',CASE WHEN (` + mcpStateSealed + `) THEN json_extract(state,'$.expires_at')
+   ELSE json_extract(state,'$.token.expiry') END,
+ 'names',json(CASE WHEN (` + mcpStateSealed + `) THEN coalesce(json_extract(state,'$.names'),'[]')
+   ELSE (SELECT json_group_array(key) FROM (
+     SELECT key FROM json_each(state,'$.headers') UNION ALL SELECT key FROM json_each(state,'$.env')
+   )) END)
+),created_node,created_at,` + mcpStateSealed
+	return c.mcpForAccount(ctx, columns, account)
+}
+
+func (c Credentials) mcpForAccount(ctx context.Context, columns, account string) ([]MCPCredential, error) {
+	credentials, err := c.queryMCP(ctx, columns, "account=?", account)
 	if err != nil {
 		return nil, err
 	}
@@ -75,50 +101,94 @@ func (c Credentials) MCPForAccount(ctx context.Context, account string) ([]MCPCr
 		for i := range credentials {
 			if credentials[i].ID == id {
 				credentials[i].Plugins = append(credentials[i].Plugins, module)
+				break
 			}
 		}
 	}
 	return credentials, rows.Err()
 }
 
+// MCPSeal builds the opaque state cell while row identity and generation are
+// fixed by the write transaction. An empty next.Client denotes a state-only
+// update, which must keep the previous sealed OAuth client.
+type MCPSeal func(previous, next MCPCredential) (string, error)
+
+var errMCPSealUnavailable = errors.New("sealed MCP credential cannot be written without a mesh write fence")
+
 // SetMCPState replaces a connection's state. When generation is not nil, a stored state with a
 // higher generation (a newer login) wins and the call changes nothing. It reports whether a row changed.
-func (c Credentials) SetMCPState(ctx context.Context, id, state string, generation *int64) (bool, error) {
-	query, args := "UPDATE mcp_credentials SET state=? WHERE id=?", []any{state, id}
+func (c Credentials) SetMCPState(ctx context.Context, id, state string, generation *int64, seal MCPSeal) (bool, error) {
+	query, args := "SELECT "+mcpCredentialSelect+" FROM mcp_credentials WHERE id=?", []any{id}
 	if generation != nil {
 		query += " AND coalesce(json_extract(state,'$.generation'),0)<=?"
 		args = append(args, *generation)
 	}
-	result, err := c.s.DB.ExecContext(ctx, query, args...)
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	return count > 0, err
+	changed := false
+	err := Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
+		row, err := scanMCP(tx.QueryRowContext(ctx, query, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.Sealed {
+			if seal == nil {
+				return errMCPSealUnavailable
+			}
+			state, err = seal(row, MCPCredential{ID: id, Account: row.Account, State: state})
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE mcp_credentials SET state=? WHERE id=?", state, id)
+		changed = err == nil
+		return err
+	})
+	return changed && err == nil, err
 }
 
 // SaveMCP inserts a connection under newID, or replaces the client and state of the one with the
 // same account, kind, URL and label in place so its ID (and staging) stays put. A replacement's
 // generation always rises above the stored one. It returns the ID used.
-func (c Credentials) SaveMCP(ctx context.Context, credential MCPCredential, newID string) (string, error) {
-	var id string
+func (c Credentials) SaveMCP(ctx context.Context, credential MCPCredential, newID string, seal MCPSeal) (string, error) {
 	err := Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_credentials WHERE account=? AND kind=? AND match=? AND label=?", credential.Account, credential.Kind, credential.Match, credential.Label).Scan(&id)
+		row, err := scanMCP(tx.QueryRowContext(ctx, "SELECT "+mcpCredentialSelect+" FROM mcp_credentials WHERE account=? AND kind=? AND match=? AND label=?", credential.Account, credential.Kind, credential.Match, credential.Label))
 		if errors.Is(err, sql.ErrNoRows) {
-			id = newID
+			credential.ID = newID
+			if seal != nil {
+				credential.State, err = seal(MCPCredential{}, credential)
+				if err != nil {
+					return err
+				}
+				credential.Client = ""
+			}
 			_, err = tx.ExecContext(ctx, "INSERT INTO mcp_credentials("+mcpCredentialColumns+") VALUES (?,?,?,?,?,?,?,?,?)",
-				id, credential.Match, credential.Kind, credential.Label, credential.Account, credential.Client, credential.State, credential.CreatedNode, time.Now().UnixMilli())
+				credential.ID, credential.Match, credential.Kind, credential.Label, credential.Account, credential.Client, credential.State, credential.CreatedNode, time.Now().UnixMilli())
 			return err
 		}
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE mcp_credentials SET client=?1,state=CASE
+		credential.ID = row.ID
+		if !row.Sealed {
+			_, err := tx.ExecContext(ctx, `UPDATE mcp_credentials SET client=?1,state=CASE
  WHEN json_valid(state) AND coalesce(json_extract(state,'$.generation'),0)>=coalesce(json_extract(?2,'$.generation'),0)
- THEN json_set(?2,'$.generation',coalesce(json_extract(state,'$.generation'),0)+1) ELSE ?2 END WHERE id=?3`, credential.Client, credential.State, id)
+ THEN json_set(?2,'$.generation',coalesce(json_extract(state,'$.generation'),0)+1) ELSE ?2 END WHERE id=?3`,
+				credential.Client, credential.State, credential.ID)
+			return err
+		}
+		if seal == nil {
+			return errMCPSealUnavailable
+		}
+		sealed, err := seal(row, credential)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE mcp_credentials SET state=? WHERE id=?", sealed, row.ID)
 		return err
 	})
-	return id, err
+	return credential.ID, err
 }
 
 // DeleteMCP removes a connection and its approvals.

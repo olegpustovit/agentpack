@@ -15,13 +15,13 @@ func TestMCPCredentialGenerationRules(t *testing.T) {
 	ctx := t.Context()
 	creds := store.Credentials()
 	row := MCPCredential{Match: "https://mcp", Kind: "oauth", Label: "x", Account: "a@x", Client: "{}", State: `{"generation":3,"status":"ok"}`}
-	id, err := creds.SaveMCP(ctx, row, "mcpc-1")
+	id, err := creds.SaveMCP(ctx, row, "mcpc-1", nil)
 	if err != nil || id != "mcpc-1" {
 		t.Fatal(id, err)
 	}
 	// A replacement keeps the ID and rises above the stored generation.
 	row.State = `{"generation":0,"status":"ok"}`
-	if again, err := creds.SaveMCP(ctx, row, "mcpc-2"); err != nil || again != "mcpc-1" {
+	if again, err := creds.SaveMCP(ctx, row, "mcpc-2", nil); err != nil || again != "mcpc-1" {
 		t.Fatal(again, err)
 	}
 	generation := func() (g int64) {
@@ -35,10 +35,10 @@ func TestMCPCredentialGenerationRules(t *testing.T) {
 	}
 	// A needs-login mark from an older generation loses to the newer login.
 	old := int64(3)
-	if changed, err := creds.SetMCPState(ctx, "mcpc-1", `{"generation":3,"status":"needs_login"}`, &old); err != nil || changed {
+	if changed, err := creds.SetMCPState(ctx, "mcpc-1", `{"generation":3,"status":"needs_login"}`, &old, nil); err != nil || changed {
 		t.Fatal("stale mark applied", changed, err)
 	}
-	if changed, err := creds.SetMCPState(ctx, "mcpc-1", `{"generation":9,"status":"ok"}`, nil); err != nil || !changed {
+	if changed, err := creds.SetMCPState(ctx, "mcpc-1", `{"generation":9,"status":"ok"}`, nil, nil); err != nil || !changed {
 		t.Fatal(changed, err)
 	}
 	if err := creds.Approve(ctx, "mcpc-1", "github.com/o/r"); err != nil {

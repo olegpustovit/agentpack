@@ -423,7 +423,7 @@ func TestMCPCredentialPeerRefreshesThroughRefresher(t *testing.T) {
 		t.Fatalf("generations main=%d peer=%d: only the refresher writes", onMain.State.Generation, onPeer.State.Generation)
 	}
 
-	fresh, err := main.markNeedsLogin(t.Context(), onPeer)
+	fresh, err := main.markNeedsLogin(t.Context(), onPeer, nil)
 	if err != nil || fresh.State.Generation != onMain.State.Generation || fresh.State.Status != mcpStatusConnected {
 		t.Fatalf("stale reconnect overwrote the newer token: generation=%d status=%q err=%v", fresh.State.Generation, fresh.State.Status, err)
 	}
