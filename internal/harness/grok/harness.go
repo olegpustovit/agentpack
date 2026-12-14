@@ -36,17 +36,23 @@ func nativeUserRoots(home string) []string {
 	return []string{filepath.Join(home, ".claude"), filepath.Join(home, ".grok")}
 }
 
+var nativePlan = base.NativePlanFor(base.Grok)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+	flags := nativePlan(1)
+	if len(flags) != 2 {
+		flags = []string{"--cwd", "--always-approve"}
+	}
 	arguments := append([]string(nil), ctx.Arguments...)
-	if !base.HasFlagValue(arguments, "--cwd") {
+	if !base.HasFlagValue(arguments, flags[0]) {
 		workspace := ctx.WorkspaceRoot
 		if workspace == "" {
 			workspace = base.WorkspaceRoot(ctx.ProjectRoot)
 		}
-		arguments = append([]string{"--cwd", workspace}, arguments...)
+		arguments = append([]string{flags[0], workspace}, arguments...)
 	}
 	if ctx.Yolo {
-		arguments = base.PrependOnce(arguments, "--always-approve")
+		arguments = base.PrependOnce(arguments, flags[1])
 	}
 	binary, err := base.Grok.Resolve()
 	if err != nil {

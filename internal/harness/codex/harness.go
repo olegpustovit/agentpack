@@ -56,13 +56,16 @@ func New() base.Harness {
 	}
 }
 
+var nativePlan = base.NativePlanFor(base.Codex)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	arguments := append([]string(nil), ctx.Arguments...)
-	if ctx.Yolo && !base.HasAny(arguments, "--dangerously-bypass-approvals-and-sandbox", "--yolo") {
-		flag := "--dangerously-bypass-approvals-and-sandbox"
-		if len(arguments) == 0 || strings.HasPrefix(arguments[0], "-") {
+	if ctx.Yolo {
+		const flag = "--dangerously-bypass-approvals-and-sandbox"
+		switch approvalFlagPosition(arguments) {
+		case "before":
 			arguments = append([]string{flag}, arguments...)
-		} else {
+		case "after":
 			arguments = append(arguments[:1], append([]string{flag}, arguments[1:]...)...)
 		}
 	}
@@ -112,6 +115,19 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	command.Env = append(os.Environ(), "CODEX_HOME="+cmp.Or(loginHome, home))
 	keepLease = true
 	return command, func() error { return finishLaunch(ctx, home, loginHome, release) }, nil
+}
+
+func approvalFlagPosition(arguments []string) string {
+	if result := nativePlan(1, arguments...); len(result) == 1 {
+		return result[0]
+	}
+	if base.HasAny(arguments, "--dangerously-bypass-approvals-and-sandbox", "--yolo") {
+		return "none"
+	}
+	if len(arguments) == 0 || strings.HasPrefix(arguments[0], "-") {
+		return "before"
+	}
+	return "after"
 }
 
 func isCodexLogin(arguments []string) bool {

@@ -13,7 +13,11 @@ import (
 
 // Grok's ACP agent needs an existing login; the worker authenticates with the advertised "grok.com" method.
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"agent", "stdio"}
+	args := nativePlan(3)
+	if len(args) != 3 {
+		args = []string{"agent", "stdio", "grok.com"}
+	}
+	ctx.Arguments = args[:2]
 	home, err := StagingHome(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -29,7 +33,7 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: "grok.com"}
+	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: args[2]}
 	if ctx.CodeMode {
 		launch.Rewrite, launch.Refuse = withCodeModeProfile, refuseOtherMCP
 	}
@@ -65,10 +69,17 @@ func withCodeModeProfile(line []byte) []byte {
 	if json.Unmarshal(line, &envelope) != nil {
 		return line
 	}
-	switch envelope["method"] {
-	case "session/new", "session/load", "session/resume":
-	default:
-		return line
+	method, _ := envelope["method"].(string)
+	if result := nativePlan(5, method); len(result) == 1 {
+		if result[0] != "profile" {
+			return line
+		}
+	} else {
+		switch method {
+		case "session/new", "session/load", "session/resume":
+		default:
+			return line
+		}
 	}
 	params, _ := envelope["params"].(map[string]any)
 	if params == nil {
@@ -138,14 +149,20 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 	if method == "" {
 		return base.AgentAdaptResult{}
 	}
-	if isGrokAuthenticate(method) {
-		return base.AgentAdaptResult{}
+	decision := ""
+	if result := nativePlan(4, method); len(result) == 1 {
+		decision = result[0]
+	} else if !isGrokAuthenticate(method) && isGrokExtensionMethod(method) {
+		decision = "drop"
+		if isGrokSessionUpdateMethod(method) {
+			decision = "update"
+		}
 	}
-	if !isGrokExtensionMethod(method) {
-		return base.AgentAdaptResult{}
-	}
-	if !isGrokSessionUpdateMethod(method) {
+	if decision == "drop" {
 		return base.AgentAdaptResult{Forward: []byte{}}
+	}
+	if decision != "update" {
+		return base.AgentAdaptResult{}
 	}
 	params, ok := envelope["params"].(map[string]any)
 	if !ok {

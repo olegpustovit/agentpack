@@ -2,15 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const LIBRARIES: &[&str] = &[
-    "pm",
-    "db",
-    "secrets",
-    "harness_agy",
-    "codemode",
-    "ap_abi",
-    "ap_mem",
-];
+const LIBRARIES: &[&str] = &["pm", "db", "secrets", "codemode", "ap_abi", "ap_mem"];
 
 fn fields(input: &str, delimiter: char) -> impl Iterator<Item = &str> {
     let mut quote = None;
@@ -166,8 +158,18 @@ fn deps() -> Result<(), String> {
         .join("../..")
         .canonicalize()
         .map_err(|error| format!("locating rustlibs: {error}"))?;
-    for library in LIBRARIES {
-        let directory = root.join(library);
+    let mut directories: Vec<_> = LIBRARIES.iter().map(|library| root.join(library)).collect();
+    let entries = fs::read_dir(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", root.display()))?;
+        if entry.file_name().to_string_lossy().starts_with("harness_")
+            && entry.path().join("Cargo.toml").is_file()
+        {
+            directories.push(entry.path());
+        }
+    }
+    directories.sort();
+    for directory in directories {
         let path = directory.join("Cargo.toml");
         let manifest =
             fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;

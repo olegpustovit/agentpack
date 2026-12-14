@@ -1,10 +1,10 @@
 //go:build amd64 || arm64
 
-package agy
+package harness
 
 import "syscall"
 
-func openAGYLibrary(path string) (func(string) uintptr, func()) {
+func openNativeLibrary(path string) (func(string) uintptr, func()) {
 	dll, err := syscall.LoadDLL(path)
 	if err != nil {
 		return nil, nil

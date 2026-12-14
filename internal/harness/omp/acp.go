@@ -10,9 +10,21 @@ import (
 const sessionSteeringMethod = "_session/steering"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"acp"}
-	if ctx.CodeMode {
-		ctx.Arguments = append(ctx.Arguments, "--tools="+strings.Join(codeModeTools(ctx), ","))
+	plan := nativePlan(3)
+	if len(plan) == 3 {
+		ctx.Arguments = []string{plan[0]}
+		if ctx.CodeMode {
+			tools := plan[1]
+			if !ctx.ReplaceSubagents {
+				tools = plan[2]
+			}
+			ctx.Arguments = append(ctx.Arguments, tools)
+		}
+	} else {
+		ctx.Arguments = []string{"acp"}
+		if ctx.CodeMode {
+			ctx.Arguments = append(ctx.Arguments, "--tools="+strings.Join(codeModeTools(ctx), ","))
+		}
 	}
 	command, finish, err := launch(ctx)
 	if err != nil {
@@ -31,12 +43,23 @@ func rewriteClientLine(line []byte) []byte {
 	if params == nil {
 		return line
 	}
-	switch method {
-	case sessionSteeringMethod:
+	decision := ""
+	if result := nativePlan(4, method); len(result) == 1 {
+		decision = result[0]
+	} else {
+		switch method {
+		case sessionSteeringMethod:
+			decision = "steer"
+		case "session/prompt":
+			decision = "prompt"
+		}
+	}
+	switch decision {
+	case "steer":
 		if rewritten := rewriteSteeringToPrompt(envelope, params); rewritten != nil {
 			return rewritten
 		}
-	case "session/prompt":
+	case "prompt":
 		if rewritten, ok := mergeSteeringMetaPrompt(envelope, params); ok {
 			return rewritten
 		}

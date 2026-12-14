@@ -54,12 +54,16 @@ func Account(ctx context.Context) base.Account {
 }
 
 func Login(method string) (base.LoginFlow, error) {
-	if !slices.ContainsFunc(LoginMethods, func(provider base.LoginMethod) bool { return provider.ID == method }) {
+	plan := nativePlan(2, method)
+	if plan == nil && slices.ContainsFunc(LoginMethods, func(provider base.LoginMethod) bool { return provider.ID == method }) {
+		plan = []string{"login", "url"}
+	}
+	if len(plan) != 2 {
 		return base.LoginFlow{}, fmt.Errorf("choose a provider to sign Oh My Pi in to")
 	}
 	binary, err := base.OMP.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	return base.LoginFlow{Command: exec.Command(binary, "login", method), Input: "url"}, nil
+	return base.LoginFlow{Command: exec.Command(binary, plan[0], method), Input: plan[1]}, nil
 }

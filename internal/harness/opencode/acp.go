@@ -9,15 +9,23 @@ import (
 const childSessionUpdatesMeta = "opencode/child-session-updates"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"acp"}
+	plan := nativePlan(3)
+	if len(plan) != 2 {
+		plan = []string{"acp", childSessionUpdatesMeta}
+	}
+	ctx.Arguments = plan[:1]
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine}, nil
+	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: func(line []byte) base.AgentAdaptResult { return adaptAgentLineWithMeta(line, plan[1]) }}, nil
 }
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
+	return adaptAgentLineWithMeta(line, childSessionUpdatesMeta)
+}
+
+func adaptAgentLineWithMeta(line []byte, metaKey string) base.AgentAdaptResult {
 	var envelope struct {
 		Method string         `json:"method"`
 		Params map[string]any `json:"params"`
@@ -29,7 +37,7 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 	if meta == nil {
 		return base.AgentAdaptResult{}
 	}
-	raw, ok := meta[childSessionUpdatesMeta]
+	raw, ok := meta[metaKey]
 	if !ok {
 		return base.AgentAdaptResult{}
 	}
@@ -58,7 +66,7 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 		}
 		log = append(log, base.LogKind{Kind: "tool_call", Payload: encoded})
 	}
-	delete(meta, childSessionUpdatesMeta)
+	delete(meta, metaKey)
 	if len(meta) == 0 {
 		delete(envelope.Params, "_meta")
 	}
@@ -74,13 +82,23 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 }
 
 func groupedToolID(row map[string]any) string {
-	for _, key := range []string{"groupId", "groupedId", "groupedToolCallId"} {
-		if id, _ := row[key].(string); id != "" {
-			return id
+	ids := make([]string, 4)
+	for i, key := range []string{"groupId", "groupedId", "groupedToolCallId", "toolCallId"} {
+		ids[i], _ = row[key].(string)
+	}
+	if result := nativePlan(4, ids...); len(result) == 1 && len(result[0]) == 1 {
+		index := result[0][0]
+		if index == '-' {
+			return ""
+		}
+		if index >= '0' && index <= '3' {
+			return ids[index-'0']
 		}
 	}
-	if id, _ := row["toolCallId"].(string); id != "" {
-		return id
+	for _, id := range ids {
+		if id != "" {
+			return id
+		}
 	}
 	return ""
 }

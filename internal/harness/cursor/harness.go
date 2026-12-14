@@ -25,20 +25,26 @@ func New() base.Harness {
 	}}
 }
 
+var nativePlan = base.NativePlanFor(base.Cursor)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+	flags := nativePlan(1)
+	if len(flags) != 4 {
+		flags = []string{"--workspace", "--force", "--yolo", "--trust"}
+	}
 	arguments := append([]string(nil), ctx.Arguments...)
-	if !base.HasFlagValue(arguments, "--workspace") {
+	if !base.HasFlagValue(arguments, flags[0]) {
 		workspace := ctx.WorkspaceRoot
 		if workspace == "" {
 			workspace = base.WorkspaceRoot(ctx.ProjectRoot)
 		}
-		arguments = append([]string{"--workspace", workspace}, arguments...)
+		arguments = append([]string{flags[0], workspace}, arguments...)
 	}
 	if ctx.Yolo {
-		arguments = base.PrependOnce(arguments, "--force", "--yolo")
+		arguments = base.PrependOnce(arguments, flags[1], flags[2])
 	}
-	if allowsTrust(arguments) && !base.HasAny(arguments, "--trust") {
-		arguments = append([]string{"--trust"}, arguments...)
+	if allowsTrust(arguments) && !base.HasAny(arguments, flags[3]) {
+		arguments = append([]string{flags[3]}, arguments...)
 	}
 	binary, err := base.Cursor.Resolve()
 	if err != nil {

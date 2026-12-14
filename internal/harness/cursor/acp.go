@@ -21,7 +21,10 @@ var cursorExtensionKinds = map[string]struct{}{
 }
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"acp"}
+	ctx.Arguments = nativePlan(3)
+	if len(ctx.Arguments) != 1 {
+		ctx.Arguments = []string{"acp"}
+	}
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -99,7 +102,8 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 		return base.AgentAdaptResult{}
 	}
 	kind := strings.TrimPrefix(envelope.Method, "cursor/")
-	if _, ok := cursorExtensionKinds[kind]; !ok {
+	decision := cursorExtensionDecision(kind)
+	if decision == "drop" {
 		return base.AgentAdaptResult{Forward: []byte{}}
 	}
 	payload := envelope.Params
@@ -110,10 +114,23 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 		Forward: []byte{},
 		Log:     []base.LogKind{{Kind: kind, Payload: payload}},
 	}
-	if (kind == "ask_question" || kind == "create_plan") && len(envelope.ID) > 0 && string(envelope.ID) != "null" {
+	if decision == "request" && len(envelope.ID) > 0 && string(envelope.ID) != "null" {
 		// The SDK handles extension requests only in ACP's underscore namespace.
 		envelope.Method = "_agentpack/cursor/" + kind
 		result.Forward, _ = json.Marshal(envelope)
 	}
 	return result
+}
+
+func cursorExtensionDecision(kind string) string {
+	if result := nativePlan(4, kind); len(result) == 1 {
+		return result[0]
+	}
+	if _, ok := cursorExtensionKinds[kind]; !ok {
+		return "drop"
+	}
+	if kind == "ask_question" || kind == "create_plan" {
+		return "request"
+	}
+	return "notice"
 }

@@ -110,7 +110,11 @@ func Login(string) (base.LoginFlow, error) {
 		_ = os.RemoveAll(home)
 		return base.LoginFlow{}, err
 	}
-	command := exec.Command(exe, "login", "--device-auth")
+	args := nativePlan(2)
+	if len(args) != 2 {
+		args = []string{"login", "--device-auth"}
+	}
+	command := exec.Command(exe, args...)
 	command.Env = append(os.Environ(), "CODEX_HOME="+home)
 	return base.LoginFlow{
 		Command: command,
