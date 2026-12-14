@@ -425,7 +425,7 @@ func TestLaunchDoesNotWaitForOrphanRemoval(t *testing.T) {
 	release := make(chan struct{})
 	finished := make(chan struct{})
 	previous := removeOrphans
-	removeOrphans = func(string) { <-release; close(finished) }
+	removeOrphans = func(string, bool) { <-release; close(finished) }
 	t.Cleanup(func() { close(release); <-finished; removeOrphans = previous })
 	var steps []string
 	target := base.Claude

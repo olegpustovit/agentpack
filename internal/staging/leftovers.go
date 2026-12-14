@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -31,14 +33,10 @@ func MarkProjectDirectories(projectRoot string) {
 // Only a directory that agentpack marked, and whose project directory no
 // longer exists, is removed. A generation leased by a running session is left
 // for a later run. Failures are ignored.
-func RemoveOrphanedProjectDirectories(projectRoot string) {
+func RemoveOrphanedProjectDirectories(projectRoot string, launch bool) {
 	// The system temporary directory holds each project's staging
 	// (agentpack-<hash>) when no staging root is configured.
-	for _, orphan := range paths.OrphanedProjectDirectories(os.TempDir()) {
-		if strings.HasPrefix(filepath.Base(orphan), "agentpack-") && !paths.GenerationLeasesInUse(orphan) {
-			_ = os.RemoveAll(orphan)
-		}
-	}
+	sweepOrphans(os.TempDir(), "agentpack-", launch)
 	for _, candidate := range registry.All() {
 		if candidate.ProjectTempDir == nil {
 			continue
@@ -47,10 +45,50 @@ func RemoveOrphanedProjectDirectories(projectRoot string) {
 		if err != nil {
 			continue
 		}
-		for _, orphan := range paths.OrphanedProjectDirectories(filepath.Dir(homes)) {
-			if !paths.GenerationLeasesInUse(orphan) {
-				_ = os.RemoveAll(orphan)
-			}
+		sweepOrphans(filepath.Dir(homes), "", launch)
+	}
+}
+
+const orphanSweepInterval = time.Minute
+
+type orphanSweepKey struct{ parent, prefix string }
+
+type orphanSweepSchedule struct {
+	mu   sync.Mutex
+	next map[orphanSweepKey]time.Time
+}
+
+var orphanSweeps = orphanSweepSchedule{next: make(map[orphanSweepKey]time.Time)}
+
+func (s *orphanSweepSchedule) claim(key orphanSweepKey, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if next, exists := s.next[key]; exists && (next.IsZero() || now.Before(next)) {
+		return false
+	}
+	s.next[key] = time.Time{} // Running. Even a slow scan owns this directory until it finishes.
+	return true
+}
+
+func (s *orphanSweepSchedule) finish(key orphanSweepKey, now time.Time) {
+	s.mu.Lock()
+	s.next[key] = now.Add(orphanSweepInterval)
+	s.mu.Unlock()
+}
+
+// Rebuilds can finish faster than a sweep of the system temp directory. Share
+// one sweep per parent among launches in this process and allow later retries.
+func sweepOrphans(parent, prefix string, launch bool) {
+	if launch {
+		key := orphanSweepKey{parent, prefix}
+		if !orphanSweeps.claim(key, time.Now()) {
+			return
+		}
+		defer func() { orphanSweeps.finish(key, time.Now()) }()
+	}
+	for _, orphan := range paths.OrphanedProjectDirectories(parent) {
+		if strings.HasPrefix(filepath.Base(orphan), prefix) && !paths.GenerationLeasesInUse(orphan) {
+			_ = os.RemoveAll(orphan)
 		}
 	}
 }

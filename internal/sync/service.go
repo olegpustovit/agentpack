@@ -823,7 +823,7 @@ func tidyTempDirectories(projectRoot string, launch bool, modeName string) {
 				})
 			})
 		}
-		removeOrphans(projectRoot)
+		removeOrphans(projectRoot, launch)
 		close(tidied)
 	}()
 	if !launch {
