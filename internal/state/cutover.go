@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -49,12 +48,14 @@ func dropLegacyTriggers(ctx context.Context, conn *sql.Conn) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		if _, err := conn.ExecContext(ctx, "DROP TRIGGER "+ident(name)); err != nil {
-			return err
-		}
+	if len(names) == 0 {
+		return nil
 	}
-	return nil
+	scripts := make([]schemaScript, 0, len(names))
+	for _, name := range names {
+		scripts = append(scripts, schemaScript{sql: []byte("DROP TRIGGER " + ident(name))})
+	}
+	return runMigrationPolicy(ctx, conn, scripts)
 }
 
 func cutover(ctx context.Context, conn *sql.Conn, fields map[string]tableFields) error {
@@ -90,42 +91,44 @@ func cutover(ctx context.Context, conn *sql.Conn, fields map[string]tableFields)
 	if len(site) != 16 {
 		return errors.New("invalid replication site")
 	}
-	if _, err := conn.ExecContext(ctx, "INSERT INTO sync_meta(id,site) VALUES (1,?)", site); err != nil {
-		return err
-	}
-	if err := stageLegacyDeletes(ctx, conn, fields, obsolete); err != nil {
-		return err
-	}
-	// The CRR's ordinary tables already hold its materialized state. Keep those
-	// pages in place and reclaim the shadow tables inside this transaction.
-	for _, name := range obsolete {
-		if _, err := conn.ExecContext(ctx, "DROP TABLE "+ident(name)); err != nil {
-			return err
-		}
-	}
-	for _, table := range slices.Sorted(maps.Keys(fields)) {
-		if err := seedLog(ctx, conn, table, fields[table]); err != nil {
-			return fmt.Errorf("seed %s: %w", table, err)
-		}
-	}
-	if err := seedLegacyDeletes(ctx, conn); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, `UPDATE sync_batches SET token=NULL;
-		INSERT INTO peer_positions SELECT site,(SELECT coalesce(max(seq),0) FROM sync_batches) FROM sync_meta;
-		INSERT INTO sync_table_versions SELECT "table",max(batch) FROM sync_log WHERE "table" GLOB 'registry_*' GROUP BY "table";`)
-	return err
+	return runMigrationPolicy(ctx, conn, legacySeedScripts(site, fields, obsolete))
 }
 
-func seedLog(ctx context.Context, db *sql.Conn, table string, f tableFields) error {
+// Stage CRR tombstones before reclaiming shadow tables, then seed live rows
+// and deletions before publishing the local origin position.
+func legacySeedScripts(site []byte, fields map[string]tableFields, obsolete []string) []schemaScript {
+	scripts := []schemaScript{{sql: []byte("INSERT INTO sync_meta(id,site) VALUES (1,X'" + hex.EncodeToString(site) + "')")},
+		{sql: []byte(`CREATE TEMP TABLE legacy_deletes("table" TEXT NOT NULL,pk BLOB NOT NULL)`)}}
+	tables := slices.Sorted(maps.Keys(fields))
+	for _, table := range tables {
+		clock, pks := table+"__crsql_clock", table+"__crsql_pks"
+		if !slices.Contains(obsolete, clock) || !slices.Contains(obsolete, pks) {
+			continue
+		}
+		scripts = append(scripts, schemaScript{sql: []byte(`INSERT INTO legacy_deletes
+   SELECT ` + literal(table) + "," + fields[table].keySQL("p.") + " FROM " + ident(clock) + " c JOIN " + ident(pks) + ` p
+   ON c.key=p.__crsql_key WHERE c.col_name='-1' AND c.col_version%2=0`)})
+	}
+	// Ordinary CRR tables already hold their materialized state.
+	for _, name := range obsolete {
+		scripts = append(scripts, schemaScript{sql: []byte("DROP TABLE " + ident(name))})
+	}
+	for _, table := range tables {
+		scripts = appendSeedLog(scripts, table, fields[table])
+	}
+	return append(scripts, schemaScript{sql: []byte(seedLegacyDeletesSQL)}, schemaScript{sql: []byte(`UPDATE sync_batches SET token=NULL;
+  INSERT INTO peer_positions SELECT site,(SELECT coalesce(max(seq),0) FROM sync_batches) FROM sync_meta;
+  INSERT INTO sync_table_versions SELECT "table",max(batch) FROM sync_log WHERE "table" GLOB 'registry_*' GROUP BY "table";`)})
+}
+
+func appendSeedLog(scripts []schemaScript, table string, f tableFields) []schemaScript {
+	add := func(sql string) { scripts = append(scripts, schemaScript{"seed " + table, []byte(sql)}) }
 	// Seed in groups of 64 rows so even the largest history can resume in pages.
 	from := " FROM " + ident(table) + " t"
 	token := literal("seed/"+table+"/") + "||(t.rowid/64)"
-	if _, err := db.ExecContext(ctx, `INSERT INTO sync_batches(origin,seq,token)
-		SELECT site,(SELECT coalesce(max(seq),0) FROM sync_batches)+row_number() OVER(ORDER BY bucket),`+literal("seed/"+table+"/")+`||bucket
-		FROM (SELECT DISTINCT rowid/64 AS bucket FROM `+ident(table)+`) CROSS JOIN sync_meta`); err != nil {
-		return err
-	}
+	add(`INSERT INTO sync_batches(origin,seq,token)
+		SELECT site,(SELECT coalesce(max(seq),0) FROM sync_batches)+row_number() OVER(ORDER BY bucket),` + literal("seed/"+table+"/") + `||bucket
+		FROM (SELECT DISTINCT rowid/64 AS bucket FROM ` + ident(table) + `) CROSS JOIN sync_meta`)
 	columns := append([]string{"-row"}, f.columns...)
 	if table == "conversation_events" || len(f.columns) == 1 {
 		columns = f.columns
@@ -138,27 +141,23 @@ func seedLog(ctx context.Context, db *sql.Conn, table string, f tableFields) err
 		query := `INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,op)
 			SELECT b.id,` + literal(table) + "," + f.keySQL("t.") + "," + literal(col) + "," + value + ",1," + LocalNodeSQL + ",'seed'" +
 			from + " JOIN sync_batches b ON b.token=" + token + " ORDER BY t.rowid"
-		if _, err := db.ExecContext(ctx, query); err != nil {
-			return err
-		}
+		add(query)
 		if table == "conversation_events" {
-			_, err := db.ExecContext(ctx, `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
+			add(`INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
 			SELECT l.pk,l.hlc,l.node,b.origin,b.id,0 FROM sync_batches b JOIN sync_log l ON l.batch=b.id
 			WHERE b.token GLOB 'seed/conversation_events/*'`)
-			return err
+			return scripts
 		}
 		revision := "0"
 		if key := f.renew[col]; key != "" {
 			revision = "CASE WHEN json_valid(l.value) THEN coalesce(json_extract(l.value," + literal("$."+key) + "),0) ELSE 0 END"
 		}
-		if _, err := db.ExecContext(ctx, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
-			SELECT l."table",l.pk,l."column",l.hlc,l.node,b.origin,b.id,`+revision+`
+		add(`INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
+			SELECT l."table",l.pk,l."column",l.hlc,l.node,b.origin,b.id,` + revision + `
 			FROM sync_batches b INDEXED BY sqlite_autoindex_sync_batches_1 JOIN sync_log l ON l.batch=b.id
-			WHERE b.token GLOB ? AND l."column"=?`, "seed/"+table+"/*", col); err != nil {
-			return err
-		}
+			WHERE b.token GLOB ` + literal("seed/"+table+"/*") + ` AND l."column"=` + literal(col))
 	}
-	return nil
+	return scripts
 }
 
 // The only packed legacy keys that outlive cutover are archived event keys
@@ -227,28 +226,8 @@ func migrateArchiveKeys(ctx context.Context, db *sql.Conn) error {
 	return nil
 }
 
-// Retain legacy row deletions, including deleted accounts, so an offline
-// cutover snapshot cannot revive a row that was deleted on the active mesh.
-func stageLegacyDeletes(ctx context.Context, conn *sql.Conn, fields map[string]tableFields, obsolete []string) error {
-	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE legacy_deletes("table" TEXT NOT NULL,pk BLOB NOT NULL)`); err != nil {
-		return err
-	}
-	for _, table := range slices.Sorted(maps.Keys(fields)) {
-		clock, pks := table+"__crsql_clock", table+"__crsql_pks"
-		if !slices.Contains(obsolete, clock) || !slices.Contains(obsolete, pks) {
-			continue
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO legacy_deletes
-		 SELECT ?,`+fields[table].keySQL("p.")+" FROM "+ident(clock)+" c JOIN "+ident(pks)+` p
-		 ON c.key=p.__crsql_key WHERE c.col_name='-1' AND c.col_version%2=0`, table); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func seedLegacyDeletes(ctx context.Context, conn *sql.Conn) error {
-	_, err := conn.ExecContext(ctx, `INSERT INTO sync_batches(origin,seq,token)
+// Keep legacy deletions after cutover, including account and event tombstones.
+const seedLegacyDeletesSQL = `INSERT INTO sync_batches(origin,seq,token)
 	 SELECT site,(SELECT coalesce(max(seq),0) FROM sync_batches)+row_number() OVER(ORDER BY bucket),'legacy-delete/'||bucket
 	 FROM (SELECT DISTINCT rowid/64 AS bucket FROM legacy_deletes) CROSS JOIN sync_meta;
 	 INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,op)
@@ -260,6 +239,4 @@ func seedLegacyDeletes(ctx context.Context, conn *sql.Conn) error {
 	 INSERT INTO event_clock(pk,hlc,node,origin,version,deleted)
 	 SELECT l.pk,l.hlc,l.node,b.origin,b.id,1
 	 FROM sync_batches b JOIN sync_log l ON l.batch=b.id WHERE b.token GLOB 'legacy-delete/*' AND l."table"='conversation_events';
-	 DROP TABLE legacy_deletes;`)
-	return err
-}
+	 DROP TABLE legacy_deletes;`

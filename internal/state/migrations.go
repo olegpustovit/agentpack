@@ -113,14 +113,14 @@ func migratePending(ctx context.Context, conn *sql.Conn, files []string, content
 		}
 		if current < 67 && latest >= 67 {
 			// Capture the backfill for replay, but order the field by account creation.
-			if _, err := conn.ExecContext(ctx, `UPDATE users SET incarnation='legacy:'||hex(json_array(email,created_at))
+			if err := runMigrationPolicy(ctx, conn, []schemaScript{{"backfill account incarnations", []byte(`UPDATE users SET incarnation='legacy:'||hex(json_array(email,created_at))
 			WHERE incarnation='' AND EXISTS(SELECT 1 FROM field_clock WHERE "table"='users' AND "column"='-row'
 			 AND pk=CAST(json_array(users.email) AS BLOB));
 			UPDATE field_clock AS incarnation SET (hlc,node)=(creation.hlc,creation.node)
 			FROM field_clock AS creation
 			WHERE incarnation."table"='users' AND incarnation."column"='incarnation'
-			 AND creation."table"='users' AND creation."column"='-row' AND creation.pk=incarnation.pk;`); err != nil {
-				return fmt.Errorf("backfill account incarnations: %w", err)
+			 AND creation."table"='users' AND creation."column"='-row' AND creation.pk=incarnation.pk;`)}}); err != nil {
+				return err
 			}
 		}
 	}
@@ -167,7 +167,7 @@ func runNativeSchemaScripts(ctx context.Context, conn *sql.Conn, op uint32, head
 	native := false
 	err := conn.Raw(func(driverConn any) error {
 		db, ok := driverConn.(*dbConn)
-		if !ok || (op == dbMigrate && !db.lib.migrationRange) || (op == dbInstallCapture && !db.lib.captureInstall) {
+		if !ok || (op == dbMigrate && !db.lib.migrationRange) || (op == dbInstallCapture && !db.lib.captureInstall) || (op == dbMigrationPolicy && !db.lib.migrationPolicy) {
 			return nil
 		}
 		native = true
@@ -180,6 +180,23 @@ func runNativeSchemaScripts(ctx context.Context, conn *sql.Conn, op uint32, head
 		return err
 	})
 	return native, err
+}
+
+// Replication migration policy is generated once and runs in the caller's
+// transaction with either engine. The caller determines its capture ordering.
+func runMigrationPolicy(ctx context.Context, conn *sql.Conn, scripts []schemaScript) error {
+	if native, err := runNativeSchemaScripts(ctx, conn, dbMigrationPolicy, nil, scripts); err != nil || native {
+		return err
+	}
+	for _, script := range scripts {
+		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {
+			if script.name != "" {
+				return fmt.Errorf("%s: %w", script.name, err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // ReplicationVersion is the mesh wire version: peers exchange changes only when their replicated

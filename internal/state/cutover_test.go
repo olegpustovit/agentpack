@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/olegpustovit/agentpack/internal/sqlite"
 )
@@ -132,5 +134,98 @@ func TestCutoverRejectsDeferredLegacyChangesWithoutMigrating(t *testing.T) {
 	  (SELECT count(*) FROM sqlite_schema WHERE name='sync_log')`).Scan(&version, &oldTriggers, &newTables)
 	if err != nil || version != 58 || oldTriggers == 0 || newTables != 0 {
 		t.Fatalf("migration did not roll back: version=%d legacy_triggers=%d log_tables=%d: %v", version, oldTriggers, newTables, err)
+	}
+}
+
+func TestCutoverFixtureAcrossBackends(t *testing.T) {
+	lib := stateDBLibrary()
+	if lib == nil {
+		t.Skip("native state DB unavailable")
+	}
+	if !lib.migrationPolicy {
+		if os.Getenv("AGENTPACK_LIB_DB") != "" {
+			t.Fatal("qualification library lacks native migration policy")
+		}
+		t.Skip("installed library lacks native migration policy")
+	}
+	snapshot := func(home, backend string) (string, int64) {
+		t.Helper()
+		t.Setenv("AGENTPACK_IMPL_DB", backend)
+		s, err := Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		site, err := s.SiteID(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, cursor, err := s.Replicator().LogPage(t.Context(), site, 0, 1<<20)
+		if err != nil || cursor == 0 {
+			t.Fatalf("read migrated origin log at %d: %v", cursor, err)
+		}
+		return string(wire), cursor
+	}
+	for _, pairing := range [][2]string{{"", "go"}, {"go", ""}} {
+		home := legacyFixture(t)
+		before, cursor := snapshot(home, pairing[0])
+		after, reopenedCursor := snapshot(home, pairing[1])
+		if before != after || cursor != reopenedCursor {
+			t.Fatalf("origin wire changed on reopen with %q after %q", pairing[1], pairing[0])
+		}
+	}
+}
+
+func TestCutoverRollsBackAfterShadowDrop(t *testing.T) {
+	path := filepath.Join(legacyFixture(t), "state.db")
+	var db *sql.DB
+	if lib := stateDBLibrary(); lib != nil {
+		db = sql.OpenDB(dbConnector{lib: lib, path: path, pragmas: []string{"busy_timeout(5000)"}, immediate: true})
+	} else {
+		var err error
+		db, err = openStateWriter("file:" + filepath.ToSlash(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := make(fstest.MapFS, len(files))
+	for _, name := range files {
+		data, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "migrations/0059_origin_log.sql" {
+			data = append(data, []byte(`
+CREATE TRIGGER reject_seed_delete BEFORE INSERT ON sync_log WHEN NEW.op='seed_delete'
+BEGIN SELECT RAISE(ABORT,'legacy tombstone fault'); END;`)...)
+		}
+		source[name] = &fstest.MapFile{Data: data}
+	}
+	if err := migrate(t.Context(), db, source); err == nil || !strings.Contains(err.Error(), "legacy tombstone fault") {
+		t.Fatalf("expected injected tombstone failure, got %v", err)
+	}
+	var version, shadows, triggers, leftovers int
+	var proof []byte
+	err = db.QueryRow(`SELECT (SELECT version FROM schema_meta),
+   (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB '*__crsql_*'),
+   (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB '*__crsql_*'),
+   (SELECT count(*) FROM sqlite_schema WHERE name='sync_log') +
+   (SELECT count(*) FROM sqlite_temp_schema WHERE name='legacy_deletes'),
+   (SELECT pk FROM archive_event_clocks)`).Scan(&version, &shadows, &triggers, &leftovers, &proof)
+	if err != nil || version != 58 || shadows == 0 || triggers == 0 || leftovers != 0 || len(proof) == 0 || proof[0] != 2 {
+		t.Fatalf("legacy state after rollback: version=%d shadows=%d triggers=%d leftovers=%d proof=%x: %v", version, shadows, triggers, leftovers, proof, err)
+	}
+	if err := migrate(t.Context(), db, migrationFiles); err != nil {
+		t.Fatalf("retry migrate: %v", err)
+	}
+	var deletes int
+	if err := db.QueryRow("SELECT count(*) FROM sync_log WHERE op='seed_delete'").Scan(&deletes); err != nil || deletes == 0 {
+		t.Fatalf("retry seeded %d deletions: %v", deletes, err)
 	}
 }

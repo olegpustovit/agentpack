@@ -257,6 +257,15 @@ func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
 	a, err := Open(home)
 	crewOK(t, err)
 	defer a.Close()
+	var clockMatches bool
+	var creationHLC, replayHLC int64
+	crewOK(t, a.Reader.QueryRow(`SELECT incarnation.hlc=creation.hlc AND incarnation.node=creation.node,
+	 creation.hlc, (SELECT max(hlc) FROM sync_log WHERE "table"='users' AND "column"='incarnation' AND pk=creation.pk AND value LIKE 'legacy:%')
+	 FROM field_clock creation JOIN field_clock incarnation USING ("table",pk)
+	 WHERE creation."table"='users' AND creation."column"='-row' AND incarnation."column"='incarnation'`).Scan(&clockMatches, &creationHLC, &replayHLC))
+	if !clockMatches || replayHLC <= creationHLC {
+		t.Fatalf("incarnation clock matches creation: %t, creation=%d replay=%d", clockMatches, creationHLC, replayHLC)
+	}
 	b, err := Open(t.TempDir())
 	crewOK(t, err)
 	defer b.Close()
