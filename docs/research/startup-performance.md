@@ -963,3 +963,26 @@ the arguments from the Saved Library packages benchmark above.
 | CodexSetup/cold | 12.957 | 12.355 |
 | CodexSetup/warm | 0.156 | 0.160 |
 | CodexSetup/warm-packages | 6.492 | 6.251 |
+
+## Native package-manager rollout on Linux ARM64 (2026-12-14)
+
+Five alternating runs on the ARM64 reference host used the same 32 MiB history
+fixture, two Go scheduler threads, and 20 iterations per sample. The baseline
+`e109c8ac` ran with `AGENTPACK_IMPL_PM=go`. The candidate `e779ae39` received the
+locally built ARM64 `libap_pm.so` through `AGENTPACK_LIB_PM`.
+
+| Benchmark | Baseline | Candidate | Budget |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.880 ms | 0.887 ms | <1 ms |
+| `BenchmarkCodexSetup/cold` | 18.417 ms | 18.028 ms | <20 ms |
+| `BenchmarkCodexSetup/warm` | 0.351 ms | 0.411 ms | <1 ms |
+| `BenchmarkCodexSetup/warm-packages` | 17.321 ms | 17.126 ms | — |
+
+Build each revision’s executable with `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c ./internal/sync`.
+Run the executables natively on ARM64, alternating revisions for five rounds.
+
+```sh
+GOMAXPROCS=2 "$bench_binary" -test.run='^$' \
+  -test.bench='^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' \
+  -test.cpu=2 -test.benchtime=20x
+```
