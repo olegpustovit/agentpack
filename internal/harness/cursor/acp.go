@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -82,6 +83,10 @@ func CodeModeDecision() map[string]any {
 var runError = regexp.MustCompile(`(?:^|\n)Error: \w+Error: [^\n]*$`)
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
+	return adaptAgentLineWithPlan(line, nativePlan)
+}
+
+func adaptAgentLineWithPlan(line []byte, plan func(uint32, ...string) []string) base.AgentAdaptResult {
 	var envelope struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id,omitempty"`
@@ -101,10 +106,26 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 	if !strings.HasPrefix(envelope.Method, "cursor/") {
 		return base.AgentAdaptResult{}
 	}
-	kind := strings.TrimPrefix(envelope.Method, "cursor/")
-	decision := cursorExtensionDecision(kind)
-	if decision == "drop" {
-		return base.AgentAdaptResult{Forward: []byte{}}
+	request := len(envelope.ID) > 0 && string(envelope.ID) != "null"
+	kind, forwardMethod := "", ""
+	if result := plan(5, envelope.Method, strconv.FormatBool(request)); len(result) == 1 || len(result) == 2 {
+		kind = result[0]
+		if kind == "drop" {
+			return base.AgentAdaptResult{Forward: []byte{}}
+		}
+		if len(result) == 2 {
+			forwardMethod = result[1]
+		}
+	} else {
+		kind = strings.TrimPrefix(envelope.Method, "cursor/")
+		switch cursorExtensionDecision(kind, plan) {
+		case "drop":
+			return base.AgentAdaptResult{Forward: []byte{}}
+		case "request":
+			if request {
+				forwardMethod = "_agentpack/cursor/" + kind
+			}
+		}
 	}
 	payload := envelope.Params
 	if len(payload) == 0 {
@@ -114,16 +135,16 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 		Forward: []byte{},
 		Log:     []base.LogKind{{Kind: kind, Payload: payload}},
 	}
-	if decision == "request" && len(envelope.ID) > 0 && string(envelope.ID) != "null" {
+	if forwardMethod != "" {
 		// The SDK handles extension requests only in ACP's underscore namespace.
-		envelope.Method = "_agentpack/cursor/" + kind
+		envelope.Method = forwardMethod
 		result.Forward, _ = json.Marshal(envelope)
 	}
 	return result
 }
 
-func cursorExtensionDecision(kind string) string {
-	if result := nativePlan(4, kind); len(result) == 1 {
+func cursorExtensionDecision(kind string, plan func(uint32, ...string) []string) string {
+	if result := plan(4, kind); len(result) == 1 {
 		return result[0]
 	}
 	if _, ok := cursorExtensionKinds[kind]; !ok {

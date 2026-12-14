@@ -12,7 +12,9 @@ pub unsafe extern "C" fn libap_harness_cursor_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(ap_abi::info()) };
+    let mut info = ap_abi::info();
+    info.abi_minor = 1;
+    unsafe { out.write(info) };
     ERR_OK
 }
 
@@ -58,10 +60,22 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
         (1, []) => b"--workspace\0--force\0--yolo\0--trust",
         (2, []) => b"login\0NO_OPEN_BROWSER=1",
         (3, []) => b"acp",
-        (4, [kind]) => match unsafe { input_bytes(kind) } {
-            b"ask_question" | b"create_plan" => b"request",
-            b"update_todos" | b"task" | b"generate_image" => b"notice",
-            _ => b"drop",
+        (4, [kind]) => classify(unsafe { input_bytes(kind) }),
+        (5, [method, request]) => match (unsafe { input_bytes(method) }, unsafe {
+            input_bytes(request)
+        }) {
+            (b"cursor/ask_question", b"true") => b"ask_question\0_agentpack/cursor/ask_question",
+            (b"cursor/create_plan", b"true") => b"create_plan\0_agentpack/cursor/create_plan",
+            (method, b"true" | b"false") => match method.strip_prefix(b"cursor/") {
+                Some(b"ask_question") => b"ask_question",
+                Some(b"create_plan") => b"create_plan",
+                Some(b"update_todos") => b"update_todos",
+                Some(b"task") => b"task",
+                Some(b"generate_image") => b"generate_image",
+                Some(_) => b"drop",
+                None => return ERR_UNSUPPORTED,
+            },
+            _ => return ERR_UNSUPPORTED,
         },
         _ => return ERR_UNSUPPORTED,
     };
@@ -84,6 +98,14 @@ pub extern "C" fn libap_harness_cursor_close(_h: *mut c_void) {}
 #[no_mangle]
 pub extern "C" fn libap_harness_cursor_alloc_count() -> u64 {
     ap_mem::alloc_count()
+}
+
+fn classify(kind: &[u8]) -> &'static [u8] {
+    match kind {
+        b"ask_question" | b"create_plan" => b"request",
+        b"update_todos" | b"task" | b"generate_image" => b"notice",
+        _ => b"drop",
+    }
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -45,8 +46,39 @@ func TestNativePlansMatchGo(t *testing.T) {
 	}
 	t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
 	for _, kind := range []string{"ask_question", "create_plan", "update_todos", "task", "generate_image", "invalid"} {
-		if got := call(4, kind); !slices.Equal(got, []string{cursorExtensionDecision(kind)}) {
+		if got := call(4, kind); !slices.Equal(got, []string{cursorExtensionDecision(kind, nativePlan)}) {
 			t.Fatalf("extension %s = %q", kind, got)
 		}
 	}
+	goOnly := func(uint32, ...string) []string { return nil }
+	old := func(op uint32, args ...string) []string {
+		if op >= 5 {
+			return nil
+		}
+		return call(op, args...)
+	}
+	if got := call(5, "cursor/ask_question", "true"); !slices.Equal(got, []string{"ask_question", "_agentpack/cursor/ask_question"}) {
+		t.Fatalf("typed operation: %q", got)
+	}
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","method":"cursor/ask_question","id":99999999999999999999999999,"params":{"choices":["yes","no"]},"extra":true}`,
+		`{"method":"cursor/create_plan","id":null,"params":null}`,
+		`{"method":"cursor/create_plan","id":66}`,
+		`{"method":"cursor/task","params":[1e+60,0.10]}`,
+		`{"method":"cursor/update_todos"}`,
+		`{"method":"cursor/generate_image","id":"x"}`,
+		`{"method":"cursor/internal"}`,
+		`{"Method":"cursor/task","PARAMS":{}}`,
+		`{"jsonrpc":true,"method":"cursor/task"}`,
+		`{"method":"session/update","params":{"update":{"text":"cursor/task"}}}`,
+	} {
+		frame := []byte(line)
+		want := adaptAgentLineWithPlan(frame, goOnly)
+		for _, plan := range []func(uint32, ...string) []string{call, old} {
+			if got := adaptAgentLineWithPlan(frame, plan); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: %#v vs %#v", frame, got, want)
+			}
+		}
+	}
+
 }
