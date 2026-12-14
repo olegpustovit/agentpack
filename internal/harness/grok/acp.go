@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -69,20 +70,18 @@ func withCodeModeProfile(line []byte) []byte {
 }
 
 func rewriteClientFrame(line []byte, plan func(uint32, ...string) []string) []byte {
-	if result := plan(7, string(line)); len(result) == 1 {
-		switch {
-		case result[0] == "unchanged":
-			return line
-		case strings.HasPrefix(result[0], "{"):
-			return []byte(result[0])
-		}
-	}
 	var envelope map[string]any
 	if json.Unmarshal(line, &envelope) != nil {
 		return line
 	}
 	method, _ := envelope["method"].(string)
-	if result := plan(5, method); len(result) == 1 {
+	var profile any = codeModeProfile
+	if result := plan(10, method); len(result) == 1 {
+		if result[0] == "unchanged" {
+			return line
+		}
+		profile = json.RawMessage(result[0])
+	} else if result := plan(5, method); len(result) == 1 {
 		if result[0] != "profile" {
 			return line
 		}
@@ -101,7 +100,7 @@ func rewriteClientFrame(line []byte, plan func(uint32, ...string) []string) []by
 	if meta == nil {
 		meta = map[string]any{}
 	}
-	meta["agentProfile"] = codeModeProfile
+	meta["agentProfile"] = profile
 	params["_meta"] = meta
 	data, err := json.Marshal(envelope)
 	if err != nil {
@@ -157,16 +156,6 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 }
 
 func adaptAgentFrame(line []byte, plan func(uint32, ...string) []string) base.AgentAdaptResult {
-	if result := plan(6, string(line)); len(result) == 1 {
-		switch {
-		case result[0] == "unchanged":
-			return base.AgentAdaptResult{}
-		case result[0] == "drop":
-			return base.AgentAdaptResult{Forward: []byte{}}
-		case strings.HasPrefix(result[0], "{"):
-			return base.AgentAdaptResult{Forward: []byte(result[0])}
-		}
-	}
 	var envelope map[string]any
 	if err := json.Unmarshal(line, &envelope); err != nil {
 		return base.AgentAdaptResult{}
@@ -175,8 +164,11 @@ func adaptAgentFrame(line []byte, plan func(uint32, ...string) []string) base.Ag
 	if method == "" {
 		return base.AgentAdaptResult{}
 	}
+	params, object := envelope["params"].(map[string]any)
 	decision := ""
-	if result := plan(4, method); len(result) == 1 {
+	if result := plan(11, method, strconv.FormatBool(object)); len(result) == 1 {
+		decision = result[0]
+	} else if result := plan(4, method); len(result) == 1 {
 		decision = result[0]
 	} else if !isGrokAuthenticate(method) && isGrokExtensionMethod(method) {
 		decision = "drop"
@@ -187,11 +179,10 @@ func adaptAgentFrame(line []byte, plan func(uint32, ...string) []string) base.Ag
 	if decision == "drop" {
 		return base.AgentAdaptResult{Forward: []byte{}}
 	}
-	if decision != "update" {
+	if decision != "update" && decision != "session/update" {
 		return base.AgentAdaptResult{}
 	}
-	params, ok := envelope["params"].(map[string]any)
-	if !ok {
+	if !object {
 		return base.AgentAdaptResult{Forward: []byte{}}
 	}
 	out := map[string]any{

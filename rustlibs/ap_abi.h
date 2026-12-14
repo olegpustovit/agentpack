@@ -53,12 +53,13 @@ typedef struct {
            4 record get (sealed, key, aad). Capability bit 0 advertises 3/4.
            Key: 32 bytes. Nonce: 24 random bytes, unique per key.
            Sealed: nonce || ciphertext || tag. Record AAD must be nonempty.
-   Grok harness ops 6 and 7 take one ACP JSON frame and return unchanged,
-   drop (op 6 only), or a rewritten JSON object. Earlier operations remain
-   available. An unsupported frame follows the caller's Go fallback.
-   Grok op 8 takes home, workspace, yolo (true/false), then user argv.
-   Op 9 takes the isolated login home. Both return a JSON object with argv
-   and env (additions to the inherited environment).
+   Grok harness ABI 1.1 uses typed inputs. Op 10 selects the session profile
+   JSON constant from a method. Op 11 takes method and an object-params
+   flag (true/false), returning unchanged, drop, or session/update.
+   Op 12 takes home, workspace, yolo (true/false), then user argv.
+   Op 13 takes the isolated login home. Their output is the NUL-delimited
+   tag plan, one (op 12) or two (op 13) environment entries, then argv.
+   Ops 1–5 remain available. Ops 6–9 return unsupported for Go fallback.
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

@@ -58,6 +58,23 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 	}
 
+	if result := call(10, "session/new"); len(result) != 1 || !json.Valid([]byte(result[0])) {
+		t.Fatalf("typed session profile: %q", result)
+	}
+	for _, c := range []struct{ method, object, want string }{
+		{"x.ai/session/update", "true", "session/update"}, {"x.ai/session/update", "false", "drop"},
+		{"_x.ai/private", "true", "drop"}, {"x.ai/authenticate", "true", "unchanged"},
+	} {
+		if got := call(11, c.method, c.object); !slices.Equal(got, []string{c.want}) {
+			t.Fatalf("typed adaptation: %q vs %s", got, c.want)
+		}
+	}
+	for op, args := range map[uint32][]string{6: {"{}"}, 7: {"{}"}, 8: {"home", "workspace", "false"}, 9: {"home"}} {
+		if got := call(op, args...); got != nil {
+			t.Fatalf("retired op %d returned %q", op, got)
+		}
+	}
+
 	goPlan := func(uint32, ...string) []string { return nil }
 	legacyPlan := func(op uint32, args ...string) []string {
 		if op >= 6 {
@@ -84,17 +101,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 		{7, `{"method":"session/new","params":{"cwd":"\ud800"}}`, "unsupported"},
 	}
 	for _, fixture := range frames {
-		if got := call(fixture.op, fixture.line); fixture.native == "json" {
-			if len(got) != 1 || !json.Valid([]byte(got[0])) {
-				t.Fatalf("op %d did not return JSON: %q", fixture.op, got)
-			}
-		} else if fixture.native == "unsupported" {
-			if got != nil {
-				t.Fatalf("op %d accepted unsupported input: %q", fixture.op, got)
-			}
-		} else if !slices.Equal(got, []string{fixture.native}) {
-			t.Fatalf("op %d = %q, want %s", fixture.op, got, fixture.native)
-		}
 		frame := []byte(fixture.line)
 		apply := func(plan func(uint32, ...string) []string) []byte {
 			if fixture.op == 6 {
@@ -127,7 +133,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 		{WorkspaceRoot: workspace, Arguments: []string{"--", "--cwd", "elsewhere", "雪"}},
 	} {
 		want := launchCommandPlan(ctx, home, goPlan)
-		got, ok := readCommandPlan(call(8, append([]string{home, workspace, strconv.FormatBool(ctx.Yolo)}, ctx.Arguments...)...))
+		got, ok := readCommandPlan(call(12, append([]string{home, workspace, strconv.FormatBool(ctx.Yolo)}, ctx.Arguments...)...), 1)
 		if !ok || !reflect.DeepEqual(got, want) {
 			t.Fatalf("native launch for %#v: %#v vs %#v", ctx.Arguments, got, want)
 		}
@@ -138,13 +144,13 @@ func TestNativePlansMatchGo(t *testing.T) {
 	if got, want := loginCommandPlan(home, call), loginCommandPlan(home, goPlan); !reflect.DeepEqual(got, want) {
 		t.Fatalf("native login: %#v vs %#v", got, want)
 	}
-	if _, ok := readCommandPlan(call(9, home)); !ok {
+	if _, ok := readCommandPlan(call(13, home), 2); !ok {
 		t.Fatal("native login plan unavailable")
 	}
-	if got := call(8, home, workspace, "false", "not\x00an argument"); got != nil {
+	if got := call(12, home, workspace, "false", "not\x00an argument"); got != nil {
 		t.Fatalf("native plan accepted a NUL in argv: %q", got)
 	}
-	if got := call(8, home, workspace, "false", string([]byte{0xff})); got != nil {
+	if got := call(12, home, workspace, "false", string([]byte{0xff})); got != nil {
 		t.Fatalf("native plan accepted non-UTF-8 argv: %q", got)
 	}
 
