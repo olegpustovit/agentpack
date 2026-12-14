@@ -114,6 +114,15 @@ typedef struct {
    owner HLC, and operation. It replaces that batch's relay rows and records
    its quarantine entries. It returns one error output. Roll back the page
    on error. Op 36 completes the replay and records visibility.
+   DB ABI 1.5 capability bit 15 advertises op 43 in the page transaction.
+   Pass an empty buffer, typed reserved batch ID, 16-byte origin blob,
+   sequence, session JSON, change JSON, and relay rows in source order
+   with the same nine fields as op 42. For an immediately applied batch,
+   pass two typed NULLs in place of the deferred JSON. A batch with no
+   accepted rows still advances the origin position. The operation retains
+   the deferred payload if present, writes the relay rows, and advances the
+   position monotonically. It returns one error output. Roll back the page
+   on error.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

@@ -115,6 +115,19 @@ Faults during quarantine and visibility both roll back the handoff cursor,
 relay rows, queue, event rows, clocks, and visibility. Retrying completes
 the replay with the same filtered wire page and quarantine reason.
 
+## Phase 2 incoming batch persistence (2026-12-14)
+
+DB ABI 1.5 capability bit 15 adds op 43. It persists any deferred payload,
+appends the reserved batch's relay rows in their original order, and advances
+the origin position in the page transaction. Go still plans accepted rows and
+hands over the existing deferred JSON. Libraries through ABI 1.4 use their
+existing persistence path. The mesh wire and schema versions stay the same.
+
+Parity fixtures inject a position-write failure after relay rows are inserted,
+including after the deferred payload is stored. Both backends roll back the
+page and preserve the original wire bytes on retry. An empty relay still
+advances the position and an older batch cannot rewind it.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

@@ -213,19 +213,13 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			for _, session := range sessions {
 				blocked[string(first.SiteID)+"\x00"+session] = true
 			}
-			if err := saveDeferred(ctx, tx, batch, sessions); err != nil {
-				return err
-			}
 			relay = batch
 		}
-		if err := appendLog(ctx, tx, id, relay); err != nil {
+		if err := r.persistBatch(ctx, tx, id, first.SiteID, first.OriginSeq, relay, hold, sessions); err != nil {
 			return err
 		}
 		for _, c := range visible {
 			result.visible = append(result.visible, c.Change)
-		}
-		if err := setPosition(ctx, tx, first.SiteID, first.OriginSeq); err != nil {
-			return err
 		}
 	}
 
@@ -304,24 +298,47 @@ func batchSessions(batch []receivedChange) []string {
 	return ids
 }
 
-func saveDeferred(ctx context.Context, tx *sql.Tx, batch []receivedChange, sessions []string) error {
-	if len(sessions) == 0 {
-		return errors.New("cannot defer log batch without a session")
+func (r *Replicator) persistBatch(ctx context.Context, tx *sql.Tx, id int64, origin []byte, seq int64, relay []receivedChange, deferred bool, sessions []string) error {
+	var keys, body []byte
+	if deferred {
+		if len(sessions) == 0 {
+			return errors.New("cannot defer log batch without a session")
+		}
+		changes := make([]Change, len(relay))
+		for i, c := range relay {
+			changes[i] = c.Change
+		}
+		var err error
+		body, err = json.Marshal(changes)
+		if err != nil {
+			return err
+		}
+		keys, err = json.Marshal(sessions)
+		if err != nil {
+			return err
+		}
 	}
-	changes := make([]Change, len(batch))
-	for i, c := range batch {
-		changes[i] = c.Change
-	}
-	body, err := json.Marshal(changes)
-	if err != nil {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.batchPersist && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, 5+9*len(relay))
+		args = append(args, id, origin, seq, nil, nil)
+		if deferred {
+			args[3], args[4] = string(keys), string(body)
+		}
+		for _, c := range relay {
+			args = appendLogFields(args, c)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbApplyPersistBatch), "", args...)
 		return err
 	}
-	keys, err := json.Marshal(sessions)
-	if err != nil {
+	if deferred {
+		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplySaveDeferred), "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", origin, seq, string(keys), string(body)); err != nil {
+			return err
+		}
+	}
+	if err := appendLog(ctx, tx, id, relay); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(withApplyOp(ctx, dbApplySaveDeferred), "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", batch[0].SiteID, batch[0].OriginSeq, string(keys), string(body))
-	return err
+	return setPosition(ctx, tx, origin, seq)
 }
 
 func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]Change) (map[string]bool, error) {

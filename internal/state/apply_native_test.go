@@ -15,6 +15,9 @@ import (
 
 func TestNativeApplyPersistenceMatchesGo(t *testing.T) {
 	lib := stateDBLibrary()
+	if (lib == nil || !lib.batchPersist) && os.Getenv("AGENTPACK_REQUIRE_DB_BATCH_PERSIST") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		t.Fatal("qualification library lacks native batch persistence")
+	}
 	if lib == nil || !lib.typedApply {
 		if os.Getenv("AGENTPACK_IMPL_DB") != "go" && os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" && os.Getenv("AGENTPACK_LIB_DB") != "" {
 			t.Fatal("requested native library lacks typed apply")
@@ -31,6 +34,41 @@ func TestNativeApplyPersistenceMatchesGo(t *testing.T) {
 	site, err := source.SiteID(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if lib.batchPersist {
+		persist := withDBOp(ctx, dbApplyPersistBatch)
+		if _, err := receiver.DB.ExecContext(persist, "", 1, site, 1, nil, nil); err == nil || !strings.Contains(err.Error(), "requires a transaction") {
+			t.Fatalf("batch persistence outside transaction: %v", err)
+		}
+		abort := errors.New("test batch persistence without relay rows")
+		err := Transaction(ctx, receiver.DB, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(persist, "", 1, site, 1, nil, nil); err == nil || !strings.Contains(err.Error(), "missing reserved replication batch") {
+				return errors.New("unreserved batch accepted")
+			}
+			if _, err := tx.ExecContext(persist, "", 1, site, 1, "[]", nil); err == nil || !strings.Contains(err.Error(), "invalid deferred batch payload") {
+				return errors.New("incomplete deferred payload accepted")
+			}
+			for _, seq := range []int{2, 1} {
+				var id int64
+				if err := tx.QueryRowContext(ctx, "INSERT INTO sync_batches(origin,seq) VALUES (?,?) RETURNING id", site, seq).Scan(&id); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(persist, "", id, site, seq, nil, nil); err != nil {
+					return err
+				}
+			}
+			var seq, count int
+			if err := tx.QueryRowContext(ctx, "SELECT seq,(SELECT count(*) FROM sync_log) FROM peer_positions WHERE origin=?", site).Scan(&seq, &count); err != nil {
+				return err
+			}
+			if seq != 2 || count != 0 {
+				return errors.New("empty relay did not preserve the monotonic origin position")
+			}
+			return abort
+		})
+		if !errors.Is(err, abort) {
+			t.Fatalf("empty relay and invalid ABI inputs: %v", err)
+		}
 	}
 	wire, cursor, err := source.Replicator().ChangePage(ctx, 0, nil, 1<<20)
 	if err != nil {
@@ -85,6 +123,19 @@ func TestNativeApplyPersistenceMatchesGo(t *testing.T) {
 		}
 		defer store.Close()
 		r := store.Replicator()
+		executeSQL(t, store, `CREATE TRIGGER reject_batch_position BEFORE INSERT ON peer_positions
+			WHEN EXISTS(SELECT 1 FROM sync_batches b JOIN sync_log l ON l.batch=b.id WHERE b.origin=NEW.origin AND b.seq=NEW.seq)
+			BEGIN SELECT RAISE(ABORT,'batch position fault'); END`)
+		if _, err := r.ApplyPage(ctx, page, site, cursor); err == nil || !strings.Contains(err.Error(), "batch position fault") {
+			t.Fatalf("expected position failure after relay append: %v", err)
+		}
+		var dirty int
+		if err := store.Reader.QueryRow(`SELECT applying + (SELECT count(*) FROM sync_batches) + (SELECT count(*) FROM sync_log)
+			+ (SELECT count(*) FROM field_clock) + (SELECT count(*) FROM peer_positions WHERE origin=?) + (SELECT count(*) FROM sync_source_cursors)
+			+ (SELECT count(*) FROM agent_defaults) FROM sync_meta`, site).Scan(&dirty); err != nil || dirty != 0 {
+			t.Fatalf("batch persistence rollback left state: %d, %v", dirty, err)
+		}
+		executeSQL(t, store, "DROP TRIGGER reject_batch_position")
 		var state snapshot
 		state.rejected, err = r.ApplyPage(ctx, page, site, cursor)
 		if err != nil {
@@ -425,8 +476,30 @@ func TestDeferredReplayReconciliationRollsBack(t *testing.T) {
 			t.Setenv("AGENTPACK_IMPL_DB", mode.backend)
 			receiver := originStore(t, "receiver")
 			r := receiver.Replicator()
+			executeSQL(t, receiver, `CREATE TRIGGER reject_deferred_position BEFORE INSERT ON peer_positions
+				WHEN EXISTS(SELECT 1 FROM sync_deferred d JOIN sync_batches b ON b.origin=d.peer AND b.seq=d.version
+				JOIN sync_log l ON l.batch=b.id WHERE d.peer=NEW.origin AND d.version=NEW.seq)
+				BEGIN SELECT RAISE(ABORT,'deferred position fault'); END`)
+			if _, err := r.ApplyLog(ctx, events, newSite, eventVersion); err == nil || !strings.Contains(err.Error(), "deferred position fault") {
+				t.Fatalf("expected position failure after saving deferred relay: %v", err)
+			}
+			var dirty int
+			if err := receiver.Reader.QueryRow(`SELECT applying + (SELECT count(*) FROM sync_deferred)
+				+ (SELECT count(*) FROM sync_batches) + (SELECT count(*) FROM sync_log)
+				+ (SELECT count(*) FROM peer_positions WHERE origin=?) FROM sync_meta`, newSite).Scan(&dirty); err != nil || dirty != 0 {
+				t.Fatalf("deferred batch rollback left state: %d, %v", dirty, err)
+			}
+			executeSQL(t, receiver, "DROP TRIGGER reject_deferred_position")
 			if rejected, err := r.ApplyLog(ctx, events, newSite, eventVersion); err != nil || len(rejected) != 0 {
 				t.Fatalf("defer events: %v, %v", rejected, err)
+			}
+			var sessions, changes string
+			wantChanges, err := json.Marshal(events)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Reader.QueryRow("SELECT sessions,changes FROM sync_deferred WHERE peer=? AND version=?", newSite, eventVersion).Scan(&sessions, &changes); err != nil || sessions != `["chat"]` || changes != string(wantChanges) {
+				t.Fatalf("deferred payload changed: sessions=%s changes=%s: %v", sessions, changes, err)
 			}
 			executeSQL(t, receiver, "CREATE TRIGGER reject_event BEFORE INSERT ON conversation_events WHEN NEW.seq=2 BEGIN SELECT RAISE(ABORT,'invalid event'); END")
 			type snapshot struct {

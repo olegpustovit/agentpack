@@ -48,8 +48,8 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
 use super::{
     bind, buf_bytes, run, sqlite3_column_bytes, sqlite3_column_int64, sqlite3_column_text,
     sqlite3_extended_errcode, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_reset,
-    sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL,
-    SQLITE_ROW, SQLITE_TEXT,
+    sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_BLOB, SQLITE_DONE, SQLITE_INTEGER,
+    SQLITE_NULL, SQLITE_ROW, SQLITE_TEXT,
 };
 use std::ptr::null_mut;
 
@@ -121,24 +121,78 @@ pub(crate) unsafe fn reconcile_replay(db: *mut Db, args: &[ApBuf]) -> Result<(),
         std::slice::from_ref(batch),
         None,
     )?;
-    if !rows.is_empty() {
-        let insert = prepare_statement(db, statement(21).unwrap().as_bytes())?;
-        bind(db, insert.0, 1, batch, false)?;
-        for row in rows.chunks_exact(9) {
-            for (i, arg) in row.iter().enumerate() {
-                bind(db, insert.0, i as i32 + 2, arg, false)?;
-            }
-            if sqlite3_step(insert.0) != SQLITE_DONE || sqlite3_reset(insert.0) != 0 {
-                return Err(sqlite_error(db));
-            }
-        }
-    }
+    append_log(db, batch, rows)?;
     for reason in reasons {
         let params = [origin, seq, reason].map(|arg| ApBuf {
             ptr: arg.ptr,
             len: arg.len,
         });
         run(db, statement(24).unwrap().as_bytes(), &params, None)?;
+    }
+    Ok(())
+}
+
+pub(crate) unsafe fn persist_batch(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"batch persistence requires a transaction".to_vec());
+    }
+    let [batch, origin, seq, sessions, changes, rows @ ..] = args else {
+        return Err(b"missing batch persistence arguments".to_vec());
+    };
+    if !integer(batch).is_some_and(|id| id > 0)
+        || !integer(seq).is_some_and(|seq| seq > 0)
+        || !matches!(buf_bytes(origin), Some([SQLITE_BLOB, bytes @ ..]) if bytes.len() == 16)
+        || !rows.len().is_multiple_of(9)
+    {
+        return Err(b"invalid batch persistence arguments".to_vec());
+    }
+    let deferred = match (buf_bytes(sessions), buf_bytes(changes)) {
+        (Some([SQLITE_NULL]), Some([SQLITE_NULL])) => false,
+        (Some([SQLITE_TEXT, ..]), Some([SQLITE_TEXT, ..])) if !rows.is_empty() => true,
+        _ => return Err(b"invalid deferred batch payload".to_vec()),
+    };
+    let param = |buf: &ApBuf| ApBuf {
+        ptr: buf.ptr,
+        len: buf.len,
+    };
+    if query_integer(
+        db,
+        b"SELECT EXISTS(SELECT 1 FROM sync_batches WHERE id=? AND origin=? AND seq=?)",
+        &[batch, origin, seq].map(param),
+    )? == 0
+    {
+        return Err(b"missing reserved replication batch".to_vec());
+    }
+    if deferred {
+        run(
+            db,
+            statement(26).unwrap().as_bytes(),
+            &[origin, seq, sessions, changes].map(param),
+            None,
+        )?;
+    }
+    append_log(db, batch, rows)?;
+    run(
+        db,
+        statement(22).unwrap().as_bytes(),
+        &[origin, seq].map(param),
+        None,
+    )
+}
+
+unsafe fn append_log(db: *mut Db, batch: &ApBuf, rows: &[ApBuf]) -> Result<(), Vec<u8>> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let insert = prepare_statement(db, statement(21).unwrap().as_bytes())?;
+    bind(db, insert.0, 1, batch, false)?;
+    for row in rows.chunks_exact(9) {
+        for (i, arg) in row.iter().enumerate() {
+            bind(db, insert.0, i as i32 + 2, arg, false)?;
+        }
+        if sqlite3_step(insert.0) != SQLITE_DONE || sqlite3_reset(insert.0) != 0 {
+            return Err(sqlite_error(db));
+        }
     }
     Ok(())
 }

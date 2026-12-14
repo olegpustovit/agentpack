@@ -62,7 +62,7 @@ type dbLibrary struct {
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
-	typedEventApply, deferredReplay                                         bool
+	typedEventApply, deferredReplay, batchPersist                           bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -135,6 +135,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.freshBootstrap = info.minor >= 2 && info.caps&4096 != 0
 	lib.typedEventApply = info.minor >= 3 && info.caps&8192 != 0
 	lib.deferredReplay = info.minor >= 4 && info.caps&16384 != 0
+	lib.batchPersist = info.minor >= 5 && info.caps&32768 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -200,6 +201,7 @@ const (
 	dbApplyTypedEvent     = 40
 	dbReadDeferredReplay  = 41
 	dbReconcileReplay     = 42
+	dbApplyPersistBatch   = 43
 )
 
 type dbConnector struct {
@@ -407,7 +409,7 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		data, err := c.call(ctx, dbApplyArchiveJournal, input, true)
 		return dbResultFrom(data, err)
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay || op == dbReconcileReplay && c.lib.deferredReplay {
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay || op == dbReconcileReplay && c.lib.deferredReplay || op == dbApplyPersistBatch && c.lib.batchPersist {
 		input, err := dbParameters([][]byte{nil}, args)
 		if err != nil {
 			return nil, err
