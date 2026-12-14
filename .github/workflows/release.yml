@@ -120,8 +120,23 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  native-qualification:
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/lib/db/v') || startsWith(github.ref, 'refs/tags/lib/harness/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Qualify tagged native library
+        shell: bash
+        run: ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG"
+
   native-pin:
-    needs: [native-build]
+    needs: [native-build, native-qualification]
+    if: always() && needs.native-build.result == 'success' && (needs.native-qualification.result == 'success' || (needs.native-qualification.result == 'skipped' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/pm/v'))))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
