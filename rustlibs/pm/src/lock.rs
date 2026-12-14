@@ -1,5 +1,5 @@
 use crate::{sha256::Sha256, tree::PREFIX};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 // shortcut: read the lock writer's table/array-table form, use a full TOML parser if arbitrary TOML lock syntax is required.
 pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
@@ -55,7 +55,7 @@ pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
                 if !bare(rest).is_empty() {
                     return None;
                 }
-                value
+                value.into_owned()
             }
             ("[[packages]]", "direct")
             | ("[[mcp_servers]]", "allow_unpinned")
@@ -110,27 +110,41 @@ fn string_array(mut rest: &str) -> Option<()> {
     bare(rest.strip_prefix(']')?).is_empty().then_some(())
 }
 
-fn quoted(value: &str) -> Option<(String, &str)> {
+pub(crate) fn toml_control(byte: u8) -> bool {
+    (byte < b' ' && byte != b'\t') || byte == 0x7f
+}
+
+pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
     if let Some(literal) = value.strip_prefix('\'') {
         let (contents, rest) = literal.split_once('\'')?;
-        if contents.chars().any(|c| c.is_control() && c != '\t') {
+        if contents.bytes().any(toml_control) {
             return None;
         }
-        return Some((contents.to_owned(), rest));
+        return Some((Cow::Borrowed(contents), rest));
     }
     let mut rest = value.strip_prefix('"')?;
-    let mut out = String::new();
+    let mut escaped = None::<String>;
     loop {
         let end = rest.find(['"', '\\'])?;
         let plain = &rest[..end];
-        if plain.chars().any(|c| c.is_control() && c != '\t') {
+        if plain.bytes().any(toml_control) {
             return None;
         }
-        out.push_str(plain);
         let (mark, tail) = rest.split_at(end + 1);
         if mark.ends_with('"') {
-            return Some((out, tail));
+            return Some((
+                match escaped {
+                    Some(mut out) => {
+                        out.push_str(plain);
+                        Cow::Owned(out)
+                    }
+                    None => Cow::Borrowed(plain),
+                },
+                tail,
+            ));
         }
+        let out = escaped.get_or_insert_with(String::new);
+        out.push_str(plain);
         let (escape, tail) = tail.split_at_checked(1)?;
         rest = tail;
         out.push(match escape {

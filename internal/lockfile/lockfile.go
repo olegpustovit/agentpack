@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -201,6 +202,16 @@ func Parse(data []byte) (PackLock, error) {
 }
 
 func parse(data []byte, path string, dropLegacy bool) (PackLock, error) {
+	if dropLegacy {
+		var lock PackLock
+		if native.DecodeProjectLock(data, &lock) {
+			return lock, nil
+		}
+	}
+	return parseGo(data, path, dropLegacy)
+}
+
+func parseGo(data []byte, path string, dropLegacy bool) (PackLock, error) {
 	var disk diskLock
 	decoder := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields()
 	if err := decoder.Decode(&disk); err != nil {

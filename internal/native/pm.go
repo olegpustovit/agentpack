@@ -5,6 +5,7 @@ package native
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"os"
@@ -42,6 +43,7 @@ const (
 	pmOpMaterializeMarketplace       = 20
 	pmOpMaterializeLinkedMarketplace = 21
 	pmOpMaterializeWindowsLinks      = 22
+	pmOpDecodeProjectLock            = 23
 	pmOK                             = 0
 	pmUnsupported                    = 1
 	pmMismatch                       = 3
@@ -179,6 +181,22 @@ func MaterializeMarketplace(root, destination string, sources []string) (bool, e
 		return true, fmt.Errorf("materialize marketplace with libap_pm: %s", unsafe.Slice(output.ptr, output.len))
 	}
 	return true, fmt.Errorf("materialize marketplace %s with libap_pm: status %d", root, status)
+}
+
+// DecodeProjectLock decodes a writer-shaped lock into a fresh Go lock record.
+// A false result defers to the authoritative TOML decoder and its diagnostics.
+func DecodeProjectLock(data []byte, lock any) bool {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpDecodeProjectLock-1)) == 0 {
+		return false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpDecodeProjectLock, &output, data)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	return err == nil && status == pmOK && output.ptr != nil && output.len != 0 &&
+		json.Unmarshal(unsafe.Slice(output.ptr, output.len), lock) == nil
 }
 
 // CheckLock checks an encoded lock. Encode runs only when the native PM is available.

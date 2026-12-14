@@ -519,3 +519,68 @@ official PM 0.1.2, and forced Go, plus the Rust PM suite and dependency gate.
 The candidate's Windows linked runtime was qualified in unique D: scratch
 with two MSVC build jobs. C: had 19.47 GiB free when the scratch was removed
 and the runner was handed to Harness.
+
+## Raw project lock decode
+
+The candidate based on `e65e79cc` adds PM ABI 1.20, op 23. Rust decodes the
+project lock writer's v2–v4 table format directly from raw bytes. The JSON
+result carries project metadata, ordered packages, disabled plugin keys, and
+MCP server records with their v4 npm dependency trees. It accepts both version
+keys and counts v1 content hashes while removing them from the effective pins.
+A present malformed hash, an invalid kind, and version errors are typed
+refusals. Additional TOML syntax, including inline tables and multiline arrays,
+returns unsupported. The Go caller retains the full TOML decoder and its
+original diagnostics for deferred inputs and older PM libraries.
+
+The Rust SDK exposes `decode_project_lock`. A dynamic host can use op 23 with
+raw `pack.lock` bytes, preserve those bytes for the lock digest, and validate
+effective pins with op 17 in mode 0 before access to the cache. Unsupported
+pin identities and pin fields that cannot be represented in the op 17 wire
+also require fallback before cache access. Op 19 still receives validated
+manifest metadata from the caller. Full TOML syntax, raw manifest decoding,
+and frozen-sync orchestration remain open for the Rust host.
+
+```sh
+AGENTPACK_TEST_PM_PROJECT_LOCK=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/lockfile -run '^TestNativeProjectLockParity$'
+AGENTPACK_TEST_PM_PROJECT_LOCK=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/lockfile -run '^TestNativeProjectLockParity$'
+AGENTPACK_LIB_PM="$candidate_pm" go test -run '^$' \
+  -fuzz '^FuzzNativeProjectLockParity$' -fuzztime=15s -parallel 2 ./internal/lockfile
+```
+
+The fixtures compare complete decoded records and fallback diagnostics against
+Go. The Go suites also exercise pre-cache pin checks and refusal of malformed
+hashes. The direct Rust ABI test verifies independently owned results and
+distinguishes malformed hashes from unsupported syntax. Its repeat call for a
+one-package v3 fixture allocated five times and 632 bytes. The warm allocation
+gate remains open.
+
+Linux amd64 passed the 22-case PM suite, the dependency gate, and the affected
+Go suites with candidate-native PM, official PM 0.1.2, and forced Go. The
+15-second differential fuzz run executed 394,682 inputs. A clean debug build
+took 1.55 s and a cached check 0.02 s. Type checks passed for Linux ARM64, both
+macOS targets, and Windows GNU. The Linux amd64 release binary imports glibc
+symbols through 2.14. Other platforms still need runtime qualification.
+
+Five alternating local pairs used the same Go binaries and isolated scratch
+on CPUs `4,6` with `GOMAXPROCS=2` and `-test.cpu 2`. Decode medians used
+`BenchmarkParseProjectLock` with `-test.benchtime 120ms -test.benchmem`.
+The base used the ABI 1.19 library and its Go decoder. Go bytes exclude the
+Rust allocator.
+
+| Packages | ABI 1.19 µs | ABI 1.20 µs | ABI 1.19 Go B | ABI 1.20 Go B |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.940 | 5.432 | 3,466 | 793 |
+| 128 | 444.199 | 393.208 | 382,650 | 68,697 |
+
+The 32 MiB history fixture used `BenchmarkMaterializationHome` and
+`BenchmarkCodexSetup` with `-test.benchtime 40x -test.benchmem`. These
+medians are local Linux amd64 measurements. The ARM64 reference run is pending.
+
+| Setup | ABI 1.19 ms | ABI 1.20 ms |
+| --- | ---: | ---: |
+| Materialization home | 0.482 | 0.498 |
+| Codex cold | 15.597 | 13.583 |
+| Codex warm | 0.250 | 0.256 |
+| Codex warm with packages | 8.461 | 8.746 |

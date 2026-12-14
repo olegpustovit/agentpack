@@ -20,6 +20,8 @@ func PrepareCacheTree(string, string, func() (string, string, string, error)) (P
 
 func MaterializeMarketplace(string, string, []string) (bool, error) { return false, nil }
 
+func DecodeProjectLock([]byte, any) bool { return false }
+
 func CheckLock(func() ([]byte, error)) bool { return false }
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }

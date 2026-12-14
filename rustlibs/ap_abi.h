@@ -105,7 +105,16 @@ typedef struct {
            22 materialize_windows_links (same inputs and outputs as op 20.
               Follows relative Windows file and directory symlinks with ordinary
               path components. Defers junctions, absolute and volume-relative
-              targets, unsupported lexical paths, and other reparse points before copying).
+              targets, unsupported lexical paths, and other reparse points before copying),
+           23 decode_project_lock (in[0] raw UTF-8 project pack.lock. Status 0 returns
+              a camelCase JSON lock record with effective version, project metadata,
+              disabled plugins, packages, MCP servers and any nested npm trees. Omitted
+              TOML values are omitted from JSON. V1 content hashes are omitted and
+              counted in legacyContentHashes. Status 1 defers syntax needing the full
+              TOML decoder. Status 2 may return a JSON error record with an error key
+              versionConflict, unsupportedVersion, invalidKind, or malformedHash, and
+              associated value, zero-based package index, and module as applicable.
+              The caller checks decoded package pins before cache access).
    PM capability bit 32 advertises Windows executable streams for tree digest,
    verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
