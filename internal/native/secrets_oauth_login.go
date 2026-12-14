@@ -26,6 +26,56 @@ type SealedOAuthLogin struct {
 // the attempt. The caller supplies the identity of the next sealed revision.
 type OAuthLoginExchange func(SecretCodec, *[32]byte, SecretRecord, int64, string) (SealedOAuthLogin, error)
 
+// LegacyOAuthLogin writes the old client and state cells directly to the repository.
+type LegacyOAuthLogin func(node string, write func(clientJSON, stateJSON string) (string, error)) (string, error)
+
+type oauthLoginGrant struct {
+	config *oauth2.Config
+	token  *oauth2.Token
+}
+
+func (g *oauthLoginGrant) tokenSource(_ context.Context, config *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
+	g.config, g.token = config, token
+	return oauth2.StaticTokenSource(token), nil
+}
+
+// RunLegacyOAuthLogin keeps the SDK's unstaged exchange and stores its result
+// through the existing legacy format. The gateway gets only the write operation.
+func RunLegacyOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandlerConfig, authorize func(context.Context, *auth.AuthorizationCodeHandler, *http.Client) error) (LegacyOAuthLogin, error) {
+	var grant oauthLoginGrant
+	config.NewTokenSource = grant.tokenSource
+	if config.Client == nil {
+		config.Client = http.DefaultClient
+	}
+	handler, err := auth.NewAuthorizationCodeHandler(&config)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorize(ctx, handler, config.Client); err != nil {
+		return nil, err
+	}
+	if grant.config == nil || grant.token == nil {
+		return nil, errors.New("the authorization server returned no token")
+	}
+	issued := time.Now().UTC()
+	issuer, revocation := oauthRevocationEndpoint(ctx, config.Client, grant.config.Endpoint.TokenURL, grant.config.Endpoint.AuthURL)
+	client := newOAuthLoginClient(grant.config, grant.config.Endpoint.AuthStyle, issuer, revocation)
+	token := &rotatedToken{grant.token.AccessToken, grant.token.TokenType, grant.token.RefreshToken, issued, grant.token.Expiry.UTC()}
+	return func(node string, write func(string, string) (string, error)) (string, error) {
+		clientJSON, err := json.Marshal(client)
+		if err != nil {
+			return "", err
+		}
+		defer clear(clientJSON)
+		stateJSON, err := json.Marshal(oauthRefreshUpdate{Generation: 1, Status: "connected", Token: token, UpdatedAt: time.Now().UTC(), UpdatedBy: node})
+		if err != nil {
+			return "", err
+		}
+		defer clear(stateJSON)
+		return write(string(clientJSON), string(stateJSON))
+	}, nil
+}
+
 type oauthLoginTransport struct {
 	base      http.RoundTripper
 	ready     chan struct{}
@@ -123,13 +173,9 @@ func RunFencedOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandl
 		transport.callback.Store(err == nil && result != nil)
 		return result, err
 	}
-	var granted *oauth2.Config
-	var token *oauth2.Token
+	var grant oauthLoginGrant
 	config.Client = &client
-	config.NewTokenSource = func(_ context.Context, cfg *oauth2.Config, result *oauth2.Token) (oauth2.TokenSource, error) {
-		granted, token = cfg, result
-		return oauth2.StaticTokenSource(result), nil
-	}
+	config.NewTokenSource = grant.tokenSource
 	handler, err := auth.NewAuthorizationCodeHandler(&config)
 	if err != nil {
 		cancel()
@@ -153,7 +199,7 @@ func RunFencedOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandl
 	case <-transport.ready:
 	}
 	metadataCtx, cancelMetadata := context.WithTimeout(ctx, 2*time.Second)
-	issuer, revocation := OAuthRevocationEndpoint(metadataCtx, original, transport.tokenURL, transport.authURL)
+	issuer, revocation := oauthRevocationEndpoint(metadataCtx, original, transport.tokenURL, transport.authURL)
 	cancelMetadata()
 	var dispatched atomic.Bool
 	return fenced(func(codec SecretCodec, key *[32]byte, record SecretRecord, generation int64, node string) (SealedOAuthLogin, error) {
@@ -162,10 +208,10 @@ func RunFencedOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandl
 		}
 		close(transport.permit)
 		<-done
-		if authorizeErr != nil || granted == nil || token == nil || token.AccessToken == "" {
+		if authorizeErr != nil || grant.config == nil || grant.token == nil || grant.token.AccessToken == "" {
 			return SealedOAuthLogin{}, errors.New("OAuth provider did not return a usable code exchange result")
 		}
-		return sealOAuthLogin(codec, key, record, generation, node, issuer, revocation, transport.style, granted, token)
+		return sealOAuthLogin(codec, key, record, generation, node, issuer, revocation, transport.style, grant.config, grant.token)
 	})
 }
 
@@ -174,11 +220,16 @@ type oauthLoginClient struct {
 	Secret     string           `json:"client_secret,omitempty"`
 	AuthURL    string           `json:"auth_url"`
 	TokenURL   string           `json:"token_url"`
-	Style      oauth2.AuthStyle `json:"auth_style"`
+	Style      oauth2.AuthStyle `json:"auth_style,omitempty"`
 	Scopes     []string         `json:"scopes,omitempty"`
 	Redirect   string           `json:"redirect_url,omitempty"`
 	Issuer     string           `json:"issuer,omitempty"`
 	Revocation string           `json:"revocation_url,omitempty"`
+}
+
+func newOAuthLoginClient(config *oauth2.Config, style oauth2.AuthStyle, issuer, revocation string) oauthLoginClient {
+	return oauthLoginClient{ID: config.ClientID, Secret: config.ClientSecret, AuthURL: config.Endpoint.AuthURL, TokenURL: config.Endpoint.TokenURL,
+		Style: style, Scopes: config.Scopes, Redirect: config.RedirectURL, Issuer: issuer, Revocation: revocation}
 }
 
 func sealOAuthLogin(codec SecretCodec, key *[32]byte, record SecretRecord, generation int64, node, issuer, revocation string, style oauth2.AuthStyle, config *oauth2.Config, token *oauth2.Token) (SealedOAuthLogin, error) {
@@ -187,8 +238,7 @@ func sealOAuthLogin(codec SecretCodec, key *[32]byte, record SecretRecord, gener
 		Client oauthLoginClient   `json:"client"`
 		State  oauthRefreshUpdate `json:"state"`
 	}{
-		Client: oauthLoginClient{ID: config.ClientID, Secret: config.ClientSecret, AuthURL: config.Endpoint.AuthURL, TokenURL: config.Endpoint.TokenURL,
-			Style: style, Scopes: config.Scopes, Redirect: config.RedirectURL, Issuer: issuer, Revocation: revocation},
+		Client: newOAuthLoginClient(config, style, issuer, revocation),
 		State: oauthRefreshUpdate{Generation: generation, Status: "connected", Renewer: node, UpdatedAt: now, UpdatedBy: node,
 			Token: &rotatedToken{token.AccessToken, token.TokenType, token.RefreshToken, now, expiry}},
 	})
@@ -200,8 +250,8 @@ func sealOAuthLogin(codec SecretCodec, key *[32]byte, record SecretRecord, gener
 	return SealedOAuthLogin{Payload: payload, Issuer: issuer, Expiry: expiry}, err
 }
 
-// OAuthRevocationEndpoint looks up RFC 7009 revocation, best effort.
-func OAuthRevocationEndpoint(ctx context.Context, client *http.Client, tokenURL, authURL string) (string, string) {
+// oauthRevocationEndpoint looks up RFC 7009 revocation, best effort.
+func oauthRevocationEndpoint(ctx context.Context, client *http.Client, tokenURL, authURL string) (string, string) {
 	parsed, err := url.Parse(authURL)
 	if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
 		return "", ""

@@ -249,6 +249,100 @@ func TestMCPCredentialOAuthReturnsToCrewWithoutPackageApproval(t *testing.T) {
 	}
 }
 
+func TestMCPCredentialLegacyOAuthLoginKeepsWireAndGeneration(t *testing.T) {
+	ctx := t.Context()
+	provider := newFakeMCPAuthServer(t)
+	g, home := startCredentialGateway(t)
+	const oldModule, newModule = "github.com/fixture/old", "github.com/fixture/new"
+	login := func(input mcpLoginInput, want string) string {
+		t.Helper()
+		input.URL, input.Label = provider.URL+"/mcp", "Legacy fixture"
+		var started struct {
+			Login        string `json:"login"`
+			AuthorizeURL string `json:"authorize_url"`
+		}
+		localCall(t, home, http.MethodPost, "/api/mcp/logins", input, &started)
+		browser, err := http.Get(started.AuthorizeURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		browser.Body.Close()
+		var status map[string]string
+		localCall(t, home, http.MethodGet, "/api/mcp/logins/"+started.Login, nil, &status)
+		if status["status"] != want || strings.Contains(status["error"], "fixture-client-secret") || strings.Contains(status["error"], "rt-") {
+			t.Fatalf("unexpected OAuth login outcome: %s", status["status"])
+		}
+		return status["credential_id"]
+	}
+	provider.mu.Lock()
+	provider.onLogin = func(r *http.Request) {
+		id, secret, ok := r.BasicAuth()
+		if !ok || id != "fixture-client" || secret != "fixture-client-secret" {
+			t.Error("preregistered client authentication changed")
+		}
+	}
+	provider.mu.Unlock()
+	id := login(mcpLoginInput{ClientID: "fixture-client", ClientSecret: "fixture-client-secret", Modules: []string{oldModule}}, "connected")
+	before, err := g.store.Credentials().MCP(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := g.decodeMCPCredential(before)
+	if err != nil || before.Sealed || opened.State.Generation != 1 || opened.State.Token == nil || opened.State.Token.RefreshToken != "rt-1" ||
+		opened.Client.ClientSecret != "fixture-client-secret" || opened.Client.Issuer != provider.URL || opened.Client.RevocationURL != provider.URL+"/revoke" ||
+		opened.State.UpdatedBy != before.CreatedNode || opened.State.Token.IssuedAt.After(opened.State.UpdatedAt) {
+		t.Fatalf("the legacy reader did not recognize the initial sign-in: %v", err)
+	}
+	// Round trip through the previous login writer's types, including omitted auth style.
+	clientJSON, clientErr := json.Marshal(opened.Client)
+	stateJSON, stateErr := json.Marshal(opened.State)
+	if clientErr != nil || stateErr != nil || string(clientJSON) != before.Client || string(stateJSON) != before.State || provider.loginAttempts.Load() != 1 {
+		t.Fatal("unstaged login changed the legacy wire cells")
+	}
+
+	provider.mu.Lock()
+	provider.onLogin = nil
+	provider.dropLoginResponse = true
+	provider.mu.Unlock()
+	login(mcpLoginInput{Modules: []string{newModule}}, "failed")
+	rows, err := g.store.Credentials().MCPForAccount(ctx, testBrowserEmail)
+	if err != nil || len(rows) != 1 || rows[0].State != before.State || rows[0].Client != before.Client ||
+		!slices.Equal(rows[0].Plugins, []string{oldModule}) || provider.loginAttempts.Load() != 2 {
+		t.Fatalf("lost token response changed the stored credential or approvals: %v", err)
+	}
+	provider.mu.Lock()
+	provider.dropLoginResponse = false
+	provider.mu.Unlock()
+	if got := login(mcpLoginInput{Modules: []string{newModule}}, "connected"); got != id {
+		t.Fatal("unstaged re-login changed the credential ID")
+	}
+
+	peer, _ := startCredentialGateway(t)
+	site, err := peer.store.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, _, err := g.store.Replicator().Changes(ctx, 0, site, 4<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes = slices.DeleteFunc(changes, func(change state.Change) bool {
+		return change.Table != "mcp_credentials" && change.Table != "mcp_credential_approvals"
+	})
+	if err := peer.store.Replicator().Apply(ctx, changes); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = peer.store.Credentials().MCPForAccount(ctx, testBrowserEmail)
+	if err != nil || len(rows) != 1 || rows[0].ID != id || !slices.Equal(rows[0].Plugins, []string{newModule, oldModule}) {
+		t.Fatalf("older peer did not receive the same connection and approvals: %v", err)
+	}
+	opened, err = peer.decodeMCPCredential(rows[0])
+	if err != nil || opened.State.Generation != 2 || opened.State.Token == nil || opened.State.Token.AccessToken != "at-3" ||
+		opened.Client.ClientID != "dynamic-client" || opened.Client.ClientSecret != "" || provider.loginAttempts.Load() != 3 {
+		t.Fatalf("older peer did not read the replacement generation: %v", err)
+	}
+}
+
 func TestMCPCredentialOAuthLoginBridgeAndSingleRefresh(t *testing.T) {
 	fake := newFakeMCPAuthServer(t)
 	g, home := startCredentialGateway(t)

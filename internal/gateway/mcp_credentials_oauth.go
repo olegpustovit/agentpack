@@ -122,10 +122,6 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 		}
 	}
 	login := &mcpLogin{id: network.RandomToken()[:24], account: account, returnTo: returnTo, authorize: make(chan string, 1), result: make(chan *auth.AuthorizationResult, 1), done: make(chan struct{}), expires: time.Now().Add(mcpLoginLifetime)}
-	var granted struct {
-		config *oauth2.Config
-		token  *oauth2.Token
-	}
 	config := &auth.AuthorizationCodeHandlerConfig{
 		RedirectURL:         g.mcpCallbackURL(),
 		RequestRefreshToken: true,
@@ -149,10 +145,6 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 				return nil, errors.New("the sign-in was not completed in time")
 			}
 		},
-		NewTokenSource: func(_ context.Context, config *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
-			granted.config, granted.token = config, token
-			return oauth2.StaticTokenSource(token), nil
-		},
 	}
 	if input.ClientID != "" {
 		config.PreregisteredClient = &oauthex.ClientCredentials{ClientID: input.ClientID}
@@ -172,10 +164,6 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 	if authority != nil {
 		return g.startStagedMCPLogin(authority, login, input, match, label, *config)
 	}
-	handler, err := auth.NewAuthorizationCodeHandler(config)
-	if err != nil {
-		return nil, "", err
-	}
 	g.mcpBroker.addLogin(login)
 	ctx, cancel := context.WithTimeout(context.Background(), mcpLoginLifetime)
 	obs.Go("gateway.mcp_login", func() {
@@ -183,18 +171,12 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 		defer close(login.done)
 		ctx, event := obs.Start(ctx, "mcp.credentials", "oauth login")
 		defer event.End()
-		login.err = authorizeMCP(ctx, handler, input.URL, client)
-		if login.err == nil && (granted.config == nil || granted.token == nil) {
-			login.err = errors.New("the authorization server returned no token")
-		}
+		result, err := native.RunLegacyOAuthLogin(ctx, *config, func(ctx context.Context, handler *auth.AuthorizationCodeHandler, client *http.Client) error {
+			return authorizeMCP(ctx, handler, input.URL, client)
+		})
+		login.err = err
 		if login.err == nil {
-			credential := mcpCredential{Kind: mcp.CredentialOAuth, Match: match, Label: label, Account: account,
-				Client: mcpOAuthClient{ClientID: granted.config.ClientID, ClientSecret: granted.config.ClientSecret, AuthURL: granted.config.Endpoint.AuthURL,
-					TokenURL: granted.config.Endpoint.TokenURL, AuthStyle: int(granted.config.Endpoint.AuthStyle), Scopes: granted.config.Scopes, RedirectURL: granted.config.RedirectURL},
-				State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &mcpToken{AccessToken: granted.token.AccessToken, TokenType: granted.token.TokenType,
-					RefreshToken: granted.token.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: granted.token.Expiry.UTC()}}}
-			credential.Client.Issuer, credential.Client.RevocationURL = native.OAuthRevocationEndpoint(ctx, client, credential.Client.TokenURL, credential.Client.AuthURL)
-			login.credentialID, login.err = g.saveMCPCredential(ctx, credential)
+			login.credentialID, login.err = g.commitLegacyMCPLogin(ctx, account, match, label, result)
 			for _, module := range input.Modules {
 				if login.err == nil {
 					login.err = g.store.Credentials().SetMCPApproval(ctx, account, login.credentialID, module, true)
@@ -216,6 +198,24 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 	case <-time.After(45 * time.Second):
 		return nil, "", errors.New("the MCP server's authorization server did not respond")
 	}
+}
+
+func (g *Gateway) commitLegacyMCPLogin(ctx context.Context, account, match, label string, result native.LegacyOAuthLogin) (string, error) {
+	node, err := g.store.NodeID(ctx)
+	if err != nil {
+		return "", err
+	}
+	row := state.MCPCredential{Kind: mcp.CredentialOAuth, Match: match, Label: label, Account: account, CreatedNode: node}
+	var id string
+	if err := g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
+		var err error
+		id, err = g.store.Credentials().SaveLegacyMCPLogin(ctx, row, "mcpc-"+network.RandomToken()[:24], seal, result)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	g.credentialsChanged()
+	return id, nil
 }
 
 // authorizeMCP makes the unauthenticated request the SDK needs a challenge from, then runs the whole flow.

@@ -9,9 +9,19 @@ import (
 	"errors"
 	"math"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 var ErrMCPLoginChanged = errors.New("MCP credential changed during staged OAuth login")
+
+// SaveLegacyMCPLogin applies the legacy wire cells through the normal replacement transaction.
+func (c Credentials) SaveLegacyMCPLogin(ctx context.Context, row MCPCredential, newID string, seal MCPSeal, login native.LegacyOAuthLogin) (string, error) {
+	return login(row.CreatedNode, func(client, state string) (string, error) {
+		row.Client, row.State = client, state
+		return c.SaveMCP(ctx, row, newID, seal)
+	})
+}
 
 // MCPLoginReceipt is local proof that the sealed row and grant committed together.
 type MCPLoginReceipt struct {
