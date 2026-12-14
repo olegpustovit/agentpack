@@ -39,19 +39,22 @@ func (g *oauthLoginGrant) tokenSource(_ context.Context, config *oauth2.Config, 
 	return oauth2.StaticTokenSource(token), nil
 }
 
-// RunLegacyOAuthLogin keeps the SDK's unstaged exchange and stores its result
+// RunLegacy keeps the SDK's unstaged exchange and stores its result
 // through the existing legacy format. The gateway gets only the write operation.
-func RunLegacyOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandlerConfig, authorize func(context.Context, *auth.AuthorizationCodeHandler, *http.Client) error) (LegacyOAuthLogin, error) {
+func (l OAuthLogin) RunLegacy(ctx context.Context) (LegacyOAuthLogin, error) {
+	config := l.config
 	var grant oauthLoginGrant
 	config.NewTokenSource = grant.tokenSource
 	if config.Client == nil {
 		config.Client = http.DefaultClient
+	} else {
+		defer config.Client.CloseIdleConnections()
 	}
 	handler, err := auth.NewAuthorizationCodeHandler(&config)
 	if err != nil {
 		return nil, err
 	}
-	if err := authorize(ctx, handler, config.Client); err != nil {
+	if err := l.authorize(ctx, handler, config.Client); err != nil {
 		return nil, err
 	}
 	if grant.config == nil || grant.token == nil {
@@ -134,18 +137,21 @@ func (t *oauthLoginTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return t.base.RoundTrip(providerRequest)
 }
 
-// RunFencedOAuthLogin keeps discovery, client registration, state and issuer
+// RunFenced keeps discovery, client registration, state and issuer
 // checks, and PKCE in the MCP SDK. It pauses the SDK at the validated token
 // request and exposes an operation that performs one dispatch and seals the
 // result. The SDK's auth-style fallback cannot issue a second request.
-func RunFencedOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandlerConfig, authorize func(context.Context, *auth.AuthorizationCodeHandler, *http.Client) error, fenced func(OAuthLoginExchange) error) error {
-	if authorize == nil || fenced == nil || config.AuthorizationCodeFetcher == nil {
+func (l OAuthLogin) RunFenced(ctx context.Context, fenced func(OAuthLoginExchange) error) error {
+	config := l.config
+	if fenced == nil || config.AuthorizationCodeFetcher == nil {
 		return errors.New("incomplete staged OAuth login setup")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	original := config.Client
 	if original == nil {
 		original = http.DefaultClient
+	} else {
+		defer original.CloseIdleConnections()
 	}
 	client := *original
 	transport := &oauthLoginTransport{base: client.Transport, ready: make(chan struct{}), permit: make(chan struct{})}
@@ -185,7 +191,7 @@ func RunFencedOAuthLogin(ctx context.Context, config auth.AuthorizationCodeHandl
 	var authorizeErr error
 	go func() {
 		defer close(done)
-		authorizeErr = authorize(ctx, handler, &client)
+		authorizeErr = l.authorize(ctx, handler, &client)
 	}()
 	defer func() {
 		cancel()

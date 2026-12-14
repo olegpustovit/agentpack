@@ -45,6 +45,7 @@ type fakeMCPAuthServer struct {
 	dropRefreshResponse bool
 	loginAttempts       atomic.Int32
 	dropLoginResponse   bool
+	loginError          string
 	onLogin             func(*http.Request)
 }
 
@@ -83,6 +84,12 @@ func newFakeMCPAuthServer(t *testing.T) *fakeMCPAuthServer {
 			fake.loginAttempts.Add(1)
 			if fake.onLogin != nil {
 				fake.onLogin(r)
+			}
+			if fake.loginError != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": fake.loginError})
+				return
 			}
 			if r.Form.Get("code") != "granted" || r.Form.Get("code_verifier") == "" {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
@@ -261,9 +268,9 @@ func TestMCPCredentialLegacyOAuthLoginKeepsWireAndGeneration(t *testing.T) {
 	provider := newFakeMCPAuthServer(t)
 	g, home := startCredentialGateway(t)
 	const oldModule, newModule = "github.com/fixture/old", "github.com/fixture/new"
-	login := func(input mcpLoginInput, want string) string {
+	login := func(input map[string]any, want string) string {
 		t.Helper()
-		input.URL, input.Label = provider.URL+"/mcp", "Legacy fixture"
+		input["url"], input["label"] = provider.URL+"/mcp", "Legacy fixture"
 		var started struct {
 			Login        string `json:"login"`
 			AuthorizeURL string `json:"authorize_url"`
@@ -289,7 +296,7 @@ func TestMCPCredentialLegacyOAuthLoginKeepsWireAndGeneration(t *testing.T) {
 		}
 	}
 	provider.mu.Unlock()
-	id := login(mcpLoginInput{ClientID: "fixture-client", ClientSecret: "fixture-client-secret", Modules: []string{oldModule}}, "connected")
+	id := login(map[string]any{"client_id": "fixture-client", "client_secret": "fixture-client-secret", "modules": []string{oldModule}}, "connected")
 	before, err := g.store.Credentials().MCP(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +318,7 @@ func TestMCPCredentialLegacyOAuthLoginKeepsWireAndGeneration(t *testing.T) {
 	provider.onLogin = nil
 	provider.dropLoginResponse = true
 	provider.mu.Unlock()
-	login(mcpLoginInput{Modules: []string{newModule}}, "failed")
+	login(map[string]any{"modules": []string{newModule}}, "failed")
 	rows, err := g.store.Credentials().MCPForAccount(ctx, testBrowserEmail)
 	if err != nil || len(rows) != 1 || rows[0].State != before.State || rows[0].Client != before.Client ||
 		!slices.Equal(rows[0].Plugins, []string{oldModule}) || provider.loginAttempts.Load() != 2 {
@@ -320,7 +327,7 @@ func TestMCPCredentialLegacyOAuthLoginKeepsWireAndGeneration(t *testing.T) {
 	provider.mu.Lock()
 	provider.dropLoginResponse = false
 	provider.mu.Unlock()
-	if got := login(mcpLoginInput{Modules: []string{newModule}}, "connected"); got != id {
+	if got := login(map[string]any{"client_secret": "unused-fixture-secret", "modules": []string{newModule}}, "connected"); got != id {
 		t.Fatal("unstaged re-login changed the credential ID")
 	}
 
@@ -347,6 +354,65 @@ func TestMCPCredentialLegacyOAuthLoginKeepsWireAndGeneration(t *testing.T) {
 	if err != nil || opened.State.Generation != 2 || opened.State.Token == nil || opened.State.Token.AccessToken != "at-3" ||
 		opened.Client.ClientID != "dynamic-client" || opened.Client.ClientSecret != "" || provider.loginAttempts.Load() != 3 {
 		t.Fatalf("older peer did not read the replacement generation: %v", err)
+	}
+}
+
+func TestMCPCredentialPreRegisteredOAuthCallbackAndError(t *testing.T) {
+	provider := newFakeMCPAuthServer(t)
+	g, home := startCredentialGateway(t)
+	const secret = "fixture-provider-echo"
+	start := func() (id, authorizeURL string) {
+		t.Helper()
+		var login map[string]string
+		localCall(t, home, http.MethodPost, "/api/mcp/logins", map[string]string{
+			"url": provider.URL + "/mcp", "label": "Fixture", "client_id": "fixture-client", "client_secret": secret,
+		}, &login)
+		return login["login"], login["authorize_url"]
+	}
+	id, authorizeURL := start()
+	browserURL, err := url.Parse(authorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	callback := func(state, outcome string) {
+		t.Helper()
+		request := g.origin.JoinPath("/mcp-oauth/callback")
+		request.RawQuery = url.Values{"state": {state}, "error": {"access_denied"}}.Encode()
+		response, err := client.Get(request.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		location, err := response.Location()
+		if err != nil || response.StatusCode != http.StatusSeeOther || location.Query().Get("callback") != outcome ||
+			response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Referrer-Policy") != "no-referrer" {
+			t.Fatal("callback changed the redirect or privacy headers", err)
+		}
+		if outcome == "denied" && location.Query().Get("oauth_login") != id {
+			t.Fatal("callback did not return to the owning attempt")
+		}
+	}
+	state := browserURL.Query().Get("state")
+	callback("different-fixture-state", "expired")
+	callback(state, "denied")
+	callback(state, "expired")
+	if provider.loginAttempts.Load() != 0 {
+		t.Fatal("denied callback reached the token endpoint")
+	}
+	provider.mu.Lock()
+	provider.loginError = secret
+	provider.mu.Unlock()
+	id, authorizeURL = start()
+	response, err := http.Get(authorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	var status map[string]string
+	localCall(t, home, http.MethodGet, "/api/mcp/logins/"+id, nil, &status)
+	if status["status"] != "failed" || status["error"] != "the authorization server refused the login" {
+		t.Fatal("the provider error was not redacted at the Secrets boundary")
 	}
 }
 

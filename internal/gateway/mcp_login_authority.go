@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
-
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
@@ -21,12 +19,11 @@ import (
 
 const mcpFinishLoginRoute = "POST /api/mcp/logins/{login}/finish"
 
-func (g *Gateway) startStagedMCPLogin(authority *mesh.VaultAuthority, login *mcpLogin, input mcpLoginInput, match, label string, config auth.AuthorizationCodeHandlerConfig) (*mcpLogin, string, error) {
+func (g *Gateway) startStagedMCPLogin(authority *mesh.VaultAuthority, login *mcpLogin, modules []string, match, label string, flow native.OAuthLogin) (*mcpLogin, string, error) {
 	g.mcpBroker.addLogin(login)
 	ctx, cancel := context.WithTimeout(context.Background(), mcpLoginLifetime)
 	obs.Go("gateway.mcp_staged_login", func() {
 		defer cancel()
-		defer config.Client.CloseIdleConnections()
 		defer close(login.done)
 		ctx, event := obs.Start(ctx, "mcp.credentials", "staged OAuth login")
 		defer event.End()
@@ -35,10 +32,8 @@ func (g *Gateway) startStagedMCPLogin(authority *mesh.VaultAuthority, login *mcp
 			err = errors.New("seal the legacy MCP credential before replacing it with a staged login")
 		}
 		if err == nil {
-			err = native.RunFencedOAuthLogin(ctx, config, func(ctx context.Context, handler *auth.AuthorizationCodeHandler, client *http.Client) error {
-				return authorizeMCP(ctx, handler, input.URL, client)
-			}, func(exchange native.OAuthLoginExchange) error {
-				return g.commitStagedMCPLogin(ctx, authority, login, previous, match, label, input.Modules, exchange)
+			err = flow.RunFenced(ctx, func(exchange native.OAuthLoginExchange) error {
+				return g.commitStagedMCPLogin(ctx, authority, login, previous, match, label, modules, exchange)
 			})
 		}
 		login.err = err
