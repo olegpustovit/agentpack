@@ -51,26 +51,24 @@ jobs:
   ui-only:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'ui-only'
     runs-on: ubuntu-24.04
+    outputs:
+      ui_sha256: ${{ steps.bundle.outputs.ui_sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.4'
       - name: Build and verify standalone UI
+        id: bundle
         run: |
           make ui-bundle UI_BUNDLE_DIR=.release-assets/ui-input
           mkdir -p .release-assets/ui-maps
           cp ui/dist/assets/*.map .release-assets/ui-maps/
-          python3 scripts/release-native.py ui-digests .release-assets/ui-input .release-assets/ui-maps | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/release-native.py ui-digests .release-assets/ui-input .release-assets/ui-maps | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_OUTPUT"
         shell: bash
       - name: Run standalone UI tests
         working-directory: ui
         run: bun run test
-      - name: Run standalone browser tests
-        working-directory: ui
-        run: |
-          bun run playwright install --with-deps chromium webkit
-          bun run e2e --workers=4
       - uses: actions/upload-artifact@v4
         with:
           name: standalone-ui
@@ -83,6 +81,42 @@ jobs:
           path: .release-assets/ui-maps/
           include-hidden-files: true
           if-no-files-found: error
+
+  ui-browser:
+    needs: ui-only
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, timing]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-ui
+          path: .release-assets/ui-input
+      - name: Verify the browser test bundle
+        env:
+          UI_SHA256: ${{ needs.ui-only.outputs.ui_sha256 }}
+        run: |
+          python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA256" .release-assets/browser
+          mv ".release-assets/browser/ui/$UI_SHA256" ui/dist
+      - name: Run standalone browser tests
+        working-directory: ui
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          bun install --frozen-lockfile
+          if [[ "$PART" == timing ]]; then
+            bun run playwright install --with-deps chromium
+            bun run e2e --project=timing --no-deps
+          else
+            bun run playwright install --with-deps chromium webkit
+            bun run e2e --project=chromium --project=phone --project=webkit --shard="$PART/2" --workers=4
+          fi
 
   native-build:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/'))
