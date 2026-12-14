@@ -86,7 +86,8 @@ def build_inputs():
     return {path.relative_to(ROOT).as_posix(): NATIVE["digest"](path) for path in (
         ROOT / "third_party/qjs/qjs-ng.wasm", PRODUCER.with_name("Cargo.lock"),
         PRODUCER, PRODUCER.parent / "src/precompile.rs", PRODUCER.parent / "src/engine_config.rs",
-        PRODUCER.parent / "src/wasi_wait.wat", RUNTIME.with_name("Cargo.lock"),
+        PRODUCER.parent / "src/wasi_wait.wat", RUNTIME.with_name("Cargo.lock"), RUNTIME,
+        RUNTIME.with_name("build.rs"),
     )}
 
 
@@ -106,15 +107,22 @@ def asset_hashes(directory, target):
     return {path.name: NATIVE["digest"](path) for path in assets(directory, target)}
 
 
-def check_windows_build(build):
+def check_native_build(build):
     packages = {package.split()[0] for package in build["runtime_build_packages"]}
     if not {"ap_codemode_runtime", "wasmtime", "wasmtime-wasi"} <= packages or packages & COMPILER_CRATES:
-        raise ValueError("unexpected Windows runtime build dependencies")
-    if not build["msvc_toolset"] or not build["windows_sdk"] or build["cargo"].split()[1] != TOOLCHAIN:
-        raise ValueError("missing Windows MSVC build provenance")
+        raise ValueError("unexpected runtime build dependencies")
+    if build["cargo"].split()[1] != TOOLCHAIN:
+        raise ValueError("incorrect Cargo toolchain")
+    target = build["target"]
     go_version = re.search(r"^go (\S+)$", (ROOT / "go.mod").read_text(), re.MULTILINE)[1]
-    if build["go"] != f"go version go{go_version} windows/amd64":
-        raise ValueError("Windows qualification requires the pinned Go toolchain")
+    if build["go"] != f"go version go{go_version} {target}":
+        raise ValueError("qualification requires the pinned native Go toolchain")
+    if target == "windows/amd64":
+        if not build["msvc_toolset"] or not build["windows_sdk"]:
+            raise ValueError("missing Windows MSVC build provenance")
+    elif (build["rust_host"] != TARGETS[target] or not build["macos_sdk"] or not build["macos_version"]
+          or not re.fullmatch("[0-9a-f]{64}", build["aot_producer_sha256"])):
+        raise ValueError("missing macOS build provenance")
 
 
 def prepare(target, work, cache):
@@ -128,9 +136,9 @@ def prepare(target, work, cache):
         raise ValueError(f"run prepare with rustup run {TOOLCHAIN} python3")
     triple = TARGETS[target]
     go = output("go", "version")
-    if target == "windows/amd64":
-        if f"host: {triple}" not in output("rustc", "-vV").splitlines():
-            raise ValueError("Windows qualification requires the native MSVC Rust toolchain")
+    is_linux = target.startswith("linux/")
+    if not is_linux and f"host: {triple}" not in output("rustc", "-vV").splitlines():
+        raise ValueError(f"qualification requires native Rust for {triple}")
     work.mkdir()
     args = ("--locked", "--release", "--target-dir", str(cache),
             "-j", "2", "--message-format", "json-render-diagnostics")
@@ -141,13 +149,13 @@ def prepare(target, work, cache):
 
     producer, = (Path(record["executable"]) for record in cargo("build", PRODUCER, "--bin", "ap_codemode_precompile")
                  if record["reason"] == "compiler-artifact" and record["target"]["name"] == "ap_codemode_precompile")
+    producer_hash = NATIVE["digest"](producer)
     out = work / "prepared"
     out.mkdir()
     subprocess.run((str(producer), triple, str(out)), cwd=ROOT, check=True)
     aot = {name: NATIVE["digest"](out / name) for name in AOT}
     env = os.environ | {"AP_CODEMODE_AOT_DIR": str(out)}
     # Use the product's glibc floor for the library and run the test executable on the native runner.
-    is_linux = target.startswith("linux/")
     build_target = triple + ".2.17" if is_linux else triple
     subcommand = "zigbuild" if is_linux else "build"
     library, rust_test, go_test = assets(work, target)
@@ -160,7 +168,7 @@ def prepare(target, work, cache):
     shutil.copy2(test, rust_test)
     subprocess.run(("go", "test", "-p", "2", "-c", "-tags", "codemode_aot", "-o", str(go_test),
                     "./internal/gateway/mcp"), cwd=ROOT, env=os.environ | {"CGO_ENABLED": "0"}, check=True)
-    if aot != {name: NATIVE["digest"](out / name) for name in AOT}:
+    if producer_hash != NATIVE["digest"](producer) or aot != {name: NATIVE["digest"](out / name) for name in AOT}:
         raise ValueError("AOT inputs changed during build")
     if inputs != build_inputs() or output("git", "rev-parse", "HEAD") != commit or output("git", "status", "--porcelain"):
         raise ValueError("source changed during build")
@@ -168,16 +176,22 @@ def prepare(target, work, cache):
         "version": VERSION, "target": target, "source_commit": commit,
         "rustc": rustc, "go": go, "inputs": inputs, "aot_sha256": aot,
     }
-    if target == "windows/amd64":
+    if not is_linux:
         tree = output("cargo", "tree", "--locked", "--manifest-path", str(RUNTIME), "--target", triple,
                       "-e", "normal,build", "--prefix", "none", "--format", "{p}", "--color", "never")
         build.update(
-            cargo=output("cargo", "--version"), msvc_toolset=os.environ.get("VCToolsVersion", ""),
-            windows_sdk=os.environ.get("WindowsSDKVersion", "").rstrip("\\/"),
+            cargo=output("cargo", "--version"),
             runner_image=os.environ.get("ImageOS", ""), runner_image_version=os.environ.get("ImageVersion", ""),
             runtime_build_packages=sorted({" ".join(line.split()[:2]) for line in tree.splitlines()}),
         )
-        check_windows_build(build)
+        if target == "windows/amd64":
+            build.update(msvc_toolset=os.environ.get("VCToolsVersion", ""),
+                         windows_sdk=os.environ.get("WindowsSDKVersion", "").rstrip("\\/"))
+        else:
+            build.update(aot_producer_sha256=producer_hash, rust_host=triple,
+                         macos_sdk=output("xcrun", "--sdk", "macosx", "--show-sdk-version"),
+                         macos_version=output("sw_vers", "-productVersion"))
+        check_native_build(build)
     json_write(work / "build.json", build)
     (work / "UNSIGNED-SHA256SUMS").write_text(sums(asset_hashes(work, target)), encoding="ascii")
 
@@ -190,6 +204,13 @@ def check_fixtures(log):
     for test in GO_TESTS:
         if not any(line.startswith(f"--- PASS: {test} (") for line in lines):
             raise ValueError(f"missing broker fixture result: {test}")
+
+
+def check_macos_signatures(log, target, hashes):
+    arch = {"darwin/amd64": "x86_64", "darwin/arm64": "arm64"}[target]
+    records = {line for line in log.splitlines() if line.startswith("Hardened Runtime ")}
+    if records != {f"Hardened Runtime {arch} {sha256} {name}" for name, sha256 in hashes.items()}:
+        raise ValueError(f"missing macOS signature evidence: {target}")
 
 
 def run_fixture(report, *args, timeout, env=None):
@@ -211,6 +232,7 @@ def qualify(target, work):
         raise ValueError("fixture inputs differ from recorded bytes")
     if signed:
         signature = output("bash", str(BENCH / "hardened-macos.sh"), *(str(p) for p in (library, rust_test, go_test)))
+        check_macos_signatures(signature, target, before)
     else:
         signature = ""
     report = work / "qualification.log"
@@ -235,8 +257,8 @@ def verify_lane(root, target):
         raise ValueError(f"incorrect input or release identity: {target}")
     if build["rustc"].split()[1] != TOOLCHAIN:
         raise ValueError(f"incorrect Rust toolchain: {target}")
-    if target == "windows/amd64":
-        check_windows_build(build)
+    if not target.startswith("linux/"):
+        check_native_build(build)
     if set(build["aot_sha256"]) != set(AOT) or any(
         not re.fullmatch("[0-9a-f]{64}", sha) for sha in build["aot_sha256"].values()
     ):
@@ -254,7 +276,10 @@ def verify_lane(root, target):
     sums_file = evidence / ("SIGNED-SHA256SUMS" if signed else "UNSIGNED-SHA256SUMS")
     if sums_file.read_text(encoding="ascii") != sums(qualification["assets"]):
         raise ValueError(f"qualification checksum mismatch: {target}")
-    check_fixtures((evidence / "qualification.log").read_text(encoding="utf-8"))
+    log = (evidence / "qualification.log").read_text(encoding="utf-8")
+    check_fixtures(log)
+    if signed:
+        check_macos_signatures(log, target, qualification["assets"])
     directory = evidence / "notices"
     manifest = json_read(directory / "notice-manifest.json")
     files = file_hashes(directory)

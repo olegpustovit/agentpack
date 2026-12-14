@@ -479,17 +479,41 @@ the dependency record, all expected fixture results, and each artifact hash.
 
 ### Signing and production gates
 
-Before using either macOS lane, confirm release signing is clear. Use native
-`macos-26-intel` and `macos-26`, the same committed source and signed release
-Developer ID Application team. On each runner, run `hosted-macos.sh prepare|sign|qualify MACOS_RUST_TARGET OUTPUT_DIRECTORY`
-with `RUNNER_TEMP` and the standard signing credentials set during signing.
-Timestamp the dylib and both test
-executables with Hardened Runtime and no entitlements. Run all native and
-broker tests on those signed bytes, regenerate notices after signing, and
-retain the signed SHA-256 list and qualification log. Extract the qualification archive and pass its directory to `release.py assemble`.
-Preserve those dylib bytes through final assembly. Any re-sign requires another qualification run
-and regenerated notices and pins. Verify signing and library validation again
-with the actual product host before selection.
+Wait for Release to clear the signing slot. Use the same clean, committed
+checkout on both native runners with Python 3.13 or newer and the Go version
+from go.mod. Each job needs a fresh output directory under RUNNER_TEMP.
+
+| Target | Runner | Rust target |
+| --- | --- | --- |
+| darwin/arm64 | macos-26 | aarch64-apple-darwin |
+| darwin/amd64 | macos-26-intel | x86_64-apple-darwin |
+
+Use three steps so certificate credentials are confined to signing. Set
+MACOS_SIGNING_CERTIFICATE, MACOS_SIGNING_PASSWORD, and MACOS_SIGNING_IDENTITY
+in the sign step. Set MACOS_NOTARY_TEAM_ID in the sign and qualify steps.
+Use the Developer ID Application team of the release host. Run these commands
+from the checkout on each runner with TRIPLE set from the table:
+
+	script=rustlibs/codemode/bench/hosted-macos.sh
+	lane="$RUNNER_TEMP/codemode-$TRIPLE"
+	bash "$script" prepare "$TRIPLE" "$lane"
+	bash "$script" sign "$TRIPLE" "$lane"
+	bash "$script" qualify "$TRIPLE" "$lane"
+
+Prepare records the native Rust host, the runner and SDK, the locked runtime
+build graph, and hashes of the AOT producer and its two outputs. Qualify
+checks the Developer ID team, secure timestamp, native architecture, runtime
+flag and empty entitlements of all three files. The Rust executable tests the
+64 MiB cap on a module with no declared maximum and cancellation after WASI
+Preview 1 enters its clock wait. The Go executable opens the exact signed
+dylib and checks the synthetic tool broker, nested cancellation and chat
+ownership. Notices are generated against that same signed dylib.
+
+Retain each qualification.tar.gz from its native runner. Extract both archives
+into separate directories, pass both to release.py assemble, and run
+release.py verify on the combined bundle against the same checkout. Any
+re-sign requires another qualification run and regenerated notices and pins.
+Verify library validation with the actual product host before selection.
 
 Production still requires all five native lanes for this runtime lock and
 exact release bytes, a supported host loader and production ABI capability,
