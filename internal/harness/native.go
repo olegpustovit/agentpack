@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func NativePlanFor(target Target) func(uint32, ...string) []string {
@@ -36,19 +37,15 @@ func FindNativePlan(target Target) func(uint32, ...string) []string {
 		args, _ := LoadNativePlan(target, path)
 		return args
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	dir := filepath.Join(filepath.Dir(exe), "..", "agentpack-libs", "harness_"+string(target))
-	versions, _ := os.ReadDir(dir)
-	for _, version := range versions {
-		if args, _ := LoadNativePlan(target, filepath.Join(dir, version.Name(), NativeLibraryName(target))); args != nil {
-			return args
-		}
-	}
-	return nil
+	var args func(uint32, ...string) []string
+	native.FindInstalledLibrary("harness_"+string(target), nativeHarnessABIMajor, func(path string) bool {
+		args, _ = LoadNativePlan(target, path)
+		return args != nil
+	})
+	return args
 }
+
+const nativeHarnessABIMajor = 1
 
 func NativeLibraryName(target Target) string {
 	switch runtime.GOOS {
@@ -95,7 +92,7 @@ func LoadNativePlan(target Target, path string) (func(uint32, ...string) []strin
 	var info abiInfo
 	size := uint32(unsafe.Sizeof(info))
 	info.size = size
-	if abi(&info) != 0 || info.major != 1 || info.size != size {
+	if abi(&info) != 0 || info.major != nativeHarnessABIMajor || info.size != size {
 		unload()
 		return nil, nil
 	}

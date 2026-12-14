@@ -76,7 +76,11 @@ func TestPMCargoLibrary(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), manifest, 0o644); err != nil {
 					t.Fatal(err)
 				}
-				pm := findInstalledPM(root)
+				var pm *pmLibrary
+				findInstalledLibrary(filepath.Join(root, "agentpack"), "pm", pmABIMajor, func(path string) bool {
+					pm, _ = loadPM(path)
+					return pm != nil
+				})
 				if pm != nil {
 					pm.unload()
 				}
