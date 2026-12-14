@@ -108,13 +108,28 @@ AGENTPACK_RUST_PM="$PWD/rustlibs/target/debug/libap_pm.so" \
   go test ./integration -run '^TestRust.*GoParity$'
 ```
 
-This scope covers inspection of expanded package content. The native lock
-checker accepts the canonical writer format; the Go loader still handles the
-full supported TOML surface. A product-equivalent `lock` or `sync --verify-only`
-needs that loader and validation, cache and staging path selection, and the
-other orchestration those commands already run in Go. The DB, secrets, harness
-and code mode library operations need their host lifecycle and policy before
-they can become commands or replace gateway behavior.
+## Prepare a frozen skill overlay
+
+On Linux, run `ap-host pm frozen-sync PROJECT DESTINATION` with the candidate PM
+pinned. Pass the directory that holds `pack.lock` and an output path whose parent
+already exists. The command checks all lock pins and verifies cached package
+trees before creating scratch. It restores a missing local package into scratch,
+verifies its digest, and publishes the selected bare skills under
+`DESTINATION/skills/` with an atomic rename that refuses an existing destination.
+The JSON receipt includes the raw lock digest, the overlay digest, and counts of
+staged skills and privately restored packages. The lock and shared cache are
+read-only throughout.
+
+The initial profile covers canonical TOML, verified bare skills with regular
+files and simple `name` and `description` frontmatter, and a default mode with no
+selectors. Exit 2 tells a caller to use Go for older libraries or inputs outside
+that profile, including linked trees, remote misses, local Git ignore rules,
+plugins, MCP, and workspace `.agents`. Exit 1 is a refusal or operational error.
+Go still owns the product commands and publication of active harness generations.
+
+The parity command above includes the frozen sync fixture. Set
+`AGENTPACK_RUST_PM_LEGACY` to the official Linux PM 0.1.2 library to exercise the
+older capability exit in the same fixture.
 
 ## Inspect local state
 
