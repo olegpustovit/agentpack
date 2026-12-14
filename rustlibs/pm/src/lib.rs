@@ -1,52 +1,173 @@
-use std::ffi::c_void;
+mod lock;
+mod normalize;
+mod sha256;
+mod tree;
+
+pub use normalize::normalize_plugin_layout;
+pub use tree::{tree_files_digest, Digest, TreeFile};
+
+use ap_abi::{
+    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
+    OP_PM_LOCK_CHECK,
+};
+use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
+use tree::TreeScratch;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+// Op 3 takes the expected digest in in[1] and returns this status on mismatch.
+pub const ERR_CACHE_MISMATCH: i32 = 3;
+
+/// # Safety
+/// out must be null or writable for one AbiInfo.
 #[no_mangle]
-pub extern "C" fn libap_pm_abi(out: *mut ap_abi::AbiInfo) -> i32 {
+pub unsafe extern "C" fn ap_pm_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
-        return ap_abi::ERR_FAILED;
-    }
-    unsafe { *out = ap_abi::info(); }
-    ap_abi::ERR_OK
-}
-
-#[no_mangle]
-pub extern "C" fn libap_pm_open(out: *mut *mut c_void) -> i32 {
-    if out.is_null() {
-        return ap_abi::ERR_FAILED;
-    }
-    unsafe { *out = 1 as *mut c_void; }
-    ap_abi::ERR_OK
-}
-
-#[no_mangle]
-pub extern "C" fn libap_pm_call(
-    _h: *mut c_void,
-    _op: u32,
-    _inn: *const ap_abi::ApBuf,
-    _nin: usize,
-    _out: *mut ap_abi::ApBuf,
-    _nout: usize,
-) -> i32 {
-    ap_abi::ERR_UNSUPPORTED
-}
-
-#[no_mangle]
-pub extern "C" fn libap_pm_free(buf: ap_abi::ApBuf) {
-    if buf.ptr.is_null() || buf.len == 0 {
-        return;
+        return ERR_FAILED;
     }
     unsafe {
-        let _ = Vec::from_raw_parts(buf.ptr, buf.len, buf.len);
+        out.write(ap_abi::info());
+    }
+    ERR_OK
+}
+
+/// # Safety
+/// out must be null or writable for one handle pointer.
+#[no_mangle]
+pub unsafe extern "C" fn ap_pm_open(out: *mut *mut c_void) -> i32 {
+    if out.is_null() {
+        return ERR_FAILED;
+    }
+    let h = Box::new(Mutex::new(TreeScratch::default()));
+    unsafe {
+        out.write(Box::into_raw(h).cast());
+    }
+    ERR_OK
+}
+
+/// # Safety
+/// h must be an open handle. The input and output arrays and input byte ranges
+/// must be valid for the supplied lengths. The output must not alias the inputs.
+#[no_mangle]
+pub unsafe extern "C" fn ap_pm_call(
+    h: *mut c_void,
+    op: u32,
+    inn: *const ApBuf,
+    nin: usize,
+    out: *mut ApBuf,
+    nout: usize,
+) -> i32 {
+    let (need_in, need_out) = match op {
+        OP_PM_DIGEST => (1, 1),
+        OP_PM_LOCK_CHECK => (1, 0),
+        OP_PM_CACHE_VERIFY => (2, 0),
+        _ => return ERR_UNSUPPORTED,
+    };
+    if h.is_null()
+        || nin != need_in
+        || nout != need_out
+        || inn.is_null()
+        || (nout != 0 && out.is_null())
+    {
+        return ERR_FAILED;
+    }
+    if nout != 0 {
+        unsafe {
+            out.write(ApBuf {
+                ptr: ptr::null_mut(),
+                len: 0,
+            });
+        }
+    }
+    let input = unsafe { slice::from_raw_parts(inn, nin) };
+    let Some(first) = (unsafe { bytes(&input[0]) }) else {
+        return ERR_FAILED;
+    };
+    if op == OP_PM_LOCK_CHECK {
+        return if lock::check_lock(first).is_some() {
+            ERR_OK
+        } else {
+            ERR_FAILED
+        };
+    }
+    if first.is_empty() || first.contains(&0) {
+        return ERR_FAILED;
+    }
+    #[cfg(unix)]
+    let path = {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        Path::new(OsStr::from_bytes(first))
+    };
+    #[cfg(not(unix))]
+    let path = match std::str::from_utf8(first) {
+        Ok(path) => Path::new(path),
+        Err(_) => return ERR_FAILED,
+    };
+    let expected = if op == OP_PM_CACHE_VERIFY {
+        let Some(expected) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        Some(expected)
+    } else {
+        None
+    };
+    let scratch = unsafe { &*h.cast::<Mutex<TreeScratch>>() };
+    let Ok(mut scratch) = scratch.lock() else {
+        return ERR_FAILED;
+    };
+    let Ok(digest) = scratch.digest(path) else {
+        return ERR_FAILED;
+    };
+    if let Some(expected) = expected {
+        return if digest == expected {
+            ERR_OK
+        } else {
+            ERR_CACHE_MISMATCH
+        };
+    }
+    let ptr = Box::into_raw(Box::new(digest)).cast();
+    unsafe {
+        out.write(ApBuf {
+            ptr,
+            len: digest.len(),
+        });
+    }
+    ERR_OK
+}
+
+unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
+    if buf.len == 0 {
+        return Some(&[]);
+    }
+    if buf.ptr.is_null() || buf.len > isize::MAX as usize {
+        return None;
+    }
+    Some(unsafe { slice::from_raw_parts(buf.ptr, buf.len) })
+}
+
+/// # Safety
+/// buf must be an outstanding output from ap_pm_call, or an empty buffer.
+#[no_mangle]
+pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
+    if !buf.ptr.is_null() && buf.len == std::mem::size_of::<Digest>() {
+        drop(unsafe { Box::from_raw(buf.ptr.cast::<Digest>()) });
+    }
+}
+
+/// # Safety
+/// h must be null or an open handle with no concurrent or future callers.
+#[no_mangle]
+pub unsafe extern "C" fn ap_pm_close(h: *mut c_void) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h.cast::<Mutex<TreeScratch>>()) });
     }
 }
 
 #[no_mangle]
-pub extern "C" fn libap_pm_close(_h: *mut c_void) {}
-
-#[no_mangle]
-pub extern "C" fn libap_pm_alloc_count() -> u64 {
+pub extern "C" fn ap_pm_alloc_count() -> u64 {
     ap_mem::alloc_count()
 }
+
+#[cfg(test)]
+mod tests;
