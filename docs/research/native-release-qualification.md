@@ -8,8 +8,10 @@ Run from the checkout root with the repository's Go and Rust toolchains and jq. 
 
 PM qualification takes the built release library and records its SHA-256. It
 requires overlay planning, lock pin validation, cache-tree preparation, TOML-backed
-package preparation, and marketplace provider overlays (ops 16–20) to dispatch
-through that library and match the forced-Go path. For example, on Linux amd64:
+package preparation, and marketplace provider overlays including linked assets
+(ops 16–21) to dispatch through that library and match the forced-Go path. The
+linked fixture also checks that a link leaving the catalog cannot materialize
+the overlay. For example, on Linux amd64:
 
     ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
     ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \

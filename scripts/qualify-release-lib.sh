@@ -55,6 +55,7 @@ case "$library" in
             AGENTPACK_TEST_PM_PREPARE_TREE="$dispatch" require_tests "pm-prepare-tree-$dispatch" ./internal/cache TestPrepareCacheTreeParity
             AGENTPACK_TEST_PM_PROJECT_PREPARE="$dispatch" require_tests "pm-prepare-project-$dispatch" ./internal/cache TestNormalizeProjectManifestParity
             AGENTPACK_TEST_PM_MARKETPLACE="$dispatch" require_tests "pm-marketplace-$dispatch" ./internal/cache TestMarketplaceMergesProvidersInDeterministicPriority
+            AGENTPACK_TEST_PM_LINKED_MARKETPLACE="$dispatch" require_tests "pm-linked-marketplace-$dispatch" ./internal/cache TestMarketplaceLinkedAssetsParity TestMarketplaceRefusesLinksLeavingCatalog
         done
         ;;
     db)
