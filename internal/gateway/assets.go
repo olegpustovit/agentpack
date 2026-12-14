@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -56,10 +57,33 @@ func uiFiles(exe string) fs.FS {
 	if exe == "" {
 		return embedded
 	}
-	dir := filepath.Join(filepath.Dir(exe), "..", "ui")
+	bin := filepath.Dir(exe)
+	for _, dir := range []string{bin, filepath.Dir(bin)} {
+		if build := findUIBuild(dir); build != nil {
+			return build.FS()
+		}
+	}
+	return embedded
+}
+
+func findUIBuild(root string) *os.Root {
+	dir := filepath.Join(root, "ui")
+	pointer, err := os.ReadFile(filepath.Join(root, "ui.current"))
+	if err == nil {
+		digest := strings.TrimSuffix(string(pointer), "\n")
+		if len(digest) != 64 || strings.IndexFunc(digest, func(c rune) bool {
+			return !strings.ContainsRune("0123456789abcdef", c)
+		}) >= 0 {
+			return nil
+		}
+		return openUIBuild(filepath.Join(dir, digest))
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return embedded
+		return nil
 	}
 	var build *os.Root
 	for _, entry := range entries {
@@ -73,14 +97,11 @@ func uiFiles(exe string) fs.FS {
 		if build != nil {
 			_ = build.Close()
 			_ = candidate.Close()
-			return embedded
+			return nil
 		}
 		build = candidate
 	}
-	if build != nil {
-		return build.FS()
-	}
-	return embedded
+	return build
 }
 
 func openUIBuild(dir string) *os.Root {

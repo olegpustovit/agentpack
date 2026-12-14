@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -60,6 +61,18 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 
 	t.Setenv("AGENTPACK_UI", "")
 	check(webAssets(uiFiles(exe)), "/", "packaged build")
+	adjacent := filepath.Join(bin, "ui", "adjacent")
+	write(adjacent, "index.html", "adjacent build")
+	check(webAssets(uiFiles(exe)), "/", "adjacent build")
+	digest := strings.Repeat("a", 64)
+	write(filepath.Join(bin, "ui", digest), "index.html", "selected build")
+	write(bin, "ui.current", digest+"\n")
+	check(webAssets(uiFiles(exe)), "/", "selected build")
+	write(bin, "ui.current", "../override\n")
+	check(webAssets(uiFiles(exe)), "/", "packaged build")
+	if err := os.Remove(filepath.Join(adjacent, "index.html")); err != nil {
+		t.Fatal(err)
+	}
 	embedded, err := fs.ReadFile(webDist, "webdist/index.html")
 	if err != nil {
 		embedded, err = fs.ReadFile(webDist, "webdist/placeholder.html")

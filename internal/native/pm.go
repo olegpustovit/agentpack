@@ -163,7 +163,11 @@ func findPM() *pmLibrary {
 	if err != nil {
 		return nil
 	}
-	return findInstalledPM(filepath.Join(filepath.Dir(exe), ".."))
+	dir := filepath.Dir(exe)
+	if pm := findInstalledPM(dir); pm != nil {
+		return pm
+	}
+	return findInstalledPM(filepath.Dir(dir))
 }
 
 func findInstalledPM(root string) *pmLibrary {
