@@ -75,13 +75,16 @@ existing tombstone and binding cleanup.
 Set AGENTPACK_STAGE_VAULT_READINESS=1 in the gateway process to advertise its
 sealed reader after loading the local key. The verified tailnet /peer response
 adds optional vault_secrets with version (currently 1) and key_id (the lowercase
-hex envelope key ID). Older gateways still answer /peer without the capability.
+hex envelope key ID), plus reader_revision (currently 2 for MCP, agent sign-ins,
+and Git identities). Peers from the earlier MCP-only staging build omit
+reader_revision. The readiness check excludes those peers for the full Vault
+record set, even when their envelope version and key ID match.
 The setting affects advertisement and readiness. Go rollback reads use the
 same local key file regardless of this setting.
 
 The owner-only GET /api/library/replication/vault-readiness check probes every
 locally enrolled mesh peer afresh and requires a matching identity, replication
-schema, reader version, and key ID. Offline, disallowed, and older peers count
+schema, reader revision, envelope version, and key ID. Offline, disallowed, and older peers count
 as missing responses. Registry-only peers are outside the mesh snapshot. The
 endpoint reports reader readiness and always reports sealed_writes_enabled as
 false. Raw key bytes stay in the local gateway.

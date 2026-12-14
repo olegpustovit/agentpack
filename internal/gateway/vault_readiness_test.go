@@ -51,7 +51,7 @@ func TestStagedVaultReadinessDoesNotEnableWrites(t *testing.T) {
 	if err := os.WriteFile(path, key[:], 0600); err != nil {
 		t.Fatal(err)
 	}
-	if answer := hello(); answer.VaultSecrets == nil || *answer.VaultSecrets != native.MeshSecretCapability(&key, true) {
+	if answer := hello(); answer.VaultSecrets == nil || answer.VaultSecrets.SecretCapability != native.MeshSecretCapability(&key, true) || answer.VaultSecrets.ReaderRevision != mesh.VaultReaderRevision {
 		t.Fatal("staged gateway did not advertise its provisioned reader")
 	}
 	if peerRoute(http.MethodGet, replicationPrefix+"vault-readiness") {

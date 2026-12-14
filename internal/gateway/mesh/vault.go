@@ -33,8 +33,8 @@ func probeVaultReaders(ctx context.Context, status Status, config SharingConfig,
 	}
 	verified := make(map[string]native.SecretCapability, len(probed))
 	for id, answer := range probed {
-		if answer.ID == id && answer.Schema == schema && answer.VaultSecrets != nil {
-			verified[id] = *answer.VaultSecrets
+		if answer.ID == id && answer.Schema == schema && answer.VaultSecrets != nil && answer.VaultSecrets.ReaderRevision == VaultReaderRevision {
+			verified[id] = answer.VaultSecrets.SecretCapability
 		}
 	}
 	return verified, nil

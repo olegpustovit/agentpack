@@ -48,10 +48,19 @@ type Node struct {
 	Claimed bool `json:"claimed,omitempty"`
 }
 
+// VaultReaderRevision identifies the implemented record readers independently
+// of the envelope cipher version. Older staged peers read MCP records only.
+const VaultReaderRevision = 2
+
+type VaultReaderCapability struct {
+	native.SecretCapability
+	ReaderRevision uint8 `json:"reader_revision,omitempty"`
+}
+
 // PeerHello carries capabilities only on the verified tailnet /peer route.
 type PeerHello struct {
 	Node
-	VaultSecrets *native.SecretCapability `json:"vault_secrets,omitempty"`
+	VaultSecrets *VaultReaderCapability `json:"vault_secrets,omitempty"`
 }
 
 type Peer struct {

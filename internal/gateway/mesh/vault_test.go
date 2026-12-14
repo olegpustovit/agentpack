@@ -17,17 +17,18 @@ func (f vaultProbeTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 
 func TestVaultPeerHelloBindsCapabilityToProbedIdentity(t *testing.T) {
 	key := [32]byte{71, 2}
-	capability := native.MeshSecretCapability(&key, true)
+	capability := VaultReaderCapability{SecretCapability: native.MeshSecretCapability(&key, true), ReaderRevision: VaultReaderRevision}
 	peer := &Peer{ID: "approved", TailscaleIPs: []string{"100.64.10.2"}}
 	const schema = 55
 	for _, tc := range []struct {
 		name   string
 		id     string
-		reader *native.SecretCapability
+		reader *VaultReaderCapability
 		ok     bool
 	}{
 		{"current", "approved", &capability, true},
 		{"legacy", "approved", nil, true},
+		{"mcp-only", "approved", &VaultReaderCapability{SecretCapability: capability.SecretCapability}, true},
 		{"wrong identity", "different", &capability, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,7 +46,7 @@ func TestVaultPeerHelloBindsCapabilityToProbedIdentity(t *testing.T) {
 			if ok != tc.ok || ok && (got.Schema != schema || got.ID != peer.ID || (got.VaultSecrets == nil) != (tc.reader == nil)) {
 				t.Fatal("unexpected identity or vault capability acceptance")
 			}
-			if ok && got.VaultSecrets != nil && *got.VaultSecrets != capability {
+			if ok && got.VaultSecrets != nil && *got.VaultSecrets != *tc.reader {
 				t.Fatal("peer capability did not round-trip")
 			}
 		})
@@ -58,20 +59,22 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 	wrong := native.MeshSecretCapability(&[32]byte{72}, true)
 	self := &Peer{ID: "self", UserID: 1}
 	status := Status{Self: self, Peer: map[string]*Peer{}}
-	for _, id := range []string{"ready", "legacy", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "unenrolled"} {
+	for _, id := range []string{"ready", "legacy", "mcp-only", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "unenrolled"} {
 		status.Peer[id] = &Peer{ID: id, UserID: 1, Online: true, TailscaleIPs: []string{"100.64.10.2"}}
 	}
 	status.Peer["offline"].Online = false
 	status.Peer["disallowed"].UserID = 2
 	status.Peer["non-tailnet"].TailscaleIPs = []string{"127.0.0.1"}
 	probe := func(_ context.Context, peer *Peer) (Probe, bool) {
-		answer := PeerHello{Node: Node{ID: peer.ID, Schema: schema}, VaultSecrets: &local}
+		answer := PeerHello{Node: Node{ID: peer.ID, Schema: schema}, VaultSecrets: &VaultReaderCapability{SecretCapability: local, ReaderRevision: VaultReaderRevision}}
 		switch peer.ID {
 		case "ready":
 		case "legacy":
 			answer.VaultSecrets = nil
+		case "mcp-only":
+			answer.VaultSecrets.ReaderRevision = 0
 		case "wrong-key":
-			answer.VaultSecrets = &wrong
+			answer.VaultSecrets.SecretCapability = wrong
 		case "wrong-schema":
 			answer.Schema++
 		case "wrong-id":
@@ -82,7 +85,7 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 		return Probe{PeerHello: answer}, true
 	}
 	config := SharingConfig{Enabled: true}
-	enrolled := []string{"ready", "legacy", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
+	enrolled := []string{"ready", "legacy", "mcp-only", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
 	verified, err := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe)
 	if err != nil || len(verified) != 2 || verified["ready"] != local || verified["wrong-key"] != wrong {
 		t.Fatalf("unexpected verified peer set: %v", err)

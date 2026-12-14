@@ -42,7 +42,7 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 		hello := mesh.PeerHello{Node: mesh.Node{ID: self.ID, Name: self.HostName, Online: true, Version: g.options.Version, Schema: replicationVersion, Claimed: claimed}}
 		if g.options.StageVaultReadiness {
 			if capability, err := g.vaultReadCapability(); err == nil {
-				hello.VaultSecrets = &capability
+				hello.VaultSecrets = &mesh.VaultReaderCapability{SecretCapability: capability, ReaderRevision: mesh.VaultReaderRevision}
 			}
 		}
 		network.WriteJSON(w, hello)
