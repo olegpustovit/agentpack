@@ -40,8 +40,6 @@ def release_selection(tag):
     name = component.replace("/", "_")
     if name not in LIBRARIES:
         raise ValueError("unsupported native library release tag")
-    if name == "pm" and version != PM_VERSION:
-        raise ValueError(f"PM release tag must match the pinned version {PM_VERSION}")
     return name, version
 
 
