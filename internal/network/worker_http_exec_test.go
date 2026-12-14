@@ -234,7 +234,11 @@ func TestCodeModeGitIdentityIsReadForEachChatCommand(t *testing.T) {
 // A Vault variable a chat's command gets is redacted from what the command returns to the agent.
 func TestRunCommandRedactsVaultVariables(t *testing.T) {
 	env := []string{"PATH=" + os.Getenv("PATH"), "OPENAI_API_KEY=sk-synthetic-value", "OTHER=plain-value", maskedEnvMarker + "=OPENAI_API_KEY"}
-	result, err := RunCommand(t.Context(), t.TempDir(), env, ExecRequest{Cmd: "printf '%s %s' \"$OPENAI_API_KEY\" \"$OTHER\"; printf '%s' \"$OPENAI_API_KEY\" >&2"})
+	command := "printf '%s %s' \"$OPENAI_API_KEY\" \"$OTHER\"; printf '%s' \"$OPENAI_API_KEY\" >&2"
+	if runtime.GOOS == "windows" {
+		command = `[Console]::Out.Write($env:OPENAI_API_KEY + " " + $env:OTHER); [Console]::Error.Write($env:OPENAI_API_KEY)`
+	}
+	result, err := RunCommand(t.Context(), t.TempDir(), env, ExecRequest{Cmd: command})
 	if err != nil || strings.Contains(result.Output, "sk-") || !strings.Contains(result.Output, "plain-value") || result.Stdout != "[redacted] plain-value" || result.Stderr != "[redacted]" {
 		t.Fatalf("%+v %v", result, err)
 	}

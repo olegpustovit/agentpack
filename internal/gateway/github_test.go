@@ -506,11 +506,11 @@ func TestGitHubStartAddsPackagesBeforeTheAgent(t *testing.T) {
 		return info.ID, nil
 	})
 	g.options.Install = func(_ context.Context, directory, spec string, restart bool, _ string) error {
-		steps = append(steps, fmt.Sprintf("install %s %s %v", spec, directory, restart))
+		steps = append(steps, fmt.Sprintf("install %s %s %v", spec, filepath.Clean(directory), restart))
 		return nil
 	}
 	g.options.InstallMCP = func(_ context.Context, directory string, server mcp.ServerInput, restart bool) error {
-		steps = append(steps, fmt.Sprintf("mcp %s %s %v", server.Name, directory, restart))
+		steps = append(steps, fmt.Sprintf("mcp %s %s %v", server.Name, filepath.Clean(directory), restart))
 		return nil
 	}
 	// A plugin server the picked package brings reuses the saved login; one the clone already had is left alone.

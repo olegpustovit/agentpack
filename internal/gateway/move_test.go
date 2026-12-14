@@ -182,7 +182,7 @@ func TestMoveReusesCheckoutWhenSourceAliasIsUnknownLocally(t *testing.T) {
 	got, fromBundle, err := g.moveProject(t.Context(), moveOffer{
 		Origin: "git@source-only-alias:acme/tool.git", OriginKey: "github.com/acme/tool", Name: "tool",
 	}, "")
-	if err != nil || got != main || fromBundle {
+	if err != nil || filepath.Clean(got) != filepath.Clean(main) || fromBundle {
 		t.Fatalf("move reused %q, want %q (%v)", got, main, err)
 	}
 }
