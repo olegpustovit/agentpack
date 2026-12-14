@@ -13,8 +13,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/codex"
-	"github.com/olegpustovit/agentpack/internal/harness/grok"
+	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -249,11 +248,11 @@ func TestPluginRootVariableBecomesAStagedCopyOfThePluginForEveryAgent(t *testing
 	if cached := fixture.cacheEntry(lock); cached == root || strings.HasPrefix(root, cached) {
 		t.Fatalf("the server would run inside the verified cache entry %s", cached)
 	}
-	codexHome, err := codex.CurrentHome(fixture.project, "default")
+	codexHome, err := testHarness(t, harness.Codex).Root(harness.StageContext{ProjectRoot: fixture.project, Mode: mode.ImplicitEffective()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	grokHome, err := grok.StagingHome(fixture.project, "default")
+	grokHome, err := testHarness(t, harness.Grok).GenerationHome(fixture.project, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +466,7 @@ func TestSyncRemovesTheTempDirectoriesOfProjectsThatAreGone(t *testing.T) {
 	if err != nil || parent != temporary {
 		t.Fatalf("staging = %s under %s, %v", staging, parent, err)
 	}
-	homes, err := codex.ProjectHomes(fixture.project)
+	homes, err := testHarness(t, harness.Codex).ProjectTempDir(fixture.project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,11 +540,11 @@ func TestRemoteServerHeadersOAuthAndCwdReachEveryAgentThatHasThem(t *testing.T) 
 	lock := fixture.lock()
 	fixture.sync(SyncOptions{})
 
-	codexHome, err := codex.CurrentHome(fixture.project, "default")
+	codexHome, err := testHarness(t, harness.Codex).Root(harness.StageContext{ProjectRoot: fixture.project, Mode: mode.ImplicitEffective()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	grokHome, err := grok.StagingHome(fixture.project, "default")
+	grokHome, err := testHarness(t, harness.Grok).GenerationHome(fixture.project, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +619,7 @@ func TestLanguageServersReachEveryAgentThatHasASetting(t *testing.T) {
 	fixture.lock()
 	fixture.sync(SyncOptions{})
 
-	grokHome, err := grok.StagingHome(fixture.project, "default")
+	grokHome, err := testHarness(t, harness.Grok).GenerationHome(fixture.project, "default")
 	if err != nil {
 		t.Fatal(err)
 	}

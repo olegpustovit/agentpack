@@ -862,3 +862,17 @@ setup. Claude's own startup is outside the benchmark.
 | MaterializationHome | 0.436 | 0.435 |
 | CodexSetup/cold | 20.214 | 17.339 |
 | CodexSetup/warm | 0.159 | 0.154 |
+
+### Sync and staging harness registration
+
+Medians of five alternating runs of 15 iterations on Linux x86_64
+(Intel Core i9-12900K), comparing `7d1b0eca` with the registry refactor.
+Build both revisions with `CGO_ENABLED=0 go test -c ./internal/sync` and use
+the arguments from the Saved Library packages benchmark above.
+
+| Benchmark | Before (ms) | After (ms) |
+|---|---:|---:|
+| MaterializationHome | 0.447 | 0.441 |
+| CodexSetup/cold | 12.957 | 12.355 |
+| CodexSetup/warm | 0.156 | 0.160 |
+| CodexSetup/warm-packages | 6.492 | 6.251 |

@@ -17,7 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/agy"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -271,6 +271,7 @@ func selectedContent(definitionRoot, workspace string, project *manifest.Manifes
 // Agentpack's own output, not inputs. A missing root has no files.
 func walkDotAgents(root string, visit func(relative, path string, entry os.DirEntry) error) error {
 	overlay := filepath.Join(root, "plugins", paths.StagedAgentpackBundleName)
+	harnesses := registry.All()
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if os.IsNotExist(walkErr) && path == root {
 			return nil
@@ -278,11 +279,16 @@ func walkDotAgents(root string, visit func(relative, path string, entry os.DirEn
 		if walkErr != nil {
 			return walkErr
 		}
-		if path == overlay || entry.IsDir() && filepath.Dir(path) == root && strings.HasPrefix(entry.Name(), agy.OverlayTempPrefix) {
+		if path == overlay {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if entry.IsDir() && filepath.Dir(path) == root && slices.ContainsFunc(harnesses, func(candidate registry.Entry) bool {
+			return candidate.DotAgentsTempPrefix != "" && strings.HasPrefix(entry.Name(), candidate.DotAgentsTempPrefix)
+		}) {
+			return filepath.SkipDir
 		}
 		if !entry.Type().IsRegular() {
 			return nil

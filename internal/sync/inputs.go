@@ -15,7 +15,6 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/cursor"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mode"
@@ -247,12 +246,17 @@ func selectLaunchGeneration(projectRoot, modeName string, target base.Target) er
 	if target.UsesWorkspaceOverlay() {
 		return nil
 	}
-	manifest, err := cursor.OverlayManifestPath(projectRoot)
-	if err != nil {
-		return err
-	}
-	if info, err := os.Stat(manifest); err == nil && info.Size() != 0 {
-		return nil
+	for _, candidate := range registry.All() {
+		if candidate.PublishedOverlayManifest == nil {
+			continue
+		}
+		manifest, err := candidate.PublishedOverlayManifest(projectRoot)
+		if err != nil {
+			return err
+		}
+		if info, err := os.Stat(manifest); err == nil && info.Size() != 0 {
+			return nil
+		}
 	}
 	path, err := paths.LaunchSyncStatePath(projectRoot, modeName, string(target))
 	if err != nil {

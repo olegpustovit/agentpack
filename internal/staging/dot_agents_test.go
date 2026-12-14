@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
@@ -26,7 +25,10 @@ func TestStageDotAgentsLeavesNativeCodexSkillsInProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	codexRoot, _ := codex.CurrentHome(project, "default")
+	codexRoot, err := testHarness(t, harness.Codex).Root(harness.StageContext{ProjectRoot: project, Mode: mode.ImplicitEffective()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	plan, err := PlanDotAgents(dot, mode.ImplicitEffective(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/harness/claude"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -169,8 +170,12 @@ type ClaudeSkillsReport struct {
 // newer file modification time wins. dryRun reports what would change without
 // touching the filesystem.
 func ReconcileClaudeSkills(projectRoot string, dryRun bool) (ClaudeSkillsReport, error) {
+	claude, err := registry.ByTarget(harness.Claude)
+	if err != nil {
+		return ClaudeSkillsReport{}, err
+	}
 	agentsRoot := filepath.Join(paths.ProjectDotAgentsDir(projectRoot), "skills")
-	claudeRoot := filepath.Join(claude.ProjectDir(projectRoot), "skills")
+	claudeRoot := filepath.Join(projectRoot, filepath.FromSlash(claude.ProjectSkillRoot))
 
 	agentsNames, err := localSkillNames(agentsRoot)
 	if err != nil {

@@ -9,13 +9,21 @@ import (
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/agy"
-	"github.com/olegpustovit/agentpack/internal/harness/cursor"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+func testHarness(t testing.TB, target base.Target) registry.Entry {
+	t.Helper()
+	candidate, err := registry.ByTarget(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
+}
 
 func TestPlainFolderLaunchLeavesProjectFilesAbsent(t *testing.T) {
 	project, home := t.TempDir(), t.TempDir()
@@ -135,7 +143,7 @@ func TestAgyOverlayIsARealCopyThatOtherLaunchesKeep(t *testing.T) {
 	}
 	// A directory left by an interrupted copy is not a project input.
 	launch(base.Agy)
-	write(filepath.Join(project, ".agents", agy.OverlayTempPrefix+"123", "SKILL.md"), "leftover")
+	write(filepath.Join(project, ".agents", ".agentpack-bundle-123", "SKILL.md"), "leftover")
 	if !launch(base.Agy) {
 		t.Fatal("a leftover temporary directory forced a rebuild")
 	}
@@ -382,7 +390,7 @@ func TestCursorUserSkillsRefreshOnLaunch(t *testing.T) {
 		if _, skipped, err := service.SyncForLaunchOptions(context.Background(), project, SyncOptions{Target: new(base.Cursor)}); err != nil || skipped {
 			t.Fatalf("changed user skill %q: skipped=%v err=%v", body, skipped, err)
 		}
-		fake, err := cursor.StagingHome(project, "default")
+		fake, err := paths.StagingSubdir(project, "default", "cursor-home")
 		if err != nil {
 			t.Fatal(err)
 		}
