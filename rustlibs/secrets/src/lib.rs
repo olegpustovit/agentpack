@@ -15,12 +15,14 @@
 //! GitHub diagnostic redaction (op 7) takes text and a token, and returns only
 //! the text with the token and its Basic-auth form redacted.
 //! MCP environment encoding (op 8) joins an authorized name and value.
+//! MCP header JSON (op 9) encodes sorted UTF-8 name/value pairs for an authorized bridge response.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use chacha20poly1305::{aead::AeadInOut, KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use std::{cell::RefCell, ffi::c_void, ptr, slice};
 
+mod mcp_headers;
 mod redact;
 
 const KEY_LEN: usize = 32;
@@ -44,7 +46,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0b1_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env.
+    info.caps = 0b11_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env, MCP header JSON.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -79,6 +81,7 @@ pub unsafe extern "C" fn libap_secrets_call(
         3 => 4,
         4 => 3,
         5 => 1,
+        9 => nin,
         _ => return ERR_UNSUPPORTED,
     };
     if nout != 1 || out.is_null() {
@@ -91,10 +94,20 @@ pub unsafe extern "C" fn libap_secrets_call(
         });
         &mut *out
     };
-    if h.is_null() || nin != input_count || inn.is_null() {
+    if h.is_null()
+        || nin != input_count
+        || inn.is_null()
+        || nin > isize::MAX as usize / size_of::<ApBuf>()
+    {
         return ERR_FAILED;
     }
     let inputs = unsafe { slice::from_raw_parts(inn, nin) };
+    if op == 9 {
+        let Some(output) = (unsafe { mcp_headers::encode(inputs) }) else {
+            return ERR_FAILED;
+        };
+        return write_output(out, output);
+    }
     let Some(payload) = (unsafe { bytes(&inputs[0]) }) else {
         return ERR_FAILED;
     };

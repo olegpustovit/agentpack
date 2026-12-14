@@ -509,7 +509,8 @@ func checkStaticMCPBridge(t *testing.T, setup func(*Gateway)) {
 	var created struct {
 		ID string `json:"id"`
 	}
-	localCall(t, home, http.MethodPost, "/api/mcp/credentials", map[string]any{"kind": "header", "url": "https://pat.example.com/mcp", "values": map[string]string{"Authorization": "Bearer ghp_secret"}}, &created)
+	values := map[string]string{"x-Fixture": "a\t<&>\"\\🦀", "Authorization": "Bearer ghp_secret"}
+	localCall(t, home, http.MethodPost, "/api/mcp/credentials", map[string]any{"kind": "header", "url": "https://pat.example.com/mcp", "values": values}, &created)
 	assertSealed(created.ID, "ghp_secret")
 	var list struct {
 		Credentials []MCPCredentialInfo `json:"credentials"`
@@ -533,6 +534,14 @@ func checkStaticMCPBridge(t *testing.T, setup func(*Gateway)) {
 	if bridgeAuthorization(secret) != "Bearer ghp_secret" {
 		t.Fatalf("local secret %+v", secret)
 	}
+	var headerWire struct {
+		Headers json.RawMessage
+	}
+	localCall(t, home, http.MethodGet, "/api/mcp/credentials/"+created.ID+"/secret", nil, &headerWire)
+	wantHeaderWire, err := json.Marshal(values)
+	if err != nil || !bytes.Equal(headerWire.Headers, wantHeaderWire) {
+		t.Fatalf("static header JSON differed from Go: %v", err)
+	}
 	// Saving the same URL again replaces it in place, keeping the ID staging refers to.
 	localCall(t, home, http.MethodPost, "/api/mcp/credentials", map[string]any{"kind": "header", "url": "https://PAT.example.com/mcp/", "values": map[string]string{"Authorization": "Bearer ghp_new"}}, &created)
 	localCall(t, home, http.MethodGet, "/api/mcp/credentials", nil, &list)
@@ -555,6 +564,49 @@ func checkStaticMCPBridge(t *testing.T, setup func(*Gateway)) {
 	browser := browserRequest(t, g.Handler(), g.origin.String(), "fixture-owner-browser", http.MethodGet, path, nil)
 	if browser.Code != http.StatusForbidden || strings.Contains(browser.Body.String(), envValue) {
 		t.Fatal("browser received a bridge environment")
+	}
+}
+
+func TestMCPStaticBridgeHeaderHTTP(t *testing.T) {
+	g, home := startCredentialGateway(t)
+	const valid = "one\ttwo <&>🦀"
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("X-Fixture") != valid {
+			t.Error("provider received a different header")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer provider.Close()
+	for _, value := range []string{valid, "fixture\x00", "fixture\r\nX-Injected: synthetic"} {
+		id, err := g.saveMCPCredential(t.Context(), mcpCredential{
+			Account: testBrowserEmail, Kind: mcp.CredentialHeader, Match: provider.URL, Label: "Fixture HTTP",
+			State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected,
+				Headers: native.NewMCPBridgeHeaders(map[string]string{"x-fixture": value})},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, provider.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := bridgeTransport{credential: &bridgeCredential{home: home, id: id}, base: provider.Client().Transport}
+		response, err := transport.RoundTrip(request)
+		if response != nil {
+			response.Body.Close()
+		}
+		if value == valid {
+			if err != nil || response.StatusCode != http.StatusNoContent {
+				t.Fatalf("valid static header: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "invalid header field value") || strings.Contains(err.Error(), "synthetic") {
+			t.Fatalf("legacy control value changed HTTP rejection: %v", err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("provider received %d requests, want one", calls.Load())
 	}
 }
 

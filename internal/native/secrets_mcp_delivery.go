@@ -25,6 +25,26 @@ func (h MCPBridgeHeaders) MarshalJSON() ([]byte, error) { return json.Marshal(h.
 
 func (h *MCPBridgeHeaders) UnmarshalJSON(body []byte) error { return json.Unmarshal(body, &h.values) }
 
+// DeliveryJSON encodes a static header object after bridge authorization.
+func (h MCPBridgeHeaders) DeliveryJSON() (json.RawMessage, error) {
+	return InstalledSecretCodec().mcpHeaderJSON(h)
+}
+
+func (c SecretCodec) mcpHeaderJSON(h MCPBridgeHeaders) ([]byte, error) {
+	if c.mcpHeaders != nil && !h.IsZero() {
+		data, err := c.mcpHeaders(h)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) == 0 || data[0] != '{' || !json.Valid(data) {
+			clear(data)
+			return nil, errors.New("invalid libap_secrets MCP header output")
+		}
+		return data, nil
+	}
+	return h.MarshalJSON()
+}
+
 func (h MCPBridgeHeaders) Apply(target http.Header) {
 	for key, value := range h.values {
 		target.Set(key, value)

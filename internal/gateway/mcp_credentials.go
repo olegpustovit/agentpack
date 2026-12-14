@@ -92,6 +92,23 @@ type mcpBridgeSecret struct {
 	ConnectURL string                  `json:"connect_url"`
 }
 
+func writeMCPBridgeSecret(w http.ResponseWriter, r *http.Request, secret mcpBridgeSecret) {
+	if secret.Kind != mcp.CredentialHeader || secret.Headers.IsZero() {
+		network.WriteJSON(w, secret)
+		return
+	}
+	headers, err := secret.Headers.DeliveryJSON()
+	if err != nil {
+		credentialFailure(w, r, err)
+		return
+	}
+	defer clear(headers)
+	network.WriteJSON(w, struct {
+		mcpBridgeSecret
+		Headers json.RawMessage `json:"headers"`
+	}{secret, headers})
+}
+
 type mcpBroker struct {
 	mu      sync.Mutex
 	indexMu sync.Mutex
@@ -902,7 +919,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			credentialFailure(w, r, err)
 			return
 		}
-		network.WriteJSON(w, secret)
+		writeMCPBridgeSecret(w, r, secret)
 	})
 	// A session worker asks what to put in its agent's environment. The route is cli-only: values
 	// never go to a peer, a browser or an MCP client.
@@ -958,7 +975,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			credentialFailure(w, r, err)
 			return
 		}
-		network.WriteJSON(w, secret)
+		writeMCPBridgeSecret(w, r, secret)
 	})
 	g.registerMCPOAuth(mux)
 }

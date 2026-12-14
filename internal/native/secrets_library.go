@@ -8,7 +8,9 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -158,6 +160,41 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 	if info.caps&16 != 0 {
 		codec.mcpEnvironment = func(name, value string) (string, error) {
 			return joinText(secretMCPEnvironment, name, value, len(name), "libap_secrets MCP environment operation failed")
+		}
+	}
+	if info.caps&32 != 0 {
+		codec.mcpHeaders = func(headers MCPBridgeHeaders) ([]byte, error) {
+			const failure = "libap_secrets MCP header operation failed"
+			if len(headers.values) > (math.MaxInt-2)/6 {
+				return nil, errors.New(failure)
+			}
+			buffers := make([]apBuf, 0, 2*len(headers.values))
+			maxOutput := 2 + 6*len(headers.values)
+			for _, name := range slices.Sorted(headers.Names()) {
+				for _, input := range [...]string{name, headers.values[name]} {
+					// Stored JSON decodes to UTF-8. Go owns replacement for other inputs.
+					if !utf8.ValidString(input) {
+						return headers.MarshalJSON()
+					}
+					if len(input) > (math.MaxInt-maxOutput)/6 {
+						return nil, errors.New(failure)
+					}
+					maxOutput += 6 * len(input)
+					buffers = append(buffers, apBuf{ptr: unsafe.StringData(input), len: uintptr(len(input))})
+				}
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretMCPHeaders, unsafe.SliceData(buffers), uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(buffers)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.ptr == nil || out.len < 2 || out.len > uintptr(maxOutput) {
+				return nil, errors.New(failure)
+			}
+			return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), nil
 		}
 	}
 	if info.caps&8 != 0 {

@@ -74,14 +74,21 @@ MCP process environment encoding uses ABI v1 operation 8 (capability bit 4).
 After bridge or Code Mode authorization, Rust joins each static name and value
 into one process environment entry. Installed pins without op 8 and forced Go
 use the original concatenation. An advertised operation failure stops the
-launch. Legacy record JSON and bridge wire JSON stay in Go. Go still holds the
-selected values for wire delivery and Code Mode masking, and exec receives the
-encoded environment through Go.
+launch. Legacy record JSON and environment bridge JSON stay in Go. Go still
+holds the selected values for wire delivery and Code Mode masking, and exec
+receives the encoded environment through Go.
 
-The Secrets source-build release gate requires ops 6 through 8. It checks both the
+Static MCP header JSON uses ABI v1 operation 9 (capability bit 5) after bridge
+authorization. Go passes sorted UTF-8 name/value pairs and Rust emits the same
+JSON object as Go, including control and HTML escapes. Non-UTF-8 input, installed
+pins without op 9, and forced Go use the existing encoder. An advertised operation
+failure fails delivery. Go still decodes stored records, assembles the response,
+and supplies plaintext to the HTTP transport and Code Mode redaction. The HTTP
+transport retains its existing field validation at dispatch.
+
+The Secrets source-build release gate requires ops 6 through 9. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-the AGENTPACK_TEST_SECRETS_REQUIRE_OP6, AGENTPACK_TEST_SECRETS_REQUIRE_OP7, and
-AGENTPACK_TEST_SECRETS_REQUIRE_OP8 variables to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP9 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 

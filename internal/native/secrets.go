@@ -18,6 +18,7 @@ const (
 	secretOAuthAuthorization = 6
 	secretGitHubRedaction    = 7
 	secretMCPEnvironment     = 8
+	secretMCPHeaders         = 9
 	secretFormatVersion      = 1
 	secretHeaderSize         = 1 + 16
 )
@@ -38,6 +39,7 @@ type SecretCodec struct {
 	oauthAuthorization func(kind, access string) (string, error)
 	githubRedaction    func(value, token string) (string, error)
 	mcpEnvironment     func(name, value string) (string, error)
+	mcpHeaders         func(MCPBridgeHeaders) ([]byte, error)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.

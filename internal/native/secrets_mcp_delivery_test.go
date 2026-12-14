@@ -3,6 +3,7 @@ package native
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -16,6 +17,46 @@ func oauthDeliveryAuthorization(view OAuthDelivery) string {
 
 func TestGoOAuthDelivery(t *testing.T) {
 	checkOAuthDelivery(t, SecretCodec{})
+}
+
+func TestGoMCPHeaderJSON(t *testing.T) {
+	checkMCPHeaderJSON(t, SecretCodec{})
+}
+
+func checkMCPHeaderJSON(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	ascii := make([]byte, 128)
+	for i := range ascii {
+		ascii[i] = byte(i)
+	}
+	for _, values := range []map[string]string{nil, {}, {
+		"z-Token": "a\t<&>\"\\\u2028\u2029🦀�\r\n\x00",
+		"A-First": "",
+		"X-Bytes": string(ascii),
+	}, {"X-Invalid": "\xff\xe2\x82Z"}} {
+		headers := NewMCPBridgeHeaders(values)
+		got, err := codec.mcpHeaderJSON(headers)
+		want, wantErr := json.Marshal(values)
+		if err != nil || wantErr != nil {
+			t.Fatalf("encode synthetic header JSON: native=%v Go=%v", err, wantErr)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("synthetic header JSON differed from Go:\nnative %q\nGo     %q", got, want)
+		}
+	}
+}
+
+func TestMCPHeaderJSONFailsClosed(t *testing.T) {
+	failure := errors.New("fixture operation failed")
+	headers := NewMCPBridgeHeaders(map[string]string{"X-Test": "fixture-value"})
+	codec := SecretCodec{mcpHeaders: func(MCPBridgeHeaders) ([]byte, error) { return nil, failure }}
+	if got, err := codec.mcpHeaderJSON(headers); got != nil || !errors.Is(err, failure) {
+		t.Fatal("native failure fell back to serializing the header in Go")
+	}
+	codec.mcpHeaders = func(MCPBridgeHeaders) ([]byte, error) { return []byte("{broken}"), nil }
+	if got, err := codec.mcpHeaderJSON(headers); got != nil || err == nil {
+		t.Fatal("malformed native output reached the bridge")
+	}
 }
 
 func checkOAuthDelivery(t *testing.T, codec SecretCodec) {

@@ -17,9 +17,10 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	requireOAuthAuthorization := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP6") == "1"
 	requireGitHubRedaction := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP7") == "1"
 	requireMCPEnvironment := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP8") == "1"
+	requireMCPHeaders := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP9") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
-		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment {
+		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders {
 			t.Fatal("strict qualification requires a candidate libap_secrets")
 		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
@@ -85,6 +86,13 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		checkMCPProcessEnvironment(t, native)
 	})
+	t.Run("MCP static header JSON", func(t *testing.T) {
+		t.Logf("native MCP header JSON = %t", native.mcpHeaders != nil)
+		if requireMCPHeaders && native.mcpHeaders == nil {
+			t.Fatal("candidate libap_secrets lacks MCP header op 9")
+		}
+		checkMCPHeaderJSON(t, native)
+	})
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
 	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
 	t.Run("native agent sign-in and Go delivery", func(t *testing.T) { checkAgentSignInDelivery(t, native, SecretCodec{}) })
@@ -117,7 +125,7 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.call != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil {
+		if rollback.call != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
@@ -132,6 +140,8 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		checkGitHubRedaction(t, rollback)
 		checkMCPProcessEnvironment(t, loaded)
 		checkMCPProcessEnvironment(t, rollback)
+		checkMCPHeaderJSON(t, loaded)
+		checkMCPHeaderJSON(t, rollback)
 	})
 }
 

@@ -118,12 +118,13 @@ fn seals_and_authenticates_with_zero_allocations_after_warmup() {
     assert_eq!(status, ERR_OK);
     assert!(empty_opened.ptr.is_null());
     assert_eq!(empty_opened.len, 0);
-    assert_eq!(call(handle, 9, &[]).0, ERR_UNSUPPORTED);
+    assert_eq!(call(handle, u32::MAX, &[]).0, ERR_UNSUPPORTED);
     unsafe { libap_secrets_free(empty_sealed) };
     libap_secrets_close(handle);
     extracts_only_the_keychain_modification_timestamp();
     formats_oauth_authorization();
     redacts_github_diagnostics();
+    encodes_authorized_static_header_json();
 }
 
 fn extracts_only_the_keychain_modification_timestamp() {
@@ -193,6 +194,43 @@ fn formats_oauth_authorization() {
     assert_eq!(bytes(&out), b"Bearer ");
     unsafe { libap_secrets_free(out) };
     assert_eq!(call(handle, 6, &[descriptor(access)]).0, ERR_FAILED);
+    libap_secrets_close(handle);
+}
+
+fn encodes_authorized_static_header_json() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let inputs = [
+        descriptor(b"A-First"),
+        descriptor(b""),
+        descriptor(b"x-fixture"),
+        descriptor("a\t\r\n\x00<&>\"\\\u{2028}🦀Z".as_bytes()),
+    ];
+    let expected =
+        r#"{"A-First":"","x-fixture":"a\t\r\n\u0000\u003c\u0026\u003e\"\\\u2028🦀Z"}"#.as_bytes();
+    for warm in [false, true] {
+        let before = libap_secrets_alloc_count();
+        let (status, out) = call(handle, 9, &inputs);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), expected);
+        if warm {
+            assert_eq!(libap_secrets_alloc_count(), before);
+        }
+        unsafe { libap_secrets_free(out) };
+    }
+    let invalid = ApBuf {
+        ptr: ptr::null_mut(),
+        len: 1,
+    };
+    assert_eq!(
+        call(handle, 9, &[descriptor(b"X-Fixture"), invalid]).0,
+        ERR_FAILED
+    );
+    assert_eq!(call(handle, 9, &inputs[..3]).0, ERR_FAILED);
+    assert_eq!(
+        call(handle, 9, &[descriptor(b"X-Fixture"), descriptor(b"\xff")]).0,
+        ERR_FAILED
+    );
     libap_secrets_close(handle);
 }
 
