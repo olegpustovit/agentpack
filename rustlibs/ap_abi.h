@@ -21,9 +21,9 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–21 introduced minor
-   revisions 1–18 respectively. Op 10 is advertised only on Linux and op 21
-   only on Unix.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–22 introduced minor
+   revisions 1–19 respectively. Op 10 is advertised only on Linux, op 21
+   only on Unix, and op 22 only on Windows.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -101,7 +101,11 @@ typedef struct {
            21 materialize_linked_marketplace (same inputs and outputs as op 20.
               Follows relative POSIX links within the catalog, skipping dangling
               links and directory cycles. Defers paths crossing the catalog root,
-              other unsupported links, and over-budget walks before copying).
+              other unsupported links, and over-budget walks before copying),
+           22 materialize_windows_links (same inputs and outputs as op 20.
+              Follows relative Windows file and directory symlinks with ordinary
+              path components. Defers junctions, absolute and volume-relative
+              targets, unsupported lexical paths, and other reparse points before copying).
    PM capability bit 32 advertises Windows executable streams for tree digest,
    verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points

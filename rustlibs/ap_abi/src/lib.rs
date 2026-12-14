@@ -25,6 +25,7 @@ pub const OP_PM_PREPARE_TREE: u32 = 18;
 pub const OP_PM_PREPARE_PROJECT_TREE: u32 = 19;
 pub const OP_PM_MATERIALIZE_MARKETPLACE: u32 = 20;
 pub const OP_PM_MATERIALIZE_LINKED_MARKETPLACE: u32 = 21;
+pub const OP_PM_MATERIALIZE_WINDOWS_LINKS: u32 = 22;
 
 #[repr(C)]
 pub struct ApBuf {

@@ -42,10 +42,10 @@ pub fn materialize_marketplace(
     materialize(root, destination, sources, false)
 }
 
-/// Materializes validated providers, following contained relative POSIX links.
+/// Materializes validated providers, following supported contained relative links.
 /// Dangling links and directory cycles are skipped. The ownership, write error
 /// and fallback contracts are the same as for materialize_marketplace.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn materialize_linked_marketplace(
     root: &Path,
     destination: &Path,
@@ -78,7 +78,7 @@ fn materialize(
 
     let mut plan = Vec::new();
     let mut pending = Vec::new();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let mut ancestors = Vec::new();
     for source in sources {
         let mut path = root.clone();
@@ -86,7 +86,9 @@ fn materialize(
             let Component::Normal(name) = component else {
                 return Err(Unsupported);
             };
-            if cfg!(windows) && name.as_encoded_bytes().contains(&b':') {
+            if cfg!(windows)
+                && (name.as_encoded_bytes().contains(&b':') || follow_links && !windows_name(name))
+            {
                 return Err(Unsupported);
             }
             path.push(name);
@@ -116,10 +118,22 @@ fn materialize(
             let file_mode = if meta.is_file() {
                 Some(copy_mode(&source, &meta)?)
             } else {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if follow_links {
-                    use std::os::unix::fs::MetadataExt;
-                    let identity = (meta.dev(), meta.ino());
+                    #[cfg(unix)]
+                    let identity = {
+                        use std::os::unix::fs::MetadataExt;
+                        (meta.dev(), meta.ino())
+                    };
+                    #[cfg(windows)]
+                    let identity = {
+                        // Canonical Windows paths normalize directory case and short names.
+                        let canonical = source.canonicalize().map_err(|_| Unsupported)?;
+                        if !canonical.starts_with(&root) {
+                            return Err(Unsupported);
+                        }
+                        canonical
+                    };
                     ancestors.truncate(depth);
                     if ancestors.contains(&identity) {
                         continue;
@@ -127,6 +141,14 @@ fn materialize(
                     ancestors.push(identity);
                 }
                 let mut children = fs::read_dir(&source)?.collect::<Result<Vec<_>, _>>()?;
+                if cfg!(windows)
+                    && follow_links
+                    && children
+                        .iter()
+                        .any(|child| !windows_name(&child.file_name()))
+                {
+                    return Err(Unsupported);
+                }
                 children.sort_by_cached_key(fs::DirEntry::file_name);
                 pending.extend(children.into_iter().rev().map(|child| {
                     (
@@ -211,12 +233,25 @@ fn resolve_link(
                 return Err(Unsupported);
             }
             walk.links += 1;
-            let target = fs::read_link(&candidate)?;
+            if cfg!(windows) && !meta.is_symlink() {
+                return Err(Unsupported);
+            }
+            let target = fs::read_link(&candidate).map_err(|error| {
+                if cfg!(windows) {
+                    Unsupported
+                } else {
+                    error.into()
+                }
+            })?;
             let bytes = target.as_os_str().as_encoded_bytes();
             if bytes.is_empty() {
                 return Err(Unsupported);
             }
-            if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
+            if cfg!(windows) {
+                if !windows_relative_target(&target) {
+                    return Err(Unsupported);
+                }
+            } else if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
                 // Path components discard terminal separators that require a directory.
                 pending.push(OsString::from("."));
             }
@@ -238,4 +273,67 @@ fn resolve_link(
     }
     let meta = fs::symlink_metadata(&directory)?;
     Ok(Some((directory, meta)))
+}
+
+fn windows_relative_target(target: &Path) -> bool {
+    let mut leading = true;
+    for component in target.components() {
+        match component {
+            Component::Normal(name) if windows_name(name) => leading = false,
+            Component::CurDir => (),
+            Component::ParentDir if leading => (),
+            // Windows collapses name/.. before opening name. Leave those paths to Go.
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn windows_name(name: &std::ffi::OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    if bytes.is_empty()
+        || bytes.starts_with(b" ")
+        || bytes.ends_with(b" ")
+        || bytes.ends_with(b".")
+        || bytes
+            .iter()
+            .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.' | b' '))
+    {
+        return false;
+    }
+    let stem = bytes
+        .split(|&byte| matches!(byte, b'.' | b' '))
+        .next()
+        .unwrap_or_default();
+    ![b"CON", b"PRN", b"AUX", b"NUL"]
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(*reserved))
+        && !(stem.len() == 4
+            && stem[3].is_ascii_digit()
+            && (stem[..3].eq_ignore_ascii_case(b"COM") || stem[..3].eq_ignore_ascii_case(b"LPT")))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_links_require_plain_relative_components() {
+    for path in [
+        r"..\assets\readme.txt",
+        r".\assets\",
+        r"assets\.",
+        r"docs\my notes.txt",
+    ] {
+        assert!(windows_relative_target(Path::new(path)), "{path}");
+    }
+    for path in [
+        r"C:assets",
+        r"C:\assets",
+        r"\assets",
+        r"\\?\C:\assets",
+        r"missing\..\assets",
+        r"note.txt:stream",
+        r"dir.\file",
+        r"CoM1.txt",
+    ] {
+        assert!(!windows_relative_target(Path::new(path)), "{path}");
+    }
 }

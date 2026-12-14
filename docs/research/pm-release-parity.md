@@ -481,3 +481,41 @@ The dependency gate and local type checks for both macOS targets and Windows
 GNU passed. The Linux releases used at most glibc 2.14 on amd64 and 2.17 on
 ARM64. The warm allocation gate and native runtime checks outside Linux amd64
 remain open, along with Windows linked trees and host-side decoding.
+
+## Windows linked marketplace providers
+
+The candidate based on `c828ca04` adds Windows PM ABI op 22 in minor revision
+1.19. The Rust SDK accepts contained relative file and directory symlinks with
+ordinary Windows path components. The caller still owns catalogue validation,
+exclusive scratch, normalization and promotion. Rust plans the entire overlay
+before writes and defers junctions, other reparse points, and ambiguous path
+forms to Go. The Go caller also tries op 20 for ordinary trees when op 22
+returns unsupported. Older libraries retain their existing capability fallback.
+
+The Windows AMD64 MSVC release suite passed 15 Rust tests. A cgo-free Go test
+binary then ran the full cache suite with the candidate, plus strict marketplace
+fixtures with the candidate, official PM 0.1.2, and forced Go. The direct
+capability probe required op 22 to claim the linked fixture. The prepared
+cache digest and executable markers matched forced Go across nested file and
+directory links, directory aliases, a dangling target, and an ancestor cycle.
+The direct ABI fixture rejected drive-relative and absolute provider paths,
+escape-and-return links, and a real NTFS junction without writing scratch.
+The Go fallback also refused the junction and preserved the catalogue. A
+self-directory cycle hit a panic in Go 1.27.3's Windows root walk during
+qualification, so digest parity for that case remains open.
+
+On Windows, run the marketplace fixture with
+`AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native` and `AGENTPACK_LIB_PM` pointing to
+the candidate DLL, then repeat with `AGENTPACK_TEST_PM_LINKED_MARKETPLACE=fallback`
+and the official DLL. Repeat with `AGENTPACK_IMPL_PM=go` to force Go. Each lane
+uses `go test -count=1 -v ./internal/cache -run "^TestMarketplace"`. The Windows
+runner must be able to create file and directory symlinks for strict coverage.
+
+The MSVC allocation probe called op 22 on a provider reaching twelve assets
+through one directory alias and one file alias. The first call and all four
+repeats used 501 Rust allocations each. The warm allocation gate remains open.
+Linux amd64 also passed the affected Go suites with candidate-native PM,
+official PM 0.1.2, and forced Go, plus the Rust PM suite and dependency gate.
+The candidate's Windows linked runtime was qualified in unique D: scratch
+with two MSVC build jobs. C: had 19.47 GiB free when the scratch was removed
+and the runner was handed to Harness.

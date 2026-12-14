@@ -10,7 +10,7 @@ mod staging;
 mod tree;
 
 pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use marketplace::materialize_linked_marketplace;
 pub use marketplace::{materialize_marketplace, MarketplaceError};
 pub use prepare::{
@@ -23,9 +23,10 @@ use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
     OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS, OP_PM_MANIFEST_STUBS, OP_PM_MATERIALIZE_LINKED_MARKETPLACE,
-    OP_PM_MATERIALIZE_MARKETPLACE, OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE,
-    OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
-    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_MATERIALIZE_MARKETPLACE, OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_PREPARE_PROJECT_TREE,
+    OP_PM_PREPARE_TREE, OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE,
+    OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
+    OP_PM_STAGE_SNAPSHOT,
 };
 pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
 use std::{ffi::c_void, path::Path, ptr, slice};
@@ -35,11 +36,16 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_MATERIALIZE_LINKED_MARKETPLACE - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_MATERIALIZE_WINDOWS_LINKS - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_MATERIALIZE_LINKED_MARKETPLACE) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_MATERIALIZE_WINDOWS_LINKS) - 1)
+    & !(if cfg!(windows) {
+        0
+    } else {
+        1 << (OP_PM_MATERIALIZE_WINDOWS_LINKS - 1)
+    })
     & !(if cfg!(unix) {
         0
     } else {
@@ -118,6 +124,7 @@ pub unsafe extern "C" fn ap_pm_call(
             (3, 1)
         }
         OP_PM_MATERIALIZE_LINKED_MARKETPLACE if cfg!(unix) => (3, 1),
+        OP_PM_MATERIALIZE_WINDOWS_LINKS if cfg!(windows) => (3, 1),
         OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
         OP_PM_RESOLVE_EDGE
         | OP_PM_ARCHIVE_ENTRY
@@ -292,7 +299,9 @@ pub unsafe extern "C" fn ap_pm_call(
     };
     if matches!(
         op,
-        OP_PM_MATERIALIZE_MARKETPLACE | OP_PM_MATERIALIZE_LINKED_MARKETPLACE
+        OP_PM_MATERIALIZE_MARKETPLACE
+            | OP_PM_MATERIALIZE_LINKED_MARKETPLACE
+            | OP_PM_MATERIALIZE_WINDOWS_LINKS
     ) {
         let Some(destination) = (unsafe { bytes(&input[1]) }).and_then(path_bytes) else {
             return ERR_FAILED;
@@ -308,8 +317,8 @@ pub unsafe extern "C" fn ap_pm_call(
             return ERR_UNSUPPORTED;
         };
         let materialize = materialize_marketplace;
-        #[cfg(unix)]
-        let materialize = if op == OP_PM_MATERIALIZE_LINKED_MARKETPLACE {
+        #[cfg(any(unix, windows))]
+        let materialize = if op != OP_PM_MATERIALIZE_MARKETPLACE {
             materialize_linked_marketplace
         } else {
             materialize

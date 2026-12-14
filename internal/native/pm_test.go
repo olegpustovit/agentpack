@@ -108,15 +108,17 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	caps := uint64(1<<pmOpMaterializeLinkedMarketplace) - 1
+	caps := uint64(1<<pmOpMaterializeWindowsLinks) - 1
 	if runtime.GOOS != "linux" {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
 	if runtime.GOOS == "windows" {
 		caps &^= 1 << (pmOpMaterializeLinkedMarketplace - 1)
 		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
+	} else {
+		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmOpMaterializeLinkedMarketplace-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmOpMaterializeWindowsLinks-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 

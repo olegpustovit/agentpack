@@ -2,11 +2,13 @@ package cache
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/native"
@@ -110,9 +112,6 @@ func TestMarketplaceMergesProvidersInDeterministicPriority(t *testing.T) {
 }
 
 func TestMarketplaceLinkedAssetsParity(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires POSIX links")
-	}
 	seed := func(t *testing.T) string {
 		root := t.TempDir()
 		provider := filepath.Join(root, "demo")
@@ -124,12 +123,11 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for link, target := range map[string]string{
-			"assets": "../assets/", "alias": "../assets/.", "script.sh": "assets/script.sh", "cycle": ".", "dangling": "../missing",
+			"assets": "../assets/", "alias": "../assets/.", "script.sh": "assets/script.sh", "dangling": "../missing",
 		} {
-			if err := os.Symlink(target, filepath.Join(provider, link)); err != nil {
-				t.Fatal(err)
-			}
+			marketplaceTestLink(t, target, filepath.Join(provider, link))
 		}
+		marketplaceTestLink(t, "../demo", filepath.Join(root, "assets", "cycle"))
 		return root
 	}
 	root := seed(t)
@@ -172,11 +170,16 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 		t.Fatalf("normalized marketplace digest = %s, want %s", got, expected)
 	}
 	for _, relative := range []string{"assets/script.sh", "alias/script.sh", "script.sh"} {
-		if info, err := os.Lstat(filepath.Join(root, relative)); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+		path := filepath.Join(root, relative)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("materialized %s = %v (error %v)", relative, info, err)
 		}
+		if executable, err := paths.PackageExecutable(path, info.Mode()); err != nil || !executable {
+			t.Fatalf("materialized %s executable = %v (error %v)", relative, executable, err)
+		}
 	}
-	for _, name := range []string{"cycle", "dangling"} {
+	for _, name := range []string{"assets/cycle", "alias/cycle", "dangling"} {
 		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s should be skipped, got %v", name, err)
 		}
@@ -184,21 +187,14 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 }
 
 func TestMarketplaceRefusesLinksLeavingCatalog(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires POSIX links")
-	}
 	parent := t.TempDir()
 	root := filepath.Join(parent, "catalog")
 	provider := filepath.Join(root, "demo")
 	writePlugin(t, provider, "claude", "demo")
 	writeTestFile(t, filepath.Join(root, ".claude-plugin/marketplace.json"), `{"plugins":[{"name":"demo","source":"./demo"}]}`)
 	writeTestFile(t, filepath.Join(provider, "kept.txt"), "in the catalog")
-	if err := os.Symlink("catalog/demo/kept.txt", filepath.Join(parent, "return-to-catalog")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../../return-to-catalog", filepath.Join(provider, "link")); err != nil {
-		t.Fatal(err)
-	}
+	marketplaceTestLink(t, "catalog/demo/kept.txt", filepath.Join(parent, "return-to-catalog"))
+	marketplaceTestLink(t, "../../return-to-catalog", filepath.Join(provider, "link"))
 	destination := t.TempDir()
 	if handled, err := native.MaterializeMarketplace(root, destination, []string{"demo"}); handled || err != nil {
 		t.Fatalf("escape: handled=%v, error=%v", handled, err)
@@ -208,6 +204,16 @@ func TestMarketplaceRefusesLinksLeavingCatalog(t *testing.T) {
 	}
 	if ok, err := materializeSinglePluginMarketplace(root); ok || err == nil || !hasMarketplaceManifest(root) {
 		t.Fatalf("escape materialized or altered the catalog: %v, %v", ok, err)
+	}
+}
+
+func marketplaceTestLink(t testing.TB, target, link string) {
+	t.Helper()
+	if err := os.Symlink(filepath.FromSlash(target), link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) && os.Getenv("AGENTPACK_TEST_PM_LINKED_MARKETPLACE") == "" {
+			t.Skip("directory does not permit Windows symlinks")
+		}
+		t.Fatal(err)
 	}
 }
 
@@ -224,9 +230,6 @@ func BenchmarkMarketplaceMaterialization(b *testing.B) {
 	}
 	for _, variant := range []string{"ordinary", "linked"} {
 		b.Run(variant, func(b *testing.B) {
-			if variant == "linked" && runtime.GOOS == "windows" {
-				b.Skip("requires POSIX links")
-			}
 			root := filepath.Join(b.TempDir(), "marketplace")
 			for b.Loop() {
 				b.StopTimer()
@@ -235,9 +238,7 @@ func BenchmarkMarketplaceMaterialization(b *testing.B) {
 				}
 				fillPrepareFixture(b, root, files)
 				if variant == "linked" {
-					if err := os.Symlink("skills/demo", filepath.Join(root, "claude", "manual")); err != nil {
-						b.Fatal(err)
-					}
+					marketplaceTestLink(b, "skills/demo", filepath.Join(root, "claude", "manual"))
 				}
 				b.StartTimer()
 				if ok, err := materializeSinglePluginMarketplace(root); err != nil || !ok {

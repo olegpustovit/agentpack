@@ -41,6 +41,7 @@ const (
 	pmOpPrepareProjectTree           = 19
 	pmOpMaterializeMarketplace       = 20
 	pmOpMaterializeLinkedMarketplace = 21
+	pmOpMaterializeWindowsLinks      = 22
 	pmOK                             = 0
 	pmUnsupported                    = 1
 	pmMismatch                       = 3
@@ -151,8 +152,15 @@ func MaterializeMarketplace(root, destination string, sources []string) (bool, e
 	if pm.info.caps&(1<<(pmOpMaterializeLinkedMarketplace-1)) != 0 {
 		op = pmOpMaterializeLinkedMarketplace
 	}
+	if pm.info.caps&(1<<(pmOpMaterializeWindowsLinks-1)) != 0 {
+		op = pmOpMaterializeWindowsLinks
+	}
 	var output apBuf
-	status, err := pm.invoke(op, &output, []byte(root), []byte(destination), []byte(strings.Join(sources, "\x00")))
+	inputs := [][]byte{[]byte(root), []byte(destination), []byte(strings.Join(sources, "\x00"))}
+	status, err := pm.invoke(op, &output, inputs...)
+	if op == pmOpMaterializeWindowsLinks && err == nil && status == pmUnsupported && output.ptr == nil && output.len == 0 {
+		status, err = pm.invoke(pmOpMaterializeMarketplace, &output, inputs...)
+	}
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
