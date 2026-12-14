@@ -219,6 +219,114 @@ func TestNativeApplyBatchTransaction(t *testing.T) {
 	}
 }
 
+func TestNativeApplyPathUsesTypedDatabaseOperations(t *testing.T) {
+	lib := stateDBLibrary()
+	if lib == nil || !lib.emptyOriginPage {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_APPLY_PATH") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native empty origin page probe")
+		}
+		t.Skip("native empty origin page probe unavailable")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	ctx := t.Context()
+	source, receiver := originStore(t, "source"), originStore(t, "receiver")
+	executeSQL(t, source, "INSERT INTO mesh_settings VALUES ('typed-apply','remote')")
+	site, err := source.SiteID(ctx)
+	crewOK(t, err)
+	page, next, err := source.Replicator().Changes(ctx, 0, nil, 1<<20)
+	crewOK(t, err)
+	if len(page) == 0 || next < 1 {
+		t.Fatal("source emitted no changes")
+	}
+
+	// Observe both pools at the ABI boundary, after connection setup.
+	var operations map[uint32]int
+	checked := *lib
+	checked.call = func(h uintptr, op uint32, in *dbBuffer, nin uintptr, out *dbBuffer, nout uintptr) int32 {
+		if operations != nil {
+			operations[op]++
+			switch op {
+			case 2, dbExec, dbPrepare:
+				return -1
+			}
+		}
+		return lib.call(h, op, in, nin, out, nout)
+	}
+	for _, pool := range []**sql.DB{&receiver.DB, &receiver.Reader} {
+		original := *pool
+		connector := original.Driver().(dbConnector)
+		connector.lib = &checked
+		*pool = sql.OpenDB(connector)
+		(*pool).SetMaxOpenConns(1)
+		crewOK(t, (*pool).PingContext(ctx))
+		crewOK(t, original.Close())
+	}
+	apply := func(probes, pageActions int, run func() error) error {
+		t.Helper()
+		operations = make(map[uint32]int)
+		defer func() { operations = nil }()
+		err := run()
+		if operations[2]+operations[dbExec]+operations[dbPrepare] != 0 {
+			t.Fatalf("apply used raw SQL (ABI op counts %v): %v", operations, err)
+		}
+		if operations[dbReadEmptyOriginPage] != probes || operations[dbApplyPageTx] != pageActions {
+			t.Fatalf("apply ABI op counts %v, want %d probes and %d page actions: %v", operations, probes, pageActions, err)
+		}
+		return err
+	}
+	r := receiver.Replicator()
+	empty := func(next int64) func() error {
+		return func() error { _, err := r.ApplyLog(ctx, nil, site, next); return err }
+	}
+	receiver.site.Store(nil)
+	crewOK(t, apply(1, 0, empty(0)))
+	executeSQL(t, receiver, `CREATE TRIGGER reject_position BEFORE INSERT ON peer_positions
+		BEGIN SELECT RAISE(ABORT,'empty page rollback fault'); END`)
+	if err := apply(1, 2, empty(next)); err == nil || !strings.Contains(err.Error(), "empty page rollback fault") {
+		t.Fatalf("empty apply did not return the rollback fault: %v", err)
+	}
+	executeSQL(t, receiver, "DROP TRIGGER reject_position")
+	if pos, err := r.Position(ctx, site); pos != 0 || err != nil {
+		t.Fatalf("empty rollback advanced position to %d: %v", pos, err)
+	}
+	crewOK(t, apply(1, 2, empty(next)))
+	crewOK(t, apply(1, 0, empty(next)))
+
+	executeSQL(t, receiver, `CREATE TRIGGER reject_hlc BEFORE UPDATE OF hlc ON sync_meta
+		WHEN EXISTS(SELECT 1 FROM mesh_settings WHERE key='typed-apply')
+		BEGIN SELECT RAISE(ABORT,'typed apply rollback fault'); END`)
+	untracked := func() error { return r.Apply(ctx, page) }
+	if err := apply(0, 2, untracked); err == nil || !strings.Contains(err.Error(), "typed apply rollback fault") {
+		t.Fatalf("untracked apply did not return the rollback fault: %v", err)
+	}
+	var dirty int
+	crewOK(t, receiver.Reader.QueryRow(`SELECT applying + (SELECT count(*) FROM mesh_settings)
+		+ (SELECT count(*) FROM sync_log) + (SELECT count(*) FROM sync_batches)
+		+ (SELECT count(*) FROM field_clock) + (SELECT count(*) FROM sync_source_cursors) FROM sync_meta`).Scan(&dirty))
+	if dirty != 0 || len(r.TakeChanged()) != 0 {
+		t.Fatalf("rollback left %d database changes or notified observers", dirty)
+	}
+	executeSQL(t, receiver, "DROP TRIGGER reject_hlc")
+	crewOK(t, apply(0, 2, untracked))
+	want, _, err := source.Replicator().LogPage(ctx, site, 0, 1<<20)
+	crewOK(t, err)
+	got, _, err := r.LogPage(ctx, site, 0, 1<<20)
+	crewOK(t, err)
+	if !bytes.Equal(want, got) {
+		t.Fatal("untracked retry changed the relay bytes")
+	}
+	position, err := r.Position(ctx, site)
+	crewOK(t, err)
+	if position != next {
+		t.Fatalf("origin position = %d, want %d", position, next)
+	}
+
+	// An up-to-date origin still opens a writer page if deferred work exists.
+	executeSQL(t, receiver, "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,'[]','[]')", site, page[0].OriginSeq)
+	crewOK(t, apply(1, 2, empty(next)))
+	crewOK(t, apply(1, 0, empty(next)))
+}
+
 func TestFinishApplyPageCursorModes(t *testing.T) {
 	ctx := t.Context()
 	store := originStore(t, "receiver")

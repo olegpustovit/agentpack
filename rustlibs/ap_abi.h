@@ -253,6 +253,11 @@ typedef struct {
    batch savepoint. ROLLBACK discards its changes and closes it. RELEASE
    merges a positive HLC and closes it. Close the batch before op 44.
    If op 57 fails, roll back the enclosing page with op 45.
+   DB ABI 1.18 capability bit 28 advertises op 58. Prepare with an empty
+   input, then bind the origin and advertised sequence with op 5. Step for
+   one boolean that is true if the origin is behind or any deferred work
+   exists. The probe is read-only and can run before a writer transaction.
+   Finalize the prepared statement as usual.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

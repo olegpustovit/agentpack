@@ -67,6 +67,7 @@ type dbLibrary struct {
 	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
 	typedCrewThreadOwner, legacyIncarnation, archiveReads                   bool
 	crewMemoryDecision, batchTransaction                                    bool
+	emptyOriginPage                                                         bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -152,6 +153,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.archiveReads = info.minor >= 15 && info.caps&(1<<25) != 0
 	lib.crewMemoryDecision = info.minor >= 16 && info.caps&(1<<26) != 0
 	lib.batchTransaction = lib.pageTransaction && info.minor >= 17 && info.caps&(1<<27) != 0
+	lib.emptyOriginPage = info.minor >= 18 && info.caps&(1<<28) != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -232,6 +234,7 @@ const (
 	dbReadArchiveGuard    = 55
 	dbReadCrewMemoryWin   = 56
 	dbApplyBatchTx        = 57
+	dbReadEmptyOriginPage = 58
 )
 
 type dbConnector struct {
@@ -303,6 +306,9 @@ func (c *dbConn) typedOp(ctx context.Context) (dbStatementOp, bool) {
 	}
 	if op == dbReadCrewMemoryWin {
 		return op, c.lib.crewMemoryDecision
+	}
+	if op == dbReadEmptyOriginPage {
+		return op, c.lib.emptyOriginPage
 	}
 	if op >= dbApplyMode {
 		return op, ok && c.lib.typedApply

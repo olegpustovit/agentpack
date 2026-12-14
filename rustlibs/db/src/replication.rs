@@ -52,6 +52,8 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
                AND conversation_state IN ('working','needs_you'))",
         56 => "SELECT CASE WHEN ?2=EXISTS(SELECT 1 FROM main.crew_memories
                WHERE id=?1 AND json_extract(state,'$.status')='forgotten') THEN ?3 ELSE ?2 END",
+        58 => "SELECT coalesce((SELECT seq FROM main.peer_positions WHERE origin=?),0)<?
+               OR EXISTS(SELECT 1 FROM main.sync_deferred)",
         _ => return None,
     })
 }

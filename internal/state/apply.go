@@ -127,9 +127,14 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	}
 
 	s := r.s
+	nativeApply := os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust"
 	if len(changes) == 0 && originPage {
+		probe := ctx
+		if nativeApply {
+			probe = withDBOp(ctx, dbReadEmptyOriginPage)
+		}
 		var missing bool
-		err := s.Reader.QueryRowContext(ctx, `SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)<?
+		err := s.Reader.QueryRowContext(probe, `SELECT coalesce((SELECT seq FROM peer_positions WHERE origin=?),0)<?
 		 OR EXISTS(SELECT 1 FROM sync_deferred)`, source, next).Scan(&missing)
 		if err != nil || !missing {
 			return nil, err
@@ -141,7 +146,7 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	}
 	page := preparedPage{changes: valid, source: source, local: local, next: next, originPage: originPage}
 	result := appliedPage{rejected: rejected}
-	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+	if nativeApply {
 		ctx = context.WithValue(ctx, dbApplyKey{}, true)
 		if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.pageTransaction {
 			ctx = context.WithValue(ctx, dbPageTransactionKey{}, true)

@@ -35,6 +35,7 @@
 //! Capability bit 25 adds archive replication reads (ops 53–55).
 //! Capability bit 26 adds Crew memory conflict arbitration (op 56).
 //! Capability bit 27 adds replication batch transaction control (op 57).
+//! Capability bit 28 adds the empty origin page probe (op 58).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -197,8 +198,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 17;
-    (*out).caps = 0xfffffff;
+    (*out).abi_minor = 18;
+    (*out).caps = 0x1fffffff;
     ERR_OK
 }
 
@@ -340,7 +341,7 @@ pub unsafe extern "C" fn ap_db_call(
             (*handle).page.control_batch(db, action, &input[1..])
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
-            if op >= 19 && sqlite3_get_autocommit(db) != 0 {
+            if op >= 19 && op != 58 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())
             } else {
                 statement_op(handle, 4, typed_sql.unwrap().as_bytes(), &[], &mut result)

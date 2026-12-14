@@ -305,9 +305,8 @@ batch, and publishes post-commit notifications. The opt-in apply setting
 and Go fallback for earlier pins continue to select the respective paths.
 
 The audit of the opted-in apply path at ABI 1.16 found raw SQL for the
-batch savepoint lifecycle and the empty-origin-page probe. The probe still
-reads the origin position and the deferred queue before opening a writer
-transaction. The HLC merge already had a typed statement and now runs in
+batch savepoint lifecycle and the empty-origin-page probe. The HLC merge
+already had a typed statement and now runs in
 op 57. The in-transaction reserve, deferred replay, conflict and ownership
 decisions, archive guards and writes, row and clock mutations, relay append,
 and page finalization all use typed DB operations on the current native path.
@@ -318,6 +317,20 @@ injects a merge failure before the page advances its cursor or notifies
 observers. The mixed archive fixture checks the same failure after a journal
 write and prune, then reopens with the other backend and compares the relay
 bytes against the incoming page. Wire and schema versions stay the same.
+
+## Phase 2 empty origin page probe (2026-12-14)
+
+DB ABI 1.18 capability bit 28 adds op 58. The reader runs the same origin
+position and deferred-work check before entering the writer transaction. A
+current origin without deferred work still returns without opening a writer
+transaction. This moves the last raw SQL statement from the opted-in native
+replicator apply path. Earlier pins keep the existing query, and native apply
+still requires the opt-in setting.
+
+The qualification fixture rejects raw SQL at both pools' ABI boundaries
+while calling ApplyLog and Apply. It covers empty pages that skip or enter
+the writer, deferred replay, and untracked apply. Injected position and HLC
+failures verify rollback, and retry verifies the exact relay bytes.
 
 ## Phase 2 replicated field mutation (2026-12-14)
 
