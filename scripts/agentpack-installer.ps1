@@ -92,7 +92,7 @@ try {
     $InstalledPointer = Join-Path $InstallDir 'ui.current'
     Move-Item -LiteralPath $UIPointer -Destination "$InstalledPointer.new" -Force
     if (Test-Path -LiteralPath $InstalledPointer) {
-        [IO.File]::Replace("$InstalledPointer.new", $InstalledPointer, $null)
+        [IO.File]::Replace("$InstalledPointer.new", $InstalledPointer, [NullString]::Value)
     } else {
         Move-Item -LiteralPath "$InstalledPointer.new" -Destination $InstalledPointer
     }

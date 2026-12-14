@@ -13,10 +13,12 @@ on:
       - integration/**
       - macos/**
       - scripts/**
+      - rustlibs/**
       - ui/**
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+*"
+      - "lib/pm/v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions:
   contents: read
@@ -25,7 +27,80 @@ env:
   CGO_ENABLED: '0'
 
 jobs:
+  pm-build:
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/lib/pm/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm }
+          - { goos: darwin, goarch: amd64, runner: macos-26-intel }
+          - { goos: darwin, goarch: arm64, runner: macos-26 }
+          - { goos: windows, goarch: amd64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Linux cross-linker
+        if: matrix.goos == 'linux'
+        run: |
+          python3 -m pip install ziglang==0.15.2
+          mkdir -p .release-assets/tools
+          ln -s "$(python3 -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')" .release-assets/tools/zig
+          echo "$PWD/.release-assets/tools" >> "$GITHUB_PATH"
+          cd rustlibs
+          cargo install --locked --version 0.24.1 cargo-zigbuild
+      - name: Build PM
+        env:
+          AGENTPACK_TEST_RELEASE_PM: ${{ github.event_name == 'push' && '1' || '0' }}
+        run: ./scripts/build-release-pm.sh ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/pm-input
+      - name: Smoke the PM ABI and digest
+        run: python3 scripts/release-pm.py smoke-asset .release-assets/pm-input ${{ matrix.goos }}/${{ matrix.goarch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pm-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .release-assets/pm-input/*
+          include-hidden-files: true
+          if-no-files-found: error
+
+  pm-pin:
+    needs: [pm-build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pm-*
+          merge-multiple: true
+          path: .release-assets/pm-input
+      - name: Record PM artifact hashes
+        run: python3 scripts/release-pm.py pin .release-assets/pm-input
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-pm
+          path: .release-assets/pm-input/*
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Publish independently tagged PM assets
+        if: startsWith(github.ref, 'refs/tags/lib/pm/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF_NAME" = "lib/pm/v$(cat scripts/release-pm-version)"
+          gh release create "$GITHUB_REF_NAME" .release-assets/pm-input/* --verify-tag --latest=false --title "$GITHUB_REF_NAME"
+
   codex-windows:
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +116,8 @@ jobs:
           go test ./... -count=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   goreleaser:
+    needs: [pm-pin]
+    if: always() && ((github.event_name == 'pull_request' && needs.pm-pin.result == 'success') || (startsWith(github.ref, 'refs/tags/v') && needs.pm-pin.result == 'skipped'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +150,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.4'
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: pinned-pm
+          path: .release-assets/pm-input
+      - name: Fetch pinned PM release assets
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "lib/pm/v$(cat scripts/release-pm-version)" --pattern 'libap_pm-*' --pattern release-manifest.json --dir .release-assets/pm-input
       - name: Snapshot release
         if: github.event_name == 'pull_request'
         uses: goreleaser/goreleaser-action@v7
@@ -97,6 +184,12 @@ jobs:
         with:
           name: release-snapshot
           path: dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-payload
+          path: .release-assets/payload/
+          include-hidden-files: true
+          if-no-files-found: error
   smoke:
     needs: [goreleaser]
     strategy:
@@ -104,7 +197,7 @@ jobs:
       matrix:
         include:
           - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
-          - { goos: linux, goarch: arm64, runner: ubuntu-24.04 }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm }
           - { goos: darwin, goarch: amd64, runner: macos-26-intel }
           - { goos: darwin, goarch: arm64, runner: macos-26 }
           - { goos: windows, goarch: amd64, runner: windows-latest }
@@ -113,33 +206,18 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           name: release-snapshot
           path: dist
-      - name: Extract the target binary
-        env:
-          TARGET_OS: ${{ matrix.goos }}
-          TARGET_ARCH: ${{ matrix.goarch }}
-        run: |
-          python3 - <<'PY'
-          import glob,os,pathlib,tarfile,zipfile
-          goos,arch=os.environ['TARGET_OS'],os.environ['TARGET_ARCH']
-          extension='zip' if goos=='windows' else 'tar.gz'
-          paths=glob.glob(f'dist/agentpack_*_{goos}_{arch}.{extension}')
-          assert len(paths)==1,paths
-          binary='ap.exe' if goos=='windows' else 'ap'
-          if extension=='zip':
-              with zipfile.ZipFile(paths[0]) as z: content=z.read(binary)
-          else:
-              with tarfile.open(paths[0]) as t: content=t.extractfile(binary).read()
-          pathlib.Path('smoke').mkdir()
-          path=pathlib.Path('smoke')/binary
-          path.write_bytes(content);path.chmod(0o755)
-          PY
-      - name: Install ARM emulation
-        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
-        run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - name: Verify the archived PM and UI bundle
+        run: python3 scripts/release-pm.py archive dist smoke ${{ matrix.goos }}/${{ matrix.goarch }}
       - name: Check WAL replication and system linkage
         run: |
           if [ '${{ matrix.goos }}' = linux ]; then
@@ -150,7 +228,6 @@ jobs:
             if otool -L smoke/ap | grep -Eiq 'crsqlite|sqlite3'; then exit 1; fi
           fi
           case '${{ matrix.goos }}/${{ matrix.goarch }}' in
-            linux/arm64) result=$(qemu-aarch64 smoke/ap state-selfcheck) ;;
             windows/amd64) result=$(smoke/ap.exe state-selfcheck) ;;
             *) result=$(smoke/ap state-selfcheck) ;;
           esac
@@ -169,6 +246,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           name: release-snapshot
@@ -298,6 +378,10 @@ jobs:
         with:
           name: notarized-macos-dmg
           path: .release-assets/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-payload
+          path: .release-assets/payload
       - name: Publish the verified release assets
         uses: goreleaser/goreleaser-action@v7
         with:
