@@ -248,7 +248,7 @@ func (c *dbConn) BeginTx(ctx context.Context, opts sqldriver.TxOptions) (sqldriv
 		return nil, fmt.Errorf("unsupported SQLite transaction isolation %d", opts.Isolation)
 	}
 	if _, err := c.ExecContext(ctx, begin, nil); err != nil {
-		return nil, err
+		return nil, errors.Join(err, c.Rollback())
 	}
 	c.inTx = true
 	if opts.ReadOnly && !c.queryOnly {
@@ -360,7 +360,11 @@ func (s *dbStmt) reset() error {
 
 func (s *dbStmt) ExecContext(ctx context.Context, args []sqldriver.NamedValue) (sqldriver.Result, error) {
 	data, err := s.bind(ctx, args, true)
-	return dbResultFrom(data, errors.Join(err, s.reset()))
+	resetErr := s.reset()
+	if err != nil {
+		return nil, err
+	}
+	return dbResultFrom(data, resetErr)
 }
 
 func (s *dbStmt) QueryContext(ctx context.Context, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
