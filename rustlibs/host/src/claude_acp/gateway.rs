@@ -13,6 +13,9 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FRAME: u64 = 4 << 20;
 const MAX_TURN_WIRE: u64 = 16 << 20;
 const MAX_REPLY_TEXT: usize = 256 << 10;
+const MAX_REPLY_CHUNKS: usize = 1024;
+const MAX_INTERACTIONS: usize = 8;
+pub(crate) const MAX_OPEN_TURN_ROWS: i64 = (1 + MAX_REPLY_CHUNKS + 2 * MAX_INTERACTIONS) as i64;
 const TURN_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct Adapter {
@@ -200,7 +203,7 @@ impl Adapter {
                 let params = &frame["params"];
                 if frame.get("id").is_some() {
                     if params["sessionId"].as_str() != Some(session_id.as_str())
-                        || interactions == 8
+                        || interactions == MAX_INTERACTIONS
                     {
                         return Err("unexpected Claude ACP request".into());
                     }
@@ -222,7 +225,7 @@ impl Adapter {
                     if chunk.is_empty() {
                         return Ok(None);
                     }
-                    if chunk.len() > MAX_REPLY_TEXT - bytes || chunks == 1024 {
+                    if chunk.len() > MAX_REPLY_TEXT - bytes || chunks == MAX_REPLY_CHUNKS {
                         return Err("Claude ACP reply exceeds the text limit".into());
                     }
                     bytes += chunk.len();

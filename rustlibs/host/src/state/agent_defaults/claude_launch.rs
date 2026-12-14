@@ -3,7 +3,7 @@ mod interaction;
 mod stream;
 
 use super::*;
-use crate::claude_acp::gateway::{Adapter, PromptEvent, PromptOutcome, Turn};
+use crate::claude_acp::gateway::{Adapter, MAX_OPEN_TURN_ROWS, PromptEvent, PromptOutcome, Turn};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -42,7 +42,6 @@ impl Drop for Launches {
 
 struct Running {
     admission: Admission,
-    native_id: String,
     socket: UnixStream,
     adapter: Option<Adapter>,
     prompt: Option<ActivePrompt>,
@@ -52,7 +51,7 @@ struct Running {
 
 struct ActivePrompt {
     control: Arc<PromptControl>,
-    finished: Receiver<Option<(Adapter, Admission)>>,
+    finished: Receiver<Option<Adapter>>,
     thread: JoinHandle<()>,
 }
 
@@ -102,7 +101,7 @@ impl Launches {
             return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
         }
         let access = Access::from_request(db, request, same_origin, id, home)?;
-        let admitted = transaction(db, false, |db| access.check(db))?;
+        let mut admitted = transaction(db, false, |db| access.check(db))?;
         if request
             .as_reader()
             .take(1)
@@ -120,7 +119,7 @@ impl Launches {
             if entry.admission != admitted {
                 return Err(BUSY);
             }
-            return Ok(launch_reply(&entry.native_id));
+            return Ok(launch_reply(&entry.admission.native_id));
         }
         let cwd = absolute_directory(&admitted.directory).map_err(|_| PREPARE)?;
         let (plugins, lease) = staged_plugins(home, &admitted, &cwd).map_err(|_| PREPARE)?;
@@ -137,25 +136,30 @@ impl Launches {
             eprintln!("ap-host: Claude ACP startup failed");
             START_FAILED
         })?;
-        if transaction(db, false, |db| access.check(db))? != admitted {
-            return Err(BUSY);
-        }
         if !adapter.running() {
             return Err(START_FAILED);
         }
+        let socket = adapter.socket().map_err(|_| START_FAILED)?;
+        transaction(db, true, |db| {
+            if access.check(db)? != admitted {
+                return Err(BUSY);
+            }
+            checkpoint_launch(db, id, &adapter.native_id)
+        })?;
+        admitted.native_id.clone_from(&adapter.native_id);
         let reply = launch_reply(&adapter.native_id);
         self.running.insert(
             id.into(),
             Running {
                 admission: admitted,
-                native_id: adapter.native_id.clone(),
-                socket: adapter.socket().map_err(|_| START_FAILED)?,
+                socket,
                 adapter: Some(adapter),
                 prompt: None,
                 events: Arc::default(),
                 _lease: lease,
             },
         );
+        self.browser_events.publish(true);
         Ok(reply)
     }
 
@@ -248,7 +252,11 @@ impl Launches {
             .as_ref()
             .filter(|prompt| prompt.control.id == turn_id)
             .ok_or(stale)?;
-        if !prompt.control.turn.cancel(&entry.socket, &entry.native_id) {
+        if !prompt
+            .control
+            .turn
+            .cancel(&entry.socket, &entry.admission.native_id)
+        {
             return Err(stale);
         }
         prompt.control.interactions.stop();
@@ -329,7 +337,7 @@ impl Launches {
             });
             Ok((access, admitted, text, control))
         };
-        let (access, mut admitted, text, control) = match prepare() {
+        let (access, admitted, text, control) = match prepare() {
             Ok(prepared) => prepared,
             Err((status, message)) => {
                 let _ = request.respond(secure_headers(error(status, message), true));
@@ -356,13 +364,10 @@ impl Launches {
                 );
                 prompt.turn.finish();
                 let (reply, keep) = match result {
-                    Ok(outcome) if outcome.reusable => {
-                        admitted.native_id.clone_from(&adapter.native_id);
-                        (
-                            json_reply(json!({"stopReason":outcome.reason})),
-                            Some((adapter, admitted)),
-                        )
-                    }
+                    Ok(outcome) if outcome.reusable => (
+                        json_reply(json!({"stopReason":outcome.reason})),
+                        Some(adapter),
+                    ),
                     Ok(outcome) => {
                         drop(adapter);
                         (json_reply(json!({"stopReason":outcome.reason})), None)
@@ -391,10 +396,7 @@ impl Running {
         if let Some(prompt) = &self.prompt {
             match prompt.finished.try_recv() {
                 Err(TryRecvError::Empty) => return true,
-                Ok(Some((adapter, admitted))) => {
-                    self.adapter = Some(adapter);
-                    self.admission = admitted;
-                }
+                Ok(Some(adapter)) => self.adapter = Some(adapter),
                 _ => {}
             }
             self.prompt = None;
@@ -510,6 +512,38 @@ fn read_cancel(request: &mut Request) -> Result<String, Failure> {
     Ok(id)
 }
 
+fn checkpoint_launch(db: &mut Handle, id: &str, native_id: &str) -> Result<(), Failure> {
+    let parameter = text_param(id);
+    // A native turn can leave committed rows behind on an abrupt gateway exit.
+    // Examine only the bounded tail and leave older and Go-owned turns alone.
+    let interrupted = integer_query(
+        db,
+        br#"SELECT CASE WHEN json_valid(e.body) THEN
+               json_extract(e.body,'$.kind')='prompt' AND json_type(e.body,'$.payload.preparedTurnId') IS 'text'
+             ELSE 0 END
+             FROM sessions s JOIN conversation_events e ON e.session_id=s.id
+             WHERE s.id=? AND e.seq BETWEEN s.last_seq-?+1 AND s.last_seq
+               AND CASE WHEN json_valid(e.body) THEN
+                 json_extract(e.body,'$.kind') IN ('prompt','turn_end','agent_exit')
+               ELSE 1 END
+             ORDER BY e.seq DESC LIMIT 1"#,
+        &[&parameter, &integer(MAX_OPEN_TURN_ROWS)],
+    )
+    .map_err(|_| prompt_store_failure())? == Some(1);
+    if interrupted {
+        append_event(db, id, "turn_end", json!({"stopReason":"error"}))?;
+    }
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"UPDATE sessions SET agent_session_id=?, conversation_state='idle' WHERE id=?",
+        &[&text_param(native_id), &parameter],
+        0,
+        |_| Ok(()),
+    )
+    .map_err(|_| prompt_store_failure())
+}
+
 fn deliver_prompt(
     access: &Access,
     admitted: &Admission,
@@ -523,12 +557,12 @@ fn deliver_prompt(
     let mut db = super::super::bootstrap::open(&access.home, &library)
         .map_err(|_| prompt_store_failure())?;
     exec(&mut db, &[b"PRAGMA busy_timeout(1000)"]).map_err(|_| prompt_store_failure())?;
-    let mut append = |kind, payload, native_id| {
+    let mut append = |kind, payload| {
         transaction(&mut db, true, |db| {
             if access.check(db)? != *admitted {
                 return Err(PREPARE);
             }
-            append_event(db, &access.id, native_id, kind, payload)
+            append_event(db, &access.id, kind, payload)
         })?;
         events.publish(false);
         browser_events.publish(kind != "agent_message_chunk");
@@ -537,22 +571,20 @@ fn deliver_prompt(
     append(
         "prompt",
         json!({"text":{"text":text},"preparedTurnId":control.id}),
-        "",
     )?;
-    let native_id = adapter.native_id.clone();
     let mut failed_write = None;
     let turn = adapter.prompt(text, &control.turn, |event| {
         let result = match event {
             PromptEvent::Text(text) => {
-                append("agent_message_chunk", json!({"text":{"text":text}}), "").map(|_| None)
+                append("agent_message_chunk", json!({"text":{"text":text}})).map(|_| None)
             }
             PromptEvent::Permission(params) => control
                 .interactions
-                .permission(params, |kind, payload| append(kind, payload, ""))
+                .permission(params, &mut append)
                 .map(Some),
             PromptEvent::Elicitation(params) => control
                 .interactions
-                .elicitation(params, |kind, payload| append(kind, payload, ""))
+                .elicitation(params, &mut append)
                 .map(Some),
         };
         result.map_err(|failure| {
@@ -560,11 +592,8 @@ fn deliver_prompt(
             "could not process Claude ACP event".into()
         })
     });
-    let (reason, native_id) = match &turn {
-        Ok(outcome) => (outcome.reason, native_id.as_str()),
-        Err(_) => ("error", ""),
-    };
-    append("turn_end", json!({"stopReason":reason}), native_id)?;
+    let reason = turn.as_ref().map_or("error", |outcome| outcome.reason);
+    append("turn_end", json!({"stopReason":reason}))?;
     if let Some(failure) = failed_write {
         return Err(failure);
     }
@@ -574,23 +603,23 @@ fn deliver_prompt(
     })
 }
 
-fn append_event(
-    db: &mut Handle,
-    id: &str,
-    native_id: &str,
-    kind: &str,
-    payload: Value,
-) -> Result<(), Failure> {
+fn append_event(db: &mut Handle, id: &str, kind: &str, payload: Value) -> Result<(), Failure> {
     let ts = now_ms()?;
     let id = text_param(id);
+    let state = match kind {
+        "prompt" | "permission_result" | "elicitation_result" => "working",
+        "permission_request" | "elicitation" => "needs_you",
+        "turn_end" => "idle",
+        _ => "",
+    };
     let seq = integer_query(
         db,
         b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=max(last_event_at,?),
-          agent_session_id=coalesce(nullif(?,''),agent_session_id)
+          conversation_state=coalesce(nullif(?,''),conversation_state)
           WHERE id=? AND last_seq<? RETURNING last_seq",
         &[
             &integer(ts.saturating_mul(1_000_000)),
-            &text_param(native_id),
+            &text_param(state),
             &id,
             &integer(i64::MAX - 1),
         ],

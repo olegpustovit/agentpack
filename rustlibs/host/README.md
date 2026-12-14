@@ -445,14 +445,18 @@ syntax outside the pinned PM decoder's coverage still use the Go launcher. The
 verified Claude ABI and Node adapter cache use the same path as `claude-acp`.
 
 The gateway performs ACP initialization and then opens a new native session
-or loads the saved one. It returns the live `agent_session_id` and reuses the
-running adapter for repeated requests. The gateway owns the child and releases
-the staging lease when the child is reaped. Startup replies have a five-second
-deadline. The launch route is Linux-only and uses prepared sessions without
-Git identity overrides. Initializing a child here creates no session row or
-worker record. Existing prompt and cancellation routes still use their private
-worker endpoints. Managed sign-in, MCP broker installation, and native prompt
-dispatch remain separate work.
+or loads the saved one. It commits the `agent_session_id` before returning it,
+so a gateway restart before the first prompt can still load that session. A
+successful reload settles any interrupted prepared turn with a saved error
+outcome and preserves the earlier transcript. Repeated launch requests reuse
+the running adapter. The gateway owns the child and releases the staging lease
+when the child is reaped. Startup replies have a five-second deadline.
+
+The Linux launch route uses prepared sessions without Git identity overrides.
+It updates the existing session row. The prepared `/native-prompt` route saves
+working, needs-you, and idle states with the transcript. The existing Stop,
+permission, and elicitation routes check ownership before acting on the
+prepared turn. Go-backed sessions continue through their worker endpoints.
 
 Set `AGENTPACK_RUST_HOST`, `AGENTPACK_RUST_DB`, and `AGENTPACK_RUST_CLAUDE` to
 run `go test ./integration -run '^TestRustGatewayClaudeLaunch$'` with a local

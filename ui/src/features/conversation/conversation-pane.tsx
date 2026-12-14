@@ -207,7 +207,7 @@ export default function ConversationPane({
   }
   const parent = activity ? {
     ...transcript,
-    working: activity === "working",
+    working: activity === "working" || (activity === "needs_you" && transcript.prepared_turn_id !== undefined),
     needs_you: activity === "needs_you",
   } : transcript
   const config = useQuery(configQuery).data

@@ -135,7 +135,7 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	seedLifecycleState(t, home, "claude-launch-node")
 	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation", "recorded", "wrong-workspace", "cancel"} {
+	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation", "recorded", "wrong-workspace", "cancel", "resume"} {
 		info := session.SessionInfo{ID: "session-claude-" + suffix, Harness: "claude", Transport: "acp", Directory: project, DefinitionRoot: project, StartedBy: &owner, Tools: true, ReplaceShell: true}
 		if suffix == "recorded" || suffix == "wrong-workspace" {
 			info.DefinitionRoot = definition
@@ -151,6 +151,9 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		}
 		if suffix == "other" {
 			info.Harness = "codex"
+		}
+		if suffix == "resume" {
+			info.ConversationState = "starting"
 		}
 		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
 			t.Fatal(err)
@@ -881,29 +884,96 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if syscall.Kill(descendant, 0) != nil {
 		t.Fatal("synthetic descendant failed to start")
 	}
+	const resumeID = "session-claude-resume"
+	checkResume := func(nativeID, state string) {
+		t.Helper()
+		response := check(request(http.MethodGet, "/api/sessions/"+resumeID, "owner", "", ""), 200)
+		var info session.SessionInfo
+		if err := json.Unmarshal([]byte(response), &info); err != nil || info.AgentSessionID != nativeID || info.ConversationState != state {
+			t.Fatalf("saved resume state: %s (%v)", response, err)
+		}
+	}
+	goStore := openCrewThreadStore(t, home)
+	defer goStore.Close()
+	checkpointFailure := func(enabled bool) {
+		t.Helper()
+		query := "DROP TRIGGER reject_resume_checkpoint"
+		if enabled {
+			query = `CREATE TRIGGER reject_resume_checkpoint BEFORE UPDATE OF agent_session_id ON sessions
+				WHEN OLD.id='session-claude-resume' BEGIN SELECT RAISE(ABORT,'fixture checkpoint failure'); END `
+		}
+		if _, err := goStore.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latestLaunch := func(method, id string) int {
+		t.Helper()
+		raw, err := os.ReadFile(capture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		var row struct {
+			Method, NativeID string
+			PID              int
+		}
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &row); err != nil || row.Method != method || row.NativeID != id || row.PID < 1 {
+			t.Fatalf("unexpected resumed ACP handshake: %+v (%v)", row, err)
+		}
+		return row.PID
+	}
+	write(capture+".fail-initialize", "")
+	call("resume", "owner", "local", "", "", 502)
+	checkResume("", "starting")
+	prompt("resume", "owner", "local", "", text, 409)
+	if err := os.Remove(capture + ".fail-initialize"); err != nil {
+		t.Fatal(err)
+	}
+	checkpointFailure(true)
+	call("resume", "owner", "local", "", "", 500)
+	if pid := latestLaunch("session/new", ""); syscall.Kill(pid, 0) != syscall.ESRCH {
+		t.Fatalf("failed checkpoint left adapter %d alive", pid)
+	}
+	checkResume("", "starting")
+	prompt("resume", "owner", "local", "", text, 409)
+	checkpointFailure(false)
+	call("resume", "owner", "local", "", "", 200)
+	checkResume("new-fixture", "idle")
+	pids = append(pids, latestLaunch("session/new", ""))
+	if tail := check(request(http.MethodGet, conversation("resume"), "owner", "", ""), 200); strings.TrimSpace(tail) != "" {
+		t.Fatalf("launch before the first prompt wrote a transcript: %s", tail)
+	}
 	check(request(http.MethodGet, "/healthz", "", "", ""), 200)
 	prompt("hold", "owner", "local", "", text, 409)
+	adapterBytes, err := os.ReadFile(cached)
+	if err != nil {
+		t.Fatal(err)
+	}
 	write(cached, "corrupt")
 	call("corrupt", "owner", "local", "", "", 502)
 	formStream, forms = openStream(request(http.MethodGet, conversation("elicitation")+"?since=6", "owner", "", ""))
 	heldForm := formPrompt(502)
 	readClaudeEvent(t, forms, 7, "prompt")
 	thirdForm := readForm(8)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	stop := exec.CommandContext(ctx, binary, "gateway", "stop")
-	stop.Env = append(os.Environ(), "AGENTPACK_HOME="+home)
-	if output, err := stop.CombinedOutput(); err != nil {
-		t.Fatalf("stop gateway: %s (%v)", output, err)
-	}
-	select {
-	case err := <-stopped:
-		if err != nil {
-			t.Fatal(err)
+	stopGateway := func(done <-chan error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		stop := exec.CommandContext(ctx, binary, "gateway", "stop")
+		stop.Env = append(os.Environ(), "AGENTPACK_HOME="+home)
+		if output, err := stop.CombinedOutput(); err != nil {
+			t.Fatalf("stop gateway: %s (%v)", output, err)
 		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
+	stopGateway(stopped)
 	// Shutdown closes the live connection even with a prompt still awaiting its adapter.
 	if _, err := io.ReadAll(heldEvents); err != nil && err != io.ErrUnexpectedEOF {
 		t.Fatalf("reading stream through shutdown: %v", err)
@@ -919,8 +989,6 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", descendant)); err == nil && !strings.Contains(string(raw), ") Z ") {
 		t.Fatalf("adapter process group left descendant %d running", descendant)
 	}
-	goStore := openCrewThreadStore(t, home)
-	defer goStore.Close()
 	stoppedLog, _, stoppedTruncated, err := network.StoredConversationTail(t.Context(), goStore.DB, "session-claude-cancel", 0)
 	if err != nil || stoppedTruncated || len(stoppedLog) != len(committed) || acp.ReduceLog(stoppedLog).NeedsYou {
 		t.Fatalf("cancellation lost or left open committed history: %+v (%v)", stoppedLog, err)
@@ -970,6 +1038,94 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	}
 	if locked, err := lease.TryLock(); err != nil || !locked {
 		t.Fatalf("gateway did not release its generation lease: %v", err)
+	}
+	if err := lease.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	write(cached, string(adapterBytes))
+	record, gatewayProcess, stopped := startManagedRust(t, binary, home)
+	originURL = "http://" + record.Address
+	call("resume", "member", "local", "", "", 403)
+	call("resume", "owner", "local", "", "", 200)
+	resumePID := latestLaunch("session/load", "new-fixture")
+	checkResume("new-fixture", "idle")
+	stream, interruptedEvents := openStream(request(http.MethodGet, conversation("resume"), "owner", "", ""))
+	interruptedRequest := request(http.MethodPost, conversation("resume")+"/native-prompt", "owner", "local", `{"text":"interrupt this turn"}`)
+	interrupted := make(chan *http.Response, 1)
+	go func() {
+		res, _ := client.Do(interruptedRequest)
+		if res != nil {
+			_ = res.Body.Close()
+		}
+		interrupted <- res
+	}()
+	interruptedRows := []acp.LogEntry{
+		readClaudeEvent(t, interruptedEvents, 1, "prompt"),
+		readClaudeEvent(t, interruptedEvents, 2, "agent_message_chunk"),
+	}
+	checkResume("new-fixture", "working")
+	write(capture+".interrupt-question", "")
+	interruptedRows = append(interruptedRows, readClaudeEvent(t, interruptedEvents, 3, "elicitation"))
+	checkResume("new-fixture", "needs_you")
+	if err := gatewayProcess.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err == nil {
+		t.Fatal("expected the interrupted gateway to be killed")
+	}
+	_ = stream.Body.Close()
+	if res := <-interrupted; res != nil {
+		t.Fatalf("interrupted prompt got HTTP %d", res.StatusCode)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for syscall.Kill(resumePID, 0) == nil {
+		if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", resumePID)); err == nil && strings.Contains(string(raw), ") Z ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("interrupted adapter %d is still live", resumePID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	record, _, stopped = startManagedRust(t, binary, home)
+	originURL = "http://" + record.Address
+	checkResume("new-fixture", "needs_you")
+	call("resume", "owner", "https://elsewhere.invalid", "", "", 403)
+	call("resume", "member", "local", "", "", 403)
+	checkpointFailure(true)
+	call("resume", "owner", "local", "", "", 500)
+	if pid := latestLaunch("session/load", "new-fixture"); syscall.Kill(pid, 0) != syscall.ESRCH {
+		t.Fatalf("failed resume checkpoint left adapter %d alive", pid)
+	}
+	checkResume("new-fixture", "needs_you")
+	beforeResume, last, _, err := network.StoredConversationTail(t.Context(), goStore.DB, resumeID, 0)
+	if err != nil || last != 3 || len(beforeResume) != 3 {
+		t.Fatalf("failed checkpoint changed the interrupted transcript: %+v (%v)", beforeResume, err)
+	}
+	checkpointFailure(false)
+	call("resume", "owner", "local", "", "", 200)
+	resumedPID := latestLaunch("session/load", "new-fixture")
+	call("resume", "owner", "local", "", "", 200)
+	if pid := latestLaunch("session/load", "new-fixture"); pid != resumedPID {
+		t.Fatalf("idempotent resume spawned a second adapter: %d and %d", resumedPID, pid)
+	}
+	checkResume("new-fixture", "idle")
+	resumedLog, last, _, err := network.StoredConversationTail(t.Context(), goStore.DB, resumeID, 0)
+	if err != nil || last != 4 || len(resumedLog) != 4 || resumedLog[3].Kind != "turn_end" ||
+		string(resumedLog[3].Payload) != `{"stopReason":"error"}` || acp.ReduceLog(resumedLog).NeedsYou || acp.ReduceLog(resumedLog).Working {
+		t.Fatalf("resume did not settle the interrupted turn: %+v (%v)", resumedLog, err)
+	}
+	for i, original := range interruptedRows {
+		row := resumedLog[i]
+		if row.Seq != original.Seq || row.TS != original.TS || row.Kind != original.Kind || string(row.Payload) != string(original.Payload) {
+			t.Fatalf("resuming changed committed event %d", row.Seq)
+		}
+	}
+	prompt("resume", "owner", "local", "", text, 200)
+	checkResume("new-fixture", "idle")
+	stopGateway(stopped)
+	if err := syscall.Kill(resumedPID, 0); err != syscall.ESRCH {
+		t.Fatalf("resumed adapter was not reaped: %d (%v)", resumedPID, err)
 	}
 }
 
@@ -1049,6 +1205,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if (req.id !== ++lastId) process.exit(1);
   let result = {};
   if (req.method === 'initialize') {
+    if (fs.existsSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.fail-initialize')) process.exit(10);
     forms = !!req.params.clientCapabilities?.elicitation?.form && !req.params.clientCapabilities?.elicitation?.url;
     result = {protocolVersion:1,agentCapabilities:{loadSession:true}};
   }
@@ -1078,6 +1235,15 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       return;
     }
     const chunk = (id,text) => console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:id,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}}));
+    if (sessionId === 'new-fixture' && prompt[0].text === 'interrupt this turn') {
+      chunk(sessionId,'committed before interruption');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.interrupt-question')) return;
+        clearInterval(timer);
+        askForm(sessionId);
+      },10);
+      return;
+    }
     if (sessionId === 'cancel-fixture') {
       cancelTurn++;
       cancelPrompt = req.id;
@@ -1116,6 +1282,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     if (!Array.isArray(req.params.mcpServers) || options.plugins.length !== 1) process.exit(1);
     fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE,JSON.stringify({method:req.method,cwd:process.cwd(),settings:options.settings,workflow:process.env.CLAUDE_CODE_DISABLE_WORKFLOWS,executable:process.env.CLAUDE_CODE_EXECUTABLE,nativeID:req.params.sessionId,tools:options.disallowedTools,pid:process.pid})+'\n');
     if (req.method === 'session/new') result.sessionId = 'new-fixture';
+    if (req.method === 'session/load' && req.params.sessionId === 'new-fixture') {
+      send({method:'session/update',params:{sessionId:'new-fixture',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'adapter load replay'}}}});
+    }
   }
   console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result}));
 });
