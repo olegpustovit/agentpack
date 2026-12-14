@@ -58,10 +58,11 @@ pub unsafe extern "C" fn libap_harness_grok_call(
         (1, []) => b"--cwd\0--always-approve".to_vec(),
         (2, []) => b"login\0--device-auth".to_vec(),
         (3, []) => b"agent\0stdio\0grok.com".to_vec(),
-        (4, [line]) => adapt(unsafe { input_bytes(line) }).unwrap_or_else(|| b"unchanged".to_vec()),
-        (5, [line]) => {
-            profile(unsafe { input_bytes(line) }).unwrap_or_else(|| b"unchanged".to_vec())
-        }
+        (4, [method]) => classify(unsafe { input_bytes(method) }).to_vec(),
+        (5, [method]) => match unsafe { input_bytes(method) } {
+            b"session/new" | b"session/load" | b"session/resume" => b"profile".to_vec(),
+            _ => b"unchanged".to_vec(),
+        },
         _ => return ERR_UNSUPPORTED,
     };
     let bytes = Box::leak(output.into_boxed_slice());
@@ -95,47 +96,20 @@ pub extern "C" fn libap_harness_grok_alloc_count() -> u64 {
     ap_mem::alloc_count()
 }
 
-fn adapt(line: &[u8]) -> Option<Vec<u8>> {
-    use serde_json::{json, Value};
-    let envelope: Value = serde_json::from_slice(line).ok()?;
-    let method = envelope.get("method")?.as_str()?;
-    let method = method
-        .strip_prefix("_x.ai/")
-        .or_else(|| method.strip_prefix("x.ai/"))?;
-    if method == "authenticate" {
-        return None;
+fn classify(method: &[u8]) -> &'static [u8] {
+    let Some(method) = method
+        .strip_prefix(b"_x.ai/")
+        .or_else(|| method.strip_prefix(b"x.ai/"))
+    else {
+        return b"unchanged";
+    };
+    if method == b"authenticate" {
+        return b"unchanged";
     }
-    if !(matches!(method, "session/update" | "session_notification")
-        || method.ends_with("/session/update"))
-        || !envelope["params"].is_object()
+    if matches!(method, b"session/update" | b"session_notification")
+        || method.ends_with(b"/session/update")
     {
-        return Some(b"drop".to_vec());
+        return b"update";
     }
-    let mut output = json!({"jsonrpc": envelope["jsonrpc"], "method": "session/update", "params": envelope["params"]});
-    if let Some(id) = envelope.get("id") {
-        output["id"] = id.clone();
-    }
-    serde_json::to_vec(&output).ok()
-}
-
-fn profile(line: &[u8]) -> Option<Vec<u8>> {
-    use serde_json::{json, Value};
-    let mut envelope: Value = serde_json::from_slice(line).ok()?;
-    if !matches!(
-        envelope.get("method")?.as_str()?,
-        "session/new" | "session/load" | "session/resume"
-    ) {
-        return None;
-    }
-    let params = envelope.get_mut("params")?.as_object_mut()?;
-    let meta = params.entry("_meta").or_insert_with(|| json!({}));
-    if !meta.is_object() {
-        *meta = json!({});
-    }
-    meta["agentProfile"] = json!({
-        "name": "grok-build-plan",
-        "description": "Grok Build agent with plan mode support.",
-        "disallowedTools": ["bash", "run_terminal_command", "run_terminal_cmd", "read_file", "search_replace", "write", "edit", "apply_patch", "list_dir", "grep", "monitor", "hashline_read", "hashline_edit", "hashline_grep"],
-    });
-    serde_json::to_vec(&envelope).ok()
+    b"drop"
 }

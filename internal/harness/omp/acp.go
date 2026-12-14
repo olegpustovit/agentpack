@@ -30,18 +30,7 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, Rewrite: rewriteNativeClientLine}, nil
-}
-
-func rewriteNativeClientLine(line []byte) []byte {
-	result := nativePlan(4, string(line))
-	if len(result) != 1 {
-		return rewriteClientLine(line)
-	}
-	if result[0] == "unchanged" {
-		return line
-	}
-	return []byte(result[0])
+	return base.ACPLaunch{Cmd: command, Finish: finish, Rewrite: rewriteClientLine}, nil
 }
 
 func rewriteClientLine(line []byte) []byte {
@@ -54,12 +43,23 @@ func rewriteClientLine(line []byte) []byte {
 	if params == nil {
 		return line
 	}
-	switch method {
-	case sessionSteeringMethod:
+	decision := ""
+	if result := nativePlan(4, method); len(result) == 1 {
+		decision = result[0]
+	} else {
+		switch method {
+		case sessionSteeringMethod:
+			decision = "steer"
+		case "session/prompt":
+			decision = "prompt"
+		}
+	}
+	switch decision {
+	case "steer":
 		if rewritten := rewriteSteeringToPrompt(envelope, params); rewritten != nil {
 			return rewritten
 		}
-	case "session/prompt":
+	case "prompt":
 		if rewritten, ok := mergeSteeringMetaPrompt(envelope, params); ok {
 			return rewritten
 		}

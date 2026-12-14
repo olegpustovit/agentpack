@@ -3,11 +3,9 @@
 package grok
 
 import (
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -45,44 +43,17 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatalf("op %d = %q, want %q", op.id, got, op.want)
 		}
 	}
-	for _, line := range []string{
-		`{"jsonrpc":"2.0","id":1,"method":"_x.ai/session/update","params":{"sessionId":"s"}}`,
-		`{"method":"x.ai/session_notification","params":[]}`,
-		`{"method":"_x.ai/authenticate"}`,
-		`{"method":"_x.ai/extension"}`,
-		`{"method":"session/new","params":{"_meta":{"keep":true}}}`,
-		`{"method":"session/load","params":{"_meta":false}}`,
-		"broken",
-	} {
-		input := []byte(line)
-		for _, op := range []uint32{4, 5} {
-			out := call(op, line)
-			if len(out) != 1 {
-				t.Fatalf("op %d returned %q", op, out)
-			}
-			var want []byte
-			if op == 4 {
-				want = adaptAgentLine(input).Forward
-			} else {
-				want = withCodeModeProfile(input)
-			}
-			switch out[0] {
-			case "unchanged":
-				if !(op == 4 && want == nil || op == 5 && string(want) == line) {
-					t.Fatalf("op %d left %s unchanged, Go returned %s", op, line, want)
-				}
-			case "drop":
-				if want == nil || len(want) != 0 {
-					t.Fatalf("op %d dropped %s, Go returned %q", op, line, want)
-				}
-			default:
-				var actual, expected any
-				if json.Unmarshal([]byte(out[0]), &actual) != nil || json.Unmarshal(want, &expected) != nil || !reflect.DeepEqual(actual, expected) {
-					t.Fatalf("op %d on %s returned %s, want %s", op, line, out[0], want)
-				}
-			}
+	for method, want := range map[string]string{"_x.ai/session/update": "update", "x.ai/session_notification": "update", "_x.ai/authenticate": "unchanged", "_x.ai/extension": "drop", "session/new": "unchanged"} {
+		if got := call(4, method); !slices.Equal(got, []string{want}) {
+			t.Fatalf("adapt %s = %q, want %s", method, got, want)
 		}
 	}
+	for method, want := range map[string]string{"session/new": "profile", "session/load": "profile", "session/resume": "profile", "session/update": "unchanged"} {
+		if got := call(5, method); !slices.Equal(got, []string{want}) {
+			t.Fatalf("profile %s = %q, want %s", method, got, want)
+		}
+	}
+
 	t.Setenv("AGENTPACK_IMPL_HARNESS_GROK", "go")
 	t.Setenv("AGENTPACK_LIB_HARNESS_GROK", path)
 	if got := base.NativePlanFor(base.Grok)(1); got != nil {

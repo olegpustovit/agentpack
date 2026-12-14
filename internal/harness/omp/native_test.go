@@ -3,11 +3,9 @@
 package omp
 
 import (
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -49,30 +47,12 @@ func TestNativePlansMatchGo(t *testing.T) {
 	if got := call(3); !slices.Equal(got, []string{"acp", "--tools=todo,web_search", "--tools=todo,web_search,task"}) {
 		t.Fatalf("ACP flags = %q", got)
 	}
-	for _, line := range []string{
-		`{"jsonrpc":"2.0","id":1,"method":"_session/steering","params":{"sessionId":"s","text":"next","_meta":{"steering":true,"keep":true}}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"old"}],"_meta":{"steering":{"message":"next"}}}}`,
-		`{"method":"_session/steering","params":{"prompt":[]}}`,
-		`{"method":"session/prompt","params":{}}`,
-		`{"method":"_session/steering","params":{"text":""}}`,
-		"broken",
-	} {
-		got := call(4, line)
-		if len(got) != 1 {
-			t.Fatalf("rewrite %s = %q", line, got)
-		}
-		want := rewriteClientLine([]byte(line))
-		if got[0] == "unchanged" {
-			if string(want) != line {
-				t.Fatalf("native left %s unchanged, Go returned %s", line, want)
-			}
-			continue
-		}
-		var actual, expected any
-		if json.Unmarshal([]byte(got[0]), &actual) != nil || json.Unmarshal(want, &expected) != nil || !reflect.DeepEqual(actual, expected) {
-			t.Fatalf("rewrite %s = %s, want %s", line, got[0], want)
+	for method, want := range map[string]string{"_session/steering": "steer", "session/prompt": "prompt", "invalid": "unchanged"} {
+		if got := call(4, method); !slices.Equal(got, []string{want}) {
+			t.Fatalf("method %s = %q, want %s", method, got, want)
 		}
 	}
+
 	t.Setenv("AGENTPACK_IMPL_HARNESS_OMP", "go")
 	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", path)
 	if got := base.NativePlanFor(base.OMP)(1); got != nil {
