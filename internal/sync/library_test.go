@@ -14,7 +14,7 @@ import (
 func TestLibraryFollowAndExactRepair(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	setTestStagingRoot(t, t.TempDir())
 	library, err := registry.New(home)
 	if err != nil {
 		t.Fatal(err)
