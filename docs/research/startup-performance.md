@@ -1410,3 +1410,29 @@ one-second CPU idle observations: 97/96%, 97/98%, 91/98%, 98/94%, and 96/94%.
 | CodexSetup/warm | 349742, 341986, 344592, 376877, 363538 | 373990, 350446, 326588, 413113, 321882 | 0.350 / 0.350 | 1 |
 
 Every frozen-candidate sample was below its release budget.
+
+## Prepared Claude ACP launch on Linux amd64 (2026-12-14)
+
+The native prompt change isolates the Claude adapter in its own process group.
+Five alternating pairs on local Linux amd64 used release hosts from
+105406fc and a1b60eb1, with the same verified ABI 1.3 Claude library,
+DB library, and synthetic Node ACP adapter. These timings start at the HTTP
+launch request with staging already prepared. The first launch and the resume
+start separate adapter processes. Warm reuse sends a second launch request to
+an adapter that is already running. Local free disk was 277 GiB.
+
+| Launch | Before median | After median |
+| --- | ---: | ---: |
+| Cold new session | 24.073 ms | 24.415 ms |
+| Warm adapter reuse | 0.430 ms | 0.435 ms |
+| Cold saved-session resume | 24.204 ms | 25.110 ms |
+
+Build both release hosts from `rustlibs/` with
+`cargo build --locked --offline --release -p ap-host`. The launch timings are
+logged by `TestRustGatewayClaudeLaunch` in
+`integration/rust_host_claude_launch_linux_test.go`. Use the same fixture setup
+and first three successful launch requests for both hosts and alternate run
+order. Supply the binaries through `AGENTPACK_RUST_HOST` and keep
+`AGENTPACK_RUST_DB` and `AGENTPACK_RUST_CLAUDE` fixed. The fixture requires
+Node and synthetic ACP only. These HTTP launch measurements cover a separate
+path from the Linux ARM64 Go setup budgets.
