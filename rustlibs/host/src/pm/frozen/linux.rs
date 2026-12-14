@@ -704,20 +704,26 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
 
 fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
     let skill = snapshot.join("SKILL.md");
-    render_skill_file(&skill, &entry.module)?;
+    render_markdown_file(&skill, &entry.module, MarkdownKind::Skill)?;
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
     let target = stage.join("skills").join(skill_folder(entry)?);
     stage_member(snapshot, &target)
 }
 
-fn render_skill_file(skill: &Path, module: &str) -> Result<(), Error> {
-    let data = required_document(skill)?;
-    let rendered = render_skill(&data)
-        .ok_or_else(|| unsupported(format!("SKILL.md frontmatter for {module}")))?;
-    fs::write(skill, rendered).map_err(|error| io_error(skill, error))?;
-    fs::set_permissions(skill, fs::Permissions::from_mode(0o644))
-        .map_err(|error| io_error(skill, error))
+enum MarkdownKind {
+    Skill,
+    Command,
+}
+
+fn render_markdown_file(path: &Path, module: &str, kind: MarkdownKind) -> Result<(), Error> {
+    let data = required_document(path)?;
+    let filename = path.file_name().unwrap().to_str().unwrap();
+    let rendered = render_markdown(&data, kind, filename)
+        .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
+    fs::write(path, rendered).map_err(|error| io_error(path, error))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
+        .map_err(|error| io_error(path, error))
 }
 
 fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
@@ -733,13 +739,25 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
     }
 }
 
-// shortcut: render two plain scalar fields, defer richer skill frontmatter until the YAML renderer moves.
-fn render_skill(bytes: &[u8]) -> Option<String> {
+// shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
+fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
     let (header, body) = text.split_once("\n---\n")?;
-    let (name, description) = header.split_once('\n')?;
-    let name = name.strip_prefix("name: ")?;
-    let description = description.strip_prefix("description: ")?;
+    let (name, description) = match header.split_once('\n') {
+        Some((first, second)) if first.starts_with("name: ") => (
+            first.strip_prefix("name: ")?,
+            second.strip_prefix("description: ")?,
+        ),
+        Some((first, second)) => (
+            second.strip_prefix("name: ")?,
+            first.strip_prefix("description: ")?,
+        ),
+        None if matches!(kind, MarkdownKind::Command) => (
+            filename.rsplit_once('.')?.0,
+            header.strip_prefix("description: ")?,
+        ),
+        None => return None,
+    };
     if !plain_scalar(name) || !plain_scalar(description) {
         return None;
     }
@@ -749,9 +767,11 @@ fn render_skill(bytes: &[u8]) -> Option<String> {
     } else {
         "\n"
     };
-    Some(format!(
-        "---\nname: {name}\ndescription: {description}\n---\n\n{body}{newline}"
-    ))
+    let fields = match kind {
+        MarkdownKind::Skill => format!("name: {name}\ndescription: {description}"),
+        MarkdownKind::Command => format!("description: {description}\nname: {name}"),
+    };
+    Some(format!("---\n{fields}\n---\n\n{body}{newline}"))
 }
 
 fn plain_scalar(value: &str) -> bool {

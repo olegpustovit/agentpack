@@ -75,6 +75,10 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), fmt.Sprintf(`{"name":%q,"version":"1.0.0"}`, name), 0600)
 		write(filepath.Join(source, "skills", name, "SKILL.md"), frontmatter, 0755)
 		write(filepath.Join(source, "skills", name, "refs", "SKILL.md"), "verbatim nested documentation", 0600)
+		write(filepath.Join(source, "commands", name, "review.MDC"), frontmatter, 0755)
+		write(filepath.Join(source, "commands", name+"-check.md"), "---\ndescription: Check the package\n---\n", 0600)
+		write(filepath.Join(source, "commands", name, "README.md"), "verbatim command documentation", 0755)
+		write(filepath.Join(source, "commands", name, "assets", "template.txt"), "verbatim command support", 0600)
 		write(filepath.Join(source, "utils", name), "#!/bin/sh\nexit 0\n", 0755)
 		entry := seed(t, source, name, lockfile.PackagePlugin, name == "restore")
 		if name == "restore" {
@@ -130,13 +134,13 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 		return digest
 	}
-	for _, directory := range []string{"skills", "utils"} {
+	for _, directory := range []string{"skills", "utils", "commands"} {
 		if got, want := treeDigest(filepath.Join(destination, directory)), treeDigest(filepath.Join(goBundle, directory)); got != want {
 			t.Fatalf("%s digest = %s, Go = %s", directory, got, want)
 		}
 	}
 	for _, name := range []string{"warm", "restore"} {
-		for _, relative := range []string{filepath.Join("utils", name), filepath.Join("skills", name, "SKILL.md")} {
+		for _, relative := range []string{filepath.Join("utils", name), filepath.Join("skills", name, "SKILL.md"), filepath.Join("commands", name, "review.MDC"), filepath.Join("commands", name, "README.md")} {
 			got, err := os.Stat(filepath.Join(destination, relative))
 			want, goErr := os.Stat(filepath.Join(goBundle, relative))
 			if err != nil || goErr != nil || got.Mode().Perm() != want.Mode().Perm() {
@@ -152,6 +156,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		filepath.Join(restoreSource, ".cursor-plugin"),
 		filepath.Join(destination, ".claude-plugin"),
 		filepath.Join(destination, "skills", "disabled"),
+		filepath.Join(destination, "commands", "disabled"),
 	} {
 		if _, err := os.Lstat(absent); !os.IsNotExist(err) {
 			t.Fatalf("unexpected materialization of %s: %v", absent, err)
@@ -196,11 +201,40 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "plugin manifest field skills")
 	})
+	t.Run("rich command fallback", func(t *testing.T) {
+		source := t.TempDir()
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich"}`, 0600)
+		frontmatter := "---\nname: Review\ndescription: Tests the command path\nallowed-tools: Read\n---\nBody"
+		write(filepath.Join(source, "commands", "review.md"), frontmatter, 0600)
+		entry := seed(t, source, "rich", lockfile.PackagePlugin, false)
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		rich := lock
+		rich.Packages = []lockfile.Package{entry}
+		if err := rich.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+		assertFailure(t, 2, "frontmatter in review.md")
+	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock
 		conflict.Packages = append([]lockfile.Package(nil), lock.Packages...)
 		conflict.Packages[len(conflict.Packages)-1].Commit = "other"
 		if err := conflict.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+		assertFailure(t, 2, "multiple packages own output")
+	})
+	t.Run("command subtree ownership conflict", func(t *testing.T) {
+		source := t.TempDir()
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"overlap"}`, 0600)
+		write(filepath.Join(source, "commands", "warm", "other.md"), frontmatter, 0600)
+		entry := seed(t, source, "overlap", lockfile.PackagePlugin, false)
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		overlap := lock
+		overlap.Packages = []lockfile.Package{warm, entry}
+		if err := overlap.Save(project); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })

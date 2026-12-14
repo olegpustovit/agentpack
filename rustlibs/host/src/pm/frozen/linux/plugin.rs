@@ -1,5 +1,6 @@
 use super::{
-    list_files, render_skill_file, required_document, stage_member, unsupported, Error, Handle,
+    list_files, render_markdown_file, required_document, stage_member, unsupported, Error, Handle,
+    MarkdownKind,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -23,7 +24,8 @@ pub(super) fn stage(
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
-    let mut skills = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut skills = 0;
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
@@ -34,13 +36,19 @@ pub(super) fn stage(
         let first = parts.next().unwrap();
         let second = parts.next();
         match (first, second) {
-            ("skills" | "core" | "examples" | "utils" | "matchers", Some(member)) => {
+            ("skills" | "commands" | "core" | "examples" | "utils" | "matchers", Some(member)) => {
                 members.insert(PathBuf::from(first).join(member));
                 if first == "skills" && parts.next() == Some("SKILL.md") && parts.next().is_none() {
-                    skills.push(path);
+                    skills += 1;
+                    artifacts.push((path, MarkdownKind::Skill));
+                }
+                if first == "commands"
+                    && command_artifact(path.file_name().unwrap().to_str().unwrap())
+                {
+                    artifacts.push((path, MarkdownKind::Command));
                 }
             }
-            ("hooks" | "commands" | "agents" | "rules", Some(_))
+            ("hooks" | "agents" | "rules", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
                 ".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp",
@@ -53,13 +61,34 @@ pub(super) fn stage(
             _ => {}
         }
     }
-    for skill in &skills {
-        render_skill_file(&snapshot.join(skill), module)?;
+    for (path, kind) in artifacts {
+        render_markdown_file(&snapshot.join(path), module, kind)?;
     }
     for member in members {
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
-    Ok(skills.len())
+    Ok(skills)
+}
+
+fn command_artifact(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("mdc"))
+        && !matches!(
+            stem,
+            "README"
+                | "CHANGELOG"
+                | "LICENSE"
+                | "LICENCE"
+                | "NOTICE"
+                | "CONTRIBUTING"
+                | "SECURITY"
+                | "CODE_OF_CONDUCT"
+                | "AGENTS"
+                | "CLAUDE"
+                | "GEMINI"
+        )
 }
 
 fn check_manifest(path: &Path, relative: &str, module: &str) -> Result<(), Error> {

@@ -121,14 +121,17 @@ staged skills, staged plugins, and privately restored packages. The lock and sha
 read-only throughout.
 
 The profile covers canonical TOML, regular files, simple `name` and `description`
-skill frontmatter, and a default mode with no selectors. Plugins with metadata-only
-vendor manifests contribute canonical `skills/` and verbatim contents from
+skill and command frontmatter, and a default mode with no selectors. Plugins with
+metadata-only vendor manifests contribute canonical `skills/` and `commands/` with
+verbatim support files. A command with only a description takes its name from
+its filename. Plugins also contribute verbatim contents from
 `core/`, `examples/`, `matchers/`, and `utils/`. The lock's disabled and shadowed
-package decisions apply. Each output skill directory has a single package owner.
+package decisions apply. Each output skill directory and first-level command
+file or subtree has a single package owner.
 
 Exit 2 tells a caller to use Go for older libraries, overlapping output ownership,
 or inputs outside the profile, including linked trees, remote misses, local Git
-ignore rules, declared or harness-prefixed plugin components, hooks, commands,
+ignore rules, declared or harness-prefixed plugin components, hooks,
 agents, rules, MCP, LSP, and workspace `.agents`. Exit 1 is a refusal or operational error.
 Go still owns the product commands and publication of active harness generations.
 
