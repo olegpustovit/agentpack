@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 )
 
@@ -17,26 +16,6 @@ var migrationFiles embed.FS
 func SchemaVersion() int {
 	files, _ := fs.Glob(migrationFiles, "migrations/*.sql")
 	return len(files)
-}
-
-func migrateNative(ctx context.Context, path string) (used bool, err error) {
-	if os.Getenv("AGENTPACK_IMPL_DB") == "go" {
-		return false, nil
-	}
-	lib := processDB()
-	if lib == nil {
-		return false, nil
-	}
-	db := sql.OpenDB(dbConnector{lib: lib, path: path})
-	db.SetMaxOpenConns(1)
-	defer func() { err = errors.Join(err, db.Close()) }()
-	openWriter.Lock()
-	_, err = db.ExecContext(ctx, "PRAGMA journal_mode(WAL); PRAGMA synchronous(FULL); PRAGMA temp_store(MEMORY); PRAGMA cache_size(-16384)")
-	openWriter.Unlock()
-	if err != nil {
-		return true, fmt.Errorf("configure libap_db state writer: %w", err)
-	}
-	return true, migrate(ctx, db, migrationFiles)
 }
 
 func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {

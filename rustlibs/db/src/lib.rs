@@ -4,12 +4,17 @@
 //! With two outputs, op 2 returns rows in the first and errors in the last.
 //! A row result starts with a little-endian u32 column count and length-prefixed
 //! names, followed by cells (type byte, u32 length, data). With one output,
-//! op 2 discards rows and only returns errors. Handles are used serially.
+//! op 2 discards rows and only returns errors. Capability bit 0 adds:
+//! op 1 optional open flags, op 3 exec (row ID and changes), op 4 prepare,
+//! op 5 bind (and optionally execute), op 6 step, op 7 reset, op 8 finalize,
+//! op 9 autocommit. Runtime errors prefix the SQLite extended code as i32.
+//! Handles are used serially except for the atomic cancellation flag.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::{null, null_mut};
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -36,6 +41,20 @@ extern "C" {
     ) -> c_int;
     fn sqlite3_close(db: *mut Db) -> c_int;
     fn sqlite3_busy_timeout(db: *mut Db, milliseconds: c_int) -> c_int;
+    fn ap_sqlite_interruptible_busy(db: *mut Db);
+    fn sqlite3_progress_handler(
+        db: *mut Db,
+        ops: c_int,
+        call: unsafe extern "C" fn(*mut c_void) -> c_int,
+        data: *mut c_void,
+    );
+    fn sqlite3_extended_errcode(db: *mut Db) -> c_int;
+    fn sqlite3_get_autocommit(db: *mut Db) -> c_int;
+    fn sqlite3_last_insert_rowid(db: *mut Db) -> i64;
+    fn sqlite3_set_last_insert_rowid(db: *mut Db, id: i64);
+    fn sqlite3_changes64(db: *mut Db) -> i64;
+    fn sqlite3_reset(stmt: *mut Stmt) -> c_int;
+    fn sqlite3_clear_bindings(stmt: *mut Stmt) -> c_int;
     fn sqlite3_errmsg(db: *mut Db) -> *const c_char;
     fn sqlite3_prepare_v2(
         db: *mut Db,
@@ -101,6 +120,19 @@ extern "C" {
 struct Handle {
     db: *mut Db,
     token: [u8; 32],
+    canceled: AtomicBool,
+    statements: Vec<Option<Statement>>,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ap_db_cancel(h: *mut c_void, canceled: u8) {
+    (*h.cast::<Handle>())
+        .canceled
+        .store(canceled != 0, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn canceled(data: *mut c_void) -> c_int {
+    (*data.cast::<AtomicBool>()).load(Ordering::Relaxed) as c_int
 }
 
 unsafe extern "C" fn replica_batch(ctx: *mut Context, _: c_int, _: *mut *mut c_void) {
@@ -132,6 +164,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
+    (*out).caps = 1;
     ERR_OK
 }
 
@@ -143,6 +176,8 @@ pub unsafe extern "C" fn ap_db_open(out: *mut *mut c_void) -> i32 {
     *out = Box::into_raw(Box::new(Handle {
         db: null_mut(),
         token: [0; 32],
+        canceled: AtomicBool::new(false),
+        statements: Vec::new(),
     }))
     .cast();
     ERR_OK
@@ -157,7 +192,7 @@ pub unsafe extern "C" fn ap_db_call(
     output: *mut ApBuf,
     nout: usize,
 ) -> i32 {
-    if !matches!(op, 1 | 2) {
+    if !(1..=9).contains(&op) {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -167,10 +202,31 @@ pub unsafe extern "C" fn ap_db_call(
     let db = (*handle).db;
     let input = slice::from_raw_parts(input, nin);
     let mut result = Vec::new();
+    if !db.is_null() {
+        ap_sqlite_interruptible_busy(db);
+    }
     let status = match (op, buf_bytes(&input[0])) {
-        (1, Some(path)) if db.is_null() && nin == 1 => open_database(handle, path),
+        (1, Some(path)) if db.is_null() && matches!(nin, 1 | 2) => {
+            match (nin, input.get(1).and_then(|b| buf_bytes(b))) {
+                (1, _) => open_database(handle, path, 0x02 | 0x04),
+                (2, Some([mode @ (1 | 2)])) => open_database(handle, path, *mode as c_int),
+                _ => Err(b"invalid database open mode".to_vec()),
+            }
+        }
         (2, Some(sql)) if !db.is_null() && !sql.contains(&0) => {
             run(db, sql, &input[1..], (nout == 2).then_some(&mut result))
+        }
+        (3, Some(sql)) if !db.is_null() && !sql.contains(&0) => {
+            sqlite3_set_last_insert_rowid(db, 0);
+            let status = run(db, sql, &input[1..], None);
+            if status.is_ok() {
+                result.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
+                result.extend(sqlite3_changes64(db).to_le_bytes());
+            }
+            status
+        }
+        (4..=9, Some(payload)) if !db.is_null() => {
+            statement_op(handle, op, payload, &input[1..], &mut result)
         }
         _ => Err(b"invalid database call".to_vec()),
     };
@@ -179,7 +235,15 @@ pub unsafe extern "C" fn ap_db_call(
         if nout == 2 {
             *output = owned_buf(if ok { result } else { Vec::new() });
         }
-        *output.add(nout - 1) = owned_buf(status.err().unwrap_or_default());
+        let error = status.err().map(|message| {
+            if op < 3 || db.is_null() {
+                return message;
+            }
+            let mut coded = sqlite3_extended_errcode(db).to_le_bytes().to_vec();
+            coded.extend(message);
+            coded
+        });
+        *output.add(nout - 1) = owned_buf(error.unwrap_or_default());
     }
     if ok {
         ERR_OK
@@ -212,12 +276,13 @@ fn owned_buf(bytes: Vec<u8>) -> ApBuf {
     }
 }
 
-unsafe fn open_database(handle: *mut Handle, path: &[u8]) -> Result<(), Vec<u8>> {
+unsafe fn open_database(handle: *mut Handle, path: &[u8], flags: c_int) -> Result<(), Vec<u8>> {
     let path = CString::new(path).map_err(|_| b"NUL in database path".to_vec())?;
     // READWRITE | CREATE (the caller may also use :memory:).
     let mut db = null_mut();
-    let rc = sqlite3_open_v2(path.as_ptr(), &mut db, 0x02 | 0x04, null());
+    let rc = sqlite3_open_v2(path.as_ptr(), &mut db, flags, null());
     if rc == 0 && sqlite3_busy_timeout(db, 30_000) == 0 {
+        sqlite3_progress_handler(db, 1000, canceled, (&raw mut (*handle).canceled).cast());
         let token = (&raw mut (*handle).token).cast();
         // SQLITE_UTF8 | SQLITE_INNOCUOUS, matching the runtime Go connection.
         if sqlite3_create_function_v2(
@@ -258,6 +323,113 @@ impl Drop for Statement {
     }
 }
 
+// IDs are local to the connection. A slot can be reused after finalization.
+unsafe fn statement_op(
+    handle: *mut Handle,
+    op: u32,
+    payload: &[u8],
+    args: &[ApBuf],
+    out: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    let db = (*handle).db;
+    if op == 9 {
+        out.push(sqlite3_get_autocommit(db) as u8);
+        return Ok(());
+    }
+    let statements = &mut (*handle).statements;
+    if op == 4 {
+        if payload.contains(&0) {
+            return Err(b"NUL in SQL".to_vec());
+        }
+        let mut stmt = null_mut();
+        let mut tail = null();
+        let start = payload.as_ptr().cast();
+        if sqlite3_prepare_v2(db, start, payload.len() as c_int, &mut stmt, &mut tail) != 0 {
+            return Err(sqlite_error(db));
+        }
+        let statement = Statement(stmt);
+        if stmt.is_null()
+            || !payload[tail.offset_from(start) as usize..]
+                .iter()
+                .all(u8::is_ascii_whitespace)
+        {
+            return Err(b"prepare requires a single SQL statement".to_vec());
+        }
+        let slot = statements
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(statements.len());
+        out.extend((slot as u32).to_le_bytes());
+        out.extend((sqlite3_bind_parameter_count(stmt) as u32).to_le_bytes());
+        let columns = sqlite3_column_count(stmt);
+        out.extend((columns as u32).to_le_bytes());
+        for col in 0..columns {
+            let name = sqlite3_column_name(stmt, col);
+            if name.is_null() {
+                return Err(sqlite_error(db));
+            }
+            field(out, CStr::from_ptr(name).to_bytes());
+        }
+        if slot == statements.len() {
+            statements.push(Some(statement));
+        } else {
+            statements[slot] = Some(statement);
+        }
+        return Ok(());
+    }
+    let id = payload
+        .get(..4)
+        .ok_or_else(|| b"missing statement ID".to_vec())?;
+    let slot = u32::from_le_bytes(id.try_into().unwrap()) as usize;
+    let statement = statements
+        .get_mut(slot)
+        .filter(|s| s.is_some())
+        .ok_or_else(|| b"unknown statement ID".to_vec())?;
+    let stmt = statement.as_ref().unwrap().0;
+    match op {
+        5 => {
+            if args.len() != sqlite3_bind_parameter_count(stmt) as usize {
+                return Err(b"incorrect SQL parameter count".to_vec());
+            }
+            for (i, arg) in args.iter().enumerate() {
+                bind(db, stmt, i as c_int + 1, arg, true)?;
+            }
+            if payload.get(4) == Some(&1) {
+                sqlite3_set_last_insert_rowid(db, 0);
+                loop {
+                    match sqlite3_step(stmt) {
+                        SQLITE_DONE => break,
+                        SQLITE_ROW => (),
+                        _ => return Err(sqlite_error(db)),
+                    }
+                }
+                out.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
+                out.extend(sqlite3_changes64(db).to_le_bytes());
+            }
+        }
+        6 => match sqlite3_step(stmt) {
+            SQLITE_DONE => (),
+            SQLITE_ROW => {
+                out.push(1);
+                for col in 0..sqlite3_column_count(stmt) {
+                    cell(db, stmt, col, out)?;
+                }
+            }
+            _ => return Err(sqlite_error(db)),
+        },
+        7 => {
+            // Step errors already reached the caller. Reset still succeeds in that case.
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+        }
+        8 => {
+            statement.take();
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
 unsafe fn run(
     db: *mut Db,
     mut sql: &[u8],
@@ -282,7 +454,7 @@ unsafe fn run(
             return Err(b"missing SQL parameters".to_vec());
         }
         for (i, arg) in args[..count].iter().enumerate() {
-            bind(db, stmt, i as c_int + 1, arg)?;
+            bind(db, stmt, i as c_int + 1, arg, false)?;
         }
         args = &args[count..];
 
@@ -322,11 +494,22 @@ unsafe fn run(
     Ok(())
 }
 
-unsafe fn bind(db: *mut Db, stmt: *mut Stmt, pos: c_int, arg: &ApBuf) -> Result<(), Vec<u8>> {
+unsafe fn bind(
+    db: *mut Db,
+    stmt: *mut Stmt,
+    pos: c_int,
+    arg: &ApBuf,
+    copy: bool,
+) -> Result<(), Vec<u8>> {
     let (kind, data) = buf_bytes(arg)
         .and_then(|b| b.split_first())
         .ok_or_else(|| b"missing SQL parameter type".to_vec())?;
-    // SQLITE_STATIC: the call keeps every input alive until the statement is finalized.
+    // A prepared statement outlives the input buffers, which belong to Go.
+    let drop = if copy {
+        usize::MAX as *const c_void
+    } else {
+        null()
+    };
     let rc = match *kind {
         SQLITE_INTEGER if data.len() == 8 => {
             sqlite3_bind_int64(stmt, pos, i64::from_le_bytes(data.try_into().unwrap()))
@@ -334,8 +517,8 @@ unsafe fn bind(db: *mut Db, stmt: *mut Stmt, pos: c_int, arg: &ApBuf) -> Result<
         SQLITE_FLOAT if data.len() == 8 => {
             sqlite3_bind_double(stmt, pos, f64::from_le_bytes(data.try_into().unwrap()))
         }
-        SQLITE_TEXT => sqlite3_bind_text(stmt, pos, data.as_ptr(), data.len() as c_int, null()),
-        SQLITE_BLOB => sqlite3_bind_blob(stmt, pos, data.as_ptr(), data.len() as c_int, null()),
+        SQLITE_TEXT => sqlite3_bind_text(stmt, pos, data.as_ptr(), data.len() as c_int, drop),
+        SQLITE_BLOB => sqlite3_bind_blob(stmt, pos, data.as_ptr(), data.len() as c_int, drop),
         SQLITE_NULL if data.is_empty() => sqlite3_bind_null(stmt, pos),
         _ => return Err(b"invalid SQL parameter".to_vec()),
     };
@@ -395,6 +578,7 @@ pub unsafe extern "C" fn ap_db_free(buf: ApBuf) {
 pub unsafe extern "C" fn ap_db_close(h: *mut c_void) {
     if !h.is_null() {
         let handle = h.cast::<Handle>();
+        (*handle).statements.clear();
         sqlite3_close((*handle).db);
         drop(Box::from_raw(handle));
     }
