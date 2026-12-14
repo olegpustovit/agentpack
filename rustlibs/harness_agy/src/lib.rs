@@ -335,10 +335,10 @@ mod tests {
             unsafe { libap_harness_agy_free(out) };
         }
         libap_harness_agy_close(handle);
+        assert_launch_uses_only_the_exact_output_allocation();
     }
 
-    #[test]
-    fn launch_uses_only_the_exact_output_allocation() {
+    fn assert_launch_uses_only_the_exact_output_allocation() {
         let expected = b"plan\0true\x002s\0--dangerously-skip-permissions\0--add-dir\0/w\0acp\0--agent\0agentpack-code-mode";
         let args = [b"code-acp".as_slice(), b"yolo", b"/w"].map(|arg| ApBuf {
             ptr: arg.as_ptr().cast_mut(),

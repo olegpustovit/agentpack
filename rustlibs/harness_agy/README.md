@@ -35,8 +35,14 @@ fixture on Unix, and exercises the forced Go rollback.
 On December 14, 2026, the AMD64 release artifact passed the release ABI smoke
 and the scoped parity suite with both the published v0.1.0 Linux AMD64 library
 (manifest SHA-256 verified) and the forced Go adapter. The ARM64 release
-artifact cross-linked for glibc 2.17. Native ARM64 execution, macOS signing and
-execution, Windows execution, and a clean product release remain release gates.
+artifact cross-linked for glibc 2.17. The integrated revision
+`d4981fa5782e5bf82772d836950b59a5567eb638` passed the full Antigravity Go
+package suite on Linux ARM64, including its parity checks against the
+checksum-verified published ABI 1.0 artifact and forced Go. The ARM64 build
+SHA-256 was
+`5a6c7f1d3c20d1893bde979c32bdfc2c3679b7ab3102c2d1edb803c5f891ad95`.
+macOS signing and execution, Windows execution, and a clean product release
+remain release gates.
 
 Rust release tests observed zero allocated bytes for the static decisions and
 one output-sized allocation for a code-mode ACP launch. Three Go ABI benchmark
