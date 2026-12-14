@@ -47,7 +47,7 @@ copy those Keychain entries into Vault.
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
 | MCP OAuth | The Secrets adapter owns pre-registered and dynamic client setup, callback code parsing, both login exchanges, revocation, refresh, and the OAuth header projection for the local bridge and enrolled refresher. The gateway routes the callback by state and can open full credentials for legacy conversion and generic credential reads. The Secrets adapter validates and decodes static values, keeps them opaque during gateway authorization, and materializes them at the authorized bridge, worker, project app, and Code Mode delivery boundaries. Legacy rows retain their existing storage format. Package approval and removal use database metadata. |
-| Git identities | The Secrets adapter owns the device token, outbound GitHub and Git operations, and generation, import, and local delivery of SSH keys. Gateway handlers handle public metadata and the existing authorized mesh transfer. |
+| Git identities | The Secrets adapter owns the device token, outbound GitHub and Git operations, and generation, import, and local delivery of SSH keys. Rust Secrets masks raw GitHub tokens and their Basic-auth form in diagnostics. Gateway handlers handle public metadata and the existing authorized mesh transfer. |
 | Agent sign-ins | The Secrets adapter holds the file and replicated sign-in bytes, applies harness validation and refresh callbacks, and installs the chosen credential. The gateway compares revisions and digests, selects the renewer, and schedules cross-harness lending with opaque loans. OpenCode and OMP receive only the access grants for the providers they support. Grok's local renewal copy runs separately. Browser status and shared-sign-in listings use metadata. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
 | Other gateway credentials | Code Mode checks connector metadata before dispatch. The Secrets adapter screens Code Mode MCP output against values sent on authorized calls and filters echoed arguments and staged values from errors. Crew retains its account-scoped legacy lookup and generic detector, and Secrets returns only the legacy match decision. The Secrets adapter generates VAPID keys and sends encrypted Web Push notifications using opaque subscription material. The gateway handles consent, endpoint policy, recipient routing, and the public key. Web Push retains its legacy replication format. Gateway and MCP issuer credentials used for inbound authentication form a separate trust boundary. |
@@ -62,11 +62,19 @@ forced Go use the identical Go formatting rule. A failure from a library that
 advertises the operation fails delivery. The dependency gate and replicated
 record formats stay the same.
 
-The Secrets source-build release gate requires op 6 and checks delivery through
-both the installed library and forced Go. For an explicit candidate artifact,
-set AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1 when passing it to
-scripts/qualify-release-lib.sh. Without that setting, an explicitly supplied
-older ABI v1 pin must pass the same fixture through Go authorization formatting.
+GitHub diagnostic redaction uses ABI v1 operation 7 (capability bit 3).
+It accepts diagnostic bytes and the raw token. Rust derives the Basic-auth
+form, applies the existing two replacements, and returns the redacted bytes.
+The adapter discards the diagnostic if an advertised op 7 fails. Installed
+pins without op 7 and forced Go use the existing redactor. Git and HTTP
+execution still supply the authorized credential from Go. No storage,
+transport, or dependency changes are required.
+
+The Secrets source-build release gate requires ops 6 and 7. It checks both the
+installed library and forced Go. For an explicit candidate artifact, set
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1 and AGENTPACK_TEST_SECRETS_REQUIRE_OP7=1
+when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
+can qualify the Go fallbacks without those settings.
 
 Single OAuth removal gives the Secrets Go adapter the exact row selected by
 the deletion transaction. The adapter opens an authenticated sealed row via

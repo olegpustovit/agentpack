@@ -15,10 +15,11 @@ import (
 
 func TestSecretCodecNativeInterop(t *testing.T) {
 	requireOAuthAuthorization := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP6") == "1"
+	requireGitHubRedaction := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP7") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
-		if requireOAuthAuthorization {
-			t.Fatal("op 6 qualification requires a candidate libap_secrets")
+		if requireOAuthAuthorization || requireGitHubRedaction {
+			t.Fatal("strict qualification requires a candidate libap_secrets")
 		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
 	}
@@ -69,6 +70,13 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		checkOAuthDelivery(t, native)
 	})
+	t.Run("GitHub diagnostic redaction", func(t *testing.T) {
+		t.Logf("native GitHub redaction = %t", native.githubRedaction != nil)
+		if requireGitHubRedaction && native.githubRedaction == nil {
+			t.Fatal("candidate libap_secrets lacks GitHub redaction op 7")
+		}
+		checkGitHubRedaction(t, native)
+	})
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
 	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
 	t.Run("native agent sign-in and Go delivery", func(t *testing.T) { checkAgentSignInDelivery(t, native, SecretCodec{}) })
@@ -101,7 +109,7 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.call != nil || rollback.oauthAuthorization != nil {
+		if rollback.call != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
@@ -109,6 +117,11 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		checkKeychainMetadata(t, rollback)
 		checkOAuthDelivery(t, loaded)
 		checkOAuthDelivery(t, rollback)
+		if (loaded.githubRedaction != nil) != (native.githubRedaction != nil) {
+			t.Fatal("installed pin changed GitHub redaction capability")
+		}
+		checkGitHubRedaction(t, loaded)
+		checkGitHubRedaction(t, rollback)
 	})
 }
 

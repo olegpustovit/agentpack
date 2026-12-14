@@ -95,7 +95,7 @@ case "$library" in
                 windows) filename=ap_secrets.dll ;;
             esac
             built_library="$PWD/rustlibs/target/debug/$filename"
-            export AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1
+            export AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP7=1
         fi
         AGENTPACK_TEST_SECRETS_LIBRARY="$built_library" require_tests secrets ./internal/native TestSecretCodecNativeInterop
         ;;

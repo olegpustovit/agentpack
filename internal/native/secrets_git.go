@@ -36,11 +36,25 @@ func (t GitHubToken) Do(client *http.Client, req *http.Request) (*http.Response,
 }
 
 func (t GitHubToken) Redact(value string) string {
-	if t.value == "" {
+	if !t.Present() || value == "" {
 		return value
 	}
-	value = strings.ReplaceAll(value, t.value, "[redacted]")
-	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + t.value))
+	return InstalledSecretCodec().redactGitHubDiagnostic(value, t.value)
+}
+
+func (c SecretCodec) redactGitHubDiagnostic(value, token string) string {
+	if token == "" {
+		return value
+	}
+	if c.githubRedaction != nil {
+		redacted, err := c.githubRedaction(value, token)
+		if err != nil {
+			return "[redacted]"
+		}
+		return redacted
+	}
+	value = strings.ReplaceAll(value, token, "[redacted]")
+	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	return strings.ReplaceAll(value, encoded, "[redacted]")
 }
 

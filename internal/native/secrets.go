@@ -16,6 +16,7 @@ const (
 	secretGet                = 4
 	secretKeychainModified   = 5
 	secretOAuthAuthorization = 6
+	secretGitHubRedaction    = 7
 	secretFormatVersion      = 1
 	secretHeaderSize         = 1 + 16
 )
@@ -34,6 +35,7 @@ type SecretCodec struct {
 	call               func(op uint32, payload, key, nonce, aad []byte) ([]byte, error)
 	keychainModified   func([]byte) ([]byte, bool)
 	oauthAuthorization func(kind, access string) (string, error)
+	githubRedaction    func(value, token string) (string, error)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.

@@ -118,11 +118,12 @@ fn seals_and_authenticates_with_zero_allocations_after_warmup() {
     assert_eq!(status, ERR_OK);
     assert!(empty_opened.ptr.is_null());
     assert_eq!(empty_opened.len, 0);
-    assert_eq!(call(handle, 7, &[]).0, ERR_UNSUPPORTED);
+    assert_eq!(call(handle, 8, &[]).0, ERR_UNSUPPORTED);
     unsafe { libap_secrets_free(empty_sealed) };
     libap_secrets_close(handle);
     extracts_only_the_keychain_modification_timestamp();
     formats_oauth_authorization();
+    redacts_github_diagnostics();
 }
 
 fn extracts_only_the_keychain_modification_timestamp() {
@@ -178,5 +179,41 @@ fn formats_oauth_authorization() {
     assert_eq!(bytes(&out), b"Bearer ");
     unsafe { libap_secrets_free(out) };
     assert_eq!(call(handle, 6, &[descriptor(access)]).0, ERR_FAILED);
+    libap_secrets_close(handle);
+}
+
+fn redacts_github_diagnostics() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    for (text, token, want) in [
+        (
+            b"Basic eC1hY2Nlc3MtdG9rZW46eHk= and xy".as_slice(),
+            b"xy".as_slice(),
+            b"Basic [redacted] and [redacted]".as_slice(),
+        ),
+        (b"\xffxxx\0", b"x", b"\xff[redacted][redacted][redacted]\0"),
+        (b"no credential", b"", b"no credential"),
+        (b"", b"a", b""),
+    ] {
+        let (status, out) = call(handle, 7, &[descriptor(text), descriptor(token)]);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), want);
+        unsafe { libap_secrets_free(out) };
+    }
+    let (status, malformed) = call(
+        handle,
+        7,
+        &[
+            descriptor(b"fixture"),
+            ApBuf {
+                ptr: ptr::null_mut(),
+                len: 1,
+            },
+        ],
+    );
+    assert_eq!(status, ERR_FAILED);
+    assert!(malformed.ptr.is_null());
+    assert_eq!(malformed.len, 0);
+    assert_eq!(call(handle, 7, &[descriptor(b"fixture")]).0, ERR_FAILED);
     libap_secrets_close(handle);
 }

@@ -12,11 +12,15 @@
 //! the 14 ASCII UTC timestamp digits or an empty buffer.
 //! OAuth authorization (op 6) takes the token type and access token and returns
 //! the Authorization field value for an authorized MCP delivery.
+//! GitHub diagnostic redaction (op 7) takes text and a token, and returns only
+//! the text with the token and its Basic-auth form redacted.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use chacha20poly1305::{aead::AeadInOut, KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use std::{cell::RefCell, ffi::c_void, ptr, slice};
+
+mod redact;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -39,7 +43,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0b111; // Record put/get, Keychain metadata, and OAuth authorization.
+    info.caps = 0b1111; // Record put/get, Keychain metadata, OAuth authorization, and GitHub redaction.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -70,7 +74,7 @@ pub unsafe extern "C" fn libap_secrets_call(
 ) -> i32 {
     let input_count = match op {
         1 => 3,
-        2 | 6 => 2,
+        2 | 6 | 7 => 2,
         3 => 4,
         4 => 3,
         5 => 1,
@@ -103,11 +107,16 @@ pub unsafe extern "C" fn libap_secrets_call(
         output.copy_from_slice(timestamp);
         return write_output(out, output);
     }
-    if op == 6 {
-        let Some(access) = (unsafe { bytes(&inputs[1]) }) else {
+    if op == 6 || op == 7 {
+        let Some(token) = (unsafe { bytes(&inputs[1]) }) else {
             return ERR_FAILED;
         };
-        let Some(output) = oauth_authorization(payload, access) else {
+        let output = if op == 6 {
+            oauth_authorization(payload, token)
+        } else {
+            redact::github(payload, token)
+        };
+        let Some(output) = output else {
             return ERR_FAILED;
         };
         return write_output(out, output);

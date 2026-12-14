@@ -5,6 +5,7 @@ package native
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -144,6 +145,30 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			}
 			if status != 0 || out.ptr == nil || out.len != uintptr(want+1+len(access)) {
 				return "", errors.New("libap_secrets OAuth authorization operation failed")
+			}
+			return string(unsafe.Slice(out.ptr, out.len)), nil
+		}
+	}
+	if info.caps&8 != 0 {
+		codec.githubRedaction = func(value, token string) (string, error) {
+			buffers := [2]apBuf{
+				{ptr: unsafe.StringData(value), len: uintptr(len(value))},
+				{ptr: unsafe.StringData(token), len: uintptr(len(token))},
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretGitHubRedaction, &buffers[0], uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(value)
+			runtime.KeepAlive(token)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			// A one-byte token gives the largest possible expansion. The Basic
+			// credential is longer than the replacement and can only shorten it.
+			if status != 0 || (out.ptr == nil) != (out.len == 0) || out.len > math.MaxInt ||
+				out.len > 0 && (out.len-1)/uintptr(len("[redacted]")) >= uintptr(len(value)) {
+				return "", errors.New("libap_secrets GitHub redaction operation failed")
 			}
 			return string(unsafe.Slice(out.ptr, out.len)), nil
 		}
