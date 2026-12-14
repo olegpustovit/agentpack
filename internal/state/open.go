@@ -53,10 +53,7 @@ func Open(home string) (*Store, error) {
 		return nil, err
 	}
 	ctx := context.Background()
-	migrated, err := migrateNative(ctx, path)
-	if err != nil {
-		return nil, err
-	}
+	lib := stateDBLibrary()
 	params := url.Values{"_pragma": {"busy_timeout(" + strconv.FormatInt(BusyTimeout.Milliseconds(), 10) + ")", "journal_mode(WAL)", "synchronous(FULL)"}}
 	dsn := "file:" + url.PathEscape(filepath.ToSlash(path)) + "?"
 	// Keep statement rollback journals in memory and give large event writes
@@ -65,7 +62,12 @@ func Open(home string) (*Store, error) {
 		"_pragma": slices.Concat(params["_pragma"], []string{"temp_store(MEMORY)", "cache_size(-16384)"}),
 		"_txlock": {"immediate"},
 	}
-	writer, err := openStateWriter(dsn + writerParams.Encode())
+	var writer *sql.DB
+	if lib != nil {
+		writer = sql.OpenDB(dbConnector{lib: lib, path: path, pragmas: writerParams["_pragma"], immediate: true})
+	} else {
+		writer, err = openStateWriter(dsn + writerParams.Encode())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open state writer: %w", err)
 	}
@@ -77,17 +79,21 @@ func Open(home string) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("connect state writer: %w", err), writer.Close())
 	}
-	if !migrated {
-		if err := migrate(ctx, writer, migrationFiles); err != nil {
-			return nil, errors.Join(err, writer.Close())
-		}
+	if err := migrate(ctx, writer, migrationFiles); err != nil {
+		return nil, errors.Join(err, writer.Close())
 	}
 	if err := ensureCrewMemoryIndex(context.Background(), writer); err != nil {
 		return nil, errors.Join(fmt.Errorf("open crew memory index: %w", err), writer.Close())
 	}
 	params.Add("_pragma", "query_only(1)")
 	params.Set("_txlock", "deferred")
-	reader, err := driver.Open(dsn+params.Encode(), fts5.Register)
+	openReader := func() (*sql.DB, error) {
+		if lib != nil {
+			return sql.OpenDB(dbConnector{lib: lib, path: path, pragmas: params["_pragma"]}), nil
+		}
+		return driver.Open(dsn+params.Encode(), fts5.Register)
+	}
+	reader, err := openReader()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open state reader: %w", err), writer.Close())
 	}
@@ -101,7 +107,7 @@ func Open(home string) (*Store, error) {
 	}
 	// Bulk replication holds snapshots while scanning and encoding changes. Keep
 	// those connections separate from short account, session and worker reads.
-	replicationReads, err := sql.Open("sqlite3", dsn+params.Encode())
+	replicationReads, err := openReader()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open replication reader: %w", err), reader.Close(), writer.Close())
 	}

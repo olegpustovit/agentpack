@@ -8,25 +8,16 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
 
 // LegacyCutoverPending checks the committed schema without opening a state writer.
 func LegacyCutoverPending(ctx context.Context, home string) (bool, error) {
-	path := filepath.Join(home, "state.db")
-	info, err := os.Lstat(path)
+	db, err := OpenReadOnly(home)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	if !info.Mode().IsRegular() {
-		return false, errors.New("state database must be a regular file")
-	}
-	db, err := OpenPlain(path, PlainOptions{ReadOnly: true})
 	if err != nil {
 		return false, err
 	}
