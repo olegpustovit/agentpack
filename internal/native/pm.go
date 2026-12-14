@@ -44,6 +44,7 @@ const (
 	pmOpMaterializeLinkedMarketplace = 21
 	pmOpMaterializeWindowsLinks      = 22
 	pmOpDecodeProjectLock            = 23
+	pmOpDecodeProjectManifest        = 24
 	pmOK                             = 0
 	pmUnsupported                    = 1
 	pmMismatch                       = 3
@@ -186,17 +187,27 @@ func MaterializeMarketplace(root, destination string, sources []string) (bool, e
 // DecodeProjectLock decodes a writer-shaped lock into a fresh Go lock record.
 // A false result defers to the authoritative TOML decoder and its diagnostics.
 func DecodeProjectLock(data []byte, lock any) bool {
+	return decodePMJSON(pmOpDecodeProjectLock, lock, data)
+}
+
+// DecodeProjectManifest decodes writer-shaped project settings. A false result
+// defers to the authoritative manifest parser.
+func DecodeProjectManifest(data []byte, directoryName string, manifest any) bool {
+	return decodePMJSON(pmOpDecodeProjectManifest, manifest, data, []byte(directoryName))
+}
+
+func decodePMJSON(op uint32, value any, inputs ...[]byte) bool {
 	pm := enabledPM()
-	if pm == nil || pm.info.caps&(1<<(pmOpDecodeProjectLock-1)) == 0 {
+	if pm == nil || pm.info.caps&(1<<(op-1)) == 0 {
 		return false
 	}
 	var output apBuf
-	status, err := pm.invoke(pmOpDecodeProjectLock, &output, data)
+	status, err := pm.invoke(op, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
 	return err == nil && status == pmOK && output.ptr != nil && output.len != 0 &&
-		json.Unmarshal(unsafe.Slice(output.ptr, output.len), lock) == nil
+		json.Unmarshal(unsafe.Slice(output.ptr, output.len), value) == nil
 }
 
 // CheckLock checks an encoded lock. Encode runs only when the native PM is available.

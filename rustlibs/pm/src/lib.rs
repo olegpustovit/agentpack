@@ -5,6 +5,7 @@ mod normalize;
 mod output;
 mod prepare;
 mod project_lock;
+mod project_manifest;
 mod resolve;
 mod sha256;
 mod staging;
@@ -19,13 +20,14 @@ pub use prepare::{
     ProjectMetadata,
 };
 pub use project_lock::{decode_project_lock, ProjectLockDecodeError};
+pub use project_manifest::{decode_project_manifest, ProjectManifestDecodeError};
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
-    OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS, OP_PM_MANIFEST_STUBS,
-    OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
+    OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS,
+    OP_PM_MANIFEST_STUBS, OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
     OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE,
     OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
     OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
@@ -38,11 +40,11 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_DECODE_PROJECT_LOCK - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_DECODE_PROJECT_MANIFEST - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_DECODE_PROJECT_LOCK) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_DECODE_PROJECT_MANIFEST) - 1)
     & !(if cfg!(windows) {
         0
     } else {
@@ -129,7 +131,8 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_MATERIALIZE_LINKED_MARKETPLACE if cfg!(unix) => (3, 1),
         OP_PM_MATERIALIZE_WINDOWS_LINKS if cfg!(windows) => (3, 1),
         OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
-        OP_PM_RESOLVE_EDGE
+        OP_PM_DECODE_PROJECT_MANIFEST
+        | OP_PM_RESOLVE_EDGE
         | OP_PM_ARCHIVE_ENTRY
         | OP_PM_STAGE_CLASSIFY
         | OP_PM_STAGE_OVERLAY
@@ -164,6 +167,21 @@ pub unsafe extern "C" fn ap_pm_call(
         } else {
             ERR_FAILED
         };
+    }
+    if op == OP_PM_DECODE_PROJECT_MANIFEST {
+        let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let Ok(directory_name) = std::str::from_utf8(directory_name) else {
+            return ERR_UNSUPPORTED;
+        };
+        let (status, data) = match decode_project_manifest(first, directory_name) {
+            Ok(manifest) => (ERR_OK, manifest),
+            Err(ProjectManifestDecodeError::Unsupported) => return ERR_UNSUPPORTED,
+            Err(error) => (ERR_FAILED, error.json().into_bytes()),
+        };
+        unsafe { write_output(out, data.into_boxed_slice()) };
+        return status;
     }
     if op == OP_PM_DECODE_PROJECT_LOCK {
         let (status, data) = match decode_project_lock(first) {

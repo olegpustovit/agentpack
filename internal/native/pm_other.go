@@ -22,6 +22,8 @@ func MaterializeMarketplace(string, string, []string) (bool, error) { return fal
 
 func DecodeProjectLock([]byte, any) bool { return false }
 
+func DecodeProjectManifest([]byte, string, any) bool { return false }
+
 func CheckLock(func() ([]byte, error)) bool { return false }
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }

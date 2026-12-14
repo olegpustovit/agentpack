@@ -114,7 +114,17 @@ typedef struct {
               TOML decoder. Status 2 may return a JSON error record with an error key
               versionConflict, unsupportedVersion, invalidKind, or malformedHash, and
               associated value, zero-based package index, and module as applicable.
-              The caller checks decoded package pins before cache access).
+              The caller checks decoded package pins before cache access),
+           24 decode_project_manifest (in[0] raw UTF-8 agentpack.toml; in[1] UTF-8
+              project-directory basename used as a fallback display name. Status 0
+              returns a JSON manifest with effective name, version and description,
+              nameDeclared, dependencies (each with a short or table field), modes,
+              and optional MCP settings. Pass the effective metadata to op 19 after
+              it requests project validation. Status 1 leaves other TOML forms and
+              app/environment declarations to the host parser. Status 2 may return
+              a JSON invalidModeBase error with the mode and its rejected value).
+   Manifest decode output is caller-owned sensitive configuration. It may include
+   MCP env, header and OAuth values and must stay out of logs.
    PM capability bit 32 advertises Windows executable streams for tree digest,
    verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points

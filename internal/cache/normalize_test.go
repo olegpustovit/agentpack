@@ -85,13 +85,16 @@ func BenchmarkPluginManifestStubs(b *testing.B) {
 func TestNormalizeProjectManifestParity(t *testing.T) {
 	for _, tc := range []struct {
 		name, projectDir, toml string
-		valid, native          bool
+		valid, native, decoded bool
 	}{
-		{"directory defaults", "demo", "[dependencies]\n", true, true},
-		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true, true},
-		{"invalid syntax", "demo", "[dependencies", false, false},
-		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false},
-		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false},
+		{"directory defaults", "demo", "[dependencies]\n", true, true, true},
+		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true, true, true},
+		{"app manifest fallback", "demo", "[apps.dev]\nrun = 'echo hello'\n", true, true, false},
+		{"invalid app manifest", "demo", "[apps.dev]\nrun = ''\n", false, false, false},
+		{"multiline modes fallback", "demo", "[modes.default]\nenable = [\n 'skill:demo',\n]\n", true, true, false},
+		{"invalid syntax", "demo", "[dependencies", false, false, false},
+		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false, false},
+		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "non-UTF-8 basename" && runtime.GOOS != "linux" {
@@ -104,6 +107,13 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 				return root
 			}
 			candidate, baseline := fixture(), fixture()
+			if backend := os.Getenv("AGENTPACK_TEST_PM_PROJECT_MANIFEST"); backend != "" {
+				var decoded struct{ Name string }
+				handled := native.DecodeProjectManifest([]byte(tc.toml), tc.projectDir, &decoded)
+				if want := backend == "native" && tc.decoded; handled != want {
+					t.Fatalf("native manifest decode = %t, want %t", handled, want)
+				}
+			}
 			project, parseErr := manifest.Load(candidate)
 			if (parseErr == nil) != tc.valid {
 				t.Fatalf("fixture TOML validation = %v", parseErr)

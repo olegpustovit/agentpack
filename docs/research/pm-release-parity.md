@@ -584,3 +584,68 @@ medians are local Linux amd64 measurements. The ARM64 reference run is pending.
 | Codex cold | 15.597 | 13.583 |
 | Codex warm | 0.250 | 0.256 |
 | Codex warm with packages | 8.461 | 8.746 |
+
+## Raw project manifest decode
+
+The candidate based on `a1c8b81c` adds PM ABI 1.21, op 24, and the Rust SDK
+`decode_project_manifest`. It reads raw `agentpack.toml` and the project
+directory basename. The native result includes effective metadata, presence of
+the name key, dependency pins, modes, and MCP definitions with enable flags,
+headers, and OAuth settings. It validates the full supported document before
+returning metadata for op 19. The Go caller uses the same manifest loading
+entry point for normal project reads and fetched-tree preparation.
+
+The native parser accepts the writer's named tables, quoted keys, string
+arrays, and inline tables. It defers dotted assignments, multiline values,
+app and environment declarations, and other syntax outside that profile.
+The Go fallback preserves the accepted forms and existing diagnostics.
+Invalid mode bases produce a typed refusal at the ABI. A caller reads the
+same raw bytes for its fingerprint and must retain the fallback when the
+capability is missing or the library defers. For a fetched tree, op 19
+requests validation before writes, then takes the effective name, version and
+description. Treat the decoded MCP record as sensitive configuration.
+
+```sh
+AGENTPACK_TEST_PM_PROJECT_MANIFEST=native AGENTPACK_TEST_PM_PROJECT_PREPARE=native \
+  AGENTPACK_LIB_PM="$candidate_pm" go test -count=1 -v ./internal/manifest ./internal/cache \
+  -run '^(TestNativeProjectManifestParity|TestNormalizeProjectManifestParity)$'
+AGENTPACK_TEST_PM_PROJECT_MANIFEST=fallback AGENTPACK_TEST_PM_PROJECT_PREPARE=fallback \
+  AGENTPACK_LIB_PM="$pm012_linux_amd64" go test -count=1 -v ./internal/manifest ./internal/cache \
+  -run '^(TestNativeProjectManifestParity|TestNormalizeProjectManifestParity)$'
+```
+
+The fixtures exercise the Go project writer, directory defaults, empty maps,
+malformed manifests, and valid fallbacks. Fetched-tree coverage compares all
+three generated vendor manifests, legacy MCP normalization, and the
+prepared digest with forced Go. Invalid declarations failed before any
+vendor manifests were written. The release ABI probe used 13 Rust allocations
+and 4,462 bytes on each of two calls with one dependency and one mode.
+
+Five alternating local pairs used the same Go binaries, isolated scratch,
+CPUs `4,6`, `GOMAXPROCS=2`, and `-test.cpu 2`. Decode medians used
+`BenchmarkParseProjectManifest` with `-test.benchtime 120ms -test.benchmem`.
+ABI 1.20 uses the Go decoder. Go bytes exclude the Rust allocator.
+
+| Dependencies | ABI 1.20 µs | ABI 1.21 µs | ABI 1.20 Go B | ABI 1.21 Go B |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.650 | 7.236 | 3,531 | 4,302 |
+| 128 | 77.783 | 127.778 | 84,854 | 34,062 |
+
+The 32 MiB history fixture used `BenchmarkMaterializationHome` and
+`BenchmarkCodexSetup` with `-test.benchtime 40x -test.benchmem`.
+
+| Setup | ABI 1.20 ms | ABI 1.21 ms |
+| --- | ---: | ---: |
+| Materialization home | 0.477 | 0.457 |
+| Codex cold | 10.823 | 10.764 |
+| Codex warm | 0.244 | 0.254 |
+| Codex warm with packages | 8.115 | 7.804 |
+
+Linux amd64 passed all 23 Rust PM cases, the dependency gate, and the affected
+Go suites with candidate-native PM, official PM 0.1.2, and forced Go. The final
+15-second differential fuzz run executed 358,041 inputs. A clean debug build
+took 2.72 s. The release imports glibc symbols through 2.14. Linux ARM64 was
+locally type-checked.
+
+The warm allocation gate, ARM64 reference startup, full TOML decoding and
+Rust frozen-sync orchestration remain open.
