@@ -182,15 +182,7 @@ fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
         .as_array()
         .filter(|entries| !entries.is_empty())
         .ok_or_else(|| invalid("manifest must pin at least one library"))?;
-    let target = format!(
-        "{}/{}",
-        std::env::consts::OS,
-        match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            other => other,
-        }
-    );
+    let target = release_target(std::env::consts::OS, std::env::consts::ARCH);
     let mut seen = BTreeSet::new();
     let mut pins = Vec::new();
     for entry in libraries {
@@ -315,4 +307,23 @@ fn library_path(directory: &Path, name: &str) -> PathBuf {
         return directory.join(format!("{}.dll", name.trim_start_matches("lib")));
     }
     path
+}
+
+fn release_target(os: &str, arch: &str) -> String {
+    let os = if os == "macos" { "darwin" } else { os };
+    let arch = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}/{arch}")
+}
+
+#[cfg(test)]
+#[test]
+fn release_target_uses_manifest_keys() {
+    assert_eq!(release_target("macos", "aarch64"), "darwin/arm64");
+    assert_eq!(release_target("macos", "x86_64"), "darwin/amd64");
+    assert_eq!(release_target("windows", "x86_64"), "windows/amd64");
+    assert_eq!(release_target("linux", "aarch64"), "linux/arm64");
 }
