@@ -46,7 +46,7 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns both login paths, single OAuth removal, and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
+| MCP OAuth | `mcp_credentials.go` builds local bridge and enrolled-refresher responses and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns both login paths, OAuth removal and bulk revocation, and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
 | Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
@@ -59,8 +59,12 @@ dispatches it only after the tombstone and approval removals commit. The Go
 adapter owns the plaintext revocation request and uses the gateway's outbound
 transport policy. It sends credentials only to the configured endpoint and
 rejects redirects. Provider failure leaves the committed deletion in place.
-The staged authority continues to refuse OAuth removal because this operation
-has no provider recovery protocol. Other provider exchanges, authorized
+Bulk revocation clears the owning account's OAuth token sets and advances
+their generations in one transaction. It retains the connections and package
+approvals. Secrets prepares provider calls from the rows in that transaction,
+and the gateway dispatches them after commit. A failed provider response leaves
+the rows signed out. The staged authority refuses both revocation routes until
+they have a provider recovery protocol. Other provider exchanges, authorized
 delivery and private key materialization still handle plaintext in Go.
 
 The fenced OAuth refresh prepares an authenticated snapshot with the selected
@@ -87,8 +91,7 @@ so a later independent refresh can reuse the last stored refresh token.
 Unstaged OAuth login uses the SDK's existing exchange behavior. Secrets
 passes a write operation to the gateway and sends the legacy client and
 state JSON directly to the repository. Legacy rows still replicate in
-plaintext for existing readers. Bulk revocation still handles provider
-credentials in the gateway.
+plaintext for existing readers.
 
 ## MCP storage and peer integration
 

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -269,6 +270,65 @@ func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential
 		return err
 	})
 	return revoke, err
+}
+
+func (g *Gateway) revokeAllMCPOAuth(ctx context.Context, account string) (int, error) {
+	if err := g.requireUnstagedVaultProvider(ctx); err != nil {
+		return 0, err
+	}
+	node, err := g.store.NodeID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	var revocations []native.OAuthRevocation
+	err = g.withVaultWriter(ctx, func(codec *vaultCodec) error {
+		var err error
+		count, revocations, err = g.store.Credentials().SignOutMCPOAuth(ctx, account, node, func(row state.MCPCredential) (native.OAuthSignOut, error) {
+			return g.prepareSealedMCPSignOut(row, node, codec)
+		})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if count != 0 {
+		g.credentialsChanged()
+	}
+	for _, revoke := range revocations {
+		dispatchMCPRevocation(ctx, revoke)
+	}
+	return count, nil
+}
+
+func (g *Gateway) prepareSealedMCPSignOut(row state.MCPCredential, node string, writer *vaultCodec) (native.OAuthSignOut, error) {
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return native.OAuthSignOut{}, err
+	}
+	record := mcpSealRecord(row)
+	record.Revision = cell.Revision
+	var next native.OAuthSignOut
+	prepare := func(codec vaultCodec) error {
+		var err error
+		next, err = codec.codec.PrepareSealedOAuthSignOut(record, codec.key, cell.Payload, cell.Generation, node)
+		return err
+	}
+	if writer != nil {
+		err = prepare(*writer)
+	} else {
+		err = g.withVaultReader(prepare)
+		if err == nil && len(next.State) != 0 {
+			return native.OAuthSignOut{}, errVaultWriteFence
+		}
+	}
+	if err != nil || len(next.State) == 0 {
+		return next, err
+	}
+	cell.Revision++
+	cell.Generation, cell.Status, cell.Payload, cell.ExpiresAt = next.Generation, mcpStatusNeedsLogin, next.State, time.Time{}
+	next.State, err = json.Marshal(cell)
+	return next, err
 }
 
 // dispatchMCPRevocation tells the provider a removed login is gone, best effort.

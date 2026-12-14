@@ -626,19 +626,166 @@ func TestMCPCredentialHolderTakesOverWhenRenewerLate(t *testing.T) {
 	}
 }
 
+func (g *Gateway) writeMCPState(ctx context.Context, id string, next mcpCredentialState) error {
+	return g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
+		return g.persistMCPState(ctx, id, next, seal)
+	})
+}
+
+func (g *Gateway) persistMCPState(ctx context.Context, id string, next mcpCredentialState, seal state.MCPSeal) error {
+	nodeID, err := g.store.NodeID(ctx)
+	if err != nil {
+		return err
+	}
+	next.UpdatedAt, next.UpdatedBy = time.Now().UTC(), nodeID
+	data, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	// A state written by a newer login wins: a needs-login mark keeps its generation, every other write raised it.
+	generation := next.Generation
+	if next.Status != mcpStatusNeedsLogin {
+		generation--
+	}
+	changed, err := g.store.Credentials().SetMCPState(ctx, id, string(data), &generation, seal)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		_, err := g.loadMCPCredential(ctx, id)
+		return err
+	}
+	g.credentialsChanged()
+	return nil
+}
+
 func TestMCPCredentialRevokeAllNeedsReconnect(t *testing.T) {
+	ctx := t.Context()
 	g, home := startCredentialGateway(t)
-	token := &mcpToken{AccessToken: "at", RefreshToken: "rt", IssuedAt: time.Now()}
-	id, err := g.saveMCPCredential(context.Background(), mcpCredential{Kind: mcp.CredentialOAuth, Match: "https://x.example/mcp", Label: "X", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: token}})
+	got := make(chan string, 8)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		rows, err := g.store.Credentials().MCPForAccount(r.Context(), testBrowserEmail)
+		for _, row := range rows {
+			if row.Kind != mcp.CredentialOAuth {
+				continue
+			}
+			credential, err := g.decodeMCPCredential(row)
+			if err != nil || credential.State.Token != nil || credential.State.Status != mcpStatusNeedsLogin || credential.State.Generation != 2 {
+				t.Error("provider reached before the full account transaction committed")
+			}
+		}
+		if err != nil || len(rows) != 3 {
+			t.Errorf("unexpected account rows at provider dispatch: %d %v", len(rows), err)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		got <- r.Form.Get("token_type_hint") + ":" + r.Form.Get("token")
+	}))
+	t.Cleanup(provider.Close)
+	save := func(account, kind, label string, token *mcpToken) string {
+		t.Helper()
+		id, err := g.saveMCPCredential(ctx, mcpCredential{Kind: kind, Match: "https://fixture.example/mcp", Label: label, Account: account,
+			Client: mcpOAuthClient{RevocationURL: provider.URL}, State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: token}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := save(testBrowserEmail, mcp.CredentialOAuth, "first", &mcpToken{AccessToken: "fixture-access-unused", RefreshToken: "fixture-refresh"})
+	second := save(testBrowserEmail, mcp.CredentialOAuth, "second", &mcpToken{AccessToken: "fixture-access"})
+	static := save(testBrowserEmail, mcp.CredentialHeader, "static", nil)
+	foreign := save("foreign@example.test", mcp.CredentialOAuth, "foreign", &mcpToken{RefreshToken: "fixture-foreign"})
+	const module = "github.com/fixture/module"
+	if err := g.store.Credentials().SetMCPApproval(ctx, testBrowserEmail, first, module, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.ExecContext(ctx, "UPDATE mcp_credentials SET created_at=(SELECT created_at+1 FROM mcp_credentials WHERE id=?) WHERE id=?", first, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.store.DB.ExecContext(ctx, `CREATE TRIGGER fixture_fail_signout BEFORE UPDATE OF state ON mcp_credentials
+		WHEN OLD.label='second' AND EXISTS(SELECT 1 FROM mcp_credentials WHERE label='first' AND json_extract(state,'$.status')='needs_login')
+		BEGIN SELECT RAISE(ABORT,'fixture sign-out failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NodeRequest(ctx, home, http.MethodPost, "/api/mcp/credentials/revoke-all"); err == nil {
+		t.Fatal("bulk sign-out succeeded after an update failure")
+	}
+	for _, id := range []string{first, second} {
+		row, err := g.loadMCPCredential(ctx, id)
+		if err != nil || row.State.Token == nil || row.State.Generation != 1 {
+			t.Fatalf("write failure did not roll back bulk sign-out: %v", err)
+		}
+	}
+	if _, err := g.store.DB.ExecContext(ctx, "DROP TRIGGER fixture_fail_signout"); err != nil {
+		t.Fatal(err)
+	}
+	// Hold a same-generation replacement while bulk sign-out waits for its write transaction.
+	tx, err := g.store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE mcp_credentials SET state=json_set(state,'$.token.refresh_token','fixture-replacement') WHERE id=?", first); err != nil {
+		t.Fatal(err)
+	}
 	var result map[string]int
+	completed := make(chan error, 1)
+	waits := g.store.DB.Stats().WaitCount
+	go func() {
+		body, err := NodeRequest(ctx, home, http.MethodPost, "/api/mcp/credentials/revoke-all")
+		if err == nil {
+			err = json.Unmarshal(body, &result)
+		}
+		completed <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); g.store.DB.Stats().WaitCount == waits; {
+		if time.Now().After(deadline) {
+			t.Fatal("bulk sign-out did not wait for the in-flight write")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-completed; err != nil {
+		t.Fatal(err)
+	}
+	if result["revoked"] != 2 {
+		t.Fatalf("revoke-all %v", result)
+	}
+	var requests []string
+	for range 2 {
+		select {
+		case request := <-got:
+			requests = append(requests, request)
+		case <-time.After(4 * time.Second):
+			t.Fatal("provider did not receive the committed revocations")
+		}
+	}
+	slices.Sort(requests)
+	if !slices.Equal(requests, []string{"access_token:fixture-access", "refresh_token:fixture-replacement"}) {
+		t.Fatal("provider received the wrong credential snapshot")
+	}
 	localCall(t, home, http.MethodPost, "/api/mcp/credentials/revoke-all", nil, &result)
-	credential, _ := g.loadMCPCredential(context.Background(), id)
-	if result["revoked"] != 1 || credential.State.Status != mcpStatusNeedsLogin || credential.State.Token != nil || credential.State.Generation != 2 {
-		t.Fatalf("revoke-all %v → %+v", result, credential.State)
+	if result["revoked"] != 0 {
+		t.Fatalf("repeated revoke-all changed signed-out rows: %v", result)
+	}
+	if len(got) != 0 {
+		t.Fatal("revocation was dispatched after a failed transaction or retried")
+	}
+	for _, id := range []string{static, foreign} {
+		row, err := g.loadMCPCredential(ctx, id)
+		if err != nil || row.State.Generation != 1 || row.State.Status != mcpStatusConnected {
+			t.Fatalf("bulk sign-out changed a static or foreign credential: %v", err)
+		}
+	}
+	rows, err := g.store.Credentials().MCPForAccount(ctx, testBrowserEmail)
+	if err != nil || !slices.ContainsFunc(rows, func(row state.MCPCredential) bool {
+		return row.ID == first && slices.Equal(row.Plugins, []string{module})
+	}) {
+		t.Fatalf("bulk sign-out lost a package approval: %v", err)
 	}
 }
 

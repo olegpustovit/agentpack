@@ -226,39 +226,6 @@ func (g *Gateway) listMCPCredentials(ctx context.Context, account string) ([]mcp
 	return credentials, nil
 }
 
-func (g *Gateway) writeMCPState(ctx context.Context, id string, next mcpCredentialState) error {
-	return g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
-		return g.persistMCPState(ctx, id, next, seal)
-	})
-}
-
-func (g *Gateway) persistMCPState(ctx context.Context, id string, next mcpCredentialState, seal state.MCPSeal) error {
-	nodeID, err := g.store.NodeID(ctx)
-	if err != nil {
-		return err
-	}
-	next.UpdatedAt, next.UpdatedBy = time.Now().UTC(), nodeID
-	data, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	// A state written by a newer login wins: a needs-login mark keeps its generation, every other write raised it.
-	generation := next.Generation
-	if next.Status != mcpStatusNeedsLogin {
-		generation--
-	}
-	changed, err := g.store.Credentials().SetMCPState(ctx, id, string(data), &generation, seal)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		_, err := g.loadMCPCredential(ctx, id)
-		return err
-	}
-	g.credentialsChanged()
-	return nil
-}
-
 // saveMCPCredential inserts a credential, or replaces the one of the same
 // account, kind, URL and label in place so its ID (and staging) stays put.
 func (g *Gateway) saveMCPCredential(ctx context.Context, credential mcpCredential) (string, error) {
@@ -958,35 +925,15 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	})
 	// After a machine leaves the mesh: revoke every OAuth login it may hold a copy of, so each needs a fresh sign-in.
 	mux.HandleFunc("POST /api/mcp/credentials/revoke-all", func(w http.ResponseWriter, r *http.Request) {
-		if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
-			credentialFailure(w, r, err)
-			return
-		}
 		_, account, ok := credentialAccount(r)
 		if !ok {
 			http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
 			return
 		}
-		credentials, err := g.listMCPCredentials(r.Context(), account)
+		revoked, err := g.revokeAllMCPOAuth(r.Context(), account)
 		if err != nil {
 			credentialFailure(w, r, err)
 			return
-		}
-		revoked := 0
-		for _, credential := range credentials {
-			if credential.Kind != mcp.CredentialOAuth || credential.State.Token == nil {
-				continue
-			}
-			state := credential.State
-			state.Generation++
-			state.Status, state.Token = mcpStatusNeedsLogin, nil
-			if err := g.writeMCPState(r.Context(), credential.ID, state); err != nil {
-				credentialFailure(w, r, err)
-				return
-			}
-			token, client := credential.State.Token, credential.Client
-			dispatchMCPRevocation(r.Context(), native.PrepareOAuthRevocation(client.RevocationURL, client.ClientID, client.ClientSecret, token.AccessToken, token.RefreshToken))
-			revoked++
 		}
 		network.WriteJSON(w, map[string]int{"revoked": revoked})
 	})

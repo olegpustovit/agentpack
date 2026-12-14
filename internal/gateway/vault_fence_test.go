@@ -363,6 +363,9 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 	if _, err := NodeRequest(ctx, g.options.Home, http.MethodDelete, "/api/mcp/credentials/"+id); err == nil {
 		t.Fatal("staged OAuth deletion bypassed provider guard")
 	}
+	if _, err := NodeRequest(ctx, g.options.Home, http.MethodPost, "/api/mcp/credentials/revoke-all"); err == nil {
+		t.Fatal("staged bulk OAuth revocation bypassed provider guard")
+	}
 	initial, err := g.loadMCPCredential(ctx, id)
 	if err != nil || initial.Client.AuthStyle != int(oauth2.AuthStyleInParams) {
 		t.Fatalf("invalid fake OAuth fixture: %v", err)

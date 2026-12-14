@@ -260,6 +260,24 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	if load(peer, id).Client.ClientSecret != credential.Client.ClientSecret || fenced < 5 {
 		t.Fatal("newer generation or write fence was bypassed")
 	}
+	source.vault.writeFence = nil
+	if _, err := NodeRequest(ctx, sourceHome, http.MethodPost, "/api/mcp/credentials/revoke-all"); err == nil {
+		t.Fatal("bulk sign-out wrote a sealed row outside the fence")
+	}
+	checkRow(source, 3, 4)
+	source.vault.writeFence = fence
+	var signOut map[string]int
+	localCall(t, sourceHome, http.MethodPost, "/api/mcp/credentials/revoke-all", nil, &signOut)
+	if signOut["revoked"] != 1 {
+		t.Fatalf("sealed sign-out did not count the credential: %v", signOut)
+	}
+	relay(source, peer, &sourceCursor)
+	sealedRow, cell := checkRow(peer, 4, 5)
+	_, signedOut, err := openSealedMCP(vaultCodec{codec: native.SecretCodec{}, key: &key}, sealedRow)
+	if err != nil || cell.Status != mcpStatusNeedsLogin || !cell.ExpiresAt.IsZero() || signedOut.State.Token != nil ||
+		signedOut.State.Headers["X-Test"] != "fake-header-value" || signedOut.Client.ClientSecret != credential.Client.ClientSecret {
+		t.Fatalf("sealed sign-out did not replicate a compatible envelope: %v", err)
+	}
 	if err := source.deleteMCPCredential(ctx, testBrowserEmail, id); err != nil {
 		t.Fatal(err)
 	}
