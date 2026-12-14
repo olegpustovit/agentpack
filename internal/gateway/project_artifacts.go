@@ -10,9 +10,11 @@ import (
 func (g *Gateway) registerProjectArtifacts(mux routeRegistrar) {
 	projectartifacts.New(g.options.Home, g.store, g.options.Library.Store, projectartifacts.Host{
 		KnownDirectory: g.knownDirectory,
-		Install:        g.options.Install,
-		ReloadError:    ErrProjectReload,
-		IsOwner:        g.isOwner,
+		Install: func(ctx context.Context, directory, spec string, restart bool, preview string) error {
+			return g.options.Install(ctx, directory, spec, restart, preview)
+		},
+		ReloadError: ErrProjectReload,
+		IsOwner:     g.isOwner,
 		KnownCheckout: func(ctx context.Context, directory string) bool {
 			return g.knownDirectory(ctx, directory) || g.recognizedProjectCheckout(ctx, directory)
 		},
