@@ -3,6 +3,7 @@
 package native
 
 import (
+	"encoding/binary"
 	"fmt"
 	"iter"
 	"os"
@@ -16,21 +17,22 @@ import (
 )
 
 const (
-	pmDigestPrefix    = "sha256-tree-v2:"
-	pmABIMajor        = 1
-	pmOpDigest        = 1
-	pmOpLockCheck     = 2
-	pmOpVerify        = 3
-	pmOpStageFiles    = 4
-	pmOpArchiveLink   = 5
-	pmOpResolveWave   = 6
-	pmOpResolveEdge   = 7
-	pmOpArchiveEntry  = 8
-	pmOpStageClassify = 9
-	pmOpStageSnapshot = 10
-	pmOK              = 0
-	pmUnsupported     = 1
-	pmMismatch        = 3
+	pmDigestPrefix       = "sha256-tree-v2:"
+	pmABIMajor           = 1
+	pmOpDigest           = 1
+	pmOpLockCheck        = 2
+	pmOpVerify           = 3
+	pmOpStageFiles       = 4
+	pmOpArchiveLink      = 5
+	pmOpResolveWave      = 6
+	pmOpResolveEdge      = 7
+	pmOpArchiveEntry     = 8
+	pmOpStageClassify    = 9
+	pmOpStageSnapshot    = 10
+	pmOpResolveCandidate = 11
+	pmOK                 = 0
+	pmUnsupported        = 1
+	pmMismatch           = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -212,6 +214,43 @@ func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileCl
 		}
 	}
 	return classes, true
+}
+
+// ResolveCandidate returns the unique highest eligible version's index, or
+// -1 for no eligible versions. Ties use the host's existing selection path.
+func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpResolveCandidate-1)) == 0 {
+		return -1, false
+	}
+	var input []byte
+	for candidate := range eligible {
+		if input == nil {
+			input = make([]byte, 0, min(count, 1024)*33)
+		}
+		input = binary.LittleEndian.AppendUint64(input, uint64(candidate.Index))
+		input = binary.LittleEndian.AppendUint64(input, candidate.Major)
+		input = binary.LittleEndian.AppendUint64(input, candidate.Minor)
+		input = binary.LittleEndian.AppendUint64(input, candidate.Patch)
+		input = append(input, candidate.Prerelease...)
+		input = append(input, 0)
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpResolveCandidate, &output, input)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != 8 {
+		return -1, false
+	}
+	index := binary.LittleEndian.Uint64(unsafe.Slice(output.ptr, 8))
+	if index == ^uint64(0) {
+		return -1, true
+	}
+	if index > uint64(^uint(0)>>1) {
+		return -1, false
+	}
+	return int(index), true
 }
 
 // ResolveWave removes duplicate pending modules in first-seen order.

@@ -19,8 +19,8 @@ typedef struct {
    uint64_t ap_<name>_alloc_count(void);
    abi_major is 1. Return 0 ok, 1 unsupported, 2 failed.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–10 introduced minor
-   revisions 1–7 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–11 introduced minor
+   revisions 1–8 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -36,7 +36,11 @@ typedef struct {
            9 stage_classify (in[0] NUL-terminated clean virtual paths, in[1] bare skill name;
              out[0] one NUL-terminated result per path: empty skip, m markdown, s + copy path),
            10 stage_snapshot (in[0] directory, out[0] NUL-terminated metadata digest
-             followed by NUL-terminated regular relative paths; links use fallback).
+             followed by NUL-terminated regular relative paths; links use fallback),
+           11 resolve_candidate (in[0] zero or more eligible versions, each encoded as four
+             little-endian uint64 values: input index, major, minor, patch; then a NUL-terminated
+             prerelease string. out[0] little-endian uint64 selected index, or MAX for no eligible
+             candidate. Returns 1 for tied highest precedence to preserve host tie behavior).
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),
