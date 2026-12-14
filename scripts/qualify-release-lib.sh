@@ -11,12 +11,16 @@ esac
 
 cargo_path=$(cd rustlibs && rustup which cargo)
 export PATH="$(dirname "$cargo_path"):$PATH"
-if [[ $agent == agy ]]; then
-    test_name=TestNativeACPArgumentsMatchGo
-else
-    test_name=TestNativePlansMatchGo
+# The per-harness parity tests intentionally invoke Cargo offline.
+(cd rustlibs && cargo fetch --locked)
+tests=(TestNativePlansMatchGo)
+if [[ $agent == omp ]]; then
+    tests+=(TestNativeSteeringMetaRewriteMatchesGo)
 fi
+pattern=$(IFS='|'; echo "${tests[*]}")
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
-go test -count=1 -json -run "^${test_name}$" "./internal/harness/$agent" | tee "$report"
-jq -es --arg name "$test_name" 'any(.[]; .Test == $name and .Action == "pass")' "$report" >/dev/null
+go test -count=1 -json -run "^($pattern)$" "./internal/harness/$agent" | tee "$report"
+for test in "${tests[@]}"; do
+    jq -es --arg name "$test" 'any(.[]; .Test == $name and .Action == "pass")' "$report" >/dev/null
+done
