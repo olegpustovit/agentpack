@@ -1022,3 +1022,13 @@ GOMAXPROCS=2 "$bench_binary" -test.run='^$' \
   -test.bench='^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' \
   -test.cpu=2 -test.benchtime=20x
 ```
+
+After the Linux staging snapshot landed, a second five-pair run compared
+`b6bf35bf` (native PM) with `e109c8ac` (forced Go) on the same host and fixture.
+
+| Benchmark | Forced Go | Native PM with staging snapshot |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.895 ms | 0.880 ms |
+| `BenchmarkCodexSetup/cold` | 18.968 ms | 18.193 ms |
+| `BenchmarkCodexSetup/warm` | 0.346 ms | 0.366 ms |
+| `BenchmarkCodexSetup/warm-packages` | 17.197 ms | 17.075 ms |
