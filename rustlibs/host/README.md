@@ -197,6 +197,20 @@ The preview reads this database's local and replicated rows. The recent live
 list, worker state, peer forwarding, runtime peer liveness, and pending resume
 state are still provided by the Go gateway.
 
+## Read saved conversation events on loopback
+
+`GET /api/sessions/{id}/conversation` and HEAD serve NDJSON from the state
+database for unarchived ACP chats. They use the saved session's account
+visibility and check the cookie and session in the same read transaction.
+`since` and `before` are exclusive sequence bounds. Responses carry
+`X-Agentpack-Truncated` when older events were omitted or the tail records loss.
+The preview preserves the Go page budgets, including a single large event as a
+usable page cursor.
+
+Live SSE and archive reads remain with the Go gateway. In the preview a
+stream request returns 501, and an archived conversation returns 503 after
+its access check.
+
 ## Next gateway read candidate
 
 The inventory branch of `GET /api/sync/log?schema=<wire-version>` uses the site

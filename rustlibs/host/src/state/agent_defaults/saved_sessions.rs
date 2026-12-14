@@ -50,11 +50,7 @@ pub(super) fn read(
             let id = percent_encoding::percent_decode_str(id)
                 .decode_utf8()
                 .map_err(|_| NOT_FOUND)?;
-            let sql = format!("SELECT {COLUMNS} FROM sessions WHERE id=? AND hidden=0");
-            let mut result = None;
-            query_rows(db, &sql, &[&text_param(&id)], &local, |row, _| {
-                result = Some(row)
-            })?;
+            let result = lookup(db, &id, true, &local)?;
             let row = result
                 .filter(|row| row.readable(&viewer))
                 .ok_or(NOT_FOUND)?;
@@ -120,6 +116,23 @@ pub(super) fn read(
             next,
         })
     })
+}
+
+pub(super) fn lookup(
+    db: &mut Handle,
+    id: &str,
+    visible_only: bool,
+    local: &str,
+) -> Result<Option<SessionRow>, Failure> {
+    let mut sql = format!("SELECT {COLUMNS} FROM sessions WHERE id=?");
+    if visible_only {
+        sql.push_str(" AND hidden=0");
+    }
+    let mut result = None;
+    query_rows(db, &sql, &[&text_param(id)], local, |row, _| {
+        result = Some(row)
+    })?;
+    Ok(result)
 }
 
 fn query_rows(
@@ -234,14 +247,16 @@ fn timestamp(nanos: i64) -> Option<String> {
 
 fn render(value: &impl Serialize) -> Result<String, Failure> {
     let body = serde_json::to_string(value).map_err(|_| UNAVAILABLE)?;
-    // Go's encoder escapes HTML and the JavaScript line separators before hashing the response.
-    let body = body
-        .replace('<', "\\u003c")
+    Ok(escape_json(&body) + "\n")
+}
+
+pub(super) fn escape_json(body: &str) -> String {
+    // Go's encoder escapes HTML and the JavaScript line separators.
+    body.replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026")
         .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    Ok(body + "\n")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn is_false(value: &bool) -> bool {
@@ -252,20 +267,20 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 #[derive(Serialize)]
-struct SessionRow {
+pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     crew_link: Option<CrewLink>,
     #[serde(skip_serializing_if = "is_false")]
     account_private: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    node_id: String,
+    pub(super) node_id: String,
     reachable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     closed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    archived_at: Option<String>,
+    pub(super) archived_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_used: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,7 +302,7 @@ struct SessionRow {
     harness: String,
     mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    transport: String,
+    pub(super) transport: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     agent_session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,7 +339,7 @@ struct SessionRow {
 }
 
 impl SessionRow {
-    fn readable(&self, viewer: &BrowserSession) -> bool {
+    pub(super) fn readable(&self, viewer: &BrowserSession) -> bool {
         if !self.account_private && self.crew_link.is_none() {
             return true;
         }

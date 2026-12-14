@@ -201,6 +201,21 @@ fn bound_rows(
     columns: u32,
     mut row: impl FnMut(&mut &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
+    scan_bound_rows(db, op, input, parameters, columns, MAX_FRAME, |cells| {
+        row(cells)?;
+        Ok(true)
+    })
+}
+
+fn scan_bound_rows(
+    db: &mut Handle,
+    op: u32,
+    input: &[u8],
+    parameters: &[&[u8]],
+    columns: u32,
+    frame_limit: usize,
+    mut row: impl FnMut(&mut &[u8]) -> Result<bool, String>,
+) -> Result<(), String> {
     let (status, [metadata, error]) = db.invoke(op, &[input], MAX_FRAME)?;
     check_status(op, status, &error)?;
     let mut metadata = metadata.as_slice();
@@ -217,7 +232,7 @@ fn bound_rows(
             execute(db, 5, &input)?;
         }
         loop {
-            let (status, [frame, error]) = db.invoke(DB_STEP, &[&slot], MAX_FRAME)?;
+            let (status, [frame, error]) = db.invoke(DB_STEP, &[&slot], frame_limit)?;
             check_status(DB_STEP, status, &error)?;
             let Some((marker, mut cells)) = frame.split_first() else {
                 return Ok(());
@@ -225,7 +240,9 @@ fn bound_rows(
             if *marker != 1 {
                 return Err("invalid typed database row".into());
             }
-            row(&mut cells)?;
+            if !row(&mut cells)? {
+                return Ok(());
+            }
             if !cells.is_empty() {
                 return Err("extra typed database row data".into());
             }

@@ -1,4 +1,5 @@
 mod browser_auth;
+mod conversation;
 mod saved_sessions;
 
 use super::{
@@ -106,7 +107,11 @@ fn route(
         let endpoint = match path {
             ENDPOINT => ENDPOINT,
             saved_sessions::COLLECTION => saved_sessions::COLLECTION,
-            path if saved_sessions::detail_path(path).is_some() => path,
+            path if saved_sessions::detail_path(path).is_some()
+                || conversation::path_id(path).is_some() =>
+            {
+                path
+            }
             "/api/status" => "/api/status",
             "/api/login" => "/api/login",
             "/api/logout" => "/api/logout",
@@ -124,7 +129,9 @@ fn route(
         return Err((403, "unrecognized gateway host"));
     }
     let detail = saved_sessions::detail_path(endpoint);
-    let saved = endpoint == saved_sessions::COLLECTION || detail.is_some();
+    let conversation_id = conversation::path_id(endpoint);
+    let saved =
+        endpoint == saved_sessions::COLLECTION || detail.is_some() || conversation_id.is_some();
     let write = matches!(request.method(), Method::Put | Method::Post);
     let read = matches!(request.method(), Method::Get | Method::Head);
     let allowed = match endpoint {
@@ -178,6 +185,9 @@ fn route(
     let update = write;
     let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
     let session = browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
+    if let Some(id) = conversation_id {
+        return conversation::read(db, &hash, id, &query, request);
+    }
     if saved {
         let body = saved_sessions::read(db, &hash, detail, &query)?;
         return Ok(json_response(request, &query, body, false));

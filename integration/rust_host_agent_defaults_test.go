@@ -77,6 +77,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		}
 	}
 	seedSavedSessions(t, fixture, now)
+	seedConversations(t, fixture)
 	if err := fixture.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +137,8 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	t.Cleanup(client.CloseIdleConnections)
 	type request struct{ method, cookie, body, origin, host, etag, path string }
 	type result struct {
-		status                                        int
-		body, etag, cache, contentType, cookie, retry string
+		status                                                                int
+		body, etag, cache, contentType, cookie, retry, truncated, archiveMain string
 	}
 	call := func(base string, input request) result {
 		t.Helper()
@@ -174,12 +175,16 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result{response.StatusCode, string(data), response.Header.Get("ETag"), response.Header.Get("Cache-Control"), response.Header.Get("Content-Type"), response.Header.Get("Set-Cookie"), response.Header.Get("Retry-After")}
+		return result{response.StatusCode, string(data), response.Header.Get("ETag"), response.Header.Get("Cache-Control"), response.Header.Get("Content-Type"), response.Header.Get("Set-Cookie"), response.Header.Get("Retry-After"), response.Header.Get("X-Agentpack-Truncated"), response.Header.Get("X-Agentpack-Archive-Main")}
 	}
 	compare := func(input request, expected int) result {
 		t.Helper()
 		goResult, rustResult := call(goURL, input), call(rustURL, input)
 		if goResult.status != expected || goResult != rustResult {
+			if len(goResult.body) > 1024 || len(rustResult.body) > 1024 {
+				goResult.body = fmt.Sprintf("%d bytes: %.160s", len(goResult.body), goResult.body)
+				rustResult.body = fmt.Sprintf("%d bytes: %.160s", len(rustResult.body), rustResult.body)
+			}
 			t.Fatalf("%+v: want %d, Go %+v, Rust %+v", input, expected, goResult, rustResult)
 		}
 		return rustResult
@@ -238,6 +243,60 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	compare(request{method: "GET", path: "/api/sessions/%70ublic", cookie: member}, 200)
 	compare(request{method: "GET", path: "/api/sessions/public?node=other", cookie: owner}, 400)
 	compare(request{method: "GET", path: "/api/sessions/remote?node=some-peer", cookie: owner}, 200)
+	const conversation = "/api/sessions/conversation-long/conversation"
+	compare(request{method: "GET", path: conversation}, 401)
+	compare(request{method: "GET", path: conversation, cookie: "agentpack_session=revoked"}, 401)
+	compare(request{method: "GET", path: conversation, cookie: member}, 404)
+	compare(request{method: "GET", path: conversation, cookie: owner, origin: "https://other.example"}, 403)
+	compare(request{method: "GET", path: conversation + "?node=other", cookie: owner}, 400)
+	for _, item := range []struct {
+		id     string
+		status int
+	}{
+		{"shell", 404}, {"missing", 404}, {"old-public", 503}, {"conversation-corrupt", 500},
+	} {
+		compare(request{method: "GET", path: "/api/sessions/" + item.id + "/conversation", cookie: owner}, item.status)
+	}
+	for _, page := range []struct {
+		path        string
+		first, last int
+		truncated   string
+	}{
+		{conversation, 7, 7, "true"},
+		{conversation + "?before=7", 2, 6, "true"},
+		{conversation + "?before=2", 1, 1, ""},
+		{conversation + "?before=1", 0, 0, ""},
+		{conversation + "?since=5&before=7", 6, 6, ""},
+		{conversation + "?since=5", 6, 7, "true"},
+		{conversation + "?since=-2&before=bad", 7, 7, "true"},
+		{conversation + "?since=999999999999999999999", 0, 0, "true"},
+		{"/api/sessions/conversation-large/conversation?before=2", 1, 1, ""},
+		{"/api/sessions/conversation-large/conversation", 1, 1, ""},
+		{"/api/sessions/conversation-raw/conversation", 1, 1, ""},
+		{"/api/sessions/conversation-oversize/conversation", 0, 0, "true"},
+	} {
+		result := compare(request{method: "GET", path: page.path, cookie: owner, etag: "*"}, 200)
+		if result.truncated != page.truncated || result.contentType != "application/x-ndjson" || result.etag != "" {
+			t.Fatalf("unexpected page headers for %s", page.path)
+		}
+		decoder := json.NewDecoder(strings.NewReader(result.body))
+		for seq := page.first; seq > 0 && seq <= page.last; seq++ {
+			var event struct{ Seq int }
+			if err := decoder.Decode(&event); err != nil || event.Seq != seq {
+				t.Fatalf("page %s: got sequence %d, want %d (%v)", page.path, event.Seq, seq, err)
+			}
+		}
+		var extra any
+		if err := decoder.Decode(&extra); err != io.EOF {
+			t.Fatalf("page %s: expected EOF, got %v", page.path, err)
+		}
+	}
+	compare(request{method: "HEAD", path: conversation, cookie: owner}, 200)
+	compare(request{method: "GET", path: "/api/sessions/remote/conversation?node=some-peer", cookie: owner}, 404)
+	if got := call(rustURL, request{method: "GET", path: conversation + "?stream=1", cookie: owner}).status; got != 501 {
+		t.Fatalf("unsupported stream returned %d", got)
+	}
+
 	compare(request{method: "GET", cookie: owner, host: "rebind.example"}, 403)
 	compare(request{method: "GET", cookie: owner, origin: "https://other.example"}, 403)
 	compare(request{method: "PUT", cookie: owner, body: `{"code_mode":false}`}, 403)
@@ -409,6 +468,41 @@ func seedSavedSessions(t *testing.T, store *state.Store, now time.Time) {
 	} {
 		if _, err := store.DB.Exec(statement); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func seedConversations(t *testing.T, store *state.Store) {
+	t.Helper()
+	owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-incarnation"}
+	for _, fixture := range []struct {
+		id          string
+		count, size int
+		truncated   bool
+	}{
+		{"conversation-long", 7, 200 << 10, true}, {"conversation-large", 1, 2 << 20, false},
+		{"conversation-corrupt", 1, 0, false}, {"conversation-raw", 1, 0, false},
+		{"conversation-oversize", 1, 4 << 20, false},
+	} {
+		info := session.SessionInfo{ID: fixture.id, ParentID: "public", Transport: "acp", StartedBy: owner, AccountPrivate: true}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=?,conversation_truncated=? WHERE id=?", fixture.count, fixture.truncated, fixture.id); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Repeat("q", fixture.size)
+		for i := 1; i <= fixture.count; i++ {
+			body := fmt.Sprintf(`{"seq":%d,"ts":27,"kind":"agent_message_chunk","payload":{"text":%q}}`, i, text)
+			switch fixture.id {
+			case "conversation-corrupt":
+				body = `{"seq":99,"kind":"prompt"}`
+			case "conversation-raw":
+				body = `{"seq":1,"kind":"prompt","payload": { "z": "text <&>", "a": 1.0, "nested": [ 1, 2 ] },"private":true}`
+			}
+			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", fixture.id, i, body); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }
