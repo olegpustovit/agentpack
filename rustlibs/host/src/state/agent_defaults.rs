@@ -3,8 +3,8 @@ mod conversation;
 mod saved_sessions;
 
 use super::{
-    bound_rows, execute, rows, take, take_integer, Handle, DB_EXEC, DB_OPEN, DB_PREPARE,
-    READ_SCHEMA, SUPPORTED_SCHEMA,
+    DB_EXEC, DB_OPEN, DB_PREPARE, Handle, READ_SCHEMA, SUPPORTED_SCHEMA, bound_rows, execute, rows,
+    take, take_integer,
 };
 use crate::libraries;
 use serde_json::Value;
@@ -118,6 +118,7 @@ fn route(
             }
             "/api/status" => "/api/status",
             "/api/login" => "/api/login",
+            "/api/claim" => "/api/claim",
             "/api/logout" => "/api/logout",
             "/api/logout-all" => "/api/logout-all",
             _ => return Err((404, "not found")),
@@ -131,6 +132,10 @@ fn route(
     };
     if !unique_header(request, "Host").is_ok_and(|value| value == Some(host)) {
         return Err((403, "unrecognized gateway host"));
+    }
+    if endpoint == "/api/claim" && request.method() != &Method::Post && !browser_auth::claimed(db)?
+    {
+        return Err((403, "unclaimed"));
     }
     let detail = saved_sessions::detail_path(endpoint);
     let conversation_id = conversation::path_id(endpoint);
@@ -170,19 +175,16 @@ fn route(
     if endpoint == "/api/status" {
         return browser_auth::status(db, request, archive.home);
     }
-    let claimed = integer_query(
-        db,
-        b"SELECT EXISTS(SELECT 1 FROM users) OR (SELECT join_peer<>'' FROM local_node WHERE id=1)",
-        &[],
-    )
-    .map_err(|_| (500, "account state unavailable"))?;
-    if claimed != Some(1) {
+    if endpoint == "/api/claim" {
+        return browser_auth::claim::handle(db, request, archive.home, limits);
+    }
+    if !browser_auth::claimed(db)? {
         return Err((403, "unclaimed"));
     }
     match endpoint {
         "/api/login" => return browser_auth::login(db, request, limits),
         "/api/logout" | "/api/logout-all" => {
-            return browser_auth::logout(db, request, endpoint.ends_with("-all"))
+            return browser_auth::logout(db, request, endpoint.ends_with("-all"));
         }
         _ => {}
     }
@@ -488,5 +490,9 @@ fn secure_headers(mut reply: Reply) -> Reply {
     }
     let reply = add(reply, "X-Content-Type-Options", "nosniff");
     let reply = add(reply, "Referrer-Policy", "no-referrer");
-    add(reply, "Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+    add(
+        reply,
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    )
 }

@@ -85,57 +85,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 	archivePath := filepath.Join(rustHome, "archive.db")
 	archiveDigest := sha256.Sum256(copyParityFile(t, filepath.Join(goHome, "archive.db"), archivePath, 0600))
-	binary := filepath.Join(root, filepath.Base(host))
-	copyParityFile(t, host, binary, 0700)
-	libName := map[string]string{"linux": "libap_db.so", "darwin": "libap_db.dylib", "windows": "libap_db.dll"}[runtime.GOOS]
-	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", libName)
-	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(copyParityFile(t, library, libPath, 0700))
-	pin := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
-	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: goHome, Address: "127.0.0.1:0", Version: "fixture"})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Error(err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Error("Go gateway did not stop")
-		}
-	})
-	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
-		t.Fatal(err)
-	}
-	node, err := network.LoadNode(goHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := exec.CommandContext(t.Context(), binary, "serve-browser")
-	command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustHome)
-	command.Stderr = os.Stderr
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
-	address, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	goURL, rustURL := "http://"+node.Address, strings.TrimSpace(address)
+	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
 	type request struct{ method, cookie, body, origin, host, etag, path, accept, lastEventID, byteRange string }
@@ -496,6 +446,259 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	if got := compare(disabled, 429).retry; got != "1" {
 		t.Fatalf("expected one second backoff, got %q", got)
 	}
+}
+
+func TestRustBrowserClaimGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	const password = "fresh fixture password"
+	const legacyPassword = "legacy fixture password"
+	const email = "owner@example.com"
+	const claim = `{"email":"  Owner@Example.COM  ","password":"fresh fixture password","current_password":"legacy fixture password"}`
+	const wrong = `{"email":"owner@example.com","password":"fresh fixture password","current_password":"wrong"}`
+	for _, scenario := range []string{"fresh", "legacy", "joining", "limited"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+			store, err := state.Open(goHome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			if err := store.BindNode(t.Context(), "parity-node"); err != nil {
+				t.Fatal(err)
+			}
+			epoch := time.Now().Add(time.Hour).UnixMilli()
+			if _, err := store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES('account_epoch',?)", epoch); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "joining" {
+				if _, err := store.DB.Exec("UPDATE local_node SET join_peer='fixture-peer' WHERE id=1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(rustHome, 0700); err != nil {
+				t.Fatal(err)
+			}
+			copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+			legacy := scenario == "legacy" || scenario == "limited"
+			var originalHash []byte
+			if legacy {
+				originalHash, err = bcrypt.GenerateFromPassword([]byte(legacyPassword), bcrypt.MinCost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, home := range []string{goHome, rustHome} {
+					dir := filepath.Join(home, "network")
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					for name, data := range map[string][]byte{"root-password": originalHash, "setup-token": []byte("obsolete fixture token")} {
+						if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
+			client := &http.Client{Timeout: 4 * time.Second}
+			t.Cleanup(client.CloseIdleConnections)
+			type result struct {
+				status      int
+				body, cache string
+				retry       bool
+				cookies     []*http.Cookie
+				err         error
+			}
+			call := func(base, path, body string, headers map[string]string, cookie *http.Cookie) result {
+				method := http.MethodGet
+				if body != "" {
+					method = http.MethodPost
+				}
+				r, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+				if err != nil {
+					return result{err: err}
+				}
+				for name, value := range headers {
+					if name == "Host" {
+						r.Host = value
+						continue
+					}
+					if value == "same" {
+						value = base
+					}
+					r.Header.Set(name, value)
+				}
+				if cookie != nil {
+					r.AddCookie(cookie)
+				}
+				response, err := client.Do(r)
+				if err != nil {
+					return result{err: err}
+				}
+				defer response.Body.Close()
+				data, err := io.ReadAll(response.Body)
+				return result{response.StatusCode, string(data), response.Header.Get("Cache-Control"), response.Header.Get("Retry-After") != "", response.Cookies(), err}
+			}
+			sameOrigin := map[string]string{"Origin": "same"}
+			compare := func(path, body string, headers map[string]string, status int, message string) {
+				t.Helper()
+				for _, base := range []string{goURL, rustURL} {
+					got := call(base, path, body, headers, nil)
+					if got.err != nil || got.status != status || got.body != message+"\n" || got.cache != "no-store" || len(got.cookies) != 0 || got.retry != (status == http.StatusTooManyRequests) {
+						t.Fatalf("%s %s: wanted %d %q, got %d %q (cache %q, retry %t, %v)", base, path, status, message, got.status, got.body, got.cache, got.retry, got.err)
+					}
+				}
+			}
+			const path = "/api/claim"
+			if scenario != "joining" {
+				compare(path, "", nil, 403, "unclaimed")
+			}
+			compare(path, claim, nil, 403, "origin required")
+			compare(path, claim, map[string]string{"Origin": "https://elsewhere.example"}, 403, "cross-origin access refused")
+			compare(path, claim, map[string]string{"Origin": "same", "Host": "rebind.example"}, 403, "unrecognized gateway host")
+			compare(path, claim, map[string]string{"Origin": "same", "X-Forwarded-Host": "proxy.example"}, 403, "unrecognized gateway host")
+			if scenario == "joining" {
+				compare(path, claim, sameOrigin, 409, "gateway already claimed")
+				return
+			}
+			compare(path, `{"email":""}`, sameOrigin, 400, "email must contain 1 to 254 bytes")
+			compare(path, `{"email":"Name <owner@example.com>"}`, sameOrigin, 400, "enter an email address without a display name")
+			compare(path, claim+` {}`, sameOrigin, 400, "expected one JSON object")
+			if scenario == "limited" {
+				for range 5 {
+					compare(path, wrong, sameOrigin, 401, "invalid current password")
+				}
+				compare(path, claim, sameOrigin, 429, "too many attempts; retry later")
+				return
+			}
+			activePassword := password
+			if legacy {
+				compare(path, wrong, sameOrigin, 401, "invalid current password")
+				activePassword = legacyPassword
+			} else {
+				compare(path, `{"email":"owner@example.com","password":"short"}`, sameOrigin, 400, "password must contain 12 to 72 bytes")
+			}
+			for base, home := range map[string]string{goURL: goHome, rustURL: rustHome} {
+				requests := make(chan result, 2)
+				second := base
+				if base == rustURL {
+					second = startRustBrowser(t, filepath.Join(root, filepath.Base(host)), rustHome)
+				}
+				for _, endpoint := range []string{base, second} {
+					go func() { requests <- call(endpoint, path, claim, sameOrigin, nil) }()
+				}
+				winner, loser := <-requests, <-requests
+				if loser.status == 200 {
+					winner, loser = loser, winner
+				}
+				if winner.err != nil || winner.status != 200 || winner.body != `{"authenticated":true,"email":"owner@example.com"}`+"\n" || winner.cache != "no-store" || len(winner.cookies) != 1 || loser.err != nil || loser.status != 409 || len(loser.cookies) != 0 {
+					t.Fatalf("%s concurrent claim: winner %d %q (%v), loser %d %q (%v)", base, winner.status, winner.body, winner.err, loser.status, loser.body, loser.err)
+				}
+				cookie := winner.cookies[0]
+				if cookie.Name != "agentpack_session" || cookie.Value == "" || cookie.Path != "/" || !cookie.HttpOnly || cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || time.Until(cookie.Expires) < 29*24*time.Hour {
+					t.Fatal("claim issued an invalid browser cookie")
+				}
+				defaults := call(base, "/api/agents/defaults", "", nil, cookie)
+				if defaults.status != 200 || defaults.err != nil {
+					t.Fatalf("claim cookie cannot authenticate: %d %v", defaults.status, defaults.err)
+				}
+				db, err := state.OpenReadOnly(home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				var hash, role, incarnation string
+				var savedEpoch int64
+				if err := db.QueryRow("SELECT password_hash,role,incarnation,sessions_valid_after FROM users WHERE email=?", email).Scan(&hash, &role, &incarnation, &savedEpoch); err != nil {
+					t.Fatal(err)
+				}
+				if role != "owner" || len(incarnation) != 32 || savedEpoch != epoch || bcrypt.CompareHashAndPassword([]byte(hash), []byte(activePassword)) != nil || (legacy && hash != string(originalHash)) {
+					t.Fatal("persisted owner, account epoch or password did not match")
+				}
+				var captures int
+				if err := db.QueryRow(`SELECT count(*) FROM sync_log WHERE "table"='users' AND "column"='password_hash' AND op='insert' AND value=?`, hash).Scan(&captures); err != nil || captures != 1 {
+					t.Fatalf("owner replication capture count %d (%v)", captures, err)
+				}
+				for _, name := range []string{"root-password", "setup-token"} {
+					if _, err := os.Stat(filepath.Join(home, "network", name)); !os.IsNotExist(err) {
+						t.Fatalf("legacy file %s survived claim: %v", name, err)
+					}
+				}
+				login := call(base, "/api/login", fmt.Sprintf(`{"email":%q,"password":%q}`, email, activePassword), sameOrigin, nil)
+				if login.err != nil || login.status != 200 || len(login.cookies) != 1 {
+					t.Fatalf("new owner cannot log in: %d %v", login.status, login.err)
+				}
+			}
+		})
+	}
+}
+
+func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library string) (string, string) {
+	t.Helper()
+	binary := filepath.Join(root, filepath.Base(host))
+	copyParityFile(t, host, binary, 0700)
+	libName := map[string]string{"linux": "libap_db.so", "darwin": "libap_db.dylib", "windows": "libap_db.dll"}[runtime.GOOS]
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", libName)
+	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(copyParityFile(t, library, libPath, 0700))
+	pin := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: goHome, Address: "127.0.0.1:0", Version: "fixture"})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("Go gateway did not stop")
+		}
+	})
+	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
+		t.Fatal(err)
+	}
+	node, err := network.LoadNode(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "http://" + node.Address, startRustBrowser(t, binary, rustHome)
+}
+
+func startRustBrowser(t *testing.T, binary, home string) string {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), binary, "serve-browser")
+	command.Env = append(os.Environ(), "AGENTPACK_HOME="+home)
+	command.Stderr = os.Stderr
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	address, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(address)
 }
 
 func seedSavedSessions(t *testing.T, store *state.Store, now time.Time) {

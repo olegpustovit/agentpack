@@ -170,6 +170,10 @@ home with a verified DB pin and the current schema. The original
 without creating it or applying migrations.
 
 - `GET /api/status` reports local account and cookie status.
+- `POST /api/claim` creates the first owner on a direct same-origin loopback
+  request and issues a browser cookie. It refuses to claim a gateway with
+  accounts or a pending mesh join. A legacy password record requires the
+  current password and is retained as the owner's password hash.
 - `POST /api/login` verifies existing passwords, applies the login limiter,
   and issues a local browser cookie with a randomly generated, hashed token.
 - `POST /api/logout` revokes the current session.
@@ -180,9 +184,9 @@ without creating it or applying migrations.
 
 The listener requires the exact bound Host and same-origin writes. It refreshes
 eligible cookie sessions and enforces expiry, account disablement, and epoch
-revocation on authenticated requests. Initial claim, live mesh join progress,
-auth event streaming, public TLS, CLI bearer authentication, and peer forwarding
-remain in the Go gateway.
+revocation on authenticated requests. The Go gateway owns database
+initialization, live mesh join progress, auth event streaming, public TLS,
+CLI bearer authentication, and peer forwarding.
 
 ## Read saved sessions on loopback
 

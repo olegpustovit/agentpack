@@ -1,3 +1,5 @@
+pub(super) mod claim;
+
 use super::*;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -34,7 +36,9 @@ pub(super) fn authenticate(
     now: i64,
 ) -> Result<Option<BrowserSession>, String> {
     let mut session = None;
-    let sql = format!("SELECT u.role='owner',s.email,s.expires_at,u.incarnation FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}");
+    let sql = format!(
+        "SELECT u.role='owner',s.email,s.expires_at,u.incarnation FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}"
+    );
     bound_rows(
         db,
         DB_PREPARE,
@@ -99,20 +103,7 @@ pub(super) fn status(db: &mut Handle, request: &Request, home: &Path) -> Result<
     .map_err(|_| ACCOUNT_UNAVAILABLE)?;
     let (accounts, join_peer) = state.ok_or(ACCOUNT_UNAVAILABLE)?;
     let claimed = accounts || !join_peer.is_empty();
-    let mut legacy = false;
-    if !claimed {
-        let path = home.join("network/root-password");
-        let unavailable = (500, "legacy account unavailable");
-        match path.symlink_metadata() {
-            Ok(info) if info.is_file() && info.len() <= 1024 => {
-                let hash = std::fs::read_to_string(path).map_err(|_| unavailable)?;
-                hash.parse::<bcrypt::HashParts>().map_err(|_| unavailable)?;
-                legacy = true;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err(unavailable),
-        }
-    }
+    let legacy = !claimed && legacy_hash(home)?.is_some();
     let email = cookie_hash(request)
         .and_then(|hash| browser_session(db, &hash).ok().flatten())
         .map_or_else(String::new, |session| session.email);
@@ -136,21 +127,49 @@ pub(super) fn status(db: &mut Handle, request: &Request, home: &Path) -> Result<
     Ok(json_reply(&response))
 }
 
+pub(super) fn claimed(db: &mut Handle) -> Result<bool, Failure> {
+    integer_query(
+        db,
+        b"SELECT EXISTS(SELECT 1 FROM users) OR (SELECT join_peer<>'' FROM local_node WHERE id=1)",
+        &[],
+    )
+    .map_err(|_| ACCOUNT_UNAVAILABLE)?
+    .map(|claimed| claimed == 1)
+    .ok_or(ACCOUNT_UNAVAILABLE)
+}
+
+fn legacy_hash(home: &Path) -> Result<Option<String>, Failure> {
+    let path = home.join("network/root-password");
+    let unavailable = (500, "legacy account unavailable");
+    match path.symlink_metadata() {
+        Ok(info) if info.is_file() && info.len() <= 1024 => {
+            let mut hash = String::new();
+            std::fs::File::open(path)
+                .map_err(|_| unavailable)?
+                .take(1025)
+                .read_to_string(&mut hash)
+                .map_err(|_| unavailable)?;
+            if hash.len() > 1024 {
+                return Err(unavailable);
+            }
+            hash.parse::<bcrypt::HashParts>().map_err(|_| unavailable)?;
+            Ok(Some(hash))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(unavailable),
+    }
+}
+
 pub(super) fn login(
     db: &mut Handle,
     request: &mut Request,
     limits: &mut LoginLimits,
 ) -> Result<Reply, Failure> {
-    let (email, password) = credentials(request)?;
-    let email = normalize_email(&email);
+    let input = credentials(request, false)?;
+    let email = normalize_email(&input.email);
     let (address, local) = client_address(request);
-    if let Some(wait) = limits.wait(address, local, email.as_deref().unwrap_or("")) {
-        let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        return Ok(add(
-            error(429, "too many attempts; retry later"),
-            "Retry-After",
-            &seconds.max(1).to_string(),
-        ));
+    if let Some(reply) = limits.refuse(address, local, email.as_deref().unwrap_or("")) {
+        return Ok(reply);
     }
     let mut account = None;
     let read = if let Some(email) = email.as_ref() {
@@ -172,7 +191,7 @@ pub(super) fn login(
         .as_ref()
         .map(|(hash, _, _)| hash.as_str())
         .filter(|hash| hash.parse::<bcrypt::HashParts>().is_ok());
-    let password_bytes = password.as_bytes();
+    let password_bytes = input.password.as_bytes();
     // Unknown, malformed and disabled accounts still do a bcrypt comparison.
     let matched = bcrypt::verify(
         &password_bytes[..password_bytes.len().min(72)],
@@ -190,13 +209,22 @@ pub(super) fn login(
     }
     let email = email.ok_or(INVALID_LOGIN)?;
     let (_, _, epoch) = account.ok_or(INVALID_LOGIN)?;
+    issue_session(db, limits, &email, epoch)
+}
+
+fn issue_session(
+    db: &mut Handle,
+    limits: &mut LoginLimits,
+    email: &str,
+    epoch: i64,
+) -> Result<Reply, Failure> {
     let now = now_ms()?;
     let expires = now + SESSION_LIFETIME_MS;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|_| SAVE_LOGIN)?;
     let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let hash = token_hash(token.as_bytes());
-    let email_param = text_param(&email);
+    let email_param = text_param(email);
     let saved = transaction(db, true, |db| {
         exec(
             db,
@@ -274,7 +302,7 @@ fn json_reply(value: &Value) -> Reply {
     )
 }
 
-fn credentials(request: &mut Request) -> Result<(String, String), Failure> {
+fn credentials(request: &mut Request, claim: bool) -> Result<Credentials, Failure> {
     let mut data = Vec::new();
     let invalid = (400, "invalid request");
     request
@@ -286,15 +314,22 @@ fn credentials(request: &mut Request) -> Result<(String, String), Failure> {
         return Err(invalid);
     }
     let mut input = serde_json::Deserializer::from_slice(&data).into_iter::<Credentials>();
-    let Credentials(email, password) = input.next().ok_or(invalid)?.map_err(|_| invalid)?;
+    let credentials = input.next().ok_or(invalid)?.map_err(|_| invalid)?;
+    if !claim && credentials.current_password.is_some() {
+        return Err(invalid);
+    }
     if input.next().is_some() {
         return Err((400, "expected one JSON object"));
     }
-    Ok((email, password))
+    Ok(credentials)
 }
 
 #[derive(Default)]
-struct Credentials(String, String);
+struct Credentials {
+    email: String,
+    password: String,
+    current_password: Option<String>,
+}
 
 impl<'de> serde_core::Deserialize<'de> for Credentials {
     fn deserialize<D: serde_core::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
@@ -317,9 +352,16 @@ impl<'de> serde_core::Deserialize<'de> for Credentials {
                 // Go decodes case-insensitive fields in wire order and ignores null values.
                 while let Some(field) = fields.next_key::<String>()? {
                     let destination = if field.eq_ignore_ascii_case("email") {
-                        &mut credentials.0
+                        &mut credentials.email
                     } else if field.eq_ignore_ascii_case("password") {
-                        &mut credentials.1
+                        &mut credentials.password
+                    } else if field.eq_ignore_ascii_case("current_password") {
+                        if let Some(value) = fields.next_value::<Option<String>>()? {
+                            credentials.current_password = Some(value);
+                        } else {
+                            credentials.current_password.get_or_insert_default();
+                        }
+                        continue;
                     } else {
                         return Err(Error::unknown_field(&field, &["email", "password"]));
                     };
@@ -396,6 +438,16 @@ pub(super) struct LoginLimits {
 impl LoginLimits {
     fn keys(address: IpAddr, email: &str) -> [String; 2] {
         [format!("address:{address}"), format!("email:{email}")]
+    }
+
+    fn refuse(&mut self, address: IpAddr, local: bool, email: &str) -> Option<Reply> {
+        let wait = self.wait(address, local, email)?;
+        let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        Some(add(
+            error(429, "too many attempts; retry later"),
+            "Retry-After",
+            &seconds.max(1).to_string(),
+        ))
     }
 
     fn wait(&mut self, address: IpAddr, local: bool, email: &str) -> Option<Duration> {
