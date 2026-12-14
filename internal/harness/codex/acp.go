@@ -76,7 +76,7 @@ func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) 
 		Cmd: command, AdaptAgent: adaptAgentLine(home, plan), Steers: true,
 		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id) },
 		HistoryFailure: oversizedHistoryFailure,
-		Release:        func() error { return finishLaunch(ctx, home, "", release) },
+		Release:        func() error { return finishLaunch(ctx, home, "", release, plan) },
 	}, nil
 }
 

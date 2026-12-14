@@ -107,7 +107,7 @@ func launchWithPlan(ctx base.LaunchContext, plan planCall) (*exec.Cmd, func() er
 	command := exec.Command(binary, arguments...)
 	command.Env = append(os.Environ(), homeVariable+cmp.Or(loginHome, home))
 	keepLease = true
-	return command, func() error { return finishLaunch(ctx, home, loginHome, release) }, nil
+	return command, func() error { return finishLaunch(ctx, home, loginHome, release, plan) }, nil
 }
 
 func approvalFlagPosition(arguments []string, plan planCall) string {
@@ -130,11 +130,6 @@ func isCodexLogin(arguments []string) bool {
 	}
 	subcommand, _ := codexCommand(tail)
 	return subcommand != "status"
-}
-
-func isCodexLogout(arguments []string) bool {
-	command, _ := codexCommand(arguments)
-	return command == "logout"
 }
 
 func codexCommand(arguments []string) (string, []string) {
@@ -163,10 +158,18 @@ func codexOptionTakesValue(argument string) bool {
 	return false
 }
 
-func usesInteractiveCodex(arguments []string) bool {
+func missingAuthMeansLogout(arguments []string, plan planCall) bool {
+	if action := plan(opAuthExit, arguments...); len(action) == 1 {
+		switch action[0] {
+		case "logout":
+			return true
+		case "restore":
+			return false
+		}
+	}
 	command, _ := codexCommand(arguments)
 	switch command {
-	case "agents", "exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server", "remote-control", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts", "unarchive", "cloud", "exec-server", "features", "help", "tcp-tunnel":
+	case "agents", "exec", "e", "review", "login", "mcp", "plugin", "app-server", "remote-control", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts", "unarchive", "cloud", "exec-server", "features", "help", "tcp-tunnel":
 		return false
 	}
 	return true
@@ -174,12 +177,12 @@ func usesInteractiveCodex(arguments []string) bool {
 
 // finishLaunch runs after the agent exits: it installs a finished isolated login, shares
 // refreshed credentials, releases the generation lease and retires unused generations.
-func finishLaunch(ctx base.LaunchContext, home, loginHome string, release func() error) error {
+func finishLaunch(ctx base.LaunchContext, home, loginHome string, release func() error, plan planCall) error {
 	var loginErr error
 	if loginHome != "" {
 		loginErr = finishIsolatedLoginHome(loginHome, home)
 	}
-	result := errors.Join(loginErr, finishAuthLaunch(home, ctx.Arguments), reconcileMCPAuthHome(ctx.ProjectRoot, home), release())
+	result := errors.Join(loginErr, finishAuthLaunch(home, ctx.Arguments, plan), reconcileMCPAuthHome(ctx.ProjectRoot, home), release())
 	// Busy generations retain their leases and loaded threads, so retirement can make progress on later launches.
 	if set, err := generations(ctx.ProjectRoot, ctx.Mode.Name()); err == nil {
 		set.Reclaim(canRetireGeneration)

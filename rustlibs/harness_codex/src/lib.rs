@@ -13,7 +13,7 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
+    info.abi_minor = 2;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -91,6 +91,13 @@ pub unsafe extern "C" fn libap_harness_codex_call(
             title
         }
         (8, []) => br#"{"apply_patch_tool_type":null,"shell_type":"disabled","tool_mode":"direct","use_responses_lite":false}"#,
+        (9, argv) => match unsafe { command(argv) }.0 {
+            b"agents" | b"exec" | b"e" | b"review" | b"login" | b"mcp" | b"plugin" | b"app-server"
+            | b"remote-control" | b"completion" | b"update" | b"doctor" | b"sandbox" | b"debug"
+            | b"apply" | b"a" | b"queue" | b"archive" | b"delete" | b"migrate-rollouts" | b"unarchive"
+            | b"cloud" | b"exec-server" | b"features" | b"help" | b"tcp-tunnel" => b"restore",
+            _ => b"logout",
+        },
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -297,6 +304,7 @@ fn warm_calls_do_not_allocate() {
             ],
         ),
         (8, &[]),
+        (9, &[input(b"mcp"), input(b"logout")]),
     ] {
         let mut call = || unsafe {
             libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)

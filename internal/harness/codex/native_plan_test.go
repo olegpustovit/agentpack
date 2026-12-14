@@ -105,6 +105,17 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkCodexBoundary(t, plan)
 	})
+	if path := os.Getenv("AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY"); path != "" {
+		t.Run("abi_1_1_facade", func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
+			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+			previous := base.NativePlanFor(base.Codex)
+			if previous(opTerminal, "false") == nil || previous(opAuthExit, "logout") != nil {
+				t.Fatal("previous ABI 1.1 did not load")
+			}
+			checkCodexBoundary(t, previous)
+		})
+	}
 }
 
 func checkCodexBoundary(t *testing.T, plan planCall) {
@@ -249,5 +260,54 @@ func checkCodexBoundary(t *testing.T, plan planCall) {
 	}
 	if got := plan(opLogin, "status"); got != nil && !slices.Equal(got, []string{"login", "status"}) {
 		t.Fatalf("account probe argv = %q", got)
+	}
+	for _, test := range []struct {
+		args   []string
+		logout bool
+	}{
+		{[]string{"mcp", "logout", "example"}, false},
+		{[]string{"--remote", "logout", "login", "status"}, false},
+		{[]string{"-c", "model=fixture", "logout"}, true},
+		{[]string{"--", "mcp", "logout"}, true},
+		{nil, true},
+	} {
+		if got := missingAuthMeansLogout(test.args, plan); got != test.logout {
+			t.Fatalf("missing staged auth after %q: logout=%t, want %t", test.args, got, test.logout)
+		}
+		if missingAuthMeansLogout(test.args, goOnly) != test.logout {
+			t.Fatalf("forced Go chose a different action for %q", test.args)
+		}
+	}
+	for _, command := range []string{"exec", "logout"} {
+		t.Run("missing_auth_"+command, func(t *testing.T) {
+			user := t.TempDir()
+			t.Setenv("HOME", user)
+			t.Setenv("USERPROFILE", user)
+			t.Setenv("AGENTPACK_HOME", t.TempDir())
+			nativeAuth := filepath.Join(user, ".codex", "auth.json")
+			if err := os.MkdirAll(filepath.Dir(nativeAuth), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(nativeAuth, []byte(`{"OPENAI_API_KEY":"fixture"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			staged := t.TempDir()
+			if err := os.WriteFile(filepath.Join(staged, "config.toml"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := finishAuthLaunch(staged, []string{command}, plan); err != nil {
+				t.Fatal(err)
+			}
+			_, err := os.Stat(nativeAuth)
+			if command == "logout" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("logout left native credentials: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("exec removed native credentials: %v", err)
+			} else if err := verifyAuth(staged); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
