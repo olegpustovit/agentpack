@@ -137,33 +137,47 @@ func migratePending(ctx context.Context, conn *sql.Conn, files []string, content
 	return nil
 }
 
+type schemaScript struct {
+	name string
+	sql  []byte
+}
+
 // Keep one SQL source for both implementations. Rust runs the scripts on the
 // leased connection, leaving the enclosing transaction and policy with the caller.
 func runMigrationScripts(ctx context.Context, conn *sql.Conn, current int, files []string, contents [][]byte) error {
-	native := false
-	err := conn.Raw(func(driverConn any) error {
-		db, ok := driverConn.(*dbConn)
-		if !ok || !db.lib.migrationRange {
-			return nil
-		}
-		native = true
-		input := make([][]byte, 1, 1+2*len(files))
-		input[0] = binary.LittleEndian.AppendUint32(nil, uint32(current))
-		for i, name := range files {
-			input = append(input, []byte(name), contents[i])
-		}
-		_, err := db.call(ctx, dbMigrate, input, false)
-		return err
-	})
-	if err != nil || native {
+	scripts := make([]schemaScript, len(files))
+	for i, name := range files {
+		scripts[i] = schemaScript{name, contents[i]}
+	}
+	header := binary.LittleEndian.AppendUint32(nil, uint32(current))
+	if native, err := runNativeSchemaScripts(ctx, conn, dbMigrate, header, scripts); err != nil || native {
 		return err
 	}
-	for i, sql := range contents {
-		if _, err := conn.ExecContext(ctx, string(sql)); err != nil {
-			return fmt.Errorf("state migration %s: %w", files[i], err)
+	for _, script := range scripts {
+		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {
+			return fmt.Errorf("state migration %s: %w", script.name, err)
 		}
 	}
 	return nil
+}
+
+func runNativeSchemaScripts(ctx context.Context, conn *sql.Conn, op uint32, header []byte, scripts []schemaScript) (bool, error) {
+	native := false
+	err := conn.Raw(func(driverConn any) error {
+		db, ok := driverConn.(*dbConn)
+		if !ok || (op == dbMigrate && !db.lib.migrationRange) || (op == dbInstallCapture && !db.lib.captureInstall) {
+			return nil
+		}
+		native = true
+		input := make([][]byte, 1, 1+2*len(scripts))
+		input[0] = header
+		for _, script := range scripts {
+			input = append(input, []byte(script.name), script.sql)
+		}
+		_, err := db.call(ctx, op, input, false)
+		return err
+	})
+	return native, err
 }
 
 // ReplicationVersion is the mesh wire version: peers exchange changes only when their replicated

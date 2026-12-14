@@ -11,6 +11,7 @@
 //! Capability bit 1 adds typed state and replication read statements (ops 10–18).
 //! Capability bit 2 adds typed replication writes (ops 19–31), inside a transaction.
 //! Capability bit 3 adds migration ranges (op 32) on the current transaction.
+//! Capability bit 4 adds capture installation (op 33) on the current transaction.
 //! Handles are used serially except for the atomic cancellation flag.
 
 mod migrations;
@@ -170,7 +171,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b1111;
+    (*out).caps = 0b1_1111;
     ERR_OK
 }
 
@@ -199,7 +200,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && op != 32 && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32 | 33) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -236,6 +237,7 @@ pub unsafe extern "C" fn ap_db_call(
             statement_op(handle, op, payload, &input[1..], &mut result)
         }
         (32, Some(version)) if !db.is_null() => migrations::apply(db, version, &input[1..]),
+        (33, Some([])) if !db.is_null() => migrations::capture(db, &input[1..]),
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())
