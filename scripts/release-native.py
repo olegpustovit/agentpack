@@ -271,11 +271,20 @@ def copy_pinned_ui(root, pin, output):
 
 
 def pin_macos_bundle(root):
-    manifest_path = root / MANIFEST
+    manifest_path = root / "Resources" / MANIFEST
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    signed_hash = digest(library_path(root, 'darwin/arm64'))
+    signed_hash = digest(root / "Frameworks" / "libap_pm.dylib")
     manifest['libraries'][0]['sha256'] = dict.fromkeys(('darwin/amd64', 'darwin/arm64'), signed_hash)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding='utf-8')
+
+
+def smoke_macos_bundle(root, target):
+    resources = root / 'Resources'
+    library = root / 'Frameworks' / 'libap_pm.dylib'
+    if digest(library) != checksums(resources)[target]:
+        raise ValueError(f'packaged PM hash mismatch: {target}')
+    verify_ui(resources)
+    smoke_library(library, target, 'pm')
 
 
 if __name__ == "__main__":
@@ -300,6 +309,8 @@ if __name__ == "__main__":
         case ["smoke-asset", root, target, tag]:
             name, _ = release_selection(tag)
             smoke_library(asset(Path(root), target, name), target, name)
+        case ["smoke-macos-bundle", root, target]:
+            smoke_macos_bundle(Path(root), target)
         case ["pin-macos-bundle", root]:
             pin_macos_bundle(Path(root))
         case ["verify-ui-run", repository]:
@@ -313,4 +324,4 @@ if __name__ == "__main__":
         case ["ui-copy", root, pin, output]:
             copy_pinned_ui(Path(root), pin, Path(output))
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")

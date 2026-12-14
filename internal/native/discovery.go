@@ -31,6 +31,22 @@ func findInstalledLibrary(exe, name string, abiMajor uint16, try func(string) bo
 		filenames = append(filenames, "ap_"+name+".dll")
 	}
 	adjacent := filepath.Dir(exe)
+	if runtime.GOOS == "darwin" && filepath.Base(adjacent) == "MacOS" {
+		contents := filepath.Dir(adjacent)
+		if filepath.Base(contents) == "Contents" && filepath.Ext(filepath.Dir(contents)) == ".app" {
+			manifest := filepath.Join(contents, "Resources", "release-manifest.json")
+			path := filepath.Join(contents, "Frameworks", filenames[0])
+			if data, err := os.ReadFile(manifest); err == nil {
+				if pin, err := decodeReleaseManifest(data); err == nil {
+					if _, digest, err := libraryRelease(pin, name, abiMajor); err == nil &&
+						verifyLibraryHash(path, digest[:]) == nil && try(path) {
+						return true
+					}
+				}
+			}
+		}
+	}
+
 	for _, root := range []string{adjacent, filepath.Dir(adjacent)} {
 		dir := filepath.Join(root, "agentpack-libs", name)
 		manifest := filepath.Join(root, "release-manifest.json")

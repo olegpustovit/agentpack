@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -65,6 +66,15 @@ func selectUIBuild(exe string) *os.Root {
 		exe = resolved
 	}
 	bin := filepath.Dir(exe)
+	if runtime.GOOS == "darwin" && filepath.Base(bin) == "MacOS" {
+		contents := filepath.Dir(bin)
+		if filepath.Base(contents) == "Contents" && filepath.Ext(filepath.Dir(contents)) == ".app" {
+			if build := findUIBuild(filepath.Join(contents, "Resources")); build != nil {
+				return build
+			}
+		}
+	}
+
 	for _, dir := range []string{bin, filepath.Dir(bin)} {
 		if build := findUIBuild(dir); build != nil {
 			return build
