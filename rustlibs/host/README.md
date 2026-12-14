@@ -170,6 +170,21 @@ outputs and their durable records.
 
 ## Record or verify a Claude staging generation
 
+On Linux, `ap pm stage-materialization PROJECT WORKSPACE GENERATION` writes
+`materialized-default-claude.json` inside a caller-owned inactive generation.
+Pass the generation's `default-g-…` name. The command holds the Go definition and
+publisher locks, borrows the active generation, and takes the inactive generation's
+exclusive lease. It requires verified warm package pins, a current Go Claude
+materialization for the same workspace, valid canonical Claude inventories,
+and equal bundle content including the manifest and empty-MCP settings. The
+profile accepts owned regular staging files from the supported layout.
+
+The private record uses Go's canonical JSON and binds the inactive path and
+workspace. The writer flushes the file and directory and refuses to replace an
+existing record. Publication still needs a transaction that installs the durable
+records and switches the pointer with recovery. This command leaves both the
+active pointer and the project-state materialization untouched.
+
 On Linux, `ap-host pm stage-inventory write GENERATION` creates the canonical
 Go `.staged.json` for a caller-owned, unpublished Claude-only generation. The
 writer stages the record beside its destination and publishes it atomically

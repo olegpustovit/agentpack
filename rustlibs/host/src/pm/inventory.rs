@@ -2,13 +2,18 @@ use std::{path::Path, process::ExitCode};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn verify_prepared(generation: &Path, owner: u32, required: bool) -> bool {
-    linux::verify_prepared(generation, owner, required).is_ok()
+    linux::verify_prepared(generation, owner, required, false).is_ok()
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn write_and_verify(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
     linux::inventory(std::ffi::OsStr::new("write"), generation)?;
-    linux::verify_prepared(generation, owner, true)
+    linux::verify_prepared(generation, owner, true, true)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn verify_claude_only(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
+    linux::verify_prepared(generation, owner, true, true)
 }
 
 pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
@@ -104,6 +109,7 @@ mod linux {
         generation: &Path,
         owner: u32,
         required: bool,
+        claude_only: bool,
     ) -> Result<(), Failure> {
         let root = openat(CWD, generation, INPUT | OFlags::DIRECTORY, Mode::empty())
             .map_err(|error| io_failure(generation, error))?;
@@ -112,7 +118,7 @@ mod linux {
             Err(rustix::io::Errno::NOENT) if !required => return Ok(()),
             Err(error) => return Err(io_failure(RECORD, error)),
         };
-        verify(&root, generation, load(file, Some(owner))?)
+        verify(&root, generation, load(file, Some(owner), claude_only)?)
     }
 
     pub(super) fn inventory(action: &OsStr, generation: &Path) -> Result<(), Failure> {
@@ -131,7 +137,7 @@ mod linux {
             let file = openat(&root, RECORD, INPUT, Mode::empty())
                 .map(File::from)
                 .map_err(|error| io_failure(RECORD, error))?;
-            return verify(&root, generation, load(file, None)?);
+            return verify(&root, generation, load(file, None, true)?);
         }
         let bundle = bundle(&root)?
             .ok_or_else(|| fail(format!("missing {}", generation.join(BUNDLE).display())))?;
@@ -222,7 +228,7 @@ mod linux {
         Err(fail(format!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "))))
     }
 
-    fn load(file: File, owner: Option<u32>) -> Result<Entries, Failure> {
+    fn load(file: File, owner: Option<u32>, claude_only: bool) -> Result<Entries, Failure> {
         let before = rustix::fs::fstat(&file).map_err(|error| io_failure(RECORD, error))?;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
             || owner.is_some_and(|owner| before.st_uid != owner || before.st_mode & 0o022 != 0)
@@ -245,7 +251,7 @@ mod linux {
         if !same_file(&before, &after) {
             return Err(fail("stage inventory changed during verification"));
         }
-        if owner.is_none() && record.len() != 1 || !record.contains_key("claude") {
+        if claude_only && record.len() != 1 || !record.contains_key("claude") {
             return Err(unsupported(
                 "stage inventory requires a Claude-only generation",
             ));

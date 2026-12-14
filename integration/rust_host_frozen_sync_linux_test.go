@@ -281,6 +281,159 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		}
 	})
 
+	t.Run("durable Claude materialization record", func(t *testing.T) {
+		t.Setenv("AGENTPACK_HOME", goHome)
+		root := filepath.Dir(filepath.Dir(goBundle))
+		modes := filepath.Dir(root)
+		candidate := filepath.Join(modes, "default-g-41")
+		if err := os.CopyFS(candidate, os.DirFS(root)); err != nil {
+			t.Fatal(err)
+		}
+		leasePath := candidate + ".lease"
+		write(leasePath, "", 0600)
+		recordName := "materialized-default-claude.json"
+		prepared := filepath.Join(candidate, recordName)
+		live, err := paths.ProjectStateFile(project, recordName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(path string) []byte {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		pointer := filepath.Join(modes, "default.current")
+		beforePointer, beforeRecord := read(pointer), read(live)
+		run := func(workspace, generation string) ([]byte, error) {
+			return exec.CommandContext(t.Context(), binary, "pm", "stage-materialization", project, workspace, generation).CombinedOutput()
+		}
+		unchanged := func() {
+			t.Helper()
+			if !bytes.Equal(beforePointer, read(pointer)) || !bytes.Equal(beforeRecord, read(live)) {
+				t.Fatal("record preparation changed the published Go state")
+			}
+			assertOriginalLock()
+		}
+		refuse := func(workspace, generation, reason string) {
+			t.Helper()
+			if output, err := run(workspace, generation); err == nil || !bytes.Contains(output, []byte(reason)) {
+				t.Fatalf("expected refusal %q, got %s (%v)", reason, output, err)
+			}
+			if _, err := os.Stat(prepared); !os.IsNotExist(err) {
+				t.Fatalf("failed check left a record: %v", err)
+			}
+			unchanged()
+		}
+		generation := filepath.Base(candidate)
+		refuse(project, filepath.Base(root), "inactive generation")
+		refuse(t.TempDir(), generation, "materialization inputs or generation changed")
+		lease := flock.New(leasePath)
+		if err := lease.RLock(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lease.Close() })
+		refuse(project, generation, leasePath)
+		if err := lease.Close(); err != nil {
+			t.Fatal(err)
+		}
+		bundle := filepath.Join(candidate, "plugins", paths.StagedAgentpackBundleName)
+		for _, fault := range []struct{ file, reason string }{
+			{filepath.Join(bundle, "skills", "warm", "SKILL.md"), "staged tree does not match"},
+			{filepath.Join(bundle, "agentpack-settings.json"), "changed Claude launch companions"},
+			{filepath.Join(goHome, "cache", lock.Packages[2].CacheKey, "SKILL.md"), "expected sha256-tree-v2:"},
+		} {
+			previous := read(fault.file)
+			write(fault.file, "changed", 0644)
+			refuse(project, generation, fault.reason)
+			write(fault.file, string(previous), 0644)
+		}
+		skill := filepath.Join(bundle, "skills", "warm", "SKILL.md")
+		inventory := filepath.Join(candidate, ".staged.json")
+		oldSkill, oldInventory := read(skill), read(inventory)
+		write(skill, "different but inventoried", 0644)
+		if err := os.Remove(inventory); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := exec.CommandContext(t.Context(), binary, "pm", "stage-inventory", "write", candidate).CombinedOutput(); err != nil {
+			t.Fatalf("record candidate drift for the fixture: %s (%v)", output, err)
+		}
+		refuse(project, generation, "differs from the verified Go generation")
+		write(skill, string(oldSkill), 0644)
+		write(inventory, string(oldInventory), 0644)
+		if os.Geteuid() != 0 {
+			if err := os.Chmod(candidate, 0500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(candidate, 0700) })
+			refuse(project, generation, "Permission denied")
+			if err := os.Chmod(candidate, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if output, err := run(project, generation); err != nil {
+			t.Fatalf("write verified private materialization: %s (%v)", output, err)
+		}
+		unchanged()
+		data := read(prepared)
+		var value struct{ Digest string }
+		if err := json.Unmarshal(data, &value); err != nil || len(value.Digest) != len("sha256:")+64 || bytes.Equal(data, beforeRecord) {
+			t.Fatalf("invalid or unbound materialization record: %q (%v)", data, err)
+		}
+		canonical, err := json.Marshal(map[string]string{"digest": value.Digest})
+		if err != nil || !bytes.Equal(data, canonical) {
+			t.Fatalf("noncanonical Go materialization record: %q (%v)", data, err)
+		}
+		if stat, err := os.Stat(prepared); err != nil || stat.Mode().Perm() != 0600 {
+			t.Fatalf("materialization record mode: %v (%v)", stat, err)
+		}
+		if output, err := run(project, generation); err == nil || !bytes.Contains(output, []byte("already exists")) || !bytes.Equal(data, read(prepared)) {
+			t.Fatalf("rewrote the private record: %s (%v)", output, err)
+		}
+		entries, err := os.ReadDir(candidate)
+		if err != nil || len(entries) != 3 {
+			t.Fatalf("record preparation leaked temporary entries: %v (%v)", entries, err)
+		}
+		// Go preflight reads the ordinary project-state record for the selected generation.
+		if err := paths.SelectStagingGeneration(project, mode.DefaultName, candidate); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := paths.SelectStagingGeneration(project, mode.DefaultName, root); err != nil {
+				t.Error(err)
+			}
+			if err := paths.WriteAtomic(live, beforeRecord, 0600); err != nil {
+				t.Error(err)
+			}
+		}()
+		preflight := func(wantStale bool) {
+			t.Helper()
+			report, err := packsync.NewService().Preflight(project, packsync.PreflightOptions{WorkspaceRoot: project, Target: &target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stale := false
+			for _, finding := range report.Findings {
+				switch finding.Code {
+				case "STAGING_INPUTS_STALE":
+					stale = true
+				case "STAGING_UNREADABLE", "STAGING_INPUTS_UNKNOWN", "STAGING_DRIFT", "STAGING_NOT_RECORDED":
+					t.Fatalf("Go rejected prepared files: %+v", finding)
+				}
+			}
+			if stale != wantStale || !bytes.Equal(beforePointer, read(pointer)) {
+				t.Fatalf("Go preflight candidate stale = %t, want %t; pointer = %q", stale, wantStale, read(pointer))
+			}
+		}
+		preflight(true)
+		if err := paths.WriteAtomic(live, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		preflight(false)
+	})
+
 	t.Run("Claude bundle producer and launch reader", func(t *testing.T) {
 		t.Setenv("AGENTPACK_HOME", goHome)
 		t.Setenv("CLAUDE_CODE_PATH", "/bin/true")

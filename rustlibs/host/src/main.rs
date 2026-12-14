@@ -7,7 +7,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 };
 
 #[cfg(any(unix, windows))]
-const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory> | verify-installed [root]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization> | verify-installed [root]
 diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
 
 #[cfg(any(unix, windows))]
@@ -65,6 +65,7 @@ fn main() -> ExitCode {
         [command, operation, flag, project, destination] if command == "pm" && operation == "frozen-sync" && flag == "--claude-bundle" => return pm::frozen::run(Path::new(project), pm::frozen::Output::ClaudeBundle(Path::new(destination))),
         [command, operation, project, destination] if command == "pm" && operation == "frozen-sync" => return pm::frozen::run(Path::new(project), pm::frozen::Output::Overlay(Path::new(destination))),
         [command, operation, action, generation] if command == "pm" && operation == "stage-inventory" => return pm::inventory::run(action, Path::new(generation)),
+        [command, operation, project, workspace, generation] if command == "pm" && operation == "stage-materialization" => return pm::frozen::stage_materialization(Path::new(project), Path::new(workspace), generation),
         [command] if command == "state-selfcheck" => state::selfcheck::run(),
         [command] if command == "state-cutover-status" => state::cutover_status(),
         [command, rest @ ..] if command == "state-cutover-status" => {

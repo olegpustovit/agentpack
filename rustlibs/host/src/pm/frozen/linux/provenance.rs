@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 const MISSING: &str = "__missing__";
 const LAYOUT: &str = "7";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct Materialized {
-    digest: String,
+pub(super) struct Materialized {
+    pub(super) digest: String,
 }
 
 pub(crate) fn verify_claude(
@@ -96,7 +96,7 @@ fn owned(info: &Metadata, owner: u32) -> bool {
 }
 
 // Mirrors Go sync.Inputs.materialized for a Claude-target build.
-fn materialized(
+pub(super) fn materialized(
     home: &Path,
     state: &Path,
     definition: &Path,

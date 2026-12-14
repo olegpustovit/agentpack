@@ -36,3 +36,30 @@ pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
         ExitCode::from(2)
     }
 }
+
+pub(crate) fn stage_materialization(
+    project: &Path,
+    workspace: &Path,
+    generation: &std::ffi::OsStr,
+) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        match linux::records::stage(project, workspace, generation) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(linux::Error::Unsupported(reason)) => {
+                eprintln!("ap-host: stage materialization unsupported: {reason}");
+                ExitCode::from(2)
+            }
+            Err(linux::Error::Refused(reason)) => {
+                eprintln!("ap-host: stage materialization: {reason}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (project, workspace, generation);
+        eprintln!("stage materialization is unsupported on this platform");
+        ExitCode::from(2)
+    }
+}

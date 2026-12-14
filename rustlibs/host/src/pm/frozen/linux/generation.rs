@@ -3,7 +3,7 @@ use rustix::fs::{openat, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File},
-    io,
+    io::{self, Read},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
 };
@@ -11,9 +11,18 @@ use std::{
 // The Go definition lock precedes its per-mode publisher lock.
 pub(super) struct Builder {
     pub(super) modes: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) state: PathBuf,
     _definition: File,
     _publisher: File,
-    owner: u32,
+    pub(super) owner: u32,
+}
+
+pub(super) struct LeasedPair {
+    pub(super) active: PathBuf,
+    pub(super) candidate: PathBuf,
+    _active: File,
+    _candidate: File,
 }
 
 pub(super) struct Reservation<'a> {
@@ -56,9 +65,58 @@ impl Builder {
         private_dir(&modes, owner)?;
         Ok(Self {
             modes,
+            home,
+            state,
             _definition: definition,
             _publisher: publisher,
             owner,
+        })
+    }
+
+    pub(super) fn lease_pair(&self, candidate: &std::ffi::OsStr) -> Result<LeasedPair, Error> {
+        fn generation_name(name: &str) -> bool {
+            name.strip_prefix("default-g-").is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        }
+        let candidate = candidate
+            .to_str()
+            .filter(|name| generation_name(name))
+            .ok_or_else(|| rejected("invalid default-mode generation name"))?;
+        let guard_path = self.modes.join("default.current.lock");
+        let guard = open_lock(&guard_path, self.owner, false)?;
+        guard
+            .try_lock_shared()
+            .map_err(|error| io_error(&guard_path, error.into()))?;
+        let pointer = self.modes.join("default.current");
+        let mut active_name = String::new();
+        open_lock(&pointer, self.owner, false)?
+            .take(1025)
+            .read_to_string(&mut active_name)
+            .map_err(|error| io_error(&pointer, error))?;
+        if active_name.len() > 1024 || !generation_name(active_name.trim()) {
+            return Err(rejected("invalid default-mode generation pointer"));
+        }
+        let active = self.modes.join(active_name.trim());
+        let candidate = self.modes.join(candidate);
+        if active == candidate {
+            return Err(rejected(
+                "materialization record requires an inactive generation",
+            ));
+        }
+        private_dir(&active, self.owner)?;
+        private_dir(&candidate, self.owner)?;
+        let active_lease = active.with_extension("lease");
+        let active_file = open_lock(&active_lease, self.owner, false)?;
+        active_file
+            .try_lock_shared()
+            .map_err(|error| io_error(&active_lease, error.into()))?;
+        let candidate_file = exclusive(&candidate.with_extension("lease"), self.owner)?;
+        Ok(LeasedPair {
+            active,
+            candidate,
+            _active: active_file,
+            _candidate: candidate_file,
         })
     }
 
