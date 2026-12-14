@@ -111,6 +111,22 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 		}
 	}
 
+	for job, dependencies := range map[string][]string{
+		"smoke":     {"goreleaser"},
+		"macos-dmg": {"goreleaser"},
+		"publish":   {"smoke", "codex-windows", "macos-dmg"},
+	} {
+		gate := workflow.Jobs[job].If
+		if !strings.Contains(gate, "!cancelled()") {
+			t.Errorf("%s must bypass the implicit success check for skipped transitive jobs", job)
+		}
+		for _, dependency := range dependencies {
+			if !strings.Contains(gate, "needs."+dependency+".result == 'success'") {
+				t.Errorf("%s must require an explicit success from %s", job, dependency)
+			}
+		}
+	}
+
 	qualification := workflow.Jobs["native-qualification"].If
 	for _, required := range []string{"github.event_name == 'push'", "refs/tags/lib/db/v", "refs/tags/lib/harness/"} {
 		if !strings.Contains(qualification, required) {

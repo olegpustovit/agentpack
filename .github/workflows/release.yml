@@ -362,6 +362,8 @@ jobs:
           if-no-files-found: error
   smoke:
     needs: [goreleaser]
+    if: >-
+      !cancelled() && needs.goreleaser.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -411,6 +413,8 @@ jobs:
             go test -count=1 ./integration -run '^TestRustStateSelfcheckGoParity$'
   macos-dmg:
     needs: [goreleaser]
+    if: >-
+      !cancelled() && needs.goreleaser.result == 'success'
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -486,7 +490,9 @@ jobs:
           include-hidden-files: true
   publish:
     needs: [smoke, codex-windows, macos-dmg]
-    if: github.event_name == 'push'
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.smoke.result == 'success' && needs.codex-windows.result == 'success' && needs.macos-dmg.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -537,6 +543,9 @@ jobs:
         with:
           name: release-payload
           path: .release-assets/payload
+      - name: Fetch dependencies for offline native parity tests
+        working-directory: rustlibs
+        run: cargo fetch --locked
       - name: Publish the verified release assets
         uses: goreleaser/goreleaser-action@v7
         with:
